@@ -46,3 +46,20 @@ assert.equal(view.byTag('rect').length,30);
 view.byClass('map-filter')[0].dispatch('click');
 assert.equal(view.byTag('rect').length,30-nodes.filter(n=>n.status==='open').length);
 walk(view,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+
+// Step 2: pure-SVG viewBox zoom/fit, neighborhood focus classes, and inline +N child badge.
+const svg=view.byTag('svg')[0];
+const initialVb=svg.getAttribute('viewBox');
+view.byTag('button').find(n=>n.getAttribute('aria-label')==='Zoom in').dispatch('click');
+assert.notEqual(svg.getAttribute('viewBox'),initialVb);
+view.byTag('button').find(n=>n.textContent==='Fit').dispatch('click');
+assert.equal(svg.getAttribute('viewBox'),initialVb);
+const firstNode=view.byClass('map-node')[0];
+firstNode.dispatch('pointerenter');
+assert.ok((svg.getAttribute('class')||'').includes('has-focus'));
+assert.ok((firstNode.getAttribute('class')||'').includes('is-neighbor'));
+firstNode.dispatch('pointerleave');
+view.byClass('map-filter')[0].dispatch('click');
+const badges=view.byClass('map-child-badge');
+assert.ok(badges.length>=1);
+walk(view,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});

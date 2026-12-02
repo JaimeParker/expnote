@@ -1,13 +1,25 @@
 import { h, chip, emptyState } from '/research/ui.js';
 
-export function replyRefs(reply, project, docs=[]) {
+function setHidden(el, hide) {
+  if (!el) return;
+  el.hidden = Boolean(hide);
+  if (hide) el.setAttribute('hidden', '');
+  else el.removeAttribute('hidden');
+}
+
+export function replyRefs(reply, project, docs=[], onPeek=null) {
   let refs=reply.refs;
   if(!refs){try{refs=JSON.parse(reply.refs_json||'[]');}catch{refs=[];}}
   return h('div',{class:'chips reply-refs'},refs.map(ref=>{
     const [name,section]=ref.split(' §'), doc=docs.find(d=>[String(d.seq),String(d.seq).padStart(2,'0'),d.doc_id,d.file_key].includes(name));
     const decision=/^(?:D|DEC)-([0-9]+)$/.exec(ref);
     const href=decision?`#/p/${encodeURIComponent(project)}/decision/${Number(decision[1])}`:doc?`#/p/${encodeURIComponent(project)}/discuss-doc/${encodeURIComponent(doc.doc_id)}${section?'?section='+encodeURIComponent(section):''}`:`#/p/${encodeURIComponent(project)}/discuss/${encodeURIComponent(reply.topic_id||'')}?ref=${encodeURIComponent(ref)}`;
-    return h('a',{class:'chip',href},ref);
+    const onclick=onPeek&&(decision||doc)?e=>{
+      e.preventDefault();
+      if(decision) onPeek({kind:'decision',number:Number(decision[1]),label:ref,href});
+      else onPeek({kind:'doc',docId:doc.doc_id,section:section||'',label:ref,href});
+    }:null;
+    return h('a',{class:'chip reply-ref-chip',href,onclick},ref);
   }));
 }
 
@@ -86,17 +98,37 @@ export function authorLabel(author) {
   return '你';
 }
 function highlight(name,ranges) { if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set(name,new Highlight(...ranges.filter(Boolean))); }
-export function annotate(root, data, write, reload, readonly=false, panelHost=null) {
-  const panel=h('aside',{class:'annotation-panel'}), composer=h('div',{class:'annotation-composer',hidden:true}), floating=h('button',{class:'btn annotation-trigger',hidden:true,onpointerdown:e=>e.preventDefault()},'批注');
+function statusTone(st) {
+  return st==='settled'?'ok':st==='open'||st==='needs_research'?'info':st==='answered'?'warn':'muted';
+}
+
+export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null) {
+  const panel=h('aside',{class:'annotation-panel','aria-label':'Annotations'}), composer=h('div',{class:'annotation-composer',hidden:true}), floating=h('button',{type:'button',class:'btn annotation-trigger',hidden:true,onpointerdown:e=>e.preventDefault()},'批注');
   let anchor=null, editing=null, dragging=false;
-  const error=h('p',{role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea',{'aria-label':'批注内容'});
-  async function act(fn) { try { await fn(); } catch(e) { error.textContent=e.message || String(e);composer.hidden=false; } }
+  const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea',{'aria-label':'批注内容',placeholder:'输入批注内容…'});
+  async function act(fn, okMsg=null) {
+    try {
+      error.textContent='';
+      await fn();
+      if (okMsg) onToast?.(okMsg);
+    } catch(e) {
+      error.textContent=e.message || String(e);
+      onToast?.(e.message || String(e), {tone:'bad'});
+      if (!composer.hidden) composer.hidden=false;
+    }
+  }
   const close=()=>{composer.hidden=true; floating.hidden=true; highlight('expnote-ann-active',[]);};
-  const save=()=>act(async()=>{if(!input.value.trim()) return; await write(editing?`annotations/${editing.id}`:`docs/${data.doc_id}/drafts`,{body:input.value,anchor,expectedSha256:data.sha256,...(editing?{expectedVersion:editing.version}:{})},editing?'PATCH':'POST'); close(); await reload();});
+  const save=()=>act(async()=>{
+    if(!input.value.trim()) return;
+    await write(editing?`annotations/${editing.id}`:`docs/${data.doc_id}/drafts`,{body:input.value,anchor,expectedSha256:data.sha256,...(editing?{expectedVersion:editing.version}:{})},editing?'PATCH':'POST');
+    close();
+    await reload();
+  }, editing?'批注草稿已更新':'已保存批注草稿');
   input.addEventListener('keydown',e=>composerKey(e,save,close));
-  composer.append(h('h3',null,'添加批注草稿'),quotePreview,input,h('p',{class:'muted small'},'Enter 保存草稿 · Shift+Enter 换行 · Esc 取消'),h('div',{class:'actions'},h('button',{class:'btn primary',onclick:save},'保存草稿'),h('button',{class:'btn',onclick:close},'取消')),error);
+  composer.append(h('h3',null,'添加批注草稿'),quotePreview,input,h('p',{class:'muted small'},'Enter 保存草稿 · Shift+Enter 换行 · Esc 取消'),h('div',{class:'actions'},h('button',{type:'button',class:'btn primary small',onclick:save},'保存草稿'),h('button',{type:'button',class:'btn small',onclick:close},'取消')),error);
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
+
   function open(a,ann=null) {
     anchor=a; editing=ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
@@ -114,6 +146,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     floating.hidden=true; highlight('expnote-ann-active',[range]); input.focus();
   }
   floating.onclick=()=>open(anchor);
+
   function locate(ann, feedbackEl=null) {
     const r=resolveAnchorRange(root,ann.anchor);
     if(!r) {
@@ -134,6 +167,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     setTimeout(()=>highlight('expnote-ann-pulse',[]),1800);
     return true;
   }
+
   function showSelection() {
     floating.hidden=true; if(dragging||readonly||!root.isConnected) return;
     const sel=window.getSelection(); if(!sel?.rangeCount||sel.isCollapsed) return;
@@ -145,6 +179,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     if(right<=left||bottom<=top)return;
     floating.hidden=false; const box=floating.getBoundingClientRect(); floating.style.left=`${Math.max(8,Math.min(innerWidth-box.width-8,right+8))}px`; floating.style.top=`${bottom+box.height+16<innerHeight?bottom+8:Math.max(8,top-box.height-8)}px`;
   }
+
   const abort=new AbortController(), opts={signal:abort.signal};
   root.addEventListener('pointerdown',()=>{dragging=true;floating.hidden=true;},opts);
   for(const event of ['pointerup','mouseup']) root.addEventListener(event,()=>{dragging=false;showSelection();},opts);
@@ -165,37 +200,251 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   },opts);
   root.addEventListener('click',e=>{
     const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(!point)return;
-    for(const ann of data.annotations){const r=resolveAnchorRange(root,ann.anchor);if(r?.isPointInRange(point.startContainer,point.startOffset)){panel.querySelector('#'+ann.id)?.scrollIntoView({block:'nearest'});locate(ann);break;}}
-  },opts);
-  const drafts=data.annotations.filter(a=>a.visibility==='draft');
-  if(!readonly) panel.append(h('div',{class:'annotation-queue'},h('h3',null,`草稿中：${drafts.length} 条批注`),h('button',{class:'btn primary',onclick:()=>act(async()=>{await write(`batches/${data.activeDraftBatch.batch_id}/publish`,{expectedVersion:data.activeDraftBatch.version});await reload();}),disabled:!drafts.length},`文档批注完成（发布 ${drafts.length} 条批注）`)));
-  if(!data.annotations.length) panel.append(emptyState(readonly?'此版本没有批注。':'划选正文、悬停公式或双击表格单元格添加批注草稿。',readonly?'历史版本为只读快照。':'完成后点击「文档批注完成」统一发布。'));
-  for(const [i,ann] of data.annotations.entries()) {
-    const locateNote=h('p',{class:'annotation-locate-note muted small',role:'status'});
-    const card=h('section',{class:'annotation-card',id:ann.id},h('div',{class:'annotation-card-head'},h('h3',null,`${i+1}. ${ann.id}`),chip(authorLabel(ann)),chip(ann.kind),chip(ann.status),chip(ann.visibility,ann.visibility==='draft'?'info':'muted')),h('blockquote',null,ann.anchor.exact),h('p',{class:'discussion-verbatim'},ann.body),h('button',{class:'btn',onclick:()=>locate(ann,locateNote)},'定位'),locateNote);
-    if(ann.kind==='edit_suggestion'&&(ann.edit||ann.edit_json)) {
-      const edit=ann.edit||(typeof ann.edit_json==='string'?JSON.parse(ann.edit_json):ann.edit_json);
-      card.append(h('div',{class:'annotation-edit-diff','aria-label':'编辑建议：修改前后'},
-        h('div',{class:'annotation-edit-side'},h('strong',null,'修改前'),h('del',{class:'annotation-edit-before'},edit.before||'')),
-        h('div',{class:'annotation-edit-side'},h('strong',null,'修改后'),h('ins',{class:'annotation-edit-after'},edit.after||''))));
-    }
-    if(ann.origin==='external_edit'&&ann.status!=='dismissed') card.append(h('button',{class:'btn',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/status`,{expectedVersion:ann.version,status:'dismissed'});await reload();})},'不是我的'));
-    if(!readonly&&ann.visibility==='draft') card.append(h('button',{class:'btn',onclick:()=>open(ann.anchor,ann)},'编辑'),h('button',{class:'btn',onclick:()=>act(async()=>{await write(`annotations/${ann.id}`,{expectedVersion:ann.version},'DELETE');await reload();})},'删除'));
-    if(ann.decision_number) card.append(h('a',{href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`},`Decision #${ann.decision_number}`));
-    if(ann.visibility==='published') {
-      if(ann.replies.length)card.append(h('ul',{class:'annotation-replies'},ann.replies.map(r=>h('li',null,h('strong',null,authorLabel(r)),h('p',{class:'discussion-verbatim'},r.body),replyRefs(r,data.project_id||globalThis.location?.hash.split('/')[2]||'',data.topic_docs||[data])))));
-      {
-        const status=h('select',{'aria-label':'Status',onchange:e=>act(async()=>{await write(`annotations/${ann.id}/status`,{expectedVersion:ann.version,status:e.target.value});await reload();})},['open','needs_research','answered','settled','dismissed'].map(s=>h('option',{value:s,selected:ann.status===s},s)));
-        const reply=h('textarea',{'aria-label':ann.kind==='agent_question'?'回答 Agent 问题':'Reply',placeholder:ann.kind==='agent_question'?'输入回答内容…':'添加回复…'});
-        card.append(status,reply,h('button',{class:'btn',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/reply`,{expectedVersion:ann.version,body:reply.value,...(ann.kind==='agent_question'?{status:'answered'}:{})});await reload();})},'Reply'),h('button',{class:'btn',onclick:()=>{
-          const dialog=h('dialog',{class:'panel annotation-decision-dialog'}),title=h('input',{'aria-label':'Decision title'}),decided=h('textarea',{'aria-label':'Decided'}),confirm=h('input',{type:'checkbox'});decided.value=ann.body;
-          dialog.append(h('h2',null,'转为 Decision'),title,decided,h('label',null,confirm,'确认 Decision'),h('button',{class:'btn',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/decide`,{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();})},'保存'),h('button',{class:'btn',onclick:()=>{dialog.close();dialog.remove();}},'取消'));document.body.append(dialog);dialog.showModal();
-        }},'转为 Decision'));
+    for(const ann of data.annotations){
+      const r=resolveAnchorRange(root,ann.anchor);
+      if(r?.isPointInRange(point.startContainer,point.startOffset)){
+        const cardEl=panel.querySelector('#'+ann.id);
+        cardEl?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
+        if(cardEl?.classList){
+          cardEl.classList.remove('annotation-card-flash');
+          void cardEl.offsetWidth;
+          cardEl.classList.add('annotation-card-flash');
+          setTimeout(()=>cardEl.classList.remove('annotation-card-flash'),1400);
+        }
+        locate(ann);
+        break;
       }
     }
-    panel.append(card);
+  },opts);
+
+  const annotations = data.annotations || [];
+  const drafts = annotations.filter(a => a.visibility === 'draft');
+  const openCount = annotations.filter(a => !['settled','dismissed'].includes(a.status)).length;
+  const directCount = annotations.filter(a => a.origin === 'external_edit').length;
+
+  if (!readonly) {
+    panel.append(h('div', {class: drafts.length ? 'annotation-queue has-drafts' : 'annotation-queue'},
+      h('div', {class:'annotation-queue-head'},
+        h('h3', null, `草稿中：${drafts.length} 条批注`),
+        h('span', {class:'muted small num'}, `${openCount}/${annotations.length} 未闭环`),
+      ),
+      drafts.length
+        ? h('button', {
+            type:'button',
+            class:'btn primary small',
+            onclick: () => act(async () => {
+              await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version});
+              await reload();
+            }, `已发布 ${drafts.length} 条批注`),
+          }, `文档批注完成（发布 ${drafts.length} 条批注）`)
+        : h('p', {class:'muted small'}, '划选正文、悬停公式或双击单元格添加草稿。'),
+    ));
   }
-  for(const visibility of ['draft','published']) highlight(`expnote-ann-${visibility}`,data.annotations.filter(a=>a.visibility===visibility).map(a=>resolveAnchorRange(root,a.anchor)));
-  const observer=new MutationObserver(()=>{if(!root.isConnected){abort.abort();floating.remove();composer.remove();observer.disconnect();for(const key of ['active','draft','published','pulse'])highlight(`expnote-ann-${key}`,[]);}});observer.observe(document.body,{childList:true,subtree:true});
+
+  let activeFilter = 'all';
+  const cardEntries = [];
+  const filterDefs = [
+    ['all', `全部 ${annotations.length}`],
+    ['open', `未闭环 ${openCount}`],
+    ['draft', `草稿 ${drafts.length}`],
+    ['direct', `直接编辑 ${directCount}`],
+  ];
+  const filterButtons = new Map();
+  const applyFilter = next => {
+    activeFilter = next;
+    for (const [key, btn] of filterButtons) btn.setAttribute('aria-pressed', String(key === next));
+    for (const {ann, card} of cardEntries) {
+      const show = next === 'all'
+        || (next === 'open' && !['settled','dismissed'].includes(ann.status))
+        || (next === 'draft' && ann.visibility === 'draft')
+        || (next === 'direct' && ann.origin === 'external_edit');
+      setHidden(card, !show);
+    }
+  };
+  if (annotations.length) {
+    const seg = h('div', {class:'segmented annotation-filters', role:'group', 'aria-label':'Filter annotations'},
+      filterDefs.map(([key, label]) => {
+        const btn = h('button', {
+          type:'button',
+          'aria-pressed': String(key === activeFilter),
+          onclick: () => applyFilter(key),
+        }, label);
+        filterButtons.set(key, btn);
+        return btn;
+      }),
+    );
+    panel.append(seg);
+  }
+
+  if (!annotations.length) {
+    panel.append(emptyState(
+      readonly ? '此版本没有批注。' : '划选正文、悬停公式或双击表格单元格添加批注草稿。',
+      readonly ? '历史版本为只读快照。' : '完成后点击「文档批注完成」统一发布。',
+    ));
+  }
+
+  const listWrap = h('div', {class:'annotation-list'});
+  for (const [i, ann] of annotations.entries()) {
+    const locateNote = h('p', {class:'annotation-locate-note muted small', role:'status'});
+    const settled = ['settled','dismissed'].includes(ann.status);
+    const card = h('section', {
+      class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}`,
+      id: ann.id,
+      'data-status': ann.status,
+      'data-visibility': ann.visibility,
+      'data-origin': ann.origin || 'ui',
+    });
+    // Bi-directional hover tethering: hovering card softly pulses anchor in document.
+    card.addEventListener('pointerenter', () => {
+      const r = resolveAnchorRange(root, ann.anchor);
+      if (r) highlight('expnote-ann-pulse', [r]);
+    });
+    card.addEventListener('pointerleave', () => highlight('expnote-ann-pulse', []));
+
+    const head = h('div', {class:'annotation-card-head'},
+      h('h3', {class:'num'}, `${i+1}. ${ann.id}`),
+      chip(authorLabel(ann)),
+      chip(ann.kind),
+      chip(ann.status, statusTone(ann.status)),
+      chip(ann.visibility, ann.visibility==='draft'?'info':'muted'),
+    );
+    card.append(head);
+    if (ann.anchor?.exact) card.append(h('blockquote', null, ann.anchor.exact));
+    if (ann.body) card.append(h('p', {class:'discussion-verbatim'}, ann.body));
+
+    if (ann.kind === 'edit_suggestion' && (ann.edit || ann.edit_json)) {
+      const edit = ann.edit || (typeof ann.edit_json === 'string' ? JSON.parse(ann.edit_json) : ann.edit_json);
+      card.append(h('div', {class:'annotation-edit-diff', 'aria-label':'编辑建议：修改前后'},
+        h('div', {class:'annotation-edit-side'}, h('strong', null, '修改前'), h('del', {class:'annotation-edit-before'}, edit.before || '')),
+        h('div', {class:'annotation-edit-side'}, h('strong', null, '修改后'), h('ins', {class:'annotation-edit-after'}, edit.after || ''))));
+    }
+
+    const actions = h('div', {class:'annotation-card-actions'},
+      h('button', {type:'button', class:'btn small', onclick: () => locate(ann, locateNote)}, '定位'),
+    );
+    if (ann.origin === 'external_edit' && ann.status !== 'dismissed') {
+      actions.append(h('button', {
+        type:'button',
+        class:'btn small',
+        onclick: () => act(async () => {
+          await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:'dismissed'});
+          await reload();
+        }, '已标记为非本人编辑'),
+      }, '不是我的'));
+    }
+    if (!readonly && ann.visibility === 'draft') {
+      actions.append(
+        h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}, '编辑'),
+        h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
+          await write(`annotations/${ann.id}`, {expectedVersion:ann.version}, 'DELETE');
+          await reload();
+        }, '已删除批注草稿')}, '删除'),
+      );
+    }
+    if (ann.decision_number) {
+      actions.append(h('a', {class:'chip', href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`}, `Decision #${ann.decision_number}`));
+    }
+
+    if (ann.visibility === 'published') {
+      const statusSel = h('select', {
+        class:'annotation-status-select',
+        'aria-label':'Status',
+        onchange: e => act(async () => {
+          await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:e.target.value});
+          await reload();
+        }, `状态已更新为 ${e.target.value}`),
+      }, ['open','needs_research','answered','settled','dismissed'].map(s => h('option', {value:s, selected:ann.status===s}, s)));
+
+      const decideBtn = h('button', {
+        type:'button',
+        class:'btn small ghost',
+        onclick: () => {
+          const dialog=h('dialog',{class:'panel annotation-decision-dialog'}),title=h('input',{'aria-label':'Decision title',placeholder:'裁定标题…'}),decided=h('textarea',{'aria-label':'Decided'}),confirm=h('input',{type:'checkbox'});
+          decided.value=ann.body;
+          dialog.append(
+            h('h2',null,'转为 Decision'),
+            h('label',{class:'field'},h('span',null,'标题'),title),
+            h('label',{class:'field'},h('span',null,'裁定内容'),decided),
+            h('label',{class:'field check'},confirm,'确认 Decision'),
+            h('div',{class:'actions'},
+              h('button',{type:'button',class:'btn primary small',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/decide`,{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();},'已转为 Decision')},'保存'),
+              h('button',{type:'button',class:'btn small',onclick:()=>{dialog.close();dialog.remove();}},'取消'),
+            ),
+          );
+          document.body.append(dialog);
+          dialog.showModal();
+        },
+      }, '转为 Decision');
+
+      actions.append(statusSel, decideBtn);
+      card.append(actions, locateNote);
+
+      const replies = ann.replies || [];
+      if (replies.length) {
+        const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
+        const docs = data.topic_docs || [data];
+        const renderReply = r => h('li', null, h('strong', null, authorLabel(r)), h('p', {class:'discussion-verbatim'}, r.body), replyRefs(r, proj, docs));
+        if (replies.length > 2) {
+          const earlier = replies.slice(0, -2);
+          const recent = replies.slice(-2);
+          card.append(
+            h('details', {class:'annotation-replies-earlier'},
+              h('summary', {class:'muted small'}, `展开更早的 ${earlier.length} 条回复`),
+              h('ul', {class:'annotation-replies'}, earlier.map(renderReply)),
+            ),
+            h('ul', {class:'annotation-replies'}, recent.map(renderReply)),
+          );
+        } else {
+          card.append(h('ul', {class:'annotation-replies'}, replies.map(renderReply)));
+        }
+      }
+
+      const reply = h('textarea', {
+        'aria-label': ann.kind === 'agent_question' ? '回答 Agent 问题' : 'Reply',
+        placeholder: ann.kind === 'agent_question' ? '输入回答内容…' : '添加回复…',
+      });
+      const replyFold = h('details', {
+        class:'annotation-reply-fold',
+        open: ann.kind === 'agent_question' && ann.status === 'open' ? true : null,
+      },
+      h('summary', null, ann.kind === 'agent_question' ? '回答 Agent 问题' : '回复'),
+      h('div', {class:'annotation-reply-box'},
+        reply,
+        h('button', {
+          type:'button',
+          class:'btn primary small',
+          onclick: () => act(async () => {
+            await write(`annotations/${ann.id}/reply`, {
+              expectedVersion: ann.version,
+              body: reply.value,
+              ...(ann.kind === 'agent_question' ? {status:'answered'} : {}),
+            });
+            await reload();
+          }, '已发送回复'),
+        }, 'Reply'),
+      ));
+      card.append(replyFold);
+    } else {
+      card.append(actions, locateNote);
+    }
+
+    listWrap.append(card);
+    cardEntries.push({ann, card});
+  }
+  panel.append(listWrap);
+
+  for (const visibility of ['draft','published']) {
+    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnchorRange(root, a.anchor)));
+  }
+  const observer = new MutationObserver(() => {
+    if (!root.isConnected) {
+      abort.abort();
+      floating.remove();
+      composer.remove();
+      observer.disconnect();
+      for (const key of ['active','draft','published','pulse']) highlight(`expnote-ann-${key}`, []);
+    }
+  });
+  observer.observe(document.body, {childList:true, subtree:true});
   return panel;
 }

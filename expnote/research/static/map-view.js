@@ -1,9 +1,41 @@
 import {h,s,clear,chip} from '/research/ui.js';
 
-export const NODE_W=250, NODE_H=100, COL_GAP=130, ROW_GAP=48;
+export const NODE_W=264, NODE_H=104, COL_GAP=136, ROW_GAP=48;
 const states=['open','unconfirmed','supported','ruled','rejected','parked','superseded'];
 const folded=new Set(['rejected','parked','superseded']);
 const enc=encodeURIComponent;
+
+function setClass(el, name, on) {
+  if (!el) return;
+  if (el.classList) { el.classList.toggle(name, Boolean(on)); return; }
+  const parts = new Set((el.getAttribute('class') || '').split(/\s+/).filter(Boolean));
+  if (on) parts.add(name); else parts.delete(name);
+  el.setAttribute('class', [...parts].join(' '));
+}
+
+function wrapStatement(text, maxUnits = 24, maxLines = 3) {
+  const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
+  const lines = [];
+  let line = '', units = 0, idx = 0;
+  for (; idx < chars.length; idx++) {
+    const ch = chars[idx];
+    const w = ch.charCodeAt(0) > 255 ? 1.85 : 1;
+    if (units + w > maxUnits && line) {
+      lines.push(line.trimEnd());
+      if (lines.length === maxLines) break;
+      line = ch === ' ' ? '' : ch;
+      units = ch === ' ' ? 0 : w;
+    } else {
+      line += ch;
+      units += w;
+    }
+  }
+  if (lines.length < maxLines && line) lines.push(line.trimEnd());
+  if (idx < chars.length && lines.length === maxLines) {
+    lines[maxLines - 1] = lines[maxLines - 1].replace(/\s+$/, '').slice(0, -1) + '…';
+  }
+  return lines;
+}
 
 // Kahn traversal; when a cycle stalls traversal, break it at the first input node.
 export function layoutMap(nodes, edges) {
@@ -16,55 +48,392 @@ export function layoutMap(nodes, edges) {
   }
   const rows=new Map();
   return nodes.map(n=>{const layer=layers.get(n.node_id), row=rows.get(layer)||0;rows.set(layer,row+1);
-    return {...n,x:24+layer*(NODE_W+COL_GAP),y:24+row*(NODE_H+ROW_GAP),width:NODE_W,height:NODE_H};});
+    return {...n,x:28+layer*(NODE_W+COL_GAP),y:28+row*(NODE_H+ROW_GAP),width:NODE_W,height:NODE_H};});
 }
 
-export function renderMapView({project,topicId,mapData={},docs=[],write,reload,onCopyMermaid}) {
-  const root=h('div',{class:'map-view'}), controls=h('div',{class:'map-controls'}), canvas=h('div',{class:'map-canvas'}), detail=h('aside',{class:'map-detail','aria-label':'Node details'}), message=h('p',{role:'status'});
-  let all=false, expandedFold=false;
-  const expanded=new Set(), enabled=new Set(states), nodes=mapData.nodes||[], edges=mapData.edges||[];
-  const status=n=>n.status||n.own_status||'open';
-  const count=nodes.filter(n=>folded.has(status(n))).length;
-  const mode=h('button',{class:'btn','aria-pressed':'false',onclick:()=>{all=!all;mode.textContent=all?'Main line':'Show all';mode.setAttribute('aria-pressed',String(all));draw();}},'Show all');
-  const collapse=h('button',{class:'btn map-collapsed','aria-pressed':'false',onclick:()=>{expandedFold=!expandedFold;collapse.setAttribute('aria-pressed',String(expandedFold));draw();}},`${count} rejected / parked / superseded`);
-  controls.append(mode,collapse);
-  for(const st of states)controls.append(h('button',{class:`btn map-filter map-status-${st}`,'aria-pressed':'true',onclick:e=>{enabled.has(st)?enabled.delete(st):enabled.add(st);e.target.setAttribute('aria-pressed',String(enabled.has(st)));draw();}},st));
-  controls.append(h('button',{class:'btn',onclick:async()=>{try{if(onCopyMermaid)await onCopyMermaid(mapData.mermaid||'');else await navigator.clipboard.writeText(mapData.mermaid||'');message.textContent='Mermaid copied.';}catch{message.textContent='Clipboard unavailable. Copy the Mermaid text below.';message.append(h('pre',null,mapData.mermaid||''));}}},'Copy mermaid'));
-  function show(n){
+export function renderMapView({project,topicId,mapData={},docs=[],write,reload,onCopyMermaid,onPeek,onToast,state}) {
+  const mem = state || {};
+  let all = Boolean(mem.all);
+  let expandedFold = Boolean(mem.expandedFold);
+  let selectedId = mem.selectedId || null;
+  let hoveredId = null;
+  const expanded = mem.expanded instanceof Set ? mem.expanded : new Set();
+  const enabled = mem.enabled instanceof Set ? mem.enabled : new Set(states);
+  mem.expanded = expanded;
+  mem.enabled = enabled;
+
+  const root = h('div', {class:'map-view'});
+  const controls = h('div', {class:'map-controls'});
+  const canvas = h('div', {class:'map-canvas'});
+  const detail = h('aside', {class:'map-detail', 'aria-label':'Node details'});
+  const message = h('p', {class:'map-status-note muted small', role:'status'});
+  const nodes = mapData.nodes || [], edges = mapData.edges || [];
+  const status = n => n.status || n.own_status || 'open';
+  const count = nodes.filter(n => folded.has(status(n))).length;
+
+  let naturalW = 640, naturalH = 220;
+  let vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+  let activeSvg = null;
+  const zoomLabel = h('span', {class:'map-zoom-label num'}, '100%');
+
+  function syncViewBox() {
+    if (!activeSvg) return;
+    activeSvg.setAttribute('viewBox', `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
+    const pct = Math.round((naturalW / Math.max(1, vb.w)) * 100);
+    zoomLabel.textContent = `${pct}%`;
+  }
+
+  function resetView() {
+    vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+    syncViewBox();
+  }
+
+  function zoomBy(factor, cxRatio = 0.5, cyRatio = 0.5) {
+    const minW = naturalW * 0.4, maxW = naturalW * 2.2;
+    const nextW = Math.max(minW, Math.min(maxW, vb.w * factor));
+    const scale = nextW / vb.w;
+    const nextH = vb.h * scale;
+    vb.x += (vb.w - nextW) * cxRatio;
+    vb.y += (vb.h - nextH) * cyRatio;
+    vb.w = nextW;
+    vb.h = nextH;
+    syncViewBox();
+  }
+
+  const mode = h('button', {
+    type:'button',
+    class:'btn small map-mode-btn',
+    'aria-pressed': String(all),
+    onclick: () => {
+      all = !all;
+      mem.all = all;
+      mode.textContent = all ? 'Main line' : 'Show all';
+      mode.setAttribute('aria-pressed', String(all));
+      draw();
+    },
+  }, all ? 'Main line' : 'Show all');
+
+  const collapse = h('button', {
+    type:'button',
+    class:'btn small map-collapsed',
+    'aria-pressed': String(expandedFold),
+    onclick: () => {
+      expandedFold = !expandedFold;
+      mem.expandedFold = expandedFold;
+      collapse.setAttribute('aria-pressed', String(expandedFold));
+      draw();
+    },
+  }, `${count} rejected / parked / superseded`);
+
+  const modeGroup = h('div', {class:'map-control-group'}, mode, collapse);
+  const filterGroup = h('div', {class:'map-control-group map-filter-group'});
+  for (const st of states) {
+    const on = enabled.has(st);
+    const btn = h('button', {
+      type:'button',
+      class:`btn small map-filter map-status-${st}`,
+      'aria-pressed': String(on),
+      onclick: () => {
+        enabled.has(st) ? enabled.delete(st) : enabled.add(st);
+        btn.setAttribute('aria-pressed', String(enabled.has(st)));
+        draw();
+      },
+    }, h('span', {class:`map-dot map-status-${st}`, 'aria-hidden':'true'}), st);
+    filterGroup.append(btn);
+  }
+
+  const viewportGroup = h('div', {class:'map-control-group map-viewport-tools'},
+    h('button', {type:'button', class:'btn small', 'aria-label':'Zoom out', title:'Zoom out', onclick: () => zoomBy(1.22)}, '−'),
+    zoomLabel,
+    h('button', {type:'button', class:'btn small', 'aria-label':'Zoom in', title:'Zoom in', onclick: () => zoomBy(0.82)}, '+'),
+    h('button', {type:'button', class:'btn small', title:'Fit graph to view', onclick: resetView}, 'Fit'),
+    h('button', {type:'button', class:'btn small ghost', onclick: async () => {
+      try {
+        if (onCopyMermaid) await onCopyMermaid(mapData.mermaid || '');
+        else await navigator.clipboard.writeText(mapData.mermaid || '');
+        message.textContent = 'Mermaid copied.';
+        onToast?.('Mermaid 已复制');
+      } catch {
+        message.textContent = 'Clipboard unavailable. Copy the Mermaid text below.';
+        message.append(h('pre', null, mapData.mermaid || ''));
+      }
+    }}, 'Copy mermaid'),
+  );
+  controls.append(modeGroup, filterGroup, viewportGroup);
+
+  const nodeEls = new Map();
+  const edgeEls = [];
+
+  function applyFocus() {
+    if (!activeSvg) return;
+    const focusId = hoveredId || selectedId;
+    setClass(activeSvg, 'has-focus', Boolean(focusId));
+    const neighbors = new Set();
+    if (focusId) neighbors.add(focusId);
+    for (const item of edgeEls) {
+      const hit = Boolean(focusId && (item.src === focusId || item.dst === focusId));
+      if (hit) { neighbors.add(item.src); neighbors.add(item.dst); }
+      for (const el of item.els) setClass(el, 'is-neighbor', hit);
+    }
+    for (const [id, el] of nodeEls) {
+      setClass(el, 'is-neighbor', neighbors.has(id));
+      setClass(el, 'is-selected', id === selectedId);
+    }
+  }
+
+  function show(n) {
+    selectedId = n ? n.node_id : null;
+    mem.selectedId = selectedId;
     clear(detail);
-    const reason=n.statusReason, decision=String(reason||'').match(/(\d+)$/);
-    detail.append(h('h3',null,n.node_id),h('p',{class:'discussion-verbatim'},n.statement),chip(n.kind),chip(status(n)),h('p',null,reason||'Own status',decision?h('a',{href:`#/p/${enc(project)}/decision/${Number(decision[1])}`},` Decision #${Number(decision[1])}`):null));
-    detail.append(h('h4',null,'Evidence'),h('ul',null,(n.evidence||[]).map(e=>{const doc=docs.find(d=>Number(d.seq)===Number(e.seq));const seqLabel=String(e.seq).padStart(2,'0');const label=e.section?`${seqLabel} §${e.section}`:seqLabel;const href=`#/p/${enc(project)}/discuss-doc/${enc(doc?.doc_id||'')}${e.section?`?section=${enc(e.section)}`:''}`;return h('li',null,doc?h('a',{href},label):label);})),h('h4',null,'Change history'),h('ul',null,(mapData.changes||[]).filter(c=>c.target===n.node_id||c.target?.split(':').includes(n.node_id)).map(c=>h('li',null,`Round ${c.round_no}: ${c.op} · ${c.actor||c.actor_type||''}`))));
-    if(nodes.some(child=>child.parent_node===n.node_id))detail.append(h('button',{class:'btn',onclick:()=>{expanded.has(n.node_id)?expanded.delete(n.node_id):expanded.add(n.node_id);draw();}},expanded.has(n.node_id)?'Collapse children':'Expand children'));
-    const error=h('p',{role:'alert'});
-    function form(title,fields,action){
-      const inputs=Object.entries(fields).map(([name,type])=>[name,type==='select'?h('select',{name,'aria-label':name},['ruled','rejected','parked'].map(v=>h('option',{value:v},v))):h(type,{name,'aria-label':name,required:true})]);
-      return h('form',{class:'map-node-form',onsubmit:async e=>{e.preventDefault();try{error.textContent='';await write(`topics/${enc(topicId)}/map/${enc(n.node_id)}/${action}`,Object.fromEntries(inputs.map(([key,input])=>[key,input.value||(key==='effect'?'ruled':'')])));await reload?.();}catch(err){error.textContent=err.message||String(err);}}},h('h4',null,title),inputs.map(([name,input])=>h('label',null,name,input)),h('button',{class:'btn primary',type:'submit'},title));
+    applyFocus();
+    if (!n) return;
+    const st = status(n);
+    const reason = n.statusReason;
+    const decision = String(reason || '').match(/(\d+)$/);
+    const closeBtn = h('button', {
+      type:'button',
+      class:'btn small ghost map-detail-close',
+      'aria-label':'Close node details',
+      onclick: () => show(null),
+    }, '×');
+
+    const head = h('header', {class:'map-detail-head'},
+      h('div', {class:'map-detail-title'},
+        h('h3', {class:'num'}, n.node_id),
+        chip(n.kind),
+        chip(st, st === 'ruled' || st === 'supported' ? 'ok' : st === 'rejected' ? 'bad' : st === 'unconfirmed' || st === 'parked' ? 'warn' : st === 'open' ? 'info' : 'muted'),
+      ),
+      closeBtn,
+    );
+
+    const decisionLink = decision
+      ? h('a', {
+          class:'chip',
+          href: `#/p/${enc(project)}/decision/${Number(decision[1])}`,
+          onclick: onPeek ? e => { e.preventDefault(); onPeek({kind:'decision', number:Number(decision[1]), label:`Decision #${Number(decision[1])}`}); } : null,
+        }, `Decision #${Number(decision[1])}`)
+      : null;
+
+    const statusLine = h('p', {class:'map-detail-reason muted small'},
+      reason || 'Own status',
+      decisionLink ? ' · ' : null,
+      decisionLink,
+    );
+
+    const childrenCount = nodes.filter(child => child.parent_node === n.node_id).length;
+    const childBtn = childrenCount
+      ? h('button', {
+          type:'button',
+          class:'btn small',
+          onclick: () => {
+            expanded.has(n.node_id) ? expanded.delete(n.node_id) : expanded.add(n.node_id);
+            draw();
+            show(n);
+          },
+        }, expanded.has(n.node_id) ? 'Collapse children' : 'Expand children')
+      : null;
+
+    const evidenceItems = (n.evidence || []).map(ev => {
+      const doc = docs.find(d => Number(d.seq) === Number(ev.seq));
+      const seqLabel = String(ev.seq).padStart(2, '0');
+      const label = ev.section ? `${seqLabel} §${ev.section}` : seqLabel;
+      const href = `#/p/${enc(project)}/discuss-doc/${enc(doc?.doc_id || '')}${ev.section ? `?section=${enc(ev.section)}` : ''}`;
+      if (!doc) return h('li', null, chip(label));
+      return h('li', null,
+        h('a', {
+          class:'chip map-evidence-chip',
+          href,
+          onclick: onPeek ? e => {
+            e.preventDefault();
+            onPeek({kind:'doc', docId:doc.doc_id, section:ev.section || '', label, href});
+          } : null,
+        }, label),
+      );
+    });
+
+    const historyItems = (mapData.changes || [])
+      .filter(c => c.target === n.node_id || c.target?.split(':').includes(n.node_id))
+      .map(c => h('li', null, `Round ${c.round_no}: ${c.op} · ${c.actor || c.actor_type || ''}`));
+
+    const error = h('p', {class:'map-form-error', role:'alert'});
+
+    function foldForm(title, fields, action, openByDefault = false) {
+      const inputs = Object.entries(fields).map(([name, type]) => [
+        name,
+        type === 'select'
+          ? h('select', {name, 'aria-label':name}, ['ruled', 'rejected', 'parked'].map(v => h('option', {value:v}, v)))
+          : h(type, {name, 'aria-label':name, required:true, placeholder:`Enter ${name}…`}),
+      ]);
+      const formEl = h('form', {
+        class:'map-node-form',
+        onsubmit: async e => {
+          e.preventDefault();
+          try {
+            error.textContent = '';
+            const payload = Object.fromEntries(inputs.map(([key, input]) => [key, input.value || (key === 'effect' ? 'ruled' : '')]));
+            await write(`topics/${enc(topicId)}/map/${enc(n.node_id)}/${action}`, payload);
+            onToast?.(action === 'rule' ? `已对 ${n.node_id} 记录裁定` : `已评论节点 ${n.node_id}`);
+            await reload?.();
+          } catch (err) {
+            error.textContent = err.message || String(err);
+          }
+        },
+      },
+      inputs.map(([name, input]) => h('label', {class:'field'}, h('span', null, name), input)),
+      h('button', {class:'btn primary small', type:'submit'}, title));
+      return h('details', {class:'map-form-fold', open: openByDefault ? true : null},
+        h('summary', null, title),
+        formEl,
+      );
     }
-    detail.append(form('Comment on this node',{body:'textarea'},'comment'),form('Rule on this node',{effect:'select',title:'input',decided:'textarea',reason:'textarea'},'rule'),error);
+
+    detail.append(
+      head,
+      h('p', {class:'discussion-verbatim map-detail-statement'}, n.statement),
+      statusLine,
+      childBtn ? h('div', {class:'map-detail-actions'}, childBtn) : null,
+      h('div', {class:'map-detail-block'},
+        h('h4', null, 'Evidence'),
+        evidenceItems.length ? h('ul', {class:'chips map-evidence-list'}, evidenceItems) : h('p', {class:'muted small'}, '无关联证据引用。'),
+      ),
+      h('details', {class:'map-form-fold', open: historyItems.length && historyItems.length <= 4 ? true : null},
+        h('summary', null, `Change history (${historyItems.length})`),
+        historyItems.length ? h('ul', {class:'map-history-list'}, historyItems) : h('p', {class:'muted small'}, '尚无变更记录。'),
+      ),
+      foldForm('Comment on this node', {body:'textarea'}, 'comment', false),
+      foldForm('Rule on this node', {effect:'select', title:'input', decided:'textarea', reason:'textarea'}, 'rule', false),
+      error,
+    );
   }
-  function draw(){
+
+  function draw() {
     clear(canvas);
-    const visible=nodes.filter(n=>enabled.has(status(n))&&(all||((!folded.has(status(n))||expandedFold)&&(!n.parent_node?!!n.main_line:expanded.has(n.parent_node)))));
-    const layout=layoutMap(visible,edges), byId=new Map(layout.map(n=>[n.node_id,n]));
-    const width=Math.max(600,...layout.map(n=>n.x+NODE_W+24)), height=Math.max(180,...layout.map(n=>n.y+NODE_H+24));
-    const svg=s('svg',{class:'map-svg',width,height,viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'Main-Line Map'});
-    for(const e of edges){const a=byId.get(e.src),b=byId.get(e.dst);if(!a||!b||e.removed_round!=null)continue;
-      const x=a.x+NODE_W,y=a.y+NODE_H/2,tx=b.x,ty=b.y+NODE_H/2,m=(x+tx)/2;
-      const t=y===ty?0.5:0.32, u=1-t;
-      const lx=u*u*u*x+3*u*u*t*m+3*u*t*t*m+t*t*t*tx, ly=y+(3*t*t-2*t*t*t)*(ty-y)-8;
-      svg.append(s('path',{class:'map-edge',d:`M ${x} ${y} C ${m} ${y}, ${m} ${ty}, ${tx} ${ty}`}),s('path',{class:'map-arrow',d:`M ${tx-8} ${ty-5} L ${tx} ${ty} L ${tx-8} ${ty+5}`}),s('text',{class:'map-edge-label',x:lx,y:ly},e.rel));
+    nodeEls.clear();
+    edgeEls.length = 0;
+    const visible = nodes.filter(n => enabled.has(status(n)) && (all || ((!folded.has(status(n)) || expandedFold) && (!n.parent_node ? !!n.main_line : expanded.has(n.parent_node)))));
+    const layout = layoutMap(visible, edges), byId = new Map(layout.map(n => [n.node_id, n]));
+    naturalW = Math.max(640, ...layout.map(n => n.x + NODE_W + 28));
+    naturalH = Math.max(220, ...layout.map(n => n.y + NODE_H + 28));
+    vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+
+    const svg = s('svg', {
+      class:'map-svg',
+      width: naturalW,
+      height: naturalH,
+      viewBox: `0 0 ${naturalW} ${naturalH}`,
+      role:'group',
+      'aria-label':'Main-Line Map',
+    });
+    activeSvg = svg;
+
+    for (const e of edges) {
+      const a = byId.get(e.src), b = byId.get(e.dst);
+      if (!a || !b || e.removed_round != null) continue;
+      const x = a.x + NODE_W, y = a.y + NODE_H / 2, tx = b.x, ty = b.y + NODE_H / 2, m = (x + tx) / 2;
+      const t = y === ty ? 0.5 : 0.34, u = 1 - t;
+      const lx = u * u * u * x + 3 * u * u * t * m + 3 * u * t * t * m + t * t * t * tx;
+      const ly = y + (3 * t * t - 2 * t * t * t) * (ty - y) - 9;
+      const pathEl = s('path', {class:`map-edge map-rel-${e.rel}`, d:`M ${x} ${y} C ${m} ${y}, ${m} ${ty}, ${tx} ${ty}`});
+      const arrowEl = s('path', {class:'map-arrow', d:`M ${tx - 8} ${ty - 5} L ${tx} ${ty} L ${tx - 8} ${ty + 5}`});
+      const labelEl = s('text', {class:'map-edge-label', x:lx, y:ly}, e.rel);
+      svg.append(pathEl, arrowEl, labelEl);
+      edgeEls.push({src:e.src, dst:e.dst, els:[pathEl, arrowEl, labelEl]});
     }
-    for(const n of layout){const group=s('g',{class:`map-node map-status-${status(n)}`,tabindex:0,role:'button','aria-label':`${n.node_id}: ${n.statement}`,'data-node-id':n.node_id});
-      group.addEventListener('click',()=>show(n));group.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();show(n);}});
-      group.append(s('rect',{x:n.x,y:n.y,width:NODE_W,height:NODE_H,rx:8}),s('title',null,n.statement),s('text',{x:n.x+14,y:n.y+23},`${n.node_id} · ${n.kind} · ${status(n)}`));
-      const text=s('text',{x:n.x+14,y:n.y+48});
-      const words=Array.from(n.statement||'');for(let i=0;i<3&&i*18<words.length;i++)text.append(s('tspan',{x:n.x+14,dy:i?18:0},words.slice(i*18,(i+1)*18).join('')+(i===2&&words.length>54?'…':'')));
-      group.append(text);svg.append(group);
+
+    for (const n of layout) {
+      const st = status(n);
+      const group = s('g', {
+        class:`map-node map-status-${st}`,
+        tabindex: 0,
+        role:'button',
+        'aria-label':`${n.node_id}: ${n.statement}`,
+        'data-node-id': n.node_id,
+      });
+      group.addEventListener('click', () => show(n));
+      group.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(n); } });
+      group.addEventListener('pointerenter', () => { hoveredId = n.node_id; applyFocus(); });
+      group.addEventListener('pointerleave', () => { if (hoveredId === n.node_id) { hoveredId = null; applyFocus(); } });
+
+      // Single <rect> per node keeps SVG geometry clean and box-checkable.
+      group.append(
+        s('rect', {class:'map-node-card', x:n.x, y:n.y, width:NODE_W, height:NODE_H, rx:10}),
+        s('line', {class:'map-node-accent', x1:n.x + 2, y1:n.y + 8, x2:n.x + 2, y2:n.y + NODE_H - 8}),
+        s('title', null, n.statement),
+        s('text', {class:'map-node-meta', x:n.x + 14, y:n.y + 23}, `${n.node_id} · ${n.kind} · ${st}`),
+      );
+      const bodyText = s('text', {class:'map-node-body', x:n.x + 14, y:n.y + 46});
+      const lines = wrapStatement(n.statement, 24, 3);
+      for (let i = 0; i < lines.length; i++) {
+        bodyText.append(s('tspan', {x:n.x + 14, dy: i ? 18 : 0}, lines[i]));
+      }
+      group.append(bodyText);
+
+      const childCount = nodes.filter(c => c.parent_node === n.node_id).length;
+      if (childCount > 0) {
+        const isExp = expanded.has(n.node_id);
+        const badge = s('g', {
+          class:'map-child-badge',
+          role:'button',
+          'aria-label': isExp ? `Collapse ${childCount} children` : `Expand ${childCount} children`,
+        },
+        s('circle', {cx:n.x + NODE_W - 18, cy:n.y + 18, r:11}),
+        s('text', {x:n.x + NODE_W - 18, y:n.y + 22}, isExp ? `−${childCount}` : `+${childCount}`));
+        badge.addEventListener('click', e => {
+          e.stopPropagation?.();
+          expanded.has(n.node_id) ? expanded.delete(n.node_id) : expanded.add(n.node_id);
+          draw();
+          if (selectedId === n.node_id) show(n);
+        });
+        group.append(badge);
+      }
+      svg.append(group);
+      nodeEls.set(n.node_id, group);
     }
+
+    // Pure-SVG drag pan and ctrl/meta wheel zoom (zero inline styles).
+    let panning = false, startX = 0, startY = 0, origX = 0, origY = 0;
+    svg.addEventListener('pointerdown', e => {
+      if (e.target && e.target !== svg) return;
+      panning = true;
+      startX = e.clientX || 0;
+      startY = e.clientY || 0;
+      origX = vb.x;
+      origY = vb.y;
+      setClass(canvas, 'is-panning', true);
+    });
+    svg.addEventListener('pointermove', e => {
+      if (!panning) return;
+      const rect = svg.getBoundingClientRect?.();
+      const scaleX = rect && rect.width ? vb.w / rect.width : 1;
+      const scaleY = rect && rect.height ? vb.h / rect.height : 1;
+      vb.x = origX - ((e.clientX || 0) - startX) * scaleX;
+      vb.y = origY - ((e.clientY || 0) - startY) * scaleY;
+      syncViewBox();
+    });
+    const endPan = () => { panning = false; setClass(canvas, 'is-panning', false); };
+    svg.addEventListener('pointerup', endPan);
+    svg.addEventListener('pointerleave', endPan);
+    svg.addEventListener('wheel', e => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect?.();
+      const rx = rect && rect.width ? Math.max(0, Math.min(1, ((e.clientX || 0) - rect.left) / rect.width)) : 0.5;
+      const ry = rect && rect.height ? Math.max(0, Math.min(1, ((e.clientY || 0) - rect.top) / rect.height)) : 0.5;
+      zoomBy((e.deltaY || 0) > 0 ? 1.12 : 0.89, rx, ry);
+    });
+
     canvas.append(svg);
+    syncViewBox();
+    applyFocus();
   }
-  root.append(controls,message,h('div',{class:'map-workspace'},canvas,detail));draw();return root;
+
+  root.append(controls, message, h('div', {class:'map-workspace'}, canvas, detail));
+  draw();
+  if (selectedId) {
+    const existing = nodes.find(n => n.node_id === selectedId);
+    if (existing) show(existing);
+  }
+  return root;
 }
 
 export function renderMapDiff(changes=[]) {

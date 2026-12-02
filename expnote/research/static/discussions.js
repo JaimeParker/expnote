@@ -1,55 +1,681 @@
 import {renderMapView,renderMapDiff} from '/research/map-view.js';
-import {h,prose,clear,chip,pageHead,panel,table,emptyState} from '/research/ui.js';
-import {replyRefs} from '/research/annotator.js';
-import {annotate} from '/research/annotator.js';
+import {h,prose,clear,chip,pageHead,panel,table,emptyState,store,icon} from '/research/ui.js';
+import {toast} from '/research/actions.js';
+import {replyRefs,annotate} from '/research/annotator.js';
 import {diffView} from '/research/diff-view.js';
+
 const enc=encodeURIComponent;
 export const discussionHref=(p,kind='',id='',query='')=>`#/p/${enc(p)}/${kind||'discussions'}${id?'/'+enc(id):''}${query}`;
-const status=value=>chip(value,value==='open'?'info':value==='settled'?'ok':'muted');
+const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
+
+function setHidden(el, hide) {
+  if (!el) return;
+  el.hidden = Boolean(hide);
+  if (hide) el.setAttribute('hidden', '');
+  else el.removeAttribute('hidden');
+}
+function setClass(el, name, on) {
+  if (!el) return;
+  if (el.classList) { el.classList.toggle(name, Boolean(on)); return; }
+  const parts = new Set((el.getAttribute('class') || '').split(/\s+/).filter(Boolean));
+  if (on) parts.add(name); else parts.delete(name);
+  el.setAttribute('class', [...parts].join(' '));
+}
+function notify(msg, opts) {
+  try { toast(msg, opts); } catch { /* headless test shim */ }
+}
+
 export async function discussionsPage(ctx) {
   const base=`/projects/${enc(ctx.project)}/discussions`, node=h('div',{class:'discussion-page'}), url=(kind,id,q='')=>discussionHref(ctx.project,kind,id,q);
   const crumbs=[{label:'Discussions',href:url()}];
   const docLink=doc=>h('a',{href:url('discuss-doc',doc.doc_id)},doc.title);
-  const write=async(path,body,method='POST')=>{const response=await fetch('/api/research'+base+'/'+path,{method,headers:{'Content-Type':'application/json','X-Expnote-Token':document.querySelector('meta[name="expnote-token"]')?.content || document.querySelector('meta[name="expnote-write-token"]')?.content || ''},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw new Error(result.error?.message||'Write failed');return result;};
+  const write=async(path,body,method='POST')=>{
+    const response=await fetch('/api/research'+base+'/'+path,{
+      method,
+      headers:{
+        'Content-Type':'application/json',
+        'X-Expnote-Token':document.querySelector('meta[name="expnote-token"]')?.content || document.querySelector('meta[name="expnote-write-token"]')?.content || '',
+      },
+      body:JSON.stringify(body),
+    });
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error?.message||'Write failed');
+    return result;
+  };
+
   if(ctx.kind==='round') {
-    const d=(await ctx.api(base+'/rounds/'+enc(ctx.arg))).data;
-    const summaries=d.docs.filter(x=>x.doc_kind==='summary'), reports=d.docs.filter(x=>x.doc_kind==='report'), notes=d.docs.filter(x=>x.doc_kind==='note');
-    node.append(pageHead({crumbs:[...crumbs,{label:ctx.arg}],title:d.title,chips:[status(d.status)],meta:[chip(`Summary v${summaries[0]?.current_version_seq||'—'}`),chip(`${reports.length} reports`),chip(`${d.annotations.filter(a=>a.status==='open').length} open annotations`),chip(`${d.linked_decisions.length} linked decisions`)]}));
-    const jump=a=>a.doc_id?url('discuss-doc',a.doc_id,`?v=${a.version_seq}&ann=${a.id}`):url('discuss',ctx.arg);
-    const error=h('p',{role:'alert'});
-    const act=async(path,body)=>{try{await write(path,body);window.location.reload();}catch(e){error.textContent=e.message;}};
-    if(d.unconfirmed?.length)node.append(panel('Confirm what was recorded as your words',h('div',null,
-      h('button',{class:'btn primary',onclick:()=>act(`topics/${enc(ctx.arg)}/confirm-all`,{expectedTargets:d.unconfirmed.map(a=>a.target)})},'确认全部 (Confirm all)'),
-      d.unconfirmed.map(a=>{const replacement=h('textarea',{'aria-label':`Correct ${a.target}`});return h('article',{class:'annotation-card'},chip(a.id||a.target),h('p',{class:'discussion-verbatim'},a.body),
-        h('button',{class:'btn',onclick:()=>act('confirmations',{target:a.target,state:'confirmed'})},'确认'),
-        h('details',null,h('summary',null,'更正 (Correct)'),replacement,h('button',{class:'btn',onclick:()=>act('confirmations',{target:a.target,state:'corrected',replacement:replacement.value})},'保存更正')));})),{count:d.unconfirmed.length}));
-    const ruling=r=>h('article',{class:'discuss-ruling'},h('a',{href:`#/p/${enc(ctx.project)}/decision/${r.number}`},r.title?`${r.id} · ${r.title}`:r.id),h('p',{class:'discussion-verbatim'},r.decided),
-      r.predecessors?.length?h('details',null,h('summary',null,`replaces ${r.predecessors.map(p=>p.id).join(', ')}`),r.predecessors.map(ruling)):null);
-    node.append(panel('Current Rulings',d.rulings?.length?h('div',null,d.rulings.map(ruling)):emptyState('尚无已确认裁定。'),{count:d.rulings?.length||0}));
-    node.append(panel('Main-Line Map',renderMapView({project:ctx.project,topicId:ctx.arg,mapData:d.map||{},docs:d.docs,write,reload:()=>window.location.reload()})));
-    const groups=new Map();
-    for(const a of d.open_feedback||[]){const key=a.doc_id||a.target; if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
-    node.append(panel('Open Feedback',h('div',null,[...groups].map(([key,items])=>h('section',null,h('h3',null,d.docs.find(doc=>doc.doc_id===key)?.title||key),
-      [...new Set(items.map(a=>a.status))].map(st=>h('div',null,h('h4',null,status(st)),items.filter(a=>a.status===st).map(a=>h('article',{class:'annotation-card',id:a.id},h('a',{href:jump(a)},a.id),a.carried_from_version?chip(`carried from v${a.carried_from_version}`):null,h('p',{class:'discussion-verbatim'},a.body)))))))),{count:d.open_feedback?.length||0}));
-    node.append(panel('Rounds Timeline',h('div',{class:'discuss-timeline'},(d.rounds||[]).map(r=>h('section',{class:'panel'},h('h3',null,`#${r.round_no} `,chip(r.mode),status(r.status)),h('p',{class:'meta-line'},r.opened_at||'', ' · ',r.closed_at||''),h('p',null,r.close_note||''),renderMapDiff(r.map_diff),
-      (r.docs||[]).map(doc=>h('div',{class:doc.doc_kind==='summary'?'discuss-summary-card':doc.doc_kind==='note'?'discuss-note-card':'discuss-report'},chip(doc.doc_kind),docLink(doc))),
-      (r.replies||[]).map(reply=>h('article',null,h('p',{class:'discussion-verbatim'},reply.body),replyRefs(reply,ctx.project,d.docs))), (r.rulings||[]).map(ruling))))));
-    const results=h('div',{'aria-live':'polite'}), search=h('input',{type:'search','aria-label':'Find in topic'}), versions=h('input',{type:'checkbox','aria-label':'Include old versions'});let generation=0;
-    const find=async()=>{const current=++generation;try{const data=(await ctx.api(base+`/topics/${enc(ctx.arg)}/find`,{q:search.value,versions:versions.checked?'1':'0'})).data;if(current!==generation)return;clear(results);for(const hit of data.hits){const doc=d.docs.find(doc=>doc.file_key===hit.path);results.append(h('article',null,chip(hit.type),hit.status?status(hit.status):null,h('a',{href:doc?url('discuss-doc',doc.doc_id):url('discuss',ctx.arg)},hit.sectionPath?.join(' / ')||hit.type),h('p',{class:'discussion-verbatim'},hit.excerpt)));}}catch(e){results.textContent=e.message;}};
-    node.append(panel('Find Box',h('div',{class:'discuss-topic-form'},search,h('label',null,versions,' Include old versions'),h('button',{class:'btn',onclick:find},'Find'),results)));
-    const body=h('textarea',{'aria-label':'Comment on the topic'}), kind=h('select',{'aria-label':'Comment kind'},h('option',{value:'comment'},'comment'),h('option',{value:'approval'},'approval'));
-    node.append(panel('Comment on the topic',h('div',{class:'discuss-topic-form'},body,kind,h('button',{class:'btn primary',onclick:()=>act(`topics/${enc(ctx.arg)}/comments`,{body:body.value,kind:kind.value||'comment'})},'Publish'),error)));
-    const questions=d.annotations.filter(a=>a.kind==='agent_question'&&a.status==='open');
-    if(questions.length)node.append(panel('Agent Questions · 待你回答的问题',h('ol',{class:'discuss-questions'},questions.map(a=>h('li',null,h('div',{class:'chips'},chip(a.id),chip(`v${a.version_seq}`)),a.anchor?.exact?h('blockquote',null,a.anchor.exact):null,h('p',{class:'discussion-verbatim'},a.body),h('a',{href:url('discuss-doc',a.doc_id,`?v=${a.version_seq}&ann=${a.id}`)},'前往回答 →')))),{className:'discussion-alert',count:questions.length}));
-    node.append(h('section',{class:'discuss-summaries'},summaries.length?summaries.map(doc=>h('article',{class:'panel discuss-summary-card'},h('header',{class:'panel-head'},h('span',{class:'discuss-eyebrow'},'ACTIVE SUMMARY'),chip(`v${doc.current_version_seq}`,'info')),h('div',{class:'panel-body'},h('h2',null,docLink(doc)),h('p',{class:'meta-line'},provenance(doc)),h('div',{class:'actions'},h('a',{class:'btn primary',href:url('discuss-doc',doc.doc_id)},'阅读与批注'),h('a',{class:'btn',href:url('discuss-doc',doc.doc_id,`?v=${doc.current_version_seq}&diff=1`)},'对比版本 Diff'))))):panel('Active Summary',emptyState('尚无 Summary。'))));
-    node.append(panel('Reports',table(['#','Report Title','Version','Model / Author','Dispatcher','Updated / Action'],reports.map((doc,i)=>[String(i+1).padStart(2,'0'),docLink(doc),chip(`v${doc.current_version_seq}`),doc.provenance?.author_model||doc.provenance?.author_type||'—',doc.provenance?.dispatcher||'—',h('div',null,h('span',{class:'muted small'},doc.provenance?.created_at||''),' ',h('a',{href:url('discuss-doc',doc.doc_id)},'阅读 →'))]),{className:'discuss-reports-table',empty:'尚无 Reports。'}),{count:reports.length}));
-    node.append(panel('Notes',notes.length?h('div',{class:'discuss-notes-grid'},notes.map(doc=>h('article',{class:'discuss-note-card'},chip('NOTE'),h('h3',null,docLink(doc)),h('p',{class:'meta-line'},chip(`v${doc.current_version_seq}`),provenance(doc))))):emptyState('尚无 Notes。'),{count:notes.length}));
-    const summary=h('textarea',{'aria-label':'Approval summary',placeholder:'记录本轮批准结论…'}), err=h('p',{role:'alert'});
-    const approvalForm=h('div',{class:'discuss-approval-form'},summary,h('button',{class:'btn primary',onclick:async()=>{try{err.textContent='';await write(`rounds/${enc(ctx.arg)}/approve`,{summary:summary.value});window.location.reload();}catch(e){err.textContent=e.message||String(e);}}},'批准本轮'),err);
-    node.append(h('div',{class:'discuss-round-panels'},panel('Methodology Decisions',d.linked_decisions.length?h('ul',{class:'discuss-decisions'},d.linked_decisions.map(([scope,n])=>h('li',null,chip(scope),h('a',{href:`#/p/${enc(ctx.project)}/decision/${n}`},`#${n}`)))):emptyState('尚无关联 Decision。')),panel('Round Approvals',h('div',null,d.approvals.length?h('ol',{class:'discuss-approvals'},d.approvals.map(a=>h('li',null,h('strong',null,a.approved_by),h('time',{class:'muted small'},a.created_at),h('p',{class:'discussion-verbatim'},a.summary)))):emptyState('尚无批准记录。'),approvalForm))));
+    const tabKey = `discuss.tab.${ctx.project}.${ctx.arg}`;
+    const validTabs = ['overview','map','rounds','feedback'];
+    const initialTab = validTabs.includes(ctx.params?.get('tab'))
+      ? ctx.params.get('tab')
+      : (validTabs.includes(store.get(tabKey, null)) ? store.get(tabKey, null) : 'overview');
+    const uiState = {
+      tab: initialTab,
+      feedbackFilter: 'all',
+      mapState: {},
+      peek: null,
+      triageIdx: -1,
+    };
+    let renderGen = 0;
+    let peekGen = 0;
+    const abort = new AbortController();
+    let searchInputRef = null;
+    let activeTabSetter = null;
+    let closePeekRef = null;
+    let triageItems = [];
+
+    function visibleTriage() {
+      return triageItems.filter(it => it.tab === uiState.tab && !it.el.hidden);
+    }
+
+    function setTriageIndex(next) {
+      const list = visibleTriage();
+      if (!list.length) return;
+      const idx = ((next % list.length) + list.length) % list.length;
+      uiState.triageIdx = idx;
+      for (const item of triageItems) setClass(item.el, 'is-active-triage', false);
+      setClass(list[idx].el, 'is-active-triage', true);
+      list[idx].el.scrollIntoView?.({behavior:'smooth', block:'nearest'});
+    }
+
+    async function renderTopic(silent = false) {
+      const token = ++renderGen;
+      const savedScroll = silent ? (window.scrollY || 0) : 0;
+      const d = (await ctx.api(base + '/rounds/' + enc(ctx.arg))).data;
+      if (token !== renderGen) return;
+      clear(node);
+      triageItems = [];
+
+      const summaries = (d.docs || []).filter(x => x.doc_kind === 'summary');
+      const reports = (d.docs || []).filter(x => x.doc_kind === 'report');
+      const notes = (d.docs || []).filter(x => x.doc_kind === 'note');
+      const openRound = (d.rounds || []).find(r => r.status === 'open');
+      const unconfirmed = d.unconfirmed || [];
+      const openFeedback = d.open_feedback || [];
+      const rulings = d.rulings || [];
+      const questions = (d.annotations || []).filter(a => a.kind === 'agent_question' && a.status === 'open');
+      const mapNodes = d.map?.nodes || [];
+      const jump = a => a.doc_id ? url('discuss-doc', a.doc_id, `?v=${a.version_seq}&ann=${a.id}`) : url('discuss', ctx.arg);
+
+      const error = h('p', {class:'discuss-inline-error', role:'alert'});
+      const act = async (path, body, okMsg) => {
+        try {
+          error.textContent = '';
+          await write(path, body);
+          if (okMsg) notify(okMsg);
+          await renderTopic(true);
+        } catch (e) {
+          error.textContent = e.message || String(e);
+          notify(e.message || String(e), {tone:'bad'});
+        }
+      };
+
+      // ---- Trailing Side-Peek Drawer (on-demand preview without leaving Topic / Map) ----
+      const peekBody = h('div', {class:'discuss-peek-body'});
+      const peekTitle = h('h3', {class:'discuss-peek-title'}, '');
+      const peekOpenLink = h('a', {class:'btn small ghost', href:'#'}, '全屏打开 ↗');
+      const peekCloseBtn = h('button', {
+        type:'button',
+        class:'btn small ghost',
+        'aria-label':'Close preview',
+        onclick: () => closePeek(),
+      }, '×');
+      const peekDrawer = h('aside', {class:'discuss-peek panel', 'aria-label':'Side preview', hidden:true},
+        h('header', {class:'discuss-peek-head'}, peekTitle, h('div', {class:'discuss-peek-actions'}, peekOpenLink, peekCloseBtn)),
+        peekBody,
+      );
+      setHidden(peekDrawer, true);
+      const workbenchBody = h('div', {class:'discuss-workbench-body'});
+
+      function closePeek() {
+        uiState.peek = null;
+        setHidden(peekDrawer, true);
+        setClass(workbenchBody, 'has-peek', false);
+      }
+      closePeekRef = closePeek;
+
+      async function openPeek(req) {
+        uiState.peek = req;
+        const myPeek = ++peekGen;
+        setHidden(peekDrawer, false);
+        setClass(workbenchBody, 'has-peek', true);
+        peekTitle.textContent = req.label || 'Preview';
+        peekOpenLink.setAttribute('href', req.href || '#');
+        clear(peekBody);
+        peekBody.append(h('p', {class:'muted small'}, '正在加载预览…'));
+        try {
+          if (req.kind === 'doc') {
+            const q = req.version ? {version: String(req.version)} : {};
+            const docData = (await ctx.api(base + '/docs/' + enc(req.docId), q)).data;
+            if (myPeek !== peekGen) return;
+            clear(peekBody);
+            peekTitle.textContent = `${docData.title} · v${docData.versionSeq}`;
+            peekOpenLink.setAttribute('href', req.href || url('discuss-doc', docData.doc_id, req.section ? `?section=${enc(req.section)}` : ''));
+            const content = prose(docData.html || '', 'discuss-peek-prose');
+            peekBody.append(
+              h('p', {class:'meta-line small'}, provenance(docData)),
+              content,
+            );
+            if (req.section && content.querySelectorAll) {
+              const headings = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+              const match = headings.find(el => el.textContent.trim().startsWith(req.section) || el.textContent.includes(req.section));
+              match?.scrollIntoView?.({behavior:'smooth', block:'start'});
+            }
+          } else if (req.kind === 'decision') {
+            const href = `#/p/${enc(ctx.project)}/decision/${req.number}`;
+            peekOpenLink.setAttribute('href', href);
+            const local = rulings.find(r => Number(r.number) === Number(req.number));
+            let dec = local;
+            if (!dec) {
+              try {
+                const res = await ctx.api(`/projects/${enc(ctx.project)}/decisions/${req.number}`);
+                dec = res.data?.decision || res.data;
+              } catch { /* fall back */ }
+            }
+            if (myPeek !== peekGen) return;
+            clear(peekBody);
+            if (!dec) {
+              peekBody.append(emptyState(`未找到 Decision #${req.number}。`));
+              return;
+            }
+            peekTitle.textContent = `${dec.id || `#${dec.number}`} · ${dec.title || ''}`;
+            peekBody.append(
+              h('div', {class:'chips'}, status(dec.status || 'confirmed'), dec.layer ? chip(dec.layer) : null, dec.date ? chip(dec.date) : null),
+              h('h4', null, '裁定内容'),
+              h('p', {class:'discussion-verbatim'}, dec.decided || ''),
+              dec.reason ? h('div', null, h('h4', null, '依据'), h('p', {class:'discussion-verbatim muted'}, dec.reason)) : null,
+              dec.authorization ? h('div', null, h('h4', null, '用户授权原文'), h('blockquote', {class:'discussion-verbatim'}, dec.authorization)) : null,
+            );
+          }
+        } catch (err) {
+          if (myPeek !== peekGen) return;
+          clear(peekBody);
+          peekBody.append(h('p', {role:'alert'}, err.message || '预览加载失败'));
+        }
+      }
+
+      // ---- Shared renderers ----
+      const rulingCard = r => h('article', {class:'discuss-ruling'},
+        h('div', {class:'discuss-ruling-head'},
+          h('a', {
+            class:'discuss-ruling-link',
+            href:`#/p/${enc(ctx.project)}/decision/${r.number}`,
+            onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:r.number, label:r.id, href:`#/p/${enc(ctx.project)}/decision/${r.number}`}); },
+          }, r.title ? `${r.id} · ${r.title}` : r.id),
+          h('a', {class:'btn small ghost', href:`#/p/${enc(ctx.project)}/decision/${r.number}`}, '详情 →'),
+        ),
+        h('p', {class:'discussion-verbatim'}, r.decided),
+        r.predecessors?.length
+          ? h('details', {class:'discuss-predecessors'},
+              h('summary', null, `replaces ${r.predecessors.map(p => p.id).join(', ')}`),
+              r.predecessors.map(rulingCard),
+            )
+          : null,
+      );
+
+      // ---- Tab 1: Overview (Triage Queue + Agent Questions + Rulings + Active Summary + Quick Find/Comment) ----
+      const overviewTab = h('div', {class:'discuss-tab-panel', 'data-tab':'overview'});
+
+      if (unconfirmed.length) {
+        const queueList = h('div', {class:'discuss-confirm-list'},
+          unconfirmed.map(a => {
+            const replacement = h('textarea', {'aria-label':`Correct ${a.target}`, placeholder:'输入你的原话或更正内容…'});
+            const confirmFn = () => act('confirmations', {target:a.target, state:'confirmed'}, `已确认 ${a.id || a.target}`);
+            const card = h('article', {class:'annotation-card discuss-triage-item discuss-confirm-item'},
+              h('div', {class:'discuss-confirm-row'},
+                chip(a.id || a.target, 'warn'),
+                h('p', {class:'discussion-verbatim discuss-confirm-body'}, a.body),
+                h('div', {class:'discuss-confirm-actions'},
+                  h('button', {type:'button', class:'btn small primary', onclick:confirmFn}, '确认'),
+                ),
+              ),
+              h('details', {class:'discuss-correct-fold'},
+                h('summary', null, '更正 (Correct)'),
+                h('div', {class:'discuss-correct-box'},
+                  replacement,
+                  h('button', {
+                    type:'button',
+                    class:'btn small',
+                    onclick: () => act('confirmations', {target:a.target, state:'corrected', replacement:replacement.value}, `已更正 ${a.id || a.target}`),
+                  }, '保存更正'),
+                ),
+              ),
+            );
+            triageItems.push({el:card, confirm:confirmFn, tab:'overview'});
+            return card;
+          }),
+        );
+        overviewTab.append(panel(
+          'Confirm what was recorded as your words',
+          h('div', {class:'discuss-confirm-wrap'},
+            h('div', {class:'discuss-confirm-bar'},
+              h('span', {class:'muted small'}, '以下内容由 agent 转述或代为记录，请核对是否为你的原意（快捷键 J/K 切换，C 确认）。'),
+              h('button', {
+                type:'button',
+                class:'btn primary small',
+                onclick: () => act(`topics/${enc(ctx.arg)}/confirm-all`, {expectedTargets:unconfirmed.map(a => a.target)}, `已确认全部 ${unconfirmed.length} 条记录`),
+              }, '确认全部 (Confirm all)'),
+            ),
+            queueList,
+          ),
+          {count:unconfirmed.length, tone:'warn', className:'discuss-confirm-panel'},
+        ));
+      }
+
+      if (questions.length) {
+        overviewTab.append(panel(
+          'Agent Questions · 待你回答的问题',
+          h('ol', {class:'discuss-questions'},
+            questions.map(a => h('li', null,
+              h('div', {class:'chips'}, chip(a.id, 'info'), chip(`v${a.version_seq}`)),
+              a.anchor?.exact ? h('blockquote', null, a.anchor.exact) : null,
+              h('p', {class:'discussion-verbatim'}, a.body),
+              h('div', {class:'actions'},
+                h('a', {class:'btn small primary', href:url('discuss-doc', a.doc_id, `?v=${a.version_seq}&ann=${a.id}`)}, '前往回答 →'),
+                a.doc_id ? h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:a.doc_id, version:a.version_seq, label:`${a.id} · v${a.version_seq}`, href:url('discuss-doc', a.doc_id, `?v=${a.version_seq}&ann=${a.id}`)})}, '侧滑预览') : null,
+              ),
+            )),
+          ),
+          {className:'discussion-alert', count:questions.length, tone:'warn'},
+        ));
+      }
+
+      const overviewGrid = h('div', {class:'discuss-overview-grid'});
+      overviewGrid.append(
+        panel('Current Rulings', rulings.length ? h('div', {class:'discuss-rulings-list'}, rulings.map(rulingCard)) : emptyState('尚无已确认裁定。'), {count:rulings.length}),
+        h('section', {class:'discuss-summaries'},
+          summaries.length
+            ? summaries.map(doc => h('article', {class:'panel discuss-summary-card'},
+                h('header', {class:'panel-head'}, h('span', {class:'discuss-eyebrow'}, 'ACTIVE SUMMARY'), chip(`v${doc.current_version_seq}`, 'info')),
+                h('div', {class:'panel-body'},
+                  h('h2', null, docLink(doc)),
+                  h('p', {class:'meta-line'}, provenance(doc)),
+                  h('div', {class:'actions'},
+                    h('a', {class:'btn primary small', href:url('discuss-doc', doc.doc_id)}, '阅读与批注'),
+                    h('a', {class:'btn small', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}, '对比版本 Diff'),
+                    h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:doc.doc_id, label:doc.title, href:url('discuss-doc', doc.doc_id)})}, '侧滑预览'),
+                  ),
+                ),
+              ))
+            : panel('Active Summary', emptyState('尚无 Summary。')),
+        ),
+      );
+      overviewTab.append(overviewGrid);
+
+      // Find Box + Topic Comment (compact side-by-side utility row in Overview)
+      const results = h('div', {class:'discuss-find-results', 'aria-live':'polite'});
+      const search = h('input', {type:'search', 'aria-label':'Find in topic', placeholder:'搜索文档、批注与裁定（按 / 聚焦）…'});
+      searchInputRef = search;
+      const versions = h('input', {type:'checkbox', 'aria-label':'Include old versions'});
+      let findGen = 0;
+      const runFind = async () => {
+        const current = ++findGen;
+        try {
+          const data = (await ctx.api(base + `/topics/${enc(ctx.arg)}/find`, {q:search.value, versions:versions.checked ? '1' : '0'})).data;
+          if (current !== findGen) return;
+          clear(results);
+          if (!data.hits?.length) {
+            results.append(h('p', {class:'muted small'}, '未找到匹配内容。'));
+            return;
+          }
+          for (const hit of data.hits) {
+            const doc = (d.docs || []).find(item => item.file_key === hit.path || item.doc_id === hit.docId);
+            const href = doc ? url('discuss-doc', doc.doc_id, hit.versionSeq ? `?v=${hit.versionSeq}` : '') : url('discuss', ctx.arg);
+            results.append(h('article', {class:'discuss-find-hit'},
+              h('div', {class:'chips'}, chip(hit.type), hit.status ? status(hit.status) : null, hit.versionSeq ? chip(`v${hit.versionSeq}`) : null),
+              h('a', {
+                href,
+                onclick: doc ? e => { e.preventDefault(); openPeek({kind:'doc', docId:doc.doc_id, version:hit.versionSeq, section:hit.sectionPath?.at(-1) || '', label:hit.sectionPath?.join(' / ') || doc.title, href}); } : null,
+              }, hit.sectionPath?.join(' / ') || hit.type),
+              h('p', {class:'discussion-verbatim small'}, hit.excerpt),
+            ));
+          }
+        } catch (e) {
+          results.textContent = e.message;
+        }
+      };
+      search.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runFind(); } });
+
+      const commentBody = h('textarea', {'aria-label':'Comment on the topic', placeholder:'对本议题发表评论或批准意见…'});
+      const commentKind = h('select', {'aria-label':'Comment kind'}, h('option', {value:'comment'}, 'comment'), h('option', {value:'approval'}, 'approval'));
+      const utilityGrid = h('div', {class:'discuss-utility-grid'},
+        panel('Find Box', h('div', {class:'discuss-topic-form'},
+          h('div', {class:'discuss-find-row'}, search, h('button', {type:'button', class:'btn small', onclick:runFind}, 'Find')),
+          h('label', {class:'field check small'}, versions, ' Include old versions'),
+          results,
+        )),
+        panel('Comment on the topic', h('div', {class:'discuss-topic-form'},
+          commentBody,
+          h('div', {class:'discuss-comment-actions'},
+            commentKind,
+            h('button', {
+              type:'button',
+              class:'btn primary small',
+              onclick: () => act(`topics/${enc(ctx.arg)}/comments`, {body:commentBody.value, kind:commentKind.value || 'comment'}, '已发布主题评论'),
+            }, 'Publish'),
+          ),
+          error,
+        )),
+      );
+      overviewTab.append(utilityGrid);
+
+      // ---- Tab 2: Main-Line Map ----
+      const mapTab = h('div', {class:'discuss-tab-panel', 'data-tab':'map'});
+      mapTab.append(panel(
+        'Main-Line Map',
+        renderMapView({
+          project: ctx.project,
+          topicId: ctx.arg,
+          mapData: d.map || {},
+          docs: d.docs || [],
+          write,
+          reload: () => renderTopic(true),
+          onPeek: openPeek,
+          onToast: notify,
+          state: uiState.mapState,
+        }),
+        {count:mapNodes.length, className:'discuss-map-panel'},
+      ));
+
+      // ---- Tab 3: Rounds Timeline & Documents ----
+      const roundsTab = h('div', {class:'discuss-tab-panel', 'data-tab':'rounds'});
+      roundsTab.append(panel(
+        'Rounds Timeline',
+        (d.rounds || []).length
+          ? h('div', {class:'discuss-timeline'},
+              (d.rounds || []).map(r => h('section', {class:'panel discuss-round-card'},
+                h('header', {class:'discuss-round-head'},
+                  h('h3', {class:'num'}, `#${r.round_no}`),
+                  chip(r.mode),
+                  status(r.status),
+                  h('span', {class:'meta-line small'}, [r.opened_at, r.closed_at].filter(Boolean).join(' → ')),
+                ),
+                r.close_note ? h('p', {class:'discuss-round-note'}, r.close_note) : null,
+                renderMapDiff(r.map_diff),
+                (r.docs || []).length
+                  ? h('div', {class:'discuss-round-docs'},
+                      (r.docs || []).map(doc => h('div', {class:'discuss-round-doc-item'},
+                        chip(doc.doc_kind),
+                        docLink(doc),
+                        h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:doc.doc_id, label:doc.title, href:url('discuss-doc', doc.doc_id)})}, '预览'),
+                      )),
+                    )
+                  : null,
+                (r.replies || []).length
+                  ? h('div', {class:'discuss-round-replies'},
+                      (r.replies || []).map(reply => h('article', {class:'discuss-reply-item'},
+                        h('p', {class:'discussion-verbatim'}, reply.body),
+                        replyRefs(reply, ctx.project, d.docs || [], openPeek),
+                      )),
+                    )
+                  : null,
+                (r.rulings || []).map(rulingCard),
+              )),
+            )
+          : emptyState('尚无轮次记录。'),
+        {count:(d.rounds || []).length},
+      ));
+
+      roundsTab.append(panel(
+        'Reports',
+        table(
+          ['#','Report Title','Version','Model / Author','Dispatcher','Action'],
+          reports.map((doc, i) => [
+            h('span', {class:'num'}, String(i + 1).padStart(2, '0')),
+            docLink(doc),
+            chip(`v${doc.current_version_seq}`),
+            doc.provenance?.author_model || doc.provenance?.author_type || '—',
+            doc.provenance?.dispatcher || '—',
+            h('div', {class:'actions'},
+              h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:doc.doc_id, label:doc.title, href:url('discuss-doc', doc.doc_id)})}, '预览'),
+              h('a', {class:'btn small', href:url('discuss-doc', doc.doc_id)}, '阅读 →'),
+            ),
+          ]),
+          {className:'discuss-reports-table', empty:'尚无 Reports。'},
+        ),
+        {count:reports.length},
+      ));
+
+      roundsTab.append(panel(
+        'Notes',
+        notes.length
+          ? h('div', {class:'discuss-notes-grid'},
+              notes.map(doc => h('article', {class:'discuss-note-card'},
+                chip('NOTE'),
+                h('h3', null, docLink(doc)),
+                h('p', {class:'meta-line'}, chip(`v${doc.current_version_seq}`), provenance(doc)),
+                h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:doc.doc_id, label:doc.title, href:url('discuss-doc', doc.doc_id)})}, '侧滑预览'),
+              )),
+            )
+          : emptyState('尚无 Notes。'),
+        {count:notes.length},
+      ));
+
+      const approvalSummary = h('textarea', {'aria-label':'Approval summary', placeholder:'记录本轮批准结论…'});
+      const approvalErr = h('p', {role:'alert'});
+      const approvalForm = h('div', {class:'discuss-approval-form'},
+        approvalSummary,
+        h('button', {
+          type:'button',
+          class:'btn primary small',
+          onclick: async () => {
+            try {
+              approvalErr.textContent = '';
+              await write(`rounds/${enc(ctx.arg)}/approve`, {summary:approvalSummary.value});
+              notify('已记录本轮批准');
+              await renderTopic(true);
+            } catch (e) {
+              approvalErr.textContent = e.message || String(e);
+            }
+          },
+        }, '批准本轮'),
+        approvalErr,
+      );
+      roundsTab.append(h('div', {class:'discuss-round-panels'},
+        panel('Methodology Decisions',
+          (d.linked_decisions || []).length
+            ? h('ul', {class:'discuss-decisions'}, (d.linked_decisions || []).map(([scope, n]) => h('li', null, chip(scope), h('a', {href:`#/p/${enc(ctx.project)}/decision/${n}`, onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:n, label:`#${n}`, href:`#/p/${enc(ctx.project)}/decision/${n}`}); }}, `#${n}`))))
+            : emptyState('尚无关联 Decision。'),
+        ),
+        panel('Round Approvals',
+          h('div', null,
+            (d.approvals || []).length
+              ? h('ol', {class:'discuss-approvals'}, (d.approvals || []).map(a => h('li', null, h('strong', null, a.approved_by), h('time', {class:'muted small'}, a.created_at), h('p', {class:'discussion-verbatim'}, a.summary))))
+              : emptyState('尚无批准记录。'),
+            approvalForm,
+          ),
+        ),
+      ));
+
+      // ---- Tab 4: Feedback Triage Queue ----
+      const feedbackTab = h('div', {class:'discuss-tab-panel', 'data-tab':'feedback'});
+      const feedbackCards = [];
+      const fbFilterDefs = [
+        ['all', `全部 ${openFeedback.length}`],
+        ['agent', `待 Agent ${openFeedback.filter(a => a.awaiting === 'agent').length}`],
+        ['user', `待你处理 ${openFeedback.filter(a => a.awaiting === 'user').length}`],
+        ['carried', `跨版本携带 ${openFeedback.filter(a => a.carried_from_version).length}`],
+      ];
+      const fbFilterBtns = new Map();
+      const applyFbFilter = next => {
+        uiState.feedbackFilter = next;
+        for (const [k, b] of fbFilterBtns) b.setAttribute('aria-pressed', String(k === next));
+        for (const {a, card} of feedbackCards) {
+          const show = next === 'all'
+            || (next === 'agent' && a.awaiting === 'agent')
+            || (next === 'user' && a.awaiting === 'user')
+            || (next === 'carried' && Boolean(a.carried_from_version));
+          setHidden(card, !show);
+        }
+      };
+      const fbSeg = h('div', {class:'segmented discuss-fb-filters', role:'group', 'aria-label':'Filter feedback'},
+        fbFilterDefs.map(([k, label]) => {
+          const btn = h('button', {type:'button', 'aria-pressed':String(k === uiState.feedbackFilter), onclick: () => applyFbFilter(k)}, label);
+          fbFilterBtns.set(k, btn);
+          return btn;
+        }),
+      );
+      const groups = new Map();
+      for (const a of openFeedback) {
+        const key = a.doc_id || a.target || 'topic';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(a);
+      }
+      const fbGroupsNode = openFeedback.length
+        ? h('div', {class:'discuss-fb-groups'},
+            [...groups].map(([key, items]) => h('section', {class:'discuss-fb-group'},
+              h('h3', null, (d.docs || []).find(doc => doc.doc_id === key)?.title || key),
+              [...new Set(items.map(a => a.status))].map(st => h('div', {class:'discuss-fb-status-group'},
+                h('h4', null, status(st)),
+                items.filter(a => a.status === st).map(a => {
+                  const card = h('article', {class:'annotation-card discuss-triage-item', id:a.id},
+                    h('div', {class:'discuss-fb-card-head'},
+                      h('a', {class:'num', href:jump(a)}, a.id),
+                      a.awaiting ? chip(a.awaiting === 'agent' ? '待 Agent' : '待你处理', a.awaiting === 'user' ? 'warn' : 'info') : null,
+                      a.carried_from_version ? chip(`carried from v${a.carried_from_version}`, 'warn') : null,
+                      h('div', {class:'discuss-fb-card-actions'},
+                        a.doc_id ? h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:a.doc_id, version:a.version_seq, label:`${a.id} · v${a.version_seq}`, href:jump(a)})}, '侧滑预览') : null,
+                        h('a', {class:'btn small', href:jump(a)}, '定位 →'),
+                      ),
+                    ),
+                    h('p', {class:'discussion-verbatim'}, a.body),
+                  );
+                  feedbackCards.push({a, card});
+                  triageItems.push({el:card, confirm:null, tab:'feedback'});
+                  return card;
+                }),
+              )),
+            )),
+          )
+        : emptyState('所有反馈已闭环！');
+      feedbackTab.append(panel('Open Feedback', h('div', null, fbSeg, fbGroupsNode), {count:openFeedback.length}));
+      applyFbFilter(uiState.feedbackFilter);
+
+      // ---- Workbench Header + Apple Segmented Tabs ----
+      const tabPanels = {overview:overviewTab, map:mapTab, rounds:roundsTab, feedback:feedbackTab};
+      const tabButtons = new Map();
+      const tabDefs = [
+        ['overview', '总览', unconfirmed.length + questions.length],
+        ['map', '主线地图', mapNodes.length],
+        ['rounds', '轮次与文档', (d.rounds || []).length],
+        ['feedback', '反馈队列', openFeedback.length],
+      ];
+      function selectTab(next) {
+        if (!tabPanels[next]) return;
+        uiState.tab = next;
+        uiState.triageIdx = -1;
+        store.set(tabKey, next);
+        for (const [k, p] of Object.entries(tabPanels)) setHidden(p, k !== next);
+        for (const [k, btn] of tabButtons) {
+          btn.setAttribute('aria-pressed', String(k === next));
+          btn.setAttribute('aria-selected', String(k === next));
+        }
+      }
+      activeTabSetter = selectTab;
+
+      const tabBar = h('div', {class:'segmented discuss-tabs', role:'tablist', 'aria-label':'Topic views'},
+        tabDefs.map(([key, label, cnt]) => {
+          const btn = h('button', {
+            type:'button',
+            role:'tab',
+            'data-tab-btn': key,
+            'aria-pressed': String(key === uiState.tab),
+            'aria-selected': String(key === uiState.tab),
+            onclick: () => selectTab(key),
+          }, label, cnt ? h('span', {class:'count'}, String(cnt)) : null);
+          tabButtons.set(key, btn);
+          return btn;
+        }),
+      );
+
+      const closeRoundFold = openRound
+        ? (() => {
+            const noteInput = h('input', {type:'text', 'aria-label':'Close round note', placeholder:'本轮结束说明（可选）…'});
+            return h('details', {class:'discuss-close-round'},
+              h('summary', {class:'btn small'}, `结束 Round #${openRound.round_no}`),
+              h('div', {class:'discuss-close-round-pop panel'},
+                noteInput,
+                h('button', {
+                  type:'button',
+                  class:'btn primary small',
+                  onclick: () => act(`topics/${enc(ctx.arg)}/rounds/close`, {note:noteInput.value}, `已结束 Round #${openRound.round_no}`),
+                }, '确认结束本轮'),
+              ),
+            );
+          })()
+        : null;
+
+      const headerActions = h('div', {class:'discuss-workbench-actions'},
+        h('button', {
+          type:'button',
+          class:'btn small ghost',
+          title:'Find in topic (/)',
+          onclick: () => { selectTab('overview'); searchInputRef?.focus?.(); },
+        }, icon('search'), 'Find', h('kbd', null, '/')),
+        closeRoundFold,
+      );
+
+      const head = h('div', {class:'discuss-workbench-head'},
+        pageHead({
+          crumbs: [...crumbs, {label:ctx.arg}],
+          title: d.title,
+          chips: [status(d.status), openRound ? chip(`Round #${openRound.round_no} · ${openRound.mode}`, 'info') : null],
+          meta: [
+            chip(`Summary v${summaries[0]?.current_version_seq || '—'}`),
+            chip(`${reports.length} reports`),
+            chip(`${(d.annotations || []).filter(a => a.status === 'open').length} open annotations`),
+            chip(`${(d.linked_decisions || []).length} linked decisions`),
+          ],
+          actions: headerActions,
+        }),
+        tabBar,
+      );
+
+      const stage = h('div', {class:'discuss-stage'}, overviewTab, mapTab, roundsTab, feedbackTab);
+      workbenchBody.append(stage, peekDrawer);
+      node.append(head, workbenchBody);
+      selectTab(uiState.tab);
+      if (uiState.peek) openPeek(uiState.peek);
+      if (silent && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
+    }
+
+    // Keyboard shortcuts: / Find, 1-4 tabs, J/K triage nav, C confirm, Esc close peek.
+    document.addEventListener('keydown', e => {
+      if (!node.isConnected) return;
+      if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = e.target?.tagName || '';
+      if (['INPUT','TEXTAREA','SELECT'].includes(tag)) {
+        if (e.key === 'Escape') { e.target.blur?.(); closePeekRef?.(); }
+        return;
+      }
+      if (e.key === '/') { e.preventDefault(); activeTabSetter?.('overview'); searchInputRef?.focus?.(); }
+      else if (e.key === '1') activeTabSetter?.('overview');
+      else if (e.key === '2') activeTabSetter?.('map');
+      else if (e.key === '3') activeTabSetter?.('rounds');
+      else if (e.key === '4') activeTabSetter?.('feedback');
+      else if (e.key === 'Escape') closePeekRef?.();
+      else if (e.key === 'j' || e.key === 'J') {
+        if (visibleTriage().length) { e.preventDefault(); setTriageIndex(uiState.triageIdx + 1); }
+      } else if (e.key === 'k' || e.key === 'K') {
+        if (visibleTriage().length) { e.preventDefault(); setTriageIndex(uiState.triageIdx - 1); }
+      } else if ((e.key === 'c' || e.key === 'C') && uiState.triageIdx >= 0) {
+        const current = visibleTriage()[uiState.triageIdx];
+        if (current?.confirm) { e.preventDefault(); current.confirm(); }
+      }
+    }, {signal: abort.signal});
+
+    if (typeof MutationObserver === 'function') {
+      const obs = new MutationObserver(() => {
+        if (!node.isConnected) { abort.abort(); obs.disconnect(); }
+      });
+      obs.observe(document.body, {childList:true, subtree:true});
+    }
+
+    await renderTopic(false);
   } else if(ctx.kind==='document') {
     let gen=0;
+    let outlineHidden = Boolean(store.get('discuss.doc.outlineHidden', false));
     async function load() {
       const token=++gen;
       const d=(await ctx.api(base+'/docs/'+enc(ctx.arg),ctx.params.get('v')?{version:ctx.params.get('v')}:{})).data;
@@ -57,14 +683,10 @@ export async function discussionsPage(ctx) {
       clear(node);
       const archived=d.versionSeq<d.current_version_seq;
       const diffSlot=h('div',{class:'discussion-diff-slot'});
-      const toggleDiff=()=>{const existing=diffSlot.querySelector('.discussion-diff');if(existing){existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
+      const toggleDiff=()=>{const existing=diffSlot.querySelector?.('.discussion-diff');if(existing){existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
       const diffError=h('p',{role:'alert'});
       const versions=h('select',{'aria-label':'Version',onchange:e=>{window.location.hash=url('discuss-doc',d.doc_id,'?v='+e.target.value);}},d.versions.map(v=>h('option',{value:v.version_seq,selected:v.version_seq===d.versionSeq},`v${v.version_seq} (${v.source==='external_edit'?`你的直接编辑 · ${v.annotation_count||0} 条`:v.version_seq===d.current_version_seq?'当前':'历史只读'})`)));
-      node.append(h('section',{class:'panel discuss-document-header'},pageHead({crumbs:[...crumbs,{label:d.round_id,href:url('discuss',d.round_id)},{label:d.title}],title:d.title,chips:[chip({summary:'Summary',report:'Report',note:'Note'}[d.doc_kind]||d.doc_kind),chip(`v${d.versionSeq}`,'info')]}),h('div',{class:'discuss-document-toolbar'},h('label',null,'版本 ',versions),h('span',{class:'meta-line'},provenance(d)),h('button',{class:'btn',onclick:toggleDiff},'对比版本 Diff'),h('a',{class:'btn',href:url('discuss',d.round_id)},'返回轮次')),diffError));
-      if(archived)node.append(h('aside',{class:'discussion-banner discussion-archived'},`正在浏览历史版本 v${d.versionSeq} 的只读快照及原批注`,h('a',{class:'btn',href:url('discuss-doc',d.doc_id)},`返回最新版 v${d.current_version_seq}`)));
-      const prev=d.previousVersionBanner;if(!archived&&prev?.openCount>0)node.append(h('aside',{class:'discussion-banner'},h('a',{href:url('discuss-doc',d.doc_id,`?v=${prev.versionSeq}`)},`查看上一版 v${prev.versionSeq}（含 ${prev.openCount} 条历史未闭环批注）→`),h('button',{class:'btn',onclick:toggleDiff},`对比 v${prev.versionSeq} ↔ v${d.versionSeq}`)));
-      if(d.carriedOpen?.length)node.append(panel('Carried forward',h('ul',null,d.carriedOpen.map(a=>h('li',null,h('a',{href:url('discuss-doc',a.doc_id,`?v=${a.version_seq}&ann=${a.id}`)},`${a.id} · v${a.version_seq}`),h('p',{class:'discussion-verbatim'},a.body)))),{count:d.carriedOpen.length}));
-      node.append(diffSlot);
+
       const content=prose(d.html,'discussion-document panel');
       const outlineItems=[];
       if(content.querySelectorAll){
@@ -79,9 +701,46 @@ export async function discussionsPage(ctx) {
       const sideOutline=outlineItems.length?h('nav',{class:'outline-side discuss-outline-side','aria-label':'Contents'},h('h2',null,'目录 Contents'),makeOutline()):h('div',{class:'outline-side discuss-outline-side'});
       const foldOutline=outlineItems.length?h('details',{class:'outline-fold discuss-outline-fold'},h('summary',null,'目录 Contents ',h('span',{class:'count'},String(outlineItems.length))),makeOutline()):null;
       const mainCol=h('article',{class:'discussion-main'},foldOutline,content);
-      const reader=h('div',{class:'discussion-reader'},sideOutline,mainCol);
+      const reader=h('div',{class:`discussion-reader${outlineHidden?' is-outline-hidden':''}`},sideOutline,mainCol);
+
+      const outlineToggle=outlineItems.length?h('button',{
+        type:'button',
+        class:'btn small ghost',
+        'aria-pressed':String(!outlineHidden),
+        onclick:()=>{
+          outlineHidden=!outlineHidden;
+          store.set('discuss.doc.outlineHidden',outlineHidden);
+          setClass(reader,'is-outline-hidden',outlineHidden);
+          outlineToggle.setAttribute('aria-pressed',String(!outlineHidden));
+          outlineToggle.textContent=outlineHidden?'显示目录':'收起目录';
+        },
+      },outlineHidden?'显示目录':'收起目录'):null;
+
+      node.append(h('section',{class:'panel discuss-document-header'},
+        pageHead({
+          crumbs:[...crumbs,{label:d.round_id,href:url('discuss',d.round_id)},{label:d.title}],
+          title:d.title,
+          chips:[chip({summary:'Summary',report:'Report',note:'Note'}[d.doc_kind]||d.doc_kind),chip(`v${d.versionSeq}`,'info')],
+        }),
+        h('div',{class:'discuss-document-toolbar'},
+          h('label',null,'版本 ',versions),
+          h('span',{class:'meta-line'},provenance(d)),
+          h('div',{class:'discuss-doc-toolbar-right'},
+            outlineToggle,
+            h('button',{type:'button',class:'btn small',onclick:toggleDiff},'对比版本 Diff'),
+            h('a',{class:'btn small',href:url('discuss',d.round_id)},'返回议题'),
+          ),
+        ),
+        diffError,
+      ));
+      if(archived)node.append(h('aside',{class:'discussion-banner discussion-archived'},`正在浏览历史版本 v${d.versionSeq} 的只读快照及原批注`,h('a',{class:'btn small',href:url('discuss-doc',d.doc_id)},`返回最新版 v${d.current_version_seq}`)));
+      const prev=d.previousVersionBanner;
+      if(!archived&&prev?.openCount>0)node.append(h('aside',{class:'discussion-banner'},h('a',{href:url('discuss-doc',d.doc_id,`?v=${prev.versionSeq}`)},`查看上一版 v${prev.versionSeq}（含 ${prev.openCount} 条历史未闭环批注）→`),h('button',{type:'button',class:'btn small',onclick:toggleDiff},`对比 v${prev.versionSeq} ↔ v${d.versionSeq}`)));
+      if(d.carriedOpen?.length)node.append(panel('Carried forward',h('ul',{class:'discuss-carried-list'},d.carriedOpen.map(a=>h('li',null,h('a',{class:'num',href:url('discuss-doc',a.doc_id,`?v=${a.version_seq}&ann=${a.id}`)},`${a.id} · v${a.version_seq}`),h('p',{class:'discussion-verbatim'},a.body)))),{count:d.carriedOpen.length,tone:'warn'}));
+      node.append(diffSlot);
       if(d.annotationIndex.length)node.append(panel('批注 → 回答章节',h('nav',{'aria-label':'批注 → 回答章节'},h('ul',null,d.annotationIndex.map(a=>h('li',null,h('a',{href:'#',onclick:e=>{e.preventDefault();const headings=[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];headings.find(x=>x.textContent===a.section.at(-1))?.scrollIntoView();}},`${a.annotation_id} → ${a.section.join(' / ')}`))))),{className:'discussion-annotation-index'}));
       node.append(reader);
+
       if(typeof IntersectionObserver==='function'&&outlineItems.length){
         const links=new Map();
         for(const a of sideOutline.querySelectorAll('a'))links.set(a.getAttribute('data-target'),a);
@@ -97,13 +756,41 @@ export async function discussionsPage(ctx) {
       if(ctx.params.get('diff')==='1')toggleDiff();
       const section=ctx.params.get('section');if(section)setTimeout(()=>outlineItems.find(o=>o.text.startsWith(section))?.el.scrollIntoView(),0);
       // Attach after the page has mounted so ranges see the rendered document.
-      setTimeout(()=>{if(token!==gen||!content.isConnected)return;annotate(content,d,write,load,false,reader);const ann=ctx.params.get('ann');if(ann)node.querySelector('#'+ann)?.scrollIntoView();},0);
+      setTimeout(()=>{if(token!==gen||!content.isConnected)return;annotate(content,d,write,load,false,reader,notify);const ann=ctx.params.get('ann');if(ann)node.querySelector('#'+ann)?.scrollIntoView();},0);
     }
     await load();
   } else {
     const d=(await ctx.api(base)).data;
     const topics=d.topics||d.rounds;
-    node.append(pageHead({title:'Discussions',chips:[chip(`${topics.length} topics`)]}),panel('Discussion topics',table(['Topic','Open Round','Awaiting Agent / User','Drafts','Unconfirmed records','Last ruling date'],topics.map(r=>[h('div',null,h('a',{href:url('discuss',r.topic_id||r.round_id)},r.title),h('div',{class:'muted small'},r.topic_id||r.round_id)),r.open_round?h('div',null,`#${r.open_round.round_no} `,chip(r.open_round.mode)):'—',`${r.awaiting_agent_count||0} / ${r.awaiting_user_count||0}`,String(r.draft_count||0),String(r.unconfirmed_count||0),r.last_ruling_date||'—']),{className:'discuss-rounds-table'})));
+    const totalAgent=topics.reduce((acc,r)=>acc+(r.awaiting_agent_count||0),0);
+    const totalUser=topics.reduce((acc,r)=>acc+(r.awaiting_user_count||0),0);
+    const totalUnconf=topics.reduce((acc,r)=>acc+(r.unconfirmed_count||0),0);
+    node.append(
+      pageHead({
+        title:'Discussions',
+        chips:[
+          chip(`${topics.length} topics`),
+          totalUser?chip(`${totalUser} 待你处理`,'warn'):null,
+          totalUnconf?chip(`${totalUnconf} 待确认`,'warn'):null,
+          totalAgent?chip(`${totalAgent} 待 Agent`,'info'):null,
+        ],
+      }),
+      panel('Discussion topics',table(
+        ['Topic','Open Round','Awaiting Agent / User','Drafts','Unconfirmed records','Last ruling date'],
+        topics.map(r=>[
+          h('div',null,h('a',{class:'d-title',href:url('discuss',r.topic_id||r.round_id)},r.title),h('div',{class:'muted small num'},r.topic_id||r.round_id)),
+          r.open_round?h('div',null,h('span',{class:'num'},`#${r.open_round.round_no}`),' ',chip(r.open_round.mode)):'—',
+          h('div',{class:'chips'},
+            chip(`Agent ${r.awaiting_agent_count||0}`,r.awaiting_agent_count?'info':'muted'),
+            chip(`You ${r.awaiting_user_count||0}`,r.awaiting_user_count?'warn':'muted'),
+          ),
+          h('span',{class:'num'},String(r.draft_count||0)),
+          r.unconfirmed_count?chip(String(r.unconfirmed_count),'warn'):h('span',{class:'muted num'},'0'),
+          h('span',{class:'date'},r.last_ruling_date||'—'),
+        ]),
+        {className:'discuss-rounds-table'},
+      )),
+    );
     if(!d.rounds.length)node.append(emptyState('使用 CLI 创建第一轮讨论。','expnote discuss round new --help'));
   }
   return {node,title:'Discussions'};

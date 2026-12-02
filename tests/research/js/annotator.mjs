@@ -121,3 +121,28 @@ const refsNode=replyRefs({refs_json:'["D-002","01 §Section"]'},'test',[{doc_id:
 assert.match(toHtml(refsNode),/discuss-doc\/doc-1\?section=Section/);
 assert.match(toHtml(refsNode),/decision\/2/);
 assert.doesNotMatch(toHtml(refsNode),/style=|\[object HTMLElement\]/);
+
+// Step 2: Segmented workbench tabs, Trailing Side-Peek, and annotation filter pills.
+const tabBtns=topicView.byClass('discuss-tabs')[0].byTag('button');
+assert.equal(tabBtns.length,4);
+const panels=topicView.byClass('discuss-tab-panel');
+assert.equal(panels.find(p=>p.getAttribute('data-tab')==='overview').hidden,false);
+assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,true);
+tabBtns.find(b=>b.getAttribute('data-tab-btn')==='map').dispatch('click');
+assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,false);
+assert.equal(panels.find(p=>p.getAttribute('data-tab')==='overview').hidden,true);
+const peek=topicView.byClass('discuss-peek')[0];
+assert.equal(peek.hidden,true);
+topicView.byClass('reply-refs')[0].byTag('a')[0].dispatch('click');
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(peek.hidden,false);
+peek.byTag('button').find(b=>b.getAttribute('aria-label')==='Close preview').dispatch('click');
+assert.equal(peek.hidden,true);
+const annFilters=cards.byClass('annotation-filters')[0].byTag('button');
+assert.equal(annFilters.length,4);
+annFilters[3].dispatch('click'); // direct edits only
+assert.equal(cards.byClass('annotation-card').filter(c=>!c.hidden).length,2);
+annFilters[0].dispatch('click'); // all
+assert.equal(cards.byClass('annotation-card').filter(c=>!c.hidden).length,4);
+walk(topicView,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+walk(cards,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
