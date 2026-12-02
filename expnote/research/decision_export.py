@@ -29,8 +29,9 @@ from expnote.research.errors import ResearchError
 from expnote.research.writeback import (
     Change,
     WriteContext,
+    _write_owned_file_unlocked,
     plan_owned_file,
-    write_owned_file,
+    write_lock,
 )
 
 META_EXPORT_SHA = "export_sha256"
@@ -206,13 +207,13 @@ def sync_export(
     scope: str = RESEARCH,
 ) -> tuple[ExportPlan, dict | None]:
     """Write the export if it changed. Raises EXPORT_DIVERGED unless `force`."""
-    with store.transaction():
+    with write_lock(ctx), store.transaction():
         plan = plan_export(store, ctx, target, force=force, scope=scope)
         if plan.problem is not None:
             raise plan.problem
         record = None
         if plan.change is not None:
-            record = write_owned_file(ctx, plan.change, command=command)
+            record = _write_owned_file_unlocked(ctx, plan.change, command=command)
         if store.meta_get(export_key(scope)) != plan.sha256:
             store.meta_set(export_key(scope), plan.sha256)
     return plan, record

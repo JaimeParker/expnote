@@ -86,7 +86,10 @@ def test_batch_versions_decision(tmp_path):
     assert len(client.get(url).json()["data"]["annotations"]) == 3
     with AnnotationStore.open("off2on") as store:
         assert not store.inbox("agent")
-    post("batches/" + result["batch"]["batch_id"] + "/publish", {"expectedVersion": 1})
+    post(
+        "batches/" + result["batch"]["batch_id"] + "/publish",
+        {"expectedVersion": result["batch"]["version"]},
+    )
     current = client.get(url).json()["data"]
     ann = current["annotations"][0]
     post(
@@ -129,7 +132,8 @@ def test_batch_versions_decision(tmp_path):
     assert diff["unified"] and diff["split"]
     source_path = None
     with AnnotationStore.open("off2on") as store:
-        assert len(store.inbox("agent")) == 3
+        assert len(store.inbox("agent")) == 2
+        assert len(store.inbox("agent", include_all=True)) == 3
         source_path = store.get("discussion_docs", doc["doc_id"])["file_key"]
     from expnote.research.registry import open_project
 
@@ -260,7 +264,7 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
     published = client.post(
         P + "/batches/" + batch["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": 1},
+        json={"expectedVersion": batch["version"]},
     )
     assert published.status_code == 200, published.text
     with AnnotationStore.open("off2on") as store:
@@ -300,7 +304,7 @@ def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     response = client.post(
         P + "/batches/" + first["batch"]["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": 1},
+        json={"expectedVersion": first["batch"]["version"]},
     )
     assert response.status_code == 200, response.text
     second = command(
@@ -314,7 +318,7 @@ def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     response = client.post(
         P + "/batches/" + added["batch"]["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": 1},
+        json={"expectedVersion": added["batch"]["version"]},
     )
     assert response.status_code == 200, response.text
     source.write_text("# Third\n")
@@ -352,7 +356,7 @@ def test_topic_comments_confirmations_and_find(tmp_path):
     assert client.get(P + "/rounds/round").json()["data"] == detail
     post("/confirmations", {"target": first["id"], "state": "confirmed"})
     with AnnotationStore.open("off2on") as store:
-        assert store.get("annotations", first["id"])["user_rev"] == 1
+        assert store.get("annotations", first["id"])["user_rev"] == first["user_rev"]
     corrected = post(
         "/confirmations",
         {"target": second["id"], "state": "corrected", "replacement": "actual words"},
@@ -360,7 +364,9 @@ def test_topic_comments_confirmations_and_find(tmp_path):
     assert corrected["annotations"][0]["corrects"] == second["id"]
     with AnnotationStore.open("off2on") as store, store.transaction():
         third = discussions.relay_item(store, "round", "main", "last quote")
-    assert post("/topics/round/confirm-all", {})["targets"] == [third["id"]]
+    assert post(
+        "/topics/round/confirm-all", {"expectedTargets": [third["id"]]}
+    )["targets"] == [third["id"]]
     assert not client.get(P + "/topics/round").json()["data"]["unconfirmed"]
     hits = client.get(P + "/topics/round/find?q=actual&versions=1").json()["data"][
         "hits"
@@ -403,11 +409,15 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
             )
     detail = client.get(P + "/topics/round").json()["data"]
     assert detail["rulings"][0]["predecessors"][0]["number"] == 1
-    response = client.post(P + "/topics/round/confirm-all", headers=headers, json={})
+    assert [u["target"] for u in detail["unconfirmed"]] == ["decision:research:2"]
+    response = client.post(
+        P + "/topics/round/confirm-all",
+        headers=headers,
+        json={"expectedTargets": ["decision:research:2"]},
+    )
     assert response.status_code == 200, response.text
     with AnnotationStore.open("off2on") as store:
         assert {r["target"] for r in store.rows("user_confirmations")} == {
-            "decision:research:1",
             "decision:research:2",
         }
 

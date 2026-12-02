@@ -647,14 +647,17 @@ class AnnotationReference(InlineProcessor):
             el.text = f"[[{m[1]}]]"
             return el, m.start(), m.end()
         el = etree.Element("span", {"class": "annotation-reference"})
-        a = etree.SubElement(
-            el,
-            "a",
-            {
-                "href": page_url(self.project, "discuss-doc", ann["doc_id"])
+        if ann["doc_id"]:
+            href = (
+                page_url(self.project, "discuss-doc", ann["doc_id"])
                 + f"?v={ann['version_seq']}&ann={ann['id']}"
-            },
-        )
+            )
+        else:
+            href = (
+                page_url(self.project, "discuss", ann["topic_id"])
+                + f"#{ann['id']}"
+            )
+        a = etree.SubElement(el, "a", {"href": href})
         a.text = ann["id"]
         for cls, text in [
             ("quote", json.loads(ann["anchor_json"]).get("exact", "")),

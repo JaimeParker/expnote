@@ -51,7 +51,10 @@ def test_historical_drafts_remain_publishable():
             batch_id=batch["batch_id"],
         )
         store.add_version("DOC-0001", expected_version="abc", sha256="def")
-        store.publish_batch(batch["batch_id"], expected_version=1)
+        store.publish_batch(
+            batch["batch_id"],
+            expected_version=store.get("review_batches", batch["batch_id"])["version"],
+        )
         assert store.get("annotations", ann["id"])["version_seq"] == 1
 
 
@@ -187,7 +190,10 @@ def test_rewrite_drafts_and_store_failure_preserve_disk(tmp_path, monkeypatch):
     assert error.value.code == "DRAFTS_PENDING"
     assert path.read_bytes() == b"original"
     with AnnotationStore.open("off2on") as store, store.transaction():
-        store.publish_batch(batch["batch_id"], expected_version=1)
+        store.publish_batch(
+            batch["batch_id"],
+            expected_version=store.get("review_batches", batch["batch_id"])["version"],
+        )
         store.ack("main", [a["id"] for a in store.rows("annotations")])
 
     def fail(*args, **kwargs):

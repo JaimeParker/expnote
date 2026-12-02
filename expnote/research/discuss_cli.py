@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 
 from expnote.research import annotation_export, discussions
-from expnote.research.annotation_store import AnnotationStore
+from expnote.research.annotation_store import AnnotationStore, atomic_two_store
 from expnote.research.commands import JsonOption, ProjectOption
 from expnote.research.envelope import CommandResult, run_command
 from expnote.research.errors import ResearchError
@@ -29,18 +29,30 @@ discuss_app.add_typer(round_app, name="round")
 discuss_app.add_typer(round_app, name="topic")
 
 
-def _read(project, action):
+def _read(project, action, *, topic=None):
     context = open_project(project)
-    ingested = discussions.ingest_drift(context)
+    ingested = discussions.ingest_drift(context, [topic] if topic else None)
     with AnnotationStore.open_for_preview(context.entry.id) as store:
         return CommandResult(
             action(store, context), meta={"ingested": [a["id"] for a in ingested]}
         )
 
 
-def _write(project, apply, action, *, actor="cli", ingest=True, on_commit=None):
+def _write(
+    project,
+    apply,
+    action,
+    *,
+    actor="cli",
+    ingest=True,
+    topic=None,
+    on_commit=None,
+    two_store=False,
+):
     context = open_project(project)
-    ingested = discussions.ingest_drift(context) if ingest else []
+    ingested = (
+        discussions.ingest_drift(context, [topic] if topic else None) if ingest else []
+    )
     if not apply:
         with AnnotationStore.open_for_preview(context.entry.id) as source:
             with AnnotationStore.memory() as preview:
@@ -51,6 +63,8 @@ def _write(project, apply, action, *, actor="cli", ingest=True, on_commit=None):
                         data = action(preview, context)
                 except sqlite3.IntegrityError as error:
                     discussions.translate_integrity(error)
+                if isinstance(data, dict):
+                    data.pop("_rollbacks", None)
                 return CommandResult(
                     {**(data or {}), "dryRun": True},
                     exit_code=4,
@@ -58,27 +72,55 @@ def _write(project, apply, action, *, actor="cli", ingest=True, on_commit=None):
                     meta={"ingested": [a["id"] for a in ingested]},
                 )
     ctx = WriteContext.for_project(context)
+    warnings = []
+    rollbacks = []
     try:
         with write_lock(ctx), AnnotationStore.open(context.entry.id) as store:
             store.actor = actor
-            with store.transaction():
-                data = action(store, context)
+            if two_store:
+                from expnote.research.decision_store import DecisionStore
+
+                with DecisionStore.open(
+                    context.entry.id, separated=context.entry.layout == "split"
+                ) as decisions:
+                    with atomic_two_store(store, decisions):
+                        data = action(store, context, decisions)
+                        if isinstance(data, dict):
+                            rollbacks.extend(data.pop("_rollbacks", []))
+            else:
+                try:
+                    with store.transaction():
+                        data = action(store, context)
+                        if isinstance(data, dict):
+                            rollbacks.extend(data.pop("_rollbacks", []))
+                except BaseException:
+                    for undo in reversed(rollbacks):
+                        undo()
+                    raise
             if on_commit:
                 on_commit()
-            from expnote.research.writeback import _append_audit
-
-            _append_audit(
-                ctx,
-                {
-                    "command": "discuss",
-                    "op": "store-mutation",
-                    "actor": actor,
-                    "store": "annotations.sqlite",
-                },
-            )
     except sqlite3.IntegrityError as error:
         discussions.translate_integrity(error)
-    warnings = (data or {}).pop("_warnings", [])
+    warnings.extend((data or {}).pop("_warnings", []))
+    from expnote.research.writeback import _append_audit
+
+    try:
+        _append_audit(
+            ctx,
+            {
+                "command": "discuss",
+                "op": "store-mutation",
+                "actor": actor,
+                "store": "annotations.sqlite",
+            },
+        )
+    except OSError as error:
+        warnings.append(
+            {
+                "code": "AUDIT_FAILED",
+                "message": f"SQLite committed; audit write failed: {error}",
+            }
+        )
     with AnnotationStore.open(context.entry.id) as store:
         try:
             annotation_export.sync_export(
@@ -708,13 +750,19 @@ def import_docs(
         try:
             return _write(project, True, mutate, ingest=False, on_commit=created.clear)
         except BaseException:
-            for target in reversed(created):
+            for item in reversed(created):
+                target, expected_sha = (
+                    item if isinstance(item, tuple) else (item, None)
+                )
                 if target.is_dir():
                     try:
                         target.rmdir()
                     except OSError:
                         pass
-                else:
+                elif expected_sha is None or (
+                    target.is_file()
+                    and discussions.digest(target.read_bytes()) == expected_sha
+                ):
                     target.unlink(missing_ok=True)
             raise
 
@@ -1011,7 +1059,7 @@ def light_read(
     as_json: JsonOption = False,
 ):
     def action(s, c):
-        selected = discussions.infer_topic(s, c, topic)
+        selected = discussions.infer_topic(s, c, topic, reader=reader)
         return discussions.read_items(
             s,
             c,
@@ -1021,7 +1069,7 @@ def light_read(
             since_round,
         )
 
-    run_command("discuss read", as_json, lambda: _read(project, action))
+    run_command("discuss read", as_json, lambda: _read(project, action, topic=topic))
 
 
 @discuss_app.command("ack")
@@ -1035,17 +1083,36 @@ def light_ack(
     apply: bool = typer.Option(False, help="Apply."),
 ):
     def action(s, c):
-        selected = discussions.infer_topic(s, c, topic)
+        selected = discussions.infer_topic(s, c, topic, reader=reader)
         active = discussions.resolve_reader(s, selected, reader)
-        chosen = ids or [
-            a["id"]
-            for a in s.inbox(active)
-            if a["topic_id"] == selected and upto is not None and a["number"] <= upto
-        ]
-        s.ack(active, chosen)
+        if not ids and upto is None:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "provide annotation IDs or --upto <cursor>",
+                exit_code=2,
+            )
+        if ids:
+            for ident in ids:
+                ann = s.get("annotations", ident)
+                if ann["topic_id"] != selected:
+                    raise ResearchError(
+                        "CONFLICT", "ack target belongs to another topic", exit_code=5
+                    )
+            chosen = ids
+        else:
+            chosen = [
+                a["id"]
+                for a in s.inbox(active)
+                if a["topic_id"] == selected
+                and upto is not None
+                and a["user_rev"] <= upto
+            ]
+        s.ack(active, chosen, upto_rev=upto)
         return {"acked": chosen}
 
-    run_command("discuss ack", as_json, lambda: _write(project, apply, action))
+    run_command(
+        "discuss ack", as_json, lambda: _write(project, apply, action, topic=topic)
+    )
 
 
 @discuss_app.command("relay")
@@ -1061,7 +1128,7 @@ def light_relay(
     apply: bool = typer.Option(False, help="Apply."),
 ):
     def action(s, c):
-        selected = discussions.infer_topic(s, c, topic)
+        selected = discussions.infer_topic(s, c, topic, reader=reader)
         return {
             "annotation": discussions.relay_item(
                 s,
@@ -1074,7 +1141,9 @@ def light_relay(
             )
         }
 
-    run_command("discuss relay", as_json, lambda: _write(project, apply, action))
+    run_command(
+        "discuss relay", as_json, lambda: _write(project, apply, action, topic=topic)
+    )
 
 
 @discuss_app.command("respond")
@@ -1092,6 +1161,7 @@ def light_respond(
         from expnote.research.decision_store import DecisionStore
 
         context = open_project(project)
+        ingested = discussions.ingest_drift(context, [topic] if topic else None)
         payload = yaml.safe_load(_bytes(file))
         with (
             AnnotationStore.open_for_preview(context.entry.id) as annotations,
@@ -1099,7 +1169,9 @@ def light_respond(
                 context.entry.id, separated=context.entry.layout == "split"
             ) as decision_preview,
         ):
-            selected = discussions.infer_topic(annotations, context, topic)
+            selected = discussions.infer_topic(
+                annotations, context, topic, reader=reader
+            )
             discussions.validate_response(
                 annotations,
                 context,
@@ -1108,56 +1180,121 @@ def light_respond(
                 payload,
                 decision_preview,
             )
-        with (
-            DecisionStore.open_for_preview(
+        if not apply:
+            with DecisionStore.open_for_preview(
                 context.entry.id, separated=context.entry.layout == "split"
-            )
-            if not apply
-            else DecisionStore.open(
-                context.entry.id, separated=context.entry.layout == "split"
-            ) as decisions
-        ):
-            with decisions.transaction() if apply else decisions.dry_run():
+            ) as decisions:
+                with decisions.dry_run():
 
-                def mutate(s, c):
-                    selected = discussions.infer_topic(s, c, topic)
-                    return discussions.respond(
-                        s,
-                        c,
+                    def preview_mutate(s, c):
+                        sel = discussions.infer_topic(s, c, topic, reader=reader)
+                        return discussions.respond(
+                            s,
+                            c,
+                            sel,
+                            discussions.resolve_reader(s, sel, reader),
+                            payload,
+                            decisions,
+                        )
+
+                    result = _write(project, False, preview_mutate, ingest=False)
+                    result.meta["ingested"] = [a["id"] for a in ingested]
+                    return result
+
+        # Acquire locks in canonical order: write_lock -> AnnotationStore
+        # -> DecisionStore.
+        ctx = WriteContext.for_project(context)
+        warnings = []
+        try:
+            with (
+                write_lock(ctx),
+                AnnotationStore.open(context.entry.id) as store,
+                DecisionStore.open(
+                    context.entry.id, separated=context.entry.layout == "split"
+                ) as decisions,
+            ):
+                store.actor = "cli"
+                with atomic_two_store(store, decisions):
+                    selected = discussions.infer_topic(
+                        store, context, topic, reader=reader
+                    )
+                    data = discussions.respond(
+                        store,
+                        context,
                         selected,
-                        discussions.resolve_reader(s, selected, reader),
+                        discussions.resolve_reader(store, selected, reader),
                         payload,
                         decisions,
                     )
+        except sqlite3.IntegrityError as error:
+            discussions.translate_integrity(error)
 
-                result = _write(project, apply, mutate, ingest=False)
-            if apply:
-                with AnnotationStore.open(context.entry.id) as store:
+        from expnote.research.writeback import _append_audit
+
+        try:
+            _append_audit(
+                ctx,
+                {
+                    "command": "discuss respond",
+                    "op": "store-mutation",
+                    "actor": "cli",
+                    "store": "annotations.sqlite",
+                },
+            )
+        except OSError as error:
+            warnings.append(
+                {
+                    "code": "AUDIT_FAILED",
+                    "message": f"SQLite committed; audit write failed: {error}",
+                }
+            )
+        with AnnotationStore.open(context.entry.id) as store:
+            try:
+                annotation_export.sync_export(
+                    store,
+                    ctx,
+                    context.resolved.material_dir / "ops/annotations.jsonl",
+                    command="discuss respond",
+                )
+            except (ResearchError, OSError) as error:
+                warnings.append(
+                    {
+                        "code": "EXPORT_FAILED",
+                        "message": f"SQLite committed; export needs repair: {error}",
+                    }
+                )
+            try:
+                discussions.sync_feedback_export(context, store, selected)
+            except (ResearchError, OSError) as error:
+                warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
+            try:
+                discussions.mainline_export(context, store, selected)
+            except (ResearchError, OSError) as error:
+                warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
+        if payload.get("rulings"):
+            from expnote.research import decision_export
+
+            with DecisionStore.open(
+                context.entry.id, separated=context.entry.layout == "split"
+            ) as decisions:
+                for scope in {r.get("scope", "research") for r in payload["rulings"]}:
                     try:
-                        discussions.mainline_export(context, store, selected)
+                        decision_export.sync_export(
+                            decisions,
+                            ctx,
+                            decision_export.target_for(context, scope),
+                            command="discuss respond",
+                            scope=scope,
+                        )
                     except (ResearchError, OSError) as error:
-                        result.warnings.append(
+                        warnings.append(
                             {"code": "EXPORT_FAILED", "message": str(error)}
                         )
-                if payload.get("rulings"):
-                    from expnote.research import decision_export
-
-                    for scope in {
-                        r.get("scope", "research") for r in payload["rulings"]
-                    }:
-                        try:
-                            decision_export.sync_export(
-                                decisions,
-                                WriteContext.for_project(context),
-                                decision_export.target_for(context, scope),
-                                command="discuss respond",
-                                scope=scope,
-                            )
-                        except (ResearchError, OSError) as error:
-                            result.warnings.append(
-                                {"code": "EXPORT_FAILED", "message": str(error)}
-                            )
-            return result
+        return CommandResult(
+            data,
+            warnings=warnings,
+            meta={"ingested": [a["id"] for a in ingested]},
+        )
 
     run_command("discuss respond", as_json, action)
 

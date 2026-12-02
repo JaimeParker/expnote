@@ -35,6 +35,7 @@ def ingest_drift(context, topic_ids=None):
     ctx = WriteContext.for_project(context)
     items = []
     changed = False
+    touched_topics = set()
     with write_lock(ctx), AnnotationStore.open(project) as store, store.transaction():
         if getattr(store, "migrated", False):
             changed = True
@@ -53,6 +54,16 @@ def ingest_drift(context, topic_ids=None):
             if not base_path.is_file():
                 base_sha = doc["current_sha256"]
                 base_path = project_state_dir(project) / "revisions" / f"{base_sha}.md"
+            base_ver = store.conn.execute(
+                "SELECT version_seq FROM doc_versions "
+                "WHERE doc_id=? AND sha256=? ORDER BY version_seq DESC LIMIT 1",
+                (doc["doc_id"], base_sha),
+            ).fetchone()
+            base_seq = (
+                base_ver["version_seq"]
+                if base_ver
+                else doc["current_version_seq"]
+            )
             old_lines = base_path.read_bytes().decode("utf-8-sig").splitlines()
             new_lines = raw.decode("utf-8-sig").splitlines()
             persist_revision(project, raw)
@@ -72,6 +83,7 @@ def ingest_drift(context, topic_ids=None):
                 source="external_edit",
                 canonical=0,
                 author_type="user",
+                round_no=store.open_round_no(doc["topic_id"]),
                 created_at=now_iso(),
             )
             store.insert("doc_versions", version)
@@ -81,6 +93,7 @@ def ingest_drift(context, topic_ids=None):
                 (sha, doc["doc_id"]),
             )
             changed = True
+            touched_topics.add(doc["topic_id"])
             hunks = [
                 op
                 for op in difflib.SequenceMatcher(
@@ -121,20 +134,23 @@ def ingest_drift(context, topic_ids=None):
                     body = "\n".join(spans)
                 else:
                     kind = "edit_suggestion"
+                    before_text = "\n".join(old_lines[i1:i2])
                     edit = dict(
-                        before="\n".join(old_lines[i1:i2]),
+                        before=before_text,
                         after=body,
                         oldLines=[i1 + 1, i2],
                         newLines=[j1 + 1, j2],
                     )
+                    if not body.strip() and not before_text.strip():
+                        continue
+                if kind == "comment" and not body.strip():
+                    continue
                 anchor.update(
                     _source_result(
                         old_lines,
                         dict(
                             path=doc["file_key"],
-                            versionSeq=store._doc(
-                                doc["doc_id"], base_sha, allow_historical=True
-                            )["current_version_seq"],
+                            versionSeq=base_seq,
                             sha256=base_sha,
                         ),
                         start,
@@ -151,18 +167,31 @@ def ingest_drift(context, topic_ids=None):
                     anchor=anchor,
                     kind=kind,
                     edit=edit,
+                    edited_seq=seq,
+                    base_seq=base_seq,
                 )
                 if item:
                     items.append(item)
     if changed:
-        _append_audit(ctx, {"command": "discuss ingest", "op": "store-mutation"})
+        try:
+            _append_audit(ctx, {"command": "discuss ingest", "op": "store-mutation"})
+        except OSError:
+            pass
         with AnnotationStore.open(project) as store:
-            annotation_export.sync_export(
-                store,
-                ctx,
-                context.resolved.material_dir / "ops/annotations.jsonl",
-                command="discuss ingest",
-            )
+            try:
+                annotation_export.sync_export(
+                    store,
+                    ctx,
+                    context.resolved.material_dir / "ops/annotations.jsonl",
+                    command="discuss ingest",
+                )
+            except (ResearchError, OSError):
+                pass
+            for topic_id in sorted(touched_topics):
+                try:
+                    sync_feedback_export(context, store, topic_id)
+                except (ResearchError, OSError):
+                    pass
     return items
 
 
@@ -204,13 +233,14 @@ def annotation_index(text, store, *, strict=True):
     return mapping
 
 
-def _change(ctx, path, raw):
+def _change(ctx, path, raw, *, before=None, before_known=False):
     vault_rel(ctx, path)
-    before = path.read_bytes() if path.exists() else None
+    if not before_known:
+        before = path.read_bytes() if path.exists() else None
     return Change(
         path,
         file_key(ctx.resolved, path),
-        "rewrite" if before else "create",
+        "rewrite" if before is not None else "create",
         "discussion",
         digest(before) if before is not None else None,
         digest(raw),
@@ -221,7 +251,7 @@ def _change(ctx, path, raw):
     )
 
 
-def _rewrite_guard(store, context, doc, reader, force_unread):
+def _rewrite_guard(store, context, doc, reader, force_unread, *, preimage=None):
     import os
 
     doc_id = doc["doc_id"]
@@ -232,8 +262,10 @@ def _rewrite_guard(store, context, doc, reader, force_unread):
         raise ResearchError(
             "DRAFTS_PENDING", "publish document drafts before rewriting", exit_code=5
         )
-    path = file_path(context.resolved, doc["file_key"])
-    if not path.is_file() or digest(path.read_bytes()) != doc["disk_sha256"]:
+    if preimage is None:
+        path = file_path(context.resolved, doc["file_key"])
+        preimage = path.read_bytes() if path.is_file() else None
+    if preimage is None or digest(preimage) != doc["disk_sha256"]:
         raise ResearchError(
             "EXTERNAL_EDIT_PENDING", "read external edits before rewriting", exit_code=5
         )
@@ -247,6 +279,7 @@ def _rewrite_guard(store, context, doc, reader, force_unread):
             "read and acknowledge feedback before rewriting",
             exit_code=5,
         )
+    return preimage
 
 
 def publish(
@@ -881,8 +914,35 @@ def source_locate(text, anchor):
                 positions.append(number)
             haystack += fragment
             positions.extend([number] * len(fragment))
-        offset = haystack.find(needle)
-        if offset >= 0:
+        matches = []
+        pos = haystack.find(needle)
+        while pos >= 0:
+            matches.append(pos)
+            pos = haystack.find(needle, pos + 1)
+        if matches:
+            offset = matches[0]
+            if len(matches) > 1:
+                prefix = anchor.get("prefix") or ""
+                suffix = anchor.get("suffix") or ""
+                if normalized:
+                    prefix = _source_normalize(prefix)
+                    suffix = _source_normalize(suffix)
+                best_score = -1
+                for candidate in matches:
+                    score = 0
+                    if prefix:
+                        start_idx = max(0, candidate - len(prefix) - 4)
+                        window = haystack[start_idx:candidate]
+                        if window.endswith(prefix) or prefix in window:
+                            score += 2
+                    if suffix:
+                        end_idx = candidate + len(needle)
+                        window = haystack[end_idx : end_idx + len(suffix) + 4]
+                        if window.startswith(suffix) or suffix in window:
+                            score += 2
+                    if score > best_score:
+                        best_score = score
+                        offset = candidate
             start, end = positions[offset], positions[offset + len(needle) - 1]
             return _source_result(
                 lines, anchor, start, end, "normalized" if normalized else "exact"
@@ -1050,7 +1110,9 @@ def _restore_preimage(path):
         raise
 
 
-def infer_topic(store, context, topic=None, paths=()):
+def infer_topic(store, context, topic=None, paths=(), reader=None):
+    import os
+
     if topic:
         return store.get("discussion_topics", topic)["topic_id"]
     owners = set()
@@ -1070,7 +1132,14 @@ def infer_topic(store, context, topic=None, paths=()):
             for r in store.rows("discussion_rounds")
             if r["status"] == "open"
         }
-        owners.update(a["topic_id"] for a in store.inbox("inference"))
+        for row in store.rows("discussion_topics"):
+            active_reader = (
+                reader or os.environ.get("EXPNOTE_READER") or row["owner_reader"]
+            )
+            if any(
+                a["topic_id"] == row["topic_id"] for a in store.inbox(active_reader)
+            ):
+                owners.add(row["topic_id"])
     if len(owners) != 1:
         raise ResearchError(
             "USAGE_TOPIC_REQUIRED",
@@ -1126,15 +1195,32 @@ def open_round(store, topic, mode=None):
 def close_round(store, topic, note=""):
     from expnote.db import now_iso
 
-    row = open_round(store, topic)
+    store.get("discussion_topics", topic)
+    row = next(
+        (
+            r
+            for r in store.rows("discussion_rounds")
+            if r["topic_id"] == topic and r["status"] == "open"
+        ),
+        None,
+    )
+    if row is None:
+        raise conflict("no open round to close")
+    closed_at = now_iso()
     store.conn.execute(
         "UPDATE discussion_rounds SET status='closed',close_note=?,closed_at=?,"
         "version=version+1 "
         "WHERE topic_id=? AND round_no=?",
-        (note, now_iso(), topic, row["round_no"]),
+        (note, closed_at, topic, row["round_no"]),
     )
     store.event("round", topic, "close", row, {"note": note})
-    return {"round": {**row, "status": "closed"}}
+    updated = dict(
+        store.conn.execute(
+            "SELECT * FROM discussion_rounds WHERE topic_id=? AND round_no=?",
+            (topic, row["round_no"]),
+        ).fetchone()
+    )
+    return {"round": updated}
 
 
 def parse_author_block(text, path):
@@ -1170,15 +1256,37 @@ def parse_author_block(text, path):
 
 def read_items(store, context, topic, reader, include_all=False, since_round=None):
     items = []
+    omitted_unread = False
+    unread_ids = (
+        {a["id"] for a in store.inbox(reader) if a["topic_id"] == topic}
+        if include_all and since_round
+        else None
+    )
     for ann in inbox(store, context, reader, include_all=include_all, round_id=topic):
         if since_round and (ann["round_no"] or 0) < since_round:
+            if not include_all or ann["id"] in unread_ids:
+                omitted_unread = True
             continue
         doc = store.get("discussion_docs", ann["doc_id"]) if ann["doc_id"] else None
-        anchor = ann["anchor"]
+        stored_anchor = ann["anchor"]
+        anchor = stored_anchor
         if doc:
-            anchor = source_locate(
-                revision_text(context.entry.id, ann["version_sha256"]), anchor
-            )
+            if ann.get("origin") == "external_edit" and (
+                "lineStart" in stored_anchor or "insertAt" in stored_anchor
+            ):
+                anchor = stored_anchor
+            else:
+                anchor = source_locate(
+                    revision_text(context.entry.id, ann["version_sha256"]),
+                    stored_anchor,
+                )
+        base_ver_seq = stored_anchor.get("baseVersionSeq", ann["version_seq"])
+        base_sha = stored_anchor.get("baseSha256", ann["version_sha256"])
+        is_superseded = (
+            base_ver_seq != doc["current_version_seq"]
+            if ann.get("origin") == "external_edit"
+            else ann["version_seq"] != doc["current_version_seq"]
+        ) if doc else False
         items.append(
             {
                 **ann,
@@ -1190,17 +1298,25 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
                     seq=doc["seq"],
                     path=doc["file_key"],
                     versionSeq=ann["version_seq"],
-                    baseVersionSeq=ann["version_seq"],
+                    baseVersionSeq=base_ver_seq,
                     sha256=ann["version_sha256"],
+                    baseSha256=base_sha,
                     canonicalVersionSeq=doc["current_version_seq"],
-                    superseded=ann["version_seq"] != doc["current_version_seq"],
+                    superseded=is_superseded,
                 ),
             }
         )
     return dict(
         items=items,
         pendingDrafts=[
-            a
+            {
+                "id": a["id"],
+                "doc_id": a["doc_id"],
+                "version_seq": a["version_seq"],
+                "batch_id": a["batch_id"],
+                "created_at": a["created_at"],
+                "updated_at": a["updated_at"],
+            }
             for a in store.rows("annotations")
             if a["topic_id"] == topic and a["visibility"] == "draft"
         ],
@@ -1210,7 +1326,9 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             for a in store.rows("annotations")
             if a["topic_id"] == topic and a["confirmation"] == "unconfirmed"
         ],
-        cursor=max((a["number"] for a in items), default=0),
+        cursor=None
+        if omitted_unread
+        else max((a["user_rev"] for a in items), default=0),
     )
 
 
@@ -1222,9 +1340,18 @@ def relay_item(store, topic, reader, quote, kind="comment", about=None, model=No
     if kind not in ("comment", "approval"):
         raise ResearchError("USAGE_BAD_OPTION", "invalid relay kind", exit_code=2)
     row = open_round(store, topic)
-    number = store.conn.execute(
-        "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
-    ).fetchone()[0]
+    number = (
+        max(
+            store.conn.execute(
+                "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                "WHERE name='annotations'"
+            ).fetchone()[0],
+            store.conn.execute(
+                "SELECT COALESCE(MAX(number),0) FROM annotations"
+            ).fetchone()[0],
+        )
+        + 1
+    )
     at = now_iso()
     ann = dict(
         number=number,
@@ -1238,6 +1365,7 @@ def relay_item(store, topic, reader, quote, kind="comment", about=None, model=No
         kind=kind,
         visibility="published",
         status="open",
+        user_rev=store.next_user_rev(),
         body=quote,
         anchor_json="{}",
         author_type="user",
@@ -1253,7 +1381,15 @@ def relay_item(store, topic, reader, quote, kind="comment", about=None, model=No
     return ann
 
 
-def resolve_ref(store, context, ref):
+def _section_regex(section):
+    return (
+        "^#{1,6}\\s+(?:\u00a7\\s*)?"
+        + re.escape(section)
+        + "(?:\\s|[.)\u3001:]|$)"
+    )
+
+
+def resolve_ref(store, context, ref, topic=None):
     from expnote.research.decision_store import read_store
 
     if re.fullmatch(r"(?:(?:D|DEC)-|#)\d+", ref):
@@ -1263,11 +1399,33 @@ def resolve_ref(store, context, ref):
         raise ResearchError(
             "ADDRESS_NOT_FOUND", "decision reference missing", exit_code=3
         )
+    map_match = re.fullmatch(r"(?:map:)?(N\d+)", ref)
+    if map_match:
+        node_id = map_match[1]
+        found = next(
+            (
+                n
+                for n in store.rows("map_nodes")
+                if n["node_id"] == node_id
+                and (topic is None or n["topic_id"] == topic)
+            ),
+            None,
+        )
+        if not found:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND", f"map node reference missing: {ref}", exit_code=3
+            )
+        return None
     name, _, section = ref.partition(" §")
+    docs = [
+        d
+        for d in store.rows("discussion_docs")
+        if topic is None or d["topic_id"] == topic
+    ]
     doc = next(
         (
             d
-            for d in store.rows("discussion_docs")
+            for d in docs
             if name
             in (str(d["seq"]).zfill(2), str(d["seq"]), d["doc_id"], d["file_key"])
             or d["file_key"].endswith("/" + name)
@@ -1280,13 +1438,7 @@ def resolve_ref(store, context, ref):
         )
     text = revision_text(context.entry.id, doc["current_sha256"])
     if section and not any(
-        re.match(
-            "^#{1,6}\\s+(?:\u00a7\\s*)?"
-            + re.escape(section)
-            + "(?:\\s|[.)\u3001:]|$)",
-            line,
-        )
-        for line in text.splitlines()
+        re.match(_section_regex(section), line) for line in text.splitlines()
     ):
         raise ResearchError("ADDRESS_NOT_FOUND", f"section missing: {ref}", exit_code=3)
     return doc
@@ -1337,13 +1489,23 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         "rulings",
         "settle",
         "ack",
+        "cursor",
         "map",
     }:
         raise ResearchError(
             "USAGE_BAD_OPTION", "unknown respond keys or invalid mapping", exit_code=2
         )
+    cursor_val = payload.get("cursor")
+    if cursor_val is not None and (
+        isinstance(cursor_val, bool)
+        or not isinstance(cursor_val, int)
+        or cursor_val < 0
+    ):
+        raise ResearchError(
+            "USAGE_BAD_OPTION", "cursor must be a non-negative integer", exit_code=2
+        )
     fields = {
-        "replies": {"to", "body", "status", "refs"},
+        "replies": {"to", "body", "status", "refs", "expected_rev"},
         "questions": {"at", "exact", "body"},
         "relayed": {"quote", "about", "kind"},
         "rulings": {
@@ -1356,7 +1518,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             "layer",
             "map",
         },
-        "settle": {"id", "status", "basis"},
+        "settle": {"id", "status", "basis", "expected_rev"},
     }
     for key, allowed in fields.items():
         entries = payload.get(key, [])
@@ -1383,6 +1545,16 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         basis = entry.get("basis")
         if basis and not re.fullmatch(r"relayed\[\d+\]", basis):
             ann = store.get("annotations", basis)
+            if ann["topic_id"] != topic:
+                raise conflict("basis belongs to another topic")
+            if ann["visibility"] != "published":
+                raise ResearchError(
+                    "USER_ONLY",
+                    "basis must be a published user annotation",
+                    exit_code=5,
+                )
+            if ann["confirmation"] == "corrected":
+                raise conflict("basis was corrected by user; cite its replacement")
             if ann["origin"] == "agent" or ann["kind"] == "agent_question":
                 raise ResearchError(
                     "USER_ONLY", "basis must contain user-origin words", exit_code=5
@@ -1396,22 +1568,71 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         ann = store.get("annotations", entry["to"])
         if ann["topic_id"] != topic:
             raise conflict("reply belongs to another topic")
+        if (
+            entry.get("expected_rev") is not None
+            and ann["user_rev"] != entry["expected_rev"]
+        ):
+            raise conflict("annotation received new user activity since read")
+        if cursor_val is not None and ann["user_rev"] > cursor_val:
+            raise conflict("annotation received new user activity since read")
         for ref in entry.get("refs", []):
-            resolve_ref(store, context, ref)
-    for entry in payload.get("questions", []):
-        doc = resolve_ref(store, context, entry["at"])
+            resolve_ref(store, context, ref, topic=topic)
+    for entry in payload.get("settle", []):
+        ann = store.get("annotations", entry["id"])
+        if ann["topic_id"] != topic:
+            raise conflict("settle target belongs to another topic")
+        if (
+            entry.get("expected_rev") is not None
+            and ann["user_rev"] != entry["expected_rev"]
+        ):
+            raise conflict("annotation received new user activity since read")
+        if cursor_val is not None and ann["user_rev"] > cursor_val:
+            raise conflict("annotation received new user activity since read")
+
+    def _question_anchor(doc, at_ref, exact):
+        text = revision_text(context.entry.id, doc["current_sha256"])
+        _, _, sec = at_ref.partition(" §")
+        section_path = []
+        if sec:
+            path = []
+            for line in text.splitlines():
+                h = re.match(r"^(#{1,6})\s+(.+)", line)
+                if h:
+                    level = len(h[1])
+                    path = path[: level - 1] + [h[2]]
+                    if re.match(_section_regex(sec), line):
+                        section_path = list(path)
+                        break
         anchor = source_locate(
-            revision_text(context.entry.id, doc["current_sha256"]),
-            {"exact": entry.get("exact", "")},
+            text, {"exact": exact, "sectionPath": section_path}
         )
-        if entry.get("exact") and anchor["match"] not in ("exact", "normalized"):
+        if exact and anchor["match"] not in ("exact", "normalized"):
             raise conflict("question exact text not found")
+        return anchor
+
+    for entry in payload.get("questions", []):
+        doc = resolve_ref(store, context, entry["at"], topic=topic)
+        if doc is None:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND",
+                f"question target must be a document: {entry['at']}",
+                exit_code=3,
+            )
+        _question_anchor(doc, entry["at"], entry.get("exact", ""))
     ack = payload.get("ack")
+    if ack == "upto" and cursor_val is None:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "ack='upto' requires an explicit integer cursor",
+            exit_code=2,
+        )
     if ack is not None and ack != "upto":
         if not isinstance(ack, list):
             raise conflict("ack must be upto or a list of annotation IDs")
         for ann_id in ack:
-            store.get("annotations", ann_id)
+            ann = store.get("annotations", ann_id)
+            if ann["topic_id"] != topic:
+                raise conflict("ack target belongs to another topic")
     round_options = payload.get("round", {})
     if not isinstance(round_options, dict) or set(round_options) - {
         "mode",
@@ -1433,7 +1654,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
 
     for entry in payload.get("replies", []):
         for ref in entry.get("refs", []):
-            resolve_ref(store, context, ref)
+            resolve_ref(store, context, ref, topic=topic)
         ann = store.get("annotations", entry["to"])
         if ann["topic_id"] != topic:
             raise conflict("reply belongs to another topic")
@@ -1447,15 +1668,10 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             reader=reader,
             round_no=current["round_no"],
         )
-        store.ack(reader, [ann["id"]])
+        store.ack(reader, [ann["id"]], upto_rev=cursor_val)
     for entry in payload.get("questions", []):
-        doc = resolve_ref(store, context, entry["at"])
-        anchor = source_locate(
-            revision_text(context.entry.id, doc["current_sha256"]),
-            {"exact": entry.get("exact", "")},
-        )
-        if entry.get("exact") and anchor["match"] not in ("exact", "normalized"):
-            raise conflict("question exact text not found")
+        doc = resolve_ref(store, context, entry["at"], topic=topic)
+        anchor = _question_anchor(doc, entry["at"], entry.get("exact", ""))
         store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
@@ -1463,6 +1679,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             anchor=anchor,
             kind="agent_question",
             author_type="agent",
+            round_no=current["round_no"],
         )
     for entry in payload.get("settle", []):
         basis = basis_item(entry["basis"])
@@ -1525,12 +1742,16 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             )
     ack = payload.get("ack")
     if ack:
-        ids = (
-            [a["id"] for a in store.inbox(reader) if a["topic_id"] == topic]
-            if ack == "upto"
-            else ack
-        )
-        store.ack(reader, ids)
+        if ack == "upto":
+            ids = [
+                a["id"]
+                for a in store.inbox(reader)
+                if a["topic_id"] == topic
+                and (cursor_val is None or a["user_rev"] <= cursor_val)
+            ]
+            store.ack(reader, ids, upto_rev=cursor_val)
+        else:
+            store.ack(reader, ack, upto_rev=cursor_val)
     if round_options.get("close"):
         close_round(store, topic, round_options.get("note", ""))
     return {"topic": topic, "round": current["round_no"], "relayed": relayed}
@@ -1556,16 +1777,41 @@ def publish_paths(
         for r in store.rows("discussion_rounds")
     )
     current = open_round(store, topic, "documents")
-    results = []
+    topic_root = (
+        document_dir(context.resolved, context.profile, "discuss")
+        / store.get("discussion_topics", topic)["folder_rel"]
+    ).resolve()
+    existing_docs = [
+        d for d in store.rows("discussion_docs") if d["topic_id"] == topic
+    ]
+    taken_seqs = {d["seq"] for d in existing_docs}
+    has_summary = any(
+        d["doc_kind"] == "summary" and d["round_no"] == current["round_no"]
+        for d in existing_docs
+    )
+    source_bytes = Path(source).read_bytes() if source else None
+
+    # Phase 1: validate and plan every path before mutating SQLite or disk.
+    planned = []
+    seen_paths = set()
     for value in paths:
         path = Path(value).resolve()
-        root = (
-            document_dir(context.resolved, context.profile, "discuss")
-            / store.get("discussion_topics", topic)["folder_rel"]
-        )
-        if not path.is_relative_to(root.resolve()):
+        if path in seen_paths:
+            raise conflict("duplicate publish path in invocation")
+        seen_paths.add(path)
+        if not path.is_relative_to(topic_root):
             raise conflict("publish path must be inside the topic folder")
-        raw = Path(source).read_bytes() if source else path.read_bytes()
+        disk_bytes = path.read_bytes() if path.is_file() else None
+        if source_bytes is not None:
+            raw = source_bytes
+        else:
+            if disk_bytes is None:
+                raise ResearchError(
+                    "ADDRESS_NOT_FOUND",
+                    f"publish file missing: {value}",
+                    exit_code=3,
+                )
+            raw = disk_bytes
         meta = parse_author_block(raw.decode("utf-8"), path)
         if not allow_no_author_block and not all(
             meta.get(k) for k in ("model", "dispatcher", "date", "author_status")
@@ -1578,11 +1824,10 @@ def publish_paths(
             if as_note
             else "summary"
         )
-        docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == topic]
         old = next(
             (
                 d
-                for d in docs
+                for d in existing_docs
                 if file_path(context.resolved, d["file_key"]).resolve() == path
             ),
             None,
@@ -1595,63 +1840,134 @@ def publish_paths(
             round_no=current["round_no"],
         )
         if old:
-            _rewrite_guard(store, context, old, None, force_unread)
+            _rewrite_guard(
+                store, context, old, None, force_unread, preimage=disk_bytes
+            )
             if not source:
                 raise conflict("tracked rewrites require --from")
+            needs_write = True
+        else:
+            if meta["seq"] in taken_seqs:
+                raise conflict("document sequence already taken")
+            if kind == "summary" and has_summary:
+                raise conflict("round already has a summary")
+            taken_seqs.add(meta["seq"])
+            if kind == "summary":
+                has_summary = True
+            needs_write = source_bytes is not None and disk_bytes != raw
+        planned.append(
+            dict(
+                path=path,
+                raw=raw,
+                disk_bytes=disk_bytes,
+                meta=meta,
+                kind=kind,
+                old=old,
+                provenance=provenance,
+                needs_write=needs_write,
+            )
+        )
+
+    # Phase 2: apply SQLite mutations inside caller's transaction, then disk writes.
+    results = []
+    written = []
+    try:
+        for item in planned:
+            path, raw, meta = item["path"], item["raw"], item["meta"]
+            old, provenance = item["old"], item["provenance"]
             sha = (
                 digest(raw)
                 if store.path.name == ":memory:"
                 else persist_revision(context.entry.id, raw)
             )
-            doc = store.add_version(
-                old["doc_id"],
-                expected_version=old["current_sha256"],
-                sha256=sha,
-                **provenance,
-            )
-            if store.path.name != ":memory:":
+            if old:
+                doc = store.add_version(
+                    old["doc_id"],
+                    expected_version=old["current_sha256"],
+                    sha256=sha,
+                    **provenance,
+                )
+            else:
+                doc = dict(
+                    doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
+                    topic_id=topic,
+                    doc_kind=item["kind"],
+                    slug=meta["slug"],
+                    title=meta["title"],
+                    file_key=file_key(context.resolved, path),
+                    seq=meta["seq"],
+                    round_no=current["round_no"],
+                    disk_sha256=sha,
+                    current_version_seq=1,
+                    current_sha256=sha,
+                    created_at=now_iso(),
+                    updated_at=now_iso(),
+                    version=1,
+                )
+                store.insert("discussion_docs", doc)
+                store._version(doc, sha, None, **provenance)
+            store.event("doc", doc["doc_id"], "publish", old, doc)
+            results.append(doc)
+        write_ctx = (
+            WriteContext.for_project(context) if store.path.name != ":memory:" else None
+        )
+        if write_ctx is not None:
+            for item in planned:
+                if not item["needs_write"]:
+                    continue
+                path, raw, before = item["path"], item["raw"], item["disk_bytes"]
+                after_sha = digest(raw)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 _apply_one(
-                    WriteContext.for_project(context),
-                    _change(WriteContext.for_project(context), path, raw),
+                    write_ctx,
+                    _change(write_ctx, path, raw, before=before, before_known=True),
                     command="discuss publish",
                     authorization=None,
                     no_quiet=True,
+                    on_written=lambda p=path, b=before, s=after_sha: written.append(
+                        (p, b, s)
+                    ),
                 )
-        else:
-            if any(d["seq"] == meta["seq"] for d in docs):
-                raise conflict("document sequence already taken")
-            if kind == "summary" and any(
-                d["doc_kind"] == "summary" and d["round_no"] == current["round_no"]
-                for d in docs
-            ):
-                raise conflict("round already has a summary")
-            sha = (
-                digest(raw)
-                if store.path.name == ":memory:"
-                else persist_revision(context.entry.id, raw)
-            )
-            doc = dict(
-                doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
-                topic_id=topic,
-                doc_kind=kind,
-                slug=meta["slug"],
-                title=meta["title"],
-                file_key=file_key(context.resolved, path),
-                seq=meta["seq"],
-                round_no=current["round_no"],
-                disk_sha256=sha,
-                current_version_seq=1,
-                current_sha256=sha,
-                created_at=now_iso(),
-                updated_at=now_iso(),
-                version=1,
-            )
-            store.insert("discussion_docs", doc)
-            store._version(doc, sha, None, **provenance)
-        store.event("doc", doc["doc_id"], "publish", old, doc)
-        results.append(doc)
+    except BaseException:
+        for path, before, after_sha in reversed(written):
+            if not path.is_file() or digest(path.read_bytes()) != after_sha:
+                continue
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(before)
+        raise
+
+    def _rollback_disk():
+        import contextlib
+
+        from expnote.research.writeback import _append_audit
+
+        for path, before, after_sha in reversed(written):
+            if not path.is_file() or digest(path.read_bytes()) != after_sha:
+                continue
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(before)
+            if write_ctx is not None:
+                with contextlib.suppress(OSError):
+                    _append_audit(
+                        write_ctx,
+                        {
+                            "command": "discuss publish",
+                            "op": "rollback",
+                            "path": file_key(context.resolved, path),
+                            "revertedSha256": after_sha,
+                            "restoredSha256": digest(before)
+                            if before is not None
+                            else None,
+                        },
+                    )
+
     return {
         "documents": results,
+        "_rollbacks": [_rollback_disk] if written else [],
         "_warnings": [
             {
                 "code": "ROUND_MODE_SWITCHED",
@@ -1706,9 +2022,30 @@ def find(store, context, topic, terms, include_versions=False):
             )
 
     for ruling in rulings(context, topic):
-        add("ruling", ruling["decided"], status=ruling["status"])
+        add(
+            "ruling",
+            ruling["decided"],
+            status=ruling["status"],
+            decisionNumber=ruling["number"],
+            destination={
+                "kind": "decision",
+                "topic": topic,
+                "decisionNumber": ruling["number"],
+                "scope": ruling.get("scope", "research"),
+            },
+        )
     for n in map_read(store, context, topic)["nodes"]:
-        add("map-node", n["statement"], status=n["status"], node_id=n["node_id"])
+        add(
+            "map-node",
+            n["statement"],
+            status=n["status"],
+            node_id=n["node_id"],
+            destination={
+                "kind": "map-node",
+                "topic": topic,
+                "nodeId": n["node_id"],
+            },
+        )
     for doc in store.rows("discussion_docs"):
         if doc["topic_id"] != topic:
             continue
@@ -1729,10 +2066,20 @@ def find(store, context, topic, terms, include_versions=False):
                 add(
                     f"{doc['doc_kind']}-section",
                     line,
+                    docId=doc["doc_id"],
+                    versionSeq=version["version_seq"],
                     seq=doc["seq"],
                     path=doc["file_key"],
                     sectionPath=list(headings),
                     status=version.get("author_status"),
+                    destination={
+                        "kind": "document",
+                        "topic": topic,
+                        "docId": doc["doc_id"],
+                        "versionSeq": version["version_seq"],
+                        "section": headings[-1] if headings else None,
+                        "line": line_no,
+                    },
                     answeredItems=[
                         r["annotation_id"]
                         for r in store.rows("annotation_replies")
@@ -1763,10 +2110,28 @@ def find(store, context, topic, terms, include_versions=False):
         )
         anchor = json.loads(ann["anchor_json"] or "{}")
         location = dict(
+            docId=doc["doc_id"] if doc else None,
+            versionSeq=ann["version_seq"],
+            annId=ann["id"],
             seq=doc["seq"] if doc else None,
             path=doc["file_key"] if doc else None,
             sectionPath=anchor.get("sectionPath", []),
             line=anchor.get("source", anchor).get("lineStart"),
+            destination=(
+                {
+                    "kind": "annotation",
+                    "topic": topic,
+                    "docId": doc["doc_id"],
+                    "versionSeq": ann["version_seq"],
+                    "annId": ann["id"],
+                }
+                if doc
+                else {
+                    "kind": "topic-annotation",
+                    "topic": topic,
+                    "annId": ann["id"],
+                }
+            ),
         )
         add("feedback", ann["body"], status=ann["status"], **location)
         for reply in store.rows("annotation_replies"):
@@ -1972,32 +2337,41 @@ def apply_import(store, context, plan, created):
         )
     root = document_dir(context.resolved, context.profile, "discuss") / topic
 
-    def track(path):
+    def track_dirs(path):
         missing = []
         parent = path.parent
         while not parent.exists():
-            missing.append(parent)
+            missing.append((parent, None))
             parent = parent.parent
         created.extend(reversed(missing))
-        created.append(path)
 
     for entry in plan["documents"]:
         path = root / entry["path"]
         raw = entry["raw"]
+        sha = digest(raw)
         if not path.exists():
-            track(path)
+            track_dirs(path)
             _apply_one(
                 WriteContext.for_project(context),
-                _change(WriteContext.for_project(context), path, raw),
+                _change(
+                    WriteContext.for_project(context),
+                    path,
+                    raw,
+                    before=None,
+                    before_known=True,
+                ),
                 command="discuss import",
                 authorization=None,
                 no_quiet=True,
+                on_written=lambda p=path, s=sha: created.append((p, s)),
             )
-        sha = digest(raw)
         revision = project_state_dir(context.entry.id) / "revisions" / f"{sha}.md"
-        if not revision.exists():
-            track(revision)
+        rev_missing = not revision.exists()
+        if rev_missing:
+            track_dirs(revision)
         persist_revision(context.entry.id, raw)
+        if rev_missing:
+            created.append((revision, sha))
         author = entry["author"]
         doc = dict(
             doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
@@ -2046,6 +2420,7 @@ def apply_import(store, context, plan, created):
                 author_id="user",
                 status="open",
                 visibility="published",
+                user_rev=store.next_user_rev(),
                 anchor_json=json.dumps(anchor, ensure_ascii=False),
                 body=passage["body"],
                 round_no=entry["round_no"],
@@ -2063,21 +2438,37 @@ def feedback_markdown(store, topic_id) -> bytes:
     store.get("discussion_topics", topic_id)
     parts = [f"# Feedback: {topic_id}\n\n"]
     replies = store.rows("annotation_replies")
+    docs_by_id = {d["doc_id"]: d for d in store.rows("discussion_docs")}
     for ann in store.rows("annotations"):
         if ann["topic_id"] != topic_id or ann["visibility"] != "published":
             continue
         anchor = json.loads(ann["anchor_json"] or "{}")
         source = anchor.get("source", {})
+        doc = docs_by_id.get(ann["doc_id"]) if ann["doc_id"] else None
+        path_str = source.get("path") or anchor.get("path") or (
+            doc["file_key"] if doc else ""
+        )
+        line_start = (
+            source.get("lineStart")
+            if "lineStart" in source
+            else anchor.get("lineStart", anchor.get("insertAt", ""))
+        )
+        line_end = (
+            source.get("lineEnd")
+            if "lineEnd" in source
+            else anchor.get("lineEnd", anchor.get("insertAt", ""))
+        )
+        excerpt = source.get("excerpt") or anchor.get("exact", "")
         parts.append(
             f"## {ann['id']}\n\nOrigin: {ann['origin']}; "
             f"author_type: {ann['author_type']}; status: {ann['status']}\n\n"
         )
         parts.append(ann["body"] + "\n\n")
-        parts.append(
-            f"Anchor: {source.get('path', '')} "
-            f"lines {source.get('lineStart', '')}:{source.get('lineEnd', '')}\n\n"
-        )
-        parts.append(source.get("excerpt", anchor.get("exact", "")) + "\n\n")
+        if line_start != "" or line_end != "":
+            parts.append(f"Anchor: {path_str} lines {line_start}:{line_end}\n\n")
+        else:
+            parts.append(f"Anchor: {path_str or ann.get('target') or 'topic'}\n\n")
+        parts.append(excerpt + "\n\n")
         if ann["decision_number"] is not None:
             parts.append(
                 f"Ruling: {ann['decision_scope']}:{ann['decision_number']}\n\n"
@@ -2183,6 +2574,7 @@ def map_read(store, context, topic_id, *, since_round=None):
             and e["dst"] not in fixed
         ):
             nodes[e["dst"]]["status"] = "superseded"
+            nodes[e["dst"]]["statusReason"] = f"superseded by {e['src']}"
     changes = [
         dict(
             r,
@@ -2193,11 +2585,20 @@ def map_read(store, context, topic_id, *, since_round=None):
         if r["topic_id"] == topic_id
         and (since_round is None or r["round_no"] > since_round)
     ]
+    edge_touched = {
+        e["dst"]
+        for e in edges
+        if since_round is not None
+        and e["rel"] == "supersedes"
+        and max(e["created_round"], e["removed_round"] or 0) > since_round
+    }
     result = {
         "nodes": [
             n
             for n in nodes.values()
-            if since_round is None or n["updated_round"] > since_round
+            if since_round is None
+            or n["updated_round"] > since_round
+            or n["node_id"] in edge_touched
         ],
         "edges": [
             e
@@ -2335,9 +2736,27 @@ def map_apply(
             if "main" in value:
                 row["main_line"] = int(bool(value["main"]))
             if "parent" in value:
-                row["parent_node"] = (
-                    node(value["parent"])["node_id"] if value["parent"] else None
-                )
+                if value["parent"]:
+                    parent_id = node(value["parent"])["node_id"]
+                    if parent_id == row["node_id"]:
+                        raise conflict("map node cannot be its own parent")
+                    cursor_id = parent_id
+                    seen_parents = {row["node_id"]}
+                    while cursor_id:
+                        if cursor_id in seen_parents:
+                            raise conflict(
+                                "map parent hierarchy cannot contain a cycle"
+                            )
+                        seen_parents.add(cursor_id)
+                        parent_row = store.conn.execute(
+                            "SELECT parent_node FROM map_nodes "
+                            "WHERE topic_id=? AND node_id=?",
+                            (topic_id, cursor_id),
+                        ).fetchone()
+                        cursor_id = parent_row["parent_node"] if parent_row else None
+                    row["parent_node"] = parent_id
+                else:
+                    row["parent_node"] = None
             if "evidence" in value:
                 row["evidence_json"] = evidence(value["evidence"])
             row["updated_round"], row["version"] = round_no, row["version"] + 1
@@ -2392,6 +2811,12 @@ def map_apply(
                 "INSERT OR REPLACE INTO map_edges VALUES (?,?,?,?,?,?)",
                 tuple(row.values()),
             )
+            if rel == "supersedes":
+                store.conn.execute(
+                    "UPDATE map_nodes SET updated_round=?,version=version+1 "
+                    "WHERE topic_id=? AND node_id=?",
+                    (round_no, topic_id, dst),
+                )
             record(action, src + ":" + rel + ":" + dst, before, row)
         else:
             raise conflict(f"unknown map operation: {action}")
@@ -2402,7 +2827,8 @@ def map_apply(
                 "map ruling effect must be ruled, rejected or parked",
                 exit_code=2,
             )
-        ident = node(link["node"])["node_id"]
+        target_node = node(link["node"])
+        ident = target_node["node_id"]
         row = dict(
             topic_id=topic_id,
             node_id=ident,
@@ -2411,11 +2837,24 @@ def map_apply(
             effect=link["effect"],
         )
         store.insert("map_rulings", row)
-        store.conn.execute(
-            "UPDATE map_nodes SET updated_round=?,version=version+1 "
-            "WHERE topic_id=? AND node_id=?",
-            (round_no, topic_id, ident),
-        )
+        if target_node["kind"] == "ruling":
+            store.conn.execute(
+                "UPDATE map_nodes SET decision_scope=?,decision_number=?,"
+                "updated_round=?,version=version+1 WHERE topic_id=? AND node_id=?",
+                (
+                    link["decision_scope"],
+                    link["decision_number"],
+                    round_no,
+                    topic_id,
+                    ident,
+                ),
+            )
+        else:
+            store.conn.execute(
+                "UPDATE map_nodes SET updated_round=?,version=version+1 "
+                "WHERE topic_id=? AND node_id=?",
+                (round_no, topic_id, ident),
+            )
         record("rule", ident, None, row)
     return aliases
 

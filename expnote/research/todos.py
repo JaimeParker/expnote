@@ -847,8 +847,11 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
             assignees = []
             if ann["confirmation"] == "unconfirmed":
                 assignees.append("user")
-            if ann["status"] in ("open", "needs_research", "answered"):
-                assignee = "agent" if ann["awaiting"] == "agent" else "user"
+            if (
+                ann["status"] in ("open", "needs_research", "answered")
+                and ann["awaiting"] in ("agent", "user")
+            ):
+                assignee = ann["awaiting"]
                 if assignee not in assignees:
                     assignees.append(assignee)
             for assignee in assignees:

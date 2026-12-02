@@ -7,8 +7,12 @@ logical operation together with its events. Read services can use read_store().
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
+import os
+import secrets
 import sqlite3
+import threading
 from pathlib import Path
 
 from expnote.db import now_iso
@@ -477,11 +481,25 @@ BEGIN
 END;
 
 CREATE TRIGGER annotations_agent_settle_requires_basis BEFORE
-UPDATE OF status ON annotations
+UPDATE OF status, status_by, status_basis ON annotations
 WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
 (NEW.status_basis IS NULL OR NOT EXISTS (SELECT 1 FROM annotations
-b WHERE b.id=NEW.status_basis AND b.origin IN
-('ui','external_edit','relayed','import')))
+b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+AND b.visibility='published' AND b.confirmation!='corrected'
+AND b.origin IN ('ui','external_edit','relayed','import')))
+BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
+END;
+CREATE TRIGGER annotations_insert_agent_settle_requires_basis BEFORE
+INSERT ON annotations
+WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
+(NEW.status_basis IS NULL OR NOT (
+(NEW.status_basis=NEW.id AND NEW.visibility='published'
+AND NEW.confirmation!='corrected'
+AND NEW.origin IN ('ui','external_edit','relayed','import'))
+OR EXISTS (SELECT 1 FROM annotations
+b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+AND b.visibility='published' AND b.confirmation!='corrected'
+AND b.origin IN ('ui','external_edit','relayed','import'))))
 BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
 END;
 CREATE TRIGGER annotations_reopen_user_only BEFORE UPDATE OF status ON annotations
@@ -590,6 +608,285 @@ def conflict(message):
     return ResearchError("CONFLICT", message, exit_code=5)
 
 
+def annotation_awaiting(ann, replies):
+    """Single source of truth for whether an annotation owes agent or user action."""
+    if ann.get("visibility") != "published":
+        return None
+    if ann.get("status") in ("settled", "dismissed"):
+        return None
+    if ann.get("confirmation") == "corrected":
+        return None
+    if replies:
+        last = replies[-1]["author_type"]
+        if last == "agent":
+            if ann.get("status_by") == "user" and ann.get("status") in (
+                "open",
+                "needs_research",
+            ):
+                return "agent"
+            return "user"
+        return "agent"
+    return "user" if ann.get("author_type") == "agent" else "agent"
+
+
+BASIS_TRIGGER_SQL = """
+CREATE TRIGGER annotations_agent_settle_requires_basis BEFORE
+UPDATE OF status, status_by, status_basis ON annotations
+WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
+(NEW.status_basis IS NULL OR NOT EXISTS (SELECT 1 FROM annotations
+b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+AND b.visibility='published' AND b.confirmation!='corrected'
+AND b.origin IN ('ui','external_edit','relayed','import')))
+BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
+END;
+"""
+
+INSERT_BASIS_TRIGGER_SQL = """
+CREATE TRIGGER annotations_insert_agent_settle_requires_basis BEFORE
+INSERT ON annotations
+WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
+(NEW.status_basis IS NULL OR NOT (
+(NEW.status_basis=NEW.id AND NEW.visibility='published'
+AND NEW.confirmation!='corrected'
+AND NEW.origin IN ('ui','external_edit','relayed','import'))
+OR EXISTS (SELECT 1 FROM annotations
+b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+AND b.visibility='published' AND b.confirmation!='corrected'
+AND b.origin IN ('ui','external_edit','relayed','import'))))
+BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
+END;
+"""
+
+TWO_STORE_MARKER = ".two_store_pending.json"
+TWO_STORE_BACKUP = ".annotations.sqlite.txbak"
+TWO_STORE_LOCK = ".two_store.lock"
+_TWO_STORE_TLS = threading.local()
+
+
+def _active_two_store_dirs() -> set[Path]:
+    dirs = getattr(_TWO_STORE_TLS, "dirs", None)
+    if dirs is None:
+        dirs = set()
+        _TWO_STORE_TLS.dirs = dirs
+    return dirs
+
+
+@contextlib.contextmanager
+def _two_store_lock(state_dir: Path):
+    key = state_dir.resolve()
+    active = _active_two_store_dirs()
+    if key in active:
+        yield
+        return
+    lock_path = state_dir / TWO_STORE_LOCK
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        active.add(key)
+        try:
+            yield
+        finally:
+            active.discard(key)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _fsync_dir(directory: Path) -> None:
+    with contextlib.suppress(OSError):
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_marker(marker: Path, payload: dict) -> None:
+    tmp = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+    data = json.dumps(payload, sort_keys=True).encode("utf-8")
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, marker)
+    _fsync_dir(marker.parent)
+
+
+def _backup_to_file(src_conn: sqlite3.Connection, dest_path: Path) -> None:
+    dest_path.unlink(missing_ok=True)
+    bak = sqlite3.connect(dest_path)
+    try:
+        src_conn.backup(bak)
+    finally:
+        bak.close()
+    with contextlib.suppress(OSError):
+        fd = os.open(dest_path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    _fsync_dir(dest_path.parent)
+
+
+def _restore_from_file(backup_path: Path, dst_conn: sqlite3.Connection) -> None:
+    bak = sqlite3.connect(backup_path)
+    try:
+        bak.backup(dst_conn)
+    finally:
+        bak.close()
+
+
+def recover_two_store(state_dir: Path) -> None:
+    """Resolve an interrupted two-store commit left behind by a process crash."""
+    marker = state_dir / TWO_STORE_MARKER
+    if not marker.is_file():
+        return
+    if state_dir.resolve() in _active_two_store_dirs():
+        return
+    with _two_store_lock(state_dir):
+        if not marker.is_file():
+            return
+        try:
+            info = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            marker.unlink(missing_ok=True)
+            return
+        tx_id = info.get("tx_id")
+        store_file = Path(info["store_path"])
+        backup_file = Path(info["backup_path"])
+        decisions_file = Path(info["decisions_path"])
+        committed = False
+        if tx_id and decisions_file.is_file():
+            try:
+                conn = sqlite3.connect(
+                    f"file:{decisions_file}?mode=ro",
+                    uri=True,
+                    timeout=BUSY_TIMEOUT_SECONDS,
+                )
+                try:
+                    row = conn.execute(
+                        "SELECT value FROM meta WHERE key='last_two_store_tx'"
+                    ).fetchone()
+                    committed = bool(row and row[0] == tx_id)
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                committed = False
+        if not committed and backup_file.is_file() and store_file.is_file():
+            dst = sqlite3.connect(
+                store_file, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None
+            )
+            try:
+                _restore_from_file(backup_file, dst)
+            finally:
+                dst.close()
+        backup_file.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        _fsync_dir(state_dir)
+
+
+@contextlib.contextmanager
+def atomic_two_store(store, decisions):
+    """Coordinate AnnotationStore and DecisionStore commits atomically."""
+    tx_id = secrets.token_hex(16)
+    on_disk = store.path.name != ":memory:" and decisions.path.name != ":memory:"
+    if not on_disk:
+        pre_store = sqlite3.connect(":memory:")
+        store.conn.backup(pre_store)
+        store_committed = False
+        try:
+            store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                decisions.conn.execute("BEGIN IMMEDIATE")
+            except BaseException:
+                if store.conn.in_transaction:
+                    store.conn.execute("ROLLBACK")
+                raise
+            try:
+                yield
+            except BaseException:
+                for conn in (decisions.conn, store.conn):
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                raise
+            try:
+                store.conn.execute("COMMIT")
+                store_committed = True
+            except BaseException:
+                for conn in (decisions.conn, store.conn):
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                raise
+            try:
+                decisions.conn.execute("COMMIT")
+            except BaseException:
+                if decisions.conn.in_transaction:
+                    decisions.conn.execute("ROLLBACK")
+                if store_committed:
+                    pre_store.backup(store.conn)
+                raise
+        finally:
+            pre_store.close()
+        return
+
+    state_dir = store.path.parent
+    recover_two_store(state_dir)
+    marker = state_dir / TWO_STORE_MARKER
+    backup_path = state_dir / TWO_STORE_BACKUP
+    with _two_store_lock(state_dir):
+        _backup_to_file(store.conn, backup_path)
+        store_committed = False
+        store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            decisions.conn.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            if store.conn.in_transaction:
+                store.conn.execute("ROLLBACK")
+            backup_path.unlink(missing_ok=True)
+            raise
+        try:
+            yield
+            decisions.meta_set("last_two_store_tx", tx_id)
+        except BaseException:
+            for conn in (decisions.conn, store.conn):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            backup_path.unlink(missing_ok=True)
+            raise
+        _write_marker(
+            marker,
+            {
+                "tx_id": tx_id,
+                "store_path": str(store.path),
+                "backup_path": str(backup_path),
+                "decisions_path": str(decisions.path),
+            },
+        )
+        try:
+            store.conn.execute("COMMIT")
+            store_committed = True
+        except BaseException:
+            for conn in (decisions.conn, store.conn):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            marker.unlink(missing_ok=True)
+            backup_path.unlink(missing_ok=True)
+            _fsync_dir(state_dir)
+            raise
+        try:
+            decisions.conn.execute("COMMIT")
+        except BaseException:
+            if decisions.conn.in_transaction:
+                decisions.conn.execute("ROLLBACK")
+            if store_committed and backup_path.is_file():
+                _restore_from_file(backup_path, store.conn)
+            marker.unlink(missing_ok=True)
+            backup_path.unlink(missing_ok=True)
+            _fsync_dir(state_dir)
+            raise
+        marker.unlink(missing_ok=True)
+        backup_path.unlink(missing_ok=True)
+        _fsync_dir(state_dir)
+
+
 class AnnotationStore:
     def __init__(self, conn, path):
         self.conn, self.path = conn, path
@@ -608,6 +905,7 @@ class AnnotationStore:
     def open(cls, project_id):
         path = store_path(project_id)
         path.parent.mkdir(parents=True, exist_ok=True)
+        recover_two_store(path.parent)
         store = cls(
             sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None),
             path,
@@ -626,13 +924,41 @@ class AnnotationStore:
             MIGRATIONS[version](store)
             store.migrated = True
             version = int(store.meta_get("schema_version") or version + 1)
+        trig = store.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='annotations_agent_settle_requires_basis'"
+        ).fetchone()
+        insert_trig = store.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='annotations_insert_agent_settle_requires_basis'"
+        ).fetchone()
+        need_update_trig = trig and "UPDATE OF status, status_by, status_basis" not in (
+            trig[0] or ""
+        )
+        need_insert_trig = (
+            not insert_trig or "NEW.status_basis=NEW.id" not in (insert_trig[0] or "")
+        )
+        if need_update_trig or need_insert_trig:
+            with store.transaction():
+                if need_update_trig:
+                    store.conn.execute(
+                        "DROP TRIGGER IF EXISTS annotations_agent_settle_requires_basis"
+                    )
+                    store.conn.execute(BASIS_TRIGGER_SQL)
+                if need_insert_trig:
+                    store.conn.execute(
+                        "DROP TRIGGER IF EXISTS "
+                        "annotations_insert_agent_settle_requires_basis"
+                    )
+                    store.conn.execute(INSERT_BASIS_TRIGGER_SQL)
         return store
 
     @classmethod
     def open_for_preview(cls, project_id):
-        if not store_path(project_id).is_file():
-            return cls.memory()
         path = store_path(project_id)
+        recover_two_store(path.parent)
+        if not path.is_file():
+            return cls.memory()
         return cls(
             sqlite3.connect(
                 f"file:{path}?mode=ro",
@@ -891,6 +1217,23 @@ class AnnotationStore:
         self.event("batch", row["batch_id"], "create", None, row)
         return row
 
+    def next_user_rev(self):
+        current = int(self.meta_get("user_rev_seq") or 0)
+        floor = self.conn.execute(
+            "SELECT COALESCE(MAX(user_rev), 0) FROM annotations"
+        ).fetchone()[0]
+        nxt = max(current, floor) + 1
+        self.meta_set("user_rev_seq", str(nxt))
+        return nxt
+
+    def open_round_no(self, topic_id):
+        row = self.conn.execute(
+            "SELECT round_no FROM discussion_rounds "
+            "WHERE topic_id=? AND status='open'",
+            (topic_id,),
+        ).fetchone()
+        return row["round_no"] if row else None
+
     def add_annotation(
         self,
         doc_id,
@@ -903,6 +1246,7 @@ class AnnotationStore:
         author_type="user",
         author_id="user",
         author_model=None,
+        round_no=None,
     ):
         doc = self._doc(doc_id, expected_version, allow_historical=True)
         if batch_id:
@@ -913,10 +1257,18 @@ class AnnotationStore:
                 "draft",
             ):
                 raise conflict("batch is not a draft on this version")
-        n = self.conn.execute(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM sqlite_sequence "
-            "WHERE name='annotations'"
-        ).fetchone()[0]
+        n = (
+            max(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                    "WHERE name='annotations'"
+                ).fetchone()[0],
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0],
+            )
+            + 1
+        )
         published = batch_id is None
         at = now_iso()
         row = dict(
@@ -928,9 +1280,15 @@ class AnnotationStore:
             version_seq=doc["current_version_seq"],
             version_sha256=expected_version,
             batch_id=batch_id,
+            round_no=(
+                round_no
+                if round_no is not None
+                else self.open_round_no(doc["topic_id"])
+            ),
             kind=kind,
             visibility="published" if published else "draft",
             status="open" if published else "draft",
+            user_rev=self.next_user_rev() if published else 0,
             anchor_json=dump(anchor),
             body=body,
             author_type=author_type,
@@ -944,6 +1302,11 @@ class AnnotationStore:
             version=1,
         )
         self.insert("annotations", row)
+        if batch_id:
+            self.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (batch_id,),
+            )
         self.event("annotation", row["id"], "create", None, row)
         return row
 
@@ -958,24 +1321,65 @@ class AnnotationStore:
         anchor,
         kind="comment",
         edit=None,
+        edited_seq=None,
+        base_seq=None,
     ):
-        key = f"{doc_id}:{base_sha}:{edited_sha}:{hunk_no}"
+        base_doc = self._doc(doc_id, base_sha, allow_historical=True)
+        resolved_base_seq = (
+            base_seq if base_seq is not None else base_doc["current_version_seq"]
+        )
+        if edited_seq is None:
+            ver = self.conn.execute(
+                "SELECT version_seq FROM doc_versions "
+                "WHERE doc_id=? AND sha256=? ORDER BY version_seq DESC LIMIT 1",
+                (doc_id, edited_sha),
+            ).fetchone()
+            resolved_edited_seq = ver["version_seq"] if ver else resolved_base_seq
+        else:
+            resolved_edited_seq = edited_seq
+        key = (
+            f"{doc_id}:{resolved_base_seq}:{base_sha}:"
+            f"{resolved_edited_seq}:{edited_sha}:{hunk_no}"
+        )
         if self.conn.execute(
             "SELECT 1 FROM annotations WHERE ingest_key=?", (key,)
         ).fetchone():
             return None
-        doc = self._doc(doc_id, base_sha, allow_historical=True)
-        n = self.conn.execute(
-            "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
-        ).fetchone()[0]
+        target_sha = (
+            edited_sha
+            if self.conn.execute(
+                "SELECT 1 FROM doc_versions "
+                "WHERE doc_id=? AND version_seq=? AND sha256=?",
+                (doc_id, resolved_edited_seq, edited_sha),
+            ).fetchone()
+            else base_sha
+        )
+        stored_anchor = {
+            **anchor,
+            "baseVersionSeq": resolved_base_seq,
+            "baseSha256": base_sha,
+        }
+        n = (
+            max(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                    "WHERE name='annotations'"
+                ).fetchone()[0],
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0],
+            )
+            + 1
+        )
         at = now_iso()
         row = dict(
             number=n,
             id=f"ANN-{n:04d}",
-            topic_id=doc["topic_id"],
+            topic_id=base_doc["topic_id"],
             doc_id=doc_id,
-            version_seq=doc["current_version_seq"],
-            version_sha256=base_sha,
+            version_seq=resolved_edited_seq,
+            version_sha256=target_sha,
+            round_no=self.open_round_no(base_doc["topic_id"]),
             kind=kind,
             origin="external_edit",
             author_type="user",
@@ -983,8 +1387,8 @@ class AnnotationStore:
             status="open",
             visibility="published",
             confirmation="n/a",
-            user_rev=1,
-            anchor_json=dump(anchor),
+            user_rev=self.next_user_rev(),
+            anchor_json=dump(stored_anchor),
             edit_json=dump(edit) if edit else None,
             ingest_key=key,
             body=body,
@@ -1003,11 +1407,19 @@ class AnnotationStore:
         if old["status"] != "draft":
             raise conflict("batch already published")
         at = now_iso()
-        self.conn.execute(
-            "UPDATE annotations SET visibility='published',status='open',"
-            "published_at=?,updated_at=?,version=version+1 WHERE batch_id=?",
-            (at, at, batch_id),
-        )
+        draft_ids = [
+            r["id"]
+            for r in self.conn.execute(
+                "SELECT id FROM annotations WHERE batch_id=? ORDER BY number",
+                (batch_id,),
+            )
+        ]
+        for ann_id in draft_ids:
+            self.conn.execute(
+                "UPDATE annotations SET visibility='published',status='open',"
+                "user_rev=?,published_at=?,updated_at=?,version=version+1 WHERE id=?",
+                (self.next_user_rev(), at, at, ann_id),
+            )
         self.conn.execute(
             "UPDATE review_batches SET status='published',published_at=?,"
             "version=version+1 WHERE batch_id=?",
@@ -1020,11 +1432,12 @@ class AnnotationStore:
     def status(self, ann_id, *, expected_version, status, status_by="user", basis=None):
         old = self.get("annotations", ann_id)
         self._check(old, expected_version)
+        new_rev = self.next_user_rev() if status_by == "user" else old["user_rev"]
         self.conn.execute(
             "UPDATE annotations SET "
-            "status=?,status_by=?,status_basis=?,user_rev=user_rev+?,updated_at=?,version=version+1"
-            " WHERE id=?",
-            (status, status_by, basis, int(status_by == "user"), now_iso(), ann_id),
+            "status=?,status_by=?,status_basis=?,user_rev=?,updated_at=?,"
+            "version=version+1 WHERE id=?",
+            (status, status_by, basis, new_rev, now_iso(), ann_id),
         )
         self.event("annotation", ann_id, "status", old, self.get("annotations", ann_id))
 
@@ -1061,7 +1474,11 @@ class AnnotationStore:
             annotation_id=ann_id,
             refs_json=dump(refs or []),
             author_reader=reader,
-            round_no=round_no,
+            round_no=(
+                round_no
+                if round_no is not None
+                else self.open_round_no(ann["topic_id"])
+            ),
             body=body,
             author_type=author_type,
             author_id=author_id,
@@ -1081,30 +1498,39 @@ class AnnotationStore:
                 status_by=author_type,
             )
         else:
+            new_rev = (
+                self.next_user_rev() if author_type == "user" else ann["user_rev"]
+            )
             self.conn.execute(
-                "UPDATE annotations SET user_rev=user_rev+?, "
+                "UPDATE annotations SET user_rev=?, "
                 "version=version+1, updated_at=? WHERE id=?",
-                (int(author_type == "user"), now_iso(), ann_id),
+                (new_rev, now_iso(), ann_id),
             )
         return {**row, "reply_id": cursor.lastrowid}
 
-    def ack(self, reader_id, ids):
+    def ack(self, reader_id, ids, *, upto_rev=None):
         for ident in sorted(set(ids)):
             ann = self.get("annotations", ident)
             if ann["visibility"] != "published":
                 raise conflict("cannot ack a draft")
+            target_rev = (
+                min(ann["user_rev"], int(upto_rev))
+                if upto_rev is not None
+                else ann["user_rev"]
+            )
             self.conn.execute(
                 "INSERT INTO reader_cursors VALUES (?,?,?,?) ON "
                 "CONFLICT(reader_id,annotation_id) DO UPDATE SET "
-                "acked_user_rev=excluded.acked_user_rev,acked_at=excluded.acked_at",
-                (reader_id, ident, ann["user_rev"], now_iso()),
+                "acked_user_rev=MAX(reader_cursors.acked_user_rev,"
+                "excluded.acked_user_rev),acked_at=excluded.acked_at",
+                (reader_id, ident, target_rev, now_iso()),
             )
             self.event(
                 "cursor",
                 ident,
                 "ack",
                 None,
-                {"reader": reader_id, "user_rev": ann["user_rev"]},
+                {"reader": reader_id, "user_rev": target_rev},
             )
 
     def inbox(self, reader_id, *, include_all=False):
@@ -1121,11 +1547,7 @@ class AnnotationStore:
                 "SELECT * FROM reader_cursors WHERE reader_id=? AND annotation_id=?",
                 (reader_id, ann["id"]),
             ).fetchone()
-            awaiting = (
-                "agent"
-                if not replies or replies[-1]["author_type"] == "user"
-                else "user"
-            )
+            awaiting = annotation_awaiting(ann, replies)
             if include_all or (
                 awaiting == "agent"
                 and (cursor is None or cursor["acked_user_rev"] < ann["user_rev"])
@@ -1141,7 +1563,15 @@ class AnnotationStore:
         return items
 
     def approve(
-        self, round_id, *, summary, annotation_ids, approved_by, authorization=None
+        self,
+        round_id,
+        *,
+        summary,
+        annotation_ids,
+        approved_by,
+        authorization=None,
+        created_at=None,
+        round_no=None,
     ):
         self.get("discussion_topics", round_id)
         if approved_by == "agent-for-user" and not (authorization or "").strip():
@@ -1151,22 +1581,46 @@ class AnnotationStore:
         for ident in annotation_ids:
             if self.get("annotations", ident)["topic_id"] != round_id:
                 raise conflict("annotation belongs to another topic")
-        n = self.conn.execute(
-            "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
-        ).fetchone()[0]
-        at = now_iso()
+        n = (
+            max(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                    "WHERE name='annotations'"
+                ).fetchone()[0],
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0],
+            )
+            + 1
+        )
+        at = created_at or now_iso()
+        anchor = {}
+        if annotation_ids:
+            anchor["annotationIds"] = list(annotation_ids)
+        if approved_by == "agent-for-user":
+            if (summary or "").strip():
+                anchor["summary"] = summary
+            body_text = authorization
+        else:
+            body_text = summary
         row = dict(
             number=n,
             id=f"ANN-{n:04d}",
             topic_id=round_id,
             target="topic",
+            round_no=(
+                round_no
+                if round_no is not None
+                else self.open_round_no(round_id)
+            ),
             kind="approval",
             origin="ui" if approved_by == "user" else "relayed",
             confirmation="n/a" if approved_by == "user" else "unconfirmed",
-            body=summary if approved_by == "user" else authorization,
+            body=body_text,
             visibility="published",
             status="open",
-            anchor_json="{}",
+            user_rev=self.next_user_rev(),
+            anchor_json=dump(anchor),
             author_type="user",
             author_id=approved_by,
             created_at=at,
@@ -1187,6 +1641,11 @@ class AnnotationStore:
             "version=version+1 WHERE id=?",
             (body, dump(anchor), now_iso(), ann_id),
         )
+        if old.get("batch_id"):
+            self.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (old["batch_id"],),
+            )
         new = self.get("annotations", ann_id)
         self.event("annotation", ann_id, "edit-draft", old, new)
         return new
@@ -1197,6 +1656,11 @@ class AnnotationStore:
         if old["visibility"] != "draft":
             raise conflict("only drafts can be deleted")
         self.conn.execute("DELETE FROM annotations WHERE id=?", (ann_id,))
+        if old.get("batch_id"):
+            self.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (old["batch_id"],),
+            )
         self.event("annotation", ann_id, "delete-draft", old, None)
 
 
@@ -1251,6 +1715,7 @@ def _migrate_v1_to_v2(store):
                     ),
                 )
             used = {}
+            assigned = {}
             # Reserve all explicit prefixes before allocating unnumbered documents.
             for row in old["discussion_docs"]:
                 match = re.match(r"(\d+)_", Path(row["file_key"]).name)
@@ -1263,10 +1728,12 @@ def _migrate_v1_to_v2(store):
                 match = re.match(r"(\d+)_", Path(row["file_key"]).name)
                 seq = int(match[1]) if match else 1
                 taken = used.setdefault(topic, set())
-                if not match:
-                    while seq in taken:
+                placed = assigned.setdefault(topic, set())
+                if not match or seq in placed:
+                    while seq in taken or seq in placed:
                         seq += 1
                 taken.add(seq)
+                placed.add(seq)
                 store.insert(
                     "discussion_docs",
                     dict(
@@ -1292,7 +1759,9 @@ def _migrate_v1_to_v2(store):
                             ],
                             origin="ui" if row["author_type"] == "user" else "agent",
                             user_rev=row["version"],
-                            status_by=row["author_type"],
+                            status_by="user"
+                            if row["status"] in ("settled", "dismissed")
+                            else row["author_type"],
                         )
                     store.insert(table, row)
             for row in old["round_approvals"]:
@@ -1302,6 +1771,8 @@ def _migrate_v1_to_v2(store):
                     annotation_ids=json.loads(row["annotation_ids_json"]),
                     approved_by=row["approved_by"],
                     authorization=row["authorization"],
+                    created_at=row["created_at"],
+                    round_no=1,
                 )
             for row in old["reader_cursors"]:
                 store.insert(

@@ -39,7 +39,12 @@ def test_batch_publish_locks_text_and_inbox_ack():
             )
         assert store.inbox("agent") == []
         with store.transaction():
-            store.publish_batch(batch["batch_id"], expected_version=1)
+            store.publish_batch(
+                batch["batch_id"],
+                expected_version=store.get("review_batches", batch["batch_id"])[
+                    "version"
+                ],
+            )
         assert store.inbox("agent") == store.inbox("agent")
         assert store.inbox("agent")[0]["body"] == "“quote” $$x$$ |"
         for sql in (

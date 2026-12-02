@@ -20,7 +20,7 @@ export async function discussionsPage(ctx) {
     const error=h('p',{role:'alert'});
     const act=async(path,body)=>{try{await write(path,body);window.location.reload();}catch(e){error.textContent=e.message;}};
     if(d.unconfirmed?.length)node.append(panel('Confirm what was recorded as your words',h('div',null,
-      h('button',{class:'btn primary',onclick:()=>act(`topics/${enc(ctx.arg)}/confirm-all`,{})},'确认全部 (Confirm all)'),
+      h('button',{class:'btn primary',onclick:()=>act(`topics/${enc(ctx.arg)}/confirm-all`,{expectedTargets:d.unconfirmed.map(a=>a.target)})},'确认全部 (Confirm all)'),
       d.unconfirmed.map(a=>{const replacement=h('textarea',{'aria-label':`Correct ${a.target}`});return h('article',{class:'annotation-card'},chip(a.id||a.target),h('p',{class:'discussion-verbatim'},a.body),
         h('button',{class:'btn',onclick:()=>act('confirmations',{target:a.target,state:'confirmed'})},'确认'),
         h('details',null,h('summary',null,'更正 (Correct)'),replacement,h('button',{class:'btn',onclick:()=>act('confirmations',{target:a.target,state:'corrected',replacement:replacement.value})},'保存更正')));})),{count:d.unconfirmed.length}));

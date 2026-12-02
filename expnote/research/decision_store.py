@@ -185,10 +185,18 @@ def _dump(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _maybe_recover_two_store(state_dir: Path) -> None:
+    if (state_dir / ".two_store_pending.json").is_file():
+        from expnote.research.annotation_store import recover_two_store
+
+        recover_two_store(state_dir)
+
+
 @contextlib.contextmanager
 def read_store(project_id: str) -> Iterator[DecisionStore | None]:
     """Read a consistent store snapshot without creating a missing database."""
     path = store_path(project_id)
+    _maybe_recover_two_store(path.parent)
     if not path.is_file():
         yield None
         return
@@ -273,6 +281,7 @@ class DecisionStore:
     def open(cls, project_id: str, *, separated: bool = False) -> DecisionStore:
         path = store_path(project_id)
         path.parent.mkdir(parents=True, exist_ok=True)
+        _maybe_recover_two_store(path.parent)
         conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
         conn.row_factory = sqlite3.Row
         store = cls(conn, path)
@@ -695,7 +704,65 @@ class DecisionStore:
             {k: v for k, v in changes.items() if k != "updated_at"},
             scope=scope,
         )
+        if to == "confirmed":
+            for predecessor in row.get("supersedes", []):
+                old = self.get(predecessor)
+                if old and old["status"] == "confirmed":
+                    self.transition(
+                        predecessor,
+                        "superseded",
+                        expected_version=old["version"],
+                        actor=actor,
+                        at=at,
+                        superseded_by=number,
+                    )
         return self.get(number) or {}
+
+    def correct_agent_ruling(
+        self,
+        number: int,
+        *,
+        replacement: str,
+        prefix: str,
+        actor: str,
+        at: str | None = None,
+    ) -> dict:
+        """Supersede an agent-recorded Decision with the user's corrected wording."""
+        at = at or now_iso()
+        row = self.get(number)
+        if row is None:
+            raise _not_found(number)
+        if row.get("confirmed_by") != "agent-for-user" or row["status"] != "confirmed":
+            raise ResearchError(
+                "CONFLICT",
+                f"decision #{number} is not an active agent-recorded ruling "
+                f"(status={row['status']}, confirmed_by={row.get('confirmed_by')})",
+                exit_code=5,
+            )
+        scope = row.get("scope", RESEARCH)
+        new_number = self.max_number() + 1
+        new_prefix = "ED" if scope == ENGINEERING else prefix
+        return self.insert(
+            dict(
+                number=new_number,
+                id=decision_id(new_prefix, new_number),
+                title=row["title"],
+                date=at[:10],
+                layer=row["layer"],
+                decided=replacement,
+                reason=f"User correction of agent-recorded {row['id']}",
+                plans=list(row.get("plans", [])),
+                targets=list(row.get("targets", [])),
+                supersedes=[number],
+                source="gui",
+                scope=scope,
+                status="confirmed",
+                confirmed_by="user",
+                confirmed_on=at[:10],
+            ),
+            actor=actor,
+            at=at,
+        )
 
     def replace_all(
         self,

@@ -43,7 +43,7 @@ def test_terminal_relay_and_respond(tmp_path):
     assert ann["origin"] == "relayed"
     payload = tmp_path / "respond.yaml"
     payload.write_text(
-        "round: {close: true}\nreplies:\n  - to: "
+        f"round: {{close: true}}\ncursor: {ann['user_rev']}\nreplies:\n  - to: "
         + ann["id"]
         + "\n    body: Answer\nack: upto\n"
     )

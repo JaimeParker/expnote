@@ -462,10 +462,13 @@ def _apply_one(
     command: str,
     authorization: str | None,
     no_quiet: bool,
+    on_written: Callable[[], None] | None = None,
 ) -> dict | None:
     if change.create:
         _create_no_clobber(change.path, change.after)
         journal = None
+        if on_written is not None:
+            on_written()
     else:
         current = _read_target(ctx, change.path)
         current_sha = sha256_bytes(current)
@@ -481,6 +484,8 @@ def _apply_one(
         # the stale temp is left for `doctor` to remove.
         _replace_with_retry(temp, change.path)
         _fsync_directory(change.path.parent)
+        if on_written is not None:
+            on_written()
     payload = {
         "command": command,
         "path": change.rel,
@@ -829,25 +834,32 @@ def plan_owned_file(
     )
 
 
+def _write_owned_file_unlocked(
+    ctx: WriteContext, change: Change, *, command: str
+) -> dict:
+    """Replace (or create) an owned file assuming `write_lock(ctx)` is already held."""
+    change.path.parent.mkdir(parents=True, exist_ok=True)
+    temp = _write_temp(change.path, change.after, None)
+    _replace_with_retry(temp, change.path)
+    _fsync_directory(change.path.parent)
+    _append_audit(
+        ctx,
+        {
+            "command": command,
+            "path": change.rel,
+            "op": change.op,
+            "address": change.address,
+            "beforeSha256": change.before_sha256,
+            "afterSha256": change.after_sha256,
+            "authorization": None,
+            "noQuiet": True,
+            "journal": None,
+        },
+    )
+    return {**change.as_dict(), "journal": None}
+
+
 def write_owned_file(ctx: WriteContext, change: Change, *, command: str) -> dict:
     """Replace (or create) the file with `change.after`; audited, no pre-image."""
     with write_lock(ctx):
-        change.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = _write_temp(change.path, change.after, None)
-        _replace_with_retry(temp, change.path)
-        _fsync_directory(change.path.parent)
-        _append_audit(
-            ctx,
-            {
-                "command": command,
-                "path": change.rel,
-                "op": change.op,
-                "address": change.address,
-                "beforeSha256": change.before_sha256,
-                "afterSha256": change.after_sha256,
-                "authorization": None,
-                "noQuiet": True,
-                "journal": None,
-            },
-        )
-    return {**change.as_dict(), "journal": None}
+        return _write_owned_file_unlocked(ctx, change, command=command)

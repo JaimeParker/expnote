@@ -148,6 +148,29 @@ def sync_export(store, ctx, target, *, command, force=False):
 
 def restore_rows(store, records, *, replace=False):
     records = _upgrade_records(records)
+    ann_rows = records.get("annotations", [])
+    by_id = {r["id"]: r for r in ann_rows if "id" in r}
+    for row in ann_rows:
+        if (
+            row.get("status") in ("settled", "dismissed")
+            and row.get("status_by") == "agent"
+        ):
+            basis_id = row.get("status_basis")
+            basis = by_id.get(basis_id) if basis_id else None
+            if (
+                basis is None
+                or basis.get("topic_id") != row.get("topic_id")
+                or basis.get("visibility") != "published"
+                or basis.get("confirmation") == "corrected"
+                or basis.get("origin")
+                not in ("ui", "external_edit", "relayed", "import")
+            ):
+                raise ResearchError(
+                    "USER_ONLY",
+                    "cannot restore agent-settled annotation without a valid "
+                    "user-origin basis",
+                    exit_code=5,
+                )
     if any(store.rows(t) for t in TABLES):
         if not replace:
             raise ResearchError(
@@ -161,7 +184,18 @@ def restore_rows(store, records, *, replace=False):
             store.conn.execute(f"DELETE FROM {table}")
         store.conn.execute(trigger)
     for table in TABLES:
-        for row in records[table]:
+        rows = records[table]
+        if table == "annotations":
+            rows = sorted(
+                rows,
+                key=lambda r: (
+                    1
+                    if r.get("status") in ("settled", "dismissed")
+                    and r.get("status_by") == "agent"
+                    else 0
+                ),
+            )
+        for row in rows:
             store.insert(table, row)
     return sum(len(rows) for rows in records.values())
 

@@ -1,5 +1,6 @@
 """Version-bound discussion HTTP handlers; GUI writes reuse CLI durability."""
 
+import contextlib
 import json
 import sqlite3
 
@@ -7,23 +8,46 @@ from fastapi import APIRouter, Request
 
 from expnote.db import now_iso
 from expnote.research import discussions
-from expnote.research.annotation_store import AnnotationStore, conflict
+from expnote.research.annotation_store import (
+    MIGRATIONS,
+    SCHEMA_VERSION,
+    AnnotationStore,
+    annotation_awaiting,
+    conflict,
+)
 from expnote.research.discuss_cli import _write
+from expnote.research.errors import ResearchError
 from expnote.research.registry import open_project
 from expnote.research.render import render_discussion
 from expnote.research.workflow import revision_text
 from expnote.research.writeback import WriteContext
 
 
+@contextlib.contextmanager
+def _preview_store(project_id: str):
+    """Open read-only; migrate legacy schema in memory without disk writes."""
+    with AnnotationStore.open_for_preview(project_id) as source:
+        version = int(source.meta_get("schema_version") or 1)
+        if version >= SCHEMA_VERSION:
+            yield source
+            return
+        with AnnotationStore.memory() as mem:
+            source.conn.backup(mem.conn)
+            while version < SCHEMA_VERSION:
+                MIGRATIONS[version](mem)
+                version = int(mem.meta_get("schema_version") or version + 1)
+            yield mem
+
+
 def annotation(store, row):
+    replies = [
+        r for r in store.rows("annotation_replies") if r["annotation_id"] == row["id"]
+    ]
     return {
         **row,
+        "awaiting": annotation_awaiting(row, replies),
         "anchor": json.loads(row["anchor_json"]),
-        "replies": [
-            r
-            for r in store.rows("annotation_replies")
-            if r["annotation_id"] == row["id"]
-        ],
+        "replies": replies,
     }
 
 
@@ -56,7 +80,10 @@ def round_payload(store, context, round_id):
     ]
     published = [a for a in items if a["visibility"] == "published"]
     active = [
-        a for a in published if a["status"] in ("open", "needs_research", "answered")
+        a
+        for a in published
+        if a["status"] in ("open", "needs_research", "answered")
+        and a.get("confirmation") != "corrected"
     ]
     confirmed = {c["target"] for c in store.rows("user_confirmations")}
 
@@ -80,16 +107,8 @@ def round_payload(store, context, round_id):
         topic=topic,
         annotations=published,
         draft_count=sum(a["visibility"] == "draft" for a in items),
-        awaiting_agent_count=sum(
-            (a["replies"][-1]["author_type"] if a["replies"] else a["author_type"])
-            == "user"
-            for a in active
-        ),
-        awaiting_user_count=sum(
-            (a["replies"][-1]["author_type"] if a["replies"] else a["author_type"])
-            == "agent"
-            for a in active
-        ),
+        awaiting_agent_count=sum(a["awaiting"] == "agent" for a in active),
+        awaiting_user_count=sum(a["awaiting"] == "user" for a in active),
     )
     row["unconfirmed"] = [
         dict(a, target=a["id"])
@@ -102,6 +121,7 @@ def round_payload(store, context, round_id):
         dict(d, target=decision_target(d), body=d["decided"])
         for d in decisions
         if d.get("confirmed_by") == "agent-for-user"
+        and d.get("status") == "confirmed"
         and decision_target(d) not in confirmed
     ]
     row["unconfirmed_count"] = len(row["unconfirmed"])
@@ -136,17 +156,28 @@ def round_payload(store, context, round_id):
     row["agent_questions"] = [a for a in active if a["kind"] == "agent_question"]
     row["map"] = discussions.map_read(store, context, round_id)
     row["map_diff"] = row["map"]["changes"]
+    topic_doc_ids = {d["doc_id"] for d in row["docs"]}
+    all_versions = [
+        v for v in store.rows("doc_versions") if v["doc_id"] in topic_doc_ids
+    ]
     row["rounds"] = []
     for r in store.rows("discussion_rounds"):
         if r["topic_id"] != round_id:
             continue
+        round_versions = [v for v in all_versions if v["round_no"] == r["round_no"]]
+        round_doc_ids = {v["doc_id"] for v in round_versions}
         row["rounds"].append(
             dict(
                 r,
                 map_diff=[
                     c for c in row["map"]["changes"] if c["round_no"] == r["round_no"]
                 ],
-                docs=[d for d in row["docs"] if d["round_no"] == r["round_no"]],
+                docs=[
+                    d
+                    for d in row["docs"]
+                    if d["round_no"] == r["round_no"] or d["doc_id"] in round_doc_ids
+                ],
+                versions=round_versions,
                 replies=[
                     dict(reply, refs=json.loads(reply["refs_json"]))
                     for a in published
@@ -173,7 +204,7 @@ def router_for(service):
     @_guarded("discussions")
     def rounds(project_id: str):
         context = open_project(project_id)
-        with AnnotationStore.open_for_preview(project_id) as store:
+        with _preview_store(project_id) as store:
             return _ok(
                 "discussions",
                 {
@@ -189,16 +220,20 @@ def router_for(service):
     @_guarded("discussions round")
     def round_detail(project_id: str, round_id: str):
         context = open_project(project_id)
-        with AnnotationStore.open_for_preview(project_id) as store:
+        with _preview_store(project_id) as store:
             row = round_payload(store, context, round_id)
             for doc in row["docs"]:
-                doc["provenance"] = discussions.versions(store, doc["doc_id"])[-1]
+                vers = discussions.versions(store, doc["doc_id"])
+                doc["provenance"] = next(
+                    (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
+                    vers[-1],
+                )
             return _ok("discussions round", row)
 
     @router.get("/topics/{topic_id}/map")
     @_guarded("discussion map")
     def map_detail(project_id: str, topic_id: str, since_round: int | None = None):
-        with AnnotationStore.open_for_preview(project_id) as store:
+        with _preview_store(project_id) as store:
             return _ok(
                 "discussion map",
                 discussions.map_read(
@@ -233,7 +268,7 @@ def router_for(service):
     def find(project_id: str, topic_id: str, q: str = "", versions: int = 0):
         if versions not in (0, 1):
             raise _bad_value("versions must be 0 or 1")
-        with AnnotationStore.open_for_preview(project_id) as store:
+        with _preview_store(project_id) as store:
             store.get("discussion_topics", topic_id)
             return _ok(
                 "discussion find",
@@ -317,8 +352,15 @@ def router_for(service):
                         for a in store.rows("annotations")
                         if a["visibility"] == "published"
                         and a["status"] in ("open", "needs_research")
+                        and a.get("confirmation") != "corrected"
                         and (
                             (a["doc_id"] == doc_id and a["version_seq"] < seq)
+                            or (
+                                a["doc_id"] == doc_id
+                                and a["origin"] == "external_edit"
+                                and a["version_seq"] != seq
+                                and seq == doc["current_version_seq"]
+                            )
                             or any(
                                 d["doc_id"] == a["doc_id"]
                                 and d["topic_id"] == doc["topic_id"]
@@ -333,7 +375,7 @@ def router_for(service):
     @router.get("/docs/{doc_id}/diff")
     @_guarded("discussion diff")
     def diff(project_id: str, doc_id: str, request: Request):
-        with AnnotationStore.open_for_preview(project_id) as store:
+        with _preview_store(project_id) as store:
             try:
                 a, b = (
                     int(request.query_params[k]) if k in request.query_params else None
@@ -370,7 +412,7 @@ def router_for(service):
                 doc = source.get("discussion_docs", doc_id)
                 discussions.ingest_drift(open_project(project_id), [doc["topic_id"]])
 
-        def change(store, context):
+        def change(store, context, decisions=None):
             if action in {"map-comment", "map-rule"}:
                 topic, node_id = ident
                 nodes = discussions.map_read(store, context, topic)["nodes"]
@@ -394,6 +436,7 @@ def router_for(service):
                         origin="ui",
                         visibility="published",
                         status="open",
+                        user_rev=store.next_user_rev(),
                         body=text,
                         anchor_json="{}",
                         author_type="user",
@@ -407,7 +450,7 @@ def router_for(service):
                         "annotation", row["id"], "create", None, row, actor="gui"
                     )
                     return {"annotation": store.get("annotations", row["id"])}
-                from expnote.research.decision_store import SCOPES, DecisionStore
+                from expnote.research.decision_store import SCOPES
 
                 effect = body.get("effect", "ruled")
                 scope = body.get("scope", "research")
@@ -424,58 +467,72 @@ def router_for(service):
                 )
                 if layers and layer not in layers:
                     raise _bad_value("unknown decision layer")
-                with DecisionStore.open(
-                    project_id, separated=context.entry.layout == "split"
-                ) as decisions:
-                    with decisions.transaction():
-                        n = decisions.max_number() + 1
-                        prefix = (
-                            "ED"
-                            if scope == "engineering"
-                            else context.profile.decision_id_prefix
+                supersedes = body.get("supersedes", [])
+                if not isinstance(supersedes, list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) and x > 0
+                    for x in supersedes
+                ):
+                    raise _bad_value("supersedes must be a list of decision numbers")
+                for pred_no in supersedes:
+                    pred = decisions.get(pred_no)
+                    if pred is None or (
+                        decisions.separated and pred.get("scope") != scope
+                    ):
+                        raise ResearchError(
+                            "NOT_FOUND",
+                            f"no decision #{pred_no}",
+                            exit_code=3,
                         )
-                        row = decisions.insert(
-                            dict(
-                                number=n,
-                                id=f"{prefix}-{n:03d}",
-                                title=body.get("title", text),
-                                date=now_iso()[:10],
-                                layer=layer,
-                                decided=text,
-                                reason=body.get("reason", ""),
-                                plans=[],
-                                targets=[
-                                    f"topic:{topic}",
-                                    f"round:{topic}#{current['round_no']}",
-                                    f"map:{node_id}",
-                                ],
-                                supersedes=[],
-                                source="gui",
-                                scope=scope,
-                                status="confirmed",
-                                confirmed_by="user",
-                                confirmed_on=now_iso()[:10],
-                            ),
-                            actor="gui",
+                n = decisions.max_number() + 1
+                prefix = (
+                    "ED"
+                    if scope == "engineering"
+                    else context.profile.decision_id_prefix
+                )
+                row = decisions.insert(
+                    dict(
+                        number=n,
+                        id=f"{prefix}-{n:03d}",
+                        title=body.get("title", text),
+                        date=now_iso()[:10],
+                        layer=layer,
+                        decided=text,
+                        reason=body.get("reason", ""),
+                        plans=[],
+                        targets=[
+                            f"topic:{topic}",
+                            f"round:{topic}#{current['round_no']}",
+                            f"map:{node_id}",
+                        ],
+                        supersedes=supersedes,
+                        source="gui",
+                        scope=scope,
+                        status="confirmed",
+                        confirmed_by="user",
+                        confirmed_on=now_iso()[:10],
+                    ),
+                    actor="gui",
+                )
+                discussions.map_apply(
+                    store,
+                    context,
+                    topic,
+                    current["round_no"],
+                    [],
+                    actor_type="user",
+                    actor="gui",
+                    ruling_links=[
+                        dict(
+                            node=node_id,
+                            effect=effect,
+                            decision_scope=scope,
+                            decision_number=n,
                         )
-                        discussions.map_apply(
-                            store,
-                            context,
-                            topic,
-                            current["round_no"],
-                            [],
-                            actor_type="user",
-                            actor="gui",
-                            ruling_links=[
-                                dict(
-                                    node=node_id,
-                                    effect=effect,
-                                    decision_scope=scope,
-                                    decision_number=n,
-                                )
-                            ],
-                        )
+                    ],
+                )
                 return {"decision": row}
+            if action == "round-close":
+                return discussions.close_round(store, ident, body.get("note", ""))
             if action in {"comments", "confirm-all", "confirmations"}:
 
                 def comment(
@@ -490,7 +547,7 @@ def router_for(service):
                         raise _bad_value(
                             "nonempty body and comment/approval kind required"
                         )
-                    round_no = None
+                    round_no = store.open_round_no(topic)
                     if target != "topic":
                         matches = [
                             r
@@ -515,6 +572,7 @@ def router_for(service):
                         origin="ui",
                         visibility="published",
                         status="open",
+                        user_rev=store.next_user_rev(),
                         body=text,
                         anchor_json="{}",
                         author_type="user",
@@ -556,9 +614,22 @@ def router_for(service):
                         a["target"]
                         for a in round_payload(store, context, ident)["unconfirmed"]
                     ]
+                    expected_targets = body.get("expectedTargets")
+                    if (
+                        not isinstance(expected_targets, list)
+                        or not all(isinstance(t, str) for t in expected_targets)
+                    ):
+                        raise _bad_value(
+                            "expectedTargets must be a list of target strings"
+                        )
+                    if sorted(expected_targets) != sorted(targets):
+                        raise conflict(
+                            "confirm queue changed; reload before confirming all"
+                        )
                 else:
                     targets = [body.get("target")]
                 created = []
+                corrected_scopes = set()
                 for target in targets:
                     ann = next(
                         (
@@ -582,18 +653,79 @@ def router_for(service):
                             None,
                         )
                         if decision is None:
+                            if isinstance(target, str) and target.startswith(
+                                "decision:"
+                            ):
+                                parts = target.split(":")
+                                if (
+                                    decisions is not None
+                                    and len(parts) == 3
+                                    and parts[2].isdigit()
+                                ):
+                                    existing = decisions.get(int(parts[2]))
+                                    if existing is not None and (
+                                        not decisions.separated
+                                        or existing.get("scope") == parts[1]
+                                    ):
+                                        st = existing["status"]
+                                        raise conflict(
+                                            f"decision {target} is not awaiting "
+                                            f"confirmation (status={st})"
+                                        )
                             raise _bad_value("unknown confirmation target")
                     if ann:
+                        if ann["confirmation"] != "unconfirmed":
+                            raise conflict(
+                                f"relay {target} is already {ann['confirmation']}"
+                            )
                         if state == "corrected":
                             created.append(
                                 comment(ann["topic_id"], replacement, corrects=target)
                             )
+                            # Reopen any agent settlements whose basis was this
+                            # misquoted relay so neither live state nor exports
+                            # rest on a corrected relay.
+                            for dep in store.rows("annotations"):
+                                if (
+                                    dep["topic_id"] == ann["topic_id"]
+                                    and dep["status"] in ("settled", "dismissed")
+                                    and dep["status_by"] == "agent"
+                                    and dep["status_basis"] == target
+                                ):
+                                    store.conn.execute(
+                                        "UPDATE annotations SET status='open', "
+                                        "status_by='user', status_basis=NULL, "
+                                        "user_rev=?, version=version+1, "
+                                        "updated_at=? WHERE id=?",
+                                        (store.next_user_rev(), now_iso(), dep["id"]),
+                                    )
+                                    store.event(
+                                        "annotation",
+                                        dep["id"],
+                                        "reopen-corrected-basis",
+                                        dep,
+                                        store.get("annotations", dep["id"]),
+                                        actor="gui",
+                                    )
+                        new_rev = (
+                            store.next_user_rev()
+                            if state == "corrected"
+                            else ann["user_rev"]
+                        )
                         store.conn.execute(
                             "UPDATE annotations SET confirmation=?, "
-                            "user_rev=user_rev+?, "
-                            "updated_at=? WHERE id=?",
-                            (state, int(state == "corrected"), now_iso(), target),
+                            "user_rev=?, updated_at=? WHERE id=?",
+                            (state, new_rev, now_iso(), target),
                         )
+                    elif decision and state == "corrected":
+                        dec_scope = decision.get("scope", "research")
+                        decisions.correct_agent_ruling(
+                            int(decision["number"]),
+                            replacement=replacement,
+                            prefix=context.profile.decision_id_prefix,
+                            actor="gui",
+                        )
+                        corrected_scopes.add(dec_scope)
                     store.conn.execute(
                         "INSERT INTO user_confirmations(target,state,replacement,at) "
                         "VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET "
@@ -609,7 +741,12 @@ def router_for(service):
                         {"replacement": replacement},
                         actor="gui",
                     )
-                return {"targets": targets, "state": state, "annotations": created}
+                return {
+                    "targets": targets,
+                    "state": state,
+                    "annotations": created,
+                    "_decision_scopes": sorted(corrected_scopes),
+                }
             if action == "drafts":
                 doc = store.get("discussion_docs", ident)
                 selected = store._doc(
@@ -634,15 +771,16 @@ def router_for(service):
                 batch = batch or store.create_batch(
                     ident, expected_version=selected["current_sha256"], author_id="user"
                 )
+                ann_row = store.add_annotation(
+                    ident,
+                    expected_version=selected["current_sha256"],
+                    body=body["body"],
+                    anchor=body["anchor"],
+                    batch_id=batch["batch_id"],
+                )
                 return {
-                    "annotation": store.add_annotation(
-                        ident,
-                        expected_version=selected["current_sha256"],
-                        body=body["body"],
-                        anchor=body["anchor"],
-                        batch_id=batch["batch_id"],
-                    ),
-                    "batch": batch,
+                    "annotation": ann_row,
+                    "batch": store.get("review_batches", batch["batch_id"]),
                 }
             if action == "publish":
                 batch = store.get("review_batches", ident)
@@ -718,83 +856,114 @@ def router_for(service):
                     status=body.get("status"),
                 )
             elif action == "decide":
-                from expnote.research.decision_store import SCOPES, DecisionStore
+                from expnote.research.decision_store import SCOPES
 
                 scope = body.get("scope", "research")
                 if scope not in SCOPES:
                     raise _bad_value(f"scope must be one of {SCOPES}")
-                layer = body.get("layer", "methodology")
+                layers = context.profile.decision_layers
+                layer = body.get("layer") or (
+                    "methodology"
+                    if not layers or "methodology" in layers
+                    else layers[0]
+                )
                 confirm = bool(body.get("confirm", False))
                 settle = bool(body.get("settle", confirm))
-                with DecisionStore.open(
-                    project_id, separated=context.entry.layout == "split"
-                ) as decisions:
-                    with decisions.transaction():
-                        n = decisions.max_number() + 1
-                        prefix = (
-                            "ED"
-                            if scope == "engineering"
-                            else context.profile.decision_id_prefix
-                        )
-                        row = decisions.insert(
-                            dict(
-                                number=n,
-                                id=f"{prefix}-{n:03d}",
-                                title=body.get("title", ""),
-                                date=now_iso()[:10],
-                                layer=layer,
-                                decided=body.get("decided", ann["body"]),
-                                reason=body.get("reason", ""),
-                                plans=[],
-                                targets=[ann["doc_id"], ident],
-                                supersedes=[],
-                                source="gui",
-                                scope=scope,
-                                status="confirmed" if confirm else "proposed",
-                                confirmed_by="user" if confirm else None,
-                                confirmed_on=now_iso()[:10] if confirm else None,
-                            ),
-                            actor="gui",
-                        )
-                    new_status = "settled" if (confirm and settle) else ann["status"]
-                    store.conn.execute(
-                        "UPDATE annotations SET decision_scope=?,"
-                        "decision_number=?,status=?,status_by='user',user_rev=user_rev+1,updated_at=?,"
-                        "version=version+1 WHERE id=?",
-                        (scope, n, new_status, now_iso(), ident),
+                new_status = "settled" if (confirm and settle) else ann["status"]
+                if new_status != ann["status"] and ann["status"] in (
+                    "settled",
+                    "dismissed",
+                ):
+                    raise conflict(
+                        f"cannot settle annotation in {ann['status']!r} state"
                     )
-                    store.event("annotation", ident, "decision", ann, row, actor="gui")
+                open_round = store.open_round_no(ann["topic_id"])
+                targets = [f"topic:{ann['topic_id']}"]
+                if open_round is not None:
+                    targets.append(f"round:{ann['topic_id']}#{open_round}")
+                if ann["doc_id"]:
+                    targets.append(ann["doc_id"])
+                targets.append(ident)
+                n = decisions.max_number() + 1
+                prefix = (
+                    "ED"
+                    if scope == "engineering"
+                    else context.profile.decision_id_prefix
+                )
+                row = decisions.insert(
+                    dict(
+                        number=n,
+                        id=f"{prefix}-{n:03d}",
+                        title=body.get("title", ""),
+                        date=now_iso()[:10],
+                        layer=layer,
+                        decided=body.get("decided", ann["body"]),
+                        reason=body.get("reason", ""),
+                        plans=[],
+                        targets=targets,
+                        supersedes=[],
+                        source="gui",
+                        scope=scope,
+                        status="confirmed" if confirm else "proposed",
+                        confirmed_by="user" if confirm else None,
+                        confirmed_on=now_iso()[:10] if confirm else None,
+                    ),
+                    actor="gui",
+                )
+                store.conn.execute(
+                    "UPDATE annotations SET decision_scope=?,"
+                    "decision_number=?,status=?,status_by='user',"
+                    "user_rev=?,updated_at=?,version=version+1 WHERE id=?",
+                    (
+                        scope,
+                        n,
+                        new_status,
+                        store.next_user_rev(),
+                        now_iso(),
+                        ident,
+                    ),
+                )
+                store.event(
+                    "annotation", ident, "decision", ann, row, actor="gui"
+                )
             return {"annotation": store.get("annotations", ident)}
 
+        use_two_store = action in {"decide", "map-rule", "confirmations", "confirm-all"}
         try:
-            result = _write(project_id, True, change, actor="gui")
+            result = _write(
+                project_id, True, change, actor="gui", two_store=use_two_store
+            )
         except sqlite3.IntegrityError as error:
             discussions.translate_integrity(error)
+        export_scopes = set((result.data or {}).pop("_decision_scopes", []))
         if action in {"decide", "map-rule"}:
+            export_scopes.add(body.get("scope", "research"))
+        if export_scopes:
             from expnote.research import decision_export
             from expnote.research.decision_store import DecisionStore
-            from expnote.research.errors import ResearchError
 
             context = open_project(project_id)
-            scope = body.get("scope", "research")
             with DecisionStore.open(
                 project_id, separated=context.entry.layout == "split"
             ) as decisions:
-                try:
-                    decision_export.sync_export(
-                        decisions,
-                        WriteContext.for_project(context),
-                        decision_export.target_for(context, scope),
-                        command="discussion decide",
-                        scope=scope,
-                    )
-                except (ResearchError, OSError) as error:
-                    result.warnings.append(
-                        {
-                            "code": "EXPORT_FAILED",
-                            "message": f"Decision committed; repair export: {error}",
-                        }
-                    )
+                for scope in sorted(export_scopes):
+                    try:
+                        decision_export.sync_export(
+                            decisions,
+                            WriteContext.for_project(context),
+                            decision_export.target_for(context, scope),
+                            command="discussion " + action,
+                            scope=scope,
+                        )
+                    except (ResearchError, OSError) as error:
+                        result.warnings.append(
+                            {
+                                "code": "EXPORT_FAILED",
+                                "message": (
+                                    f"Decision committed; repair export: {error}"
+                                ),
+                            }
+                        )
         return _ok("discussion " + action, result.data, warnings=result.warnings)
 
     def register(path, method, action):
@@ -822,6 +991,7 @@ def router_for(service):
     for path, method, action in [
         ("/topics/{ident}/comments", "POST", "comments"),
         ("/topics/{ident}/confirm-all", "POST", "confirm-all"),
+        ("/topics/{ident}/rounds/close", "POST", "round-close"),
         ("/docs/{ident}/drafts", "POST", "drafts"),
         ("/annotations/{ident}", "PATCH", "edit"),
         ("/annotations/{ident}", "DELETE", "delete"),
