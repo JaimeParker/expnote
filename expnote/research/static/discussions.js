@@ -160,7 +160,13 @@ export async function discussionsPage(ctx) {
             if (req.section && content.querySelectorAll) {
               const headings = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];
               const match = headings.find(el => el.textContent.trim().startsWith(req.section) || el.textContent.includes(req.section));
-              match?.scrollIntoView?.({behavior:'smooth', block:'start'});
+              if (match) {
+                if (typeof peekBody.scrollTo === 'function' && typeof match.offsetTop === 'number') {
+                  peekBody.scrollTo({top: Math.max(0, match.offsetTop - 16), behavior: 'smooth'});
+                } else {
+                  match.scrollIntoView?.({behavior:'smooth', block:'start'});
+                }
+              }
             }
           } else if (req.kind === 'decision') {
             const href = `#/p/${enc(ctx.project)}/decision/${req.number}`;
@@ -627,9 +633,8 @@ export async function discussionsPage(ctx) {
             chip(`${(d.annotations || []).filter(a => a.status === 'open').length} open annotations`),
             chip(`${(d.linked_decisions || []).length} linked decisions`),
           ],
-          actions: headerActions,
         }),
-        tabBar,
+        h('div', {class:'discuss-workbench-bar'}, tabBar, headerActions),
       );
 
       const stage = h('div', {class:'discuss-stage'}, overviewTab, mapTab, roundsTab, feedbackTab);
