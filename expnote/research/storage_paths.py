@@ -13,8 +13,12 @@ def document_dir(resolved, profile, kind: str, location: str | None = None) -> P
     folders = folders_for(profile) if profile else DEFAULT_FOLDERS
     split = resolved.research_dir is not None
     vault_owned = kind == "plan" or (
-        kind in {"ev", "appendix", "res"}
-        and (location or resolved.entry.storage(kind)) == "vault"
+        kind in {"ev", "appendix", "res", "discuss"}
+        and (
+            location
+            or (resolved.entry.storage(kind) if kind != "discuss" else "research")
+        )
+        == "vault"
     )
     root = resolved.project_dir if vault_owned else resolved.material_dir
     if kind == "appendix" and vault_owned and split:

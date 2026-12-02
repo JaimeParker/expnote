@@ -14,6 +14,21 @@ Training frameworks and metric trackers can integrate through adapters.
   [Research vault guide](docs/research-vault.md)
 - **Maintainers:** [Build and publish the docs](docs/README.md)
 
+## Methodology discussions
+
+Use `expnote discuss topic new` before Plan. A topic contains terminal or documents
+rounds, with at most one summary per round; none is required. Agents run
+`discuss read --json`, `discuss publish`, `discuss respond`, then
+`discuss ack --upto CURSOR --apply` for processed feedback. Sub-agents never ack.
+Record terminal user words with `discuss relay`; use `discuss find`, `discuss show`
+and `discuss rulings` to inspect prior answers and current rulings.
+The Research **Discussions** Topic UI includes a Confirm Queue, Current Rulings,
+Carried-Forward Open Feedback, a Rounds Timeline and a Find Box.
+`discuss import` applies a validated folder atomically; `discuss export --topic`
+preserves file names for round trips. `_expnote/FEEDBACK.md` exports readable
+feedback. Run `expnote guide research` for recipes and see the
+[Research tutorial](docs/tutorials/research.rst).
+
 ## Install for development
 
 From this repository:

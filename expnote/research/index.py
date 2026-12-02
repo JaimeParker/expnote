@@ -229,7 +229,11 @@ def walk_vault(vault_root: Path, profile: Profile) -> tuple[list[WalkEntry], lis
             for entry in listing:
                 rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                 if entry.is_dir():
-                    if entry.name in profile.skip_dirs or entry.name.startswith("."):
+                    if (
+                        entry.name in profile.skip_dirs
+                        or entry.name == "_expnote"
+                        or entry.name.startswith(".")
+                    ):
                         pruned.append(rel)
                     elif not entry.is_symlink():
                         stack.append((rel, entry.path))
@@ -1003,7 +1007,9 @@ def snapshot_from_index(
     for row in rows:
         rel = row["rel"][start:]
         if any(
-            p in profile.skip_dirs or (p.startswith(".") and p != ".research")
+            p in profile.skip_dirs
+            or p == "_expnote"
+            or (p.startswith(".") and p != ".research")
             for p in rel.split("/")[:-1]
         ):
             continue

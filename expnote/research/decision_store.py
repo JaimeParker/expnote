@@ -483,7 +483,19 @@ class DecisionStore:
             ),
         )
 
-    def insert(
+    def insert(self, record, *, actor, at=None, action=None):
+        """Insert a successor and supersede predecessors as one atomic operation."""
+        self.conn.execute("SAVEPOINT decision_insert")
+        try:
+            row = self._insert(record, actor=actor, at=at, action=action)
+        except BaseException:
+            self.conn.execute("ROLLBACK TO decision_insert")
+            self.conn.execute("RELEASE decision_insert")
+            raise
+        self.conn.execute("RELEASE decision_insert")
+        return row
+
+    def _insert(
         self,
         record: dict,
         *,
@@ -541,6 +553,18 @@ class DecisionStore:
             {"status": status, "version": row["version"]},
             scope=scope,
         )
+        if status == "confirmed":
+            for predecessor in record.get("supersedes", []):
+                old = self.get(predecessor)
+                if old and old["status"] == "confirmed":
+                    self.transition(
+                        predecessor,
+                        "superseded",
+                        expected_version=old["version"],
+                        actor=actor,
+                        at=at,
+                        superseded_by=number,
+                    )
         return row
 
     def insert_imported(

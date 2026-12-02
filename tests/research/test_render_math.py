@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from minivault import build_vault, make_context
 
-from expnote.research.render import MATH_RE, render_inline_cells, render_markdown
+from expnote.research.render import (
+    MATH_RE,
+)
+from expnote.research.render import (
+    render_inline_cells as _cells,
+)
+from expnote.research.render import (
+    render_markdown as _markdown,
+)
 from expnote.research.view import open_view
+
+
+def legacy_attributes(text):
+    # Existing syntax assertions ignore the new metadata; the web tests assert it.
+    return re.sub(r' data-tex="[^"]*" data-math-index="\d+"', "", text)
+
+
+def render_markdown(*args, **kwargs):
+    return legacy_attributes(_markdown(*args, **kwargs))
+
+
+def render_inline_cells(*args, **kwargs):
+    return [legacy_attributes(s) for s in _cells(*args, **kwargs)]
 
 
 @pytest.fixture
@@ -69,7 +92,7 @@ def test_math_in_fenced_code_is_left_alone(view):
 
 def test_display_blocks_on_own_lines_and_inline(view):
     html = render_markdown(
-        "前文\n\n$$\n\\boxed{a} \\\\\nb*c*d\n$$\n\n- quote: \"$$\\text{x}$$ 后\"\n",
+        '前文\n\n$$\n\\boxed{a} \\\\\nb*c*d\n$$\n\n- quote: "$$\\text{x}$$ 后"\n',
         view,
     )
     assert display("\\boxed{a} \\\\\nb*c*d") in html and "<em>" not in html

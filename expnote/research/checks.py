@@ -1177,6 +1177,14 @@ def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
     profile = snap.profile
     sink = FindingSink()
     stats: dict = {}
+    from expnote.research.annotation_store import store_path
+
+    if store_path(snap.profile.project_id).is_file():
+        from expnote.research.discussions import health
+        from expnote.research.registry import open_project
+
+        for code, where, message in health(open_project(snap.profile.project_id)):
+            sink.add("WARN", code, where, message)
     registry = snap.registry
     if plan_id:
         page = snap.plan_page(plan_id)

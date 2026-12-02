@@ -182,6 +182,7 @@ function renderSwitcher() {
 
 const SECTIONS = [
   ["Overview", (p) => route.project(p), []],
+  ["Discussions", (p) => route.discussions(p), ["discussions", "discuss", "discuss-doc"]],
   ["Decisions", (p) => route.decisions(p), ["decisions", "engineering-decisions", "decision"]],
   ["Evidence", (p) => route.evList(p), ["ev"]],
   ["TODOs", (p) => route.todos(p), ["todos", "todo"]],
@@ -269,7 +270,7 @@ function wireKeys(settings, closeImage) {
   if (helpButton) helpButton.addEventListener("click", () => toggleHelp());
   document.addEventListener("keydown", (event) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((event.target.tagName || "").toUpperCase());
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (settings.isOpen()) {
       if (event.key === "Escape") {
         settings.close();

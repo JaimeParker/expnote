@@ -1144,6 +1144,9 @@ def build_router(service: ResearchService) -> APIRouter:
             request, project_id, "todo drop", _todo_drop_builder(todo_id)
         )
 
+    from expnote.research.discuss_web import router_for
+
+    router.include_router(router_for(service))
     return router
 
 

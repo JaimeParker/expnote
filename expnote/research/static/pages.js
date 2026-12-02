@@ -1,3 +1,4 @@
+import { discussionsPage } from "/research/discussions.js";
 // Page renderers. Each takes ctx {project, params, arg, state, api} and returns
 // Promise<{node, title, keepScroll?, select?, keys?}>. Content from the vault is shown as-is.
 // Master-detail list pages (decisions, evidence, TODOs, search) live in lists.js.
@@ -835,6 +836,9 @@ async function healthPage(ctx) {
 }
 
 export const PAGES = {
+  discussions: discussionsPage,
+  discuss: ctx => discussionsPage({...ctx, kind:"round"}),
+  "discuss-doc": ctx => discussionsPage({...ctx, kind:"document"}),
   record: recordPage,
   revision: revisionPage,
   home: indexPage,

@@ -840,6 +840,55 @@ def filter_todos(
 
 def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict]]:
     items, warnings = all_todos(view, source="all", include_runs=True)
+    from expnote.research.annotation_store import AnnotationStore
+
+    with AnnotationStore.open_for_preview(view.project_id) as store:
+        for ann in store.inbox("next", include_all=True):
+            assignees = []
+            if ann["confirmation"] == "unconfirmed":
+                assignees.append("user")
+            if ann["status"] in ("open", "needs_research", "answered"):
+                assignee = "agent" if ann["awaiting"] == "agent" else "user"
+                if assignee not in assignees:
+                    assignees.append(assignee)
+            for assignee in assignees:
+                items.append(
+                    _item(
+                        "discussion",
+                        assignee,
+                        "WARN",
+                        ann["id"],
+                        ann["body"],
+                        "confirm relayed feedback"
+                        if assignee == "user" and ann["confirmation"] == "unconfirmed"
+                        else "reply to discussion feedback",
+                        command=f"expnote discuss read --reader {owner} --json",
+                    )
+                )
+        confirmations = {c["target"] for c in store.rows("user_confirmations")}
+        from expnote.research.decision_store import read_store
+
+        with read_store(view.project_id) as decisions:
+            for ruling in decisions.rows() if decisions else []:
+                if (
+                    ruling.get("confirmed_by") != "agent-for-user"
+                    or ruling["status"] != "confirmed"
+                ):
+                    continue
+                target = (
+                    f"decision:{ruling.get('scope', 'research')}:{ruling['number']}"
+                )
+                if target not in confirmations:
+                    items.append(
+                        _item(
+                            "discussion-ruling-confirmation",
+                            "user",
+                            "WARN",
+                            target,
+                            ruling["title"],
+                            "confirm the recorded ruling",
+                        )
+                    )
     mine = [i for i in items if i["owner"] == owner]
     other = [i for i in items if i["owner"] != owner]
 

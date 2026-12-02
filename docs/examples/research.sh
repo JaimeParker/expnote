@@ -15,6 +15,40 @@ expnote project init --id warmup --name "Warmup study" \
 expnote check
 # end project
 
+# start discussion
+expnote discuss topic new warmup-method --title "Warmup methodology" --apply
+# Use the topic folder under the profile's configured discussion directory.
+topic_dir="$project_dir/discussions/warmup-method"
+mkdir -p "$topic_dir/reports"
+cat > "$topic_dir/reports/01_readout.md" <<'NOTE'
+# Warmup methodology
+
+- Model: example-agent
+- Dispatcher: tutorial
+- Date: 2026-12-02
+- Status: draft
+
+Compare peak loss over the first five steps of each trace.
+NOTE
+expnote discuss read --topic warmup-method --json
+expnote discuss publish "$topic_dir/reports/01_readout.md" --topic warmup-method --apply
+cat > "$demo_dir/response.yaml" <<'YAML'
+round: {mode: documents, close: true}
+ack: upto
+YAML
+expnote discuss respond "$demo_dir/response.yaml" --topic warmup-method --apply
+# Relay only words actually spoken by the user (illustrative; do not invent them).
+# expnote discuss relay --topic warmup-method --quote 'USER_WORDS' --apply
+expnote discuss rulings --topic warmup-method --json
+expnote discuss find 'peak loss' --topic warmup-method --json
+# Replace CURSOR with read's cursor, after processing the returned feedback.
+# expnote discuss ack --topic warmup-method --upto CURSOR --apply
+expnote discuss export --topic warmup-method --dest "$demo_dir/discussion-export" \
+  --include-annotations --include-revisions --apply
+# Alternative: preview an atomic import before adding --apply.
+# expnote discuss import ./existing-topic --topic imported-method --json
+# end discussion
+
 # start plan
 # Exit status 4 indicates a pending write.
 expnote new plan --id PLAN-001 --title "Warmup study" || test "$?" -eq 4

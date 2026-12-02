@@ -4723,3 +4723,62 @@ def test_sync_markdown_writes_benchmark_note(tmp_path):
     assert "[[run1]]" in text
     assert "(finished)" not in text
     assert "82% success" not in text
+
+
+def test_discuss_help_describes_every_command_and_option():
+    import click
+    import typer.main
+
+    group = typer.main.get_command(app).commands["discuss"]
+
+    def check(command, path):
+        result = runner.invoke(app, [*path, "--help"])
+        assert result.exit_code == 0, result.output
+        assert command.help
+        for parameter in command.params:
+            assert parameter.help, parameter.name
+        if isinstance(command, click.Group):
+            for name, child in command.commands.items():
+                assert name in result.output
+                check(child, [*path, name])
+
+    expected = {
+        "topic", "round", "read", "publish", "respond", "relay", "ack",
+        "rulings", "find", "show", "import", "export", "versions", "diff",
+        "export-store", "restore-store",
+    }
+    assert expected <= group.commands.keys()
+    assert not {
+        "publish-report", "publish-summary", "inbox", "reply", "ask", "status",
+        "decide", "approve", "link-decision",
+    } & group.commands.keys()
+    assert {"new", "list", "show"} <= group.commands["topic"].commands.keys()
+    assert {"open", "close"} <= group.commands["round"].commands.keys()
+    check(group, ["discuss"])
+
+
+def test_guide_research_discussion_workflow_json_and_text():
+    result = runner.invoke(app, ["guide", "research", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)["data"]
+    steps = data["workflows"]["methodology discussion before Plan"]
+    recipes = " ".join(step["run"] for step in steps)
+    for command in (
+        "topic new", "import", "read", "publish", "respond", "ack",
+        "relay", "find", "rulings", "show", "export",
+    ):
+        assert f"expnote discuss {command}" in recipes
+    text = runner.invoke(app, ["guide", "research"])
+    assert text.exit_code == 0, text.output
+    for rule in data["discussionRules"]:
+        assert rule in text.output
+
+    rules = " ".join(data["discussionRules"])
+    for requirement in (
+        "at most one summary per round; none is required",
+        "Sub-agents", "never ack", "publish --from", "user-origin basis",
+    ):
+        assert requirement in rules
+        assert requirement in text.output
+    for command in ("read", "publish", "respond", "ack", "relay", "find", "rulings"):
+        assert f"expnote discuss {command}" in text.output

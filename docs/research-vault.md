@@ -994,9 +994,11 @@ for it, which lists no options. `doctor` lists `OK` for
 every hygiene check and `INFO` for the rest. Open `expnote web` and go to
 `/research/#/p/demo`: the Overview shows plans and their decisions on a
 timeline, what waits on you, the agent queue, recent runs and the latest decisions;
-the other tabs are Decisions, Evidence, TODOs, Search and Health. The GUI writes
-only: approve or reject a decision, close a plan, adopt a draft as a plan, save
-evidence labels, add, tick or drop a TODO, close a deviation. Everything else is read-only,
+the other tabs include Discussions, Decisions, Evidence, TODOs, Search and Health.
+The GUI supports discussion review, approving or rejecting a decision, closing a
+plan, adopting a draft as a plan, and saving
+evidence labels, adding, ticking or dropping a TODO, and closing a deviation.
+Everything else is read-only,
 so the vault stays yours.
 
 ## Split storage for a local Research project
@@ -1062,3 +1064,44 @@ Use `ev publish STEM --from-file CANDIDATE` for generated EV or appendix Markdow
 and `res publish ID --from-file CANDIDATE` for a RES. Apply with `--apply --json`.
 An edited source produces a proposal and its current source checksum. Pass
 `--expected-sha256 SHA` with the merged Markdown to check for concurrent edits.
+
+## Methodology discussions before Plan
+
+Follow Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.
+Use `expnote discuss topic new TOPIC --title TITLE --apply`, then inspect with
+`topic list` / `topic show TOPIC`. The hierarchy is Topic → Round (terminal |
+documents) → Document: at most one summary per round; none is required.
+`round open --mode documents --apply` and `round close --apply` are optional
+explicit controls; publish/respond/relay can open a round implicitly.
+
+The documents loop is `discuss read --json` → `discuss publish <paths...> --apply`
+→ `discuss respond response.yaml --apply` → `discuss ack --upto CURSOR --apply`.
+Use the returned cursor and acknowledge only processed feedback; replies in
+`respond` are acknowledged together. Sub-agents use read and never ack.
+For a terminal round, read, optionally find, then `discuss respond - --apply`
+with YAML `round: {mode: terminal, close: true}` and `ack: upto`.
+Record user words verbatim through `discuss relay --quote 'USER_WORDS' --apply`
+or `respond.relayed`. Agents cannot settle/dismiss without a user-origin `basis`;
+rulings without basis remain proposed. Never invent user authorization.
+
+Publish new numbered Markdown with an author block. Never edit tracked files in
+place: use `discuss publish TRACKED-PATH --from replacement.md --apply` for
+rewrites. Direct disk edits are ingested as user feedback, including during read.
+Use `discuss find TERMS`, `discuss rulings`, and `discuss show DOC-ID --version 1
+--lines 1:20` to inspect prior answers and immutable source lines.
+
+The Topic Web UI includes Confirm Queue (confirm/correct relayed words and rulings),
+Current Rulings, Carried-Forward Open Feedback, Rounds Timeline and Find Box.
+Document annotations use draft → batch publish; unresolved feedback stays visible
+across documents and versions with its original anchor.
+
+`discuss import ./folder --topic TOPIC` previews a validated, atomic import;
+add `--apply` to commit. It preserves file names and bytes and imports `by user:`
+passages. Use `--map mapping.yaml` for explicit assignments. Export with
+`discuss export --topic TOPIC --dest ./export --include-annotations
+--include-revisions --apply` for a round trip with optional feedback and snapshots.
+Generated `_expnote/FEEDBACK.md` contains verbatim feedback and threads;
+`_expnote/` is excluded from document import. Back up `annotations.sqlite` and
+`ops/annotations.jsonl` using `discuss export-store` / `discuss restore-store`.
+Writes preview with exit 4 until `--apply`. See `expnote guide research --json`
+and the [Research tutorial](tutorials/research.rst) for response YAML and recipes.

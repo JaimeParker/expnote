@@ -82,6 +82,7 @@ export function icon(name, label) {
 
 const enc = encodeURIComponent;
 export const route = {
+  discussions: p => `#/p/${enc(p)}/discussions`,
   home: () => "#/",
   project: (p, query) => `#/p/${enc(p)}${qs(query)}`,
   plan: (p, id) => `#/p/${enc(p)}/plan/${enc(id)}`,

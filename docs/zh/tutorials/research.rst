@@ -34,6 +34,126 @@ Research 和绘图依赖。
 
    expnote web --workspace warmup-runs --detach --no-open
 
+方法论讨论与批注反馈
+--------------------
+
+提出 Plan 前，先走通 **方法论 / Discussion → Decision → Plan → Exec →
+Evidence → Result**。层级为 **Topic → Round（terminal | documents）→ Document**：
+每轮至多一份 summary，也可以完全没有。反馈和阅读游标保存在 vault 外的 SQLite，
+Markdown 本身仍可独立阅读。
+
+创建并查看主题：
+
+.. code-block:: bash
+
+   expnote discuss topic new warmup-method --title 'Warmup methodology' --apply
+   expnote discuss topic list --json
+   expnote discuss topic show warmup-method --json
+   expnote discuss round open --topic warmup-method --mode documents --apply
+
+可以省略显式开启轮次：首次 publish、respond 或 relay 会按需开启。
+无法唯一推断主题时，用 ``--topic`` 指定。新文档使用编号文件名，并包含作者信息块
+（Model、Dispatcher、Date、Status，也接受“模型、派发者、日期、状态”）。
+``reports/NN_name.md`` 为报告，顶层文件为 summary；用 ``--as-note`` 发布普通笔记。
+``publish`` 从文件读取标题和作者信息。
+
+.. literalinclude:: ../../examples/research.sh
+   :language: bash
+   :start-after: # start discussion
+   :end-before: # end discussion
+
+文档轮次采用四条命令：
+
+.. code-block:: bash
+
+   expnote discuss read --json
+   expnote discuss publish reports/07_analysis.md 08_summary.md --apply
+   expnote discuss respond response.yaml --apply
+   expnote discuss ack --upto 42 --apply
+
+把 42 换成 ``read`` 返回的实际 ``cursor``。``read`` 不确认已读，但会把磁盘上的
+直接修改采集为用户反馈。子 agent 只运行只读的 ``discuss read``，**绝不 ack**；
+主 reader 只确认已经处理的内容。``respond`` 会同时确认其中已回复的反馈。
+绝不原地修改已经跟踪的文件：先写独立的新文件，再执行
+``expnote discuss publish TRACKED-PATH --from replacement.md --apply``。
+旧版本的未解决反馈会继续展示，并保留原来的锚点。
+
+一份 YAML 可以合并回复、问题、用户原话和裁定：
+
+.. code-block:: yaml
+
+   round: {mode: documents, close: true}
+   replies:
+     - to: ANN-0001
+       status: answered
+       refs: ["08 §2", "reports/07_analysis.md §1"]
+       body: "推导见 07 §1。"
+   questions:
+     - at: "08 §2"
+       exact: "the condition"
+       body: "这里指哪个条件？"
+   relayed:
+     - quote: "使用峰值损失。"
+       about: topic
+   rulings:
+     - title: 判读规则
+       decided: 使用峰值损失。
+       reason: 用户选择了这个标准。
+       basis: relayed[0]
+   ack: upto
+
+``relayed`` 只能填写用户实际说过的原话，也可单独运行
+``expnote discuss relay --quote '用户原话' --apply``，等待用户确认或纠正。
+没有 ``basis`` 的裁定保持 proposed；agent 将反馈标为 settled 或 dismissed 时，
+必须提供来源为用户的 ``basis``。不得虚构用户授权。
+
+终端轮次不需要文档：先 ``read --json``，按需执行 ``discuss find '关键词'``，
+再用 ``discuss respond - --apply`` 从标准输入提交 YAML：
+
+.. code-block:: yaml
+
+   round: {mode: terminal, close: true}
+   ack: upto
+
+按需加入回复或转述。也可显式执行
+``expnote discuss round close --topic warmup-method --apply`` 关闭轮次。
+
+在 Discussions 中审阅
+~~~~~~~~~~~~~~~~~~~~~
+
+打开 Web UI 的 Topic 页面。**Confirm Queue（确认队列）** 用于确认或纠正 agent
+转述的原话及代用户记录的裁定；**Current Rulings（当前裁定）** 展示有效的方法论决策。
+**Carried-Forward Open Feedback（延续的未解决反馈）** 保留旧文档、旧版本的待处理内容。
+**Rounds Timeline（轮次时间线）** 展示模式、文档及带来源引用的回复。
+通过 **Find Box（搜索框）** 查找之前的讨论；主题评论和批准无需绑定文档。
+文档页支持批注草稿、批量发布、来源锚点、版本历史和差异查看；草稿发布后才交付 agent。
+
+查找已有答案并核对来源：
+
+.. code-block:: bash
+
+   expnote discuss find 'peak loss' --topic warmup-method --json
+   expnote discuss rulings --topic warmup-method --json
+   expnote discuss show DOC-ID --version 1 --lines 1:20
+
+导入与导出
+~~~~~~~~~~
+
+.. code-block:: bash
+
+   expnote discuss import ./existing-topic --topic imported --json
+   expnote discuss import ./existing-topic --topic imported --apply
+   expnote discuss export --topic imported --dest ./discussion-export \
+     --include-annotations --include-revisions --apply
+
+导入先规划并校验整个目录，再原子提交；保留文件名和字节内容，分配轮次，
+将 ``by user:`` 段落导入为用户反馈。可用 ``--map mapping.yaml`` 显式指定归属，
+无编号前缀的文件也需要映射。``_expnote/`` 不参与文档导入。
+导出保留相对文件名，支持往返还原；可选择包含批注记录及版本快照。
+自动生成的 ``_expnote/FEEDBACK.md`` 包含反馈原文、来源摘录、回复和状态，
+请勿手改这份投影。``export-store`` 和 ``restore-store`` 管理独立的
+``ops/annotations.jsonl`` 备份。写入默认预览，退出码为 4；加 ``--apply`` 才提交。
+
 提出并审批计划
 --------------
 
@@ -109,3 +229,7 @@ Research 和绘图依赖。
 
 项目配置、偏差记录和备份见 :doc:`/research-vault` （英文）。
 给 agent 的 CLI 流程可用 ``expnote guide research`` 查看。
+
+使用 ``expnote discuss map --since-round N --format json|mermaid`` 查看图谱变更。
+通过 ``respond.map`` 添加节点、关联证据并更新自身状态。
+生成的 ``_expnote/MAINLINE.md`` 包含当前裁决与图谱；主题 Web UI 提供主线图和每轮变更摘要。

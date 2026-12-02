@@ -1,0 +1,1347 @@
+"""Per-project discussion truth, immutable versions and published feedback.
+
+Methods participate in the caller's transaction; use transaction() to commit a
+logical operation together with its events. Read services can use read_store().
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+from pathlib import Path
+
+from expnote.db import now_iso
+from expnote.research.errors import ResearchError
+from expnote.research.writeback import project_state_dir
+
+BUSY_TIMEOUT_SECONDS = 15
+STORE_FILE = "annotations.sqlite"
+SCHEMA_V1_SQL = r"""
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+
+CREATE TABLE discussion_rounds (
+    round_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    folder_rel TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open', 'settled', 'archived')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE discussion_docs (
+    doc_id TEXT PRIMARY KEY,
+    round_id TEXT NOT NULL REFERENCES discussion_rounds(round_id),
+    doc_kind TEXT NOT NULL CHECK(doc_kind IN ('summary', 'report', 'note')),
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file_key TEXT NOT NULL UNIQUE,
+    report_seq INTEGER,
+    current_version_seq INTEGER NOT NULL,
+    current_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1
+);
+
+
+CREATE UNIQUE INDEX idx_one_summary_per_round
+    ON discussion_docs(round_id)
+    WHERE doc_kind = 'summary';
+
+CREATE UNIQUE INDEX idx_unique_report_seq
+    ON discussion_docs(round_id, report_seq)
+    WHERE doc_kind = 'report' AND report_seq IS NOT NULL;
+
+CREATE TABLE doc_versions (
+    doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    parent_sha256 TEXT,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent', 'system')),
+    author_model TEXT,
+    dispatcher TEXT,
+    author_role TEXT,
+    source TEXT NOT NULL CHECK(source IN ('publish',
+    'import',
+    'external_snapshot',
+    'initial')),
+    change_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (doc_id, version_seq)
+);
+
+CREATE INDEX idx_doc_versions_sha ON doc_versions(doc_id, sha256);
+
+CREATE TABLE review_batches (
+    batch_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER NOT NULL,
+    version_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('draft', 'published')),
+    author_id TEXT NOT NULL,
+    summary_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+);
+
+CREATE TABLE annotations (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER NOT NULL,
+    version_sha256 TEXT NOT NULL,
+    batch_id TEXT REFERENCES review_batches(batch_id),
+    kind TEXT NOT NULL CHECK(kind IN ('comment', 'agent_question')),
+    visibility TEXT NOT NULL CHECK(visibility IN ('draft', 'published')),
+    status TEXT NOT NULL CHECK(status IN (
+        'draft', 'open', 'needs_research', 'answered', 'settled', 'dismissed'
+    )),
+    anchor_json TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent')),
+    author_id TEXT NOT NULL,
+    author_model TEXT,
+    decision_scope TEXT CHECK(decision_scope IS NULL OR decision_scope IN ('research',
+    'engineering')),
+    decision_number INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+);
+
+CREATE INDEX idx_annotations_doc_ver ON annotations(doc_id,
+    version_seq,
+    visibility,
+    status);
+CREATE INDEX idx_annotations_batch ON annotations(batch_id);
+
+CREATE TABLE annotation_replies (
+    reply_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    annotation_id TEXT NOT NULL REFERENCES annotations(id),
+    body TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent')),
+    author_id TEXT NOT NULL,
+    author_model TEXT,
+    target_version_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_replies_ann ON annotation_replies(annotation_id, reply_id);
+
+CREATE TABLE round_approvals (
+    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    round_id TEXT NOT NULL REFERENCES discussion_rounds(round_id),
+    summary TEXT NOT NULL,
+    annotation_ids_json TEXT NOT NULL,
+    approved_by TEXT NOT NULL CHECK(approved_by IN ('user', 'agent-for-user')),
+    authorization TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE reader_cursors (
+    reader_id TEXT NOT NULL,
+    annotation_id TEXT NOT NULL REFERENCES annotations(id),
+    acked_version INTEGER NOT NULL,
+    acked_reply_id INTEGER NOT NULL DEFAULT 0,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY (reader_id, annotation_id)
+);
+
+CREATE TABLE annotation_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    before TEXT,
+    after TEXT
+);
+
+
+CREATE TRIGGER annotations_published_immutable
+BEFORE UPDATE OF id,
+    doc_id,
+    version_seq,
+    version_sha256,
+    kind,
+    anchor_json,
+    body,
+    author_type,
+    author_id,
+    author_model,
+    created_at
+ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation text and anchor are immutable');
+END;
+
+
+CREATE TRIGGER annotations_no_unpublish
+BEFORE UPDATE OF visibility ON annotations
+WHEN OLD.visibility = 'published' AND NEW.visibility != 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot revert to draft');
+END;
+
+CREATE TRIGGER annotations_no_delete_published
+BEFORE DELETE ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot be deleted');
+END;
+
+
+CREATE TRIGGER replies_immutable
+BEFORE UPDATE ON annotation_replies
+BEGIN
+    SELECT RAISE(ABORT, 'annotation replies are immutable');
+END;
+
+
+CREATE TRIGGER doc_versions_immutable
+BEFORE UPDATE ON doc_versions
+BEGIN
+    SELECT RAISE(ABORT, 'doc_versions are immutable');
+END;
+
+
+CREATE TRIGGER annotations_status_flow
+BEFORE UPDATE OF status ON annotations
+WHEN NOT (
+    OLD.status = NEW.status
+    OR (OLD.status = 'draft' AND NEW.status = 'open')
+    OR (OLD.status IN ('open', 'needs_research', 'answered')
+        AND NEW.status IN ('open',
+    'needs_research',
+    'answered',
+    'settled',
+    'dismissed'))
+    OR (OLD.status IN ('settled', 'dismissed') AND NEW.status = 'open')
+)
+BEGIN
+    SELECT RAISE(ABORT, 'illegal annotation status transition');
+END;
+"""
+
+SCHEMA_VERSION = 3
+SCHEMA_SQL = r"""
+
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+
+CREATE TABLE discussion_topics (
+    topic_id TEXT PRIMARY KEY,
+    owner_reader TEXT NOT NULL DEFAULT 'main',
+    title TEXT NOT NULL,
+    folder_rel TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open', 'settled', 'archived')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE discussion_docs (
+    doc_id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    doc_kind TEXT NOT NULL CHECK(doc_kind IN ('summary', 'report', 'note')),
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file_key TEXT NOT NULL UNIQUE,
+    seq INTEGER NOT NULL,
+    round_no INTEGER,
+    disk_sha256 TEXT NOT NULL,
+    current_version_seq INTEGER NOT NULL,
+    current_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(topic_id, seq)
+);
+
+
+
+CREATE TABLE discussion_rounds (
+ topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+ round_no INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('terminal','documents')),
+ status TEXT NOT NULL CHECK(status IN ('open','closed')), opened_by TEXT NOT NULL,
+ close_note TEXT NOT NULL DEFAULT '', opened_at TEXT NOT NULL, closed_at TEXT,
+ version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(topic_id, round_no));
+CREATE UNIQUE INDEX one_open_round ON discussion_rounds(topic_id) WHERE status='open';
+CREATE UNIQUE INDEX idx_one_summary_per_round ON discussion_docs(topic_id,
+round_no) WHERE doc_kind='summary';
+CREATE TABLE doc_versions (
+    doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    parent_sha256 TEXT,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent', 'system')),
+    author_model TEXT,
+    dispatcher TEXT,
+    author_role TEXT,
+    source TEXT NOT NULL CHECK(source IN ('publish',
+    'import',
+    'external_edit',
+    'external_snapshot',
+    'initial')),
+    canonical INTEGER NOT NULL DEFAULT 1,
+    author_status TEXT,
+    round_no INTEGER,
+    change_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (doc_id, version_seq)
+);
+
+CREATE INDEX idx_doc_versions_sha ON doc_versions(doc_id, sha256);
+
+CREATE TABLE review_batches (
+    batch_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER NOT NULL,
+    version_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('draft', 'published')),
+    author_id TEXT NOT NULL,
+    summary_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+);
+
+CREATE TABLE annotations (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    doc_id TEXT REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER,
+    version_sha256 TEXT,
+    topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    target TEXT NOT NULL DEFAULT 'doc',
+    origin TEXT NOT NULL DEFAULT 'ui' CHECK(origin IN
+    ('ui','external_edit','relayed','import','agent')),
+    confirmation TEXT NOT NULL DEFAULT 'n/a' CHECK(confirmation
+IN ('n/a','unconfirmed','confirmed','corrected')),
+    recorded_by TEXT, corrects TEXT, edit_json TEXT, ingest_key TEXT UNIQUE,
+    user_rev INTEGER NOT NULL DEFAULT 1,
+    status_by TEXT NOT NULL DEFAULT 'user' CHECK(status_by IN ('user','agent')),
+    status_basis TEXT, round_no INTEGER,
+    batch_id TEXT REFERENCES review_batches(batch_id),
+    kind TEXT NOT NULL CHECK(kind IN ('comment', 'edit_suggestion',
+'agent_question', 'approval')),
+    visibility TEXT NOT NULL CHECK(visibility IN ('draft', 'published')),
+    status TEXT NOT NULL CHECK(status IN (
+        'draft', 'open', 'needs_research', 'answered', 'settled', 'dismissed'
+    )),
+    anchor_json TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent')),
+    author_id TEXT NOT NULL,
+    author_model TEXT,
+    decision_scope TEXT CHECK(decision_scope IS NULL OR decision_scope IN ('research',
+    'engineering')),
+    decision_number INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    CHECK ((target='doc' AND doc_id IS NOT NULL AND version_seq
+IS NOT NULL AND version_sha256 IS NOT NULL) OR (target!='doc'
+AND doc_id IS NULL AND version_seq IS NULL AND version_sha256
+IS NULL)),
+    CHECK (kind='edit_suggestion' OR length(trim(body)) > 0),
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+);
+
+CREATE INDEX idx_annotations_doc_ver ON annotations(doc_id,
+    version_seq,
+    visibility,
+    status);
+CREATE INDEX idx_annotations_batch ON annotations(batch_id);
+
+CREATE TABLE annotation_replies (
+    reply_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    annotation_id TEXT NOT NULL REFERENCES annotations(id),
+    body TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent')),
+    author_id TEXT NOT NULL,
+    author_model TEXT,
+    author_reader TEXT, refs_json TEXT NOT NULL DEFAULT '[]', round_no INTEGER,
+    doc_current_version_seq INTEGER,
+    target_version_sha256 TEXT,
+    created_at TEXT NOT NULL, CHECK(length(trim(body)) > 0)
+);
+
+CREATE INDEX idx_replies_ann ON annotation_replies(annotation_id, reply_id);
+
+CREATE TABLE user_confirmations(target TEXT PRIMARY KEY,
+state TEXT NOT NULL CHECK(state IN ('confirmed','corrected')),
+replacement TEXT, at TEXT NOT NULL);
+CREATE TABLE reader_cursors (
+    reader_id TEXT NOT NULL,
+    annotation_id TEXT NOT NULL REFERENCES annotations(id),
+    acked_user_rev INTEGER NOT NULL,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY (reader_id, annotation_id)
+);
+
+CREATE TABLE annotation_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    before TEXT,
+    after TEXT
+);
+
+
+CREATE TRIGGER annotations_published_immutable
+BEFORE UPDATE OF id,
+    doc_id,
+    version_seq,
+    version_sha256,
+    kind,
+    anchor_json,
+    body,
+    author_type,
+    author_id,
+    author_model,
+    created_at
+ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation text and anchor are immutable');
+END;
+
+
+CREATE TRIGGER annotations_no_unpublish
+BEFORE UPDATE OF visibility ON annotations
+WHEN OLD.visibility = 'published' AND NEW.visibility != 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot revert to draft');
+END;
+
+CREATE TRIGGER annotations_no_delete_published
+BEFORE DELETE ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot be deleted');
+END;
+
+
+CREATE TRIGGER replies_immutable
+BEFORE UPDATE ON annotation_replies
+BEGIN
+    SELECT RAISE(ABORT, 'annotation replies are immutable');
+END;
+
+
+CREATE TRIGGER doc_versions_immutable
+BEFORE UPDATE ON doc_versions
+BEGIN
+    SELECT RAISE(ABORT, 'doc_versions are immutable');
+END;
+
+
+CREATE TRIGGER annotations_status_flow
+BEFORE UPDATE OF status ON annotations
+WHEN NOT (
+    OLD.status = NEW.status
+    OR (OLD.status = 'draft' AND NEW.status = 'open')
+    OR (OLD.status IN ('open', 'needs_research', 'answered')
+        AND NEW.status IN ('open',
+    'needs_research',
+    'answered',
+    'settled',
+    'dismissed'))
+    OR (OLD.status IN ('settled', 'dismissed') AND NEW.status = 'open')
+)
+BEGIN
+    SELECT RAISE(ABORT, 'illegal annotation status transition');
+END;
+
+CREATE TRIGGER annotations_agent_settle_requires_basis BEFORE
+UPDATE OF status ON annotations
+WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
+(NEW.status_basis IS NULL OR NOT EXISTS (SELECT 1 FROM annotations
+b WHERE b.id=NEW.status_basis AND b.origin IN
+('ui','external_edit','relayed','import')))
+BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
+END;
+CREATE TRIGGER annotations_reopen_user_only BEFORE UPDATE OF status ON annotations
+WHEN OLD.status IN ('settled','dismissed') AND NEW.status='open'
+AND NEW.status_by!='user'
+BEGIN SELECT RAISE(ABORT, 'only user may reopen a settled or dismissed item'); END;
+"""
+
+MAP_SCHEMA_SQL = """
+
+CREATE TABLE map_nodes(topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    node_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN
+    ('claim','question','ruling','route','risk','definition')),
+    statement TEXT NOT NULL CHECK(length(trim(statement))>0),
+    own_status TEXT NOT NULL DEFAULT 'open'
+    CHECK(own_status IN ('open','unconfirmed','supported')),
+    main_line INTEGER NOT NULL DEFAULT 1,
+    parent_node TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    decision_scope TEXT,
+    decision_number INTEGER,
+    created_round INTEGER NOT NULL,
+    updated_round INTEGER NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(topic_id,node_id));
+
+CREATE TABLE map_edges(topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    src TEXT NOT NULL,
+    rel TEXT NOT NULL CHECK(rel IN
+    ('supports','depends-on','contradicts','supersedes','answers','raises')),
+    dst TEXT NOT NULL,
+    created_round INTEGER NOT NULL,
+    removed_round INTEGER,
+    PRIMARY KEY(topic_id,src,rel,dst));
+
+CREATE TABLE map_rulings(topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    node_id TEXT NOT NULL,
+    decision_scope TEXT NOT NULL,
+    decision_number INTEGER NOT NULL,
+    effect TEXT NOT NULL CHECK(effect IN ('ruled','rejected','parked')),
+    PRIMARY KEY(topic_id,node_id,decision_scope,decision_number));
+
+CREATE TABLE map_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    round_no INTEGER NOT NULL,
+    actor_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    op TEXT NOT NULL,
+    target TEXT NOT NULL,
+    before_json TEXT,
+    after_json TEXT,
+    at TEXT NOT NULL);
+"""
+SCHEMA_SQL += MAP_SCHEMA_SQL
+
+TABLES = (
+    "discussion_topics",
+    "discussion_rounds",
+    "discussion_docs",
+    "doc_versions",
+    "review_batches",
+    "annotations",
+    "annotation_replies",
+    "user_confirmations",
+    "reader_cursors",
+    "annotation_events",
+    "map_nodes",
+    "map_edges",
+    "map_rulings",
+    "map_changes",
+)
+KEYS = dict(
+    zip(
+        TABLES,
+        (
+            "topic_id",
+            "topic_id",
+            "doc_id",
+            "version_seq",
+            "batch_id",
+            "id",
+            "reply_id",
+            "target",
+            "reader_id",
+            "seq",
+            "node_id",
+            "src",
+            "node_id",
+            "seq",
+        ),
+        strict=True,
+    )
+)
+
+
+def store_path(project_id: str) -> Path:
+    return project_state_dir(project_id) / STORE_FILE
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def conflict(message):
+    return ResearchError("CONFLICT", message, exit_code=5)
+
+
+class AnnotationStore:
+    def __init__(self, conn, path):
+        self.conn, self.path = conn, path
+        self.actor = "cli"
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+
+    @classmethod
+    def memory(cls):
+        store = cls(sqlite3.connect(":memory:", isolation_level=None), Path(":memory:"))
+        store.conn.executescript(SCHEMA_SQL)
+        store.meta_set("schema_version", str(SCHEMA_VERSION))
+        return store
+
+    @classmethod
+    def open(cls, project_id):
+        path = store_path(project_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        store = cls(
+            sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None),
+            path,
+        )
+        store.conn.execute("PRAGMA journal_mode=WAL")
+        if not store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='meta'"
+        ).fetchone():
+            store.conn.executescript(SCHEMA_SQL)
+            store.meta_set("schema_version", str(SCHEMA_VERSION))
+        store.migrated = False
+        version = int(store.meta_get("schema_version") or 1)
+        while version < SCHEMA_VERSION:
+            with sqlite3.connect(str(path) + f".v{version}.bak") as backup:
+                store.conn.backup(backup)
+            MIGRATIONS[version](store)
+            store.migrated = True
+            version = int(store.meta_get("schema_version") or version + 1)
+        return store
+
+    @classmethod
+    def open_for_preview(cls, project_id):
+        if not store_path(project_id).is_file():
+            return cls.memory()
+        path = store_path(project_id)
+        return cls(
+            sqlite3.connect(
+                f"file:{path}?mode=ro",
+                uri=True,
+                timeout=BUSY_TIMEOUT_SECONDS,
+                isolation_level=None,
+            ),
+            path,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.conn.close()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+
+    def meta_get(self, key):
+        row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def meta_set(self, key, value):
+        self.conn.execute(
+            "INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+            "SET value=excluded.value",
+            (key, value),
+        )
+
+    def rows(self, table):
+        if table not in TABLES:
+            raise ValueError(table)
+        return [
+            dict(r)
+            for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY {KEYS[table]}")
+        ]
+
+    def get(self, table, ident):
+        if table not in TABLES:
+            raise ValueError(table)
+        row = self.conn.execute(
+            f"SELECT * FROM {table} WHERE {KEYS[table]}=?", (ident,)
+        ).fetchone()
+        if row is None:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND", f"no {table}: {ident}", exit_code=3
+            )
+        return dict(row)
+
+    def insert(self, table, values):
+        if table not in TABLES:
+            raise ValueError(table)
+        columns = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+        if not set(values) <= columns:
+            raise ValueError("unknown columns")
+        return self.conn.execute(
+            f"INSERT INTO {table} ({','.join(values)}) VALUES "
+            f"({','.join('?' for _ in values)})",
+            tuple(values.values()),
+        )
+
+    def event(self, entity, ident, action, before, after, actor=None):
+        self.insert(
+            "annotation_events",
+            dict(
+                entity_type=entity,
+                entity_id=str(ident),
+                at=now_iso(),
+                actor=actor or self.actor,
+                action=action,
+                before=dump(before) if before is not None else None,
+                after=dump(after) if after is not None else None,
+            ),
+        )
+
+    def _check(self, row, expected):
+        if expected != row["version"]:
+            raise conflict(f"expected version {expected}; current {row['version']}")
+
+    def create_round(self, round_id, *, title):
+        at = now_iso()
+        row = dict(
+            topic_id=round_id,
+            title=title,
+            folder_rel=round_id,
+            status="open",
+            created_at=at,
+            updated_at=at,
+            version=1,
+        )
+        self.insert("discussion_topics", row)
+        self.insert(
+            "discussion_rounds",
+            dict(
+                topic_id=round_id,
+                round_no=1,
+                mode="terminal",
+                status="open",
+                opened_by=self.actor,
+                opened_at=at,
+            ),
+        )
+        self.event("round", round_id, "create", None, row)
+        return row
+
+    def create_doc(
+        self,
+        doc_id,
+        *,
+        round_id,
+        doc_kind,
+        slug,
+        title,
+        file_key,
+        sha256,
+        report_seq=None,
+        **provenance,
+    ):
+        at = now_iso()
+        row = dict(
+            doc_id=doc_id,
+            topic_id=round_id,
+            doc_kind=doc_kind,
+            slug=slug,
+            title=title,
+            file_key=file_key,
+            seq=report_seq
+            if report_seq is not None
+            else self.conn.execute(
+                "SELECT COALESCE(MAX(seq),0)+1 FROM discussion_docs WHERE topic_id=?",
+                (round_id,),
+            ).fetchone()[0],
+            round_no=1,
+            disk_sha256=sha256,
+            current_version_seq=1,
+            current_sha256=sha256,
+            created_at=at,
+            updated_at=at,
+            version=1,
+        )
+        self.conn.execute(
+            "UPDATE discussion_rounds SET mode='documents' WHERE "
+            "topic_id=? AND status='open'",
+            (round_id,),
+        )
+        self.insert("discussion_docs", row)
+        self._version(row, sha256, None, **provenance)
+        self.event("doc", doc_id, "create", None, row)
+        return row
+
+    def _version(
+        self,
+        doc,
+        sha,
+        parent,
+        *,
+        author_type="agent",
+        author_model=None,
+        dispatcher=None,
+        author_role=None,
+        source="publish",
+        change_note="",
+        author_status=None,
+        round_no=None,
+    ):
+        row = dict(
+            doc_id=doc["doc_id"],
+            version_seq=doc["current_version_seq"],
+            sha256=sha,
+            parent_sha256=parent,
+            author_type=author_type,
+            author_model=author_model,
+            dispatcher=dispatcher,
+            author_role=author_role,
+            author_status=author_status,
+            round_no=round_no if round_no is not None else doc.get("round_no"),
+            source=source,
+            change_note=change_note,
+            created_at=now_iso(),
+        )
+        self.insert("doc_versions", row)
+        self.event("version", doc["doc_id"], "create", None, row)
+
+    def add_version(self, doc_id, *, expected_version, sha256, **provenance):
+        old = self.get("discussion_docs", doc_id)
+        if old["current_sha256"] != expected_version:
+            raise conflict("document SHA changed")
+        new = {
+            **old,
+            "current_sha256": sha256,
+            "current_version_seq": self.conn.execute(
+                "SELECT MAX(version_seq)+1 FROM doc_versions WHERE doc_id=?",
+                (doc_id,),
+            ).fetchone()[0],
+            "disk_sha256": sha256,
+            "version": old["version"] + 1,
+            "updated_at": now_iso(),
+        }
+        self.conn.execute(
+            "UPDATE discussion_docs SET disk_sha256=?, current_sha256=?, "
+            "current_version_seq=?,version=?,updated_at=? WHERE doc_id=?",
+            (
+                sha256,
+                sha256,
+                new["current_version_seq"],
+                new["version"],
+                new["updated_at"],
+                doc_id,
+            ),
+        )
+        self._version(new, sha256, expected_version, **provenance)
+        self.event("doc", doc_id, "rewrite", old, new)
+        return new
+
+    def _doc(self, doc_id, sha, *, allow_historical=False):
+        doc = self.get("discussion_docs", doc_id)
+        if doc["current_sha256"] != sha:
+            historical = (
+                self.conn.execute(
+                    "SELECT version_seq FROM doc_versions WHERE doc_id=? AND sha256=? "
+                    "ORDER BY version_seq DESC LIMIT 1",
+                    (doc_id, sha),
+                ).fetchone()
+                if allow_historical
+                else None
+            )
+            if historical is None:
+                raise conflict("document SHA changed")
+            return {**doc, "current_sha256": sha, "current_version_seq": historical[0]}
+        return doc
+
+    def create_batch(self, doc_id, *, expected_version, author_id):
+        doc = self._doc(doc_id, expected_version, allow_historical=True)
+        n = self.conn.execute("SELECT COUNT(*) FROM review_batches").fetchone()[0] + 1
+        row = dict(
+            batch_id=f"BAT-{n:04d}",
+            doc_id=doc_id,
+            version_seq=doc["current_version_seq"],
+            version_sha256=expected_version,
+            status="draft",
+            author_id=author_id,
+            summary_note="",
+            created_at=now_iso(),
+            published_at=None,
+            version=1,
+        )
+        self.insert("review_batches", row)
+        self.event("batch", row["batch_id"], "create", None, row)
+        return row
+
+    def add_annotation(
+        self,
+        doc_id,
+        *,
+        expected_version,
+        body,
+        anchor,
+        batch_id=None,
+        kind="comment",
+        author_type="user",
+        author_id="user",
+        author_model=None,
+    ):
+        doc = self._doc(doc_id, expected_version, allow_historical=True)
+        if batch_id:
+            batch = self.get("review_batches", batch_id)
+            if (batch["doc_id"], batch["version_sha256"], batch["status"]) != (
+                doc_id,
+                expected_version,
+                "draft",
+            ):
+                raise conflict("batch is not a draft on this version")
+        n = self.conn.execute(
+            "SELECT COALESCE(MAX(seq),0)+1 FROM sqlite_sequence "
+            "WHERE name='annotations'"
+        ).fetchone()[0]
+        published = batch_id is None
+        at = now_iso()
+        row = dict(
+            topic_id=doc["topic_id"],
+            origin="ui" if author_type == "user" else "agent",
+            number=n,
+            id=f"ANN-{n:04d}",
+            doc_id=doc_id,
+            version_seq=doc["current_version_seq"],
+            version_sha256=expected_version,
+            batch_id=batch_id,
+            kind=kind,
+            visibility="published" if published else "draft",
+            status="open" if published else "draft",
+            anchor_json=dump(anchor),
+            body=body,
+            author_type=author_type,
+            author_id=author_id,
+            author_model=author_model,
+            decision_scope=None,
+            decision_number=None,
+            created_at=at,
+            updated_at=at,
+            published_at=at if published else None,
+            version=1,
+        )
+        self.insert("annotations", row)
+        self.event("annotation", row["id"], "create", None, row)
+        return row
+
+    def ingest(
+        self,
+        doc_id,
+        *,
+        base_sha,
+        edited_sha,
+        hunk_no,
+        body,
+        anchor,
+        kind="comment",
+        edit=None,
+    ):
+        key = f"{doc_id}:{base_sha}:{edited_sha}:{hunk_no}"
+        if self.conn.execute(
+            "SELECT 1 FROM annotations WHERE ingest_key=?", (key,)
+        ).fetchone():
+            return None
+        doc = self._doc(doc_id, base_sha, allow_historical=True)
+        n = self.conn.execute(
+            "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
+        ).fetchone()[0]
+        at = now_iso()
+        row = dict(
+            number=n,
+            id=f"ANN-{n:04d}",
+            topic_id=doc["topic_id"],
+            doc_id=doc_id,
+            version_seq=doc["current_version_seq"],
+            version_sha256=base_sha,
+            kind=kind,
+            origin="external_edit",
+            author_type="user",
+            author_id="user",
+            status="open",
+            visibility="published",
+            confirmation="n/a",
+            user_rev=1,
+            anchor_json=dump(anchor),
+            edit_json=dump(edit) if edit else None,
+            ingest_key=key,
+            body=body,
+            created_at=at,
+            updated_at=at,
+            published_at=at,
+            version=1,
+        )
+        self.insert("annotations", row)
+        self.event("annotation", row["id"], "ingest", None, row)
+        return row
+
+    def publish_batch(self, batch_id, *, expected_version):
+        old = self.get("review_batches", batch_id)
+        self._check(old, expected_version)
+        if old["status"] != "draft":
+            raise conflict("batch already published")
+        at = now_iso()
+        self.conn.execute(
+            "UPDATE annotations SET visibility='published',status='open',"
+            "published_at=?,updated_at=?,version=version+1 WHERE batch_id=?",
+            (at, at, batch_id),
+        )
+        self.conn.execute(
+            "UPDATE review_batches SET status='published',published_at=?,"
+            "version=version+1 WHERE batch_id=?",
+            (at, batch_id),
+        )
+        self.event(
+            "batch", batch_id, "publish", old, self.get("review_batches", batch_id)
+        )
+
+    def status(self, ann_id, *, expected_version, status, status_by="user", basis=None):
+        old = self.get("annotations", ann_id)
+        self._check(old, expected_version)
+        self.conn.execute(
+            "UPDATE annotations SET "
+            "status=?,status_by=?,status_basis=?,user_rev=user_rev+?,updated_at=?,version=version+1"
+            " WHERE id=?",
+            (status, status_by, basis, int(status_by == "user"), now_iso(), ann_id),
+        )
+        self.event("annotation", ann_id, "status", old, self.get("annotations", ann_id))
+
+    def reply(
+        self,
+        ann_id,
+        *,
+        expected_version,
+        expected_ann_version,
+        body,
+        author_type="agent",
+        author_id="agent",
+        author_model=None,
+        status=None,
+        require_current=False,
+        refs=None,
+        reader=None,
+        round_no=None,
+    ):
+        if not isinstance(body, str) or not body.strip():
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "nonempty reply body required", exit_code=2
+            )
+        ann = self.get("annotations", ann_id)
+        if require_current:
+            self._doc(ann["doc_id"], expected_version)
+        self._check(ann, expected_ann_version)
+        if (
+            ann["visibility"] != "published"
+            or ann["version_sha256"] != expected_version
+        ):
+            raise conflict("reply target changed or is unpublished")
+        row = dict(
+            annotation_id=ann_id,
+            refs_json=dump(refs or []),
+            author_reader=reader,
+            round_no=round_no,
+            body=body,
+            author_type=author_type,
+            author_id=author_id,
+            author_model=author_model,
+            target_version_sha256=expected_version,
+            created_at=now_iso(),
+        )
+        cursor = self.insert("annotation_replies", row)
+        self.event("reply", cursor.lastrowid, "reply", None, row)
+        if author_type == "user" and ann["status"] == "answered":
+            status = "open"
+        if status:
+            self.status(
+                ann_id,
+                expected_version=expected_ann_version,
+                status=status,
+                status_by=author_type,
+            )
+        else:
+            self.conn.execute(
+                "UPDATE annotations SET user_rev=user_rev+?, "
+                "version=version+1, updated_at=? WHERE id=?",
+                (int(author_type == "user"), now_iso(), ann_id),
+            )
+        return {**row, "reply_id": cursor.lastrowid}
+
+    def ack(self, reader_id, ids):
+        for ident in sorted(set(ids)):
+            ann = self.get("annotations", ident)
+            if ann["visibility"] != "published":
+                raise conflict("cannot ack a draft")
+            self.conn.execute(
+                "INSERT INTO reader_cursors VALUES (?,?,?,?) ON "
+                "CONFLICT(reader_id,annotation_id) DO UPDATE SET "
+                "acked_user_rev=excluded.acked_user_rev,acked_at=excluded.acked_at",
+                (reader_id, ident, ann["user_rev"], now_iso()),
+            )
+            self.event(
+                "cursor",
+                ident,
+                "ack",
+                None,
+                {"reader": reader_id, "user_rev": ann["user_rev"]},
+            )
+
+    def inbox(self, reader_id, *, include_all=False):
+        items = []
+        for ann in self.rows("annotations"):
+            if ann["visibility"] != "published":
+                continue
+            replies = [
+                r
+                for r in self.rows("annotation_replies")
+                if r["annotation_id"] == ann["id"]
+            ]
+            cursor = self.conn.execute(
+                "SELECT * FROM reader_cursors WHERE reader_id=? AND annotation_id=?",
+                (reader_id, ann["id"]),
+            ).fetchone()
+            awaiting = (
+                "agent"
+                if not replies or replies[-1]["author_type"] == "user"
+                else "user"
+            )
+            if include_all or (
+                awaiting == "agent"
+                and (cursor is None or cursor["acked_user_rev"] < ann["user_rev"])
+            ):
+                items.append(
+                    {
+                        **ann,
+                        "awaiting": awaiting,
+                        "anchor": json.loads(ann["anchor_json"]),
+                        "replies": replies,
+                    }
+                )
+        return items
+
+    def approve(
+        self, round_id, *, summary, annotation_ids, approved_by, authorization=None
+    ):
+        self.get("discussion_topics", round_id)
+        if approved_by == "agent-for-user" and not (authorization or "").strip():
+            raise ResearchError(
+                "AUTHORIZATION_REQUIRED", "user authorization required", exit_code=2
+            )
+        for ident in annotation_ids:
+            if self.get("annotations", ident)["topic_id"] != round_id:
+                raise conflict("annotation belongs to another topic")
+        n = self.conn.execute(
+            "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
+        ).fetchone()[0]
+        at = now_iso()
+        row = dict(
+            number=n,
+            id=f"ANN-{n:04d}",
+            topic_id=round_id,
+            target="topic",
+            kind="approval",
+            origin="ui" if approved_by == "user" else "relayed",
+            confirmation="n/a" if approved_by == "user" else "unconfirmed",
+            body=summary if approved_by == "user" else authorization,
+            visibility="published",
+            status="open",
+            anchor_json="{}",
+            author_type="user",
+            author_id=approved_by,
+            created_at=at,
+            updated_at=at,
+            published_at=at,
+        )
+        self.insert("annotations", row)
+        self.event("annotation", row["id"], "approve", None, row)
+        return row
+
+    def edit_draft(self, ann_id, *, expected_version, body, anchor):
+        old = self.get("annotations", ann_id)
+        self._check(old, expected_version)
+        if old["visibility"] != "draft":
+            raise conflict("only drafts can be edited")
+        self.conn.execute(
+            "UPDATE annotations SET body=?,anchor_json=?,updated_at=?,"
+            "version=version+1 WHERE id=?",
+            (body, dump(anchor), now_iso(), ann_id),
+        )
+        new = self.get("annotations", ann_id)
+        self.event("annotation", ann_id, "edit-draft", old, new)
+        return new
+
+    def delete_draft(self, ann_id, *, expected_version):
+        old = self.get("annotations", ann_id)
+        self._check(old, expected_version)
+        if old["visibility"] != "draft":
+            raise conflict("only drafts can be deleted")
+        self.conn.execute("DELETE FROM annotations WHERE id=?", (ann_id,))
+        self.event("annotation", ann_id, "delete-draft", old, None)
+
+
+def _execute_schema(conn, sql):
+    """Execute DDL without executescript's implicit transaction commit."""
+    statement = ""
+    for line in sql.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+
+
+def _migrate_v1_to_v2(store):
+    import re
+
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with store.transaction():
+            names = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name "
+                    "NOT LIKE 'sqlite_%'"
+                )
+            ]
+            old = {
+                name: [dict(r) for r in conn.execute(f"SELECT * FROM {name}")]
+                for name in names
+            }
+            for name in names:
+                conn.execute(f"DROP TABLE {name}")
+            _execute_schema(conn, SCHEMA_SQL.removesuffix(MAP_SCHEMA_SQL))
+            for row in old["meta"]:
+                store.meta_set(row["key"], row["value"])
+            for row in old["discussion_rounds"]:
+                row = dict(row)
+                topic = row.pop("round_id")
+                store.insert("discussion_topics", dict(row, topic_id=topic))
+                store.insert(
+                    "discussion_rounds",
+                    dict(
+                        topic_id=topic,
+                        round_no=1,
+                        mode="documents"
+                        if any(d["round_id"] == topic for d in old["discussion_docs"])
+                        else "terminal",
+                        status="open",
+                        opened_by="migration",
+                        opened_at=row["created_at"],
+                    ),
+                )
+            used = {}
+            # Reserve all explicit prefixes before allocating unnumbered documents.
+            for row in old["discussion_docs"]:
+                match = re.match(r"(\d+)_", Path(row["file_key"]).name)
+                if match:
+                    used.setdefault(row["round_id"], set()).add(int(match[1]))
+            for row in old["discussion_docs"]:
+                row = dict(row)
+                topic = row.pop("round_id")
+                row.pop("report_seq")
+                match = re.match(r"(\d+)_", Path(row["file_key"]).name)
+                seq = int(match[1]) if match else 1
+                taken = used.setdefault(topic, set())
+                if not match:
+                    while seq in taken:
+                        seq += 1
+                taken.add(seq)
+                store.insert(
+                    "discussion_docs",
+                    dict(
+                        row,
+                        topic_id=topic,
+                        seq=seq,
+                        round_no=1,
+                        disk_sha256=row["current_sha256"],
+                    ),
+                )
+            for table in (
+                "doc_versions",
+                "review_batches",
+                "annotations",
+                "annotation_replies",
+            ):
+                for row in old[table]:
+                    row = dict(row)
+                    if table == "annotations":
+                        row.update(
+                            topic_id=store.get("discussion_docs", row["doc_id"])[
+                                "topic_id"
+                            ],
+                            origin="ui" if row["author_type"] == "user" else "agent",
+                            user_rev=row["version"],
+                            status_by=row["author_type"],
+                        )
+                    store.insert(table, row)
+            for row in old["round_approvals"]:
+                store.approve(
+                    row["round_id"],
+                    summary=row["summary"],
+                    annotation_ids=json.loads(row["annotation_ids_json"]),
+                    approved_by=row["approved_by"],
+                    authorization=row["authorization"],
+                )
+            for row in old["reader_cursors"]:
+                store.insert(
+                    "reader_cursors",
+                    dict(
+                        reader_id=row["reader_id"],
+                        annotation_id=row["annotation_id"],
+                        acked_user_rev=row["acked_version"],
+                        acked_at=row["acked_at"],
+                    ),
+                )
+            # Preserve event sequence numbers before adding the migration event.
+            conn.execute("DELETE FROM annotation_events")
+            for row in old["annotation_events"]:
+                store.insert("annotation_events", row)
+            store.meta_set("schema_version", "2")
+            store.event(
+                "store",
+                "schema",
+                "migrate",
+                {"schema_version": 1},
+                {"schema_version": 2},
+            )
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def _migrate_v2_to_v3(store):
+    with store.transaction():
+        _execute_schema(store.conn, MAP_SCHEMA_SQL)
+        store.meta_set("schema_version", "3")
+        store.event(
+            "store",
+            "annotations",
+            "migrate",
+            {"schema_version": 2},
+            {"schema_version": 3},
+        )
+
+
+MIGRATIONS = {1: _migrate_v1_to_v2, 2: _migrate_v2_to_v3}

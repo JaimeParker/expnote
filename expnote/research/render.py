@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import json
 import re
 import xml.etree.ElementTree as etree
 from pathlib import PurePosixPath
@@ -408,6 +409,7 @@ class StashMath(Preprocessor):
     def __init__(self, md, cells: bool):
         super().__init__(md)
         self.cells = cells
+        self.math_index = 0
 
     def _swap(self, m) -> str:
         if m.group("code") or m.group("escaped"):
@@ -428,8 +430,11 @@ class StashMath(Preprocessor):
             if UNESCAPED_PIPE.search(tex):
                 return m.group(0)
             tex = tex.replace("\\|", "|")
+        idx = self.math_index
+        self.math_index += 1
         return self.md.htmlStash.store(
-            f'<span class="math" data-display="{int(block is not None)}">'
+            f'<span class="math" data-display="{int(block is not None)}" '
+            f'data-tex="{html.escape(tex, quote=True)}" data-math-index="{idx}">'
             f"{html.escape(tex)}</span>"
         )
 
@@ -587,3 +592,93 @@ def render_inline_cells(
             segments.append(single.group(1) if lone else html)
         rendered.append("<br>".join(segments))
     return rendered
+
+
+class AnnotateMetadata(Treeprocessor):
+    """Stable metadata on the rendered version, independent of KaTeX DOM."""
+
+    def run(self, root):
+        section = []
+        block = 0
+        for el in root.iter():
+            if re.fullmatch(r"h[1-6]", el.tag):
+                level = int(el.tag[1])
+                section = section[: level - 1] + ["".join(el.itertext())]
+            if el.tag in {
+                "p",
+                "li",
+                "blockquote",
+                "pre",
+                "table",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+            }:
+                el.set("data-block-idx", str(block))
+                el.set("data-section-path", json.dumps(section, ensure_ascii=False))
+                block += 1
+        for idx, table in enumerate(root.iter("table")):
+            table.set("data-table-idx", str(idx))
+            for row, tr in enumerate(table.iter("tr")):
+                for col, cell in enumerate(tr):
+                    cell.set("data-table-idx", str(idx))
+                    cell.set("data-row", str(row))
+                    cell.set("data-col", str(col))
+        return root
+
+
+class AnnotationReference(InlineProcessor):
+    def __init__(self, store, project):
+        super().__init__(r"\[\[(ANN-\d+)\]\]")
+        self.store, self.project = store, project
+
+    def handleMatch(self, m, data):  # noqa: N802
+        from expnote.research.errors import ResearchError
+
+        try:
+            ann = self.store.get("annotations", m[1])
+        except ResearchError:
+            ann = None
+        if ann is None or ann["visibility"] != "published":
+            el = etree.Element("span", {"class": "annotation-reference broken"})
+            el.text = f"[[{m[1]}]]"
+            return el, m.start(), m.end()
+        el = etree.Element("span", {"class": "annotation-reference"})
+        a = etree.SubElement(
+            el,
+            "a",
+            {
+                "href": page_url(self.project, "discuss-doc", ann["doc_id"])
+                + f"?v={ann['version_seq']}&ann={ann['id']}"
+            },
+        )
+        a.text = ann["id"]
+        for cls, text in [
+            ("quote", json.loads(ann["anchor_json"]).get("exact", "")),
+            ("body", ann["body"]),
+            ("status", ann["status"]),
+        ]:
+            etree.SubElement(el, "span", {"class": cls}).text = text
+        if ann["decision_number"]:
+            etree.SubElement(
+                el,
+                "a",
+                {
+                    "href": page_url(
+                        self.project, "decision", str(ann["decision_number"])
+                    )
+                },
+            ).text = f"Decision #{ann['decision_number']}"
+        return el, m.start(), m.end()
+
+
+def render_discussion(text, view, store):
+    engine = _engine(view, False)
+    engine.treeprocessors.register(AnnotateMetadata(engine), "annotation_metadata", 1)
+    engine.inlinePatterns.register(
+        AnnotationReference(store, view.project_id), "annotation_reference", 190
+    )
+    return engine.convert(strip_frontmatter(text))

@@ -20,6 +20,32 @@ def _step(run: str, note: str = "", available: bool = True) -> dict:
 
 RESEARCH_GUIDE = {
     "topic": "research",
+    "discussionRules": [
+        "Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.",
+        "Topic → Round (terminal | documents) → Document; "
+        "at most one summary per round; none is required.",
+        "Documents loop: discuss read --json → discuss publish <paths...> --apply "
+        "→ discuss respond <file|-> --apply → discuss ack --upto <cursor> --apply.",
+        "Terminal loop: discuss read --json → optional discuss find → "
+        "discuss respond - --apply with round: {mode: terminal, close: true} "
+        "and ack: upto; zero documents are allowed.",
+        "Sub-agents run discuss read (read-only) and never ack; "
+        "the main reader acknowledges only processed feedback.",
+        "Never write in place into an already tracked file: use publish --from "
+        "for rewrites; direct disk edits are ingested as user feedback.",
+        "Record terminal user words verbatim with discuss relay --quote ... "
+        "--apply or respond.relayed; relayed records await user confirmation.",
+        "Agents cannot settle/dismiss without a user-origin basis; rulings "
+        "without basis are proposed. Never invent user authorization.",
+        "Use discuss find, discuss rulings and discuss show for prior answers "
+        "and version-bound source lines; discuss import is atomic and "
+        "discuss export preserves file names for round trips.",
+        "Web UI draft → publish; drafts block writes rather than disappear. "
+        "Open feedback carries forward across versions; read never acknowledges "
+        "it, but can ingest direct edits. SQLite holds feedback; "
+        "_expnote/FEEDBACK.md is the generated readable export.",
+        "Writes preview with exit 4 until --apply.",
+    ],
     "principles": [
         "Markdown notes in the vault are the truth for plans, evidence and results; "
         "decisions are records in a SQLite store outside the vault (text never "
@@ -39,12 +65,20 @@ RESEARCH_GUIDE = {
         "plan bundle / search --decision-scope engineering.",
         "Never invent a user decision: confirmations need the user's own words "
         "(--authorization) or a click in the GUI",
-        "The GUI writes only: approve/reject a decision, close a plan, adopt a "
+        "The GUI supports discussion draft annotations and batch publishing, "
+        "thread replies, Decision promotion and round approvals; "
+        "also approve/reject a decision, close a plan, adopt a "
         "draft as a plan, save EV labels, add/tick/edit/drop a TODO, close a "
         "deviation (a TODO write goes through the TODO store like the CLI: "
         "never hand-edit the old TODO file or ops/todos.jsonl)",
     ],
     "essentialCommands": [
+        _step(
+            "expnote discuss --help",
+            "methodology rounds, immutable versions, "
+            "external import/export and published feedback; read never acknowledges, "
+            "ack is explicit; mutations require --apply",
+        ),
         _step("expnote next --json", "what is actionable now, with exact commands"),
         _step(
             "expnote plan bundle <PLAN_ID> --json",
@@ -93,6 +127,68 @@ RESEARCH_GUIDE = {
         "run": "from the profile (runs.id_regex), linked as [[run id]]",
     },
     "workflows": {
+        "methodology discussion before Plan": [
+            _step(
+                'expnote discuss topic new warmup-method --title "Warmup methodology" '
+                '--apply',
+                "Create a topic; topic list/show inspect it.",
+            ),
+            _step(
+                "expnote discuss read --json", "Read pending feedback and save cursor."
+            ),
+            _step(
+                "expnote discuss publish <paths...> --apply",
+                "Adopt numbered Markdown with author blocks; reports/ means report.",
+            ),
+            _step(
+                "expnote discuss respond <file|-> --apply",
+                "YAML replies, questions, relayed quotes, rulings and round closure; "
+                "replied items are acknowledged together.",
+            ),
+            _step(
+                "expnote discuss ack --upto <cursor> --apply",
+                "Acknowledge processed items that needed no reply.",
+            ),
+            _step(
+                "expnote discuss respond - --apply",
+                "Terminal alternative after read (and optional find): stdin YAML "
+                "round: {mode: terminal, close: true} and ack: upto.",
+            ),
+            _step(
+                'expnote discuss relay --quote "<USER_WORDS>" --apply',
+                "Record terminal words verbatim, pending user confirmation.",
+            ),
+            _step('expnote discuss find "<TERMS>" --json', "Search prior answers."),
+            _step(
+                "expnote discuss rulings --json", "Read current methodology rulings."
+            ),
+            _step(
+                "expnote discuss map --since-round N --format json|mermaid",
+                "Read map changes; use respond.map to update nodes and edges. "
+                "The generated _expnote/MAINLINE.md holds the map and rulings.",
+            ),
+            _step(
+                "expnote discuss show <DOC-ID> --version 1 --lines 1:20",
+                "Inspect immutable source with line numbers.",
+            ),
+            _step(
+                "expnote discuss publish <TRACKED-PATH> --from <NEW-FILE> --apply",
+                "Rewrite through expnote; never edit the tracked file in place.",
+            ),
+            _step(
+                "expnote discuss round open --mode documents --apply",
+                "Optional opening; round close --apply closes without a response.",
+            ),
+            _step(
+                "expnote discuss import ./external-notes --topic imported --apply",
+                "Preview first: atomic import preserves names and by user: passages.",
+            ),
+            _step(
+                "expnote discuss export --topic warmup-method --dest ./external-export "
+                "--include-annotations --include-revisions --apply",
+                "Round-trip topic files with optional feedback and snapshots.",
+            ),
+        ],
         "first time (set up a vault project)": [
             _step(
                 "expnote project init --project-dir <PROJECT_FOLDER_IN_VAULT> "
@@ -326,6 +422,8 @@ RESEARCH_GUIDE = {
 def render_research_guide() -> str:
     lines = ["expnote research guide", "", "Principles:"]
     lines += [f"- {item}" for item in RESEARCH_GUIDE["principles"]]
+    lines += ["", "Discussion rules:"]
+    lines += [f"- {item}" for item in RESEARCH_GUIDE["discussionRules"]]
     lines += ["", "Essential commands:"]
     for step in RESEARCH_GUIDE["essentialCommands"]:
         lines.append(f"- {step['run']}  # {step['note']}")

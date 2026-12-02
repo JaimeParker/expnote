@@ -36,6 +36,132 @@ Start the Web UI in the background using the same shell. Open
 
    expnote web --workspace warmup-runs --detach --no-open
 
+Methodology Discussions & Annotation Feedback
+--------------------------------------------
+
+Before Plan, follow **Methodology / Discussion → Decision → Plan → Exec →
+Evidence → Result**. The hierarchy is **Topic → Round (terminal | documents) →
+Document**: at most one summary per round; none is required. Feedback and reader
+cursors live in SQLite outside the vault. Markdown remains readable on its own.
+
+Create a topic and inspect it:
+
+.. code-block:: bash
+
+   expnote discuss topic new warmup-method --title 'Warmup methodology' --apply
+   expnote discuss topic list --json
+   expnote discuss topic show warmup-method --json
+   expnote discuss round open --topic warmup-method --mode documents --apply
+
+Opening is optional: the first publish, response or relay can open a round.
+Use ``--topic`` when inference is ambiguous. New numbered Markdown files include
+an author block (Model, Dispatcher, Date, Status; Chinese labels are accepted).
+``reports/NN_name.md`` is a report; a top-level file is a summary (``--as-note``
+selects a note). ``publish`` reads title and provenance from the file.
+
+.. literalinclude:: ../examples/research.sh
+   :language: bash
+   :start-after: # start discussion
+   :end-before: # end discussion
+
+The documents round uses four commands:
+
+.. code-block:: bash
+
+   expnote discuss read --json
+   expnote discuss publish reports/07_analysis.md 08_summary.md --apply
+   expnote discuss respond response.yaml --apply
+   expnote discuss ack --upto 42 --apply
+
+Use the actual ``cursor`` returned by ``read`` instead of 42. ``read`` does not
+acknowledge feedback; it can ingest direct file edits as user feedback. Sub-agents
+run ``discuss read`` read-only and **never ack**. The main reader acknowledges
+only processed items. ``respond`` acknowledges replied items in the response.
+Never edit an already tracked file in place: write a separate replacement, then
+use ``expnote discuss publish TRACKED-PATH --from replacement.md --apply``.
+Open feedback on older versions remains visible and keeps its original anchor.
+
+A response YAML can combine replies, questions, relayed words and rulings:
+
+.. code-block:: yaml
+
+   round: {mode: documents, close: true}
+   replies:
+     - to: ANN-0001
+       status: answered
+       refs: ["08 §2", "reports/07_analysis.md §1"]
+       body: "The derivation is in 07 §1."
+   questions:
+     - at: "08 §2"
+       exact: "the condition"
+       body: "Which condition do you mean?"
+   relayed:
+     - quote: "Use peak loss."
+       about: topic
+   rulings:
+     - title: Readout rule
+       decided: Use peak loss.
+       reason: The user selected this criterion.
+       basis: relayed[0]
+   ack: upto
+
+Only include ``relayed`` quotes actually spoken by the user. Alternatively use
+``expnote discuss relay --quote 'USER_WORDS' --apply``. These records await user
+confirmation. Rulings without ``basis`` remain proposed; an agent cannot settle
+or dismiss feedback without a user-origin ``basis``. Do not invent authorization.
+
+A terminal round needs no document: run ``read --json``, optionally
+``discuss find 'TERMS'``, then ``discuss respond - --apply`` with stdin YAML:
+
+.. code-block:: yaml
+
+   round: {mode: terminal, close: true}
+   ack: upto
+
+Add replies or relayed words as needed. A round can also close explicitly with
+``expnote discuss round close --topic warmup-method --apply``.
+
+Review in Discussions
+~~~~~~~~~~~~~~~~~~~~~
+
+Open a Topic in the Web UI. The **Confirm Queue** lets the user confirm or correct
+relayed words and rulings recorded on their behalf. **Current Rulings** shows the
+active methodology decisions. **Carried-Forward Open Feedback** keeps unresolved
+items from earlier documents and versions visible. The **Rounds Timeline** shows
+round modes, documents and replies with source references. Use the **Find Box**
+to search prior discussion. Topic comments and approvals need no document.
+Document review supports draft annotations followed by batch publishing, source
+anchors, version history and diffs; drafts are not delivered until published.
+
+Find prior answers and inspect their source:
+
+.. code-block:: bash
+
+   expnote discuss find 'peak loss' --topic warmup-method --json
+   expnote discuss rulings --topic warmup-method --json
+   expnote discuss show DOC-ID --version 1 --lines 1:20
+
+Import and export
+~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   expnote discuss import ./existing-topic --topic imported --json
+   expnote discuss import ./existing-topic --topic imported --apply
+   expnote discuss export --topic imported --dest ./discussion-export \
+     --include-annotations --include-revisions --apply
+
+Import plans and validates the whole folder before applying atomically. It keeps
+file names and bytes, assigns rounds, and imports ``by user:`` passages as user
+feedback. Use ``--map mapping.yaml`` for explicit assignments, including files
+without numbered prefixes. ``_expnote/`` is excluded from document import.
+Export preserves relative file names for a round trip; optional flags include
+annotation records and revision snapshots. Generated ``_expnote/FEEDBACK.md``
+contains verbatim feedback, source excerpts, threads and statuses. Do not edit
+this generated projection. ``export-store`` and ``restore-store`` manage the
+separate ``ops/annotations.jsonl`` backup. Writes preview with exit 4 until
+``--apply``.
+
 Propose and approve a plan
 --------------------------
 
@@ -119,3 +245,8 @@ ID printed at startup.
 
 For project profiles, deviations, and backup, see :doc:`/research-vault`.
 For the CLI workflow that agents can consult, run ``expnote guide research``.
+
+Read map changes with ``expnote discuss map --since-round N --format json|mermaid``.
+Use ``respond.map`` to add nodes, link evidence, and update own statuses.
+The generated ``_expnote/MAINLINE.md`` contains current rulings and the map;
+the topic Web UI offers a Main-Line Map and per-round change summaries.

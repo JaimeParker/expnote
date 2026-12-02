@@ -32,7 +32,8 @@ export async function renderMath(root) {
     const katex = await loadKatex();
     for (const el of pending) {
       if (el.dataset.mathDone !== "pending") continue;
-      const tex = el.textContent;
+      const tex = el.dataset.tex ?? el.textContent;
+      el.dataset.tex = tex;
       el.dataset.mathDone = "1";
       if (!katex) continue; // sources stay visible as plain text
       const display = el.dataset.display === "1";

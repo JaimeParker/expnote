@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import {Element_,Text_} from './dom_shim.mjs';
+import {readDocumentText,captureSelection,composerKey} from '/research/annotator.js';
+const el=(tag,...children)=>{const n=new Element_(tag);n.append(...children);return n;};
+const a=new Text_('甲 '), b=new Text_('bold'), c=new Text_(' 尾');
+const math=el('span',new Text_('duplicated KaTeX output'));math.setAttribute('class','math');math.setAttribute('data-display','0');math.setAttribute('data-tex','x^2');
+math.dataset={tex:'x^2'};
+Object.defineProperty(Element_.prototype,'parentElement',{get(){return this.parent;}});
+Object.defineProperty(Text_.prototype,'parentElement',{get(){return this.parent;}});
+Element_.prototype.closest=function(){return null;};
+const root=el('article',el('p',a,el('strong',b),math,c),el('table',el('tr',el('td',new Text_('A')),el('td',new Text_('B')))));
+// The production browser supplies matches; this narrow shim covers stream selectors.
+Element_.prototype.matches=function(selector){return selector.split(',').some(s=>s==='.math[data-display]'?this.getAttribute('class')==='math':s===this.tagName.toLowerCase());};
+const stream=readDocumentText(root);
+assert.equal(stream.text,'甲 boldx^2 尾\nA\nB\n\n');
+assert.equal(stream.chunks.filter(x=>x.atomic).length,1);
+assert.equal(stream.chunks.find(x=>x.atomic).node,math);
+const range={startContainer:a,startOffset:1,endContainer:c,endOffset:1,intersectsNode:n=>[a,b,math,c].includes(n)};
+assert.equal(captureSelection(root,range).exact,' boldx^2 ');
+const formula={startContainer:math.firstChild,startOffset:1,endContainer:math.firstChild,endOffset:3,intersectsNode:n=>n===math};
+assert.equal(captureSelection(root,formula).exact,'x^2');
+let saved=0,cancelled=0;const key=(key,extra={})=>composerKey({key,preventDefault(){},...extra},()=>saved++,()=>cancelled++);
+key('Enter',{isComposing:true});key('Enter',{keyCode:229});key('Enter',{shiftKey:true});assert.equal(saved,0);
+key('Enter');key('Enter',{metaKey:true});assert.equal(saved,2);key('Escape');assert.equal(cancelled,1);
+console.log('annotation canonical stream, atomic formulas, cross-format selection and IME shortcuts passed');
+Element_.prototype.closest=function(selector){for(let n=this;n;n=n.parentElement)if(n.matches(selector))return n;return null;};
+const cells=root.children[1].children[0].children, x=cells[0].firstChild,y=cells[1].firstChild;
+cells[0].dataset={tableIdx:'0',row:'0',col:'0'};
+assert.equal(captureSelection(root,{startContainer:x,startOffset:0,endContainer:x,endOffset:1,intersectsNode:n=>n===x}).targetKind,'table_cell');
+assert.equal(captureSelection(root,{startContainer:x,startOffset:0,endContainer:y,endOffset:1,intersectsNode:n=>n===x||n===y}).exact,'A\nB');
+const {restoreRange,resolveAnchorRange}=await import('/research/annotator.js');
+globalThis.document={createRange:()=>({setStartBefore(n){this.start=n;},setEndAfter(n){this.end=n;},setStart(n,o){this.start=n;this.startOffset=o;},setEnd(n,o){this.end=n;this.endOffset=o;}})};
+const atomic=stream.chunks.find(x=>x.atomic), restored=restoreRange(root,atomic.start+1,atomic.end-1);
+assert.equal(restored.start,math);assert.equal(restored.end,math);
+const exactOnly=resolveAnchorRange(root,{exact:'bold'});
+assert.equal(exactOnly.start,b);assert.equal(exactOnly.end,b);
+assert.equal(resolveAnchorRange(root,{exact:'missing-text'}),null);
+
+// Discussion views must render actual nodes, including nested mapped collections.
+const {installDom, toHtml}=await import('./dom_shim.mjs');
+installDom();
+const {discussionsPage}=await import('/research/discussions.js');
+const docs=['summary','report','note'].map((doc_kind,i)=>({doc_kind,doc_id:`doc-${i}`,title:`Document ${i}`,current_version_seq:2,provenance:{author_model:'Model',dispatcher:'main'}}));
+const round={title:'Review',status:'open',docs,annotations:[{id:'ANN-0001',kind:'agent_question',status:'open',doc_id:'doc-1',version_seq:1,body:'Full question?',anchor:{exact:'Quote'}}],approvals:[{approved_by:'user',created_at:'today',summary:'Approved'}],linked_decisions:[['methodology',1]]};
+const ctx={project:'test',arg:'round',kind:'round',params:new URLSearchParams(),api:async()=>({data:round})};
+const view=(await discussionsPage(ctx)).node;
+assert.equal(view.byClass('discuss-summary-card').length,1);
+assert.equal(view.byClass('discuss-reports-table').length,1);
+assert.equal(view.byClass('discuss-note-card').length,1);
+assert.equal(view.byTag('ol').length>=1,true);
+assert.match(view.textContent,/Full question\?/);
+assert.match(view.textContent,/Approved/);
+assert.doesNotMatch(toHtml(view),/\[object (?:Object|HTMLElement)\]/);
+const listing=(await discussionsPage({...ctx,kind:'list',api:async()=>({data:{rounds:[{round_id:'round',title:'Review',status:'open',doc_count:3,draft_count:1,latest_summary_version:2,open_annotation_count:1,unanswered_agent_questions:1}]}})})).node;
+assert.equal(listing.byTag('table').length,1);
+assert.doesNotMatch(toHtml(listing),/\[object (?:Object|HTMLElement)\]/);
+const documentView=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[]}})})).node;
+assert.equal(documentView.byClass('discussion-annotation-index').length,0);
+const indexed=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:1,current_version_seq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[{annotation_id:'ANN-0001',section:['Answer']}]}})})).node;
+assert.equal(indexed.byClass('discussion-annotation-index').length,1);
+assert.equal(indexed.byClass('discussion-archived').length,1);
+assert.match(indexed.textContent,/ANN-0001 → Answer/);
+assert.doesNotMatch(toHtml(indexed),/\[object (?:Object|HTMLElement)\]/);
+const {diffView}=await import('/research/diff-view.js');
+const diffParent=new Element_('div');
+await diffView({...ctx,api:async()=>({data:{unified:'@@ hunk @@\n-old\n+new',split:[]}})},{doc_id:'doc',versionSeq:2,versions:[{version_seq:1},{version_seq:2}]},diffParent);
+assert.equal(diffParent.byClass('add').length,1);
+assert.equal(diffParent.byClass('del').length,1);
+assert.doesNotMatch(toHtml(diffParent),/\[object (?:Object|HTMLElement)\]/);
+const noRounds=(await discussionsPage({...ctx,kind:'list',api:async()=>({data:{rounds:[]}})})).node;
+assert.match(noRounds.textContent,/expnote discuss round new --help/);
+assert.equal(documentView.byClass('discuss-outline-side').length,1);
+assert.equal(documentView.byClass('discussion-diff-slot').length,1);
+const {walk}=await import('./dom_shim.mjs');
+for(const rendered of [view,listing,documentView,indexed,diffParent,noRounds]){
+  walk(rendered,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+}
+
+// Phase 1 provenance, direct-edit versions and safe before/after controls.
+const directVersion=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:3,current_version_seq:3,versions:[{version_seq:1},{version_seq:2,source:'external_edit',annotation_count:2},{version_seq:3}],previousVersionBanner:{versionSeq:2,annotationCount:0,openCount:4},html:'<p>Body</p>',annotationIndex:[]}})})).node;
+assert.deepEqual(directVersion.byTag('option').map(n=>n.textContent),['v1 (历史只读)','v2 (你的直接编辑 · 2 条)','v3 (当前)']);
+assert.match(directVersion.textContent,/含 4 条历史未闭环批注/);
+const {annotate,authorLabel}=await import('/research/annotator.js');
+for(const [author,label] of [[{author_type:'user'},'你'],[{author_type:'user',origin:'external_edit'},'你·直接编辑'],[{author_type:'user',origin:'relayed',confirmation:'unconfirmed'},'你·由 agent 转述 (未确认)'],[{author_type:'agent',author_model:'Model'},'agent · Model']])assert.equal(authorLabel({...author,author_id:'SECRET AUTHOR'}),label);
+globalThis.MutationObserver=class {observe(){} disconnect(){}};
+const writes=[];
+const annotations=[
+  {origin:'external_edit',kind:'edit_suggestion',edit_json:JSON.stringify({before:'<old>\nline',after:'<new>\nline'})},
+  {origin:'external_edit',kind:'edit_suggestion',edit:{before:'removed',after:''},status:'dismissed'},
+  {origin:'ui',kind:'comment'},
+  {origin:'relayed',kind:'comment',confirmation:'unconfirmed'},
+].map((a,i)=>({id:`ANN-${i}`,author_type:'user',author_id:'SECRET AUTHOR',status:'open',version:7,visibility:'published',body:'Feedback',anchor:{exact:'missing-text'},replies:[{author_type:'agent',author_model:'Model',author_id:'SECRET REPLY',body:'Reply'}],...a}));
+const cards=annotate(new Element_('article'),{annotations},async(...args)=>writes.push(args),async()=>{},false,new Element_('div'));
+assert.equal(cards.byClass('annotation-edit-before')[0].textContent,'<old>\nline');
+assert.equal(cards.byClass('annotation-edit-after')[0].textContent,'<new>\nline');
+assert.equal(cards.byClass('annotation-edit-after')[1].textContent,'');
+assert.equal(cards.byTag('del').length,2);
+assert.equal(cards.byTag('ins').length,2);
+const notMine=cards.byTag('button').filter(n=>n.textContent==='不是我的');
+assert.equal(notMine.length,1);
+notMine[0].dispatch('click');
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.deepEqual(writes,[['annotations/ANN-0/status',{expectedVersion:7,status:'dismissed'}]]);
+for(const select of cards.byTag('select'))assert.deepEqual(select.byTag('option').map(n=>n.getAttribute('value')),['open','needs_research','answered','settled','dismissed']);
+assert.match(cards.textContent,/你·直接编辑/);
+assert.match(cards.textContent,/你·由 agent 转述 \(未确认\)/);
+assert.match(cards.textContent,/agent · Model/);
+assert.doesNotMatch(cards.textContent,/SECRET/);
+for(const rendered of [directVersion,cards,document.body]){
+  walk(rendered,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+  assert.doesNotMatch(toHtml(rendered),/\[object (?:Object|HTMLElement)\]/);
+}
+const topicData={...round,unconfirmed:[{id:'ANN-22',target:'ANN-22',body:'Recorded words'}],rulings:[{id:'D-002',number:2,decided:'Current',predecessors:[{id:'D-001',number:1,decided:'Old'}]}],open_feedback:[{id:'ANN-23',doc_id:'doc-0',version_seq:1,status:'open',body:'Carried',carried_from_version:1}],rounds:[{round_no:1,mode:'documents',status:'closed',docs,replies:[{body:'Answer',refs:['D-002','01 §Section']}],rulings:[]}]};
+const topicView=(await discussionsPage({...ctx,api:async()=>({data:topicData})})).node;
+for(const title of ['Confirm what was recorded as your words','Current Rulings','Open Feedback','Rounds Timeline','Find Box','Comment on the topic','carried from v1','replaces D-001'])assert.ok(topicView.textContent.includes(title),title);
+assert.ok(topicView.byTag('details').length>=2);
+assert.ok(topicView.byClass('reply-refs')[0].byTag('a').length===2);
+assert.doesNotMatch(toHtml(topicView),/style=|\[object (?:Object|HTMLElement)\]/);
+const {replyRefs}=await import('/research/annotator.js');
+const refsNode=replyRefs({refs_json:'["D-002","01 §Section"]'},'test',[{doc_id:'doc-1',seq:1}]);
+assert.match(toHtml(refsNode),/discuss-doc\/doc-1\?section=Section/);
+assert.match(toHtml(refsNode),/decision\/2/);
+assert.doesNotMatch(toHtml(refsNode),/style=|\[object HTMLElement\]/);

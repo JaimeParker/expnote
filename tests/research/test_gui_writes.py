@@ -188,6 +188,19 @@ def test_only_the_listed_endpoints_can_write(world):
     }
     prefix = "/api/research/projects/{project_id}"
     assert writable == {
+        ("POST", f"{prefix}/discussions/docs/{{ident}}/drafts"),
+        ("PATCH", f"{prefix}/discussions/annotations/{{ident}}"),
+        ("DELETE", f"{prefix}/discussions/annotations/{{ident}}"),
+        ("POST", f"{prefix}/discussions/batches/{{ident}}/publish"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/reply"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/status"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/decide"),
+        ("POST", f"{prefix}/discussions/rounds/{{ident}}/approve"),
+        ("POST", f"{prefix}/discussions/topics/{{ident}}/comments"),
+        ("POST", f"{prefix}/discussions/topics/{{ident}}/confirm-all"),
+        ("POST", f"{prefix}/discussions/confirmations"),
+        ("POST", f"{prefix}/discussions/topics/{{topic_id}}/map/{{node_id}}/comment"),
+        ("POST", f"{prefix}/discussions/topics/{{topic_id}}/map/{{node_id}}/rule"),
         ("POST", "/api/research/layout"),
         ("POST", f"{prefix}/templates"),
         ("POST", "/api/research/projects/{project_id}/storage"),

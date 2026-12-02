@@ -34,6 +34,7 @@ DEFAULT_NAMES = {
     "res": "RES--{pid} {title}",
 }
 DEFAULT_FOLDERS = {
+    "discuss": "discussions",
     "plan": "plans",
     "exec": "ops",
     "ev": "evidence",

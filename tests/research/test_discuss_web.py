@@ -1,0 +1,445 @@
+"""Discussion GUI security, batch lifecycle and version render contracts."""
+
+import pytest
+from fastapi.testclient import TestClient
+from test_discussions import command, publish_fixture
+from writekit import registered_vault
+
+from expnote.research.annotation_store import AnnotationStore
+from expnote.research.web_routes import create_research_app
+
+P = "/api/research/projects/off2on/discussions"
+
+
+def world(tmp_path):
+    registered_vault(tmp_path)
+    command("topic", "new", "round", "--title", "Round", "--apply")
+    path = tmp_path / "source.md"
+    path.write_text(
+        "# Section\n\nA **bold** quote $x$\n\n| A | B |\n|---|---|\n| C | D |\n"
+    )
+    from expnote.research.registry import open_project
+    from expnote.research.storage_paths import file_path
+
+    doc = publish_fixture(path)["data"]["documents"][0]
+    target = file_path(open_project("off2on").resolved, doc["file_key"])
+    args = ("publish", str(target), "--from", str(path), "--allow-no-author-block")
+    app = create_research_app()
+    return (
+        TestClient(app, base_url="http://127.0.0.1:8812"),
+        {"X-Expnote-Token": app.state.research.write_token},
+        doc,
+        path,
+        args,
+    )
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("POST", "docs/x/drafts"),
+        ("PATCH", "annotations/x"),
+        ("DELETE", "annotations/x"),
+        ("POST", "batches/x/publish"),
+        ("POST", "annotations/x/reply"),
+        ("POST", "annotations/x/status"),
+        ("POST", "annotations/x/decide"),
+        ("POST", "rounds/x/approve"),
+    ],
+)
+def test_auth_all_writes(tmp_path, method, path):
+    client, headers, *_ = world(tmp_path)
+    for extra in [
+        {},
+        {"X-Expnote-Token": "bad"},
+        {**headers, "Origin": "https://evil.test"},
+        {**headers, "Host": "evil.test"},
+    ]:
+        assert (
+            client.request(method, P + "/" + path, headers=extra, json={}).status_code
+            == 403
+        )
+
+
+def test_batch_versions_decision(tmp_path):
+    client, headers, doc, source, args = world(tmp_path)
+    url = P + "/docs/" + doc["doc_id"]
+
+    def post(path, body):
+        response = client.post(P + "/" + path, headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    rendered = client.get(url).json()["data"]
+    assert 'data-tex="x"' in rendered["html"]
+    assert "data-block-idx=" in rendered["html"]
+    assert 'data-row="1"' in rendered["html"]
+    for kind in ["text", "table_cell", "formula"]:
+        result = post(
+            "docs/" + doc["doc_id"] + "/drafts",
+            {
+                "expectedSha256": doc["current_sha256"],
+                "body": "“verbatim” <script>",
+                "anchor": {"exact": "x", "targetKind": kind, "start": 0, "end": 1},
+            },
+        )
+    assert len(client.get(url).json()["data"]["annotations"]) == 3
+    with AnnotationStore.open("off2on") as store:
+        assert not store.inbox("agent")
+    post("batches/" + result["batch"]["batch_id"] + "/publish", {"expectedVersion": 1})
+    current = client.get(url).json()["data"]
+    ann = current["annotations"][0]
+    post(
+        "annotations/" + ann["id"] + "/reply",
+        {"expectedVersion": ann["version"], "body": "answer"},
+    )
+    assert (
+        client.get(url).json()["data"]["annotations"][0]["replies"][0]["body"]
+        == "answer"
+    )
+    ann = client.get(url).json()["data"]["annotations"][0]
+    decided = post(
+        "annotations/" + ann["id"] + "/decide",
+        {
+            "expectedVersion": ann["version"],
+            "title": "Ruling",
+            "decided": "yes",
+            "confirm": True,
+        },
+    )
+    assert decided["annotation"]["status"] == "settled"
+    from expnote.research.decision_store import DecisionStore
+
+    with DecisionStore.open("off2on") as decisions:
+        assert decisions.rows()[-1]["confirmed_by"] == "user"
+        assert decisions.rows()[-1]["source"] == "gui"
+    source.write_text("# Answer\n\nNew version [[" + ann["id"] + "]]\n")
+    command(
+        *args,
+        "--force-unread",
+        "--apply",
+    )
+    updated = client.get(url).json()["data"]
+    assert updated["annotations"] == []
+    assert updated["previousVersionBanner"]["annotationCount"] == 3
+    assert "“verbatim” &lt;script&gt;" in updated["html"]
+    assert "?v=1&amp;ann=" in updated["html"]
+    assert len(client.get(url + "?version=1").json()["data"]["annotations"]) == 3
+    diff = client.get(url + "/diff?from=1&to=2").json()["data"]
+    assert diff["unified"] and diff["split"]
+    source_path = None
+    with AnnotationStore.open("off2on") as store:
+        assert len(store.inbox("agent")) == 3
+        source_path = store.get("discussion_docs", doc["doc_id"])["file_key"]
+    from expnote.research.registry import open_project
+
+    context = open_project("off2on")
+    assert (context.resolved.material_dir / "ops/decisions.jsonl").exists()
+    __import__("expnote.research.storage_paths", fromlist=["file_path"]).file_path(
+        context.resolved, source_path
+    ).write_text("external edit")
+    assert client.get(url).json()["data"]["versionSeq"] == 2
+
+
+def test_draft_edit_delete_status_and_approval(tmp_path):
+    client, headers, doc, *_ = world(tmp_path)
+    path = P + "/docs/" + doc["doc_id"]
+    draft = client.post(
+        path + "/drafts",
+        headers=headers,
+        json={
+            "expectedSha256": doc["current_sha256"],
+            "body": "original",
+            "anchor": {"exact": "A", "start": 0, "end": 1},
+        },
+    ).json()["data"]
+    ident = draft["annotation"]["id"]
+    ann_path = P + "/annotations/" + ident
+    edit = client.patch(
+        ann_path,
+        headers=headers,
+        json={
+            "expectedVersion": 1,
+            "body": "edited",
+        },
+    )
+    assert edit.status_code == 200
+    assert edit.json()["data"]["body"] == "edited"
+    assert (
+        client.request(
+            "DELETE",
+            ann_path,
+            headers=headers,
+            json={
+                "expectedVersion": 1,
+            },
+        ).status_code
+        == 409
+    )
+    deleted = client.request(
+        "DELETE",
+        ann_path,
+        headers=headers,
+        json={
+            "expectedVersion": 2,
+        },
+    )
+    assert deleted.status_code == 200
+    assert client.get(path).json()["data"]["annotations"] == []
+    approved = client.post(
+        P + "/rounds/round/approve",
+        headers=headers,
+        json={
+            "summary": "approved",
+            "annotationIds": [],
+        },
+    )
+    assert approved.status_code == 200
+    assert approved.json()["data"]["origin"] == "ui"
+
+
+def test_missing_annotation_reference_renders_safely(tmp_path):
+    client, _, doc, source, args = world(tmp_path)
+    source.write_text("# Report\n\nMention [[ANN-9999]] cleanly.\n")
+    command(
+        *args,
+        "--force-unread",
+        "--apply",
+    )
+    res = client.get(P + "/docs/" + doc["doc_id"])
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert 'class="annotation-reference broken"' in data["html"]
+    assert data["annotationIndex"][0]["missing"] is True
+
+
+def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
+    from expnote.research.workflow import persist_revision
+
+    client, headers, doc, _, _ = world(tmp_path)
+    url = P + "/docs/" + doc["doc_id"]
+    with AnnotationStore.open("off2on") as store, store.transaction():
+        store.add_annotation(
+            doc["doc_id"],
+            expected_version=doc["current_sha256"],
+            body="first",
+            anchor={},
+        )
+        sha2 = persist_revision("off2on", b"Version two")
+        store.add_version(
+            doc["doc_id"], expected_version=doc["current_sha256"], sha256=sha2
+        )
+        store.add_annotation(
+            doc["doc_id"], expected_version=sha2, body="second", anchor={}
+        )
+        # Keep the disk at its canonical version, avoiding legacy drift capture.
+        from expnote.research.registry import open_project
+        from expnote.research.storage_paths import file_path
+
+        context = open_project("off2on")
+        file_path(context.resolved, doc["file_key"]).write_bytes(b"Version three")
+        sha3 = persist_revision("off2on", b"Version three")
+        store.add_version(doc["doc_id"], expected_version=sha2, sha256=sha3)
+    data = client.get(url).json()["data"]
+    assert data["previousVersionBanner"]["openCount"] == 2
+    assert [a["body"] for a in data["carriedOpen"]] == ["first", "second"]
+    draft = client.post(
+        url + "/drafts",
+        headers=headers,
+        json={
+            "expectedSha256": doc["current_sha256"],
+            "body": "old draft",
+            "anchor": {"exact": "bold"},
+        },
+    )
+    assert draft.status_code == 200, draft.text
+    batch = draft.json()["data"]["batch"]
+    assert batch["version_seq"] == 1
+    older = client.get(url + "?version=1").json()["data"]
+    assert older["activeDraftBatch"]["batch_id"] == batch["batch_id"]
+    published = client.post(
+        P + "/batches/" + batch["batch_id"] + "/publish",
+        headers=headers,
+        json={"expectedVersion": 1},
+    )
+    assert published.status_code == 200, published.text
+    with AnnotationStore.open("off2on") as store:
+        ann = store.get("annotations", draft.json()["data"]["annotation"]["id"])
+        import json
+
+        assert json.loads(ann["anchor_json"])["source"]["lineStart"] == 3
+        assert store.rows("annotation_events")[-1]["actor"] == "gui"
+
+
+def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
+    client, headers, doc, source, args = world(tmp_path)
+    url = P + "/docs/" + doc["doc_id"]
+
+    def draft(sha, body):
+        response = client.post(
+            url + "/drafts",
+            headers=headers,
+            json={
+                "expectedSha256": sha,
+                "body": body,
+                "anchor": {"exact": "Section"},
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    first = draft(doc["current_sha256"], "first")
+    source.write_text("# Second\n")
+    blocked = command(
+        *args,
+        "--force-unread",
+        "--apply",
+        code=5,
+    )
+    assert blocked["error"]["code"] == "DRAFTS_PENDING"
+    response = client.post(
+        P + "/batches/" + first["batch"]["batch_id"] + "/publish",
+        headers=headers,
+        json={"expectedVersion": 1},
+    )
+    assert response.status_code == 200, response.text
+    second = command(
+        *args,
+        "--force-unread",
+        "--apply",
+    )["data"]["documents"][0]
+    current = client.get(url).json()["data"]
+    assert len(current["carriedOpen"]) == 1
+    added = draft(second["current_sha256"], "second")
+    response = client.post(
+        P + "/batches/" + added["batch"]["batch_id"] + "/publish",
+        headers=headers,
+        json={"expectedVersion": 1},
+    )
+    assert response.status_code == 200, response.text
+    source.write_text("# Third\n")
+    command(
+        *args,
+        "--force-unread",
+        "--apply",
+    )
+    current = client.get(url).json()["data"]
+    assert {a["version_seq"] for a in current["carriedOpen"]} == {1, 2}
+    assert current["previousVersionBanner"]["openCount"] == 2
+
+
+def test_topic_comments_confirmations_and_find(tmp_path):
+    from expnote.research import discussions
+
+    client, headers, doc, *_ = world(tmp_path)
+
+    def post(path, body):
+        response = client.post(P + path, headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    for kind in ("comment", "approval"):
+        created = post("/topics/round/comments", {"kind": kind, "body": "topic words"})
+        assert created["annotation"]["origin"] == "ui"
+        assert created["annotation"]["target"] == "topic"
+    with AnnotationStore.open("off2on") as store, store.transaction():
+        first = discussions.relay_item(store, "round", "main", "recorded quote")
+        second = discussions.relay_item(store, "round", "main", "another quote")
+    detail = client.get(P + "/topics/round").json()["data"]
+    assert len(detail["unconfirmed"]) == 2
+    assert detail["rounds"][0]["docs"][0]["doc_id"] == doc["doc_id"]
+    assert len(detail["open_feedback"]) == 4
+    assert client.get(P + "/rounds/round").json()["data"] == detail
+    post("/confirmations", {"target": first["id"], "state": "confirmed"})
+    with AnnotationStore.open("off2on") as store:
+        assert store.get("annotations", first["id"])["user_rev"] == 1
+    corrected = post(
+        "/confirmations",
+        {"target": second["id"], "state": "corrected", "replacement": "actual words"},
+    )
+    assert corrected["annotations"][0]["corrects"] == second["id"]
+    with AnnotationStore.open("off2on") as store, store.transaction():
+        third = discussions.relay_item(store, "round", "main", "last quote")
+    assert post("/topics/round/confirm-all", {})["targets"] == [third["id"]]
+    assert not client.get(P + "/topics/round").json()["data"]["unconfirmed"]
+    hits = client.get(P + "/topics/round/find?q=actual&versions=1").json()["data"][
+        "hits"
+    ]
+    assert hits[0]["type"] == "feedback"
+    for path in (
+        "/topics/round/comments",
+        "/topics/round/confirm-all",
+        "/confirmations",
+    ):
+        assert client.post(P + path, json={}).status_code == 403
+
+
+def test_agent_ruling_confirmation_and_predecessor(tmp_path):
+    from expnote.research.decision_store import DecisionStore
+
+    client, headers, *_ = world(tmp_path)
+    with DecisionStore.open("off2on") as store, store.transaction():
+        for n in (1, 2):
+            store.insert(
+                dict(
+                    number=n,
+                    id=f"D-{n:03d}",
+                    title="Ruling",
+                    date="2026-12-02",
+                    layer="methodology",
+                    decided="Yes",
+                    reason="Evidence",
+                    plans=[],
+                    targets=["topic:round", "round:round#1"],
+                    supersedes=[1] if n == 2 else [],
+                    source="cli",
+                    scope="research",
+                    status="confirmed",
+                    confirmed_by="agent-for-user",
+                    authorization="ANN-0001: user words",
+                    confirmed_on="2026-12-02",
+                ),
+                actor="agent",
+            )
+    detail = client.get(P + "/topics/round").json()["data"]
+    assert detail["rulings"][0]["predecessors"][0]["number"] == 1
+    response = client.post(P + "/topics/round/confirm-all", headers=headers, json={})
+    assert response.status_code == 200, response.text
+    with AnnotationStore.open("off2on") as store:
+        assert {r["target"] for r in store.rows("user_confirmations")} == {
+            "decision:research:1",
+            "decision:research:2",
+        }
+
+
+def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp_path):
+    from expnote.research.decision_store import DecisionStore
+
+    client, *_ = world(tmp_path)
+    with DecisionStore.open("off2on") as store, store.transaction():
+        store.insert(
+            dict(
+                number=1,
+                id="D-001",
+                title="Custom Layer Ruling",
+                date="2026-12-02",
+                layer="research",
+                decided="Use coverage split",
+                reason="Evidence",
+                plans=[],
+                targets=["[[topic:round]]", "[[round:round#1]]"],
+                supersedes=[],
+                source="chat",
+                scope="research",
+                status="confirmed",
+                confirmed_by="agent-for-user",
+                authorization="ANN-0001: user words",
+                confirmed_on="2026-12-02",
+            ),
+            actor="agent",
+        )
+    detail = client.get(P + "/topics/round").json()["data"]
+    assert [r["id"] for r in detail["rulings"]] == ["D-001"]
+    assert detail["last_ruling_date"] == "2026-12-02"
+    assert [r["id"] for r in detail["rounds"][0]["rulings"]] == ["D-001"]
+    assert ("research", 1) in [tuple(x) for x in detail["linked_decisions"]]

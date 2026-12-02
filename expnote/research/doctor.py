@@ -143,6 +143,19 @@ def run_doctor(
     if index_check:
         checks += _hygiene_checks(context, now or datetime.now().astimezone())
     checks += _todo_store_checks(context)
+    from expnote.research.discussions import health
+
+    checks += [
+        Check(
+            code,
+            "warn",
+            f"{where}: {message}",
+            "expnote discuss export-store --apply --force"
+            if code == "DISCUSS_MAINLINE_DIVERGED"
+            else None,
+        )
+        for code, where, message in health(context)
+    ]
     checks += _decision_store_checks(context)
     return checks, meta
 
