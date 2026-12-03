@@ -39,6 +39,12 @@ def _preview_store(project_id: str):
             yield mem
 
 
+def _fail(name, error):
+    from expnote.research.web_routes import _failure
+
+    return _failure(name, discussions.with_remediation(error))
+
+
 def annotation(store, row):
     replies = [
         r for r in store.rows("annotation_replies") if r["annotation_id"] == row["id"]
@@ -48,6 +54,75 @@ def annotation(store, row):
         "awaiting": annotation_awaiting(row, replies),
         "anchor": json.loads(row["anchor_json"]),
         "replies": replies,
+    }
+
+
+def pending_relays(store):
+    """Relayed words still awaiting the user's review, by annotation id.
+
+    Words a round was closed on are left out: a round close keeps its own card.
+    """
+    confirmed = {c["target"] for c in store.rows("user_confirmations")}
+    closes = {
+        (r["topic_id"], r["close_basis"])
+        for r in store.rows("discussion_rounds")
+        if r.get("close_basis")
+    }
+    return {
+        a["id"]: a
+        for a in store.rows("annotations")
+        if a["origin"] == "relayed"
+        and a["visibility"] == "published"
+        and a["confirmation"] == "unconfirmed"
+        and a["id"] not in confirmed
+        and (a["topic_id"], a["id"]) not in closes
+    }
+
+
+def merged_relay(ruling, relays):
+    """Id of the relayed words a queued ruling's card also stands for, or None.
+
+    These are the ruling's basis when it is pending relayed words (see
+    `pending_relays`) of the ruling's own topic. The card shows them as its
+    quote, and reviewing the ruling settles them.
+    """
+    basis = ruling.get("basisId")
+    ann = relays.get(basis) if basis else None
+    if ann is None or ann["topic_id"] != ruling.get("topic"):
+        return None
+    return basis
+
+
+def _methodology_numbers(context):
+    from expnote.research.decision_store import read_store
+
+    with read_store(context.entry.id) as decisions:
+        rows = decisions.rows() if decisions else []
+    return {
+        (r.get("scope", "research"), r["number"])
+        for r in rows
+        if r.get("domain") == "methodology"
+    }
+
+
+def queue_count(store, context, topic):
+    """Cards in a topic's confirmation queue (what its confirm panel shows)."""
+    return len(round_payload(store, context, topic)["unconfirmed"])
+
+
+def pending_answers(store):
+    """`dq:<id>` of relayed answers awaiting review, by the ruling made from them.
+
+    The ruling's queue card stands for the answer (same quote); reviewing the
+    ruling reviews the answer the same way.
+    """
+    return {
+        r["ruling_target"]: f"dq:{r['id']}"
+        for r in store.rows("user_decisions")
+        if r["status"] == "answered"
+        and r["answered_by"] == "relayed"
+        and r["answer_review"] == "unreviewed"
+        and r["ruling_target"]
     }
 
 
@@ -90,13 +165,12 @@ def round_payload(store, context, round_id):
     def has_target(decision, expected):
         return any(str(t).strip("[]") == expected for t in decision.get("targets", []))
 
-    decisions = [
-        d
-        for d in discussions.rulings(context, round_id, include_all=True)
-        if has_target(d, f"topic:{round_id}")
-    ]
+    decisions = discussions.rulings(context, round_id, include_all=True, store=store)
+    # Only methodology rulings: decisions linked from feedback that are
+    # execution decisions belong to the project pages.
+    methodology = _methodology_numbers(context)
     row["linked_decisions"] = sorted(
-        set(row["linked_decisions"])
+        {link for link in row["linked_decisions"] if link in methodology}
         | {(d.get("scope", "research"), d["number"]) for d in decisions}
     )
 
@@ -117,13 +191,73 @@ def round_payload(store, context, round_id):
         and a["confirmation"] == "unconfirmed"
         and a["id"] not in confirmed
     ]
-    row["unconfirmed"] += [
-        dict(d, target=decision_target(d), body=d["decided"])
+    for a in row["unconfirmed"]:
+        a["queueKind"] = "relayed-words"
+    closes = {
+        r["close_basis"]: r
+        for r in store.rows("discussion_rounds")
+        if r["topic_id"] == round_id and r.get("close_basis")
+    }
+    for a in row["unconfirmed"]:
+        a["quote"] = a["body"]
+        if a["id"] in closes:
+            a["queueKind"] = "round-close"
+            a["round"] = closes[a["id"]]["round_no"]
+            a["body"] = (
+                f"Round #{closes[a['id']]['round_no']} was closed on these words"
+            )
+    relays = pending_relays(store)
+    from expnote.research import discuss_records as records
+
+    row["decisions"] = records.list_decisions(store, topic=round_id, status="all")
+    answers = pending_answers(store)
+    queued_rulings = [
+        dict(
+            d,
+            target=decision_target(d),
+            body=d["decided"],
+            quote=d.get("basisQuote"),
+            warning=d.get("warning"),
+            queueKind="ruling",
+            mergedRelay=merged_relay(d, relays),
+            mergedAnswer=answers.get(decision_target(d)),
+        )
         for d in decisions
-        if d.get("confirmed_by") == "agent-for-user"
-        and d.get("status") == "confirmed"
-        and decision_target(d) not in confirmed
+        if d.get("review", "").endswith("-unreviewed") and d["inForce"]
     ]
+    # A ruling card shows the relayed words it rests on and its review settles
+    # them, so those words get no card of their own.
+    merged = {d["mergedRelay"] for d in queued_rulings if d["mergedRelay"]}
+    row["unconfirmed"] = [
+        a
+        for a in row["unconfirmed"]
+        if a["queueKind"] != "relayed-words" or a["id"] not in merged
+    ]
+    row["unconfirmed"] += queued_rulings
+    # Likewise a ruling made from a relayed answer stands for that answer.
+    merged_answers = {d["mergedAnswer"] for d in queued_rulings if d["mergedAnswer"]}
+    row["unconfirmed"] += [
+        dict(
+            target=f"dq:{d['id']}",
+            id=d["id"],
+            body=f"{d['question']} → "
+            + " — ".join(x for x in (d["answer"]["option"], d["answer"]["text"]) if x),
+            quote=d["answer"]["quote"],
+            options=d["options"],
+            queueKind="decision-answer",
+        )
+        for d in row["decisions"]
+        if d["answer"]
+        and d["answer"]["review"] == "relayed-unreviewed"
+        and f"dq:{d['id']}" not in merged_answers
+    ]
+    from expnote.research import main_decisions
+
+    row["main_decisions"] = main_decisions.view(
+        context, store, topic=round_id, rulings=decisions
+    )
+    row["round_list"] = discussions.round_list(store, round_id)
+    row["roadmap"] = records.roadmap_read(context, store)
     row["unconfirmed_count"] = len(row["unconfirmed"])
     row["last_ruling_date"] = max((d["date"] for d in decisions), default=None)
     row["rulings"] = []
@@ -140,8 +274,9 @@ def round_payload(store, context, round_id):
         ]
 
     for d in decisions:
-        if d["status"] == "confirmed":
+        if d["inForce"]:
             row["rulings"].append(dict(d, predecessors=predecessors(d, {d["id"]})))
+    row["ruling_history"] = [d for d in decisions if not d["inForce"]]
     row["open_feedback"] = []
     for item in active:
         doc = next((d for d in row["docs"] if d["doc_id"] == item["doc_id"]), None)
@@ -195,6 +330,55 @@ def round_payload(store, context, round_id):
     return row
 
 
+def methodology_home(project_id):
+    """The project home's Methodology section: one entry per topic.
+
+    Per topic: its open round, how many decisions wait for the user
+    (`undecided`, the Undecided panel) and how many cards the confirm panel
+    shows (`toConfirm`), the three newest main decisions by date (else the
+    three newest rulings in force), and the date of the latest activity.
+    """
+    from expnote.research import main_decisions
+    from expnote.research.annotation_store import store_path
+
+    if not store_path(project_id).is_file():
+        return {"count": 0, "topics": []}
+    context = open_project(project_id)
+    topics = []
+    with _preview_store(project_id) as store:
+        for topic in store.rows("discussion_topics"):
+            tid = topic["topic_id"]
+            row = round_payload(store, context, tid)
+            rulings = [*row["rulings"], *row["ruling_history"]]
+            groups = row["main_decisions"]["groups"]
+            stamps = [
+                topic["updated_at"],
+                row["last_ruling_date"],
+                *(a["updated_at"] for a in row["annotations"]),
+                *(r["opened_at"] for r in row["rounds"]),
+                *(r["closed_at"] for r in row["rounds"] if r.get("closed_at")),
+                *(v["created_at"] for r in row["rounds"] for v in r["versions"]),
+                *(g["updatedAt"] for g in groups),
+            ]
+            open_round = row["open_round"]
+            topics.append(
+                {
+                    "id": tid,
+                    "title": topic["title"],
+                    "openRound": open_round["round_no"] if open_round else None,
+                    "undecided": sum(d["status"] == "open" for d in row["decisions"]),
+                    "toConfirm": len(row["unconfirmed"]),
+                    "mainDecisions": len(groups),
+                    "latest": main_decisions.latest(
+                        context, store, tid, rulings=rulings
+                    ),
+                    "updated": max((s for s in stamps if s), default=None),
+                }
+            )
+    topics.sort(key=lambda t: t["updated"] or "", reverse=True)
+    return {"count": len(topics), "topics": topics}
+
+
 def router_for(service):
     from expnote.research.web_routes import _bad_value, _expected_version, _guarded, _ok
 
@@ -246,22 +430,42 @@ def router_for(service):
         project_id: str, topic_id: str, node_id: str, request: Request
     ):
         from expnote.research.errors import ResearchError
-        from expnote.research.web_routes import _failure
 
         try:
             return await mutate(request, project_id, "map-comment", (topic_id, node_id))
         except ResearchError as error:
-            return _failure("discussion map comment", error)
+            return _fail("discussion map comment", error)
+
+    @router.post("/topics/{topic_id}/decisions/{decision_id}/answer")
+    async def decision_answer(
+        project_id: str, topic_id: str, decision_id: str, request: Request
+    ):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(
+                request, project_id, "decision-answer", (topic_id, decision_id)
+            )
+        except ResearchError as error:
+            return _fail("discussion decision answer", error)
+
+    @router.post("/topics/{topic_id}/rounds/{round_no}/promote")
+    async def promote(project_id: str, topic_id: str, round_no: str, request: Request):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(request, project_id, "promote", (topic_id, round_no))
+        except ResearchError as error:
+            return _fail("discussion promote", error)
 
     @router.post("/topics/{topic_id}/map/{node_id}/rule")
     async def map_rule(project_id: str, topic_id: str, node_id: str, request: Request):
         from expnote.research.errors import ResearchError
-        from expnote.research.web_routes import _failure
 
         try:
             return await mutate(request, project_id, "map-rule", (topic_id, node_id))
         except ResearchError as error:
-            return _failure("discussion map rule", error)
+            return _fail("discussion map rule", error)
 
     @router.get("/topics/{topic_id}/find")
     @_guarded("discussion find")
@@ -301,6 +505,38 @@ def router_for(service):
                 if a["doc_id"] == doc_id and a["version_seq"] == seq
             ]
             previous = next((v for v in history if v["version_seq"] == seq - 1), None)
+            topic_docs = {
+                d["doc_id"]: d
+                for d in store.rows("discussion_docs")
+                if d["topic_id"] == doc["topic_id"]
+            }
+            carried = []
+            for a in store.rows("annotations"):
+                if (
+                    a["visibility"] != "published"
+                    or a["status"] not in ("open", "needs_research")
+                    or a.get("confirmation") == "corrected"
+                    or a["doc_id"] not in topic_docs
+                ):
+                    continue
+                own = a["doc_id"] == doc_id
+                if own:
+                    include = a["version_seq"] < seq or (
+                        a["origin"] == "external_edit"
+                        and a["version_seq"] != seq
+                        and seq == doc["current_version_seq"]
+                    )
+                else:
+                    include = topic_docs[a["doc_id"]]["created_at"] < doc["created_at"]
+                if include:
+                    carried.append(
+                        dict(
+                            annotation(store, a),
+                            versionSeq=a["version_seq"],
+                            docId=a["doc_id"],
+                            fromThisDocument=own,
+                        )
+                    )
             banner = (
                 None
                 if previous is None
@@ -308,12 +544,7 @@ def router_for(service):
                     "versionSeq": seq - 1,
                     "sha256": previous["sha256"],
                     "annotationCount": previous["annotation_count"],
-                    "openCount": sum(
-                        a["doc_id"] == doc_id
-                        and a["version_seq"] < seq
-                        and a["status"] in ("open", "needs_research")
-                        for a in store.rows("annotations")
-                    ),
+                    "openCount": sum(a["fromThisDocument"] for a in carried),
                 }
             )
             batches = [
@@ -347,28 +578,7 @@ def router_for(service):
                     ),
                     "annotations": anns,
                     "activeDraftBatch": batches[0] if batches else None,
-                    "carriedOpen": [
-                        annotation(store, a)
-                        for a in store.rows("annotations")
-                        if a["visibility"] == "published"
-                        and a["status"] in ("open", "needs_research")
-                        and a.get("confirmation") != "corrected"
-                        and (
-                            (a["doc_id"] == doc_id and a["version_seq"] < seq)
-                            or (
-                                a["doc_id"] == doc_id
-                                and a["origin"] == "external_edit"
-                                and a["version_seq"] != seq
-                                and seq == doc["current_version_seq"]
-                            )
-                            or any(
-                                d["doc_id"] == a["doc_id"]
-                                and d["topic_id"] == doc["topic_id"]
-                                and d["created_at"] < doc["created_at"]
-                                for d in store.rows("discussion_docs")
-                            )
-                        )
-                    ],
+                    "carriedOpen": carried,
                 },
             )
 
@@ -507,11 +717,24 @@ def router_for(service):
                         supersedes=supersedes,
                         source="gui",
                         scope=scope,
+                        domain="methodology",
                         status="confirmed",
                         confirmed_by="user",
                         confirmed_on=now_iso()[:10],
                     ),
                     actor="gui",
+                )
+                from expnote.research import discuss_records as records
+
+                category = body.get("category", "direction")
+                if category not in records.CATEGORIES:
+                    raise _bad_value("invalid ruling category")
+                records.mark_ruling_meta(
+                    store,
+                    dict(row, scope=scope),
+                    category=category,
+                    origin="user",
+                    topic=topic,
                 )
                 discussions.map_apply(
                     store,
@@ -532,7 +755,85 @@ def router_for(service):
                 )
                 return {"decision": row}
             if action == "round-close":
-                return discussions.close_round(store, ident, body.get("note", ""))
+                return discussions.close_round(
+                    store, ident, body.get("note", ""), closed_by="user-ui"
+                )
+            if action == "promote":
+                topic, round_text = ident
+                if not str(round_text).isdigit():
+                    raise _bad_value("round must be a number")
+                plan = discussions.promote_plan(context, store, topic, int(round_text))
+                return discussions.apply_promote(context, store, plan, actor="gui")
+            if action == "attribute":
+                ann = store.get("annotations", ident)
+                if (
+                    ann["origin"] != "external_edit"
+                    or ann.get("attribution") != "assumed"
+                ):
+                    raise _bad_value("only an unmarked direct edit can be attributed")
+                mine = body.get("mine")
+                if not isinstance(mine, bool):
+                    raise _bad_value("mine must be true or false")
+                store.conn.execute(
+                    "UPDATE annotations SET user_attributed=?, user_rev=?, "
+                    "updated_at=?, version=version+1 WHERE id=?",
+                    (
+                        "mine" if mine else "not-mine",
+                        store.next_user_rev(),
+                        now_iso(),
+                        ident,
+                    ),
+                )
+                if not mine and ann["status"] not in ("settled", "dismissed"):
+                    store.status(
+                        ident,
+                        expected_version=ann["version"] + 1,
+                        status="dismissed",
+                        status_by="user",
+                    )
+                store.event(
+                    "annotation", ident, "attribute", ann, {"mine": mine}, actor="gui"
+                )
+                return {"annotation": store.get("annotations", ident)}
+            if action == "main-statement":
+                from expnote.research import main_decisions
+
+                statement = body.get("statement")
+                version = body.get("expectedVersion")
+                if not isinstance(statement, str) or not statement.strip():
+                    raise _bad_value("nonempty statement required")
+                if not isinstance(version, int) or isinstance(version, bool):
+                    raise _bad_value("expectedVersion (an integer) is required")
+                return {
+                    "mainDecision": main_decisions.edit(
+                        store,
+                        context,
+                        ident,
+                        statement=statement,
+                        by="user",
+                        expected_version=version,
+                    )
+                }
+            if action == "decision-answer":
+                from expnote.research import discuss_records as records
+
+                topic, dq = ident
+                row = store.get("user_decisions", dq)
+                if row["topic_id"] not in (topic, None):
+                    raise _bad_value("decision belongs to another topic")
+                if row["version"] != body.get("expectedVersion", row["version"]):
+                    raise conflict("decision changed; reload before answering")
+                return {
+                    "decision": records.answer_decision(
+                        store,
+                        dq,
+                        option=body.get("option"),
+                        text=body.get("text"),
+                        by="user",
+                        round_no=store.open_round_no(topic),
+                        actor="gui",
+                    )
+                }
             if action in {"comments", "confirm-all", "confirmations"}:
 
                 def comment(
@@ -602,7 +903,7 @@ def router_for(service):
                     if action == "confirmations"
                     else "confirmed"
                 )
-                if state not in ("confirmed", "corrected"):
+                if state not in ("confirmed", "corrected", "rejected"):
                     raise _bad_value("invalid confirmation state")
                 replacement = body.get("replacement")
                 if state == "corrected" and (
@@ -610,10 +911,24 @@ def router_for(service):
                 ):
                     raise _bad_value("nonempty replacement required")
                 if action == "confirm-all":
-                    targets = [
-                        a["target"]
-                        for a in round_payload(store, context, ident)["unconfirmed"]
-                    ]
+                    payload = round_payload(store, context, ident)
+                    targets = [a["target"] for a in payload["unconfirmed"]]
+                    group = body.get("group")
+                    if group is not None:
+                        # "Confirm this group": the group's members still in
+                        # the queue, nothing else.
+                        found = next(
+                            (
+                                g
+                                for g in payload["main_decisions"]["groups"]
+                                if g["id"] == group
+                            ),
+                            None,
+                        )
+                        if found is None:
+                            raise _bad_value("unknown main decision for this topic")
+                        members = set(found["awaitingTargets"])
+                        targets = [t for t in targets if t in members]
                     expected_targets = body.get("expectedTargets")
                     if (
                         not isinstance(expected_targets, list)
@@ -630,6 +945,209 @@ def router_for(service):
                     targets = [body.get("target")]
                 created = []
                 corrected_scopes = set()
+                from expnote.research import discuss_records as records
+
+                def withdraw(number, topic_id, withdraws, reason):
+                    existing = decisions.get(number)
+                    if not existing or existing["status"] != "confirmed":
+                        return
+                    overridden = [
+                        r
+                        for r in records.ruling_rows(
+                            context, store, None, include_all=True, project=True
+                        )
+                        if r["number"] in existing.get("supersedes", [])
+                        and r["review"] == "user"
+                        and r["status"] == "superseded"
+                    ]
+                    withdrawal = decisions.withdraw_ruling(
+                        number,
+                        prefix=context.profile.decision_id_prefix,
+                        actor="gui",
+                        reason=reason,
+                    )
+                    scope_name = existing.get("scope", "research")
+                    records.mark_ruling_meta(
+                        store,
+                        dict(withdrawal, scope=scope_name),
+                        category="withdrawal",
+                        origin="user",
+                        topic=topic_id,
+                        withdraws=withdraws,
+                    )
+                    corrected_scopes.add(scope_name)
+                    # A rejected ruling that had replaced one the user typed
+                    # puts that ruling back in force.
+                    for old in overridden:
+                        copy = decisions.reinstate(
+                            old["number"],
+                            prefix=context.profile.decision_id_prefix,
+                            actor="gui",
+                            reason=f"Reinstated: {existing['id']}, which replaced "
+                            f"{old['id']}, was rejected by the user",
+                        )
+                        records.mark_ruling_meta(
+                            store,
+                            dict(copy, scope=scope_name),
+                            category=old["category"],
+                            origin="user",
+                            topic=old.get("topic"),
+                            withdraws=old["target"],
+                            relation="reinstatement",
+                            basis_quote=old.get("basisQuote"),
+                            basis_id=old.get("basisId"),
+                            level=old["level"],
+                        )
+
+                for target in list(targets):
+                    if isinstance(target, str) and target.startswith("dq:"):
+                        targets.remove(target)
+                        ident_dq = target[3:]
+                        before = store.get("user_decisions", ident_dq)
+                        records.review_decision_answer(
+                            store,
+                            ident_dq,
+                            state=state,
+                            option=body.get("option"),
+                            text=replacement if state == "corrected" else None,
+                        )
+                        if state == "rejected" and before["ruling_target"]:
+                            withdraw(
+                                int(before["ruling_target"].split(":")[-1]),
+                                before["topic_id"],
+                                before["ruling_target"],
+                                f"User rejected the answer to {ident_dq}",
+                            )
+                        store.event(
+                            "confirmation", target, state, None, {}, actor="gui"
+                        )
+
+                def settle_relay(ann, state, replacement, *, correction_comment=True):
+                    """Record the user's review of relayed words and its effects.
+
+                    correction_comment=False is for words settled through the
+                    ruling card that stands for them: the user's correction is
+                    recorded as the corrected ruling, not as a second comment.
+                    """
+                    target = ann["id"]
+                    if ann["confirmation"] != "unconfirmed":
+                        raise conflict(
+                            f"relay {target} is already {ann['confirmation']}"
+                        )
+                    if state == "rejected":
+                        # Not the user's words: withdraw rulings resting on
+                        # them, reopen settlements and the round they closed.
+                        for meta in store.rows("ruling_meta"):
+                            if meta["basis_id"] == target:
+                                withdraw(
+                                    meta["decision_number"],
+                                    ann["topic_id"],
+                                    meta["target"],
+                                    f"User rejected the relayed words {target}",
+                                )
+                        for dep in store.rows("annotations"):
+                            if (
+                                dep["topic_id"] == ann["topic_id"]
+                                and dep["status"] in ("settled", "dismissed")
+                                and dep["status_by"] == "agent"
+                                and dep["status_basis"] == target
+                            ):
+                                store.conn.execute(
+                                    "UPDATE annotations SET status='open', "
+                                    "status_by='user', status_basis=NULL, "
+                                    "user_rev=?, version=version+1, "
+                                    "updated_at=? WHERE id=?",
+                                    (store.next_user_rev(), now_iso(), dep["id"]),
+                                )
+                        closed_on = [
+                            r
+                            for r in store.rows("discussion_rounds")
+                            if r["topic_id"] == ann["topic_id"]
+                            and r.get("close_basis") == target
+                        ]
+                        if closed_on and store.open_round_no(ann["topic_id"]) is None:
+                            store.conn.execute(
+                                "UPDATE discussion_rounds SET status='open', "
+                                "closed_at=NULL, version=version+1 "
+                                "WHERE topic_id=? AND round_no=?",
+                                (ann["topic_id"], closed_on[0]["round_no"]),
+                            )
+                            store.event(
+                                "round",
+                                ann["topic_id"],
+                                "reopen-rejected-basis",
+                                None,
+                                {"round": closed_on[0]["round_no"]},
+                                actor="gui",
+                            )
+                    if state == "corrected":
+                        if correction_comment:
+                            created.append(
+                                comment(ann["topic_id"], replacement, corrects=target)
+                            )
+                        # Reopen any agent settlements whose basis was this
+                        # misquoted relay so neither live state nor exports
+                        # rest on a corrected relay.
+                        for dep in store.rows("annotations"):
+                            if (
+                                dep["topic_id"] == ann["topic_id"]
+                                and dep["status"] in ("settled", "dismissed")
+                                and dep["status_by"] == "agent"
+                                and dep["status_basis"] == target
+                            ):
+                                store.conn.execute(
+                                    "UPDATE annotations SET status='open', "
+                                    "status_by='user', status_basis=NULL, "
+                                    "user_rev=?, version=version+1, "
+                                    "updated_at=? WHERE id=?",
+                                    (store.next_user_rev(), now_iso(), dep["id"]),
+                                )
+                                store.event(
+                                    "annotation",
+                                    dep["id"],
+                                    "reopen-corrected-basis",
+                                    dep,
+                                    store.get("annotations", dep["id"]),
+                                    actor="gui",
+                                )
+                    new_rev = (
+                        store.next_user_rev()
+                        if state != "confirmed"
+                        else ann["user_rev"]
+                    )
+                    store.conn.execute(
+                        "UPDATE annotations SET confirmation=?, "
+                        "user_rev=?, updated_at=? WHERE id=?",
+                        (
+                            "confirmed" if state == "confirmed" else "corrected",
+                            new_rev,
+                            now_iso(),
+                            target,
+                        ),
+                    )
+
+                def record_confirmation(target, state, replacement):
+                    store.conn.execute(
+                        "INSERT INTO user_confirmations(target,state,replacement,at) "
+                        "VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET "
+                        "state=excluded.state,replacement=excluded.replacement,"
+                        "at=excluded.at",
+                        (
+                            target,
+                            "confirmed" if state == "confirmed" else "corrected",
+                            replacement,
+                            now_iso(),
+                        ),
+                    )
+                    store.event(
+                        "confirmation",
+                        target,
+                        state,
+                        None,
+                        {"replacement": replacement},
+                        actor="gui",
+                    )
+
                 for target in targets:
                     ann = next(
                         (
@@ -663,6 +1181,36 @@ def router_for(service):
                                     and parts[2].isdigit()
                                 ):
                                     existing = decisions.get(int(parts[2]))
+                                    if (
+                                        existing is not None
+                                        and state == "rejected"
+                                        and existing["status"] == "confirmed"
+                                    ):
+                                        withdraw(
+                                            existing["number"],
+                                            next(
+                                                (
+                                                    t[6:]
+                                                    for t in map(
+                                                        lambda x: str(x).strip("[]"),
+                                                        existing.get("targets", []),
+                                                    )
+                                                    if t.startswith("topic:")
+                                                ),
+                                                None,
+                                            ),
+                                            target,
+                                            replacement or "",
+                                        )
+                                        store.event(
+                                            "confirmation",
+                                            target,
+                                            state,
+                                            None,
+                                            {},
+                                            actor="gui",
+                                        )
+                                        continue
                                     if existing is not None and (
                                         not decisions.separated
                                         or existing.get("scope") == parts[1]
@@ -674,73 +1222,65 @@ def router_for(service):
                                         )
                             raise _bad_value("unknown confirmation target")
                     if ann:
-                        if ann["confirmation"] != "unconfirmed":
-                            raise conflict(
-                                f"relay {target} is already {ann['confirmation']}"
-                            )
-                        if state == "corrected":
-                            created.append(
-                                comment(ann["topic_id"], replacement, corrects=target)
-                            )
-                            # Reopen any agent settlements whose basis was this
-                            # misquoted relay so neither live state nor exports
-                            # rest on a corrected relay.
-                            for dep in store.rows("annotations"):
-                                if (
-                                    dep["topic_id"] == ann["topic_id"]
-                                    and dep["status"] in ("settled", "dismissed")
-                                    and dep["status_by"] == "agent"
-                                    and dep["status_basis"] == target
-                                ):
-                                    store.conn.execute(
-                                        "UPDATE annotations SET status='open', "
-                                        "status_by='user', status_basis=NULL, "
-                                        "user_rev=?, version=version+1, "
-                                        "updated_at=? WHERE id=?",
-                                        (store.next_user_rev(), now_iso(), dep["id"]),
-                                    )
-                                    store.event(
-                                        "annotation",
-                                        dep["id"],
-                                        "reopen-corrected-basis",
-                                        dep,
-                                        store.get("annotations", dep["id"]),
-                                        actor="gui",
-                                    )
-                        new_rev = (
-                            store.next_user_rev()
-                            if state == "corrected"
-                            else ann["user_rev"]
+                        settle_relay(ann, state, replacement)
+                    elif decision and state == "confirmed":
+                        decisions.mark_user_reviewed(
+                            int(decision["number"]), actor="gui"
                         )
-                        store.conn.execute(
-                            "UPDATE annotations SET confirmation=?, "
-                            "user_rev=?, updated_at=? WHERE id=?",
-                            (state, new_rev, now_iso(), target),
-                        )
+                        corrected_scopes.add(decision.get("scope", "research"))
                     elif decision and state == "corrected":
                         dec_scope = decision.get("scope", "research")
-                        decisions.correct_agent_ruling(
+                        new_row = decisions.correct_agent_ruling(
                             int(decision["number"]),
                             replacement=replacement,
                             prefix=context.profile.decision_id_prefix,
                             actor="gui",
                         )
+                        records.mark_ruling_meta(
+                            store,
+                            dict(new_row, scope=dec_scope),
+                            category=decision.get("category") or "direction",
+                            origin="user",
+                            topic=decision.get("topic"),
+                            withdraws=decision["target"],
+                            relation="correction",
+                            basis_quote=replacement,
+                            basis_id="user correction",
+                            level=decision.get("level"),
+                        )
                         corrected_scopes.add(dec_scope)
-                    store.conn.execute(
-                        "INSERT INTO user_confirmations(target,state,replacement,at) "
-                        "VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET "
-                        "state=excluded.state,replacement=excluded.replacement,"
-                        "at=excluded.at",
-                        (target, state, replacement, now_iso()),
-                    )
-                    store.event(
-                        "confirmation",
-                        target,
-                        state,
-                        None,
-                        {"replacement": replacement},
-                        actor="gui",
-                    )
+                    elif decision and state == "rejected":
+                        withdraw(
+                            int(decision["number"]),
+                            decision.get("topic"),
+                            decision["target"],
+                            replacement or "",
+                        )
+                    relay = decision.get("mergedRelay") if decision else None
+                    if relay:
+                        # The ruling card stood for these relayed words too:
+                        # the same review settles them.
+                        settle_relay(
+                            store.get("annotations", relay),
+                            state,
+                            replacement,
+                            correction_comment=False,
+                        )
+                        record_confirmation(relay, state, replacement)
+                    answer = decision.get("mergedAnswer") if decision else None
+                    if answer:
+                        # The ruling card stood for the relayed answer it was
+                        # made from: the same review settles the answer.
+                        records.review_decision_answer(
+                            store,
+                            answer[3:],
+                            state=state,
+                            text=replacement if state == "corrected" else None,
+                        )
+                        store.event(
+                            "confirmation", answer, state, None, {}, actor="gui"
+                        )
+                    record_confirmation(target, state, replacement)
                 return {
                     "targets": targets,
                     "state": state,
@@ -904,6 +1444,7 @@ def router_for(service):
                         supersedes=[],
                         source="gui",
                         scope=scope,
+                        domain="methodology",
                         status="confirmed" if confirm else "proposed",
                         confirmed_by="user" if confirm else None,
                         confirmed_on=now_iso()[:10] if confirm else None,
@@ -969,24 +1510,22 @@ def router_for(service):
     def register(path, method, action):
         async def endpoint(project_id: str, ident: str, request: Request):
             from expnote.research.errors import ResearchError
-            from expnote.research.web_routes import _failure
 
             try:
                 return await mutate(request, project_id, action, ident)
             except ResearchError as error:
-                return _failure("discussion " + action, error)
+                return _fail("discussion " + action, error)
 
         router.add_api_route(path, endpoint, methods=[method])
 
     @router.post("/confirmations")
     async def confirmations(project_id: str, request: Request):
         from expnote.research.errors import ResearchError
-        from expnote.research.web_routes import _failure
 
         try:
             return await mutate(request, project_id, "confirmations", "")
         except ResearchError as error:
-            return _failure("discussion confirmations", error)
+            return _fail("discussion confirmations", error)
 
     for path, method, action in [
         ("/topics/{ident}/comments", "POST", "comments"),
@@ -999,7 +1538,9 @@ def router_for(service):
         ("/annotations/{ident}/reply", "POST", "reply"),
         ("/annotations/{ident}/status", "POST", "status"),
         ("/annotations/{ident}/decide", "POST", "decide"),
+        ("/annotations/{ident}/attribute", "POST", "attribute"),
         ("/rounds/{ident}/approve", "POST", "approve"),
+        ("/main-decisions/{ident}/statement", "POST", "main-statement"),
     ]:
         register(path, method, action)
     return router

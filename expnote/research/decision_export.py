@@ -17,11 +17,15 @@ from pathlib import Path
 
 from expnote.research.decision_store import (
     COLUMNS,
+    DOMAINS,
     ENGINEERING,
     EVENT_COLUMNS,
+    EXECUTION,
     JSON_COLUMNS,
+    METHODOLOGY,
     RESEARCH,
     DecisionStore,
+    legacy_ruling_targets,
     read_store,
     store_path,
 )
@@ -58,10 +62,7 @@ def export_bytes(
     sources: dict[int, str] | None = None,
 ) -> bytes:
     """Deterministic JSONL: decisions by number, then events by seq."""
-    lines = [
-        {"kind": "decision", **{c: row[c] for c in COLUMNS}}
-        for row in sorted(rows, key=lambda r: r["number"])
-    ]
+    lines = [_record(row) for row in sorted(rows, key=lambda r: r["number"])]
     lines += [
         {"kind": "event", **{c: event[c] for c in EVENT_COLUMNS}}
         for event in sorted(events, key=lambda e: e["seq"])
@@ -76,6 +77,19 @@ def export_bytes(
         json.dumps(line, ensure_ascii=False, sort_keys=True) + "\n" for line in lines
     )
     return text.encode("utf-8")
+
+
+def _record(row: dict) -> dict:
+    """One decision line. `domain` is written only where reading it back without
+    the key would get it wrong: for methodology rulings, and for decisions whose
+    targets look like a ruling's (`backfill_domain`). Every other line reads as
+    it did before decisions had a domain, so the export's bytes do not change.
+    """
+    record = {"kind": "decision", **{c: row[c] for c in COLUMNS if c != "domain"}}
+    domain = row.get("domain") or EXECUTION
+    if domain == METHODOLOGY or legacy_ruling_targets(row.get("targets") or []):
+        record["domain"] = domain
+    return record
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -123,11 +137,23 @@ def parse_export(
             columns, bucket = EVENT_COLUMNS, events
         else:
             raise _invalid(f"line {number}: unknown kind {kind!r}")
-        missing = [c for c in columns if c not in record]
+        # `domain` is written only where it cannot be derived (`_record`), and
+        # not at all before decisions had one; it is derived below.
+        missing = [c for c in columns if c not in record and c != "domain"]
         if missing:
             raise _invalid(f"line {number}: missing {missing}")
-        bucket.append({c: record[c] for c in columns})
+        bucket.append({c: record.get(c) for c in columns})
     for row in rows:
+        if row["domain"] is None:
+            # Absent where the targets decide it (`_record`), and in exports
+            # written before decisions had a domain.
+            row["domain"] = (
+                METHODOLOGY
+                if legacy_ruling_targets(row.get("targets") or [])
+                else EXECUTION
+            )
+        if row["domain"] not in DOMAINS:
+            raise _invalid(f"decision #{row['number']}: unknown domain")
         for column in JSON_COLUMNS:
             if not isinstance(row[column], list):
                 raise _invalid(f"decision #{row['number']}: {column} must be a list")
@@ -174,6 +200,26 @@ class ExportPlan:
     problem: ResearchError | None = None  # EXPORT_DIVERGED unless forced
 
 
+def is_discussion_ruling(row: dict) -> bool:
+    """A methodology ruling: a decision recorded through `expnote discuss`."""
+    return row.get("domain") == METHODOLOGY
+
+
+def vault_rows(ctx: WriteContext, rows: list[dict], events: list[dict]):
+    """Rows and events that belong in the vault export.
+
+    With an external discussions root, discussion rulings stay out of the vault
+    (they are kept in the store and in the root's `_expnote/` records); every
+    other decision is exported as before.
+    """
+    resolved = ctx.resolved
+    if resolved is None or not getattr(resolved, "discussions_dir", None):
+        return rows, events
+    kept = [r for r in rows if not is_discussion_ruling(r)]
+    numbers = {r["number"] for r in kept}
+    return kept, [e for e in events if e["number"] in numbers]
+
+
 def plan_export(
     store: DecisionStore,
     ctx: WriteContext,
@@ -182,13 +228,19 @@ def plan_export(
     force: bool = False,
     scope: str = RESEARCH,
 ) -> ExportPlan:
+    rows, events = vault_rows(ctx, store.rows(scope), store.events(scope=scope))
     data = export_bytes(
-        store.rows(scope),
-        store.events(scope=scope),
+        rows,
+        events,
         scope=scope if store.separated else None,
         sources=store.archives(scope),
     )
-    change = plan_owned_file(ctx, target, data)
+    # Nothing to back up and no file yet: do not create an empty export.
+    change = (
+        None
+        if not rows and not events and not target.exists()
+        else plan_owned_file(ctx, target, data)
+    )
     problem = None
     if change is not None and change.before_sha256 is not None and not force:
         recorded = store.meta_get(export_key(scope))

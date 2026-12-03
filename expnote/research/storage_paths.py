@@ -10,6 +10,8 @@ LOCATIONS = ("vault", "research")
 
 
 def document_dir(resolved, profile, kind: str, location: str | None = None) -> Path:
+    if kind == "discuss" and getattr(resolved, "discussions_dir", None):
+        return resolved.discussions_dir
     folders = folders_for(profile) if profile else DEFAULT_FOLDERS
     split = resolved.research_dir is not None
     vault_owned = kind == "plan" or (
@@ -49,12 +51,30 @@ def location_data(resolved, profile) -> dict:
 
 
 def file_key(resolved, path: Path) -> str:
+    external = getattr(resolved, "discussions_dir", None)
+    if external and path.is_relative_to(external):
+        return "@discuss/" + path.relative_to(external).as_posix()
     if path.is_relative_to(resolved.material_dir):
         return path.relative_to(resolved.material_dir).as_posix()
     return "@vault/" + path.relative_to(resolved.vault_root).as_posix()
 
 
 def file_path(resolved, key: str) -> Path:
+    if key.startswith("@discuss/"):
+        root = getattr(resolved, "discussions_dir", None)
+        if root is None:
+            raise ResearchError(
+                "STORAGE_PATH",
+                f"{key} names the external discussions root, which is not set",
+                exit_code=5,
+                remediation="expnote discuss root --set <dir> --apply",
+            )
+        path = root / key.removeprefix("@discuss/")
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ResearchError(
+                "STORAGE_PATH", f"{path} is outside {root}", exit_code=5
+            )
+        return path
     vault = key.startswith("@vault/")
     root = resolved.vault_root if vault else resolved.material_dir
     path = root / (key.removeprefix("@vault/") if vault else key)

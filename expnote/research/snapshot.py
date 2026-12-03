@@ -129,6 +129,7 @@ class VaultSnapshot:
     def decisions_for_plan(
         self, plan_id: str, *, scope: str | None = None
     ) -> list[tuple[Decision, list[str]]]:
+        """Execution decisions that concern a plan (methodology rulings never do)."""
         page = self.plan_page(plan_id)
         stems = {m.cstem for m in self.plan_members(plan_id)}
         if page is not None:
@@ -138,6 +139,8 @@ class VaultSnapshot:
         for number in sorted(self.decisions):
             decision = self.decisions[number]
             if scope is not None and (decision.scope or RESEARCH) != scope:
+                continue
+            if decision.domain == "methodology":
                 continue
             why = decision_concerns_plan(decision, plan_id, pattern, stems)
             if why:

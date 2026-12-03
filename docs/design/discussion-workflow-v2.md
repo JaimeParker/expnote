@@ -1,7 +1,7 @@
 # Discussion workflow v2: topics, rounds, lossless feedback and a main-line map
 
 - Model: Claude Opus sub-agent (`claude-opus-5-5`)
-- Dispatcher: Claude Fable 5.2 main session of the rl-garden research discussion, at the user's request
+- Dispatcher: Claude Fable 5.2 main session of a research discussion, at the user's request
 - Date: 2026-12-02
 - Status: design proposal for the expnote owner agent; not yet reviewed by the user
 - Inputs: `annotation-feedback.md` (requirements), `methodology-discussions.md` (v1 design), `annotation-feedback-review.md` (review; its findings are the problem list), the uncommitted working tree.
@@ -31,7 +31,7 @@ Changed:
 
 | Entity | Table (after migration) | Key | Holds |
 |---|---|---|---|
-| Topic | `discussion_topics` (renamed from `discussion_rounds`, `annotation_store.py:27-36`) | `topic_id` = folder slug, e.g. `20261201_gradient-trust` | title, folder, status `open/settled/archived`, `owner_reader` (default `main`) |
+| Topic | `discussion_topics` (renamed from `discussion_rounds`, `annotation_store.py:27-36`) | `topic_id` = folder slug, e.g. `20261201_topic-I` | title, folder, status `open/settled/archived`, `owner_reader` (default `main`) |
 | Round | `discussion_rounds` (new) | `(topic_id, round_no)` | `mode` `terminal/documents`, `status` `open/closed`, `opened_by`, `close_note`, times |
 | Document | `discussion_docs` | `doc_id` | `seq` (the `NN` of `NN_slug.md`, unique per topic; replaces `report_seq`), `round_no`, kind `summary/report/note`, `file_key` (kept as imported), `current_sha256` (canonical), `disk_sha256` (last observed disk bytes) |
 | Version | `doc_versions` | `(doc_id, version_seq)` | sha, `canonical` 0/1, source `publish/import/external_edit/external_snapshot(legacy)/initial`, author block fields incl. `author_status`, `round_no` |
@@ -139,9 +139,9 @@ Commands assume the topic is inferred: the topic owning the given paths, else th
 5. `expnote discuss ack --upto <cursor> --apply` for items processed without a reply (or `ack: upto` inside the respond file).
 
 ```json
-{"id": "ANN-0042", "topic": "20261201_gradient-trust", "kind": "comment", "origin": "external_edit",
+{"id": "ANN-0042", "topic": "20261201_topic-I", "kind": "comment", "origin": "external_edit",
  "author": {"type": "user", "confirmation": "n/a"}, "status": "open", "awaiting": "agent", "receivedInRound": 3, "userRev": 1,
- "doc": {"docId": "DOC-0004", "seq": 3, "path": "discussions/20261201_gradient-trust/03_summary_reply_to_02.md",
+ "doc": {"docId": "DOC-0004", "seq": 3, "path": "discussions/20261201_topic-I/03_summary_reply_to_02.md",
          "versionSeq": 2, "baseVersionSeq": 1, "sha256": "9f1c…", "canonicalVersionSeq": 1, "superseded": false},
  "anchor": {"sectionPath": ["2. Method", "2.1 Step size"], "lineStart": 41, "lineEnd": 41, "match": "exact",
             "insertAt": {"line": 41, "column": 63},
@@ -227,7 +227,7 @@ replies:
 questions:
   - at: "06 §3"
     exact: "the second condition"
-    body: "Do you mean the condition on the batch or on the buffer?"
+    body: "Do you mean the condition on the wave or on the archive?"
 relayed:
   - quote: "<the user's words, verbatim>"
     about: "06 §1"

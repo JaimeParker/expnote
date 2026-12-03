@@ -82,7 +82,7 @@ Inside an existing Research project (`ResolvedProject` from `expnote/research/re
 
 ```text
 discussions/
-└── 20261201_gradient-trust/          # round_id (slug)
+└── 20261201_topic-I/          # round_id (slug)
     ├── summary.md                    # (or 03_summary.md) at most ONE active summary doc per round
     └── reports/                      # agent-written sub-reports
         ├── 01_literature-survey.md
@@ -129,9 +129,9 @@ CREATE TABLE meta (
 -- Keys: 'schema_version' = '1', 'export_sha256' = '<sha256>'
 
 CREATE TABLE discussion_rounds (
-    round_id TEXT PRIMARY KEY,              -- e.g. '20261201_gradient-trust'
+    round_id TEXT PRIMARY KEY,              -- e.g. '20261201_topic-I'
     title TEXT NOT NULL,
-    folder_rel TEXT NOT NULL UNIQUE,        -- relative to discussions root, e.g. '20261201_gradient-trust'
+    folder_rel TEXT NOT NULL UNIQUE,        -- relative to discussions root, e.g. '20261201_topic-I'
     status TEXT NOT NULL DEFAULT 'open'
         CHECK(status IN ('open', 'settled', 'archived')),
     created_at TEXT NOT NULL,
@@ -367,7 +367,7 @@ Because annotations are always rendered against the exact `version_sha256` snaps
 ```json
 {
   "targetKind": "text | table_cell | formula | block",
-  "sectionPath": ["2. 理论推导", "2.1 梯度信任域"],
+  "sectionPath": ["2. Method", "2.1 Sampling plan"],
   "blockIndex": 14,
   "exact": "verbatim selected text or raw TeX",
   "prefix": "up to 40 chars before exact",
@@ -375,7 +375,7 @@ Because annotations are always rendered against the exact `version_sha256` snaps
   "startOffset": 18,
   "endOffset": 74,
   "table": { "tableIndex": 0, "row": 2, "col": 1 },
-  "formula": { "mathIndex": 3, "display": true, "tex": "\\nabla_\\theta J(\\theta) = ..." }
+  "formula": { "mathIndex": 3, "display": true, "tex": "\\alpha^2 + \\beta = ..." }
 }
 ```
 

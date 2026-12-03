@@ -295,7 +295,8 @@ def test_ingest_inline_and_rewrite_guards(tmp_path):
     assert len(result["meta"]["ingested"]) == 1
     with AnnotationStore.open("off2on") as store:
         ann = store.rows("annotations")[0]
-        assert ann["body"] == " by user: X"
+        assert ann["body"] == "X"
+        assert ann["attribution"] == "marked"
         assert ann["kind"] == "comment"
         anchor = json.loads(ann["anchor_json"])
         assert anchor["match"] == "exact"

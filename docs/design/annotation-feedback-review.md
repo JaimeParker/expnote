@@ -1,10 +1,10 @@
 # Review: methodology discussions with annotation feedback (uncommitted implementation)
 
 - Model: Claude Sonnet sub-agent (claude-sonnet-5-5)
-- Dispatcher: Claude Fable 5.2 main session of the rl-garden research discussion
+- Dispatcher: Claude Fable 5.2 main session of a research discussion
 - Date: 2026-12-02
 - Status: review, not verified by the user
-- Subject: working tree of `/home/jaimeparker/Projects/expnote` (uncommitted), against `annotation-feedback.md` (requirements) and `methodology-discussions.md` (design)
+- Subject: working tree of `<repo>` (uncommitted), against `annotation-feedback.md` (requirements) and `methodology-discussions.md` (design)
 - Marks: **run** = I reproduced it in an isolated throwaway vault; **read** = from code reading only. Anything not marked was not checked.
 
 ## 0. Verdict
@@ -37,13 +37,13 @@ Each: scenario -> what happens -> why it matters -> evidence -> smallest fix.
 - Evidence: `s7.py`: inbox `[]`; rewrite exit 0; versions `[(1,publish,agent),(2,external_snapshot,system),(3,publish,agent)]`; final file lacks the `by user:` line; `diff --from 1 --to 2` shows it.
 - Smallest fix: (1) in `publish`, if disk sha differs from `current_sha256` and `--expected-version` equals the stored sha, refuse with `CONFLICT "file was edited outside expnote since you read it; run discuss diff"` and print the snapshot version created (capture it, but make the agent re-read). (2) add a drift finding to `health()` (`DISCUSS_EXTERNAL_EDIT`) and a line in `inbox` meta ("doc X has an external edit v2; see `discuss diff`"). (3) optional, cheap and valuable: `discuss ingest-edits <doc>` which turns the added lines of an external snapshot into draft/published annotations with `author_type=user, source=external_edit` and the quoted nearest preceding block as anchor.
 
-### 1.3 (high, run) Import of the real folder fails half way, renames reports, does not round-trip
+### 1.3 (high, run) Import of a real-shaped folder fails half way, renames reports, does not round-trip
 
-- Scenario: `discuss import --round gt --source <copy of gradient_trust_discussion_20261201> --apply`.
+- Scenario: `discuss import --round gt --source <copy of topic-I> --apply`.
 - What happens: exit 5 `CONFLICT expected document SHA is required and must match`. `01_...md` was already imported as the round's summary; `02_` is the second top-level file and is also typed `summary`, which forces the "rewrite existing summary" path without an expected version. The import is not atomic (round and first file stay). Importing `reports/` alone fails the same way: files directly under the given folder are typed `summary` because the test is `"reports" in path.relative_to(source).parts` (`discuss_cli.py:668-676`). As single files with `--kind note` or `--kind report`: bytes are preserved (run, `cmp` identical, LaTeX/tables intact), but reports are renamed `reports/08_why_...md` -> `reports/01_08_why_...md` (slug = stem, prefix = new seq). Export writes the top summary as `summary.md` and the folder does not equal the source (`diff -rq` shows missing `01_...` and `reports/`).
 - The 10 existing `by user:` lines stay in the text, are not turned into annotations, and their author is not known. Cross-references written in text (`reports/04_...md`, `reports/08 §5.4`) break after the rename.
 - Why it matters: the real folder is a chain of summaries (01, 02, 03, 10), each answering the previous one. The model "one round = one summary rewritten in place" does not describe it; each of those top-level files is a separate round-level summary in practice. The design's guide text "One iterative summary per round" contradicts the user's habit of one new numbered summary per annotation cycle.
-- Evidence: `s4.py`, `s5.py`, `s6.py`; `loc` of renamed files: `DOC-0005 reports/01_08_why_sac_...md`.
+- Evidence: `s4.py`, `s5.py`, `s6.py`; `loc` of renamed files: `DOC-0005 reports/01_08_why_x_...md`.
 - Smallest fix: (1) import: keep the original file name (an `--keep-names` default for import), keep the number prefix in `file_key`, make `report_seq` only the allocation for new reports; (2) validate the whole plan first (types, duplicates) in dry-run and apply atomically; (3) top-level extra `.md` files become `kind=note`, or `--summary <file>` names which one is the summary; (4) in dry-run, report the proposed doc kinds and the unparsed `by user:` count; (5) export: write files under their `file_key` relative to the round, not `summary.md`.
 
 ### 1.4 (high, read) Unanswered annotations on older versions are hidden from the current page
@@ -198,7 +198,7 @@ The UI side is light (select, Enter, one "complete" click); the user has no need
 
 ## 5. What I ran
 
-Isolation: `EXPNOTE_CONFIG_HOME`, `EXPNOTE_DATA_HOME` and `HOME` pinned to `/tmp/claude-1000/-home-jaimeparker-Projects-rl-garden/e693a101-f6b8-4c24-a4f2-fca837b57234/scratchpad/expnote-review/home`; vault created by the test helper `registered_vault` under `.../expnote-review/work*`. Python: `~/miniconda3/envs/rlg/bin/python` (the base python lacks pyyaml). Nothing was written in the expnote repo except this file, nor in `rl-garden-research` (its `git status` is unchanged). The example was copied to `.../expnote-review/example`.
+Isolation: `EXPNOTE_CONFIG_HOME`, `EXPNOTE_DATA_HOME` and `HOME` pinned to `<scratch>/expnote-review/home`; vault created by the test helper `registered_vault` under `.../expnote-review/work*`. Python: `python` (the base python lacks pyyaml). Nothing was written in the expnote repo except this file, nor in `<private docs repo>` (its `git status` is unchanged). The example was copied to `.../expnote-review/example`.
 
 - `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/research/test_discussions.py tests/research/test_annotation_store.py tests/research/test_discuss_web.py -q -p no:cacheprovider --basetemp=<scratch>/pt` -> `21 passed in 13.18s`.
 - Driver scripts in the scratchpad (`h.py` harness using `typer.testing.CliRunner` on `expnote.cli:app`, the same as the repo's tests):

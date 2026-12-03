@@ -240,7 +240,8 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 7
+# The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
 CREATE TABLE meta (
@@ -556,6 +557,118 @@ CREATE TABLE map_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,
 """
 SCHEMA_SQL += MAP_SCHEMA_SQL
 
+V4_TABLES_SQL = """
+CREATE TABLE roadmap_subjects(subject_id TEXT PRIMARY KEY,
+    ordinal INTEGER NOT NULL,
+    title TEXT NOT NULL CHECK(length(trim(title))>0),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL);
+
+CREATE TABLE roadmap_nodes(node_id TEXT PRIMARY KEY,
+    subject_id TEXT REFERENCES roadmap_subjects(subject_id),
+    kind TEXT NOT NULL CHECK(kind IN
+    ('claim','question','ruling','route','risk','definition','result')),
+    statement TEXT NOT NULL CHECK(length(trim(statement))>0),
+    own_status TEXT NOT NULL DEFAULT 'open'
+    CHECK(own_status IN ('open','in_progress','established')),
+    node_date TEXT,
+    round_ref TEXT,
+    folder TEXT,
+    decision_ref TEXT,
+    needs_next TEXT NOT NULL DEFAULT '',
+    links_json TEXT NOT NULL DEFAULT '[]',
+    deps_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL);
+
+CREATE TABLE ruling_meta(target TEXT PRIMARY KEY,
+    decision_scope TEXT NOT NULL,
+    decision_number INTEGER NOT NULL,
+    topic_id TEXT,
+    level TEXT NOT NULL DEFAULT 'topic' CHECK(level IN ('topic','project')),
+    category TEXT NOT NULL DEFAULT 'direction' CHECK(category IN
+    ('constraint','definition','direction','rejected-route','process','withdrawal')),
+    origin TEXT NOT NULL CHECK(origin IN ('user','relayed','agent')),
+    basis_id TEXT,
+    basis_quote TEXT,
+    round_no INTEGER,
+    decision_ref TEXT,
+    withdraws TEXT,
+    created_at TEXT NOT NULL);
+
+CREATE TABLE user_decisions(number INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    topic_id TEXT,
+    round_no INTEGER,
+    question TEXT NOT NULL CHECK(length(trim(question))>0),
+    options_json TEXT NOT NULL,
+    link TEXT,
+    asked_via TEXT NOT NULL DEFAULT 'expnote'
+    CHECK(asked_via IN ('expnote','terminal')),
+    status TEXT NOT NULL DEFAULT 'open'
+    CHECK(status IN ('open','answered','withdrawn')),
+    answer_option TEXT,
+    answer_text TEXT,
+    answered_by TEXT CHECK(answered_by IS NULL OR answered_by IN ('user','relayed')),
+    answer_quote TEXT,
+    answer_review TEXT NOT NULL DEFAULT 'n/a'
+    CHECK(answer_review IN ('n/a','unreviewed','reviewed')),
+    answered_at TEXT,
+    answered_round INTEGER,
+    withdrawn_reason TEXT,
+    ruling_target TEXT,
+    created_by TEXT NOT NULL,
+    user_rev INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1);
+
+CREATE TABLE decision_cursors(reader_id TEXT NOT NULL,
+    decision_id TEXT NOT NULL,
+    acked_rev INTEGER NOT NULL,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY(reader_id, decision_id));
+"""
+
+DOCS_V4_SQL = """
+CREATE TABLE discussion_docs_v4 (
+    doc_id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+    doc_kind TEXT NOT NULL CHECK(doc_kind IN ('summary', 'report', 'note')),
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file_key TEXT NOT NULL UNIQUE,
+    seq INTEGER NOT NULL,
+    sub_seq INTEGER NOT NULL DEFAULT 0,
+    round_no INTEGER,
+    disk_sha256 TEXT NOT NULL,
+    current_version_seq INTEGER NOT NULL,
+    current_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(topic_id, seq, sub_seq)
+);
+"""
+
+# Columns added by the v3 -> v4 step: (table, column, declaration).
+V4_COLUMNS = (
+    ("annotations", "attribution", "TEXT CHECK(attribution IS NULL OR "
+     "attribution IN ('marked','assumed'))"),
+    ("discussion_rounds", "open_note", "TEXT NOT NULL DEFAULT ''"),
+    ("discussion_rounds", "closed_by", "TEXT"),
+    ("discussion_rounds", "close_basis", "TEXT"),
+    ("map_nodes", "subject_id", "TEXT"),
+    ("map_nodes", "node_date", "TEXT"),
+    ("map_nodes", "decision_ref", "TEXT"),
+    ("map_nodes", "needs_next", "TEXT NOT NULL DEFAULT ''"),
+    ("map_nodes", "links_json", "TEXT NOT NULL DEFAULT '[]'"),
+)
+
+# Backup notices of migrations run by this process, drained into command output.
+MIGRATION_NOTICES: list[dict] = []
+
 TABLES = (
     "discussion_topics",
     "discussion_rounds",
@@ -571,6 +684,13 @@ TABLES = (
     "map_edges",
     "map_rulings",
     "map_changes",
+    "roadmap_subjects",
+    "roadmap_nodes",
+    "ruling_meta",
+    "user_decisions",
+    "decision_cursors",
+    "main_decisions",
+    "main_decision_members",
 )
 KEYS = dict(
     zip(
@@ -590,6 +710,13 @@ KEYS = dict(
             "src",
             "node_id",
             "seq",
+            "subject_id",
+            "node_id",
+            "target",
+            "id",
+            "reader_id",
+            "id",
+            "target",
         ),
         strict=True,
     )
@@ -898,7 +1025,11 @@ class AnnotationStore:
     def memory(cls):
         store = cls(sqlite3.connect(":memory:", isolation_level=None), Path(":memory:"))
         store.conn.executescript(SCHEMA_SQL)
-        store.meta_set("schema_version", str(SCHEMA_VERSION))
+        store.meta_set("schema_version", "3")
+        _migrate_v3_to_v4(store, record_event=False)
+        _migrate_v4_to_v5(store, record_event=False)
+        _migrate_v5_to_v6(store, record_event=False)
+        _migrate_v6_to_v7(store, record_event=False)
         return store
 
     @classmethod
@@ -915,12 +1046,32 @@ class AnnotationStore:
             "SELECT 1 FROM sqlite_master WHERE name='meta'"
         ).fetchone():
             store.conn.executescript(SCHEMA_SQL)
-            store.meta_set("schema_version", str(SCHEMA_VERSION))
+            store.meta_set("schema_version", "3")
+            _migrate_v3_to_v4(store, record_event=False)
+            _migrate_v4_to_v5(store, record_event=False)
+            _migrate_v5_to_v6(store, record_event=False)
+            _migrate_v6_to_v7(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
-            with sqlite3.connect(str(path) + f".v{version}.bak") as backup:
+            backup_path = Path(str(path) + f".v{version}.bak")
+            store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            backup = sqlite3.connect(backup_path)
+            try:
                 store.conn.backup(backup)
+                # A rollback-journal backup leaves no -wal/-shm beside it.
+                backup.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                backup.close()
+            MIGRATION_NOTICES.append(
+                {
+                    "code": "STORE_MIGRATED",
+                    "message": (
+                        f"discussion store migrated from schema {version}; "
+                        f"backup written to {backup_path}"
+                    ),
+                }
+            )
             MIGRATIONS[version](store)
             store.migrated = True
             version = int(store.meta_get("schema_version") or version + 1)
@@ -1323,6 +1474,7 @@ class AnnotationStore:
         edit=None,
         edited_seq=None,
         base_seq=None,
+        attribution="assumed",
     ):
         base_doc = self._doc(doc_id, base_sha, allow_historical=True)
         resolved_base_seq = (
@@ -1382,6 +1534,7 @@ class AnnotationStore:
             round_no=self.open_round_no(base_doc["topic_id"]),
             kind=kind,
             origin="external_edit",
+            attribution=attribution,
             author_type="user",
             author_id="user",
             status="open",
@@ -1815,4 +1968,244 @@ def _migrate_v2_to_v3(store):
         )
 
 
-MIGRATIONS = {1: _migrate_v1_to_v2, 2: _migrate_v2_to_v3}
+@contextlib.contextmanager
+def _raw_transaction(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _columns(conn, table):
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_v3_to_v4(store, *, record_event=True):
+    """Additive, idempotent: new columns and tables; relax the document seq key.
+
+    `discussion_docs` is rebuilt once to replace UNIQUE(topic_id, seq) by
+    UNIQUE(topic_id, seq, sub_seq); every row and value is copied unchanged.
+    """
+    import re
+
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with _raw_transaction(conn):
+            if "sub_seq" not in _columns(conn, "discussion_docs"):
+                conn.execute("DROP TABLE IF EXISTS discussion_docs_v4")
+                _execute_schema(conn, DOCS_V4_SQL)
+                old_cols = [
+                    c for c in _columns(conn, "discussion_docs") if c != "sub_seq"
+                ]
+                cols = ",".join(sorted(old_cols))
+                conn.execute(
+                    f"INSERT INTO discussion_docs_v4 ({cols}) "
+                    f"SELECT {cols} FROM discussion_docs"
+                )
+                conn.execute("DROP TABLE discussion_docs")
+                conn.execute("ALTER TABLE discussion_docs_v4 RENAME TO discussion_docs")
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_one_summary_per_round "
+                    "ON discussion_docs(topic_id, round_no) WHERE doc_kind='summary'"
+                )
+                for row in conn.execute(
+                    "SELECT doc_id, file_key FROM discussion_docs"
+                ).fetchall():
+                    match = re.match(
+                        r"\d+-(\d+)_", Path(row["file_key"]).name
+                    )
+                    if match:
+                        conn.execute(
+                            "UPDATE discussion_docs SET sub_seq=? WHERE doc_id=?",
+                            (int(match[1]), row["doc_id"]),
+                        )
+            for table, column, declaration in V4_COLUMNS:
+                if column not in _columns(conn, table):
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                    )
+            existing = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            statement = ""
+            for line in V4_TABLES_SQL.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    name = re.search(r"CREATE TABLE (\w+)", statement)
+                    if name and name[1] not in existing:
+                        conn.execute(statement)
+                    statement = ""
+            conn.execute(
+                "UPDATE annotations SET attribution='marked' WHERE attribution IS NULL "
+                "AND origin='import'"
+            )
+            for row in conn.execute(
+                "SELECT id, body FROM annotations WHERE attribution IS NULL "
+                "AND origin='external_edit'"
+            ).fetchall():
+                marked = re.search(r"(?i)\bby\s*user\s*[:\uff1a]", row["body"] or "")
+                conn.execute(
+                    "UPDATE annotations SET attribution=? WHERE id=?",
+                    ("marked" if marked else "assumed", row["id"]),
+                )
+            store.meta_set("schema_version", "4")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 3},
+                    {"schema_version": 4},
+                )
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def migrated_copy(store):
+    """An in-memory copy of a read-only store, migrated to the current schema."""
+    version = int(store.meta_get("schema_version") or 1)
+    if version >= SCHEMA_VERSION:
+        return store
+    mem = AnnotationStore(
+        sqlite3.connect(":memory:", isolation_level=None), Path(":memory:")
+    )
+    store.conn.backup(mem.conn)
+    while version < SCHEMA_VERSION:
+        MIGRATIONS[version](mem)
+        version = int(mem.meta_get("schema_version") or version + 1)
+    return mem
+
+
+# Columns added by the v4 -> v5 step.
+V5_COLUMNS = (
+    # How a ruling relates to the one it acts on: withdrawal, correction or
+    # reinstatement (`withdraws` names that ruling's target).
+    ("ruling_meta", "relation", "TEXT"),
+    # The topic in which a project-wide decision was raised (its round's topic).
+    ("user_decisions", "raised_topic", "TEXT"),
+)
+
+
+def _migrate_v4_to_v5(store, *, record_event=True):
+    """Additive and idempotent: two columns."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        for table, column, declaration in V5_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        conn.execute(
+            "UPDATE user_decisions SET raised_topic=topic_id WHERE raised_topic IS NULL"
+        )
+        conn.execute(
+            "UPDATE ruling_meta SET relation='withdrawal' WHERE relation IS NULL "
+            "AND category='withdrawal'"
+        )
+        store.meta_set("schema_version", "5")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 4},
+                {"schema_version": 5},
+            )
+
+
+# Columns added by the v5 -> v6 step.
+V6_COLUMNS = (
+    # The user's own attribution of an unmarked direct edit in the Web UI:
+    # 'mine' (counts as words the user wrote) or 'not-mine'.
+    ("annotations", "user_attributed", "TEXT"),
+    # Where a ruling's basis words come from: relayed (terminal words relayed by
+    # the agent), user-comment (a marked or user-attributed comment in a file)
+    # or user-ui (typed in the Web UI).
+    ("ruling_meta", "basis_source", "TEXT"),
+)
+
+
+def _migrate_v5_to_v6(store, *, record_event=True):
+    """Additive and idempotent: two columns."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        for table, column, declaration in V6_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        conn.execute(
+            "UPDATE ruling_meta SET basis_source='relayed' WHERE basis_source IS NULL "
+            "AND origin='relayed'"
+        )
+        store.meta_set("schema_version", "6")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 5},
+                {"schema_version": 6},
+            )
+
+
+# Tables added by the v6 -> v7 step: main decisions group methodology rulings.
+# The statement is an agent's summary (`statement_by='agent'`) until the user
+# edits it in the Web UI; it is never the user's words and never a basis.
+V7_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS main_decisions(id TEXT PRIMARY KEY,
+    number INTEGER NOT NULL UNIQUE,
+    statement TEXT NOT NULL CHECK(length(trim(statement))>0),
+    statement_by TEXT NOT NULL DEFAULT 'agent'
+        CHECK(statement_by IN ('agent','user')),
+    subject_id TEXT NOT NULL,
+    settled_on TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS main_decision_members(target TEXT PRIMARY KEY,
+    main_id TEXT NOT NULL REFERENCES main_decisions(id),
+    ordinal INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS main_decision_members_main
+    ON main_decision_members(main_id, ordinal);
+"""
+
+
+def _migrate_v6_to_v7(store, *, record_event=True):
+    """Additive and idempotent: two tables for main decisions."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        for statement in V7_TABLES_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        store.meta_set("schema_version", "7")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 6},
+                {"schema_version": 7},
+            )
+
+
+def drain_migration_notices():
+    notices = list(MIGRATION_NOTICES)
+    MIGRATION_NOTICES.clear()
+    return notices
+
+
+MIGRATIONS = {
+    1: _migrate_v1_to_v2,
+    2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
+    4: _migrate_v4_to_v5,
+    5: _migrate_v5_to_v6,
+    6: _migrate_v6_to_v7,
+}

@@ -138,6 +138,14 @@ function revisionImpact(workflow) {
   ) : null;
 }
 
+// A methodology ruling opened from a direct link: it belongs to a discussion, not to the
+// project's execution decisions, so say so and link back to its topic.
+function methodologyNote(P, info) {
+  const topic = info && info.topic;
+  const href = topic ? `#/p/${encodeURIComponent(P)}/discuss/${encodeURIComponent(topic)}` : route.discussions(P);
+  return h("p", { class: "small methodology-note" }, "A methodology ruling from the discussions. ", h("a", { href }, topic ? `Back to ${topic}` : "Open the discussions"));
+}
+
 export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
   const P = ctx.project;
   const d = data.decision;
@@ -179,7 +187,8 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
     h(
       "header",
       { class: "detail-head" },
-      h("div", { class: "detail-ident" }, h("span", { class: "num big" }, `#${d.number}`), h("span", { class: "muted" }, d.id), d.date ? h("span", { class: "date" }, d.date) : null, d.scope === "engineering" ? h("span", { class: "muted" }, "Engineering") : !d.scope && d.layer ? h("span", { class: "muted" }, d.layer) : null, d.status !== "confirmed" ? statusChip("decision", d.status) : null, d.legacy ? h("span", { class: "muted" }, "legacy") : null),
+      h("div", { class: "detail-ident" }, h("span", { class: "num big" }, `#${d.number}`), h("span", { class: "muted" }, d.id), d.date ? h("span", { class: "date" }, d.date) : null, d.scope === "engineering" ? h("span", { class: "muted" }, "Engineering") : !d.scope && d.layer ? h("span", { class: "muted" }, d.layer) : null, d.status !== "confirmed" ? statusChip("decision", d.status) : null, d.legacy ? h("span", { class: "muted" }, "legacy") : null, d.domain === "methodology" ? h("span", { class: "chip methodology-chip" }, "Methodology ruling") : null),
+      d.domain === "methodology" ? methodologyNote(P, d.methodology) : null,
       h(heading, { class: "detail-title" }, d.title || d.id),
     ),
     h(

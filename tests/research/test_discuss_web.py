@@ -45,6 +45,7 @@ def world(tmp_path):
         ("POST", "annotations/x/status"),
         ("POST", "annotations/x/decide"),
         ("POST", "rounds/x/approve"),
+        ("POST", "topics/x/decisions/DQ-0001/answer"),
     ],
 )
 def test_auth_all_writes(tmp_path, method, path):
@@ -400,6 +401,7 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
                     supersedes=[1] if n == 2 else [],
                     source="cli",
                     scope="research",
+                    domain="methodology",
                     status="confirmed",
                     confirmed_by="agent-for-user",
                     authorization="ANN-0001: user words",
@@ -441,6 +443,7 @@ def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp
                 supersedes=[],
                 source="chat",
                 scope="research",
+                domain="methodology",
                 status="confirmed",
                 confirmed_by="agent-for-user",
                 authorization="ANN-0001: user words",

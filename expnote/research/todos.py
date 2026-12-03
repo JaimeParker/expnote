@@ -97,7 +97,9 @@ class _Derive:
         self.flag = _project_flag(view)
         self.pages = plan_pages(view)
         self.decisions = [
-            d for _, d in sorted(self.snap.decisions.items()) if d.scope != ENGINEERING
+            d
+            for _, d in sorted(self.snap.decisions.items())
+            if d.scope != ENGINEERING and d.domain != "methodology"
         ]
         self.plans_of = decision_plans(view)
         self.unmarked = {
@@ -868,11 +870,45 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                         command=f"expnote discuss read --reader {owner} --json",
                     )
                 )
+        has_decisions = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='user_decisions'"
+        ).fetchone()
+        for row in store.rows("user_decisions") if has_decisions else []:
+            if row["status"] == "open" or row["answer_review"] == "unreviewed":
+                items.append(
+                    _item(
+                        "discussion-decision",
+                        "user",
+                        "WARN",
+                        row["id"],
+                        row["question"],
+                        "decide in the Web UI (Discussions → Undecided)"
+                        if row["status"] == "open"
+                        else "review the answer recorded from the terminal",
+                    )
+                )
         confirmations = {c["target"] for c in store.rows("user_confirmations")}
         from expnote.research.decision_store import read_store
 
         with read_store(view.project_id) as decisions:
             for ruling in decisions.rows() if decisions else []:
+                if (
+                    ruling.get("domain") == "methodology"
+                    and ruling["status"] == "proposed"
+                ):
+                    # A proposed methodology ruling is approved on its own
+                    # page, not among the project's decisions.
+                    items.append(
+                        _item(
+                            "discussion-ruling-proposed",
+                            "user",
+                            "WARN",
+                            ruling["id"],
+                            ruling["title"],
+                            "approve or reject the proposed ruling on its page",
+                        )
+                    )
+                    continue
                 if (
                     ruling.get("confirmed_by") != "agent-for-user"
                     or ruling["status"] != "confirmed"

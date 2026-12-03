@@ -453,6 +453,7 @@ a.wl.decision, a.wl.decisions { font-variant-numeric: tabular-nums; }
 .overview-grid .waiting-panel { order: 1; }
 .overview-grid .lanes-panel { order: 2; }
 .overview-grid .plans-panel { order: 3; }
+.overview-grid .methodology-panel { order: 3; }
 .overview-grid .runs-panel { order: 4; }
 .overview-grid .feed-panel { order: 5; }
 .overview-grid .queue-panel { order: 6; }
@@ -503,6 +504,17 @@ a:hover .lane-label { text-decoration: underline; }
   .plan-row .plan-status, .plan-row .plan-result { grid-column: auto; }
   .plan-row .n { display: none; }
 }
+/* Methodology (project home): the discussions' latest state, one entry per topic. */
+.method-topics { list-style: none; margin: 0; padding: 0; }
+.method-topic { padding: var(--row-pad) 0; border-top: 1px solid var(--rule); }
+.method-topics > .method-topic:first-child { border-top: 0; }
+.method-head, .method-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+.method-title { font-weight: 600; overflow-wrap: anywhere; }
+.method-waiting { margin: 2px 0 0; color: var(--amber); }
+.method-sub { margin: 8px 0 2px; font-size: var(--font-small); color: var(--muted); font-weight: 600; }
+.method-latest { list-style: none; margin: 0 0 8px; padding: 0; }
+.method-latest li { display: grid; grid-template-columns: 4.2rem minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
+.method-text { overflow-wrap: anywhere; }
 .queue-group { border-top: 1px solid var(--rule); }
 .queue-group:first-of-type { border-top: 0; }
 .queue-group summary { cursor: pointer; padding: var(--row-pad) 0; list-style: none; display: flex; gap: 6px; align-items: baseline; }
@@ -540,9 +552,10 @@ a:hover .lane-label { text-decoration: underline; }
 @media (min-width: 1100px) {
   [data-home-layout="task-first"] .overview-primary {
     grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
-    grid-template-areas: "waiting plans" "feed plans";
+    grid-template-areas: "waiting plans" "feed methodology";
     grid-template-rows: auto 1fr;
   }
+  [data-home-layout="task-first"] .methodology-panel { grid-area: methodology; }
   [data-home-layout="task-first"] .waiting-panel { grid-area: waiting; }
   [data-home-layout="task-first"] .plans-panel { grid-area: plans; }
   [data-home-layout="task-first"] .feed-panel { grid-area: feed; }
@@ -551,8 +564,8 @@ a:hover .lane-label { text-decoration: underline; }
 @media (min-width: 1800px) {
   [data-home-layout="task-first"] .overview-primary {
     grid-template-columns: 380px minmax(0, 1.25fr) minmax(0, 1fr);
-    grid-template-areas: "waiting plans feed";
-    grid-template-rows: auto;
+    grid-template-areas: "waiting plans feed" "waiting methodology feed";
+    grid-template-rows: auto 1fr;
   }
 }
 .run-row { padding: var(--row-pad) 0; border-top: 1px solid var(--rule); }
@@ -1287,3 +1300,31 @@ a.hit-title:hover { color: var(--accent); }
 .map-node-form { display: grid; gap: 8px; margin-top: 10px; }
 .map-node-form textarea { min-height: 4.5rem; font: inherit; color: var(--ink); background: var(--ground); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 6px 8px; resize: vertical; }
 .map-diff { margin: 4px 0; color: var(--muted); font-size: var(--font-small); }
+
+/* Discussion decisions (Undecided panel) and roadmap lanes. */
+.discuss-decisions-panel { display: grid; gap: 12px; }
+.discuss-decision-round h3 { margin: 4px 0 8px; font-size: var(--font-small); color: var(--muted); }
+.discuss-decision { display: grid; gap: 8px; }
+.discuss-decision-question { margin: 0; font-weight: 600; }
+.discuss-decision-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.discuss-decision-options .btn { white-space: normal; text-align: left; }
+.discuss-decision-free { display: grid; gap: 6px; }
+.discuss-decision-free textarea { min-height: 3em; }
+.discuss-roadmap { display: grid; gap: 14px; }
+.discuss-roadmap-lane h3 { margin: 0 0 6px; }
+.discuss-roadmap-steps { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.discuss-roadmap-step { border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; max-width: 22rem; }
+.discuss-roadmap-step p { margin: 4px 0 0; }
+.discuss-roadmap-step.is-rejected { border-style: dashed; color: var(--muted); }
+.discuss-queue-warning { margin: 4px 0; font-weight: 600; color: var(--red); }
+
+/* Main decisions (discussion page): groups of methodology rulings, folded. */
+.discuss-main-subject { margin: 0 0 12px; }
+.discuss-main-subject > h3 { margin: 8px 0 4px; }
+.discuss-main-group { border-top: 1px solid var(--rule); padding: 4px 0; }
+.discuss-main-group > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 4px 0; }
+.discuss-main-statement { overflow-wrap: anywhere; }
+.discuss-main-body { padding: 4px 0 8px 14px; }
+.discuss-main-confirm { margin: 6px 0; }
+.discuss-main-edit textarea { width: 100%; min-height: 3.5rem; }
+.methodology-note { margin: 4px 0 0; }

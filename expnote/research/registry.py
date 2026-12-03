@@ -17,6 +17,11 @@ from expnote.workspace import config_home
 REGISTRY_FILE = "projects.toml"
 
 
+# Logical prefix of paths under an external discussions root (audit records,
+# file keys); never a real directory name.
+DISCUSS_PREFIX = Path("@discuss")
+
+
 def registry_path() -> Path:
     return config_home() / REGISTRY_FILE
 
@@ -37,6 +42,9 @@ class ProjectEntry:
     layout: str = "vault"
     results_in_vault: bool = False
     evidence_in_vault: bool = False
+    # Absolute directory holding the discussion topic folders, outside the
+    # vault; empty = `<material dir>/<discuss folder>` (the default).
+    discussions_dir: str = ""
 
     def storage(self, kind: str) -> str:
         in_vault = (
@@ -82,6 +90,7 @@ def load_registry(path: Path | None = None) -> Registry:
                 layout=raw.get("layout", "vault"),
                 results_in_vault=raw.get("results_in_vault", False),
                 evidence_in_vault=raw.get("evidence_in_vault", False),
+                discussions_dir=raw.get("discussions_dir", ""),
             )
         except KeyError as error:
             raise ResearchError(
@@ -125,6 +134,8 @@ def dump_registry(registry: Registry) -> str:
             lines.append("evidence_in_vault = true")
         if entry.results_in_vault:
             lines.append("results_in_vault = true")
+        if entry.discussions_dir:
+            lines.append(f"discussions_dir = {_toml_string(entry.discussions_dir)}")
         lines.append(f"quiet_window_seconds = {int(entry.quiet_window_seconds)}")
         lines.append("")
     return "\n".join(lines)
@@ -208,7 +219,16 @@ class ResolvedProject:
     def material_dir(self) -> Path:
         return self.research_dir or self.project_dir
 
+    @property
+    def discussions_dir(self) -> Path | None:
+        """The configured external discussions root, or None (the default)."""
+        value = self.entry.discussions_dir
+        return Path(value) if value else None
+
     def logical_path(self, path: Path) -> str:
+        external = self.discussions_dir
+        if external and path.is_relative_to(external):
+            return (DISCUSS_PREFIX / path.relative_to(external)).as_posix()
         if self.research_dir and path.is_relative_to(self.research_dir):
             prefix = self.project_dir.relative_to(self.vault_root)
             return (
@@ -217,6 +237,9 @@ class ResolvedProject:
         return path.relative_to(self.vault_root).as_posix()
 
     def physical_path(self, rel: str) -> Path:
+        external = self.discussions_dir
+        if external and rel.startswith(DISCUSS_PREFIX.as_posix() + "/"):
+            return external / rel[len(DISCUSS_PREFIX.as_posix()) + 1 :]
         if self.research_dir:
             prefix = self.logical_path(self.research_dir) + "/"
             if rel.startswith(prefix):
@@ -402,6 +425,11 @@ def register_project(
         layout=layout,
         evidence_in_vault=layout == "split",
         results_in_vault=layout == "split",
+        discussions_dir=(
+            registry.projects[entry_id].discussions_dir
+            if entry_id in registry.projects
+            else ""
+        ),
     )
     resolved = revalidate(entry)
     registry.projects[entry_id] = entry

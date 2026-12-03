@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -371,6 +372,15 @@ def build_router(service: ResearchService) -> APIRouter:
                 "total": len(snap.deviations),
             }
             data["decisions"]["layers"] = list(view.profile.decision_layers)
+            try:
+                from expnote.research.discuss_web import methodology_home
+
+                data["methodology"] = methodology_home(project_id)
+            except (ResearchError, OSError, sqlite3.Error) as error:
+                data["methodology"] = {"count": 0, "topics": [], "error": str(error)}
+                warnings.append(
+                    {"code": "METHODOLOGY_UNAVAILABLE", "message": str(error)}
+                )
             return _ok("home", data, view, warnings)
 
     # ---- plans ----------------------------------------------------------------------

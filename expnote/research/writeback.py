@@ -241,6 +241,14 @@ def vault_rel(ctx: WriteContext, path: Path) -> str:
     """Vault-relative POSIX path; refuses anything that resolves outside the vault."""
     real = os.path.realpath(path)
     root = ctx.real_root
+    external = getattr(ctx.resolved, "discussions_dir", None) if ctx.resolved else None
+    if external and (
+        Path(real).is_relative_to(external.resolve())
+        and Path(path).is_relative_to(external)
+    ):
+        # The project's configured discussions root: the only place outside
+        # the vault a project write may touch.
+        return ctx.resolved.logical_path(Path(path))
     if ctx.resolved and ctx.resolved.research_dir:
         managed = ctx.resolved.research_dir
         if Path(real).is_relative_to(managed.resolve()) and path.is_relative_to(
@@ -567,7 +575,11 @@ def undo_write(
             f"no audit record names the journal file {journal}",
             exit_code=3,
         )
-    target = ctx.vault_root / record["path"]
+    target = (
+        ctx.resolved.physical_path(record["path"])
+        if ctx.resolved is not None
+        else ctx.vault_root / record["path"]
+    )
     current = _read_target(ctx, target)
     current_sha = sha256_bytes(current)
     if current_sha != record["afterSha256"]:

@@ -57,9 +57,13 @@ def test_map_rounds_export_and_health(tmp_path):
     mermaid = text.split("```mermaid\n")[1].split("```")[0]
     assert mermaid.startswith("graph LR\n")
     assert all(
-        re.fullmatch(r'    N\d+\[".*"\]|    N\d+ -->\|[a-z-]+\| N\d+', line)
+        re.fullmatch(
+            r'    N\d+\["[^"]*"\]:::[a-z_]+|    N\d+ -->\|[a-z-]+\| N\d+'
+            r"|    classDef [a-z_]+ .+",
+            line,
+        )
         for line in mermaid.splitlines()[1:]
-    )
+    ), mermaid
     assert any(c[0] == "DISCUSS_MAP_BROKEN_EVIDENCE" for c in health(context))
     path.write_text(text + "hand edit\n")
     with AnnotationStore.open("off2on") as store:
@@ -134,7 +138,7 @@ def test_v2_migration(tmp_path):
         store.meta_set("preserved", "yes")
         path = store.path
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "3"
+        assert store.meta_get("schema_version") == "7"
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()

@@ -285,7 +285,13 @@ def list_decisions(
     layer: str | None = None,
     since: str | None = None,
     scope: str | None = None,
+    domain: str | None = "execution",
 ) -> list[dict]:
+    """Decisions of one scope; by default execution ones only.
+
+    Methodology rulings (recorded through `expnote discuss`) belong to the
+    discussion pages; `domain=None` lists both.
+    """
     snap = view.snapshot
     scope = validate_scope(scope, snap.separated_decisions)
     if plan:
@@ -297,6 +303,8 @@ def list_decisions(
     for decision in chosen:
         if (decision.scope or RESEARCH) != scope:
             continue
+        if domain is not None and decision.domain != domain:
+            continue
         if status and decision.status != status:
             continue
         if layer and decision.layer != layer:
@@ -305,6 +313,38 @@ def list_decisions(
             continue
         rows.append(decision_item(view, decision))
     return rows
+
+
+def methodology_ref(project_id: str, decision: Decision) -> dict:
+    """The discussion a methodology ruling belongs to: {topic, level}.
+
+    From the discussion store's record of the ruling when it has one, else
+    from the ruling's `topic:` target.
+    """
+    import sqlite3
+
+    from expnote.research.writeback import project_state_dir
+
+    target = f"decision:{decision.scope or RESEARCH}:{decision.number}"
+    found = None
+    path = project_state_dir(project_id) / "annotations.sqlite"
+    if path.is_file():
+        try:
+            conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+            try:
+                found = conn.execute(
+                    "SELECT topic_id, level FROM ruling_meta WHERE target=?", (target,)
+                ).fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            found = None
+    topics = [str(t)[6:] for t in decision.targets if str(t).startswith("topic:")]
+    topic = (found[0] if found else None) or (topics[0] if topics else None)
+    level = (found[1] if found else None) or (
+        "project" if "project" in decision.targets else "topic"
+    )
+    return {"topic": topic, "level": level}
 
 
 def parse_decision_ident(view: ProjectView, ident: str) -> int:
@@ -331,6 +371,10 @@ def decision_detail(view: ProjectView, ident: str, include_body: bool) -> dict:
             remediation="expnote decision list",
         )
     item = decision_item(view, decision)
+    # Lists hold execution decisions only, so only the detail names the domain.
+    item["domain"] = decision.domain
+    if decision.domain == "methodology":
+        item["methodology"] = methodology_ref(view.project_id, decision)
     detail: dict = {"decision": item, "refsIn": decision_refs_in(view, number)}
     if decision.source == "db":
         item["sections"] = {

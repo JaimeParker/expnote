@@ -7,6 +7,10 @@ import {diffView} from '/research/diff-view.js';
 const enc=encodeURIComponent;
 export const discussionHref=(p,kind='',id='',query='')=>`#/p/${enc(p)}/${kind||'discussions'}${id?'/'+enc(id):''}${query}`;
 const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
+const QUEUE_KIND={'relayed-words':'转述原话','ruling':'裁定','decision-answer':'决定的回答','round-close':'结束轮次'};
+const REVIEW_LABEL={'user':'你本人','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅'};
+const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':'ok'):null;
+const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'muted',rejected:'muted'};
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
 
 function setHidden(el, hide) {
@@ -211,7 +215,10 @@ export async function discussionsPage(ctx) {
           }, r.title ? `${r.id} · ${r.title}` : r.id),
           h('a', {class:'btn small ghost', href:`#/p/${enc(ctx.project)}/decision/${r.number}`}, '详情 →'),
         ),
+        h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? chip('project-wide', 'info') : null, reviewChip(r.review)),
+        r.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${r.warning}`) : null,
         h('p', {class:'discussion-verbatim'}, r.decided),
+        r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, r.basisQuote) : null,
         r.predecessors?.length
           ? h('details', {class:'discuss-predecessors'},
               h('summary', null, `replaces ${r.predecessors.map(p => p.id).join(', ')}`),
@@ -223,6 +230,55 @@ export async function discussionsPage(ctx) {
       // ---- Tab 1: Overview (Triage Queue + Agent Questions + Rulings + Active Summary + Quick Find/Comment) ----
       const overviewTab = h('div', {class:'discuss-tab-panel', 'data-tab':'overview'});
 
+      const allDecisions = d.decisions || [];
+      const openDecisions = allDecisions.filter(x => x.status === 'open');
+      const answeredDecisions = allDecisions.filter(x => x.status === 'answered');
+      const decisionCard = dq => {
+        const text = h('textarea', {'aria-label':`Answer ${dq.id}`, placeholder:'自由回答（可与选项一起提交）…'});
+        const answer = option => act(`topics/${enc(ctx.arg)}/decisions/${enc(dq.id)}/answer`, {option, text:text.value, expectedVersion:dq.version}, `已回答 ${dq.id}`);
+        return h('article', {class:'annotation-card discuss-decision', id:dq.id},
+          h('div', {class:'chips'}, chip(dq.id, 'warn'), dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null, dq.topic ? null : chip('project-wide', 'info'), dq.link ? chip(dq.link) : null),
+          h('p', {class:'discussion-verbatim discuss-decision-question'}, dq.question),
+          h('div', {class:'discuss-decision-options'},
+            dq.options.map(o => h('button', {type:'button', class:`btn small${o.recommended ? ' primary' : ''}`, 'data-option':o.label, onclick: () => answer(o.label)},
+              h('strong', null, o.label + (o.recommended ? ' (Recommended)' : '')),
+              h('span', {class:'muted small'}, ' — ' + o.description),
+            )),
+          ),
+          h('div', {class:'discuss-decision-free'}, text,
+            h('button', {type:'button', class:'btn small', onclick: () => answer(null)}, '只提交文字回答'),
+          ),
+        );
+      };
+      const byRound = new Map();
+      for (const dq of openDecisions) {
+        const key = dq.round || 0;
+        if (!byRound.has(key)) byRound.set(key, []);
+        byRound.get(key).push(dq);
+      }
+      overviewTab.append(panel(
+        'Undecided · 待你决定',
+        h('div', {class:'discuss-decisions-panel'},
+          openDecisions.length
+            ? [...byRound].sort((a, b) => a[0] - b[0]).map(([roundNo, items]) => h('section', {class:'discuss-decision-round'},
+                h('h3', null, roundNo ? `Round #${roundNo}` : 'Project-wide'),
+                items.map(decisionCard),
+              ))
+            : emptyState('目前没有待你决定的事项。'),
+          answeredDecisions.length
+            ? h('details', {class:'discuss-decisions-answered'},
+                h('summary', null, `已回答 ${answeredDecisions.length}`),
+                h('ul', null, answeredDecisions.map(dq => h('li', null,
+                  chip(dq.id), ' ', dq.question, ' → ',
+                  h('strong', null, [dq.answer.option, dq.answer.text].filter(Boolean).join(' — ')),
+                  ' ', reviewChip(dq.answer.review),
+                ))),
+              )
+            : null,
+        ),
+        {count:openDecisions.length, tone:openDecisions.length ? 'warn' : undefined, className:'discuss-undecided-panel'},
+      ));
+
       if (unconfirmed.length) {
         const queueList = h('div', {class:'discuss-confirm-list'},
           unconfirmed.map(a => {
@@ -231,9 +287,18 @@ export async function discussionsPage(ctx) {
             const card = h('article', {class:'annotation-card discuss-triage-item discuss-confirm-item'},
               h('div', {class:'discuss-confirm-row'},
                 chip(a.id || a.target, 'warn'),
-                h('p', {class:'discussion-verbatim discuss-confirm-body'}, a.body),
+                a.queueKind ? chip(QUEUE_KIND[a.queueKind] || a.queueKind, 'info') : null,
+                a.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${a.warning}`) : null,
+                a.queueKind === 'relayed-words' ? null : h('p', {class:'discussion-verbatim discuss-confirm-body'}, a.body),
+                a.quote ? h('blockquote', {class:'discussion-verbatim discuss-queue-quote', 'data-queue-quote':a.target}, a.quote) : null,
                 h('div', {class:'discuss-confirm-actions'},
                   h('button', {type:'button', class:'btn small primary', onclick:confirmFn}, '确认'),
+                  h('button', {
+                    type:'button',
+                    class:'btn small ghost',
+                    title:'不是我的意思：撤回（裁定被撤销、回答被清空），历史保留',
+                    onclick: () => act('confirmations', {target:a.target, state:'rejected'}, `已拒绝 ${a.id || a.target}`),
+                  }, '拒绝 (Reject)'),
                 ),
               ),
               h('details', {class:'discuss-correct-fold'},
@@ -384,6 +449,27 @@ export async function discussionsPage(ctx) {
         {count:mapNodes.length, className:'discuss-map-panel'},
       ));
 
+      const roadmap = d.roadmap || {subjects:[], nodes:[]};
+      if ((roadmap.nodes || []).length) {
+        const nodesByKey = new Map(roadmap.nodes.map(n => [n.key, n]));
+        mapTab.append(panel(
+          'Roadmap · 按主题与时间',
+          h('div', {class:'discuss-roadmap'},
+            roadmap.subjects.map(lane => h('section', {class:'discuss-roadmap-lane'},
+              h('h3', null, lane.title),
+              h('ol', {class:'discuss-roadmap-steps'},
+                (lane.nodes || []).map(key => nodesByKey.get(key)).filter(Boolean).map(n => h('li', {class:`discuss-roadmap-step is-${n.status}`},
+                  h('div', {class:'chips'}, chip(n.date || 'undated'), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
+                  h('p', null, n.statement),
+                  n.needsNext ? h('p', {class:'muted small'}, `Needs next: ${n.needsNext}`) : null,
+                )),
+              ),
+            )),
+          ),
+          {count:roadmap.nodes.length, className:'discuss-roadmap-panel'},
+        ));
+      }
+
       // ---- Tab 3: Rounds Timeline & Documents ----
       const roundsTab = h('div', {class:'discuss-tab-panel', 'data-tab':'rounds'});
       roundsTab.append(panel(
@@ -397,7 +483,23 @@ export async function discussionsPage(ctx) {
                   status(r.status),
                   h('span', {class:'meta-line small'}, [r.opened_at, r.closed_at].filter(Boolean).join(' → ')),
                 ),
+                r.open_note ? h('p', {class:'discuss-round-note'}, `Topic: ${r.open_note}`) : null,
                 r.close_note ? h('p', {class:'discuss-round-note'}, r.close_note) : null,
+                r.status === 'closed' && (r.docs || []).some(doc => doc.doc_kind === 'summary')
+                  ? h('button', {
+                      type:'button',
+                      class:'btn small',
+                      title:'把本轮的总结与项目记录复制到 vault（只由你决定）',
+                      onclick: () => {
+                        if (typeof window.confirm === 'function' && !window.confirm(`把 Round #${r.round_no} 的总结和 ROADMAP / CONSENSUS / DECISIONS 复制到 vault？`)) return;
+                        act(`topics/${enc(ctx.arg)}/rounds/${r.round_no}/promote`, {}, `已提升 Round #${r.round_no} 到 vault`);
+                      },
+                    }, '提升到 vault (Promote)')
+                  : null,
+                r.closed_by ? h('div', {class:'chips'}, chip({'user-ui':'由你在界面结束','user':'由你结束','user-comment':'依你的批注结束','relayed':'agent 转述你的话结束'}[r.closed_by] || r.closed_by, r.closed_by === 'relayed' ? 'warn' : 'ok')) : null,
+                allDecisions.filter(x => x.round === r.round_no && x.status === 'open').length
+                  ? h('p', {class:'muted small'}, `未决定 (carried): ${allDecisions.filter(x => x.round === r.round_no && x.status === 'open').map(x => x.id).join(', ')}`)
+                  : null,
                 renderMapDiff(r.map_diff),
                 (r.docs || []).length
                   ? h('div', {class:'discuss-round-docs'},
@@ -478,12 +580,75 @@ export async function discussionsPage(ctx) {
         }, '批准本轮'),
         approvalErr,
       );
-      roundsTab.append(h('div', {class:'discuss-round-panels'},
-        panel('Methodology Decisions',
-          (d.linked_decisions || []).length
+      // Main decisions group the methodology rulings by roadmap subject. An older server
+      // sends no `main_decisions`: then the panel lists the linked rulings as before.
+      const mainGroup = g => {
+        const statementBox = h('textarea', {'aria-label':`Statement of ${g.id}`}, g.statement);
+        const fold = h('details', {class:'discuss-main-group', 'data-main':g.id, open: store.get(`fold.main.${g.id}`, false) ? true : null},
+          h('summary', null,
+            h('span', {class:'date'}, g.date), ' ',
+            h('strong', {class:'discuss-main-statement'}, g.statement), ' ',
+            chip(g.statementBy === 'user' ? 'your words' : 'agent summary', g.statementBy === 'user' ? 'ok' : 'muted'), ' ',
+            chip(`${g.memberCount} rulings`),
+            g.awaitingReview ? chip(`${g.awaitingReview} to review`, 'warn') : null,
+            g.inForce ? null : chip('not in force', 'muted'),
+          ),
+          h('div', {class:'discuss-main-body'},
+            h('p', {class:'muted small'}, g.statementBy === 'user'
+              ? 'The statement is in your words; the rulings below are the record.'
+              : `The statement is ${g.author || 'an agent'}'s summary of the rulings below, not your words.`),
+            g.awaitingReview
+              ? h('div', {class:'discuss-main-confirm'},
+                  h('button', {
+                    type:'button',
+                    class:'btn small primary',
+                    onclick: () => act(`topics/${enc(ctx.arg)}/confirm-all`, {group:g.id, expectedTargets:g.awaitingTargets}, `已确认 ${g.id} 的 ${g.awaitingTargets.length} 条裁定`),
+                  }, `Confirm this group (${g.awaitingReview})`),
+                )
+              : null,
+            h('div', {class:'discuss-rulings-list'}, (g.members || []).map(rulingCard)),
+            g.otherMembers ? h('p', {class:'muted small'}, `${g.otherMembers} more rulings of this main decision belong to other topics.`) : null,
+            h('details', {class:'discuss-main-edit'},
+              h('summary', null, 'Edit the statement'),
+              statementBox,
+              h('button', {type:'button', class:'btn small', onclick: () => act(`main-decisions/${enc(g.id)}/statement`, {statement:statementBox.value, expectedVersion:g.version}, `已更新 ${g.id}`)}, 'Save as my words'),
+            ),
+          ),
+        );
+        fold.addEventListener('toggle', () => store.set(`fold.main.${g.id}`, fold.hasAttribute('open')));
+        return fold;
+      };
+      const methodologyBody = () => {
+        const md = d.main_decisions;
+        if (!md) {
+          return (d.linked_decisions || []).length
             ? h('ul', {class:'discuss-decisions'}, (d.linked_decisions || []).map(([scope, n]) => h('li', null, chip(scope), h('a', {href:`#/p/${enc(ctx.project)}/decision/${n}`, onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:n, label:`#${n}`, href:`#/p/${enc(ctx.project)}/decision/${n}`}); }}, `#${n}`))))
-            : emptyState('尚无关联 Decision。'),
-        ),
+            : emptyState('尚无关联 Decision。');
+        }
+        const groups = md.groups || [];
+        const ungrouped = md.ungrouped || [];
+        if (!groups.length && !ungrouped.length) return emptyState('尚无方法论裁定。');
+        const bySubject = new Map();
+        for (const g of groups) {
+          if (!bySubject.has(g.subject)) bySubject.set(g.subject, {title:g.subjectTitle, items:[]});
+          bySubject.get(g.subject).items.push(g);
+        }
+        return h('div', {class:'discuss-main-decisions'},
+          [...bySubject].map(([id, sub]) => h('section', {class:'discuss-main-subject'},
+            h('h3', null, sub.title, ' ', h('span', {class:'muted small'}, id)),
+            sub.items.map(mainGroup),
+          )),
+          ungrouped.length
+            ? h('details', {class:'discuss-main-group discuss-main-ungrouped'},
+                h('summary', null, `Ungrouped · ${ungrouped.length} rulings`),
+                h('div', {class:'discuss-rulings-list'}, ungrouped.map(rulingCard)),
+              )
+            : null,
+        );
+      };
+      const mainCount = d.main_decisions ? (d.main_decisions.groups || []).length : (d.linked_decisions || []).length;
+      roundsTab.append(h('div', {class:'discuss-round-panels'},
+        panel('Methodology Decisions', methodologyBody(), {count:mainCount, className:'discuss-main-panel'}),
         panel('Round Approvals',
           h('div', null,
             (d.approvals || []).length
@@ -540,6 +705,7 @@ export async function discussionsPage(ctx) {
                       h('a', {class:'num', href:jump(a)}, a.id),
                       a.awaiting ? chip(a.awaiting === 'agent' ? '待 Agent' : '待你处理', a.awaiting === 'user' ? 'warn' : 'info') : null,
                       a.carried_from_version ? chip(`carried from v${a.carried_from_version}`, 'warn') : null,
+                      a.attribution ? chip(a.attribution === 'marked' ? 'by user 标记' : '未标记 · 推定为你', a.attribution === 'marked' ? 'info' : 'warn') : null,
                       h('div', {class:'discuss-fb-card-actions'},
                         a.doc_id ? h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:a.doc_id, version:a.version_seq, label:`${a.id} · v${a.version_seq}`, href:jump(a)})}, '侧滑预览') : null,
                         h('a', {class:'btn small', href:jump(a)}, '定位 →'),
@@ -562,7 +728,7 @@ export async function discussionsPage(ctx) {
       const tabPanels = {overview:overviewTab, map:mapTab, rounds:roundsTab, feedback:feedbackTab};
       const tabButtons = new Map();
       const tabDefs = [
-        ['overview', '总览', unconfirmed.length + questions.length],
+        ['overview', '总览', unconfirmed.length + questions.length + openDecisions.length],
         ['map', '主线地图', mapNodes.length],
         ['rounds', '轮次与文档', (d.rounds || []).length],
         ['feedback', '反馈队列', openFeedback.length],
@@ -598,9 +764,11 @@ export async function discussionsPage(ctx) {
       const closeRoundFold = openRound
         ? (() => {
             const noteInput = h('input', {type:'text', 'aria-label':'Close round note', placeholder:'本轮结束说明（可选）…'});
+            const carried = allDecisions.filter(x => x.round === openRound.round_no && x.status === 'open');
             return h('details', {class:'discuss-close-round'},
               h('summary', {class:'btn small'}, `结束 Round #${openRound.round_no}`),
               h('div', {class:'discuss-close-round-pop panel'},
+                carried.length ? h('p', {class:'muted small'}, `仍有 ${carried.length} 项未决定，将带到下一轮：${carried.map(x => x.id).join(', ')}`) : null,
                 noteInput,
                 h('button', {
                   type:'button',
@@ -796,7 +964,7 @@ export async function discussionsPage(ctx) {
         {className:'discuss-rounds-table'},
       )),
     );
-    if(!d.rounds.length)node.append(emptyState('使用 CLI 创建第一轮讨论。','expnote discuss round new --help'));
+    if(!d.rounds.length)node.append(emptyState('使用 CLI 创建第一轮讨论。','expnote discuss topic new --help'));
   }
   return {node,title:'Discussions'};
 }

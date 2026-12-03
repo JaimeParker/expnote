@@ -1,0 +1,312 @@
+# Discussion workflow: agent guide
+
+For the agent that runs methodology discussions with the user through `expnote discuss`. Every write previews by default (exit 4) and needs `--apply`; add `--json` when you parse output. Each error carries a `remediation` line: follow it.
+
+**`--topic`.** Commands that act on a topic infer it when the project has one topic, when exactly one topic has an open round or pending items, or (for `publish`, `summary check`) from the document path. With several topics, pass `--topic <slug>` to `read`, `respond`, `relay`, `round …`, `topic show`, `rulings`, `find`, `map`, `summary …`, `decision add|list`, `ruling add`. Commands that take an id (`decision answer|withdraw|rule DQ-…`) need no topic; `consensus` and `roadmap` are project-wide unless given `--topic`.
+
+**Paths.** A relative document path (`publish` paths, `summary scaffold --write`, `summary check <path>`) is relative to the **topic folder**, wherever the shell is; an absolute path is used as given. Scratch files (`--from`, `--append`, respond/YAML files) are relative to the shell's current directory.
+
+**Where discussions live.** By default the topic folders sit under the project in the vault (`<project>/discussions/<topic>/`). A project can keep them in a directory outside the vault instead, for example a private research repository:
+
+```sh
+expnote discuss root                                         # shows the root in use
+expnote discuss root --set /abs/path/to/research/discussion --apply
+expnote discuss root --set /abs/path/... --move --apply      # also moves existing topic folders
+expnote discuss root --clear --move --apply                  # back to the default
+```
+
+The directory name is free. Each topic is a folder directly under the root, named as its topic id. `discuss import <root>/<folder>` adopts such a folder where it is (the dry run says `inPlace: true`); a folder from elsewhere is copied in; a symlinked folder is refused. Older folders next to adopted topics that were never imported are normal: expnote ignores them, and you may still read them as plain files.
+
+**Roles.** The vault holds the user's own thinking and finished material; the external root (a git repository) is the workbench for everything made with agents; expnote is the tool between them. With an external root no discuss command writes into the vault: rulings stay in the store and in the root's `_expnote/` records (`CONSENSUS.md`, `rulings.jsonl`), and only the user copies settled material into the vault:
+
+```sh
+expnote discuss promote --round 4                 # dry run: lists the files and where they go
+```
+
+`promote` copies the summary of a **closed** round to `<project>/discussions-settled/<topic>/` and refreshes `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` there, each with a header saying it is a copy. Applying it is the user's act only: `--apply` runs only in an interactive terminal after typing the topic id, or through "Promote to vault" in the Web UI. **Agents never promote and never ask a tool to do it for them**; tell the user a closed round can be promoted.
+
+**Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
+
+## Rules
+
+1. **Never edit a tracked document by hand.** The tool does not use git: any change on disk that it did not write is recorded as the user's feedback (`assumed` if it carries no `by user:` marker). Your in-tool paths:
+   - new document: write the file in the topic folder, then `publish <path>`;
+   - new version of a published document: write the full new text to a scratch file, then `publish <tracked path> --from <file>`;
+   - correction note on a report: `publish <tracked path> --append <note file>`; on a summary it is refused (rule 6; `--allow-summary-append` overrides);
+   - answer to a comment: `respond` → `replies`.
+2. **File names**: `NN_slug.md` at the top level (summaries), `reports/NN_slug.md` (reports). A report commissioned between two numbers is `NN-M_slug.md` (`17-1_x.md`); order 17 < 17-1 < 17-2 < 18. Cite them as `17-1 §2`.
+3. **Author block** at the top of every document (Chinese or English labels): `Model/模型`, `Dispatcher/派发者`, `Date/日期`, `Status/状态`.
+4. **Relayed words**: when the user says something in the terminal that matters (a comment, a ruling, an answer, "this round is done"), record it verbatim (`relayed: [{quote: ...}]` in `respond`, or `relay --quote`). It takes effect at once and shows as `relayed-unreviewed` until the user confirms, corrects or rejects it in the Web UI. Never put words in the user's mouth. A relayed ruling that supersedes a ruling the user typed is flagged in the review queue and the consensus record; if the user rejects it, the user's ruling is put back in force (as a reinstated copy that every link to the original follows).
+5. **User words as a basis.** A ruling, a `settle` and a round close need words the user wrote. Accepted: `relayed[i]` (relayed in the same file) or the id of a relayed item (source `relayed`); a `by user:` comment, or a direct edit the user marked "this edit is mine" in the Web UI (source `user-comment`); an item typed in the Web UI (source `user-ui`). Refused with `USER_WORDS_REQUIRED`: an unmarked direct edit (`assumed`) until the user claims it, and your own items. A ruling you word from a user comment shows `comment-unreviewed` until the user reviews it; one from relayed words shows `relayed-unreviewed`. A round close records its source (`closedBy`: `relayed`, `user-comment` or `user-ui`); only relayed closes go to the review queue. Open decisions of a closed round (topic and project-wide ones raised in it) stay open and are reported as carried.
+6. **One summary per documents round, revised as new versions.** Earlier comments stay with the earlier version; the latest is shown by default with links to older ones. To revise: `read` → `respond` (replies to the comments, `cursor` and `ack: upto`) → `publish <summary> --from <new text>`. `publish --from` is refused with `FEEDBACK_UNREAD` while the summary has unread feedback; `publish <summary> --append` is refused. Do not add a second summary file to the round.
+7. **Summary outline is a paper outline**: Background → Goal → Materials (the round's reports, linked) → Methodology → Results → Discussion → Conclusions → Open decisions (configurable, see "Summary"). Headings name the subject of the section, as in a paper. Never use a reply to a comment as a heading ("2.5 Reply to ANN-0042"); replies go through `respond.replies`. (`summary check` verifies the required sections and their order; it does not detect reply-style headings.)
+8. **Deciding where to ask**: ask in the terminal (question tool: 2-4 options, one may be "(Recommended)", free text always possible) when the user can answer right now, then record question and answer in one step (`decisions` entry with `answer.quote`). Register the decision in expnote (`decisions` entry without `answer`) when the answer depends on material the user has not read yet. Either way the record of what is decided and what is open is complete.
+9. Sub-agents run `read` only; they never `ack` and never `respond`.
+10. **Cursor**: `read --json` returns `data.cursor`, the highest user-activity number it delivered; `0` means nothing was pending. Put it in `respond` as `cursor: <n>` together with `ack: upto` to acknowledge everything delivered, including items you did not reply to (they stay open and visible in the Web UI and `read --all`). `cursor` is required only with `ack: upto`.
+11. **Implicit rounds**: `respond`, `relay` and `decision add` open a terminal round when none is open; a later `publish` switches it to documents (`ROUND_MODE_SWITCHED`).
+
+## How `by user:` is read
+
+The marker is `by user:` or `by user：` (any case, optional spaces). Lines inside fenced code are ignored. **Every line that holds a marker becomes exactly one `marked` item**; nothing is dropped. A marker with no text after it and nothing that belongs to it still becomes an item (its body is the marker line) and the command warns `EMPTY_USER_COMMENT` with file and line. Bodies keep the source text; runs of blank lines become one blank line.
+
+- **Marker after other text on a line** (`… text。by user：question`): the comment is the rest of that line; in a table row the row's closing `|` is not part of it. The text before the marker is not part of the comment.
+- **Marker at the start of a line** (alone or followed by text, after any `>` or list marker): the comment is the text after the marker and the lines that follow, blank-line-separated paragraphs, lists and fenced blocks included, up to the next heading of any level, the next marker line, a horizontal rule (`---`) or a line starting with an agent-reply signature. Inside a blockquote it also ends with the blockquote. A reply block **without** a configured signature does not end a comment.
+- **Imported files** follow these two rules as they stand.
+- **Disk edits** (the user typed into a published file) follow them within the text the user added in one changed region (regions separated only by blank lines count as one): text added before the first marker, or after a heading/rule/signature that ended a comment, is a separate `assumed` insertion; in a line that was added with a marker at its end (e.g. the last row of a new table), the text before the marker joins that `assumed` insertion; a line rewritten together with a marker (`- old` → `- new by user: why`) gives the comment and an `assumed` edit suggestion from `- old` to `- new`; other rewrites and deletions are `assumed` edit suggestions.
+- Anchor: the marker line (in the edited version for a disk edit); `anchor.about` is the block the comment follows.
+
+### Agent-reply signatures
+
+A signature is the start of the first line of an agent reply block, compared after removing leading blockquote markers (`>`), one list marker and spaces from both the setting and the line, so `> **Agent` and `**Agent` are the same value; case and the full-width colon are normalised. Defaults: `by agent:`, `agent reply:`, `reply by agent:`.
+
+```sh
+expnote discuss signatures                                       # shows the list and where it comes from
+expnote discuss signatures --set '**Main session' --set '**(Main session' --apply
+expnote discuss signatures --clear --apply                       # back to the profile or the defaults
+```
+
+The list is stored with the project's discussion data; a profile can also set it (section `discussions`, key `agent_signatures`, a list of strings), which applies when nothing is stored. **Configure the signatures before the first import of a folder that already contains agent replies**, then read the dry-run plan: every comment is listed with `extent` (first and last line) and `endedBy` (`heading`, `marker`, `rule`, `signature:<value>`, `blockquote end`, `end of file`); `data.signatures` counts lines matched and comments ended per signature. The dry run warns `POSSIBLE_AGENT_REPLY` when a comment's extent contains a later blockquote block that starts with bold text, and `SIGNATURE_UNUSED` when a configured signature matches nothing. With the defaults on such a folder, comments swallow the reply blocks that follow them.
+
+## (a) Terminal-only round — 2 commands
+
+```sh
+expnote discuss read --json                 # note data.cursor, items, answeredDecisions
+expnote discuss respond round.yaml --apply  # opens a terminal round if none is open
+```
+
+`respond` may reply to words relayed in the same file: `replies: [{to: relayed[0], body: …}]`.
+
+## (b) Documents round — 3 commands
+
+Sub-agents write `reports/NN_slug.md` (numbers given in the dispatch prompt). You write the summary from the scaffold:
+
+```sh
+expnote discuss summary scaffold --title "<subject>" --model <your model> --dispatcher <who dispatched you> --write 20_summary.md
+```
+
+(`--model` and `--dispatcher` are required; the file lands in the topic folder; the scaffold does not count as a round command.) Then:
+
+```sh
+expnote discuss read --json
+expnote discuss publish reports/19_alpha.md reports/19-1_beta.md 20_summary.md --apply
+expnote discuss respond round.yaml --apply
+```
+
+`publish` warns `SUMMARY_SECTIONS_MISSING` / `SUMMARY_SECTIONS_ORDER`; `summary check` exits 1 when the outline is wrong. Fix it with a new version (rule 6).
+
+## (c) Relaying terminal words
+
+In `respond`: `relayed: [{quote: "<verbatim>", about: "20 §3"}]` (cite it as `relayed[0]`). Alone: `expnote discuss relay --quote '<verbatim>' --about "20 §3" --apply` (single quotes in the shell so `$` survives).
+
+## (d) Decisions for the user
+
+```yaml
+decisions:
+  - question: "How should responses be grouped in the archive?"
+    link: "20 §Results"        # optional document location
+    options:                   # 2 to 4; at most one recommended; free text is always allowed
+      - {label: "Per wave", description: "simple, coarse"}
+      - {label: "Per respondent", description: "stable, needs a lookup table", recommended: true}
+  - question: "Store dates as ISO strings?"   # asked and answered in the terminal: recorded in one step
+    options:
+      - {label: "Yes", description: "sortable"}
+      - {label: "No", description: "compact"}
+    answer: {option: "No", quote: "no, a plain year is enough"}
+  - question: "Keep one config format for all topics?"
+    project: true              # project-wide, still bound to the round it was raised in
+    options: [{label: "YAML", description: "as now"}, {label: "TOML", description: "stricter"}]
+```
+
+Also: `decision add <file> --apply` (a file in the same `decisions:` format, entries without `answer`), `decision list [--round N] [--status all] [--project-wide] [--format markdown]`, `decision answer DQ-0003 --option No --quote '<words>' --apply`, `decision withdraw DQ-0003 --reason ... --apply`. `read` reports answers given in the Web UI under `answeredDecisions`.
+
+## (e) Rulings
+
+Illustrative entry (`ANN-0042`, `#4`, `N4`, `DQ-0003` stand for ids of your own project):
+
+```yaml
+rulings:
+  - title: "Never overwrite an archived response"
+    decided: "The archive never overwrites a stored response."
+    reason: "User constraint from round 4."
+    basis: relayed[0]          # or a user-authored item ANN-0042 (rule 5) or an answered DQ-0003
+    category: constraint       # constraint | definition | direction | rejected-route | process
+    level: project             # topic (default) | project: visible from every topic
+    supersedes: ["#4"]         # optional; ruling ids (e.g. TOY-DEC-0004) or "#4"
+    map: [{node: N4, effect: rejected}]   # optional link to the topic map
+  - decision: DQ-0003          # turn an answered decision into a ruling, linked both ways
+    title: "Normalisation"
+    category: direction
+```
+
+Without `basis` a ruling is only `proposed`. One-off commands: `ruling add --title ... --decided ... --quote '<words>' --category constraint --level project --apply`; `decision rule DQ-0003 --title ... --apply`. Read them with `rulings [--project-wide] [--all]` and `consensus`. After the user corrects a relayed ruling, the corrected one carries the user's wording and title; the original stays in the history as `corrected`.
+
+## (f) Closing a round
+
+In `respond` (block style, no quotes needed):
+
+```yaml
+relayed:
+  - quote: "ok, this part is settled"
+round:
+  close: true
+  basis: relayed[0]
+  note: "settled the normalisation"
+```
+
+In flow style quote it: `round: {close: true, basis: "relayed[0]"}`. Alone: `expnote discuss round close --quote '<words>' --note '...' --apply`. Rounds: `round list`, `round open --mode documents --note '...' --apply`.
+
+## (g) Roadmap
+
+One lane per **subject** (ordered, project-defined); inside a lane each **step** has a date and the steps run left to right, earliest first. A step is a subject-level decision, rejected route, established result or open question, never a round. Step kinds: `claim`, `question`, `ruling`, `route`, `risk`, `definition`, and for coarse steps also `result`. Status: `settled` (a ruling in force), `rejected` (a `rejected-route` ruling, or superseded/withdrawn), `established` (supported by documents, not decided by the user), `in_progress`, `open`. You may set only `open`, `in_progress`, `established`; link a ruling in `links` for the rest. A step with `decision: DQ-…` shows that decision and its state in the diagram.
+
+```yaml
+# expnote discuss roadmap apply roadmap.yaml --apply   (or `roadmap:` inside respond)
+# After the worked example below, this file runs as written: "#1" is the archive
+# constraint, "#2" the wave-schedule ruling, DQ-0002 the open date-precision question.
+subjects:
+  - add: {ref: wave, title: "Wave schedule"}
+  - add: {ref: arch, title: "Archive writes", after: wave}
+nodes:                         # coarse steps, e.g. for earlier topic folders
+  - add: {ref: r1, subject: wave, kind: result, statement: "Earlier folder: late replies in the first two weeks",
+          status: established, date: 2026-11-20, folder: 20261110_earlier}
+  - add: {subject: wave, kind: ruling, statement: "Three waves, four weeks apart", date: 2026-12-03,
+          links: ["#2"], depends_on: [{node: r1, label: explains}]}
+  - add: {subject: wave, kind: question, statement: "Date precision of the export", date: 2026-12-03,
+          decision: DQ-0002, needs_next: "a report on timestamp rounding"}
+  - add: {subject: arch, kind: definition, statement: "Never overwrite an archived response", date: 2026-12-03,
+          links: ["#1"]}
+```
+
+`links` take ruling ids or `#N`; a link to a ruling that was later reinstated follows the reinstated copy. `ref` aliases (`def`, `r1`) are valid only inside the file that defines them; later files use the ids the command returned (`L1`, `R1`). Steps of a topic come from its map; give them a lane and a date in `respond`: `map: [{set: {id: N3, subject: L2, date: 2026-12-03, needs_next: "..."}}]` (`add` takes the same keys plus `kind`, `statement`, `evidence: ["19-1 §2"]`, `own_status`). A coarse step depends on a topic step with `depends_on: [{node: "<topic>:N3"}]`. Cross-lane arrows appear only for recorded dependencies (map edges, `depends_on`). Read it with `roadmap` (markdown), `roadmap --format mermaid|json`.
+
+## (h) Importing an existing folder
+
+```sh
+expnote discuss import /path/to/20261201_topic --topic 20261201_topic --json   # dry run: plan, rounds, passages, warnings
+expnote discuss import /path/to/20261201_topic --topic 20261201_topic --apply
+```
+
+Names are kept (`17-1_x.md` included); each top-level numbered file opens a closed round as its summary; reports join the round of the first summary that cites them. Every marker line becomes one `marked` item, read as described in "How `by user:` is read". If the folder contains agent replies, set the signatures first and check the plan's `comments` extents and warnings (see "Agent-reply signatures").
+
+## (i) Main decisions
+
+The user reads methodology as a few main decisions, not as a list of rulings. A **main decision** (`MD-0001`) groups the rulings that settle one matter under one short statement, in a roadmap subject (lane). Rulings are methodology decisions: the project's pages and `expnote decision list` never show them; the discussion pages and `discuss rulings` do.
+
+- **The statement is your summary, not the user's words.** Write it as a plain sentence that the member rulings support; never quote the user in it and never cite it as a basis. Pages label it "agent summary" until the user edits it in the Web UI ("your words"). A statement the user wrote can only be changed in the Web UI: `main edit --statement` and `main apply` refuse a different one (`MAIN_STATEMENT_USER_WORDS`; a batch then writes nothing), while its date, subject and members stay yours to edit.
+- **Date**: the day the matter was settled, normally the newest member ruling's date. **Subject**: an existing lane id (`roadmap --format json` → `subjects[].id`); add a lane with `roadmap apply` first if none fits.
+- **Members**: rulings in reading order (the one that frames the matter first). A ruling belongs to at most one main decision. Superseded or withdrawn rulings may stay in their group as history; a group whose rulings all ended shows as not in force. Grouping changes nothing in a ruling, its review state or the confirmation queue.
+- Group when a round closes, or when the user asks; leave a ruling ungrouped when no group fits.
+
+One-off commands (each a dry run without `--apply`): `main create --subject L2 --date 2026-12-02 --statement "..." -m TOY-DEC-0012 -m TOY-DEC-0013 --author <your model> --apply`, `main assign MD-0003 TOY-DEC-0015 --apply`, `main unassign TOY-DEC-0015 --apply`, `main reorder MD-0003 <all members in order> --apply`, `main edit MD-0003 --date 2026-12-03 --apply`, `main list [--topic T]`, `main show MD-0003`.
+
+For many rulings at once write a batch file, show the dry run to yourself, then apply it (`expnote discuss main apply groups.yaml --author <your model> --apply`). Illustrative file (ids are invented; use yours):
+
+```yaml
+main_decisions:
+  - subject: L1                      # new: no id
+    date: 2026-12-02
+    statement: "The goal is a complete archive under a fixed storage budget"
+    members: [TOY-DEC-0012, TOY-DEC-0014, "#181"]
+  - subject: L3
+    date: 2026-12-03
+    statement: "Quality checks use a held-out sample only"
+    members: ["#190", "#191"]
+  - id: MD-0002                      # existing: only the keys given change
+    date: 2026-12-01
+    members: ["#175", "#176"]        # replaces its member list, in this order
+unassign: ["#199"]                   # back to Ungrouped
+```
+
+A ruling listed under a different main decision moves there (the dry run lists it under `moved`). Errors: `MAIN_SUBJECT_UNKNOWN` (not a lane), `MAIN_NOT_METHODOLOGY` (an execution decision), `MAIN_MEMBER_TAKEN` (already grouped; unassign it or list it in a batch file).
+
+## `respond` file reference
+
+Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]` (`to`: `ANN-…` or `relayed[i]`), `questions [{at, exact, body}]`, `relayed [{quote, about, kind}]`, `decisions [...]`, `rulings [...]`, `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written`. In YAML, double-quoted strings treat backslashes as escapes (`"\times"` becomes a tab and `imes`): write LaTeX in single quotes or in a block scalar (`|`). `round.note` is the close note when `close: true`, otherwise the round's topic note.
+
+## Generated files (do not edit; rewritten after every write)
+
+`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`; project-wide `<root>/_expnote/ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md`; with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`.
+
+## Summary
+
+`expnote discuss summary template --apply` writes the editable template `discussion-summary.md` into the project's template folder (it shows up under "Project references" in the Web UI's template settings). Its `##` headings are the required sections, in order; write them in Chinese if the user does (`## 背景`, `## 目标`, …); numbering prefixes such as `1.` or `一、` are ignored when checking. Placeholders: `{{title}} {{model}} {{dispatcher}} {{date}} {{topic}} {{round}} {{reports}} {{decisions}}`.
+
+## Worked example (invented content)
+
+Topic `20261201_toy` was imported (one `by user:` comment, `ANN-0001`); the user has read summary 18 and typed `by user: why ok?` at the end of its line `Ok.`.
+
+```sh
+expnote discuss read --json
+# items: ANN-0001 (import, marked) and ANN-0002 "why ok?" (external_edit, marked, 18_summary.md line 10); cursor 2
+```
+
+The user says in the terminal: "never overwrite an archived response, that holds for every topic." You dispatch two reports (19, 19-1), scaffold and write the summary, and publish:
+
+```sh
+expnote discuss summary scaffold --title "Wave schedule" --model claude-opus --dispatcher main --write 20_summary.md
+expnote discuss publish reports/19_waves.md reports/19-1_followup.md 20_summary.md --apply
+```
+
+`round.yaml` (the `cursor` is the one your `read` returned):
+
+```yaml
+cursor: 2
+ack: upto
+relayed:
+  - quote: "never overwrite an archived response, that holds for every topic"
+replies:
+  - to: ANN-0001
+    status: answered
+    refs: ["19 §2"]
+    body: "The bound is derived in 19 §2."
+  - to: ANN-0002
+    status: answered
+    refs: ["20 §Results"]
+    body: "Because the bound in 19 §2 holds; see 20 §Results."
+rulings:
+  - title: "Never overwrite an archived response"
+    decided: "No archive in this project overwrites a stored response."
+    reason: "User constraint."
+    basis: relayed[0]
+    category: constraint
+    level: project
+decisions:
+  - question: "Wave interval for the next survey round?"
+    link: "20 §Results"
+    options:
+      - {label: "2 weeks", description: "matches report 19"}
+      - {label: "4 weeks", description: "safer for large panels", recommended: true}
+  - question: "Store timestamps with a time zone?"
+    options:
+      - {label: "Yes", description: "sortable"}
+      - {label: "No", description: "compact"}
+```
+
+```sh
+expnote discuss respond round.yaml --apply
+```
+
+Later the user answers `DQ-0001` in the Web UI and says "good, this round is done". `read` lists `answeredDecisions: [DQ-0001 …]` and a new cursor (here 4). `close.yaml`:
+
+```yaml
+cursor: 4
+ack: upto
+relayed:
+  - quote: "good, this round is done"
+rulings:
+  - decision: DQ-0001
+    title: "Wave schedule"
+    category: direction
+round:
+  close: true
+  basis: relayed[0]
+  note: "wave schedule settled"
+```
+
+```sh
+expnote discuss respond close.yaml --apply   # warns DECISIONS_CARRIED: DQ-0002 stays open
+expnote discuss consensus
+expnote discuss decision list --status all --format markdown
+expnote discuss roadmap apply roadmap.yaml --apply   # the file of section (g)
+expnote discuss roadmap
+```

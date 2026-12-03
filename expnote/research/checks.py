@@ -783,6 +783,11 @@ def _check_result(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
                     )
 
 
+def _discussion_ruling(row: Decision) -> bool:
+    """A methodology ruling (recorded through `expnote discuss`)."""
+    return row.domain == "methodology"
+
+
 def _check_stored_decision(
     snap: VaultSnapshot, row: Decision, sink: FindingSink
 ) -> None:
@@ -811,7 +816,9 @@ def _check_stored_decision(
                     f"confirmed decision needs `{key}`",
                     field=key,
                 )
-    if not row.legacy:
+    if not row.legacy and not _discussion_ruling(row):
+        # Discussion rulings are records of what the user ruled, not decision
+        # notes: they have no Rationale or Options sections to check.
         sections = (
             (profile.heading_decision_required[:1], row.decision_text),
             (profile.heading_decision_required[1:2], row.reason_text),
@@ -1280,7 +1287,11 @@ def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
         decision = snap.decisions[number]
         if plan_id and number not in detail:
             continue
-        if number >= strict_from and not decision.legacy:
+        if (
+            number >= strict_from
+            and not decision.legacy
+            and not _discussion_ruling(decision)
+        ):
             _check_prose(decision.where, decision.body_text, profile, sink)
     items = sorted(
         sink.items, key=lambda f: (LEVEL_RANK[f.level], f.code, f.where, f.message)

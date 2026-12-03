@@ -4775,7 +4775,7 @@ def test_guide_research_discussion_workflow_json_and_text():
 
     rules = " ".join(data["discussionRules"])
     for requirement in (
-        "at most one summary per round; none is required",
+        "a documents round has exactly one summary",
         "Sub-agents", "never ack", "publish --from", "user-origin basis",
     ):
         assert requirement in rules

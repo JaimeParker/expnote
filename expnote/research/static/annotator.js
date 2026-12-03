@@ -93,7 +93,12 @@ export function composerKey(e, save, cancel) {
 }
 export function authorLabel(author) {
   if(author.author_type==='agent')return `agent · ${author.author_model||'agent'}`;
-  if(author.origin==='external_edit')return '你·直接编辑';
+  if(author.origin==='external_edit'){
+    if(author.attribution==='marked')return '你·直接编辑 (by user 标记)';
+    if(author.attribution==='assumed'&&author.user_attributed==='mine')return '你·直接编辑 (你已确认是你的)';
+    if(author.attribution==='assumed')return '你·直接编辑 (未标记，推定为你)';
+    return '你·直接编辑';
+  }
   if(author.origin==='relayed')return `你·由 agent 转述${author.confirmation==='unconfirmed'?' (未确认)':''}`;
   return '你';
 }
@@ -331,6 +336,16 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           await reload();
         }, '已标记为非本人编辑'),
       }, '不是我的'));
+      if (ann.attribution === 'assumed' && ann.user_attributed !== 'mine') {
+        actions.append(h('button', {
+          type:'button',
+          class:'btn small',
+          onclick: () => act(async () => {
+            await write(`annotations/${ann.id}/attribute`, {mine:true});
+            await reload();
+          }, '已标记为本人编辑'),
+        }, '是我的'));
+      }
     }
     if (!readonly && ann.visibility === 'draft') {
       actions.append(

@@ -23,6 +23,13 @@
 - Mutating CLI commands should write audit events to the configured
   `events.jsonl`.
 - Keep run workspace state outside the research vault.
+- Agents that use `expnote discuss` follow
+  `docs/guides/discussion-agent-guide.md`; update it with the command surface.
+- A project's discussions may live outside the vault (`discuss root`); keep
+  every discussion path going through `document_dir(..., "discuss")`,
+  `file_key`/`file_path` and `vault_rel`, which know that root.
+- `expnote discuss promote --apply` is the user's act (interactive terminal or
+  Web UI only); agents never run it or work around that check.
 
 ## Testing
 

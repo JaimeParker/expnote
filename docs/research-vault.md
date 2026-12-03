@@ -831,6 +831,13 @@ links to Engineering decisions. Exact decision IDs open their original records.
 Use `decision list --scope engineering` or
 `plan bundle PLAN-001 --decision-scope engineering` for execution context.
 
+Every decision has a domain. Rulings recorded through `expnote discuss` are
+`methodology`; everything else is `execution`. The project pages, `decision list`,
+plan bundles, TODOs and decision-note checks show execution decisions only; the
+discussion pages show methodology rulings, grouped into main decisions
+(`expnote discuss main ...`). A methodology ruling's own link still opens it,
+labelled as a ruling with a link back to its topic. Numbers stay one sequence.
+
 An existing project with a combined SQLite store can preview
 `decision migrate-scopes --from-file manifest.json` and apply the same manifest
 with `--apply`. The manifest's `decisions` object maps each ID to its `version`

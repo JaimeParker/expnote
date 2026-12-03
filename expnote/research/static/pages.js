@@ -190,6 +190,36 @@ function plansPanel(ctx, plans, wanted) {
   );
 }
 
+// The latest state of the methodology discussions, one entry per topic. A server
+// that sends no `methodology` (older than this page) gets no section.
+function methodologyPanel(ctx, methodology) {
+  if (!methodology || !Array.isArray(methodology.topics)) return null;
+  const P = ctx.project;
+  const topics = methodology.topics;
+  const topicHref = (id) => `#/p/${encodeURIComponent(P)}/discuss/${encodeURIComponent(id)}`;
+  const entry = (t) =>
+    h(
+      "li",
+      { class: "method-topic" },
+      h("div", { class: "method-head" }, h("a", { class: "method-title", href: topicHref(t.id) }, t.title || t.id), h("span", { class: "muted small" }, t.openRound ? `round ${t.openRound} open` : "no open round")),
+      t.undecided || t.toConfirm
+        ? h("p", { class: "method-waiting small" }, "waiting for you: ", h("b", null, `${t.undecided || 0} undecided`), ", ", h("b", null, `${t.toConfirm || 0} to confirm`))
+        : h("p", { class: "muted small" }, "nothing waits for you"),
+      (t.latest || []).length
+        ? [
+            h("h3", { class: "method-sub" }, (t.latest || [])[0].kind === "main" ? "latest decisions" : "latest rulings"),
+            h("ul", { class: "method-latest" }, t.latest.map((x) => h("li", null, h("span", { class: "date" }, dayLabel(x.date)), " ", h("span", { class: "method-text" }, x.text)))),
+          ]
+        : h("p", { class: "muted small" }, "No decision yet."),
+      h("div", { class: "method-foot" }, h("a", { class: "btn small", href: topicHref(t.id) }, "Open discussion"), t.updated ? h("span", { class: "muted small" }, `updated ${dayLabel(t.updated)}`) : null),
+    );
+  return panel(
+    "Methodology",
+    topics.length ? h("ul", { class: "method-topics" }, topics.map(entry)) : emptyState("No discussion yet.", "Topics opened with `expnote discuss topic new` appear here."),
+    { count: plural(topics.length, "topic"), className: "methodology-panel" },
+  );
+}
+
 function feedPanel(ctx, decisions, total) {
   const P = ctx.project;
   const newest = decisions.slice(-15).reverse();
@@ -303,6 +333,7 @@ async function projectPage(ctx) {
   const agentTodos = todos.filter((t) => t.owner !== "user");
   const waiting = waitingPanel(ctx, data, userTodos, todosBody.data.manual);
   const planPanel = plansPanel(ctx, plans, wanted);
+  const methodology = methodologyPanel(ctx, data.methodology);
   const feed = feedPanel(ctx, decisions, data.decisions.total);
   const runs = runsPanel(ctx, data);
   const queue = queuePanel(ctx, data, agentTodos);
@@ -326,12 +357,12 @@ async function projectPage(ctx) {
     if (layout === "default") {
       grid.setAttribute("class", "overview-grid");
       left.append(waiting, queue);
-      center.append(planPanel, runs);
+      center.append(...[planPanel, methodology, runs].filter(Boolean));
       right.append(feed);
       grid.replaceChildren(left, lanes, center, right);
     } else {
       grid.setAttribute("class", "overview-sections");
-      primary.append(waiting, planPanel, feed);
+      primary.append(...[waiting, planPanel, methodology, feed].filter(Boolean));
       secondary.append(runs, queue);
       grid.replaceChildren(primary, lanes, secondary);
     }

@@ -180,6 +180,7 @@ def decision_from_row(row: dict) -> Decision:
         version=row["version"],
         scope=row.get("scope"),
         recorded_via=row["source"],
+        domain=row.get("domain") or "execution",
     )
 
 

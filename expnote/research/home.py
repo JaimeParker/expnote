@@ -70,7 +70,10 @@ def _decisions_awaiting(view: ProjectView) -> dict:
     keep = ("id", "number", "date", "layer", "title", "plans", "path")
     return {
         "awaiting": [{k: row[k] for k in keep} for row in proposed],
-        "total": sum(d.scope != ENGINEERING for d in view.snapshot.decisions.values()),
+        "total": sum(
+            d.scope != ENGINEERING and d.domain != "methodology"
+            for d in view.snapshot.decisions.values()
+        ),
     }
 
 

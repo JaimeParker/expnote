@@ -22,17 +22,31 @@ RESEARCH_GUIDE = {
     "topic": "research",
     "discussionRules": [
         "Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.",
-        "Topic → Round (terminal | documents) → Document; "
-        "at most one summary per round; none is required.",
+        "Full agent guide: docs/guides/discussion-agent-guide.md.",
+        "Topic → Round (terminal | documents) → Document; a documents round has "
+        "exactly one summary (revise it with publish --from: a new version); "
+        "a terminal round has none.",
         "Documents loop: discuss read --json → discuss publish <paths...> --apply "
-        "→ discuss respond <file|-> --apply → discuss ack --upto <cursor> --apply.",
-        "Terminal loop: discuss read --json → optional discuss find → "
-        "discuss respond - --apply with round: {mode: terminal, close: true} "
-        "and ack: upto; zero documents are allowed.",
+        "→ discuss respond <file> --apply (with cursor and ack: upto).",
+        "Terminal loop: discuss read --json → discuss respond <file> --apply.",
+        "Only the user closes a round: in the Web UI, or respond round: {close: "
+        "true, basis: \"relayed[0]\"} with the user's words relayed in the same file.",
+        "Questions the user must decide: ask in the terminal when the user can "
+        "answer now (then record it: respond.decisions with answer.quote); register "
+        "them (respond.decisions) when the answer needs material not read yet.",
+        "Rulings carry a category (constraint, definition, direction, "
+        "rejected-route, process) and a level (topic or project); relayed ones "
+        "take effect at once and show relayed-unreviewed until the user reviews.",
+        "Rulings are methodology decisions: discussion pages only, never in "
+        "decision list or the project pages. Group them into main decisions "
+        "(discuss main create|apply, one statement per matter, in a roadmap "
+        "lane); the statement is your summary, never the user's words.",
         "Sub-agents run discuss read (read-only) and never ack; "
         "the main reader acknowledges only processed feedback.",
         "Never write in place into an already tracked file: use publish --from "
-        "for rewrites; direct disk edits are ingested as user feedback.",
+        "for a new version, publish --append for a correction note, respond.replies "
+        "for answers; direct disk edits are ingested as user feedback (marked by "
+        "'by user:' or assumed).",
         "Record terminal user words verbatim with discuss relay --quote ... "
         "--apply or respond.relayed; relayed records await user confirmation.",
         "Agents cannot settle/dismiss without a user-origin basis; rulings "
@@ -152,7 +166,8 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote discuss respond - --apply",
                 "Terminal alternative after read (and optional find): stdin YAML "
-                "round: {mode: terminal, close: true} and ack: upto.",
+                "with replies, relayed words and ack: upto; close only with "
+                "round: {close: true, basis: 'relayed[0]'}.",
             ),
             _step(
                 'expnote discuss relay --quote "<USER_WORDS>" --apply',
@@ -177,7 +192,8 @@ RESEARCH_GUIDE = {
             ),
             _step(
                 "expnote discuss round open --mode documents --apply",
-                "Optional opening; round close --apply closes without a response.",
+                "Optional opening (--note); round close --quote '<USER_WORDS>' "
+                "--apply closes on the user's words.",
             ),
             _step(
                 "expnote discuss import ./external-notes --topic imported --apply",
@@ -187,6 +203,23 @@ RESEARCH_GUIDE = {
                 "expnote discuss export --topic warmup-method --dest ./external-export "
                 "--include-annotations --include-revisions --apply",
                 "Round-trip topic files with optional feedback and snapshots.",
+            ),
+            _step(
+                "expnote discuss decision list --json",
+                "Open decisions by round; add/answer/withdraw/rule manage them.",
+            ),
+            _step(
+                "expnote discuss consensus",
+                "The consensus record (rulings in force by category, history).",
+            ),
+            _step(
+                "expnote discuss roadmap",
+                "Subject lanes with dated steps; roadmap apply <file> edits it.",
+            ),
+            _step(
+                "expnote discuss summary scaffold --write <NN_summary.md>",
+                "Paper-style outline with the round's reports under Materials; "
+                "summary check reports missing or out-of-order sections.",
             ),
         ],
         "first time (set up a vault project)": [

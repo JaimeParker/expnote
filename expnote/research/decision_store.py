@@ -32,6 +32,11 @@ TABLES = {
     ENGINEERING: ("engineering_decisions", "engineering_decision_events"),
 }
 STORE_FILE = "decisions.sqlite"
+# What a decision is about. Rulings recorded through `expnote discuss` are
+# methodology; every other decision (plans, results, engineering) is execution.
+EXECUTION = "execution"
+METHODOLOGY = "methodology"
+DOMAINS = (EXECUTION, METHODOLOGY)
 BUSY_TIMEOUT_SECONDS = 15
 CONFIRMERS = ("user", "agent-for-user", "agent", "legacy")
 SOURCES = ("migrated", "cli", "chat", "gui")
@@ -80,6 +85,7 @@ COLUMNS = (
     "created_at",
     "updated_at",
     "version",
+    "domain",
 )
 EVENT_COLUMNS = ("seq", "number", "at", "actor", "action", "before", "after")
 
@@ -115,7 +121,9 @@ CREATE TABLE {decisions}(
     source TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    version INTEGER NOT NULL
+    version INTEGER NOT NULL,
+    domain TEXT NOT NULL DEFAULT 'execution'
+        CHECK(domain IN ('execution', 'methodology'))
 );
 """,
         f"""
@@ -154,6 +162,11 @@ _INIT = ("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);", *_schema(RESEAR
 SCHEMA_SQL = "\n".join(_INIT)
 
 
+def _title_from(text: str) -> str:
+    first = " ".join(str(text).strip().splitlines()[0].split()) if text.strip() else ""
+    return first if len(first) <= 80 else first[:79] + "\u2026"
+
+
 def store_path(project_id: str) -> Path:
     return project_state_dir(project_id) / STORE_FILE
 
@@ -185,6 +198,140 @@ def _dump(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def legacy_ruling_targets(targets) -> bool:
+    """The rule used before decisions had a domain: it targets a topic or the project.
+
+    Only the domain backfill reads it (`backfill_domain`).
+    """
+    return any(
+        str(t).strip("[]").startswith(("topic:", "round:"))
+        or str(t).strip("[]") == "project"
+        for t in targets
+    )
+
+
+def referenced_rulings(state_dir: Path) -> set[tuple[str, int]]:
+    """(scope, number) of every decision the discussion store records as a ruling.
+
+    Read-only; an absent or unreadable discussion store references nothing.
+    """
+    path = state_dir / "annotations.sqlite"
+    if not path.is_file():
+        return set()
+    try:
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ruling_meta'"
+            ).fetchone():
+                return set()
+            return {
+                (str(scope), int(number))
+                for scope, number in conn.execute(
+                    "SELECT decision_scope, decision_number FROM ruling_meta"
+                )
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return set()
+
+
+def backfill_domain(row: dict, scope: str, referenced: set[tuple[str, int]]) -> str:
+    """The domain of a decision stored before decisions had one.
+
+    Methodology when the discussion store references it as a ruling; else, for
+    a research decision, when it targets a topic, a round or the project (the
+    earlier rule); else execution.
+    """
+    if (scope, int(row["number"])) in referenced:
+        return METHODOLOGY
+    if scope == RESEARCH and legacy_ruling_targets(row.get("targets") or []):
+        return METHODOLOGY
+    return EXECUTION
+
+
+def _has_domain(conn: sqlite3.Connection) -> bool:
+    return any(
+        r[1] == "domain" for r in conn.execute("PRAGMA table_info(decisions)")
+    )
+
+
+def _free_backup(path: Path, schema: str) -> Path:
+    candidate = Path(f"{path}.v{schema}.bak")
+    n = 1
+    while candidate.exists():
+        candidate = Path(f"{path}.v{schema}.bak.{n}")
+        n += 1
+    return candidate
+
+
+def _migrate_domain(store: DecisionStore) -> Path | None:
+    """Add the `domain` column to every decision table and backfill it.
+
+    Additive and idempotent: a store that has the column is left alone. The
+    store is copied to `decisions.sqlite.v<schema>.bak` first.
+    """
+    conn = store.conn
+    if _has_domain(conn):
+        return None
+    schema = store.meta_get("schema") or str(STORE_SCHEMA)
+    backup_path = _free_backup(store.path, schema)
+    backup = sqlite3.connect(backup_path)
+    try:
+        conn.backup(backup)
+        backup.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        backup.close()
+    referenced = referenced_rulings(store.path.parent)
+    with store.transaction():
+        if _has_domain(conn):
+            return None
+        for scope in store._scopes(None):
+            table = TABLES[scope][0]
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN domain TEXT NOT NULL "
+                "DEFAULT 'execution' CHECK(domain IN ('execution', 'methodology'))"
+            )
+            for row in conn.execute(f"SELECT number, targets FROM {table}").fetchall():
+                record = {"number": row[0], "targets": json.loads(row[1])}
+                if backfill_domain(record, scope, referenced) == METHODOLOGY:
+                    conn.execute(
+                        f"UPDATE {table} SET domain=? WHERE number=?",
+                        (METHODOLOGY, row[0]),
+                    )
+        store.meta_set("domain_backup", str(backup_path))
+    try:
+        from expnote.research.annotation_store import MIGRATION_NOTICES
+
+        MIGRATION_NOTICES.append(
+            {
+                "code": "STORE_MIGRATED",
+                "message": (
+                    "decision store: every decision now has a domain "
+                    f"(execution or methodology); backup written to {backup_path}"
+                ),
+            }
+        )
+    except ImportError:  # pragma: no cover - the module is part of the package
+        pass
+    return backup_path
+
+
+def ensure_domain(project_id: str) -> None:
+    """Run the domain migration on an existing store that has not had it."""
+    path = store_path(project_id)
+    if not path.is_file():
+        return
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        done = not _has_schema(conn) or _has_domain(conn)
+    finally:
+        conn.close()
+    if not done:
+        DecisionStore.open(project_id).close()
+
+
 def _maybe_recover_two_store(state_dir: Path) -> None:
     if (state_dir / ".two_store_pending.json").is_file():
         from expnote.research.annotation_store import recover_two_store
@@ -205,6 +352,10 @@ def read_store(project_id: str) -> Iterator[DecisionStore | None]:
         conn.row_factory = sqlite3.Row
         with DecisionStore(conn, path) as store:
             conn.execute("BEGIN")
+            if not _has_domain(conn):
+                # Not migrated yet (it is on the first write open): derive the
+                # domain the migration would store, without writing.
+                store.derived_domains = referenced_rulings(path.parent)
             yield store
     except sqlite3.Error as error:
         raise _unreadable(path, error) from None
@@ -276,6 +427,8 @@ class DecisionStore:
     def __init__(self, conn: sqlite3.Connection, path: Path):
         self.conn = conn
         self.path = path
+        # Set on a read of a store that has no domain column yet.
+        self.derived_domains: set[tuple[str, int]] | None = None
 
     @classmethod
     def open(cls, project_id: str, *, separated: bool = False) -> DecisionStore:
@@ -285,14 +438,15 @@ class DecisionStore:
         conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
         conn.row_factory = sqlite3.Row
         store = cls(conn, path)
-        if not _has_schema(conn):
-            try:
+        try:
+            if not _has_schema(conn):
                 with store.transaction():
                     if not _has_schema(conn):
                         store._initialize(project_id, separated)
-            except BaseException:
-                store.close()
-                raise
+            _migrate_domain(store)
+        except BaseException:
+            store.close()
+            raise
         return store
 
     @classmethod
@@ -383,13 +537,19 @@ class DecisionStore:
                 f"SELECT * FROM {decisions} WHERE number=?", (number,)
             ).fetchone()
             if row is not None:
-                return _row_dict(row) | ({"scope": scope} if self.separated else {})
+                out = self._domain(_row_dict(row), scope)
+                return out | ({"scope": scope} if self.separated else {})
         return None
+
+    def _domain(self, row: dict, scope: str) -> dict:
+        if "domain" not in row:
+            row["domain"] = backfill_domain(row, scope, self.derived_domains or set())
+        return row
 
     def rows(self, scope: str | None = None) -> list[dict]:
         separated = self.separated
         rows = [
-            _row_dict(row) | ({"scope": key} if separated else {})
+            self._domain(_row_dict(row), key) | ({"scope": key} if separated else {})
             for key in self._scopes(scope)
             for row in self.conn.execute(f"SELECT * FROM {TABLES[key][0]}")
         ]
@@ -618,6 +778,7 @@ class DecisionStore:
             "created_at": at,
             "updated_at": at,
             "version": 1,
+            "domain": EXECUTION,
             **record,
             "status": status,
         }
@@ -726,8 +887,12 @@ class DecisionStore:
         prefix: str,
         actor: str,
         at: str | None = None,
+        title: str | None = None,
     ) -> dict:
-        """Supersede an agent-recorded Decision with the user's corrected wording."""
+        """Supersede an agent-recorded Decision with the user's corrected wording.
+
+        The title follows the corrected text unless one is given.
+        """
         at = at or now_iso()
         row = self.get(number)
         if row is None:
@@ -746,7 +911,7 @@ class DecisionStore:
             dict(
                 number=new_number,
                 id=decision_id(new_prefix, new_number),
-                title=row["title"],
+                title=title or _title_from(replacement),
                 date=at[:10],
                 layer=row["layer"],
                 decided=replacement,
@@ -756,6 +921,130 @@ class DecisionStore:
                 supersedes=[number],
                 source="gui",
                 scope=scope,
+                domain=row.get("domain", EXECUTION),
+                status="confirmed",
+                confirmed_by="user",
+                confirmed_on=at[:10],
+            ),
+            actor=actor,
+            at=at,
+        )
+
+    def mark_user_reviewed(
+        self, number: int, *, actor: str, at: str | None = None
+    ) -> dict:
+        """The user reviewed an agent-recorded ruling: confirmed_by becomes user.
+
+        The relayed quote stays in `authorization`; the event keeps the change.
+        """
+        at = at or now_iso()
+        row = self.get(number)
+        if row is None:
+            raise _not_found(number)
+        if row["status"] != "confirmed" or row.get("confirmed_by") != "agent-for-user":
+            raise ResearchError(
+                "CONFLICT",
+                f"decision #{number} is not an unreviewed agent-recorded ruling "
+                f"(status={row['status']}, confirmed_by={row.get('confirmed_by')})",
+                exit_code=5,
+            )
+        scope = row.get("scope", RESEARCH)
+        decisions, _ = TABLES[scope]
+        self.conn.execute(
+            f"UPDATE {decisions} SET confirmed_by='user', updated_at=?, "
+            "version=version+1 WHERE number=? AND version=?",
+            (at, number, row["version"]),
+        )
+        self._add_event(
+            number,
+            at,
+            actor,
+            "review",
+            {"confirmed_by": "agent-for-user", "version": row["version"]},
+            {"confirmed_by": "user", "version": row["version"] + 1},
+            scope=scope,
+        )
+        return self.get(number) or {}
+
+    def reinstate(
+        self,
+        number: int,
+        *,
+        prefix: str,
+        actor: str,
+        reason: str,
+        at: str | None = None,
+    ) -> dict:
+        """Put a superseded ruling back in force as a user-confirmed copy."""
+        at = at or now_iso()
+        row = self.get(number)
+        if row is None:
+            raise _not_found(number)
+        scope = row.get("scope", RESEARCH)
+        new_number = self.max_number() + 1
+        new_prefix = "ED" if scope == ENGINEERING else prefix
+        return self.insert(
+            dict(
+                number=new_number,
+                id=decision_id(new_prefix, new_number),
+                title=row["title"],
+                date=at[:10],
+                layer=row["layer"],
+                decided=row["decided"],
+                reason=reason,
+                plans=list(row.get("plans", [])),
+                targets=list(row.get("targets", [])),
+                supersedes=[],
+                source="gui",
+                scope=scope,
+                domain=row.get("domain", EXECUTION),
+                status="confirmed",
+                confirmed_by="user",
+                confirmed_on=at[:10],
+            ),
+            actor=actor,
+            at=at,
+        )
+
+    def withdraw_ruling(
+        self,
+        number: int,
+        *,
+        prefix: str,
+        actor: str,
+        reason: str = "",
+        at: str | None = None,
+    ) -> dict:
+        """The user rejects a ruling: a user-confirmed withdrawal supersedes it."""
+        at = at or now_iso()
+        row = self.get(number)
+        if row is None:
+            raise _not_found(number)
+        if row["status"] != "confirmed":
+            raise ResearchError(
+                "CONFLICT",
+                f"decision #{number} is {row['status']}; only a ruling in force "
+                "can be withdrawn",
+                exit_code=5,
+            )
+        scope = row.get("scope", RESEARCH)
+        new_number = self.max_number() + 1
+        new_prefix = "ED" if scope == ENGINEERING else prefix
+        return self.insert(
+            dict(
+                number=new_number,
+                id=decision_id(new_prefix, new_number),
+                title=f"Withdrawn: {row['title']}",
+                date=at[:10],
+                layer=row["layer"],
+                decided=f"{row['id']} is withdrawn by the user and no longer in force.",
+                reason=reason.strip() or f"User rejected {row['id']}",
+                plans=list(row.get("plans", [])),
+                targets=list(row.get("targets", [])),
+                supersedes=[number],
+                source="gui",
+                scope=scope,
+                domain=row.get("domain", EXECUTION),
                 status="confirmed",
                 confirmed_by="user",
                 confirmed_on=at[:10],
@@ -782,7 +1071,13 @@ class DecisionStore:
             )
         self.conn.execute(f"DELETE FROM {history}")
         self.conn.execute(f"DELETE FROM {decisions}")
+        referenced = None
         for row in rows:
+            if row.get("domain") is None:
+                # An export written before decisions had a domain.
+                if referenced is None:
+                    referenced = referenced_rulings(self.path.parent)
+                row = dict(row, domain=backfill_domain(row, table_scope, referenced))
             self._write_row(row, table_scope)
         for event in events:
             self.conn.execute(

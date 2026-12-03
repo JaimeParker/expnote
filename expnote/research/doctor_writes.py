@@ -49,10 +49,19 @@ def run_doctor_writes(
     data: dict = {}
     exit_code = 0
     stale = stale_temp_files(root, context.profile.skip_dirs)
+    external = context.resolved.discussions_dir
+    if external is not None and external.is_dir():
+        # The external discussions root is cleaned like the vault.
+        stale += stale_temp_files(external)
     if apply or stale:
         removed = delete_paths(ctx, stale, command="doctor") if apply else []
         data["staleTemps"] = {
-            "found": [str(p.relative_to(root).as_posix()) for p in stale],
+            "found": [
+                p.relative_to(root).as_posix()
+                if p.is_relative_to(root)
+                else context.resolved.logical_path(p)
+                for p in stale
+            ],
             "removed": removed,
             "applied": apply,
         }

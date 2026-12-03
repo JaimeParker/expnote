@@ -117,6 +117,9 @@ def parse_export(data: bytes) -> dict[str, list[dict]]:
 
 def plan_export(store, ctx, target, *, force=False):
     data = export_bytes(store)
+    # Nothing to back up before the first topic exists: no file is created.
+    if not store.rows("discussion_topics") and not target.exists():
+        return ExportPlan(None, data, sha256_bytes(data), None)
     change = plan_owned_file(ctx, target, data, "annotations-export")
     problem = None
     if change is not None and change.before_sha256 is not None and not force:
@@ -210,6 +213,10 @@ def _upgrade_records(records):
         SCHEMA_V1_SQL,
         _migrate_v1_to_v2,
         _migrate_v2_to_v3,
+        _migrate_v3_to_v4,
+        _migrate_v4_to_v5,
+        _migrate_v5_to_v6,
+        _migrate_v6_to_v7,
     )
 
     with AnnotationStore(
@@ -227,4 +234,8 @@ def _upgrade_records(records):
                 )
         _migrate_v1_to_v2(legacy)
         _migrate_v2_to_v3(legacy)
+        _migrate_v3_to_v4(legacy)
+        _migrate_v4_to_v5(legacy)
+        _migrate_v5_to_v6(legacy)
+        _migrate_v6_to_v7(legacy)
         return {t: legacy.rows(t) for t in TABLES}

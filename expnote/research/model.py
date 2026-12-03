@@ -167,6 +167,7 @@ class Decision:
     version: int = 0
     scope: str | None = None
     recorded_via: str = ""  # store rows: migrated | cli | chat | gui
+    domain: str = "execution"  # execution | methodology (discussion rulings)
 
     @property
     def body_text(self) -> str:

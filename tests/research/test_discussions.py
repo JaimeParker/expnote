@@ -348,8 +348,11 @@ def test_import_commit_failure_removes_files_and_rows(tmp_path, monkeypatch):
             raise OSError("simulated commit failure")
 
     monkeypatch.setattr(AnnotationStore, "transaction", fail_commit)
-    # Invoke the command callback so the injected I/O error propagates to the test.
-    with pytest.raises(OSError, match="commit failure"):
+    # Invoke the command callback: the injected I/O error ends as the coded
+    # IO_ERROR exit (6), after the rollback below.
+    import typer
+
+    with pytest.raises(typer.Exit) as exited:
         import_docs(
             source_path=str(source),
             source=None,
@@ -360,6 +363,7 @@ def test_import_commit_failure_removes_files_and_rows(tmp_path, monkeypatch):
             as_json=True,
             apply=True,
         )
+    assert exited.value.exit_code == 6
     context = open_project("off2on")
     assert not (
         document_dir(context.resolved, context.profile, "discuss") / "failure"

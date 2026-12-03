@@ -4,15 +4,15 @@ Status: DRAFT r1, requirements and evidence only. No design, no code. For the ag
 Date: 2026-12-02. Author: Claude Sonnet 5.5 (`claude-sonnet-5-5`), subagent dispatched by the main session at the user's request.
 Notation: **[FACT]** read in a file or run output (source given); **[OBSERVED]** seen in the repo state on 2026-12-02; **[NOT VERIFIED]** not checked or not found; **[PROPOSAL]** a requirement written by me, not yet confirmed by the user.
 
-## 0. The user's request (verbatim, Chinese)
+## 0. The request (paraphrased)
 
-> 另外一个分支功能，我希望expnote能够支持这种迭代讨论+批注反馈的形式，并且要求批注反馈对user友好易操作的同时也对agent的读取友好，我建议可以参考t3code的做法。你可以将我们现在的流程和推进过程中不方便的地方（比如每次还要git diff和commit才能保留原版本，并且用户通过git修改反馈才能看出来哪部分是自己新增的；其实t3code的批注能力对用户就很友好）写一下，后续我会交给expnote的负责agent进行开发。
+> A side feature: expnote should support iterative discussion with annotation feedback. Annotating must be easy for the user and easy for an agent to read; t3code is a suggested reference. Write down what is inconvenient in the current flow and progress (for example: every round needs `git diff` and a commit to keep the original version, and the user must change files through git before the added parts can be seen; annotation in t3code is friendly to the user). The expnote agent will develop it later.
 
 This is a side feature. Goal: expnote supports "iterative discussion + annotation feedback"; annotation is easy for the user to make and easy for an agent to read.
 
 ## 1. The current workflow
 
-Lives in `/home/jaimeparker/Projects/rl-garden-research` (branch `theory`, markdown only). Rulebook: its `CLAUDE.md`, section "Output conventions" [FACT]:
+Lives in a private, markdown-only repository (one branch of it). Its rulebook, section "Output conventions" [FACT]:
 
 - one dated folder per discussion (`discussion/<YYYYMMDD>_<topic>`), files numbered;
 - sub-agent research documents go in `reports/` inside the round folder; each round ends with exactly ONE summary document at the top of the folder that answers the user's previous annotations by topic and quotes each annotation verbatim; no separate reply document;
@@ -27,20 +27,20 @@ One round, as it runs today:
 3. The user reads the summary (rendered, with LaTeX and tables) and annotates the raw markdown file: paragraphs starting `by user:` under the passage concerned; in the previous round also free sentences typed into the middle of a paragraph or into table cells, with no marker.
 4. The agent runs `git diff`, tells the user in the terminal how it reads each annotation and what it plans to research; the user approves in the terminal; sub-agents are dispatched; back to 1.
 
-Real folder: `discussion/gradient_trust_discussion_20261201/` [OBSERVED]: `01_...md`, `02_item1_recap_and_status.md`, `03_summary_reply_to_annotations_on_02.md`, `reports/04..06` committed, `reports/09_...md` untracked (written by a sub-agent of the main session for the round in progress; reports 07 and 08 of the same round were still being written).
+Example folder: one dated discussion folder of that repository [OBSERVED]: `01_...md`, `02_recap.md`, `03_summary_reply_to_02.md`, `reports/04..06` committed, `reports/09_...md` untracked (written by a sub-agent of the main session for the round in progress; reports 07 and 08 of the same round were still being written).
 
 ## 2. What is inconvenient, with evidence
 
 Each item: the problem, then what was observed.
 
-1. **A commit is needed to keep a baseline.** To make later additions visible the user must commit the agent's documents first. [OBSERVED] `git log`: `9418ef2 need merge: 1201 02 item1 round1`; reflog shows a second commit `434a71f need merge: 1201 03~07 item1` that was undone with `reset: moving to HEAD~1` when documents were restructured (reflog entry `HEAD@{1}`). The old documents of that undone commit survive only as an unreachable commit.
-2. **"What did the user write" is only inferable from `git diff`, and the state is fragile.** [OBSERVED] On 2026-12-02 the user's `by user:` annotations on `03_...md` and the annotations on `02_...md` are already inside commit `521136d "1202 03 item1"`, so `git diff` and `git diff --cached` are now empty; only the commit diff still separates them, and only for 02 (`git show HEAD -- .../02_item1_recap_and_status.md`). After one more commit, nothing in the file tells agent text from user text except the hand-typed `by user:`.
-3. **Unmarked annotations.** [OBSERVED] In `02_...md` the user's additions are plain bullets and sentences (e.g. "整体上，我认为这条线走不通，不能用一个策略去在环境里推演直到结束。", "这一段的逻辑我是认可的，就是SAC的内容，但我没明白这一点和不确定性有什么关系。"), appended inside the agent's own sentences in a table cell ("...不能按照此方法进行|"). Without the diff they are indistinguishable from agent text.
-4. **`git diff` mixes annotations with unrelated edits.** [OBSERVED] Commit `521136d` carries the user's rule edits to `CLAUDE.md` in the same diff as the annotations on 02.
+1. **A commit is needed to keep a baseline.** To make later additions visible the user must commit the agent's documents first. [OBSERVED] `git log` shows a commit made only for this purpose; the reflog shows a second one that was undone (`reset: moving to HEAD~1`) when documents were restructured. The old documents of that undone commit survive only as an unreachable commit.
+2. **"What did the user write" is only inferable from `git diff`, and the state is fragile.** [OBSERVED] On 2026-12-02 the user's `by user:` annotations on two documents were already inside one commit, so `git diff` and `git diff --cached` were empty; only the commit diff still separates them, and only for one of the two documents. After one more commit, nothing in the file tells agent text from user text except the hand-typed `by user:`.
+3. **Unmarked annotations.** [OBSERVED] In one document the user's additions are plain bullets and sentences (free remarks in Chinese), some appended inside the agent's own sentences in a table cell, one ending a cell without the closing `|`. Without the diff they are indistinguishable from agent text.
+4. **`git diff` mixes annotations with unrelated edits.** [OBSERVED] One commit carries the user's edits to the rulebook file in the same diff as the annotations on a document.
 5. **Anchoring is positional only.** An annotation is "the paragraph after this one" or text typed into the middle of a line. It cannot name one sentence, one table cell or one formula. Table cells are awkward: [OBSERVED] two user remarks sit at the end of table rows of 02 (§3 table), where a missing `|` breaks the row.
 6. **No thread.** The agent's answer to an annotation lands in the NEXT document. [OBSERVED] the answer to the annotation in 02 §4.2 is in 03 §2, and the user's next annotation on it is again in 03; one topic runs 02 -> 03 -> next summary.
 7. **No per-annotation status.** Nothing says open / answered / needs research / settled. The agent builds the table "annotation -> section" by hand each round to prove nothing was skipped (03 ends with such a table).
-8. **Agent questions to the user are untracked.** [OBSERVED] `03_...md` line 35 ("如果你的意思是仿真验证里也不用，请批注") and line 134 ("理解不对请批注") ask for annotations; no mechanism records whether they were answered. In the 03 annotations I could find no answer to either.
+8. **Agent questions to the user are untracked.** [OBSERVED] One document asks twice for an annotation ("if you mean X, please annotate", line 35; "if I misread, please annotate", line 134); no mechanism records whether they were answered. In the following annotations I could find no answer to either.
 9. **Verbatim quoting is manual.** Quotes are copied from the diff by hand. [OBSERVED earlier in this round] a quote once drifted between straight and curly quotation marks.
 10. **Rulings are hand-carried.** User rulings made through annotations are copied into a separate decided record and a handover file by hand. A misattribution (a proposal recorded as the user's when it was the assistant's) was found later [reported by the main session; not re-verified by me].
 11. **Old versions need a commit.** Merging two documents into one: the old ones survive only in the undone commit (item 1), and a research report still cites sections of the deleted document [reported by the main session; not re-verified].
@@ -54,7 +54,7 @@ Each item: the problem, then what was observed.
 ### 3.1 What it is
 
 - T3 Code, repository `pingdotgg/t3code`: "The open-source control plane for coding agents"; runs Claude Code, Codex, Cursor on the user's machine behind one interface (desktop, web, phone); each thread can use its own git worktree. Source: https://github.com/pingdotgg/t3code (fetched 2026-12-02) [FACT]. The README page does not describe any annotation feature [FACT: fetch result said so].
-- It is installed on this machine: `~/.t3/wsl-runtime/sha256-8281.../` holds the `t3` binary and the web client bundle `client/assets/*.js` (minified). I read the bundle, not source code. All claims in 3.2 come from that bundle and are [FACT: local bundle] unless marked. I did not find a documentation page for the feature; a web search for "t3code diff comments review annotations" returned nothing about it, and a blog on a T3 Code review workflow (https://flaviocopes.com/t3-code-after-alpha.md) says feedback goes as thread messages and does not mention inline comments [FACT]. So the behaviour below is read from the shipped client, not from documentation.
+- It is installed on this machine: a local runtime directory holds the `t3` binary and the web client bundle `client/assets/*.js` (minified). I read the bundle, not source code. All claims in 3.2 come from that bundle and are [FACT: local bundle] unless marked. I did not find a documentation page for the feature; a web search for "t3code diff comments review annotations" returned nothing about it, and a blog on a T3 Code review workflow (https://flaviocopes.com/t3-code-after-alpha.md) says feedback goes as thread messages and does not mention inline comments [FACT]. So the behaviour below is read from the shipped client, not from documentation.
 - I did not run the application, so how it LOOKS and feels is inferred from UI strings and class names, not seen.
 
 ### 3.2 The annotation features found in the bundle
@@ -133,7 +133,7 @@ Interface consistent with expnote's existing agent interface: CLI, `--json`, det
 
 - Q1. Which t3code feature do you mean: (a) comments on diff lines / file ranges, (b) comment on selected text of an agent reply, or (c) annotation of a rendered preview? Have you used a specific version? (I read the bundle installed here; no public documentation found.)
 - Q2. Where should annotations be made: on the rendered Web UI page only, or also from Obsidian / the terminal? Is Web UI-only acceptable if plain files stay readable?
-- Q3. Should discussion rounds live inside the research vault (as notes), inside expnote `doc` records, or stay in the separate `rl-garden-research` git repo with expnote reading them? This decides what annotations attach to.
+- Q3. Should discussion rounds live inside the research vault (as notes), inside expnote `doc` records, or stay in the separate `<private docs repo>` git repo with expnote reading them? This decides what annotations attach to.
 - Q4. Should an annotation be sent to the agent immediately, or collected as a draft and sent together (as t3code does), with an explicit "send round to agent" action?
 - Q5. May an agent mark a statement "settled", or only you (this document assumes only you)?
 - Q6. Anchor drift: when the agent rewrites a paragraph under your annotation, should the annotation stay on the old text (orphaned, readable), or follow the nearest match?

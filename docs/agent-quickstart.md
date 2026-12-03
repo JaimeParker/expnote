@@ -15,6 +15,11 @@ Without installation, use:
 PYTHONPATH=. python -m expnote.cli guide agent --json
 ```
 
+Agents that run methodology discussions with the user (`expnote discuss`) follow
+[`docs/guides/discussion-agent-guide.md`](guides/discussion-agent-guide.md).
+Discussion topic folders live under the project (`discussions/`) unless the
+project sets an external root with `expnote discuss root --set <dir> --apply`.
+
 ## Core Rules
 
 - SQLite is the source of truth.

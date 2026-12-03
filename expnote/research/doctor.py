@@ -380,6 +380,16 @@ def _todo_store_checks(context: ProjectContext) -> list[Check]:
     return [Check("todo-store", "warn", f"{code}: {message}", remediation)]
 
 
+def _external_stale_temps(context: ProjectContext) -> list[str]:
+    """Stale temp files in the project's external discussions root, if any."""
+    from expnote.research.writeback import stale_temp_files
+
+    root = context.resolved.discussions_dir
+    if root is None or not root.is_dir():
+        return []
+    return [context.resolved.logical_path(p) for p in stale_temp_files(root)]
+
+
 def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
     profile = context.profile
     prefix = project_rel(context)
@@ -437,7 +447,8 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
                 if TEMP_NAME.match(r["rel"].rsplit("/", 1)[-1])
                 and "/expnote-probe/" not in "/" + r["rel"]
                 and now_ns - r["mtime_ns"] > STALE_TEMP_SECONDS * 1e9
-            ],
+            ]
+            + _external_stale_temps(context),
             "no stale expnote temp files",
             "stale expnote temp file(s) older than 1 hour",
             "delete them (a crashed write left them behind)",

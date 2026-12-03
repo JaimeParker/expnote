@@ -25,6 +25,7 @@ def test_author_blocks():
             author_status="done",
             title="Title",
             seq=7,
+            sub_seq=0,
             slug="gamma",
         )
 
@@ -43,7 +44,8 @@ def test_terminal_relay_and_respond(tmp_path):
     assert ann["origin"] == "relayed"
     payload = tmp_path / "respond.yaml"
     payload.write_text(
-        f"round: {{close: true}}\ncursor: {ann['user_rev']}\nreplies:\n  - to: "
+        f"round: {{close: true, basis: {ann['id']}}}\ncursor: {ann['user_rev']}"
+        "\nreplies:\n  - to: "
         + ann["id"]
         + "\n    body: Answer\nack: upto\n"
     )
@@ -127,7 +129,8 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     command("round", "open", "--mode", "terminal", "--apply")
     published = command("publish", str(report), "--apply")
     assert published["warnings"][0]["code"] == "ROUND_MODE_SWITCHED"
-    command("round", "close", "--apply")
+    command("round", "close", "--apply", code=5)
+    command("round", "close", "--quote", "close it", "--apply")
     ann = command("relay", "--quote", "needle “Q” $$x$$ |", "--apply")["data"][
         "annotation"
     ]
@@ -136,7 +139,7 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
         tmp_path,
         {
             "replies": [{"to": ann["id"], "body": "Answer", "refs": ["05 §1.2"]}],
-            "round": {"close": True},
+            "round": {"close": True, "basis": ann["id"]},
         },
     )
     with AnnotationStore.open("off2on") as store:
@@ -152,7 +155,7 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     summary.write_text("# Summary\n" + author)
     response = tmp_path / "cycle.yaml"
     response.write_text(
-        "round: {close: true}\nrulings:\n  - title: Rule\n"
+        "round: {close: true, basis: " + ann["id"] + "}\nrulings:\n  - title: Rule\n"
         "    decided: needle\n    reason: Approved\n    basis: " + ann["id"]
     )
     calls = []
@@ -362,7 +365,10 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
         user, _ = next_steps(view, "user")
     assert any(s["ref"] == ann["id"] for s in agent["steps"])
     assert any(s["ref"] == ann["id"] for s in user["steps"])
-    assert any(s["kind"] == "decision-proposed" for s in user["steps"])
+    # A proposed ruling is methodology: a discussion step, not an execution
+    # decision to approve.
+    assert not any(s["kind"] == "decision-proposed" for s in user["steps"])
+    assert any(s["kind"] == "discussion-ruling-proposed" for s in user["steps"])
     assert any(s["kind"] == "discussion-ruling-confirmation" for s in user["steps"])
     with AnnotationStore.open("off2on") as store, store.transaction():
         store.insert(
