@@ -79,7 +79,9 @@ assert.ok(members.byTag('summary')[0].textContent.startsWith('your words behind 
 const flagged=data.members.find((m)=>m.needsReview);
 const controls=members.byClass('discuss-ruling-review').find((c)=>c.getAttribute('data-review')===flagged.target);
 assert.ok(controls,'review controls on the ruling card');
-assert.ok(controls.textContent.includes(`agent added: ${flagged.adds}`));
+const added=controls.byClass('discuss-adds-note')[0];
+assert.ok(added.textContent.startsWith('agent added: '));
+assert.equal(added.byClass('discuss-md')[0].innerHTML,flagged.agentAddedHtml);
 assert.ok(controls.textContent.includes('确认')&&controls.textContent.includes('Reject')&&controls.textContent.includes('Correct'));
 // Counts: the panel headline is the main decisions, as on the home page.
 const counts=topic.data.main_decisions.counts;

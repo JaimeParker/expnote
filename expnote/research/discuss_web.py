@@ -3,6 +3,7 @@
 import contextlib
 import json
 import sqlite3
+from functools import cache, partial
 
 from fastapi import APIRouter, Request
 
@@ -18,7 +19,11 @@ from expnote.research.annotation_store import (
 from expnote.research.discuss_cli import _write
 from expnote.research.errors import ResearchError
 from expnote.research.registry import open_project
-from expnote.research.render import render_discussion
+from expnote.research.render import (
+    render_discussion,
+    render_topic_inline,
+    render_topic_markdown,
+)
 from expnote.research.workflow import revision_text
 from expnote.research.writeback import WriteContext
 
@@ -383,6 +388,120 @@ def round_payload(store, context, round_id):
         )
     row["open_round"] = next((r for r in row["rounds"] if r["status"] == "open"), None)
     return row
+
+
+class TopicMarkup:
+    """Attach HTML to Web payloads, reusing rendered text within the request."""
+
+    def __init__(self, view):
+        self.block = cache(partial(render_topic_markdown, view=view))
+        self.inline = cache(partial(render_topic_inline, view=view))
+        self.label = cache(partial(render_topic_inline, view=view, allow_links=False))
+
+    @staticmethod
+    def fields(row, render, *names, **aliases):
+        aliases.update((name + "Html", name) for name in names)
+        for companion, raw in aliases.items():
+            if isinstance(text := row.get(raw), str):
+                row[companion] = render(text)
+
+    def annotation(self, row):
+        self.fields(row, self.block, "body", agentAddedHtml="adds")
+        self.fields(row, self.inline, "warning")
+        for reply in row.get("replies", []):
+            self.fields(reply, self.block, "body")
+
+    def answer(self, row):
+        if row:
+            self.fields(row, self.inline, "text", "option")
+            self.fields(row, self.block, agentAddedHtml="adds")
+
+    def decision(self, row):
+        self.fields(row, self.block, "question")
+        self.answer(row.get("answer"))
+        for option in row["options"]:
+            self.fields(option, self.label, "label", "description")
+        for item in row["thread"]:
+            self.fields(item, self.block, "body")
+            self.fields(item, self.inline, reopenReasonHtml="reason")
+            self.answer(item.get("answer"))
+
+    def ruling(self, row):
+        self.fields(row, self.label, "title")
+        self.fields(
+            row, self.block, "decided", "reason", "authorization", agentAddedHtml="adds"
+        )
+        self.fields(row, self.inline, "warning")
+        for item in row.get("previousWording", []):
+            self.fields(item, self.label, "title")
+            self.fields(item, self.inline, "why")
+            self.fields(
+                item,
+                self.block,
+                previousWordingHtml="decided",
+                previousReasonHtml="reason",
+            )
+        for item in row.get("predecessors", []):
+            self.ruling(item)
+
+    def map(self, row):
+        for node in row["nodes"]:
+            self.fields(node, self.block, "statement")
+            self.fields(node, self.inline, "statusReason")
+        for change in row["changes"]:
+            for node in (change["before"], change["after"]):
+                if isinstance(node, dict):
+                    self.fields(node, self.inline, "statement")
+
+    def topic(self, row):
+        self.fields(row, self.label, "title")
+        for doc in row["docs"]:
+            self.fields(doc, self.label, "title")
+        for brief in row["briefs"]:
+            brief["html"] = self.block(brief["body"], frontmatter=True)
+            for doc in brief["documents"]:
+                self.fields(doc, self.label, "title")
+        for item in row["decisions"]:
+            self.decision(item)
+        for key in (
+            "annotations",
+            "agent_questions",
+            "open_feedback",
+            "handled_feedback",
+            "unconfirmed",
+        ):
+            for item in row[key]:
+                self.annotation(item)
+        for item in row["handled_feedback"]:
+            self.fields(item, self.inline, handledExcerptHtml="body")
+        for ruling in row["rulings"] + row["ruling_history"]:
+            self.ruling(ruling)
+        main = row["main_decisions"]
+        for subject in main["subjects"]:
+            self.fields(subject, self.label, "title")
+        for group in main["groups"]:
+            self.fields(group, self.label, "statement", "subjectTitle")
+            for ruling in group["members"]:
+                self.ruling(ruling)
+        for ruling in main["ungrouped"]:
+            self.ruling(ruling)
+        for item in row["rounds"]:
+            self.fields(
+                item, self.block, openNoteHtml="open_note", closeNoteHtml="close_note"
+            )
+            for reply in item["replies"]:
+                self.fields(reply, self.block, "body")
+            for ruling in item["rulings"]:
+                self.ruling(ruling)
+        for item in row["round_list"]:
+            self.fields(item, self.block, "openNote", "closeNote")
+        for approval in row["approvals"]:
+            self.fields(approval, self.block, "summary")
+        self.map(row["map"])
+        for lane in row["roadmap"]["subjects"]:
+            self.fields(lane, self.label, "title")
+        for node in row["roadmap"]["nodes"]:
+            self.fields(node, self.block, "statement", nextStepHtml="needsNext")
 
 
 def methodology_home(project_id):
@@ -899,25 +1018,20 @@ def router_for(service):
                     (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
                     vers[-1],
                 )
-            if row["briefs"]:
-                from expnote.research.render import render_markdown
-
-                # Rendered like agent documents: sanitised markdown with math.
-                with service.view(project_id) as view:
-                    for brief in row["briefs"]:
-                        brief["html"] = render_markdown(brief["body"], view)
+            with service.view(project_id) as view:
+                TopicMarkup(view).topic(row)
             return _ok("discussions round", row)
 
     @router.get("/topics/{topic_id}/map")
     @_guarded("discussion map")
     def map_detail(project_id: str, topic_id: str, since_round: int | None = None):
         with _preview_store(project_id) as store:
-            return _ok(
-                "discussion map",
-                discussions.map_read(
-                    store, open_project(project_id), topic_id, since_round=since_round
-                ),
+            row = discussions.map_read(
+                store, open_project(project_id), topic_id, since_round=since_round
             )
+            with service.view(project_id) as view:
+                TopicMarkup(view).map(row)
+            return _ok("discussion map", row)
 
     @router.post("/topics/{topic_id}/map/{node_id}/comment")
     async def map_comment(
@@ -981,14 +1095,15 @@ def router_for(service):
             raise _bad_value("versions must be 0 or 1")
         with _preview_store(project_id) as store:
             store.get("discussion_topics", topic_id)
-            return _ok(
-                "discussion find",
-                {
-                    "hits": discussions.find(
-                        store, open_project(project_id), topic_id, q, bool(versions)
-                    )
-                },
+            hits = discussions.find(
+                store, open_project(project_id), topic_id, q, bool(versions)
             )
+            if hits:
+                with service.view(project_id) as view:
+                    markup = TopicMarkup(view)
+                    for hit in hits:
+                        markup.fields(hit, markup.block, "excerpt")
+            return _ok("discussion find", {"hits": hits})
 
     @router.get("/docs/{doc_id}")
     @_guarded("discussion document")
@@ -1063,6 +1178,11 @@ def router_for(service):
             ]
             with service.view(project_id) as view:
                 rendered = render_discussion(text, view, store)
+                markup = TopicMarkup(view)
+                for item in anns + carried:
+                    markup.annotation(item)
+                for item in [doc, *topic_docs.values()]:
+                    markup.fields(item, markup.label, "title")
             return _ok(
                 "discussion document",
                 {

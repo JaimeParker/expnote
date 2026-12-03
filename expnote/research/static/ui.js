@@ -2,7 +2,7 @@
 // Text always goes through text nodes; only server-sanitised Markdown uses innerHTML.
 // Layout is positioned by classes and SVG attributes only (the CSP forbids inline styles).
 
-import { renderMath } from "/research/math.js";
+import { mathNodes, renderMath } from "/research/math.js";
 
 export function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -365,6 +365,19 @@ export function prose(html, className = "") {
   for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
   renderMath(box);
   return box;
+}
+
+export function mdBlock(html, rawText, className = "") {
+  if (html == null) return h("p", { class: `discussion-verbatim ${className}`.trim() }, mathNodes(rawText));
+  return prose(html, `discuss-md ${className}`);
+}
+
+export function mdInline(html, rawText) {
+  if (html == null) return h("span", null, mathNodes(rawText));
+  const span = h("span");
+  span.innerHTML = html;
+  renderMath(span);
+  return span;
 }
 
 // Select a node's text so Ctrl+C works when the clipboard API is unavailable.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import xml.etree.ElementTree as etree
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -273,16 +274,23 @@ def test_ev_table_cells_render_inline_markdown_without_raw_html(world):
         encoding="utf-8",
     )
     ev = ok(make_client(), f"{P}/ev/{quote('EV--PLAN-900A 演示')}")["data"]["ev"]
-    assert ev["endpointTable"]["headerHtml"] == [
-        "臂",
-        '终点 <span class="math" data-display="0" data-tex="k_{\\text{rec}}" '
-        'data-math-index="0">k_{\\text{rec}}</span>',
-    ]
+    first_header, second_header = ev["endpointTable"]["headerHtml"]
+    assert first_header == "臂"
+    heading = etree.fromstring(f"<th>{second_header}</th>")
+    assert heading.text == "终点 "
+    (formula,) = heading
+    assert formula.tag == "span" and formula.text == r"k_{\text{rec}}"
+    assert formula.attrib == {
+        "class": "math",
+        "data-display": "0",
+        "data-tex": r"k_{\text{rec}}",
+        "data-math-index": "0",
+    }
     assert ev["endpointTable"]["align"] == ["center", "right"]
     cell = ev["endpointTable"]["rowsHtml"][0][1]
     assert (
-        '<span class="math" data-display="0" data-tex="a|b" '
-        'data-math-index="0">a|b</span>'
+        '<span class="math" data-display="0" data-math-index="0" '
+        'data-tex="a|b">a|b</span>'
     ) in cell
     assert "<code>x=1</code><br>" in cell and "<strong>粗</strong>" in cell
     assert 'href="#/p/off2on/plan/PLAN-900A"' in cell

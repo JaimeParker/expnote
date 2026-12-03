@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("script", ["annotator.mjs", "map_view.mjs"])
+@pytest.mark.parametrize(
+    "script", ["annotator.mjs", "map_view.mjs", "discussion_math.mjs"]
+)
 def test_annotator_dom_contract(script):
     if not shutil.which("node"):
         pytest.skip("node not found")

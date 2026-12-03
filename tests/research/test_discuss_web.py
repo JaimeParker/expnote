@@ -399,11 +399,11 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
                 dict(
                     number=n,
                     id=f"D-{n:03d}",
-                    title="Ruling",
+                    title="**Ruling**",
                     date="2026-12-02",
                     layer="methodology",
-                    decided="Yes",
-                    reason="Evidence",
+                    decided="Yes\n- First\n- Second",
+                    reason="*Evidence*",
                     plans=[],
                     targets=["topic:round", "round:round#1"],
                     supersedes=[1] if n == 2 else [],
@@ -412,13 +412,25 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
                     domain="methodology",
                     status="confirmed",
                     confirmed_by="agent-for-user",
-                    authorization="ANN-0001: user words",
+                    authorization="ANN-0001: `user words`",
                     confirmed_on="2026-12-02",
                 ),
                 actor="agent",
             )
     detail = client.get(P + "/topics/round").json()["data"]
-    assert detail["rulings"][0]["predecessors"][0]["number"] == 1
+    ruling = detail["rulings"][0]
+    assert ruling["title"] == "**Ruling**"
+    assert ruling["titleHtml"] == "<strong>Ruling</strong>"
+    assert "<em>Evidence</em>" in ruling["reasonHtml"]
+    assert "<code>user words</code>" in ruling["authorizationHtml"]
+    assert ruling["predecessors"][0]["number"] == 1
+    assert "<ul>" in ruling["predecessors"][0]["decidedHtml"]
+    response = client.get("/api/research/projects/off2on/decisions/2")
+    assert response.status_code == 200, response.text
+    fetched = response.json()["data"]["decision"]
+    assert fetched["titleHtml"] == ruling["titleHtml"]
+    assert fetched["sectionsHtml"]["reason"] == ruling["reasonHtml"]
+    assert fetched["authorizationHtml"] == ruling["authorizationHtml"]
     # Agent-recorded and not flagged: in force, not queued, still reviewable.
     assert detail["unconfirmed"] == []
     assert detail["rulings"][0]["review"] == "relayed"

@@ -11,7 +11,6 @@ sees it and sent as escaped TeX in `span.math`; the client typesets it (KaTeX).
 from __future__ import annotations
 
 import dataclasses
-import html
 import json
 import re
 import xml.etree.ElementTree as etree
@@ -19,7 +18,9 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 
 import markdown
+from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor
 from markdown.extensions.toc import slugify_unicode
 from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
@@ -30,7 +31,6 @@ from expnote.research.frontmatter import split_frontmatter
 from expnote.research.index import IMAGE_EXTS
 from expnote.research.storage_media import local_target
 from expnote.research.textkit import (
-    FENCE_RE,
     HTML_COMMENT_RE,
     fold,
     link_stem,
@@ -59,6 +59,10 @@ MATH_RE = re.compile(
 TABLE_ROW = re.compile(r"[ \t]*\|")
 QUOTE_MARKS = re.compile(r"^(?:[ \t]*>[ \t]?)+", re.M)
 UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+MATH_TOKEN = re.compile("\x02expnotemath:(\\d+)\x03")
+TOPIC_LIST_ITEM = re.compile(r"^( {0,3})([-*+]|\d+\.) +\S")
+TOPIC_THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:- *){3,}|(?:\* *){3,})$")
+TABLE_SEPARATOR = re.compile(r"[ |:\-]+")
 
 
 def api_base(project_id: str) -> str:
@@ -391,12 +395,21 @@ class StripComments(Preprocessor):
     def run(self, lines):
         text = "\n".join(lines)
         out, last = [], 0
-        for fence in FENCE_RE.finditer(text):
+        for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(text):
             out.append(self._prose(text[last : fence.start()]))
             out.append(fence.group(0))
             last = fence.end()
         out.append(self._prose(text[last:]))
         return "".join(out).split("\n")
+
+
+@dataclasses.dataclass(frozen=True)
+class MathToken:
+    literal: str
+    tex: str | None
+    display: bool
+    index: int
+    indent: int
 
 
 class StashMath(Preprocessor):
@@ -409,16 +422,31 @@ class StashMath(Preprocessor):
     def __init__(self, md, cells: bool):
         super().__init__(md)
         self.cells = cells
+        self.tokens: list[MathToken] = []
         self.math_index = 0
+
+    def _stash(self, literal, tex=None, display=False, indent=0):
+        token = f"\x02expnotemath:{len(self.tokens)}\x03"
+        self.tokens.append(MathToken(literal, tex, display, self.math_index, indent))
+        self.math_index += tex is not None
+        return token
+
+    def plain_text(self, text: str) -> str:
+        """Recover visible math text for the document source scanner."""
+        def restore(match):
+            tex = self.tokens[int(match[1])].tex
+            return "$" if tex is None else tex
+
+        return MATH_TOKEN.sub(restore, text)
 
     def _swap(self, m) -> str:
         if m.group("code") or m.group("escaped"):
             return m.group(0)
         if m.group("dollar"):
-            return self.md.htmlStash.store("$")
+            return self._stash(m.group(0))
         block = m.group("block")
         tex = m.group("inline")
-        line = m.string[m.string.rfind("\n", 0, m.start()) + 1 :]
+        line = m.string[m.string.rfind("\n", 0, m.start()) + 1 : m.start()]
         if block is not None:
             # A block inside a blockquote or callout carries `> ` on its later lines.
             if QUOTE_MARKS.match(line):
@@ -430,18 +458,14 @@ class StashMath(Preprocessor):
             if UNESCAPED_PIPE.search(tex):
                 return m.group(0)
             tex = tex.replace("\\|", "|")
-        idx = self.math_index
-        self.math_index += 1
-        return self.md.htmlStash.store(
-            f'<span class="math" data-display="{int(block is not None)}" '
-            f'data-tex="{html.escape(tex, quote=True)}" data-math-index="{idx}">'
-            f"{html.escape(tex)}</span>"
-        )
+        indent = len(line) - len(line.lstrip(" "))
+        return self._stash(m.group(0), tex, block is not None, indent)
 
     def run(self, lines):
+        self.tokens.clear()
         text = "\n".join(lines)
         out, last = [], 0
-        for fence in FENCE_RE.finditer(text):
+        for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(text):
             out.append(MATH_RE.sub(self._swap, text[last : fence.start()]))
             out.append(fence.group(0))
             last = fence.end()
@@ -449,19 +473,148 @@ class StashMath(Preprocessor):
         return "".join(out).split("\n")
 
 
+class ExpandMath(Treeprocessor):
+    """Restore literals in attributes and code, and create spans in prose."""
+
+    def __init__(self, md, stash):
+        super().__init__(md)
+        self.stash = stash
+
+    def _attribute(self, value, *, escape_amp):
+        def restore(match):
+            token = self.stash.tokens[int(match[1])]
+            literal = token.literal if token.tex is not None else "$"
+            # The Markdown serializer keeps valid HTML entities verbatim.
+            return literal.replace("&", "&amp;") if escape_amp else literal
+
+        return MATH_TOKEN.sub(restore, value)
+
+    def _code(self, match):
+        token = self.stash.tokens[int(match[1])]
+        lines = token.literal.split("\n")
+        if len(lines) > 1:
+            # The code parser already removed indentation around the token.
+            start = match.string.rfind("\n", 0, match.start()) + 1
+            before = match.string[start : match.start()]
+            current_indent = len(before) - len(before.lstrip(" "))
+            removed = " " * (token.indent - current_indent)
+            lines[1:] = [line.removeprefix(removed) for line in lines[1:]]
+        # The Markdown serializer keeps valid HTML entities verbatim.
+        return "\n".join(lines).replace("&", "&amp;")
+
+    def _expand(self, parent, node, field, position):
+        value = getattr(node, field)
+        if not value or "\x02expnotemath:" not in value:
+            return position
+        chunks = MATH_TOKEN.split(value)
+        setattr(node, field, chunks[0])
+        for key, tail in zip(chunks[1::2], chunks[2::2], strict=True):
+            token = self.stash.tokens[int(key)]
+            if token.tex is None:
+                setattr(node, field, (getattr(node, field) or "") + "$" + tail)
+                continue
+            escaped_tex = token.tex.replace("&", "&amp;")
+            span = etree.Element(
+                "span",
+                {
+                    "class": "math",
+                    "data-display": str(int(token.display)),
+                    "data-math-index": str(token.index),
+                    "data-tex": escaped_tex,
+                },
+            )
+            span.text, span.tail = escaped_tex, tail
+            parent.insert(position, span)
+            position += 1
+            node, field = span, "tail"
+        return position
+
+    def run(self, root):
+        if not self.stash.tokens:
+            return root
+        for el in list(root.iter()):
+            for name, value in el.attrib.items():
+                literal = self._attribute(value, escape_amp=name not in {"src", "href"})
+                el.set(name, literal)
+            children = list(el)
+            if el.tag == "code" and el.text:
+                el.text = MATH_TOKEN.sub(self._code, el.text)
+                position = 0
+            else:
+                position = self._expand(el, el, "text", 0)
+            for child in children:
+                position = self._expand(el, child, "tail", position + 1)
+        return root
+
+
+class NormalizeTopicLists(Preprocessor):
+    """Give top-level list runs a paragraph boundary on either side."""
+
+    def run(self, lines):
+        out = []
+        active = None
+        in_table = False
+        for i, line in enumerate(lines):
+            if not line.strip():
+                in_table = False
+                out.append(line)
+                continue
+            starts_table = (
+                "|" in line
+                and i + 1 < len(lines)
+                and "|" in lines[i + 1]
+                and TABLE_SEPARATOR.fullmatch(lines[i + 1])
+            )
+            in_table = bool(in_table or starts_table)
+            indent = len(line) - len(line.lstrip(" "))
+            item = (
+                TOPIC_LIST_ITEM.match(line)
+                if not in_table and not TOPIC_THEMATIC_BREAK.fullmatch(line)
+                else None
+            )
+            if item and (active is None or indent <= active[0]):
+                current = (indent, item[2].endswith("."))
+                if current != active and out and out[-1].strip():
+                    out.append("")
+                active = current
+            elif active is not None and indent <= active[0]:
+                if out[-1].strip():
+                    out.append("")
+                active = None
+            out.append(line)
+        return out
+
+
+class InlineParagraph(BlockProcessor):
+    """Send the entire fragment through the inline patterns as one paragraph."""
+
+    def test(self, parent, block):
+        return True
+
+    def run(self, parent, blocks):
+        etree.SubElement(parent, "p").text = "\n\n".join(blocks).strip()
+        blocks.clear()
+
+
 class SanitizeLinks(Treeprocessor):
     """Only http(s), mailto and in-page links survive; remote images become links."""
 
-    def __init__(self, md, resolver):
+    def __init__(self, md, resolver, *, inline=False, allow_links=True):
         super().__init__(md)
         self.resolver = resolver
+        self.inline = inline
+        self.allow_links = allow_links
 
     def run(self, root):
         for el in list(root.iter()):
-            if el.tag == "a":
-                self._anchor(el)
-            elif el.tag == "img":
+            if el.tag == "img":
                 self._image(el)
+            if el.tag == "a":
+                if self.allow_links:
+                    self._anchor(el)
+                else:
+                    el.tag = "span"
+                    el.attrib.clear()
         return root
 
     @staticmethod
@@ -478,6 +631,11 @@ class SanitizeLinks(Treeprocessor):
             el.set("title", "link target is not allowed here")
 
     def _image(self, el) -> None:
+        if self.inline:
+            el.text = el.get("alt") or el.get("src")
+            el.tag = "span"
+            el.attrib.clear()
+            return
         if "class" in el.attrib:  # produced by EmbedPattern
             return
         src = (el.get("src") or "").strip()
@@ -506,16 +664,27 @@ class SanitizeLinks(Treeprocessor):
 
 
 class ObsidianExtension(Extension):
-    def __init__(self, resolver: LinkResolver, cells: bool = False):
+    def __init__(
+        self,
+        resolver: LinkResolver,
+        cells: bool = False,
+        *,
+        inline=False,
+        allow_links=True,
+    ):
         super().__init__()
         self.resolver = resolver
         self.cells = cells
+        self.inline = inline
+        self.allow_links = allow_links
 
     def extendMarkdown(self, md):  # noqa: N802
         md.preprocessors.deregister("html_block")
         md.inlinePatterns.deregister("html")
         md.preprocessors.register(StripComments(md), "strip_comments", 30)
-        md.preprocessors.register(StashMath(md, self.cells), "stash_math", 29)
+        math = StashMath(md, self.cells)
+        md.preprocessors.register(math, "stash_math", 29)
+        md.treeprocessors.register(ExpandMath(md, math), "expand_math", 8)
         # Above `escape` (180) so a table-escaped pipe is still a pipe here.
         hub = decision_hub_pattern(self.resolver.view.profile)
         if hub is not None:
@@ -525,7 +694,11 @@ class ObsidianExtension(Extension):
         md.inlinePatterns.register(EmbedPattern(self.resolver), "embed", 187)
         md.inlinePatterns.register(WikilinkPattern(self.resolver), "wikilink", 186)
         md.treeprocessors.register(
-            SanitizeLinks(md, self.resolver), "sanitize_links", 0
+            SanitizeLinks(
+                md, self.resolver, inline=self.inline, allow_links=self.allow_links
+            ),
+            "sanitize_links",
+            0,
         )
 
 
@@ -566,6 +739,34 @@ def render_markdown(
     return _engine(view, run_app, source=source, archived=archived).convert(
         strip_frontmatter(text)
     )
+
+
+def render_topic_markdown(
+    text: str, view: ProjectView, *, frontmatter: bool = False
+) -> str:
+    """Render Topic prose with list boundaries independent of document anchors."""
+    engine = _engine(view, False)
+    # Math and fenced code have already been stashed at this point.
+    engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
+    return engine.convert(strip_frontmatter(text) if frontmatter else text)
+
+
+def render_topic_inline(
+    text: str, view: ProjectView, *, allow_links: bool = True
+) -> str:
+    """Render a phrasing fragment for a title, link label or control."""
+    engine = markdown.Markdown(
+        extensions=[
+            ObsidianExtension(
+                LinkResolver(view, False), inline=True, allow_links=allow_links
+            )
+        ],
+        output_format="html",
+    )
+    engine.parser.blockprocessors.register(
+        InlineParagraph(engine.parser), "inline_paragraph", 100
+    )
+    return engine.convert(text).removeprefix("<p>").removesuffix("</p>")
 
 
 BREAK_RE = re.compile(r"<br\s*/?>", re.I)

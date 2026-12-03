@@ -1,7 +1,70 @@
-// Lazy KaTeX rendering for server-emitted `.math[data-display]` elements (textContent = raw TeX).
+// Lazy KaTeX rendering for server- and client-emitted math spans.
 // katex.render builds DOM and sets styles through CSSOM, which the CSP allows; never use innerHTML.
 const KATEX_JS = "/research/katex/katex.mjs";
 const KATEX_CSS = "/research/katex/katex.min.css";
+
+// Match the prose delimiters in render.py. Keep code and escaped backslashes
+// ahead of dollar handling, and require an entire run of opening backticks.
+const FENCE = /^(\x60{3}|~~~).*?^\1[^\n]*$/gms;
+const MATH = new RegExp([
+  String.raw`(?<![\\\x60])(\x60+)(?!\x60)(?:(?!\n[ \t]*\n).)+?(?<!\x60)\1(?!\x60)`,
+  String.raw`\\\\`,
+  String.raw`(?<escapedDollar>\\\$)`,
+  String.raw`\$\$(?<block>(?:\\.|[^$\\])+?)\$\$`,
+  String.raw`(?<!\$)\$(?=[^\p{White_Space}\x1c-\x1f$])(?<inline>(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?)(?<![\p{White_Space}\x1c-\x1f])\$(?!\p{Nd})`,
+].join("|"), "gsu");
+
+export function tokenizeMath(text) {
+  const source = String(text ?? "");
+  const tokens = [];
+  let plain = [];
+  const flushText = () => {
+    const text = plain.join("");
+    if (text) tokens.push({ text });
+    plain = [];
+  };
+  const scan = (prose) => {
+    let end = 0;
+    for (const match of prose.matchAll(MATH)) {
+      const { escapedDollar, block, inline } = match.groups;
+      const tex = block === undefined ? inline : block.trim();
+      plain.push(prose.slice(end, match.index));
+      if (tex) {
+        flushText();
+        tokens.push({ text: match[0], tex, display: block !== undefined });
+      } else {
+        plain.push(escapedDollar ? "$" : match[0]);
+      }
+      end = match.index + match[0].length;
+    }
+    plain.push(prose.slice(end));
+  };
+  let end = 0;
+  for (const fence of source.matchAll(FENCE)) {
+    scan(source.slice(end, fence.index));
+    plain.push(fence[0]);
+    end = fence.index + fence[0].length;
+  }
+  scan(source.slice(end));
+  flushText();
+  return tokens;
+}
+
+export function mathSpan(tex, display, source) {
+  const span = document.createElement("span");
+  const mark = display ? "$$" : "$";
+  span.setAttribute("class", "math");
+  span.setAttribute("data-tex", tex);
+  span.setAttribute("data-display", display ? "1" : "0");
+  span.textContent = source ?? mark + tex + mark;
+  return span;
+}
+
+export function mathNodes(text) {
+  return tokenizeMath(text).map(({ text, tex, display }) =>
+    tex === undefined ? document.createTextNode(text) : mathSpan(tex, display, text),
+  );
+}
 
 let katexPromise = null;
 
@@ -25,18 +88,24 @@ function loadKatex() {
 
 export async function renderMath(root) {
   try {
-    if (!root || !root.querySelectorAll) return;
-    const pending = [...root.querySelectorAll(".math[data-display]")].filter((el) => !el.dataset.mathDone);
+    const read = (el, key, attr) => el.dataset?.[key] ?? el.getAttribute?.("data-" + attr);
+    const set = (el, key, attr, value) => {
+      if (el.dataset) el.dataset[key] = value;
+      else el.setAttribute("data-" + attr, value);
+    };
+    const pending = [...(root?.querySelectorAll?.(".math[data-display]") || [])]
+      .filter((el) => !read(el, "mathDone", "math-done"));
     if (!pending.length) return;
-    for (const el of pending) el.dataset.mathDone = "pending";
+    for (const el of pending) set(el, "mathDone", "math-done", "pending");
     const katex = await loadKatex();
     for (const el of pending) {
-      if (el.dataset.mathDone !== "pending") continue;
-      const tex = el.dataset.tex ?? el.textContent;
-      el.dataset.tex = tex;
-      el.dataset.mathDone = "1";
+      if (read(el, "mathDone", "math-done") !== "pending") continue;
+      const source = el.textContent;
+      const tex = read(el, "tex", "tex") ?? source;
+      set(el, "tex", "tex", tex);
+      set(el, "mathDone", "math-done", "1");
       if (!katex) continue; // sources stay visible as plain text
-      const display = el.dataset.display === "1";
+      const display = read(el, "display", "display") === "1";
       try {
         katex.render(tex, el, {
           displayMode: display,
@@ -48,8 +117,9 @@ export async function renderMath(root) {
         });
       } catch (err) {
         const mark = display ? "$$" : "$";
-        el.textContent = `${mark}${tex}${mark}`;
-        el.classList.add("math-error");
+        el.textContent = source === tex ? mark + tex + mark : source;
+        if (el.classList) el.classList.add("math-error");
+        else el.setAttribute?.("class", (el.getAttribute?.("class") || "math") + " math-error");
         el.title = String((err && err.message) || err);
       }
     }

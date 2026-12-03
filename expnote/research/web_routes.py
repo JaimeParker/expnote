@@ -65,6 +65,8 @@ from expnote.research.render import (
     note_image_url,
     render_inline_cells,
     render_markdown,
+    render_topic_inline,
+    render_topic_markdown,
 )
 from expnote.research.search import SearchFilters, search_notes
 from expnote.research.todos import all_todos, filter_todos, manual_backend
@@ -569,6 +571,14 @@ def build_router(service: ResearchService) -> APIRouter:
                     item[key + "Html"] = render_markdown(
                         item[key], view, run_app=service.run_app
                     )
+            if item.get("title"):
+                item["titleHtml"] = render_topic_inline(
+                    item["title"], view, allow_links=False
+                )
+            if item.get("authorization"):
+                item["authorizationHtml"] = render_topic_markdown(
+                    item["authorization"], view
+                )
             if item.get("historicalSource"):
                 item["historicalSourceHtml"] = render_markdown(
                     item["historicalSource"], view, run_app=service.run_app

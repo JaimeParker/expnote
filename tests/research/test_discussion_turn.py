@@ -214,7 +214,12 @@ def test_briefs_record_documents_and_open_decisions(tmp_path):
     imported(tmp_path)
     dq = _decision(tmp_path)
     _publish("reports/19_gamma.md", "# Gamma\n\n" + AUTHOR + "\n## 1 Part\n\nG.\n")
-    body = "Found that $x_i$ is the wave index.\n\nSee report 19."
+    body = (
+        "Found that $x_i$ is the wave index.\n- One\n- Two\nSee report 19."
+        "\n\n**Results**\n- First result\n- Second result"
+        "\n\n**Caveats**\n- Limited data\n- No baseline"
+        "\n\n**Next steps**\n- Compare baseline\n- Repeat"
+    )
     missing_model = respond_fixture(tmp_path, {"brief": body}, code=2)["error"]
     assert missing_model["code"] == "USAGE_BAD_OPTION" and missing_model["remediation"]
     done = respond_fixture(tmp_path, {"brief": {"model": "toy-model", "body": body}})
@@ -228,6 +233,10 @@ def test_briefs_record_documents_and_open_decisions(tmp_path):
     assert [d["id"] for d in brief["openDecisions"]] == [dq["id"]]
     # Rendered like agent documents: math spans for the page's renderer.
     assert 'class="math"' in brief["html"]
+    expected_list = "<ul>\n<li>One</li>\n<li>Two</li>\n</ul>\n<p>See report 19.</p>"
+    assert expected_list in brief["html"]
+    assert brief["html"].count("<ul>") == 4
+    assert brief["html"].count("<li>") == 8
     # A second brief replaces it as latest; the first stays listed.
     note = tmp_path / "brief.md"
     note.write_text("Nothing new published.\n")
@@ -235,6 +244,7 @@ def test_briefs_record_documents_and_open_decisions(tmp_path):
     briefs = _topic(client)["briefs"]
     assert [b["id"] for b in briefs] == ["BR-0002", "BR-0001"]
     assert briefs[0]["documents"] == []
+
     entry = _home_entry(client)
     assert entry["latestBrief"]["id"] == "BR-0002"
     assert entry["needsYou"] == _topic(client)["needs_you"]["count"] == 1
@@ -257,6 +267,58 @@ def test_briefs_record_documents_and_open_decisions(tmp_path):
         p.name for p in (topic_root("toy").parent / "_expnote").iterdir()
     )
     assert generated == ["CONSENSUS.md", "DECISIONS.md", "FEEDBACK.md", "ROADMAP.md"]
+
+
+def test_topic_prose_companions_preserve_write_values(tmp_path):
+    imported(tmp_path)
+    question = "**Tight question**\n- First $x$\n- Second\nAfterward"
+    label = "[**Weekly**](https://example.org) $W$"
+    statement = "**MapGamma** $M$"
+    respond_fixture(
+        tmp_path,
+        {
+            "decisions": [
+                {
+                    "question": question,
+                    "options": [{"label": label, "description": "`desc`"}, OPTIONS[1]],
+                }
+            ],
+            "map": [{"add": {"kind": "claim", "statement": statement}}],
+        },
+    )
+    client, headers = web()
+    topic = _topic(client)
+    (decision,) = topic["decisions"]
+    assert decision["question"] == question
+    assert "<strong>Tight question</strong>" in decision["questionHtml"]
+    assert "</ul>\n<p>Afterward</p>" in decision["questionHtml"]
+    option = decision["options"][0]
+    assert option["label"] == label and option["description"] == "`desc`"
+    assert "<strong>Weekly</strong>" in option["labelHtml"]
+    assert "<a " not in option["labelHtml"]
+    assert option["descriptionHtml"] == "<code>desc</code>"
+    assert "titleHtml" in topic["docs"][0]
+    body = "**ask** $A$"
+    _ask_back(client, headers, decision["id"], body)
+    thread = _topic(client)["decisions"][0]["thread"][0]
+    assert thread["body"] == body
+    assert "<strong>ask</strong>" in thread["bodyHtml"]
+    assert 'data-tex="A"' in thread["bodyHtml"]
+    _answer(client, headers, decision["id"], option=label, text="*Yes*")
+    answer = _topic(client)["decisions"][0]["answer"]
+    assert answer["option"] == label and answer["text"] == "*Yes*"
+    assert answer["textHtml"] == "<em>Yes</em>"
+    assert 'data-tex="W"' in answer["optionHtml"]
+
+    (node,) = topic["map"]["nodes"]
+    (standalone,) = client.get(f"{P}/topics/toy/map").json()["data"]["nodes"]
+    assert standalone == node
+    assert node["statement"] == statement
+    assert "<strong>MapGamma</strong>" in node["statementHtml"]
+    found = client.get(f"{P}/topics/toy/find", params={"q": "MapGamma"})
+    (hit,) = found.json()["data"]["hits"]
+    assert hit["excerpt"] == statement
+    assert "<strong>MapGamma</strong>" in hit["excerptHtml"]
 
 
 def test_backup_round_trips_briefs_threads_and_handled_items(tmp_path):

@@ -1,8 +1,9 @@
 import {renderMapView,renderMapDiff} from '/research/map-view.js';
-import {h,prose,clear,chip,pageHead,panel,table,emptyState,store,icon} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,icon} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {replyRefs,annotate} from '/research/annotator.js';
 import {diffView} from '/research/diff-view.js';
+import {mathNodes,mathSpan,renderMath} from '/research/math.js';
 
 const enc=encodeURIComponent;
 export const discussionHref=(p,kind='',id='',query='')=>`#/p/${enc(p)}/${kind||'discussions'}${id?'/'+enc(id):''}${query}`;
@@ -13,7 +14,8 @@ const REVIEW_LABEL={'user':'你本人','relayed':'agent 转述 · 未标记审�
 // differs from "your own" and from "reviewed".
 const RELAYED_QUIET=new Set(['relayed','comment']);
 const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok'):null;
-const addsNote=(text,target)=>text?h('p',{class:'discuss-adds-note small','data-adds':target||''},`agent added: ${text}`):null;
+const addsNote=(item,target)=>item.adds?h('div',{class:'discuss-adds-note small','data-adds':target||''},'agent added: ',mdBlock(item.agentAddedHtml,item.adds)):null;
+const quoteNodes=(text,formula)=>formula?.tex ? mathSpan(formula.tex,formula.display) : mathNodes(text);
 const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'muted',rejected:'muted'};
 // A decision's thread: the user's ask-backs, the agent's replies, an answer kept when the
 // agent reopened the decision because it was really a question.
@@ -30,8 +32,8 @@ export function threadView(dq){
       e.model?` · ${e.model}`:'',
       e.handled?' · marked handled':'',
     ),
-    e.reason?h('p',{class:'small muted'},`reopened because: ${e.reason}`):null,
-    h('p',{class:'discussion-verbatim'},e.body),
+    e.reason?h('p',{class:'small muted'},'reopened because: ',mdInline(e.reopenReasonHtml,e.reason)):null,
+    mdBlock(e.bodyHtml,e.body),
   )));
 }
 // "Latest from the agent": the newest brief of the topic, what it published, and what
@@ -42,9 +44,9 @@ export function briefPanel(d,{url,docHref}){
   const [latest,...older]=d.briefs;
   const needs=d.needs_you||{decisions:[],toConfirm:0,questions:0,count:0};
   const waiting=d.waiting_for_agent||{decisions:[],items:0};
-  const body=b=>b.html?prose(b.html,'discuss-brief-body'):h('p',{class:'discussion-verbatim discuss-brief-body'},b.body);
+  const body=b=>mdBlock(b.html,b.body,'discuss-brief-body');
   const docs=b=>(b.documents||[]).length
-    ?h('p',{class:'discuss-brief-docs small'},'New documents: ',b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} ${doc.title}`)]))
+    ?h('p',{class:'discuss-brief-docs small'},'New documents: ',b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} `,mdInline(doc.titleHtml,doc.title))]))
     :null;
   const needsLine=h('p',{class:'discuss-brief-needs small','data-needs-you':String(needs.count)},
     h('strong',null,`Needs you (${needs.count}): `),
@@ -103,7 +105,7 @@ function notify(msg, opts) {
 export async function discussionsPage(ctx) {
   const base=`/projects/${enc(ctx.project)}/discussions`, node=h('div',{class:'discussion-page'}), url=(kind,id,q='')=>discussionHref(ctx.project,kind,id,q);
   const crumbs=[{label:'Discussions',href:url()}];
-  const docLink=doc=>h('a',{href:url('discuss-doc',doc.doc_id)},doc.title);
+  const docLink=doc=>h('a',{href:url('discuss-doc',doc.doc_id)},mdInline(doc.titleHtml,doc.title));
   const write=async(path,body,method='POST')=>{
     const response=await fetch('/api/research'+base+'/'+path,{
       method,
@@ -214,7 +216,7 @@ export async function discussionsPage(ctx) {
         const myPeek = ++peekGen;
         setHidden(peekDrawer, false);
         setClass(workbenchBody, 'has-peek', true);
-        peekTitle.textContent = req.label || 'Preview';
+        peekTitle.replaceChildren(...mathNodes(req.label || 'Preview'));
         peekOpenLink.setAttribute('href', req.href || '#');
         clear(peekBody);
         peekBody.append(h('p', {class:'muted small'}, '正在加载预览…'));
@@ -224,7 +226,7 @@ export async function discussionsPage(ctx) {
             const docData = (await ctx.api(base + '/docs/' + enc(req.docId), q)).data;
             if (myPeek !== peekGen) return;
             clear(peekBody);
-            peekTitle.textContent = `${docData.title} · v${docData.versionSeq}`;
+            peekTitle.replaceChildren(mdInline(docData.titleHtml,docData.title), ` · v${docData.versionSeq}`);
             peekOpenLink.setAttribute('href', req.href || url('discuss-doc', docData.doc_id, req.section ? `?section=${enc(req.section)}` : ''));
             const content = prose(docData.html || '', 'discuss-peek-prose');
             peekBody.append(
@@ -259,13 +261,17 @@ export async function discussionsPage(ctx) {
               peekBody.append(emptyState(`未找到 Decision #${req.number}。`));
               return;
             }
-            peekTitle.textContent = `${dec.id || `#${dec.number}`} · ${dec.title || ''}`;
+            const decidedHtml = dec.decidedHtml ?? dec.sectionsHtml?.decided ?? dec.decisionTextHtml;
+            const reasonHtml = dec.reasonHtml ?? dec.sectionsHtml?.reason;
+            const authorizationHtml = dec.authorizationHtml ?? dec.sectionsHtml?.authorization;
+            const reason = dec.reason ?? dec.sections?.reason;
+            peekTitle.replaceChildren(`${dec.id || `#${dec.number}`} · `, mdInline(dec.titleHtml,dec.title));
             peekBody.append(
               h('div', {class:'chips'}, status(dec.status || 'confirmed'), dec.layer ? chip(dec.layer) : null, dec.date ? chip(dec.date) : null),
               h('h4', null, '裁定内容'),
-              h('p', {class:'discussion-verbatim'}, dec.decided || ''),
-              dec.reason ? h('div', null, h('h4', null, '依据'), h('p', {class:'discussion-verbatim muted'}, dec.reason)) : null,
-              dec.authorization ? h('div', null, h('h4', null, '用户授权原文'), h('blockquote', {class:'discussion-verbatim'}, dec.authorization)) : null,
+              mdBlock(decidedHtml, dec.decided ?? dec.sections?.decided ?? dec.decisionText),
+              reasonHtml || reason ? h('div', null, h('h4', null, '依据'), mdBlock(reasonHtml, reason, 'muted')) : null,
+              authorizationHtml || dec.authorization ? h('div', null, h('h4', null, '用户授权原文'), h('blockquote', null, mdBlock(authorizationHtml, dec.authorization))) : null,
               local ? h('div', {class:'chips'}, reviewChip(local.review)) : null,
               local ? rewordNote(local) : null,
               local ? reviewControls(local) : null,
@@ -275,6 +281,8 @@ export async function discussionsPage(ctx) {
           if (myPeek !== peekGen) return;
           clear(peekBody);
           peekBody.append(h('p', {role:'alert'}, err.message || '预览加载失败'));
+        } finally {
+          if (myPeek === peekGen) renderMath(peekDrawer);
         }
       }
 
@@ -297,7 +305,7 @@ export async function discussionsPage(ctx) {
         );
         if (r.needsReview) {
           return h('div', {class:'discuss-ruling-review', 'data-review':r.target},
-            addsNote(r.adds, r.target),
+            addsNote(r, r.target),
             h('div', {class:'discuss-confirm-actions'},
               h('button', {type:'button', class:'btn small primary', onclick: () => act('confirmations', {target:r.target, state:'confirmed'}, `已确认 ${r.id}`)}, '确认'),
               reject,
@@ -318,9 +326,10 @@ export async function discussionsPage(ctx) {
         ? h('details', {class:'discuss-reworded'},
             h('summary', {class:'small muted'}, `reworded by agent on ${String(r.rewordedAt).slice(0, 10)}`),
             (r.previousWording || []).map(w => h('div', {class:'discuss-previous-wording small'},
-              h('p', {class:'muted'}, `v${w.version}${w.why ? ` · ${w.why}` : ''}`),
-              w.title ? h('p', null, w.title) : null,
-              w.decided ? h('p', {class:'discussion-verbatim muted'}, w.decided) : null,
+              h('p', {class:'muted'}, `v${w.version}`, w.why ? [' · ', mdInline(w.whyHtml,w.why)] : null),
+              w.title ? h('p', null, mdInline(w.titleHtml,w.title)) : null,
+              w.decided ? mdBlock(w.previousWordingHtml,w.decided,'muted') : null,
+              w.reason ? mdBlock(w.previousReasonHtml,w.reason,'muted') : null,
             )),
           )
         : null;
@@ -330,14 +339,14 @@ export async function discussionsPage(ctx) {
             class:'discuss-ruling-link',
             href:`#/p/${enc(ctx.project)}/decision/${r.number}`,
             onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:r.number, label:r.id, href:`#/p/${enc(ctx.project)}/decision/${r.number}`}); },
-          }, r.title ? `${r.id} · ${r.title}` : r.id),
+          }, r.id, r.title ? [' · ', mdInline(r.titleHtml,r.title)] : null),
           h('a', {class:'btn small ghost', href:`#/p/${enc(ctx.project)}/decision/${r.number}`}, '详情 →'),
         ),
         h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? chip('project-wide', 'info') : null, reviewChip(r.review)),
-        r.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${r.warning}`) : null,
-        h('p', {class:'discussion-verbatim'}, r.decided),
-        r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, r.basisQuote) : null,
-        (r.restatedFrom || []).map(o => o.basisQuote ? h('blockquote', {class:'discussion-verbatim muted', title:`basis of ${o.id}`}, `${o.id}: ${o.basisQuote}`) : null),
+        r.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, '⚠ ', mdInline(r.warningHtml,r.warning)) : null,
+        mdBlock(r.decidedHtml,r.decided),
+        r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, mathNodes(r.basisQuote)) : null,
+        (r.restatedFrom || []).map(o => o.basisQuote ? h('blockquote', {class:'discussion-verbatim muted', title:`basis of ${o.id}`}, `${o.id}: `, mathNodes(o.basisQuote)) : null),
         rewordNote(r),
         reviewControls(r),
         r.predecessors?.length
@@ -371,7 +380,7 @@ export async function discussionsPage(ctx) {
         const fold = h('details', {class:'discuss-main-group', 'data-main':g.id, open: store.get(`fold.main.${g.id}`, false) ? true : null},
           h('summary', null,
             h('span', {class:'date'}, g.date), ' ',
-            h('strong', {class:'discuss-main-statement'}, g.statement), ' ',
+            h('strong', {class:'discuss-main-statement'}, mdInline(g.statementHtml,g.statement)), ' ',
             chip(g.statementBy === 'user' ? 'your words' : 'agent summary', g.statementBy === 'user' ? 'ok' : 'muted'), ' ',
             g.awaitingReview ? chip(`${g.awaitingReview} to review`, 'warn') : null,
             g.inForce ? null : chip('not in force', 'muted'),
@@ -414,13 +423,13 @@ export async function discussionsPage(ctx) {
         if (!groups.length && !ungrouped.length) return emptyState('尚无方法论裁定。');
         const bySubject = new Map();
         for (const g of groups) {
-          if (!bySubject.has(g.subject)) bySubject.set(g.subject, {title:g.subjectTitle, items:[]});
+          if (!bySubject.has(g.subject)) bySubject.set(g.subject, {title:g.subjectTitle, titleHtml:g.subjectTitleHtml, items:[]});
           bySubject.get(g.subject).items.push(g);
         }
         const waiting = ungrouped.filter(r => r.needsReview).length;
         return h('div', {class:'discuss-main-decisions'},
           [...bySubject].map(([id, sub]) => h('section', {class:'discuss-main-subject'},
-            h('h3', null, sub.title, ' ', h('span', {class:'muted small'}, id)),
+            h('h3', null, mdInline(sub.titleHtml,sub.title), ' ', h('span', {class:'muted small'}, id)),
             sub.items.map(mainGroup),
           )),
           ungrouped.length
@@ -453,12 +462,12 @@ export async function discussionsPage(ctx) {
         const waitingForAgent = dq.turn === 'waiting-for-agent';
         return h('article', {class:`annotation-card discuss-decision${waitingForAgent ? ' is-waiting' : ''}`, id:dq.id, 'data-turn':dq.turn || ''},
           h('div', {class:'chips'}, chip(dq.id, waitingForAgent ? 'info' : 'warn'), turnChip(dq.turn), dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null, dq.topic ? null : chip('project-wide', 'info'), dq.link ? chip(dq.link) : null),
-          h('p', {class:'discussion-verbatim discuss-decision-question'}, dq.question),
+          mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
           threadView(dq),
           h('div', {class:'discuss-decision-options'},
             dq.options.map(o => h('button', {type:'button', class:`btn small${o.recommended ? ' primary' : ''}`, 'data-option':o.label, onclick: () => answer(o.label)},
-              h('strong', null, o.label + (o.recommended ? ' (Recommended)' : '')),
-              h('span', {class:'muted small'}, ' — ' + o.description),
+              h('strong', null, mdInline(o.labelHtml,o.label), o.recommended ? ' (Recommended)' : ''),
+              h('span', {class:'muted small'}, ' — ', mdInline(o.descriptionHtml,o.description)),
             )),
           ),
           h('div', {class:'discuss-decision-free'}, text,
@@ -493,8 +502,8 @@ export async function discussionsPage(ctx) {
             ? h('details', {class:'discuss-decisions-answered'},
                 h('summary', null, `已回答 ${answeredDecisions.length}`),
                 h('ul', null, answeredDecisions.map(dq => h('li', {'data-decision':dq.id},
-                  chip(dq.id), ' ', dq.question, ' → ',
-                  h('strong', null, [dq.answer.option, dq.answer.text].filter(Boolean).join(' — ')),
+                  chip(dq.id), mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
+                  h('strong', null, '→ ', ['option', 'text'].filter(key => dq.answer[key]).map((key, i) => [i ? ' — ' : null, mdInline(dq.answer[key + 'Html'],dq.answer[key])])),
                   ' ', reviewChip(dq.answer.review),
                   threadView(dq),
                 ))),
@@ -509,14 +518,15 @@ export async function discussionsPage(ctx) {
           unconfirmed.map(a => {
             const replacement = h('textarea', {'aria-label':`Correct ${a.target}`, placeholder:'输入你的原话或更正内容…'});
             const confirmFn = () => act('confirmations', {target:a.target, state:'confirmed'}, `已确认 ${a.id || a.target}`);
+            const formula = a.anchor?.formula;
             const card = h('article', {class:'annotation-card discuss-triage-item discuss-confirm-item'},
               h('div', {class:'discuss-confirm-row'},
                 chip(a.id || a.target, 'warn'),
                 a.queueKind ? chip(QUEUE_KIND[a.queueKind] || a.queueKind, 'info') : null,
-                a.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${a.warning}`) : null,
-                a.queueKind === 'relayed-words' ? null : h('p', {class:'discussion-verbatim discuss-confirm-body'}, a.body),
-                a.quote ? h('blockquote', {class:'discussion-verbatim discuss-queue-quote', 'data-queue-quote':a.target}, a.quote) : null,
-                addsNote(a.adds, a.target),
+                a.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, '⚠ ', mdInline(a.warningHtml,a.warning)) : null,
+                a.queueKind === 'relayed-words' && !formula?.tex ? null : mdBlock(a.bodyHtml,a.body,'discuss-confirm-body'),
+                a.quote || formula?.tex ? h('blockquote', {class:'discussion-verbatim discuss-queue-quote', 'data-queue-quote':a.target}, quoteNodes(a.quote, formula)) : null,
+                addsNote(a, a.target),
                 h('div', {class:'discuss-confirm-actions'},
                   h('button', {type:'button', class:'btn small primary', onclick:confirmFn}, '确认'),
                   h('button', {
@@ -566,8 +576,10 @@ export async function discussionsPage(ctx) {
           h('ol', {class:'discuss-questions'},
             questions.map(a => h('li', null,
               h('div', {class:'chips'}, chip(a.id, 'info'), chip(`v${a.version_seq}`)),
-              a.anchor?.exact ? h('blockquote', null, a.anchor.exact) : null,
-              h('p', {class:'discussion-verbatim'}, a.body),
+              a.anchor?.exact || a.anchor?.formula?.tex ? h('blockquote', {class:'discussion-verbatim'}, quoteNodes(a.anchor.exact, a.anchor.formula)) : null,
+              mdBlock(a.bodyHtml,a.body),
+              a.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, '⚠ ', mdInline(a.warningHtml,a.warning)) : null,
+              addsNote(a, a.id),
               h('div', {class:'actions'},
                 h('a', {class:'btn small primary', href:url('discuss-doc', a.doc_id, `?v=${a.version_seq}&ann=${a.id}`)}, '前往回答 →'),
                 a.doc_id ? h('button', {type:'button', class:'btn small ghost', onclick: () => openPeek({kind:'doc', docId:a.doc_id, version:a.version_seq, label:`${a.id} · v${a.version_seq}`, href:url('discuss-doc', a.doc_id, `?v=${a.version_seq}&ann=${a.id}`)})}, '侧滑预览') : null,
@@ -626,10 +638,11 @@ export async function discussionsPage(ctx) {
               h('a', {
                 href,
                 onclick: doc ? e => { e.preventDefault(); openPeek({kind:'doc', docId:doc.doc_id, version:hit.versionSeq, section:hit.sectionPath?.at(-1) || '', label:hit.sectionPath?.join(' / ') || doc.title, href}); } : null,
-              }, hit.sectionPath?.join(' / ') || hit.type),
-              h('p', {class:'discussion-verbatim small'}, hit.excerpt),
+              }, mathNodes(hit.sectionPath?.join(' / ') || hit.type)),
+              mdBlock(hit.excerptHtml,hit.excerpt,'small'),
             ));
           }
+          renderMath(results);
         } catch (e) {
           results.textContent = e.message;
         }
@@ -684,12 +697,12 @@ export async function discussionsPage(ctx) {
           'Roadmap · 按主题与时间',
           h('div', {class:'discuss-roadmap'},
             roadmap.subjects.map(lane => h('section', {class:'discuss-roadmap-lane'},
-              h('h3', null, lane.title),
+              h('h3', null, mdInline(lane.titleHtml,lane.title)),
               h('ol', {class:'discuss-roadmap-steps'},
                 (lane.nodes || []).map(key => nodesByKey.get(key)).filter(Boolean).map(n => h('li', {class:`discuss-roadmap-step is-${n.status}`},
                   h('div', {class:'chips'}, chip(n.date || 'undated'), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
-                  h('p', null, n.statement),
-                  n.needsNext ? h('p', {class:'muted small'}, `Needs next: ${n.needsNext}`) : null,
+                  mdBlock(n.statementHtml,n.statement),
+                  n.needsNext ? h('div', {class:'muted small'}, 'Needs next: ', mdBlock(n.nextStepHtml,n.needsNext)) : null,
                 )),
               ),
             )),
@@ -711,8 +724,8 @@ export async function discussionsPage(ctx) {
                   status(r.status),
                   h('span', {class:'meta-line small'}, [r.opened_at, r.closed_at].filter(Boolean).join(' → ')),
                 ),
-                r.open_note ? h('p', {class:'discuss-round-note'}, `Topic: ${r.open_note}`) : null,
-                r.close_note ? h('p', {class:'discuss-round-note'}, r.close_note) : null,
+                r.open_note ? h('div', {class:'discuss-round-note'}, 'Topic: ', mdBlock(r.openNoteHtml,r.open_note)) : null,
+                r.close_note ? mdBlock(r.closeNoteHtml,r.close_note,'discuss-round-note') : null,
                 r.status === 'closed' && (r.docs || []).some(doc => doc.doc_kind === 'summary')
                   ? h('button', {
                       type:'button',
@@ -741,7 +754,7 @@ export async function discussionsPage(ctx) {
                 (r.replies || []).length
                   ? h('div', {class:'discuss-round-replies'},
                       (r.replies || []).map(reply => h('article', {class:'discuss-reply-item'},
-                        h('p', {class:'discussion-verbatim'}, reply.body),
+                        mdBlock(reply.bodyHtml,reply.body),
                         replyRefs(reply, ctx.project, d.docs || [], openPeek),
                       )),
                     )
@@ -813,7 +826,7 @@ export async function discussionsPage(ctx) {
         panel('Round Approvals',
           h('div', null,
             (d.approvals || []).length
-              ? h('ol', {class:'discuss-approvals'}, (d.approvals || []).map(a => h('li', null, h('strong', null, a.approved_by), h('time', {class:'muted small'}, a.created_at), h('p', {class:'discussion-verbatim'}, a.summary))))
+              ? h('ol', {class:'discuss-approvals'}, (d.approvals || []).map(a => h('li', null, h('strong', null, a.approved_by), h('time', {class:'muted small'}, a.created_at), mdBlock(a.summaryHtml,a.summary))))
               : emptyState('尚无批准记录。'),
             approvalForm,
           ),
@@ -849,6 +862,7 @@ export async function discussionsPage(ctx) {
         }),
       );
       const groups = new Map();
+      const feedbackDocs = new Map((d.docs || []).map(doc => [doc.doc_id, doc]));
       for (const a of openFeedback) {
         const key = a.doc_id || a.target || 'topic';
         if (!groups.has(key)) groups.set(key, []);
@@ -857,7 +871,7 @@ export async function discussionsPage(ctx) {
       const fbGroupsNode = openFeedback.length
         ? h('div', {class:'discuss-fb-groups'},
             [...groups].map(([key, items]) => h('section', {class:'discuss-fb-group'},
-              h('h3', null, (d.docs || []).find(doc => doc.doc_id === key)?.title || key),
+              h('h3', null, mdInline(feedbackDocs.get(key)?.titleHtml,feedbackDocs.get(key)?.title || key)),
               [...new Set(items.map(a => a.status))].map(st => h('div', {class:'discuss-fb-status-group'},
                 h('h4', null, status(st)),
                 items.filter(a => a.status === st).map(a => {
@@ -872,7 +886,7 @@ export async function discussionsPage(ctx) {
                         h('a', {class:'btn small', href:jump(a)}, '定位 →'),
                       ),
                     ),
-                    h('p', {class:'discussion-verbatim'}, a.body),
+                    mdBlock(a.bodyHtml,a.body),
                     a.author_type === 'user' && a.kind !== 'agent_question'
                       ? h('div', {class:'discuss-fb-handle'},
                           h('button', {type:'button', class:'btn small ghost', 'data-handle':a.id, title:'已在别处处理：不再算作等待 agent，可随时重新打开', onclick: () => act(`annotations/${enc(a.id)}/handled`, {handled:true}, `已标记 ${a.id} 为已处理`)}, 'Mark as handled'),
@@ -905,7 +919,7 @@ export async function discussionsPage(ctx) {
             h('summary', null, `Handled by you (${d.handled_feedback.length})`),
             h('ul', null, d.handled_feedback.map(a => h('li', {'data-handled':a.id},
               h('a', {class:'num', href:jump(a)}, a.id), ' ',
-              h('span', {class:'discussion-verbatim small'}, a.body), ' ',
+              h('span', {class:'discussion-verbatim small'}, mdInline(a.handledExcerptHtml,a.body)), ' ',
               h('button', {type:'button', class:'btn small ghost', onclick: () => act(`annotations/${enc(a.id)}/handled`, {handled:false}, `已重新打开 ${a.id}`)}, 'Reopen'),
             ))),
           )
@@ -984,7 +998,7 @@ export async function discussionsPage(ctx) {
       const head = h('div', {class:'discuss-workbench-head'},
         pageHead({
           crumbs: [...crumbs, {label:ctx.arg}],
-          title: d.title,
+          title: mdInline(d.titleHtml,d.title),
           chips: [status(d.status), openRound ? chip(`Round #${openRound.round_no} · ${openRound.mode}`, 'info') : null],
           meta: [
             chip(`Summary v${summaries[0]?.current_version_seq || '—'}`),
@@ -1000,6 +1014,7 @@ export async function discussionsPage(ctx) {
       const stage = h('div', {class:'discuss-stage'}, overviewTab, mapTab, roundsTab, feedbackTab);
       workbenchBody.append(stage, peekDrawer);
       node.append(head, workbenchBody);
+      renderMath(node);
       selectTab(uiState.tab);
       if (uiState.peek) openPeek(uiState.peek);
       if (silent && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);

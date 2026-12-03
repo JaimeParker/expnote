@@ -1,4 +1,5 @@
-import {h,s,clear,chip} from '/research/ui.js';
+import {h,s,clear,chip,prose,mdInline} from '/research/ui.js';
+import {mathNodes,renderMath} from '/research/math.js';
 
 export const NODE_W=264, NODE_H=104, COL_GAP=136, ROW_GAP=48;
 const states=['open','unconfirmed','supported','ruled','rejected','parked','superseded'];
@@ -215,7 +216,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
       : null;
 
     const statusLine = h('p', {class:'map-detail-reason muted small'},
-      reason || 'Own status',
+      mdInline(n.statusReasonHtml,reason || 'Own status'),
       decisionLink ? ' · ' : null,
       decisionLink,
     );
@@ -238,7 +239,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
       const seqLabel = String(ev.seq).padStart(2, '0');
       const label = ev.section ? `${seqLabel} §${ev.section}` : seqLabel;
       const href = `#/p/${enc(project)}/discuss-doc/${enc(doc?.doc_id || '')}${ev.section ? `?section=${enc(ev.section)}` : ''}`;
-      if (!doc) return h('li', null, chip(label));
+      if (!doc) return h('li', null, h('span', {class:'chip', 'data-tone':'muted'}, mathNodes(label)));
       return h('li', null,
         h('a', {
           class:'chip map-evidence-chip',
@@ -247,7 +248,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
             e.preventDefault();
             onPeek({kind:'doc', docId:doc.doc_id, section:ev.section || '', label, href});
           } : null,
-        }, label),
+        }, mathNodes(label)),
       );
     });
 
@@ -289,7 +290,9 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
 
     detail.append(
       head,
-      h('p', {class:'discussion-verbatim map-detail-statement'}, n.statement),
+      n.statementHtml == null
+        ? h('p', {class:'discussion-verbatim map-detail-statement'}, mathNodes(n.statement))
+        : prose(n.statementHtml, 'discuss-md map-detail-statement'),
       statusLine,
       childBtn ? h('div', {class:'map-detail-actions'}, childBtn) : null,
       h('div', {class:'map-detail-block'},
@@ -304,6 +307,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
       foldForm('Rule on this node', {effect:'select', title:'input', decided:'textarea', reason:'textarea'}, 'rule', false),
       error,
     );
+    renderMath(detail);
   }
 
   function draw() {
@@ -440,5 +444,8 @@ export function renderMapDiff(changes=[]) {
   if(!changes.length)return null;
   const added=changes.filter(c=>c.op==='add').length, links=changes.filter(c=>c.op==='link').length;
   const statuses=changes.filter(c=>c.op==='rule'||(c.op==='set'&&c.before?.own_status!==c.after?.own_status)).length;
-  return h('details',{class:'map-diff'},h('summary',null,`+${added} nodes, +${links} edges, ${statuses} status changes`),h('ul',null,changes.map(c=>h('li',null,`${c.op} ${c.target}${c.after?.statement?': '+c.after.statement:''}`))));
+  return h('details',{class:'map-diff'},
+    h('summary',null,`+${added} nodes, +${links} edges, ${statuses} status changes`),
+    h('ul',null,changes.map(c=>h('li',null,`${c.op} ${c.target}`,c.after?.statement?[': ',mdInline(c.after.statementHtml,c.after.statement)]:null))),
+  );
 }

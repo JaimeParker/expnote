@@ -1,4 +1,5 @@
-import { h, chip, emptyState } from '/research/ui.js';
+import { h, chip, emptyState, mdBlock } from '/research/ui.js';
+import { mathNodes, renderMath } from '/research/math.js';
 
 function setHidden(el, hide) {
   if (!el) return;
@@ -19,7 +20,7 @@ export function replyRefs(reply, project, docs=[], onPeek=null) {
       if(decision) onPeek({kind:'decision',number:Number(decision[1]),label:ref,href});
       else onPeek({kind:'doc',docId:doc.doc_id,section:section||'',label:ref,href});
     }:null;
-    return h('a',{class:'chip reply-ref-chip',href,onclick},ref);
+    return h('a',{class:'chip reply-ref-chip',href,onclick},mathNodes(ref));
   }));
 }
 
@@ -315,7 +316,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     );
     card.append(head);
     if (ann.anchor?.exact) card.append(h('blockquote', null, ann.anchor.exact));
-    if (ann.body) card.append(h('p', {class:'discussion-verbatim'}, ann.body));
+    if (ann.body) card.append(mdBlock(ann.bodyHtml, ann.body));
 
     if (ann.kind === 'edit_suggestion' && (ann.edit || ann.edit_json)) {
       const edit = ann.edit || (typeof ann.edit_json === 'string' ? JSON.parse(ann.edit_json) : ann.edit_json);
@@ -398,7 +399,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       if (replies.length) {
         const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
         const docs = data.topic_docs || [data];
-        const renderReply = r => h('li', null, h('strong', null, authorLabel(r)), h('p', {class:'discussion-verbatim'}, r.body), replyRefs(r, proj, docs));
+        const renderReply = r => h('li', null, h('strong', null, authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs));
         if (replies.length > 2) {
           const earlier = replies.slice(0, -2);
           const recent = replies.slice(-2);
@@ -447,6 +448,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     cardEntries.push({ann, card});
   }
   panel.append(listWrap);
+  renderMath(listWrap);
 
   for (const visibility of ['draft','published']) {
     highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnchorRange(root, a.anchor)));

@@ -1510,7 +1510,8 @@ def _source_blocks(text):
     engine.preprocessors.deregister("html_block")
     engine.inlinePatterns.deregister("html")
     engine.preprocessors.register(StripComments(engine), "strip_comments", 30)
-    engine.preprocessors.register(StashMath(engine, False), "stash_math", 29)
+    math = StashMath(engine, False)
+    engine.preprocessors.register(math, "stash_math", 29)
     blocks = []
     lines = text.splitlines() or [""]
     normalized = [_source_normalize(line) for line in lines]
@@ -1533,6 +1534,7 @@ def _source_blocks(text):
                     content = re.sub(
                         r"\x02wzxhzdk:(\d+)\x03", unstash, "".join(el.itertext())
                     )
+                    content = math.plain_text(content)
                     exact = "".join(
                         _source_normalize(line).replace(" ", "")
                         for line in content.splitlines()

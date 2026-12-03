@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 
 import pytest
-from minivault import build_vault, make_context
+from minivault import IMAGES_REL, build_vault, make_context
 
+from expnote.research import render
 from expnote.research.render import (
     MATH_RE,
 )
@@ -21,7 +22,7 @@ from expnote.research.view import open_view
 
 def legacy_attributes(text):
     # Existing syntax assertions ignore the new metadata; the web tests assert it.
-    return re.sub(r' data-tex="[^"]*" data-math-index="\d+"', "", text)
+    return re.sub(r' data-(?:tex|math-index)="[^"]*"', "", text)
 
 
 def render_markdown(*args, **kwargs):
@@ -121,9 +122,14 @@ def test_table_cells_render_math(view):
 
 
 def test_tex_cannot_inject_markup(view):
-    html = render_markdown(r'$<script>alert(1)</script>" onload="x$', view)
+    result = _markdown(r'$<script>alert(1)</script>" onload="x$', view)
+    html = legacy_attributes(result)
     assert "<script" not in html
-    assert inline("&lt;script&gt;alert(1)&lt;/script&gt;&quot; onload=&quot;x") in html
+    assert inline('&lt;script&gt;alert(1)&lt;/script&gt;" onload="x') in html
+    assert (
+        'data-tex="&lt;script&gt;alert(1)&lt;/script&gt;&quot; onload=&quot;x"'
+        in result
+    )
 
 
 def test_a_long_backtick_run_does_not_backtrack():
@@ -143,3 +149,112 @@ def test_display_math_in_a_blockquote_drops_the_markers(view):
 def test_escaped_backslash_before_math_and_empty_display(view):
     html = render_markdown(r"x \\$a$ and $$ $$ end", view)
     assert inline("a") in html and "$$ $$" in html
+
+
+def test_math_in_link_and_image_attributes_is_literal(view):
+    result = _markdown(
+        '[example](https://example.org/$x$ "$title$") '
+        "[$label$](https://example.org/) "
+        "![$alt$](https://example.org/$image$) "
+        "[unsafe](javascript:$x$)",
+        view,
+    )
+    assert 'href="https://example.org/$x$"' in result
+    assert 'title="$title$"' in result
+    assert 'data-tex="label"' in result
+    assert 'href="https://example.org/$image$"' in result
+    assert ">$alt$</a>" in result
+    assert 'href="javascript:' not in result
+    assert result.count('class="math"') == 1
+
+
+def test_math_in_local_image_attributes_is_literal(tmp_path):
+    root, proj = build_vault(tmp_path)
+    (root / IMAGES_REL / "figure-$a&b$.png").write_bytes(b"png")
+    with open_view(context=make_context(root, proj)) as view:
+        result = _markdown('![$alt$](figure-$a&b$.png "$title$")', view)
+    assert '<img alt="$alt$"' in result
+    assert 'src="/api/research/projects/off2on/image/figure-%24a%26b%24.png"' in result
+    assert 'title="$title$"' in result
+    assert 'class="math"' not in result
+
+
+@pytest.mark.parametrize(
+    "marker,tag", [("-", "ul"), ("*", "ul"), ("+", "ul"), ("3.", "ol")]
+)
+def test_topic_tight_list_boundaries(view, marker, tag):
+    source = (
+        f"Question **with context**\n{marker} First $x$\n{marker} Second `code`\n"
+        "    continued with *emphasis*\n"
+        "    - nested\n"
+        "Trailing prose $y$"
+    )
+    result = render.render_topic_markdown(source, view)
+    opening = '<ol start="3">' if tag == "ol" else "<ul>"
+    assert f"<p>Question <strong>with context</strong></p>\n{opening}" in result
+    assert f"</{tag}>\n<p>Trailing prose" in result
+    assert result.count("<li>") >= 2
+    assert "continued with <em>emphasis</em>" in result
+    assert result.count('class="math"') == 2
+    assert opening not in _markdown(source, view)
+
+
+def test_topic_lists_preserve_fences_display_math_tables_and_quotes(view):
+    source = (
+        "Intro\n- One\n- Two\nAfter\n"
+        "1. Three\nEnd\n\n"
+        "````text\ncode $z$\n- literal\n```\n````\n"
+        "~~~\ncode\n1. literal\n~~~\n\n"
+        "    code\n    - literal $z$\n\n"
+        "    $$\n    - still code\n    $$\n\n"
+        "$$\n- x\n+ y\n$$\n\n"
+        "| Heading | Other |\n|---|---|\n| $z$ | row |\n\n"
+        "> quote\n> - line\n\n"
+        "Conclusion\n+ Last\nDone"
+    )
+    result = render.render_topic_markdown(source, view)
+    assert result.count("<ul>") == 2
+    assert result.count("<ol>") == 1
+    assert result.count("<pre>") == 3
+    assert "code $z$\n- literal\n```\n" in result
+    assert "- literal $z$\n" in result
+    assert "$$\n- still code\n$$\n</code>" in result
+    assert 'data-tex="- x\n+ y"' in result
+    assert "<table>" in result and 'data-tex="z"' in result
+    assert "<blockquote>\n<p>quote\n- line</p>" in result
+
+
+def test_topic_normalization_preserves_list_like_table_rows(view):
+    table = "- heading | other\n--- | ---\n- row | value"
+    result = render.render_topic_markdown(table, view)
+    assert result == _markdown(table, view)
+    assert "<td>- row</td>" in result
+
+
+def test_topic_list_boundaries_do_not_change_document_block_indices(view):
+    source = "Paragraph\n- Item $x$\nMore prose\n\n## Heading\n\nFollowing text"
+    result = render.render_discussion(source, view, None)
+    assert "<ul>" not in result
+    assert result.count("data-block-idx") == 3
+    assert 'data-block-idx="2" data-section-path="[&quot;Heading&quot;]"' in result
+
+
+def test_topic_inline_rendering_is_phrasing_only(view):
+    source = (
+        "# **Heading**\n\n> - *Item* and `x`\n\n"
+        "[**Link** $x$](https://example.org/$q$) <strong>raw</strong>\n\n"
+        "Find excerpt $$x^2"
+    )
+    allowed = render.render_topic_inline(source, view)
+    result = render.render_topic_inline(source, view, allow_links=False)
+    for fragment in (result, allowed):
+        assert not re.search(r"<(?:p|h[1-6]|ul|ol|li|blockquote|pre)\b", fragment)
+        assert "<strong>Heading</strong>" in fragment
+        assert "<em>Item</em>" in fragment
+        assert "<code>x</code>" in fragment
+        assert "<strong>Link</strong>" in fragment
+        assert 'data-tex="x"' in fragment
+        assert "&lt;strong&gt;raw&lt;/strong&gt;" in fragment
+        assert "Find excerpt $$x^2" in fragment
+    assert 'href="https://example.org/$q$"' in allowed
+    assert "<a " not in result
