@@ -232,4 +232,4 @@ Markdown 本身仍可独立阅读。
 
 使用 ``expnote discuss map --since-round N --format json|mermaid`` 查看图谱变更。
 通过 ``respond.map`` 添加节点、关联证据并更新自身状态。
-生成的 ``_expnote/MAINLINE.md`` 包含当前裁决与图谱；主题 Web UI 提供主线图和每轮变更摘要。
+讨论根目录下生成的 ``_expnote/ROADMAP.md`` 包含各主题的图谱，``_expnote/CONSENSUS.md`` 包含当前裁决；主题 Web UI 提供主线图和每轮变更摘要。

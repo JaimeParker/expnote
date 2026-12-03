@@ -1,7 +1,7 @@
 // Renderers shared by full pages and master-detail previews: decisions, evidence, TODOs, notes.
 import { renderMath } from "/research/math.js";
 import { reviewReader } from "/research/image-viewer.js";
-import { decisionActions, deviationCloseAction, evLabelEditor, planAdoptAction, todoDoneButton, todoDropAction, todoTick } from "/research/actions.js";
+import { decisionActions, describeError, deviationCloseAction, evLabelEditor, planAdoptAction, refresh, toast, todoDoneButton, todoDropAction, todoTick } from "/research/actions.js";
 import {
   chip,
   commandBlock,
@@ -139,11 +139,48 @@ function revisionImpact(workflow) {
 }
 
 // A methodology ruling opened from a direct link: it belongs to a discussion, not to the
-// project's execution decisions, so say so and link back to its topic.
-function methodologyNote(P, info) {
+// project's execution decisions, so say so and link back to its topic. Its review shows
+// here too: Confirm / Correct / Reject when it needs your review, a folded Correct /
+// Reject when an agent relayed it without flagging it (the topic page's controls).
+const QUIET_REVIEW = new Set(["relayed", "comment"]);
+function methodologyNote(ctx, info) {
+  const P = ctx.project;
   const topic = info && info.topic;
   const href = topic ? `#/p/${encodeURIComponent(P)}/discuss/${encodeURIComponent(topic)}` : route.discussions(P);
-  return h("p", { class: "small methodology-note" }, "A methodology ruling from the discussions. ", h("a", { href }, topic ? `Back to ${topic}` : "Open the discussions"));
+  const note = h("p", { class: "small methodology-note" }, "A methodology ruling from the discussions. ", h("a", { href }, topic ? `Back to ${topic}` : "Open the discussions"));
+  const r = info && info.review;
+  if (!r) return note;
+  const send = async (body, done) => {
+    try {
+      await ctx.post(`/projects/${encodeURIComponent(P)}/discussions/confirmations`, { target: r.target, ...body });
+      toast(done);
+      await refresh();
+    } catch (error) {
+      toast(describeError(error).message, { tone: "bad" });
+    }
+  };
+  const replacement = h("textarea", { "aria-label": `Correct ${r.target}`, placeholder: "Your words, or the correction" });
+  const correct = h("div", { class: "discuss-correct-box" }, replacement, h("button", { type: "button", class: "btn small", onclick: () => send({ state: "corrected", replacement: replacement.value }, `Corrected ${r.id}`) }, "Save correction"));
+  const reject = h("button", { type: "button", class: "btn small ghost", onclick: () => send({ state: "rejected" }, `Rejected ${r.id}`) }, "Reject");
+  const canWrite = typeof ctx.post === "function" && r.inForce;
+  const controls = !canWrite
+    ? null
+    : r.needsReview
+      ? h("div", { class: "methodology-review", "data-review": r.target }, h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn small primary", onclick: () => send({ state: "confirmed" }, `Confirmed ${r.id}`) }, "Confirm"), reject), h("details", { class: "discuss-correct-fold" }, h("summary", null, "Correct"), correct))
+      : QUIET_REVIEW.has(r.review)
+        ? h("details", { class: "discuss-correct-fold methodology-review", "data-review": r.target }, h("summary", null, "Correct / Reject"), correct, h("div", { class: "row-actions" }, reject))
+        : null;
+  return h(
+    "div",
+    { class: "methodology-ruling" },
+    note,
+    h("p", { class: "small" }, h("span", { class: `chip ${r.needsReview ? "warn" : QUIET_REVIEW.has(r.review) ? "info" : "ok"}` }, r.reviewLabel || r.review)),
+    r.needsReview && r.adds ? h("p", { class: "discuss-adds-note small" }, `agent added: ${r.adds}`) : null,
+    r.rewordedAt
+      ? h("details", { class: "discuss-reworded" }, h("summary", { class: "small muted" }, `reworded by agent on ${String(r.rewordedAt).slice(0, 10)}`), (r.previousWording || []).map((w) => h("div", { class: "small" }, h("p", { class: "muted" }, `v${w.version}${w.why ? ` · ${w.why}` : ""}`), w.title ? h("p", null, w.title) : null, w.decided ? h("p", { class: "muted" }, w.decided) : null)))
+      : null,
+    controls,
+  );
 }
 
 export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
@@ -188,7 +225,7 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
       "header",
       { class: "detail-head" },
       h("div", { class: "detail-ident" }, h("span", { class: "num big" }, `#${d.number}`), h("span", { class: "muted" }, d.id), d.date ? h("span", { class: "date" }, d.date) : null, d.scope === "engineering" ? h("span", { class: "muted" }, "Engineering") : !d.scope && d.layer ? h("span", { class: "muted" }, d.layer) : null, d.status !== "confirmed" ? statusChip("decision", d.status) : null, d.legacy ? h("span", { class: "muted" }, "legacy") : null, d.domain === "methodology" ? h("span", { class: "chip methodology-chip" }, "Methodology ruling") : null),
-      d.domain === "methodology" ? methodologyNote(P, d.methodology) : null,
+      d.domain === "methodology" ? methodologyNote(ctx, d.methodology) : null,
       h(heading, { class: "detail-title" }, d.title || d.id),
     ),
     h(

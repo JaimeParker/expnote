@@ -338,6 +338,7 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; min-height: 32px; border-radius: var(--r-sm); border: 1px solid var(--rule); background: transparent; color: var(--ink); cursor: pointer; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; justify-content: center; }
+.btn.primary .muted { color: inherit; font-weight: 400; }
 .btn.small { padding: 2px 10px; min-height: 28px; font-size: var(--font-small); }
 .btn.ghost { border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { color: var(--ink); }
@@ -1317,6 +1318,10 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-roadmap-step p { margin: 4px 0 0; }
 .discuss-roadmap-step.is-rejected { border-style: dashed; color: var(--muted); }
 .discuss-queue-warning { margin: 4px 0; font-weight: 600; color: var(--red); }
+.discuss-adds-note { margin: 4px 0; color: var(--amber); }
+.discuss-group-confirm { margin-left: 8px; }
+.discuss-ruling.needs-review { border-left: 3px solid var(--amber); padding-left: 8px; }
+.discuss-ruling-fix > summary, .discuss-reworded > summary { cursor: pointer; }
 
 /* Main decisions (discussion page): groups of methodology rulings, folded. */
 .discuss-main-subject { margin: 0 0 12px; }

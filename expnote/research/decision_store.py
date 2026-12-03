@@ -140,11 +140,7 @@ CREATE TABLE {events}(
         f"""
 CREATE INDEX {events}_number ON {events}(number);
 """,
-        f"""
-CREATE TRIGGER {decisions}_text_immutable
-BEFORE UPDATE OF {", ".join(IMMUTABLE_COLUMNS)} ON {decisions}
-BEGIN SELECT RAISE(ABORT, 'decision text is immutable; supersede it instead'); END;
-""",
+        _immutable_trigger(decisions),
         f"""
 CREATE TRIGGER {decisions}_status_flow
 BEFORE UPDATE OF status ON {decisions}
@@ -156,6 +152,58 @@ WHEN NOT (
 BEGIN SELECT RAISE(ABORT, 'illegal decision status transition'); END;
 """,
     )
+
+
+# The one change to a decision's text that is allowed in place: an agent
+# rewording a methodology ruling it recorded for the user that the user has
+# not reviewed yet (in force, `confirmed_by='agent-for-user'`). Only title,
+# decided and reason change, the version goes up by one, and the event log
+# keeps the previous wording (`DecisionStore.reword`).
+REWORDABLE = ("title", "decided", "reason")
+REWORD_MARK = "-- reword: agent-for-user methodology rulings"
+
+
+def _immutable_trigger(decisions: str) -> str:
+    fixed = [c for c in IMMUTABLE_COLUMNS if c not in REWORDABLE]
+    same = "\n    AND ".join(f"NEW.{c} IS OLD.{c}" for c in fixed)
+    return f"""
+CREATE TRIGGER {decisions}_text_immutable
+BEFORE UPDATE OF {", ".join(IMMUTABLE_COLUMNS)} ON {decisions}
+WHEN NOT (
+    {REWORD_MARK}
+    OLD.domain = 'methodology' AND OLD.status = 'confirmed'
+    AND NEW.status = 'confirmed'
+    AND OLD.confirmed_by = 'agent-for-user' AND NEW.confirmed_by = 'agent-for-user'
+    AND NEW.version = OLD.version + 1
+    AND {same}
+)
+BEGIN SELECT RAISE(ABORT, 'decision text is immutable; supersede it instead'); END;
+"""
+
+
+def _ensure_reword_trigger(store: DecisionStore) -> None:
+    """Replace an older text trigger (no reword exception) on each table.
+
+    Schema only, idempotent: no row changes, so no backup is written.
+    """
+    conn = store.conn
+    if not _has_domain(conn):
+        return
+    stale = []
+    for scope in store._scopes(None):
+        decisions = TABLES[scope][0]
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+            (f"{decisions}_text_immutable",),
+        ).fetchone()
+        if row is None or REWORD_MARK not in (row[0] or ""):
+            stale.append(decisions)
+    if not stale:
+        return
+    with store.transaction():
+        for decisions in stale:
+            conn.execute(f"DROP TRIGGER IF EXISTS {decisions}_text_immutable")
+            conn.execute(_immutable_trigger(decisions))
 
 
 _INIT = ("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);", *_schema(RESEARCH))
@@ -444,6 +492,7 @@ class DecisionStore:
                     if not _has_schema(conn):
                         store._initialize(project_id, separated)
             _migrate_domain(store)
+            _ensure_reword_trigger(store)
         except BaseException:
             store.close()
             raise
@@ -565,6 +614,17 @@ class DecisionStore:
             for key in self._scopes(scope)
             for row in self.conn.execute(
                 f"SELECT * FROM {TABLES[key][1]}{clause}", params
+            )
+        ]
+        return sorted(rows, key=lambda row: row["seq"])
+
+    def events_by_action(self, action: str) -> list[dict]:
+        """Events of one kind across the scopes, with their scope, by seq."""
+        rows = [
+            _event_dict(row) | {"scope": key}
+            for key in self._scopes(None)
+            for row in self.conn.execute(
+                f"SELECT * FROM {TABLES[key][1]} WHERE action=?", (action,)
             )
         ]
         return sorted(rows, key=lambda row: row["seq"])
@@ -929,6 +989,61 @@ class DecisionStore:
             actor=actor,
             at=at,
         )
+
+    def reword(
+        self,
+        number: int,
+        *,
+        title: str | None,
+        decided: str | None,
+        reason: str | None,
+        why: str,
+        actor: str,
+        at: str | None = None,
+    ) -> dict:
+        """Reword an unreviewed agent-recorded ruling in place (same number).
+
+        The version goes up by one; the event keeps the previous title,
+        decided and reason, and `why`.
+        """
+        at = at or now_iso()
+        row = self.get(number)
+        if row is None:
+            raise _not_found(number)
+        changes = {
+            k: v
+            for k, v in (("title", title), ("decided", decided), ("reason", reason))
+            if v is not None and v != row[k]
+        }
+        if not changes:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                f"decision #{number}: the new wording is the same as the current one",
+                exit_code=2,
+                remediation="give a different --title, --decided or --reason",
+            )
+        scope = row.get("scope", RESEARCH)
+        decisions, _ = TABLES[scope]
+        changes |= {"updated_at": at, "version": row["version"] + 1}
+        assignments = ", ".join(f"{key}=?" for key in changes)
+        self.conn.execute(
+            f"UPDATE {decisions} SET {assignments} WHERE number=? AND version=?",
+            (*changes.values(), number, row["version"]),
+        )
+        self._add_event(
+            number,
+            at,
+            actor,
+            "reword",
+            {k: row[k] for k in (*REWORDABLE, "version")},
+            {
+                **{k: v for k, v in changes.items() if k in REWORDABLE},
+                "version": row["version"] + 1,
+                "why": why,
+            },
+            scope=scope,
+        )
+        return self.get(number) or {}
 
     def mark_user_reviewed(
         self, number: int, *, actor: str, at: str | None = None

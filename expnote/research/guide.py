@@ -36,7 +36,16 @@ RESEARCH_GUIDE = {
         "them (respond.decisions) when the answer needs material not read yet.",
         "Rulings carry a category (constraint, definition, direction, "
         "rejected-route, process) and a level (topic or project); relayed ones "
-        "take effect at once and show relayed-unreviewed until the user reviews.",
+        "take effect at once. Review by exception: pass adds (--adds, YAML adds:) "
+        "only when your wording adds something beyond the user's quoted words; "
+        "only such items enter the user's review queue (discuss review list).",
+        "Confirm for the user (discuss review confirm <targets> --authorized-by "
+        "'<their words>' --apply) only on the user's explicit instruction, citing "
+        "their words; anything you are not sure about stays for the user. "
+        "discuss review flag <target> --adds puts an item in the queue.",
+        "Fix your own wording in place with discuss ruling reword (unreviewed "
+        "rulings only, --why required); retire a ruling a later one restates with "
+        "discuss ruling supersede OLD --by NEW --authorized-by '<their words>'.",
         "Rulings are methodology decisions: discussion pages only, never in "
         "decision list or the project pages. Group them into main decisions "
         "(discuss main create|apply, one statement per matter, in a roadmap "
@@ -48,7 +57,7 @@ RESEARCH_GUIDE = {
         "for answers; direct disk edits are ingested as user feedback (marked by "
         "'by user:' or assumed).",
         "Record terminal user words verbatim with discuss relay --quote ... "
-        "--apply or respond.relayed; relayed records await user confirmation.",
+        "--apply or respond.relayed; they await the user's review only with adds.",
         "Agents cannot settle/dismiss without a user-origin basis; rulings "
         "without basis are proposed. Never invent user authorization.",
         "Use discuss find, discuss rulings and discuss show for prior answers "
@@ -56,8 +65,9 @@ RESEARCH_GUIDE = {
         "discuss export preserves file names for round trips.",
         "Web UI draft → publish; drafts block writes rather than disappear. "
         "Open feedback carries forward across versions; read never acknowledges "
-        "it, but can ingest direct edits. SQLite holds feedback; "
-        "_expnote/FEEDBACK.md is the generated readable export.",
+        "it, but can ingest direct edits. SQLite holds feedback; the root's "
+        "_expnote/FEEDBACK.md is the generated readable export (generated files "
+        "live only in the discussions root's _expnote/, never in a topic folder).",
         "Writes preview with exit 4 until --apply.",
     ],
     "principles": [
@@ -171,7 +181,14 @@ RESEARCH_GUIDE = {
             ),
             _step(
                 'expnote discuss relay --quote "<USER_WORDS>" --apply',
-                "Record terminal words verbatim, pending user confirmation.",
+                "Record terminal words verbatim (in effect; --adds queues them for "
+                "the user's review).",
+            ),
+            _step(
+                "expnote discuss review list --json",
+                "Items that need the user's review; review confirm <targets> "
+                "--authorized-by '<USER_WORDS>' --apply only on the user's "
+                "explicit instruction; review flag <target> --adds <TEXT>.",
             ),
             _step('expnote discuss find "<TERMS>" --json', "Search prior answers."),
             _step(
@@ -180,7 +197,8 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote discuss map --since-round N --format json|mermaid",
                 "Read map changes; use respond.map to update nodes and edges. "
-                "The generated _expnote/MAINLINE.md holds the map and rulings.",
+                "The root's generated _expnote/ROADMAP.md holds each topic's map; "
+                "CONSENSUS.md holds the rulings.",
             ),
             _step(
                 "expnote discuss show <DOC-ID> --version 1 --lines 1:20",

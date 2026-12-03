@@ -330,8 +330,9 @@ def test_p1_1_and_p1_2_external_edit_versions_trailing_blank_and_feedback(tmp_pa
 
     feedback_md = (
         document_dir(context.resolved, context.profile, "discuss")
-        / "round/_expnote/FEEDBACK.md"
+        / "_expnote/FEEDBACK.md"
     ).read_text(encoding="utf-8")
+    assert "## Feedback: round" in feedback_md
     assert "second direct note" in feedback_md
 
 
@@ -435,11 +436,9 @@ def test_p1_5_correction_suspends_ruling_transition_supersedes_and_confirm_all_g
 
     # Correcting the agent-recorded Decision supersedes it with a user-confirmed
     # replacement Decision and lifts the old ruling's map effect.
-    dec_target = next(
-        u["target"]
-        for u in detail["unconfirmed"]
-        if u["target"].startswith("decision:")
-    )
+    # Not flagged (no adds note), so not queued; it is corrected where shown.
+    assert detail["unconfirmed"] == []
+    dec_target = detail["rulings"][0]["target"]
     corr = client.post(
         f"{P}/confirmations",
         headers=headers,
@@ -897,7 +896,12 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     topic_view = client.get(f"{P}/topics/round").json()["data"]
     unconf_targets = {u["target"] for u in topic_view["unconfirmed"]}
     assert f"decision:research:{d1_no}" not in unconf_targets
-    assert f"decision:research:{d2_no}" in unconf_targets
+    # Recorded without a review flag: in force, shown as relayed, not queued.
+    assert f"decision:research:{d2_no}" not in unconf_targets
+    assert any(
+        r["target"] == f"decision:research:{d2_no}" and r["review"] == "relayed"
+        for r in topic_view["rulings"]
+    )
     corr_sup = client.post(
         f"{P}/confirmations",
         headers=headers,

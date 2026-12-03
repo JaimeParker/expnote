@@ -35,9 +35,11 @@ DEFAULT_SUMMARY_SECTIONS = (
 SUMMARY_TEMPLATE_FILE = "discussion-summary.md"
 REVIEW_LABELS = {
     "user": "typed by the user",
-    "relayed-unreviewed": "relayed by agent, not yet reviewed by the user",
+    "relayed": "relayed by agent from your words; not flagged for review",
+    "relayed-unreviewed": "relayed by agent, flagged for your review",
     "relayed-reviewed": "relayed by agent, reviewed by the user",
-    "comment-unreviewed": "worded by agent from your comment, not yet reviewed",
+    "comment": "worded by agent from your comment; not flagged for review",
+    "comment-unreviewed": "worded by agent from your comment, flagged for your review",
     "comment-reviewed": "worded by agent from your comment, reviewed by the user",
     "proposed": "proposed by agent, not in force",
     "corrected": "relayed by agent, corrected by the user",
@@ -89,7 +91,90 @@ def _confirmed_targets(store):
     }
 
 
-def review_state(row, meta, confirmed):
+# ---------------------------------------------------------------- review flags
+
+
+def review_flags(store):
+    """{target: row} of the items flagged as needing the user's review."""
+    return {
+        r["target"]: r for r in store.rows("review_flags") if r["needs_review"]
+    }
+
+
+def adds_text(adds):
+    """The `adds` note, stripped; None when not given. Empty text is refused."""
+    if adds is None:
+        return None
+    if not isinstance(adds, str) or not adds.strip():
+        raise _bad(
+            "the adds note is empty",
+            "say what your wording adds beyond the user's words, or leave adds out",
+            code="USAGE_EMPTY_TEXT",
+        )
+    return " ".join(adds.split())
+
+
+def flag_review(store, target, adds, *, by="cli"):
+    """Mark `target` as needing the user's review; set or replace its note."""
+    at = _now()
+    before = store.conn.execute(
+        "SELECT * FROM review_flags WHERE target=?", (target,)
+    ).fetchone()
+    store.conn.execute(
+        "INSERT INTO review_flags(target, needs_review, adds, flagged_at, "
+        "flagged_by, cleared_at) VALUES(?,1,?,?,?,NULL) ON CONFLICT(target) DO "
+        "UPDATE SET needs_review=1, adds=excluded.adds, "
+        "flagged_at=excluded.flagged_at, flagged_by=excluded.flagged_by, "
+        "cleared_at=NULL",
+        (target, adds, at, by),
+    )
+    store.event(
+        "review-flag",
+        target,
+        "flag",
+        dict(before) if before else None,
+        {"needs_review": 1, "adds": adds},
+    )
+
+
+def clear_review(store, target, *, drop=False, actor=None):
+    """The need for review is met (or dropped with its note when `drop`)."""
+    row = store.conn.execute(
+        "SELECT * FROM review_flags WHERE target=?", (target,)
+    ).fetchone()
+    if row is None:
+        return
+    if drop:
+        store.conn.execute("DELETE FROM review_flags WHERE target=?", (target,))
+    elif row["needs_review"]:
+        store.conn.execute(
+            "UPDATE review_flags SET needs_review=0, cleared_at=? WHERE target=?",
+            (_now(), target),
+        )
+    else:
+        return
+    store.event(
+        "review-flag",
+        target,
+        "drop" if drop else "clear",
+        dict(row),
+        None if drop else {"needs_review": 0},
+        actor=actor,
+    )
+
+
+def confirmations(store):
+    """{target: row} of the review records (confirmed or corrected)."""
+    return {c["target"]: c for c in store.rows("user_confirmations")}
+
+
+def review_state(row, meta, confirmed, flagged=None):
+    """The review state of a ruling.
+
+    `flagged`: targets that need the user's review; an agent-worded ruling not
+    yet reviewed is `<kind>-unreviewed` when flagged, else `<kind>` (in force,
+    not queued). None treats every such ruling as flagged.
+    """
     if row["status"] == "proposed":
         return "proposed"
     origin = (meta or {}).get("origin")
@@ -105,11 +190,12 @@ def review_state(row, meta, confirmed):
         else "relayed"
     )
     if row.get("confirmed_by") == "agent-for-user":
-        return (
-            f"{kind}-reviewed"
-            if decision_target(row) in confirmed
-            else f"{kind}-unreviewed"
-        )
+        target = decision_target(row)
+        if target in confirmed:
+            return f"{kind}-reviewed"
+        if flagged is None or target in flagged:
+            return f"{kind}-unreviewed"
+        return kind
     if row.get("confirmed_by") == "user":
         return f"{kind}-reviewed"
     return row.get("confirmed_by") or "unknown"
@@ -117,7 +203,14 @@ def review_state(row, meta, confirmed):
 
 def agent_worded(review):
     """True for a ruling the agent worded on the user's words (reviewable)."""
-    return review.startswith(("relayed-", "comment-"))
+    return review in ("relayed", "comment") or review.startswith(
+        ("relayed-", "comment-")
+    )
+
+
+def awaiting_user(review):
+    """Agent-worded and not yet confirmed, corrected or rejected by the user."""
+    return review in ("relayed", "comment") or review.endswith("-unreviewed")
 
 
 def _basis(row, meta):
@@ -194,13 +287,39 @@ def ruling_rows(context, store, topic=None, *, include_all=False, project=False)
 
     with read_store(context.entry.id) as decisions:
         rows = decisions.rows() if decisions else []
+        rewords = decisions.events_by_action("reword") if decisions else []
     meta = _meta(store)
     confirmed = _confirmed_targets(store)
+    flags = review_flags(store)
+    confirms = confirmations(store)
     by_number = {(r.get("scope", "research"), r["number"]): r for r in rows}
     reviews = {
-        decision_target(r): review_state(r, meta.get(decision_target(r)), confirmed)
+        decision_target(r): review_state(
+            r, meta.get(decision_target(r)), confirmed, flags
+        )
         for r in rows
     }
+    history = {}
+    for event in rewords:
+        key = (event.get("scope", "research"), event["number"])
+        history.setdefault(key, []).append(
+            dict(
+                version=(event["before"] or {}).get("version"),
+                title=(event["before"] or {}).get("title"),
+                decided=(event["before"] or {}).get("decided"),
+                reason=(event["before"] or {}).get("reason"),
+                why=(event["after"] or {}).get("why"),
+                at=event["at"],
+                actor=event["actor"],
+            )
+        )
+    restated = {}
+    for r in rows:
+        if r["status"] == "superseded" and r.get("superseded_by"):
+            key = (r.get("scope", "research"), r["superseded_by"])
+            successor = by_number.get(key)
+            if successor and r["number"] not in successor.get("supersedes", []):
+                restated.setdefault(key, []).append(r)
     by_target = {decision_target(r): r for r in rows}
     forward, backward = chain_links(store)
     out = []
@@ -253,7 +372,7 @@ def ruling_rows(context, store, topic=None, *, include_all=False, project=False)
             and reviews[decision_target(by_number[(scope, n)])] == "user"
         ]
         flag = None
-        if overrides and review.endswith("-unreviewed"):
+        if overrides and awaiting_user(review):
             flag = (
                 f"supersedes a ruling you typed ({', '.join(overrides)}); "
                 "not yet reviewed"
@@ -297,6 +416,27 @@ def ruling_rows(context, store, topic=None, *, include_all=False, project=False)
                 if resolve_target(store, target, forward) in by_target
                 and resolve_target(store, target, forward) != target
                 else None,
+                needsReview=bool(
+                    awaiting_user(review) and in_force and target in flags
+                ),
+                adds=flags[target]["adds"] if target in flags else None,
+                reviewedBy=(confirms.get(target) or {}).get("confirmed_by"),
+                reviewAuthorization=(confirms.get(target) or {}).get(
+                    "authorization"
+                ),
+                rewordedAt=(history.get((scope, row["number"])) or [{}])[-1].get(
+                    "at"
+                ),
+                previousWording=history.get((scope, row["number"]), []),
+                restatedFrom=[
+                    dict(
+                        id=old["id"],
+                        number=old["number"],
+                        basisId=_basis(old, meta.get(decision_target(old)))[0],
+                        basisQuote=_basis(old, meta.get(decision_target(old)))[1],
+                    )
+                    for old in restated.get((scope, row["number"]), [])
+                ],
             )
         )
     return out
@@ -320,12 +460,15 @@ def record_ruling(
     layer=None,
     decision_ref=None,
     actor="cli",
+    adds=None,
 ):
     """Insert a ruling and its metadata.
 
     basis: None (proposed), or dict(id, quote, user_typed). A user-typed basis
     records `confirmed_by=user`; any other basis records `agent-for-user` with
-    the quote as authorization, shown as relayed-unreviewed until reviewed.
+    the quote as authorization: in force at once. It needs the user's review
+    (`review_flags`) only when `adds` says what the agent's wording adds beyond
+    the quoted words, or when it supersedes a ruling the user typed.
     """
     from expnote.research.decision_store import SCOPES, decision_id
 
@@ -353,7 +496,15 @@ def record_ruling(
     )
     if layers and layer not in layers:
         raise _bad(f"ruling layer must be one of {', '.join(layers)}")
+    adds = adds_text(adds)
+    if adds is not None and (not basis or basis.get("user_typed")):
+        raise _bad(
+            "adds applies to a ruling the agent worded from the user's words",
+            "leave adds out for a proposed ruling or one the user typed",
+        )
     numbers = []
+    overrides_user = False
+    meta = _meta(store)
     for ref in supersedes or ():
         number = _decision_number(ref)
         old = decisions.get(number)
@@ -362,6 +513,9 @@ def record_ruling(
                 "ADDRESS_NOT_FOUND", f"superseded ruling missing: {ref}", exit_code=3
             )
         numbers.append(number)
+        overrides_user = overrides_user or (
+            review_state(old, meta.get(decision_target(old)), set(), set()) == "user"
+        )
     number = decisions.max_number() + 1
     prefix = "ED" if scope == "engineering" else context.profile.decision_id_prefix
     at = _now()
@@ -424,7 +578,16 @@ def record_ruling(
         ),
     )
     store.event("ruling", f"decision:{scope}:{number}", "record", None, record)
-    return dict(row, scope=scope)
+    if basis and not basis.get("user_typed") and (adds or overrides_user):
+        flag_review(store, f"decision:{scope}:{number}", adds, by=actor)
+    flagged = bool(basis and not basis.get("user_typed") and (adds or overrides_user))
+    return dict(
+        row,
+        scope=scope,
+        target=f"decision:{scope}:{number}",
+        needsReview=flagged,
+        adds=adds,
+    )
 
 
 def mark_ruling_meta(
@@ -574,8 +737,12 @@ def answer_decision(
     round_no=None,
     reader=None,
     actor="cli",
+    adds=None,
 ):
     row = store.get("user_decisions", ident)
+    adds = adds_text(adds)
+    if adds is not None and by != "relayed":
+        raise _bad("adds applies to an answer the agent relays from the terminal")
     if row["status"] != "open":
         raise _conflict(
             f"{ident} is {row['status']}; only an open decision can be answered",
@@ -618,6 +785,8 @@ def answer_decision(
     )
     new = store.get("user_decisions", ident)
     store.event("decision-request", ident, "answer", row, new, actor=actor)
+    if adds is not None:
+        flag_review(store, f"dq:{ident}", adds, by=actor)
     if by == "relayed" and reader:
         ack_decisions(store, reader, [ident])
     return decision_view(store, new)
@@ -642,7 +811,9 @@ def withdraw_decision(store, ident, *, reason, actor="cli"):
     return decision_view(store, new)
 
 
-def review_decision_answer(store, ident, *, state, option=None, text=None):
+def review_decision_answer(
+    store, ident, *, state, option=None, text=None, actor="gui"
+):
     """User review of a relayed answer: confirmed, corrected or rejected."""
     row = store.get("user_decisions", ident)
     if row["status"] != "answered" or row["answered_by"] != "relayed":
@@ -680,12 +851,14 @@ def review_decision_answer(store, ident, *, state, option=None, text=None):
     else:
         raise _bad("review state is confirmed, corrected or rejected")
     new = store.get("user_decisions", ident)
-    store.event("decision-request", ident, f"review-{state}", row, new, actor="gui")
+    store.event("decision-request", ident, f"review-{state}", row, new, actor=actor)
     return new
 
 
-def decision_view(store, row, rounds=None):
+def decision_view(store, row, rounds=None, flags=None):
     rounds = rounds if rounds is not None else store.rows("discussion_rounds")
+    flags = flags if flags is not None else review_flags(store)
+    flag = flags.get(f"dq:{row['id']}")
     raised = row.get("raised_topic") or row["topic_id"]
     round_row = next(
         (
@@ -703,6 +876,8 @@ def decision_view(store, row, rounds=None):
             else "relayed-reviewed"
             if row["answer_review"] == "reviewed"
             else "relayed-unreviewed"
+            if flag
+            else "relayed"
         )
     return dict(
         id=row["id"],
@@ -728,6 +903,8 @@ def decision_view(store, row, rounds=None):
             quote=row["answer_quote"],
             review=review,
             reviewLabel=REVIEW_LABELS.get(review, review),
+            needsReview=review == "relayed-unreviewed",
+            adds=flag["adds"] if flag else None,
             at=row["answered_at"],
             round=row["answered_round"],
         ),
@@ -745,6 +922,7 @@ def decision_view(store, row, rounds=None):
 
 def list_decisions(store, *, topic=None, project=False, round_no=None, status=None):
     rounds = store.rows("discussion_rounds")
+    flags = review_flags(store)
     out = []
     for row in store.rows("user_decisions"):
         if not project and row["topic_id"] not in (topic, None):
@@ -753,7 +931,7 @@ def list_decisions(store, *, topic=None, project=False, round_no=None, status=No
             continue
         if status and status != "all" and row["status"] != status:
             continue
-        out.append(decision_view(store, row, rounds))
+        out.append(decision_view(store, row, rounds, flags))
     out.sort(key=lambda d: (d["raisedIn"] or "", d["round"] or 0, d["id"]))
     return out
 
@@ -810,6 +988,7 @@ def decision_to_ruling(
     scope="research",
     round_no=None,
     actor="cli",
+    adds=None,
 ):
     row = store.get("user_decisions", ident)
     if row["status"] != "answered":
@@ -843,6 +1022,7 @@ def decision_to_ruling(
         scope=scope,
         decision_ref=ident,
         actor=actor,
+        adds=adds,
     )
     store.conn.execute(
         "UPDATE user_decisions SET ruling_target=?, updated_at=?, version=version+1 "
@@ -885,6 +1065,8 @@ def consensus_markdown(context, store, topic=None):
         "",
     ]
     grouped = main_decisions.view(context, store, topic=topic, rulings=rows)
+    counts = main_decisions.counts(grouped)
+    lines[-1:-1] = [f"In force: {counts['label']}."]
     lines += ["## Main decisions", ""]
     if not grouped["groups"]:
         lines += ["(none)", ""]
@@ -980,8 +1162,18 @@ def _ruling_entry(r, level=3, state=False):
         f"- Decided: {r['decided']}",
         f"- Date: {r['date']}",
         f"- Source: {', '.join(source) or 'discussion'}",
-        f"- Review: `{r['review']}` ({r['reviewLabel']})",
+        f"- Review: `{r['review']}` ({r['reviewLabel']})"
+        + ("; needs your review" if r.get("needsReview") else ""),
     ]
+    if r.get("needsReview") and r.get("adds"):
+        out.append(f"- Agent added: {r['adds']}")
+    if r.get("reviewedBy") == "agent-for-user":
+        out.append(
+            "- Confirmed by an agent on your instruction: "
+            f"\"{r.get('reviewAuthorization') or ''}\""
+        )
+    if r.get("rewordedAt"):
+        out.append(f"- Reworded by agent on {r['rewordedAt'][:10]}")
     if r.get("warning"):
         out.insert(2, f"> **Attention: this ruling {r['warning']}.**")
         out.insert(3, "")
@@ -1002,6 +1194,14 @@ def _ruling_entry(r, level=3, state=False):
             "",
             _quote_block(r["basisQuote"]),
         ]
+    for old in r.get("restatedFrom") or []:
+        out += ["", f"- Restates {old['id']} (superseded into this ruling)"]
+        if old.get("basisQuote"):
+            out += [
+                f"  - its basis ({old.get('basisId') or 'quote'}), verbatim:",
+                "",
+                _quote_block(old["basisQuote"]),
+            ]
     out.append("")
     return out
 

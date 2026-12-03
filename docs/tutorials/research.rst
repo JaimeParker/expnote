@@ -248,5 +248,6 @@ For the CLI workflow that agents can consult, run ``expnote guide research``.
 
 Read map changes with ``expnote discuss map --since-round N --format json|mermaid``.
 Use ``respond.map`` to add nodes, link evidence, and update own statuses.
-The generated ``_expnote/MAINLINE.md`` contains current rulings and the map;
+The discussions root's generated ``_expnote/ROADMAP.md`` contains each topic's map
+and ``_expnote/CONSENSUS.md`` the rulings in force;
 the topic Web UI offers a Main-Line Map and per-round change summaries.

@@ -207,10 +207,9 @@ def _write(
                     "message": f"SQLite committed; export needs repair: {error}",
                 }
             )
-        for topic in store.rows("discussion_topics"):
+        if store.rows("discussion_topics"):
             try:
-                discussions.sync_feedback_export(context, store, topic["topic_id"])
-                discussions.mainline_export(context, store, topic["topic_id"])
+                discussions.sync_feedback_export(context, store)
             except (ResearchError, OSError) as error:
                 warnings.append(
                     {
@@ -753,14 +752,9 @@ def export_store(
                 annotation_export.sync_export(
                     store, ctx, target, command="discuss export-store", force=force
                 )
-                for topic in store.rows("discussion_topics"):
+                if store.rows("discussion_topics"):
                     try:
-                        discussions.sync_feedback_export(
-                            context, store, topic["topic_id"], force=force
-                        )
-                        discussions.mainline_export(
-                            context, store, topic["topic_id"], force=force
-                        )
+                        discussions.sync_feedback_export(context, store, force=force)
                     except (ResearchError, OSError) as error:
                         warnings.append(
                             {"code": "EXPORT_FAILED", "message": str(error)}
@@ -1258,11 +1252,16 @@ def light_relay(
     topic: str | None = typer.Option(None, help="Topic."),
     model: str | None = typer.Option(None, help="Model."),
     reader: str | None = typer.Option(None, help="Reader."),
+    adds: str | None = typer.Option(
+        None,
+        help="What your wording adds beyond the user's quoted words; puts it in "
+        "the user's review queue. Leave out when it only restates them.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Apply."),
 ):
-    """Record the user's terminal words verbatim (marked relayed, unreviewed)."""
+    """Record the user's terminal words verbatim (marked relayed)."""
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic, reader=reader)
         return {
@@ -1274,7 +1273,10 @@ def light_relay(
                 kind,
                 about,
                 model,
-            )
+                adds=adds,
+            ),
+            "needsReview": adds is not None,
+            "adds": adds,
         }
 
     run_command(
@@ -1400,11 +1402,7 @@ def light_respond(
                     }
                 )
             try:
-                discussions.sync_feedback_export(context, store, selected)
-            except (ResearchError, OSError) as error:
-                warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
-            try:
-                discussions.mainline_export(context, store, selected)
+                discussions.sync_feedback_export(context, store)
             except (ResearchError, OSError) as error:
                 warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
             warnings.extend(discussions.sync_records_export(context, store))
@@ -1744,6 +1742,11 @@ def decision_answer(
     option: str | None = typer.Option(None, help="Label of the option chosen."),
     text: str | None = typer.Option(None, help="Free-text part of the answer."),
     reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    adds: str | None = typer.Option(
+        None,
+        help="What your wording adds beyond the user's quoted words; puts it in "
+        "the user's review queue. Leave out when it only restates them.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
@@ -1764,6 +1767,7 @@ def decision_answer(
                 quote=quote,
                 round_no=s.open_round_no(topic),
                 reader=discussions.resolve_reader(s, topic, reader),
+                adds=adds,
             )
         }
 
@@ -1808,6 +1812,11 @@ def decision_rule(
     decided: str | None = typer.Option(
         None, help="Own wording; default is the question and the answer verbatim."
     ),
+    adds: str | None = typer.Option(
+        None,
+        help="What your wording adds beyond the user's quoted words; puts it in "
+        "the user's review queue. Leave out when it only restates them.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
@@ -1831,6 +1840,7 @@ def decision_rule(
                     category=category,
                     level=level,
                     decided=decided,
+                    adds=adds,
                 )
             },
         ),
@@ -1851,11 +1861,16 @@ def ruling_add(
     supersedes: str | None = typer.Option(None, help="Comma-separated ruling ids."),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
     reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    adds: str | None = typer.Option(
+        None,
+        help="What your wording adds beyond the user's quoted words; puts it in "
+        "the user's review queue. Leave out when it only restates them.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
 ):
-    """Record a ruling from relayed user words (in force, marked unreviewed)."""
+    """Record a ruling from relayed user words (in force; queued only with --adds)."""
     from expnote.research import discuss_records as records
 
     def action(s, c, d):
@@ -1877,6 +1892,7 @@ def ruling_add(
                 level=level,
                 basis=dict(id=relayed["id"], quote=quote, user_typed=False),
                 supersedes=[x for x in (supersedes or "").split(",") if x.strip()],
+                adds=adds,
             ),
             "relayed": relayed["id"],
         }
@@ -2515,4 +2531,232 @@ def main_apply(
 
     run_command(
         "discuss main apply", as_json, lambda: _write(project, apply, action)
+    )
+
+
+# ---------------------------------------------------------------- review
+
+
+review_app = typer.Typer(
+    help="The user's review queue: list it, confirm items on the user's explicit "
+    "instruction, flag an item for review."
+)
+discuss_app.add_typer(review_app, name="review")
+
+
+def _review_scopes(context):
+    return ("research", "engineering") if context.entry.layout == "split" else (
+        "research",
+    )
+
+
+def _review_write(project, apply, action):
+    """A two-store write whose action returns `_decision_scopes` (dropped)."""
+
+    def wrapped(s, c, d):
+        data = action(s, c, d)
+        data.pop("_decision_scopes", None)
+        return data
+
+    return _two_store_write(
+        project, apply, wrapped, scopes=_review_scopes(open_project(project))
+    )
+
+
+def _review_text(data):
+    lines = []
+    for item in data.get("items", []):
+        lines.append(f"{item['target']}  [{item['kind']}]  {item['statement']}")
+        if item.get("quote"):
+            lines.append(f"    words: {item['quote']}")
+        if item.get("adds"):
+            lines.append(f"    agent added: {item['adds']}")
+    return "\n".join(lines) or "nothing awaits the user's review"
+
+
+@review_app.command("list")
+def review_list_cmd(
+    topic: str | None = typer.Option(None, help="Only this topic's queue."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Items that need the user's review: target, statement, words, adds note."""
+    from expnote.research import discuss_review
+
+    run_command(
+        "discuss review list",
+        as_json,
+        lambda: _read(
+            project,
+            lambda s, c: {"items": discuss_review.review_list(c, s, topic)},
+        ),
+        render=_review_text,
+    )
+
+
+def _targets_file(path):
+    payload = _load_yaml(path)
+    if isinstance(payload, dict) and set(payload) == {"targets"}:
+        payload = payload["targets"]
+    if not isinstance(payload, list) or not all(
+        isinstance(x, (str, int)) for x in payload
+    ):
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "the file is a YAML list of targets (or targets: [...])",
+            exit_code=2,
+            remediation="write one target per list item, e.g. - dq:DQ-0001",
+        )
+    return [str(x) for x in payload]
+
+
+@review_app.command("confirm")
+def review_confirm_cmd(
+    targets: list[str] = typer.Argument(  # noqa: B008
+        None,
+        help="Targets: ANN-n, DQ-n or dq:DQ-n, decision:<scope>:<n>, a ruling id.",
+    ),
+    authorized_by: str | None = typer.Option(
+        None,
+        "--authorized-by",
+        help="The user's own words instructing you to confirm (required).",
+    ),
+    file: str | None = typer.Option(
+        None, "--file", help="YAML list of targets (or targets: [...])."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Confirm items for the user, only on the user's explicit instruction."""
+    from expnote.research import discuss_review
+
+    def action():
+        refs = list(targets or []) + (_targets_file(file) if file else [])
+        if not refs:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "name at least one target, or --file",
+                exit_code=2,
+                remediation="list them with expnote discuss review list",
+            )
+        return _review_write(
+            project,
+            apply,
+            lambda s, c, d: discuss_review.confirm(
+                c, s, d, refs, authorized_by=authorized_by
+            ),
+        )
+
+    run_command("discuss review confirm", as_json, action)
+
+
+@review_app.command("flag")
+def review_flag_cmd(
+    target: str = typer.Argument(..., help="The item to put in the review queue."),
+    adds: str = typer.Option(
+        ..., help="What the agent's wording adds beyond the user's words."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Flag an item for the user's review (sets or replaces its note)."""
+    from expnote.research import discuss_review
+
+    run_command(
+        "discuss review flag",
+        as_json,
+        lambda: _write(
+            project, apply, lambda s, c: discuss_review.flag(c, s, target, adds=adds)
+        ),
+    )
+
+
+@ruling_app.command("supersede")
+def ruling_supersede(
+    old: str = typer.Argument(..., help="The ruling a later one restates."),
+    by: str = typer.Option(..., "--by", help="The ruling in force that restates it."),
+    reason: str = typer.Option(..., help="Why OLD is retired."),
+    authorized_by: str | None = typer.Option(
+        None, "--authorized-by", help="The user's own words (required)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Retire a ruling that a later ruling restates (on the user's instruction)."""
+    from expnote.research import discuss_review
+
+    run_command(
+        "discuss ruling supersede",
+        as_json,
+        lambda: _review_write(
+            project,
+            apply,
+            lambda s, c, d: discuss_review.supersede(
+                c, s, d, old, by, reason=reason, authorized_by=authorized_by
+            ),
+        ),
+    )
+
+
+@ruling_app.command("reword")
+def ruling_reword(
+    target: str | None = typer.Argument(None, help="The ruling to reword."),
+    title: str | None = typer.Option(None, help="New title."),
+    decided: str | None = typer.Option(None, help="New ruled text."),
+    reason: str | None = typer.Option(None, help="New reason."),
+    why: str | None = typer.Option(None, help="Why the wording changes (required)."),
+    clear_flag: bool = typer.Option(
+        False, "--clear-flag", help="Drop the review flag and its adds note."
+    ),
+    adds: str | None = typer.Option(None, help="Set or replace the adds note."),
+    file: str | None = typer.Option(
+        None,
+        "--file",
+        help="YAML list (or reword: [...]) of {target, title, decided, reason, "
+        "why, clear_flag, adds}; applied all or nothing.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Reword an unreviewed agent-worded ruling in place (same id, version + 1)."""
+    from expnote.research import discuss_review
+
+    def change(s, c, d):
+        if (target is None) == (file is None):
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "name one ruling, or give --file",
+                exit_code=2,
+                remediation="expnote discuss ruling reword <ruling> --decided ... "
+                "--why ...",
+            )
+        if file is not None:
+            return {
+                "reworded": discuss_review.reword_batch(c, s, d, _load_yaml(file))
+            }
+        return {
+            "reworded": [
+                discuss_review.reword(
+                    c,
+                    s,
+                    d,
+                    target,
+                    title=title,
+                    decided=decided,
+                    reason=reason,
+                    why=why,
+                    clear_flag=clear_flag,
+                    adds=adds,
+                )
+            ]
+        }
+
+    run_command(
+        "discuss ruling reword",
+        as_json,
+        lambda: _review_write(project, apply, change),
     )

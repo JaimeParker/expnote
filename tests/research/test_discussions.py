@@ -280,7 +280,7 @@ def test_atomic_import_roundtrip_and_feedback(tmp_path):
         assert all(r["status"] == "closed" for r in store.rows("discussion_rounds"))
         items = store.rows("annotations")
         assert len(items) == 3 and all(a["origin"] == "import" for a in items)
-        feedback = root / "_expnote/FEEDBACK.md"
+        feedback = root.parent / "_expnote/FEEDBACK.md"
         assert all(a["body"] in feedback.read_text() for a in items)
         ann = items[0]
         with store.transaction():

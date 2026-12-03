@@ -481,11 +481,8 @@ def view(context, store, *, topic=None, rulings=None):
         if topic is not None and not members:
             continue
         grouped.update(t for t in row["members"])
-        awaiting = [
-            m["target"]
-            for m in members
-            if m["inForce"] and str(m.get("review", "")).endswith("-unreviewed")
-        ]
+        # The members in the user's confirmation queue: flagged and in force.
+        awaiting = [m["target"] for m in members if m.get("needsReview")]
         subject = subjects.get(row["subject_id"])
         groups.append(
             dict(
@@ -503,6 +500,7 @@ def view(context, store, *, topic=None, rulings=None):
                 memberTargets=row["members"],
                 members=members,
                 memberCount=len(row["members"]),
+                membersInForce=sum(1 for m in members if m["inForce"]),
                 otherMembers=len(row["members"]) - len(members),
                 awaitingReview=len(awaiting),
                 awaitingTargets=awaiting,
@@ -515,7 +513,7 @@ def view(context, store, *, topic=None, rulings=None):
     groups.sort(key=lambda g: order.get(g["subject"], len(order)))
     # In force or proposed: the rulings the user still has to see.
     ungrouped = [r for r in rulings if r["target"] not in grouped and not _ended(r)]
-    return {
+    out = {
         "subjects": [
             {"id": sid, "title": s["title"], "ordinal": s["ordinal"]}
             for sid, s in subjects.items()
@@ -523,6 +521,19 @@ def view(context, store, *, topic=None, rulings=None):
         "groups": groups,
         "ungrouped": ungrouped,
     }
+    out["counts"] = counts(out)
+    return out
+
+
+def counts(data) -> dict:
+    """The headline of a methodology view: main decisions and ungrouped rulings
+    in force (the unit the user counts is the main decision)."""
+    decisions = sum(1 for g in data["groups"] if g["inForce"])
+    ungrouped = sum(1 for r in data["ungrouped"] if r["inForce"])
+    label = f"{decisions} decision{'s' if decisions != 1 else ''}"
+    if ungrouped:
+        label += f" · {ungrouped} ungrouped"
+    return {"decisions": decisions, "ungrouped": ungrouped, "label": label}
 
 
 def latest(context, store, topic, *, rulings=None, limit=3):

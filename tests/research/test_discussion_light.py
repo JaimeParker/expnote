@@ -343,9 +343,9 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
 
     registered_vault(tmp_path)
     command("topic", "new", "topic", "--title", "Topic", "--apply")
-    ann = command("relay", "--quote", "Please investigate", "--apply")["data"][
-        "annotation"
-    ]
+    ann = command(
+        "relay", "--quote", "Please investigate", "--adds", "an about", "--apply"
+    )["data"]["annotation"]
     respond_fixture(
         tmp_path,
         {
@@ -355,6 +355,7 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
                     "decided": "Do",
                     "reason": "Approved",
                     "basis": ann["id"],
+                    "adds": "a scope",
                 },
                 {"title": "Proposed", "decided": "Maybe", "reason": "Consider"},
             ]

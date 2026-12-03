@@ -344,7 +344,51 @@ def methodology_ref(project_id: str, decision: Decision) -> dict:
     level = (found[1] if found else None) or (
         "project" if "project" in decision.targets else "topic"
     )
-    return {"topic": topic, "level": level}
+    out = {"topic": topic, "level": level}
+    review = _ruling_review(project_id, target) if path.is_file() else None
+    if review:
+        out["review"] = review
+    return out
+
+
+def _ruling_review(project_id: str, target: str) -> dict | None:
+    """The discussion review of a ruling for its detail page, or None.
+
+    `review` (state), `needsReview`, `adds`, `inForce`, `rewordedAt`,
+    `previousWording`: what the ruling card on the topic page shows, so the
+    page can offer the same Confirm / Correct / Reject.
+    """
+    import sqlite3
+
+    from expnote.research.annotation_store import AnnotationStore, migrated_copy
+    from expnote.research.discuss_records import ruling_rows
+    from expnote.research.registry import open_project
+
+    try:
+        context = open_project(project_id)
+        with AnnotationStore.open_for_preview(project_id) as preview:
+            store = migrated_copy(preview)
+            row = next(
+                (
+                    r
+                    for r in ruling_rows(
+                        context, store, None, include_all=True, project=True
+                    )
+                    if r["target"] == target
+                ),
+                None,
+            )
+    except (ResearchError, OSError, sqlite3.Error):
+        return None
+    if row is None:
+        return None
+    keys = ("review", "reviewLabel", "needsReview", "adds", "inForce", "rewordedAt")
+    return {
+        "target": target,
+        "id": row["id"],
+        **{k: row[k] for k in keys},
+        "previousWording": row["previousWording"],
+    }
 
 
 def parse_decision_ident(view: ProjectView, ident: str) -> int:

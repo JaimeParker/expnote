@@ -202,6 +202,8 @@ function methodologyPanel(ctx, methodology) {
       "li",
       { class: "method-topic" },
       h("div", { class: "method-head" }, h("a", { class: "method-title", href: topicHref(t.id) }, t.title || t.id), h("span", { class: "muted small" }, t.openRound ? `round ${t.openRound} open` : "no open round")),
+      // The main decision is the unit counted; ungrouped rulings come second.
+      t.countLabel ? h("p", { class: "method-count small" }, t.countLabel) : null,
       t.undecided || t.toConfirm
         ? h("p", { class: "method-waiting small" }, "waiting for you: ", h("b", null, `${t.undecided || 0} undecided`), ", ", h("b", null, `${t.toConfirm || 0} to confirm`))
         : h("p", { class: "muted small" }, "nothing waits for you"),

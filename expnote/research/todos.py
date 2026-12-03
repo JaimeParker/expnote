@@ -845,9 +845,28 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
     from expnote.research.annotation_store import AnnotationStore
 
     with AnnotationStore.open_for_preview(view.project_id) as store:
+        # Review by exception: only items flagged for the user's review wait
+        # for them (a store before schema v8 has no flags: all of them do).
+        has_flags = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='review_flags'"
+        ).fetchone()
+        flagged = (
+            {
+                r[0]
+                for r in store.conn.execute(
+                    "SELECT target FROM review_flags WHERE needs_review=1"
+                )
+            }
+            if has_flags
+            else None
+        )
+
+        def waits(target):
+            return flagged is None or target in flagged
+
         for ann in store.inbox("next", include_all=True):
             assignees = []
-            if ann["confirmation"] == "unconfirmed":
+            if ann["confirmation"] == "unconfirmed" and waits(ann["id"]):
                 assignees.append("user")
             if (
                 ann["status"] in ("open", "needs_research", "answered")
@@ -865,7 +884,9 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                         ann["id"],
                         ann["body"],
                         "confirm relayed feedback"
-                        if assignee == "user" and ann["confirmation"] == "unconfirmed"
+                        if assignee == "user"
+                        and ann["confirmation"] == "unconfirmed"
+                        and waits(ann["id"])
                         else "reply to discussion feedback",
                         command=f"expnote discuss read --reader {owner} --json",
                     )
@@ -874,7 +895,9 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
             "SELECT 1 FROM sqlite_master WHERE name='user_decisions'"
         ).fetchone()
         for row in store.rows("user_decisions") if has_decisions else []:
-            if row["status"] == "open" or row["answer_review"] == "unreviewed":
+            if row["status"] == "open" or (
+                row["answer_review"] == "unreviewed" and waits(f"dq:{row['id']}")
+            ):
                 items.append(
                     _item(
                         "discussion-decision",
@@ -917,7 +940,9 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                 target = (
                     f"decision:{ruling.get('scope', 'research')}:{ruling['number']}"
                 )
-                if target not in confirmations:
+                if target not in confirmations and (
+                    ruling.get("domain") != "methodology" or waits(target)
+                ):
                     items.append(
                         _item(
                             "discussion-ruling-confirmation",

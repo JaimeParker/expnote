@@ -33,6 +33,7 @@ def _preview_store(project_id: str):
             return
         with AnnotationStore.memory() as mem:
             source.conn.backup(mem.conn)
+            mem.source_path = source.path
             while version < SCHEMA_VERSION:
                 MIGRATIONS[version](mem)
                 version = int(mem.meta_get("schema_version") or version + 1)
@@ -126,6 +127,82 @@ def pending_answers(store):
     }
 
 
+def review_queue(store, published, rulings, decision_views, topic, flags):
+    """The cards of a topic's "Confirm what was recorded as your words" panel.
+
+    Only items flagged as needing the user's review (`review_flags`) that are
+    in force and not yet settled: rulings, relayed words (or the round close
+    resting on them) and relayed decision answers. A queued ruling's card also
+    stands for the relayed words and the relayed answer it rests on, which then
+    get no card of their own.
+    """
+    confirmed = {c["target"] for c in store.rows("user_confirmations")}
+    relays = pending_relays(store)
+    answers = pending_answers(store)
+    cards = [
+        dict(a, target=a["id"], queueKind="relayed-words", quote=a["body"])
+        for a in published
+        if a["origin"] == "relayed"
+        and a["confirmation"] == "unconfirmed"
+        and a["id"] not in confirmed
+        and a["id"] in flags
+    ]
+    closes = {
+        r["close_basis"]: r
+        for r in store.rows("discussion_rounds")
+        if r["topic_id"] == topic and r.get("close_basis")
+    }
+    for a in cards:
+        a["needsReview"] = True
+        a["adds"] = flags[a["id"]]["adds"]
+        if a["id"] in closes:
+            a["queueKind"] = "round-close"
+            a["round"] = closes[a["id"]]["round_no"]
+            a["body"] = (
+                f"Round #{closes[a['id']]['round_no']} was closed on these words"
+            )
+    queued_rulings = [
+        dict(
+            d,
+            body=d["decided"],
+            quote=d.get("basisQuote"),
+            warning=d.get("warning"),
+            queueKind="ruling",
+            mergedRelay=merged_relay(d, relays),
+            mergedAnswer=answers.get(d["target"]),
+        )
+        for d in rulings
+        if d.get("needsReview")
+    ]
+    # A ruling card shows the relayed words it rests on and its review settles
+    # them, so those words get no card of their own.
+    merged = {d["mergedRelay"] for d in queued_rulings if d["mergedRelay"]}
+    cards = [
+        a for a in cards if a["queueKind"] != "relayed-words" or a["id"] not in merged
+    ]
+    cards += queued_rulings
+    # Likewise a ruling made from a relayed answer stands for that answer.
+    merged_answers = {d["mergedAnswer"] for d in queued_rulings if d["mergedAnswer"]}
+    cards += [
+        dict(
+            target=f"dq:{d['id']}",
+            id=d["id"],
+            body=f"{d['question']} → "
+            + " — ".join(x for x in (d["answer"]["option"], d["answer"]["text"]) if x),
+            quote=d["answer"]["quote"],
+            options=d["options"],
+            queueKind="decision-answer",
+            needsReview=True,
+            adds=d["answer"]["adds"],
+        )
+        for d in decision_views
+        if d["answer"]
+        and d["answer"]["review"] == "relayed-unreviewed"
+        and f"dq:{d['id']}" not in merged_answers
+    ]
+    return cards
+
+
 def round_payload(store, context, round_id):
     row = discussions.round_details(store, context, round_id)
     # Preserve the phase-1 Web UI payload while SQLite uses topic identifiers.
@@ -160,8 +237,6 @@ def round_payload(store, context, round_id):
         if a["status"] in ("open", "needs_research", "answered")
         and a.get("confirmation") != "corrected"
     ]
-    confirmed = {c["target"] for c in store.rows("user_confirmations")}
-
     def has_target(decision, expected):
         return any(str(t).strip("[]") == expected for t in decision.get("targets", []))
 
@@ -174,9 +249,6 @@ def round_payload(store, context, round_id):
         | {(d.get("scope", "research"), d["number"]) for d in decisions}
     )
 
-    def decision_target(d):
-        return f"decision:{d.get('scope', 'research')}:{d['number']}"
-
     row.update(
         topic=topic,
         annotations=published,
@@ -184,73 +256,13 @@ def round_payload(store, context, round_id):
         awaiting_agent_count=sum(a["awaiting"] == "agent" for a in active),
         awaiting_user_count=sum(a["awaiting"] == "user" for a in active),
     )
-    row["unconfirmed"] = [
-        dict(a, target=a["id"])
-        for a in published
-        if a["origin"] == "relayed"
-        and a["confirmation"] == "unconfirmed"
-        and a["id"] not in confirmed
-    ]
-    for a in row["unconfirmed"]:
-        a["queueKind"] = "relayed-words"
-    closes = {
-        r["close_basis"]: r
-        for r in store.rows("discussion_rounds")
-        if r["topic_id"] == round_id and r.get("close_basis")
-    }
-    for a in row["unconfirmed"]:
-        a["quote"] = a["body"]
-        if a["id"] in closes:
-            a["queueKind"] = "round-close"
-            a["round"] = closes[a["id"]]["round_no"]
-            a["body"] = (
-                f"Round #{closes[a['id']]['round_no']} was closed on these words"
-            )
-    relays = pending_relays(store)
     from expnote.research import discuss_records as records
 
+    flags = records.review_flags(store)
     row["decisions"] = records.list_decisions(store, topic=round_id, status="all")
-    answers = pending_answers(store)
-    queued_rulings = [
-        dict(
-            d,
-            target=decision_target(d),
-            body=d["decided"],
-            quote=d.get("basisQuote"),
-            warning=d.get("warning"),
-            queueKind="ruling",
-            mergedRelay=merged_relay(d, relays),
-            mergedAnswer=answers.get(decision_target(d)),
-        )
-        for d in decisions
-        if d.get("review", "").endswith("-unreviewed") and d["inForce"]
-    ]
-    # A ruling card shows the relayed words it rests on and its review settles
-    # them, so those words get no card of their own.
-    merged = {d["mergedRelay"] for d in queued_rulings if d["mergedRelay"]}
-    row["unconfirmed"] = [
-        a
-        for a in row["unconfirmed"]
-        if a["queueKind"] != "relayed-words" or a["id"] not in merged
-    ]
-    row["unconfirmed"] += queued_rulings
-    # Likewise a ruling made from a relayed answer stands for that answer.
-    merged_answers = {d["mergedAnswer"] for d in queued_rulings if d["mergedAnswer"]}
-    row["unconfirmed"] += [
-        dict(
-            target=f"dq:{d['id']}",
-            id=d["id"],
-            body=f"{d['question']} → "
-            + " — ".join(x for x in (d["answer"]["option"], d["answer"]["text"]) if x),
-            quote=d["answer"]["quote"],
-            options=d["options"],
-            queueKind="decision-answer",
-        )
-        for d in row["decisions"]
-        if d["answer"]
-        and d["answer"]["review"] == "relayed-unreviewed"
-        and f"dq:{d['id']}" not in merged_answers
-    ]
+    row["unconfirmed"] = review_queue(
+        store, published, decisions, row["decisions"], round_id, flags
+    )
     from expnote.research import main_decisions
 
     row["main_decisions"] = main_decisions.view(
@@ -269,6 +281,7 @@ def round_payload(store, context, round_id):
             if (
                 old["number"] in d.get("supersedes", [])
                 or old["id"] in d.get("supersedes", [])
+                or any(x["id"] == old["id"] for x in d.get("restatedFrom") or [])
             )
             and old["id"] not in seen
         ]
@@ -335,8 +348,10 @@ def methodology_home(project_id):
 
     Per topic: its open round, how many decisions wait for the user
     (`undecided`, the Undecided panel) and how many cards the confirm panel
-    shows (`toConfirm`), the three newest main decisions by date (else the
-    three newest rulings in force), and the date of the latest activity.
+    shows (`toConfirm`), the main decisions and ungrouped rulings in force
+    (`mainDecisions`, `ungrouped`, `countLabel`), the three newest main
+    decisions by date (else the three newest rulings in force), and the date
+    of the latest activity.
     """
     from expnote.research import main_decisions
     from expnote.research.annotation_store import store_path
@@ -368,7 +383,9 @@ def methodology_home(project_id):
                     "openRound": open_round["round_no"] if open_round else None,
                     "undecided": sum(d["status"] == "open" for d in row["decisions"]),
                     "toConfirm": len(row["unconfirmed"]),
-                    "mainDecisions": len(groups),
+                    "mainDecisions": row["main_decisions"]["counts"]["decisions"],
+                    "ungrouped": row["main_decisions"]["counts"]["ungrouped"],
+                    "countLabel": row["main_decisions"]["counts"]["label"],
                     "latest": main_decisions.latest(
                         context, store, tid, rulings=rulings
                     ),
@@ -377,6 +394,419 @@ def methodology_home(project_id):
             )
     topics.sort(key=lambda t: t["updated"] or "", reverse=True)
     return {"count": len(topics), "topics": topics}
+
+
+def reviewable_rulings(store, context):
+    """{target: card} of every ruling the user can still review.
+
+    In force, worded by an agent from the user's words, and not yet confirmed,
+    corrected or rejected, whether or not it is flagged for review. A card
+    carries `mergedRelay` / `mergedAnswer`: the relayed words or the relayed
+    answer it also stands for (its review settles them the same way).
+    """
+    from expnote.research import discuss_records as records
+
+    relays = pending_relays(store)
+    answers = pending_answers(store)
+    out = {}
+    for d in records.ruling_rows(context, store, None, include_all=True, project=True):
+        if not (d["inForce"] and records.awaiting_user(d["review"])):
+            continue
+        out[d["target"]] = dict(
+            d,
+            body=d["decided"],
+            quote=d.get("basisQuote"),
+            queueKind="ruling",
+            mergedRelay=merged_relay(d, relays),
+            mergedAnswer=answers.get(d["target"]),
+        )
+    return out
+
+
+def apply_review(
+    store,
+    context,
+    decisions,
+    targets,
+    *,
+    state,
+    replacement=None,
+    option=None,
+    actor="gui",
+    authorization=None,
+    comment=None,
+):
+    """Record the user's review of items recorded on their behalf.
+
+    `targets`: relayed words (`ANN-n`), relayed answers (`dq:DQ-n`) and
+    rulings (`decision:<scope>:<n>`). `state`: confirmed, corrected or
+    rejected. The Web UI calls this as the user (`actor='gui'`); `expnote
+    discuss review confirm` calls it for confirmations an agent records on the
+    user's explicit instruction (`actor='agent-for-user'`, `authorization` =
+    the user's words). Either way the review clears the item's need for review.
+    `comment(topic, text, corrects=...)` records a correction of relayed words
+    as the user's comment (Web UI only).
+    """
+    from expnote.research import discuss_records as records
+    from expnote.research.web_routes import _bad_value
+
+    created = []
+    corrected_scopes = set()
+    reviewable = None
+    targets = list(targets)
+
+    def withdraw(number, topic_id, withdraws, reason):
+        existing = decisions.get(number)
+        if not existing or existing["status"] != "confirmed":
+            return
+        overridden = [
+            r
+            for r in records.ruling_rows(
+                context, store, None, include_all=True, project=True
+            )
+            if r["number"] in existing.get("supersedes", [])
+            and r["review"] == "user"
+            and r["status"] == "superseded"
+        ]
+        withdrawal = decisions.withdraw_ruling(
+            number,
+            prefix=context.profile.decision_id_prefix,
+            actor=actor,
+            reason=reason,
+        )
+        scope_name = existing.get("scope", "research")
+        records.mark_ruling_meta(
+            store,
+            dict(withdrawal, scope=scope_name),
+            category="withdrawal",
+            origin="user",
+            topic=topic_id,
+            withdraws=withdraws,
+        )
+        corrected_scopes.add(scope_name)
+        # A rejected ruling that had replaced one the user typed
+        # puts that ruling back in force.
+        for old in overridden:
+            copy = decisions.reinstate(
+                old["number"],
+                prefix=context.profile.decision_id_prefix,
+                actor=actor,
+                reason=f"Reinstated: {existing['id']}, which replaced "
+                f"{old['id']}, was rejected by the user",
+            )
+            records.mark_ruling_meta(
+                store,
+                dict(copy, scope=scope_name),
+                category=old["category"],
+                origin="user",
+                topic=old.get("topic"),
+                withdraws=old["target"],
+                relation="reinstatement",
+                basis_quote=old.get("basisQuote"),
+                basis_id=old.get("basisId"),
+                level=old["level"],
+            )
+
+    for target in list(targets):
+        if isinstance(target, str) and target.startswith("dq:"):
+            targets.remove(target)
+            ident_dq = target[3:]
+            before = store.get("user_decisions", ident_dq)
+            records.review_decision_answer(
+                store,
+                ident_dq,
+                state=state,
+                option=option,
+                text=replacement if state == "corrected" else None,
+                actor=actor,
+            )
+            if state == "rejected" and before["ruling_target"]:
+                withdraw(
+                    int(before["ruling_target"].split(":")[-1]),
+                    before["topic_id"],
+                    before["ruling_target"],
+                    f"User rejected the answer to {ident_dq}",
+                )
+            store.event(
+                "confirmation",
+                target,
+                state,
+                None,
+                {"authorization": authorization} if authorization else {},
+                actor=actor,
+            )
+            records.clear_review(store, target, actor=actor)
+
+    def settle_relay(ann, state, replacement, *, correction_comment=True):
+        """Record the user's review of relayed words and its effects.
+
+        correction_comment=False is for words settled through the
+        ruling card that stands for them: the user's correction is
+        recorded as the corrected ruling, not as a second comment.
+        """
+        target = ann["id"]
+        if ann["confirmation"] != "unconfirmed":
+            raise conflict(
+                f"relay {target} is already {ann['confirmation']}"
+            )
+        if state == "rejected":
+            # Not the user's words: withdraw rulings resting on
+            # them, reopen settlements and the round they closed.
+            for meta in store.rows("ruling_meta"):
+                if meta["basis_id"] == target:
+                    withdraw(
+                        meta["decision_number"],
+                        ann["topic_id"],
+                        meta["target"],
+                        f"User rejected the relayed words {target}",
+                    )
+            for dep in store.rows("annotations"):
+                if (
+                    dep["topic_id"] == ann["topic_id"]
+                    and dep["status"] in ("settled", "dismissed")
+                    and dep["status_by"] == "agent"
+                    and dep["status_basis"] == target
+                ):
+                    store.conn.execute(
+                        "UPDATE annotations SET status='open', "
+                        "status_by='user', status_basis=NULL, "
+                        "user_rev=?, version=version+1, "
+                        "updated_at=? WHERE id=?",
+                        (store.next_user_rev(), now_iso(), dep["id"]),
+                    )
+            closed_on = [
+                r
+                for r in store.rows("discussion_rounds")
+                if r["topic_id"] == ann["topic_id"]
+                and r.get("close_basis") == target
+            ]
+            if closed_on and store.open_round_no(ann["topic_id"]) is None:
+                store.conn.execute(
+                    "UPDATE discussion_rounds SET status='open', "
+                    "closed_at=NULL, version=version+1 "
+                    "WHERE topic_id=? AND round_no=?",
+                    (ann["topic_id"], closed_on[0]["round_no"]),
+                )
+                store.event(
+                    "round",
+                    ann["topic_id"],
+                    "reopen-rejected-basis",
+                    None,
+                    {"round": closed_on[0]["round_no"]},
+                    actor=actor,
+                )
+        if state == "corrected":
+            if correction_comment:
+                if comment is None:
+                    raise ResearchError(
+                        "USAGE_BAD_OPTION",
+                        "only the user corrects relayed words, in the Web UI",
+                        exit_code=2,
+                    )
+                created.append(
+                    comment(ann["topic_id"], replacement, corrects=target)
+                )
+            # Reopen any agent settlements whose basis was this
+            # misquoted relay so neither live state nor exports
+            # rest on a corrected relay.
+            for dep in store.rows("annotations"):
+                if (
+                    dep["topic_id"] == ann["topic_id"]
+                    and dep["status"] in ("settled", "dismissed")
+                    and dep["status_by"] == "agent"
+                    and dep["status_basis"] == target
+                ):
+                    store.conn.execute(
+                        "UPDATE annotations SET status='open', "
+                        "status_by='user', status_basis=NULL, "
+                        "user_rev=?, version=version+1, "
+                        "updated_at=? WHERE id=?",
+                        (store.next_user_rev(), now_iso(), dep["id"]),
+                    )
+                    store.event(
+                        "annotation",
+                        dep["id"],
+                        "reopen-corrected-basis",
+                        dep,
+                        store.get("annotations", dep["id"]),
+                        actor=actor,
+                    )
+        new_rev = (
+            store.next_user_rev()
+            if state != "confirmed"
+            else ann["user_rev"]
+        )
+        store.conn.execute(
+            "UPDATE annotations SET confirmation=?, "
+            "user_rev=?, updated_at=? WHERE id=?",
+            (
+                "confirmed" if state == "confirmed" else "corrected",
+                new_rev,
+                now_iso(),
+                target,
+            ),
+        )
+
+    def record_confirmation(target, state, replacement):
+        store.conn.execute(
+            "INSERT INTO user_confirmations(target,state,replacement,at,"
+            "confirmed_by,authorization) VALUES(?,?,?,?,?,?) ON CONFLICT(target) "
+            "DO UPDATE SET state=excluded.state,replacement=excluded.replacement,"
+            "at=excluded.at,confirmed_by=excluded.confirmed_by,"
+            "authorization=excluded.authorization",
+            (
+                target,
+                "confirmed" if state == "confirmed" else "corrected",
+                replacement,
+                now_iso(),
+                "agent-for-user" if authorization else "user",
+                authorization,
+            ),
+        )
+        after = {"replacement": replacement}
+        if authorization:
+            after["authorization"] = authorization
+        store.event("confirmation", target, state, None, after, actor=actor)
+        records.clear_review(store, target, actor=actor)
+
+    for target in targets:
+        ann = next(
+            (
+                a
+                for a in store.rows("annotations")
+                if a["id"] == target and a["origin"] == "relayed"
+            ),
+            None,
+        )
+        decision = None
+        if ann is None:
+            if reviewable is None:
+                reviewable = reviewable_rulings(store, context)
+            decision = reviewable.get(target)
+            if decision is None:
+                if isinstance(target, str) and target.startswith(
+                    "decision:"
+                ):
+                    parts = target.split(":")
+                    if (
+                        decisions is not None
+                        and len(parts) == 3
+                        and parts[2].isdigit()
+                    ):
+                        existing = decisions.get(int(parts[2]))
+                        if (
+                            existing is not None
+                            and state == "rejected"
+                            and existing["status"] == "confirmed"
+                        ):
+                            withdraw(
+                                existing["number"],
+                                next(
+                                    (
+                                        t[6:]
+                                        for t in map(
+                                            lambda x: str(x).strip("[]"),
+                                            existing.get("targets", []),
+                                        )
+                                        if t.startswith("topic:")
+                                    ),
+                                    None,
+                                ),
+                                target,
+                                replacement or "",
+                            )
+                            store.event(
+                                "confirmation",
+                                target,
+                                state,
+                                None,
+                                {},
+                                actor=actor,
+                            )
+                            continue
+                        if existing is not None and (
+                            not decisions.separated
+                            or existing.get("scope") == parts[1]
+                        ):
+                            st = existing["status"]
+                            raise conflict(
+                                f"decision {target} is not awaiting "
+                                f"confirmation (status={st})"
+                            )
+                raise _bad_value("unknown confirmation target")
+        if ann:
+            settle_relay(ann, state, replacement)
+        elif decision and state == "confirmed":
+            decisions.mark_user_reviewed(
+                int(decision["number"]), actor=actor
+            )
+            corrected_scopes.add(decision.get("scope", "research"))
+        elif decision and state == "corrected":
+            dec_scope = decision.get("scope", "research")
+            new_row = decisions.correct_agent_ruling(
+                int(decision["number"]),
+                replacement=replacement,
+                prefix=context.profile.decision_id_prefix,
+                actor=actor,
+            )
+            records.mark_ruling_meta(
+                store,
+                dict(new_row, scope=dec_scope),
+                category=decision.get("category") or "direction",
+                origin="user",
+                topic=decision.get("topic"),
+                withdraws=decision["target"],
+                relation="correction",
+                basis_quote=replacement,
+                basis_id="user correction",
+                level=decision.get("level"),
+            )
+            corrected_scopes.add(dec_scope)
+        elif decision and state == "rejected":
+            withdraw(
+                int(decision["number"]),
+                decision.get("topic"),
+                decision["target"],
+                replacement or "",
+            )
+        relay = decision.get("mergedRelay") if decision else None
+        if relay:
+            # The ruling card stood for these relayed words too:
+            # the same review settles them.
+            settle_relay(
+                store.get("annotations", relay),
+                state,
+                replacement,
+                correction_comment=False,
+            )
+            record_confirmation(relay, state, replacement)
+        answer = decision.get("mergedAnswer") if decision else None
+        if answer:
+            # The ruling card stood for the relayed answer it was
+            # made from: the same review settles the answer.
+            records.review_decision_answer(
+                store,
+                answer[3:],
+                state=state,
+                text=replacement if state == "corrected" else None,
+                actor=actor,
+            )
+            store.event(
+                "confirmation",
+                answer,
+                state,
+                None,
+                {"authorization": authorization} if authorization else {},
+                actor=actor,
+            )
+            records.clear_review(store, answer, actor=actor)
+        record_confirmation(target, state, replacement)
+    return {
+        "targets": targets,
+        "state": state,
+        "annotations": created,
+        "_decision_scopes": sorted(corrected_scopes),
+    }
 
 
 def router_for(service):
@@ -943,350 +1373,17 @@ def router_for(service):
                         )
                 else:
                     targets = [body.get("target")]
-                created = []
-                corrected_scopes = set()
-                from expnote.research import discuss_records as records
-
-                def withdraw(number, topic_id, withdraws, reason):
-                    existing = decisions.get(number)
-                    if not existing or existing["status"] != "confirmed":
-                        return
-                    overridden = [
-                        r
-                        for r in records.ruling_rows(
-                            context, store, None, include_all=True, project=True
-                        )
-                        if r["number"] in existing.get("supersedes", [])
-                        and r["review"] == "user"
-                        and r["status"] == "superseded"
-                    ]
-                    withdrawal = decisions.withdraw_ruling(
-                        number,
-                        prefix=context.profile.decision_id_prefix,
-                        actor="gui",
-                        reason=reason,
-                    )
-                    scope_name = existing.get("scope", "research")
-                    records.mark_ruling_meta(
-                        store,
-                        dict(withdrawal, scope=scope_name),
-                        category="withdrawal",
-                        origin="user",
-                        topic=topic_id,
-                        withdraws=withdraws,
-                    )
-                    corrected_scopes.add(scope_name)
-                    # A rejected ruling that had replaced one the user typed
-                    # puts that ruling back in force.
-                    for old in overridden:
-                        copy = decisions.reinstate(
-                            old["number"],
-                            prefix=context.profile.decision_id_prefix,
-                            actor="gui",
-                            reason=f"Reinstated: {existing['id']}, which replaced "
-                            f"{old['id']}, was rejected by the user",
-                        )
-                        records.mark_ruling_meta(
-                            store,
-                            dict(copy, scope=scope_name),
-                            category=old["category"],
-                            origin="user",
-                            topic=old.get("topic"),
-                            withdraws=old["target"],
-                            relation="reinstatement",
-                            basis_quote=old.get("basisQuote"),
-                            basis_id=old.get("basisId"),
-                            level=old["level"],
-                        )
-
-                for target in list(targets):
-                    if isinstance(target, str) and target.startswith("dq:"):
-                        targets.remove(target)
-                        ident_dq = target[3:]
-                        before = store.get("user_decisions", ident_dq)
-                        records.review_decision_answer(
-                            store,
-                            ident_dq,
-                            state=state,
-                            option=body.get("option"),
-                            text=replacement if state == "corrected" else None,
-                        )
-                        if state == "rejected" and before["ruling_target"]:
-                            withdraw(
-                                int(before["ruling_target"].split(":")[-1]),
-                                before["topic_id"],
-                                before["ruling_target"],
-                                f"User rejected the answer to {ident_dq}",
-                            )
-                        store.event(
-                            "confirmation", target, state, None, {}, actor="gui"
-                        )
-
-                def settle_relay(ann, state, replacement, *, correction_comment=True):
-                    """Record the user's review of relayed words and its effects.
-
-                    correction_comment=False is for words settled through the
-                    ruling card that stands for them: the user's correction is
-                    recorded as the corrected ruling, not as a second comment.
-                    """
-                    target = ann["id"]
-                    if ann["confirmation"] != "unconfirmed":
-                        raise conflict(
-                            f"relay {target} is already {ann['confirmation']}"
-                        )
-                    if state == "rejected":
-                        # Not the user's words: withdraw rulings resting on
-                        # them, reopen settlements and the round they closed.
-                        for meta in store.rows("ruling_meta"):
-                            if meta["basis_id"] == target:
-                                withdraw(
-                                    meta["decision_number"],
-                                    ann["topic_id"],
-                                    meta["target"],
-                                    f"User rejected the relayed words {target}",
-                                )
-                        for dep in store.rows("annotations"):
-                            if (
-                                dep["topic_id"] == ann["topic_id"]
-                                and dep["status"] in ("settled", "dismissed")
-                                and dep["status_by"] == "agent"
-                                and dep["status_basis"] == target
-                            ):
-                                store.conn.execute(
-                                    "UPDATE annotations SET status='open', "
-                                    "status_by='user', status_basis=NULL, "
-                                    "user_rev=?, version=version+1, "
-                                    "updated_at=? WHERE id=?",
-                                    (store.next_user_rev(), now_iso(), dep["id"]),
-                                )
-                        closed_on = [
-                            r
-                            for r in store.rows("discussion_rounds")
-                            if r["topic_id"] == ann["topic_id"]
-                            and r.get("close_basis") == target
-                        ]
-                        if closed_on and store.open_round_no(ann["topic_id"]) is None:
-                            store.conn.execute(
-                                "UPDATE discussion_rounds SET status='open', "
-                                "closed_at=NULL, version=version+1 "
-                                "WHERE topic_id=? AND round_no=?",
-                                (ann["topic_id"], closed_on[0]["round_no"]),
-                            )
-                            store.event(
-                                "round",
-                                ann["topic_id"],
-                                "reopen-rejected-basis",
-                                None,
-                                {"round": closed_on[0]["round_no"]},
-                                actor="gui",
-                            )
-                    if state == "corrected":
-                        if correction_comment:
-                            created.append(
-                                comment(ann["topic_id"], replacement, corrects=target)
-                            )
-                        # Reopen any agent settlements whose basis was this
-                        # misquoted relay so neither live state nor exports
-                        # rest on a corrected relay.
-                        for dep in store.rows("annotations"):
-                            if (
-                                dep["topic_id"] == ann["topic_id"]
-                                and dep["status"] in ("settled", "dismissed")
-                                and dep["status_by"] == "agent"
-                                and dep["status_basis"] == target
-                            ):
-                                store.conn.execute(
-                                    "UPDATE annotations SET status='open', "
-                                    "status_by='user', status_basis=NULL, "
-                                    "user_rev=?, version=version+1, "
-                                    "updated_at=? WHERE id=?",
-                                    (store.next_user_rev(), now_iso(), dep["id"]),
-                                )
-                                store.event(
-                                    "annotation",
-                                    dep["id"],
-                                    "reopen-corrected-basis",
-                                    dep,
-                                    store.get("annotations", dep["id"]),
-                                    actor="gui",
-                                )
-                    new_rev = (
-                        store.next_user_rev()
-                        if state != "confirmed"
-                        else ann["user_rev"]
-                    )
-                    store.conn.execute(
-                        "UPDATE annotations SET confirmation=?, "
-                        "user_rev=?, updated_at=? WHERE id=?",
-                        (
-                            "confirmed" if state == "confirmed" else "corrected",
-                            new_rev,
-                            now_iso(),
-                            target,
-                        ),
-                    )
-
-                def record_confirmation(target, state, replacement):
-                    store.conn.execute(
-                        "INSERT INTO user_confirmations(target,state,replacement,at) "
-                        "VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET "
-                        "state=excluded.state,replacement=excluded.replacement,"
-                        "at=excluded.at",
-                        (
-                            target,
-                            "confirmed" if state == "confirmed" else "corrected",
-                            replacement,
-                            now_iso(),
-                        ),
-                    )
-                    store.event(
-                        "confirmation",
-                        target,
-                        state,
-                        None,
-                        {"replacement": replacement},
-                        actor="gui",
-                    )
-
-                for target in targets:
-                    ann = next(
-                        (
-                            a
-                            for a in store.rows("annotations")
-                            if a["id"] == target and a["origin"] == "relayed"
-                        ),
-                        None,
-                    )
-                    decision = None
-                    if ann is None:
-                        decision = next(
-                            (
-                                d
-                                for t in store.rows("discussion_topics")
-                                for d in round_payload(store, context, t["topic_id"])[
-                                    "unconfirmed"
-                                ]
-                                if d["target"] == target
-                            ),
-                            None,
-                        )
-                        if decision is None:
-                            if isinstance(target, str) and target.startswith(
-                                "decision:"
-                            ):
-                                parts = target.split(":")
-                                if (
-                                    decisions is not None
-                                    and len(parts) == 3
-                                    and parts[2].isdigit()
-                                ):
-                                    existing = decisions.get(int(parts[2]))
-                                    if (
-                                        existing is not None
-                                        and state == "rejected"
-                                        and existing["status"] == "confirmed"
-                                    ):
-                                        withdraw(
-                                            existing["number"],
-                                            next(
-                                                (
-                                                    t[6:]
-                                                    for t in map(
-                                                        lambda x: str(x).strip("[]"),
-                                                        existing.get("targets", []),
-                                                    )
-                                                    if t.startswith("topic:")
-                                                ),
-                                                None,
-                                            ),
-                                            target,
-                                            replacement or "",
-                                        )
-                                        store.event(
-                                            "confirmation",
-                                            target,
-                                            state,
-                                            None,
-                                            {},
-                                            actor="gui",
-                                        )
-                                        continue
-                                    if existing is not None and (
-                                        not decisions.separated
-                                        or existing.get("scope") == parts[1]
-                                    ):
-                                        st = existing["status"]
-                                        raise conflict(
-                                            f"decision {target} is not awaiting "
-                                            f"confirmation (status={st})"
-                                        )
-                            raise _bad_value("unknown confirmation target")
-                    if ann:
-                        settle_relay(ann, state, replacement)
-                    elif decision and state == "confirmed":
-                        decisions.mark_user_reviewed(
-                            int(decision["number"]), actor="gui"
-                        )
-                        corrected_scopes.add(decision.get("scope", "research"))
-                    elif decision and state == "corrected":
-                        dec_scope = decision.get("scope", "research")
-                        new_row = decisions.correct_agent_ruling(
-                            int(decision["number"]),
-                            replacement=replacement,
-                            prefix=context.profile.decision_id_prefix,
-                            actor="gui",
-                        )
-                        records.mark_ruling_meta(
-                            store,
-                            dict(new_row, scope=dec_scope),
-                            category=decision.get("category") or "direction",
-                            origin="user",
-                            topic=decision.get("topic"),
-                            withdraws=decision["target"],
-                            relation="correction",
-                            basis_quote=replacement,
-                            basis_id="user correction",
-                            level=decision.get("level"),
-                        )
-                        corrected_scopes.add(dec_scope)
-                    elif decision and state == "rejected":
-                        withdraw(
-                            int(decision["number"]),
-                            decision.get("topic"),
-                            decision["target"],
-                            replacement or "",
-                        )
-                    relay = decision.get("mergedRelay") if decision else None
-                    if relay:
-                        # The ruling card stood for these relayed words too:
-                        # the same review settles them.
-                        settle_relay(
-                            store.get("annotations", relay),
-                            state,
-                            replacement,
-                            correction_comment=False,
-                        )
-                        record_confirmation(relay, state, replacement)
-                    answer = decision.get("mergedAnswer") if decision else None
-                    if answer:
-                        # The ruling card stood for the relayed answer it was
-                        # made from: the same review settles the answer.
-                        records.review_decision_answer(
-                            store,
-                            answer[3:],
-                            state=state,
-                            text=replacement if state == "corrected" else None,
-                        )
-                        store.event(
-                            "confirmation", answer, state, None, {}, actor="gui"
-                        )
-                    record_confirmation(target, state, replacement)
-                return {
-                    "targets": targets,
-                    "state": state,
-                    "annotations": created,
-                    "_decision_scopes": sorted(corrected_scopes),
-                }
+                return apply_review(
+                    store,
+                    context,
+                    decisions,
+                    targets,
+                    state=state,
+                    replacement=replacement,
+                    option=body.get("option"),
+                    actor="gui",
+                    comment=comment,
+                )
             if action == "drafts":
                 doc = store.get("discussion_docs", ident)
                 selected = store._doc(

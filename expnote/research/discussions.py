@@ -80,6 +80,15 @@ REMEDIATIONS = {
     "changed in the Web UI (date, subject and members stay editable)",
     "MAIN_MEMBER_TAKEN": "take it out first (`expnote discuss main unassign`) or "
     "list it in the batch file under its new main decision",
+    "REVIEW_NOT_PENDING": "it is not in force or the user already reviewed it; "
+    "list what awaits review with `expnote discuss review list`",
+    "RULING_NOT_IN_FORCE": "name rulings in force (`expnote discuss rulings "
+    "--project-wide`)",
+    "RULING_SUPERSEDE_SELF": "name the later ruling that restates it with --by",
+    "RULING_DOMAIN_MISMATCH": "both must be methodology rulings of the same scope "
+    "(`expnote discuss rulings --project-wide --all`)",
+    "RULING_NOT_REWORDABLE": "only an agent-worded ruling in force that the user "
+    "has not confirmed, corrected or rejected can be reworded; ask the user",
 }
 REMEDIATION_FALLBACK = f"see `expnote discuss --help` and {GUIDE_REF}"
 
@@ -584,9 +593,9 @@ def ingest_drift(context, topic_ids=None):
                 )
             except (ResearchError, OSError):
                 pass
-            for topic_id in sorted(touched_topics):
+            if touched_topics:
                 try:
-                    sync_feedback_export(context, store, topic_id)
+                    sync_feedback_export(context, store)
                 except (ResearchError, OSError):
                     pass
     return items
@@ -1167,17 +1176,19 @@ def health(context):
                             f"missing evidence {evidence}",
                         )
                     )
-        for topic in store.rows("discussion_topics"):
-            target = root / topic["topic_id"] / "_expnote/MAINLINE.md"
-            expected = store.meta_get(f"mainline_export_sha256:{topic['topic_id']}")
-            if target.is_file() and digest(target.read_bytes()) != expected:
-                findings.append(
-                    (
-                        "DISCUSS_MAINLINE_DIVERGED",
-                        str(target),
-                        "expnote discuss export-store --apply --force",
-                    )
+        # Generated files live in the root's _expnote/ only; ones an older
+        # version left in a topic folder are stale until the next export
+        # removes them.
+        for path, _key in legacy_topic_exports(context, store):
+            findings.append(
+                (
+                    "DISCUSS_TOPIC_EXPORT_LEFTOVER",
+                    str(path),
+                    "a generated file from an older version, no longer updated; "
+                    "the next export removes it (expnote discuss export-store "
+                    "--apply)",
                 )
+            )
         for round_row in store.rows("discussion_rounds"):
             summaries = [
                 d
@@ -1334,6 +1345,13 @@ def inbox(
 
 def create_round(store, context, round_id, title):
     safe_slug(round_id)
+    if round_id == "_expnote":
+        # The root's `_expnote/` holds the generated record files.
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "_expnote is reserved for the generated files; choose another topic id",
+            exit_code=2,
+        )
     root = document_dir(context.resolved, context.profile, "discuss") / round_id
     if not root.resolve().is_relative_to(
         document_dir(context.resolved, context.profile, "discuss").resolve()
@@ -1843,6 +1861,9 @@ def close_round(store, topic, note="", *, closed_by="user-ui", basis=None):
 
 def round_list(store, topic):
     """Rounds of a topic with mode, notes, who closed them and their documents."""
+    from expnote.research.discuss_records import review_flags
+
+    flags = review_flags(store)
     docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == topic]
     anns = {a["id"]: a for a in store.rows("annotations") if a["topic_id"] == topic}
     decisions = store.rows("user_decisions")
@@ -1863,6 +1884,8 @@ def round_list(store, topic):
                 else "corrected"
                 if basis and basis["confirmation"] == "corrected"
                 else "relayed-unreviewed"
+                if r.get("close_basis") in flags
+                else "relayed"
             )
         out.append(
             dict(
@@ -2029,9 +2052,12 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             if a["topic_id"] == topic and a["confirmation"] == "unconfirmed"
         ],
         unreviewedRulings=[
-            {k: r[k] for k in ("id", "title", "review", "reviewLabel", "basisQuote")}
+            {
+                k: r[k]
+                for k in ("id", "title", "review", "reviewLabel", "basisQuote", "adds")
+            }
             for r in rulings(context, topic, store=store)
-            if r["review"].endswith("-unreviewed")
+            if r["needsReview"]
         ],
         answeredDecisions=answered,
         openDecisions=[
@@ -2047,11 +2073,20 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
     )
 
 
-def relay_item(store, topic, reader, quote, kind="comment", about=None, model=None):
+def relay_item(
+    store, topic, reader, quote, kind="comment", about=None, model=None, adds=None
+):
+    """Record the user's terminal words verbatim (origin relayed).
+
+    They need the user's review only with `adds`: what the agent's framing of
+    the words adds beyond them (for example an `about` the user did not say).
+    """
     from expnote.db import now_iso
+    from expnote.research.discuss_records import adds_text, flag_review
 
     if not isinstance(quote, str) or not quote.strip():
         raise ResearchError("USAGE_EMPTY_TEXT", "quote is empty", exit_code=2)
+    adds = adds_text(adds)
     if kind not in ("comment", "approval"):
         raise ResearchError("USAGE_BAD_OPTION", "invalid relay kind", exit_code=2)
     row = open_round(store, topic)
@@ -2093,6 +2128,8 @@ def relay_item(store, topic, reader, quote, kind="comment", about=None, model=No
     store.insert("annotations", ann)
     store.event("annotation", ann["id"], "relay", None, ann)
     store.ack(reader, [ann["id"]])
+    if adds is not None:
+        flag_review(store, ann["id"], adds)
     return ann
 
 
@@ -2209,8 +2246,9 @@ RESPOND_KEYS = {
 RESPOND_FIELDS = {
     "replies": {"to", "body", "status", "refs", "expected_rev"},
     "questions": {"at", "exact", "body"},
-    "relayed": {"quote", "about", "kind"},
+    "relayed": {"quote", "about", "kind", "adds"},
     "rulings": {
+        "adds",
         "title",
         "decided",
         "reason",
@@ -2488,7 +2526,13 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         )
     relayed = [
         relay_item(
-            store, topic, reader, e["quote"], e.get("kind", "comment"), e.get("about")
+            store,
+            topic,
+            reader,
+            e["quote"],
+            e.get("kind", "comment"),
+            e.get("about"),
+            adds=e.get("adds"),
         )
         for e in payload.get("relayed", [])
     ]
@@ -2558,10 +2602,11 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 "option",
                 "text",
                 "quote",
+                "adds",
             }:
                 raise ResearchError(
                     "USAGE_BAD_OPTION",
-                    "decision answer takes option, text and quote",
+                    "decision answer takes option, text, quote and adds",
                     exit_code=2,
                 )
             row = records.answer_decision(
@@ -2573,6 +2618,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 quote=answer.get("quote"),
                 round_no=current["round_no"],
                 reader=reader,
+                adds=answer.get("adds"),
             )
         added_decisions.append(row["id"])
     subject_aliases = {}
@@ -2604,6 +2650,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 supersedes=entry.get("supersedes", []),
                 scope=scope,
                 round_no=current["round_no"],
+                adds=entry.get("adds"),
             )
         else:
             basis = None
@@ -2641,6 +2688,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 supersedes=entry.get("supersedes", []),
                 scope=scope,
                 layer=entry.get("layer"),
+                adds=entry.get("adds"),
             )
         new_rulings.append(ruling["id"])
         map_apply(
@@ -3734,9 +3782,22 @@ def apply_import(store, context, plan, created):
     return import_plan_data(plan)
 
 
-def feedback_markdown(store, topic_id) -> bytes:
+def project_feedback_markdown(store) -> bytes:
+    """`<root>/_expnote/FEEDBACK.md`: one section per topic (topic id order)."""
+    parts = [
+        "# Feedback\n\n",
+        "Generated by expnote from the discussion store; do not edit by hand.\n\n",
+    ]
+    for topic in sorted(t["topic_id"] for t in store.rows("discussion_topics")):
+        parts.append(feedback_markdown(store, topic, level=2).decode("utf-8"))
+    return "".join(parts).encode("utf-8")
+
+
+def feedback_markdown(store, topic_id, *, level=1) -> bytes:
+    """One topic's feedback; `level` is the heading level of its title."""
     store.get("discussion_topics", topic_id)
-    parts = [f"# Feedback: {topic_id}\n\n"]
+    mark = "#" * level
+    parts = [f"{mark} Feedback: {topic_id}\n\n"]
     replies = store.rows("annotation_replies")
     docs_by_id = {d["doc_id"]: d for d in store.rows("discussion_docs")}
     for ann in store.rows("annotations"):
@@ -3763,7 +3824,7 @@ def feedback_markdown(store, topic_id) -> bytes:
             f"; attribution: {ann['attribution']}" if ann.get("attribution") else ""
         )
         parts.append(
-            f"## {ann['id']}\n\nOrigin: {ann['origin']}{attribution}; "
+            f"{mark}# {ann['id']}\n\nOrigin: {ann['origin']}{attribution}; "
             f"author_type: {ann['author_type']}; status: {ann['status']}\n\n"
         )
         parts.append(ann["body"] + "\n\n")
@@ -3779,24 +3840,25 @@ def feedback_markdown(store, topic_id) -> bytes:
         for reply in replies:
             if reply["annotation_id"] == ann["id"]:
                 parts.append(
-                    f"### Reply {reply['reply_id']} ({reply['author_type']})\n\n"
+                    f"{mark}## Reply {reply['reply_id']} ({reply['author_type']})\n\n"
                     + reply["body"]
                     + "\n\n"
                 )
     return "".join(parts).encode("utf-8")
 
 
-def sync_feedback_export(context, store, topic_id, *, force=False):
+def sync_feedback_export(context, store, topic_id=None, *, force=False):
+    """Write `<root>/_expnote/FEEDBACK.md` (every topic; `topic_id` is unused)."""
     from expnote.research.writeback import plan_owned_file
 
+    del topic_id
     ctx = WriteContext.for_project(context)
     target = (
         document_dir(context.resolved, context.profile, "discuss")
-        / topic_id
         / "_expnote/FEEDBACK.md"
     )
-    data = feedback_markdown(store, topic_id)
-    key = f"feedback_export_sha256:{topic_id}"
+    data = project_feedback_markdown(store)
+    key = "feedback_export_sha256"
     with write_lock(ctx), store.transaction():
         change = plan_owned_file(ctx, target, data, "discussion-feedback")
         if (
@@ -4262,30 +4324,19 @@ def mermaid_text(map_data):
     return "\n".join(lines) + "\n"
 
 
-def mainline_export(context, store, topic_id, *, force=False):
-    from expnote.research.writeback import plan_owned_file
+def topic_map_lines(context, store, topic_id):
+    """A topic's main-line map for ROADMAP.md: nodes, edges and its mermaid.
 
+    The rulings in force are in CONSENSUS.md; this is the rest of what each
+    topic's main line holds.
+    """
     data = map_read(store, context, topic_id)
 
     def cell(value):
         return str(value).replace("|", "\\|").replace("\n", " ")
 
     lines = [
-        f"# Main line: {topic_id}",
-        "",
-        "## Current rulings",
-        "",
-        "| ID | Ruling | Category | Review |",
-        "| --- | --- | --- | --- |",
-    ]
-    for r in rulings(context, topic_id, store=store):
-        lines.append(
-            f"| {cell(r['id'])} | {cell(r['decided'])} | {cell(r['category'])} "
-            f"| {cell(r['review'])} |"
-        )
-    lines += [
-        "",
-        "## Nodes",
+        f"### {topic_id}",
         "",
         "| id | kind | status | statement | evidence | round |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -4310,46 +4361,89 @@ def mainline_export(context, store, topic_id, *, force=False):
             )
             + " |"
         )
-    lines += ["", "## Edges", ""]
-    lines += [
+    edges = [
         f"- {e['src']} {e['rel']} {e['dst']}"
         for e in sorted(
             data["edges"], key=lambda e: (_natural_id(e["src"]), _natural_id(e["dst"]))
         )
         if e["removed_round"] is None
     ]
+    if edges:
+        lines += ["", *edges]
     lines += ["", "```mermaid", data["mermaid"].rstrip(), "```", ""]
-    raw = "\n".join(lines).encode()
-    target = (
-        document_dir(context.resolved, context.profile, "discuss")
-        / topic_id
-        / "_expnote/MAINLINE.md"
-    )
+    return lines
+
+
+def roadmap_bytes(context, store):
+    """`<root>/_expnote/ROADMAP.md`: the roadmap, then each topic's map."""
+    from expnote.research import discuss_records as records
+
+    text = records.roadmap_markdown(records.roadmap_read(context, store))
+    topics = sorted(t["topic_id"] for t in store.rows("discussion_topics"))
+    if not topics:
+        return text
+    lines = ["## Topic maps", ""]
+    for topic in topics:
+        lines += topic_map_lines(context, store, topic)
+    return text + "\n".join(lines).encode("utf-8")
+
+
+# Files earlier versions generated inside each topic folder (`<topic>/_expnote/`),
+# with the first line each began with. Everything generated now lives in the
+# root's `_expnote/`; the next export removes these when they are expnote's own.
+LEGACY_TOPIC_EXPORTS = {
+    "FEEDBACK.md": ("# Feedback: {topic}", "feedback_export_sha256:{topic}"),
+    "MAINLINE.md": ("# Main line: {topic}", "mainline_export_sha256:{topic}"),
+    "CONSENSUS.md": ("# Consensus record: {topic}", "consensus_export_sha256:{topic}"),
+    "DECISIONS.md": ("# Decisions: {topic}", "decisions_export_sha256:{topic}"),
+}
+
+
+def legacy_topic_exports(context, store):
+    """(path, meta key) of generated files left in topic folders by older versions.
+
+    A file counts when it has one of the four names and either begins with the
+    title expnote wrote for that topic or still has the digest expnote
+    recorded when it wrote it. Anything else is left alone.
+    """
+    root = document_dir(context.resolved, context.profile, "discuss")
+    found = []
+    for topic in store.rows("discussion_topics"):
+        folder = root / topic["folder_rel"] / "_expnote"
+        if not folder.is_dir():
+            continue
+        for name, (title, key) in LEGACY_TOPIC_EXPORTS.items():
+            path = folder / name
+            if not path.is_file():
+                continue
+            raw = path.read_bytes()
+            first = raw.decode("utf-8", "replace").split("\n", 1)[0].rstrip()
+            meta_key = key.format(topic=topic["topic_id"])
+            if first == title.format(topic=topic["topic_id"]) or (
+                store.meta_get(meta_key) == digest(raw)
+            ):
+                found.append((path, meta_key))
+    return found
+
+
+def remove_legacy_topic_exports(context, store):
+    """Delete the legacy topic-level generated files and empty `_expnote/` dirs."""
+    from expnote.research.writeback import delete_paths, remove_empty_directory
+
+    found = legacy_topic_exports(context, store)
+    if not found:
+        return []
     ctx = WriteContext.for_project(context)
-    key = f"mainline_export_sha256:{topic_id}"
-    with write_lock(ctx), store.transaction():
-        change = plan_owned_file(ctx, target, raw, "discussion-mainline")
-        if (
-            change
-            and change.before_sha256
-            and not force
-            and change.before_sha256 != store.meta_get(key)
-        ):
-            raise ResearchError(
-                "EXPORT_DIVERGED",
-                f"{target} changed outside expnote; "
-                "expnote discuss export-store --apply --force",
-                exit_code=5,
-            )
-        if change:
-            _apply_one(
-                ctx,
-                change,
-                command="discuss mainline-export",
-                authorization=None,
-                no_quiet=True,
-            )
-        store.meta_set(key, digest(raw))
+    removed = delete_paths(
+        ctx, [path for path, _ in found], command="discuss export-cleanup"
+    )
+    with store.transaction():
+        for _path, key in found:
+            store.conn.execute("DELETE FROM meta WHERE key=?", (key,))
+    for folder in sorted({path.parent for path, _ in found}):
+        if folder.is_dir() and not any(folder.iterdir()):
+            remove_empty_directory(ctx, folder)
+    return removed
 
 
 def _sync_owned(context, store, target, data, key, kind, *, force=False):
@@ -4382,12 +4476,18 @@ def _sync_owned(context, store, target, data, key, kind, *, force=False):
         store.meta_set(key, digest(data))
 
 
-def _rulings_backup(context):
+def _rulings_backup(context, store=None):
     """Discussion rulings and their events, in the decision-export format.
 
     With an external root they are not in the vault's decision export; this
     file in the root keeps a machine-readable copy next to `CONSENSUS.md`.
+    Each ruling line also carries the discussion review: `reviewState` (the
+    state `discuss rulings` shows), `needsReview` and `adds`. The `review`
+    key is the decision store's own column (an execution decision's review
+    date), always empty for a ruling.
     """
+    import json
+
     from expnote.research.decision_export import export_bytes, is_discussion_ruling
     from expnote.research.decision_store import read_store
 
@@ -4397,7 +4497,27 @@ def _rulings_backup(context):
         rows = [r for r in decisions.rows() if is_discussion_ruling(r)]
         numbers = {r["number"] for r in rows}
         events = [e for e in decisions.events() if e["number"] in numbers]
-    return export_bytes(rows, events)
+    data = export_bytes(rows, events)
+    if store is None:
+        return data
+    from expnote.research.discuss_records import ruling_rows
+
+    states = {
+        r["number"]: r
+        for r in ruling_rows(context, store, None, include_all=True, project=True)
+    }
+    lines = []
+    for line in data.decode("utf-8").splitlines():
+        record = json.loads(line)
+        ruling = states.get(record.get("number"))
+        if record.get("kind") == "decision" and ruling is not None:
+            record.update(
+                reviewState=ruling["review"],
+                needsReview=ruling["needsReview"],
+                adds=ruling["adds"],
+            )
+        lines.append(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    return "".join(lines).encode("utf-8")
 
 
 def _main_decisions_backup(store):
@@ -4408,40 +4528,25 @@ def _main_decisions_backup(store):
 
 
 def sync_records_export(context, store, *, force=False):
-    """Regenerate the consensus record, decisions and roadmap files.
+    """Regenerate the project's generated record files, all in `<root>/_expnote/`.
 
-    Per topic: `<topic>/_expnote/CONSENSUS.md`, `DECISIONS.md`. Project:
-    `<discussions>/_expnote/ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md`.
-    Returns warnings for files that could not be written.
+    `ROADMAP.md` (lanes, then each topic's map), `CONSENSUS.md`,
+    `DECISIONS.md`, `FEEDBACK.md` (one section per topic), and with an
+    external root the `.jsonl` store backups. Nothing is generated inside a
+    topic folder; files older versions generated there are removed
+    (`remove_legacy_topic_exports`). Returns warnings for files that could not
+    be written.
     """
     from expnote.research import discuss_records as records
 
     root = document_dir(context.resolved, context.profile, "discuss")
     warnings = []
     outputs = []
-    for topic in store.rows("discussion_topics"):
-        folder = root / topic["folder_rel"] / "_expnote"
-        outputs += [
-            (
-                folder / "CONSENSUS.md",
-                lambda t=topic["topic_id"]: records.consensus_markdown(
-                    context, store, t
-                ),
-                f"consensus_export_sha256:{topic['topic_id']}",
-                "consensus-export",
-            ),
-            (
-                folder / "DECISIONS.md",
-                lambda t=topic["topic_id"]: records.decisions_markdown(store, t),
-                f"decisions_export_sha256:{topic['topic_id']}",
-                "decisions-export",
-            ),
-        ]
     if store.rows("discussion_topics") or store.rows("roadmap_subjects"):
         outputs += [
             (
                 root / "_expnote" / "ROADMAP.md",
-                lambda: records.roadmap_markdown(records.roadmap_read(context, store)),
+                lambda: roadmap_bytes(context, store),
                 "roadmap_export_sha256",
                 "roadmap-export",
             ),
@@ -4458,13 +4563,22 @@ def sync_records_export(context, store, *, force=False):
                 "decisions-export",
             ),
         ]
+    if store.rows("discussion_topics"):
+        outputs.append(
+            (
+                root / "_expnote" / "FEEDBACK.md",
+                lambda: project_feedback_markdown(store),
+                "feedback_export_sha256",
+                "discussion-feedback",
+            )
+        )
     if getattr(context.resolved, "discussions_dir", None) and (
         store.rows("discussion_topics")
     ):
         outputs.append(
             (
                 root / "_expnote" / "rulings.jsonl",
-                lambda: _rulings_backup(context),
+                lambda: _rulings_backup(context, store),
                 "rulings_export_sha256",
                 "rulings-export",
             )
@@ -4482,6 +4596,10 @@ def sync_records_export(context, store, *, force=False):
             _sync_owned(context, store, target, build(), key, kind, force=force)
         except (ResearchError, OSError) as error:
             warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
+    try:
+        remove_legacy_topic_exports(context, store)
+    except (ResearchError, OSError) as error:
+        warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
     return warnings
 
 
@@ -4742,9 +4860,7 @@ def promote_plan(context, store, topic, round_no):
         )
     ]
     record_builders = {
-        "ROADMAP.md": lambda: records.roadmap_markdown(
-            records.roadmap_read(context, store)
-        ),
+        "ROADMAP.md": lambda: roadmap_bytes(context, store),
         "CONSENSUS.md": lambda: records.consensus_markdown(context, store, None),
         "DECISIONS.md": lambda: records.decisions_markdown(store, None),
     }

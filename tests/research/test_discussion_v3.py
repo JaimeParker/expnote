@@ -406,7 +406,8 @@ def test_single_topic_inference_and_round_list(tmp_path):
     rounds = command("round", "list")["data"]["items"]
     assert rounds[0]["openNote"] == "first question"
     assert rounds[0]["closedBy"] == "relayed"
-    assert rounds[0]["closeReview"] == "relayed-unreviewed"
+    # Closed on relayed words with no adds note: in effect, not queued.
+    assert rounds[0]["closeReview"] == "relayed"
     assert rounds[0]["closeBasisQuote"] == "ok, this round is done"
     assert rounds[1]["mode"] == "terminal" and rounds[1]["status"] == "open"
     shown = command("topic", "show")["data"]
@@ -454,7 +455,10 @@ def test_mainline_natural_sort_and_classes(tmp_path):
             + [{"link": ["N2", "supersedes", "N10"]}]
         },
     )
-    text = (topic_root("topic") / "_expnote/MAINLINE.md").read_text()
+    # The topic's map is a section of the root's ROADMAP.md (no MAINLINE.md).
+    assert not (topic_root("topic") / "_expnote").exists()
+    text = (topic_root("topic").parent / "_expnote/ROADMAP.md").read_text()
+    text = text.split("## Topic maps")[1].split("### topic")[1]
     table = re.findall(r"^\| (N\d+) \|", text, re.M)
     assert table.index("N2") < table.index("N10")
     mermaid = text.split("```mermaid\n")[1].split("```")[0]
@@ -531,7 +535,7 @@ def test_ingest_marked_and_assumed(tmp_path):
     assumed = [a for a in data["items"] if a["attribution"] == "assumed"]
     assert [a["body"] for a in assumed] == ["An unmarked sentence the user typed."]
     assert not assumed[0]["body"].startswith("\n")
-    feedback = (topic_root("toy") / "_expnote/FEEDBACK.md").read_text()
+    feedback = (topic_root("toy").parent / "_expnote/FEEDBACK.md").read_text()
     assert "attribution: assumed" in feedback and "attribution: marked" in feedback
 
 
@@ -581,10 +585,10 @@ def test_relayed_ruling_review_states(tmp_path):
     from expnote.research.decision_store import DecisionStore
 
     imported(tmp_path)
-    ruling = _relayed_ruling(tmp_path)
+    ruling = _relayed_ruling(tmp_path, adds="names the archive store")
     assert ruling["review"] == "relayed-unreviewed"
     assert ruling["basisQuote"] == "never overwrite an archived response"
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     assert "relayed-unreviewed" in consensus and "never overwrite" in consensus
     client, headers = web()
     detail = client.get(f"{P}/topics/toy").json()["data"]
@@ -623,7 +627,7 @@ def test_reject_withdraws_ruling(tmp_path):
     history = command("rulings", "--all")["data"]["items"]
     old = next(r for r in history if r["number"] == ruling["number"])
     assert old["withdrawn"] and not old["inForce"]
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     assert f"withdrawn by the user ({old['withdrawnBy']})" in consensus
 
 
@@ -659,9 +663,10 @@ def test_consensus_record(tmp_path):
     assert "## Constraints" in text and "不能覆盖已归档的回复" in text
     assert "project-wide" in text
     assert "## History (superseded, corrected and withdrawn)" in text
-    assert (topic_root("other") / "_expnote/CONSENSUS.md").read_text().count(
-        "Archive constraint"
-    ) == 1
+    # One set of generated files, in the root: none inside a topic folder.
+    assert text.count("#### ") and text.count("Archive constraint") == 1
+    assert not (topic_root("other") / "_expnote").exists()
+    assert not (topic_root("toy") / "_expnote").exists()
 
 
 # ---------------------------------------------------------------- B3
@@ -846,7 +851,9 @@ def test_decisions_cli_flow(tmp_path):
     listed = command("decision", "list", "--status", "all")["data"]
     terminal = next(d for d in listed["items"] if d["id"] == "DQ-0002")
     assert terminal["askedVia"] == "terminal"
-    assert terminal["answer"]["review"] == "relayed-unreviewed"
+    # A relayed answer without an adds note is in effect, not flagged.
+    assert terminal["answer"]["review"] == "relayed"
+    assert terminal["answer"]["needsReview"] is False
     assert list(listed["byRound"]) == ["toy#4"]
     markdown = command("decision", "list", "--format", "markdown", "--status", "all")[
         "data"
@@ -1083,7 +1090,13 @@ def test_roadmap_export(tmp_path):
     assert "decision DQ-0001 (open)" in mermaid
     assert "cost #36;x#36;" in mermaid
     sections = re.findall(r"^## (.+)$", text, re.M)
-    assert sections == ["Definition of the target", "Form of the model", "Unassigned"]
+    assert sections == [
+        "Definition of the target",
+        "Form of the model",
+        "Unassigned",
+        "Topic maps",
+    ]
+    assert "### toy" in text.split("## Topic maps")[1]
     table = text.split("## Definition of the target")[1].split("## Form")[0]
     assert table.index("| 2026-11-20 | R1") < table.index("| 2026-12-01 | toy:N1")
 
@@ -1128,14 +1141,15 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 5 and "annotations.sqlite.v2.bak" in notices[0]["message"]
+    assert len(notices) == 6 and "annotations.sqlite.v2.bak" in notices[0]["message"]
     assert path.with_name("annotations.sqlite.v2.bak").is_file()
     assert path.with_name("annotations.sqlite.v3.bak").is_file()
     assert path.with_name("annotations.sqlite.v4.bak").is_file()
     assert path.with_name("annotations.sqlite.v5.bak").is_file()
     assert path.with_name("annotations.sqlite.v6.bak").is_file()
+    assert path.with_name("annotations.sqlite.v7.bak").is_file()
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "7"
+        assert store.meta_get("schema_version") == "8"
         doc = store.get("discussion_docs", "DOC-0001")
         assert (doc["seq"], doc["sub_seq"]) == (17, 1)
         ann = store.get("annotations", "ANN-0001")
@@ -1148,7 +1162,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
         w for w in command("topic", "list")["warnings"] if w["code"] == "STORE_MIGRATED"
     ]
     # D11: no -wal/-shm beside a backup, also after it is read.
-    for version in (2, 3, 4, 5, 6):
+    for version in (2, 3, 4, 5, 6, 7):
         bak = path.with_name(f"annotations.sqlite.v{version}.bak")
         reader = sqlite3.connect(bak)
         reader.execute("SELECT count(*) FROM meta").fetchone()
@@ -1278,7 +1292,7 @@ def test_relayed_ruling_over_user_ruling_is_flagged_and_reject_restores(tmp_path
     queue = client.get(f"{P}/topics/toy").json()["data"]["unconfirmed"]
     item = next(u for u in queue if u["queueKind"] == "ruling")
     assert user_rule["id"] in item["warning"]
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     assert "Attention: this ruling supersedes a ruling you typed" in consensus
     response = client.post(
         f"{P}/confirmations",
@@ -1344,8 +1358,8 @@ def test_review_queue_contract_with_node(tmp_path):
         {
             "relayed": [
                 {"quote": "replace the user rule"},
-                {"quote": "round done"},
-                {"quote": "a remark with no ruling"},
+                {"quote": "round done", "adds": "closes the open round"},
+                {"quote": "a remark with no ruling", "adds": "files it under toy"},
             ],
             "rulings": [
                 {
@@ -1363,7 +1377,11 @@ def test_review_queue_contract_with_node(tmp_path):
                         {"label": "Yes", "description": "y"},
                         {"label": "No", "description": "n"},
                     ],
-                    "answer": {"option": "No", "quote": "no, thanks"},
+                    "answer": {
+                        "option": "No",
+                        "quote": "no, thanks",
+                        "adds": "reads it as option No",
+                    },
                 }
             ],
             "round": {"close": True, "basis": "relayed[1]"},
@@ -1406,7 +1424,7 @@ def _ruling_on_relay_and_remark(tmp_path):
         {
             "relayed": [
                 {"quote": "never overwrite an archived response"},
-                {"quote": "a remark with no ruling"},
+                {"quote": "a remark with no ruling", "adds": "files it under toy"},
             ],
             "rulings": [
                 {
@@ -1415,6 +1433,7 @@ def _ruling_on_relay_and_remark(tmp_path):
                     "reason": "User constraint.",
                     "basis": "relayed[0]",
                     "category": "constraint",
+                    "adds": "says stored",
                 }
             ],
         },
@@ -1461,6 +1480,7 @@ def test_ruling_card_stands_for_its_relayed_words(tmp_path):
 def test_relayed_words_of_a_ruling_out_of_force_keep_their_card(tmp_path):
     imported(tmp_path)
     old = _relayed_ruling(tmp_path)
+    command("review", "flag", old["basisId"], "--adds", "an archive", "--apply")
     respond_fixture(
         tmp_path,
         {
@@ -1472,6 +1492,7 @@ def test_relayed_words_of_a_ruling_out_of_force_keep_their_card(tmp_path):
                     "reason": "Replaces the old rule.",
                     "basis": "relayed[0]",
                     "supersedes": [old["id"]],
+                    "adds": "replaces the old rule",
                 }
             ],
         },
@@ -1556,7 +1577,13 @@ def test_comment_based_ruling_card_is_unchanged(tmp_path):
         tmp_path,
         {
             "rulings": [
-                {"title": "T", "decided": "D", "reason": "R", "basis": marked["id"]}
+                {
+                    "title": "T",
+                    "decided": "D",
+                    "reason": "R",
+                    "basis": marked["id"],
+                    "adds": "a title",
+                }
             ]
         },
     )
@@ -1601,7 +1628,7 @@ def test_correction_records(tmp_path):
     old = history[ruling["id"]]
     assert old["review"] == "corrected" and old["corrected"]
     assert old["basisQuote"] == "never overwrite an archived response"
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     hist = consensus.split("## History")[1]
     assert f"{ruling['id']} · No overwrite — corrected by the user" in hist
     assert "never overwrite an archived response" in hist
@@ -1665,6 +1692,7 @@ DISCUSSION_MODULES = (
     "decision_store.py",
     "annotation_export.py",
     "main_decisions.py",
+    "discuss_review.py",
 )
 
 
@@ -1764,7 +1792,7 @@ def test_suite_is_independent_of_caller_homes():
 
 def test_hand_edited_generated_file_warns_and_force_repairs(tmp_path):
     imported(tmp_path)
-    path = topic_root("toy") / "_expnote/CONSENSUS.md"
+    path = topic_root("toy").parent / "_expnote/CONSENSUS.md"
     path.write_text("hand edit\n")
     result = command("relay", "--quote", "a remark", "--apply")
     assert any(
@@ -1773,7 +1801,7 @@ def test_hand_edited_generated_file_warns_and_force_repairs(tmp_path):
     )
     assert path.read_text() == "hand edit\n"
     command("export-store", "--apply", "--force")
-    assert path.read_text().startswith("# Consensus record: toy")
+    assert path.read_text().startswith("# Consensus record (project)")
 
 
 # ---------------------------------------------------------------- re-verification
@@ -1848,7 +1876,7 @@ def test_reinstated_ruling_is_followed_by_links(tmp_path):
         if h.get("decisionId") == user_rule["id"]
     )
     assert hit["resolvesTo"] == copy["id"]
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     assert f"reinstated as {copy['id']}" in consensus
     assert f"Reinstates: {original['id']}" in consensus
 
@@ -1864,7 +1892,13 @@ def test_assumed_edit_is_no_basis_until_the_user_claims_it(tmp_path):
     marked = next(
         a for a in command("read", "--all")["data"]["items"] if a["origin"] == "import"
     )
-    ruling = {"title": "T", "decided": "D", "reason": "R", "basis": assumed["id"]}
+    ruling = {
+        "title": "T",
+        "decided": "D",
+        "reason": "R",
+        "basis": assumed["id"],
+        "adds": "a title",
+    }
     for payload in (
         {"rulings": [ruling]},
         {"settle": [{"id": marked["id"], "status": "settled", "basis": assumed["id"]}]},
@@ -2069,3 +2103,352 @@ def test_missing_input_file_is_an_error_not_a_traceback(tmp_path):
         result = invoke("discuss", *args)
         assert result.exit_code == 3, args
         assert "Traceback" not in result.output and "ADDRESS_NOT_FOUND" in result.output
+
+
+# ---------------------------------------------------------------- review by exception
+
+
+def _restating_ruling(tmp_path, adds=None, title="No overwrite"):
+    entry = {
+        "title": title,
+        "decided": "The archive never overwrites a stored response.",
+        "basis": "relayed[0]",
+        "category": "constraint",
+    }
+    if adds:
+        entry["adds"] = adds
+    respond_fixture(
+        tmp_path,
+        {
+            "relayed": [{"quote": "never overwrite an archived response"}],
+            "rulings": [entry],
+        },
+    )
+    return command("rulings")["data"]["items"][-1]
+
+
+def test_a_restating_ruling_is_in_force_without_review(tmp_path):
+    imported(tmp_path)
+    ruling = _restating_ruling(tmp_path)
+    assert ruling["review"] == "relayed" and ruling["inForce"]
+    assert ruling["needsReview"] is False and ruling["adds"] is None
+    client, _ = web()
+    data = client.get(f"{P}/topics/toy").json()["data"]
+    # Neither the ruling nor the relayed words it rests on are queued.
+    assert data["unconfirmed"] == [] and data["unconfirmed_count"] == 0
+    home = client.get("/api/research/projects/off2on/home").json()["data"]
+    assert home["methodology"]["topics"][0]["toConfirm"] == 0
+    assert command("review", "list")["data"]["items"] == []
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
+    assert "`relayed` (relayed by agent from your words; not flagged" in consensus
+
+
+def test_a_ruling_with_adds_is_queued_with_its_note(tmp_path):
+    imported(tmp_path)
+    ruling = _restating_ruling(tmp_path, adds="names the archive store explicitly")
+    assert ruling["review"] == "relayed-unreviewed" and ruling["needsReview"]
+    client, headers = web()
+    data = client.get(f"{P}/topics/toy").json()["data"]
+    (card,) = data["unconfirmed"]
+    assert card["target"] == ruling["target"] and card["mergedRelay"]
+    assert card["adds"] == "names the archive store explicitly"
+    listed = command("review", "list")["data"]["items"]
+    assert [(i["target"], i["adds"]) for i in listed] == [
+        (ruling["target"], "names the archive store explicitly")
+    ]
+    assert listed[0]["quote"] == "never overwrite an archived response"
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
+    assert "- Agent added: names the archive store explicitly" in consensus
+    # Confirming in the Web UI clears the need.
+    done = client.post(
+        f"{P}/confirmations", headers=headers, json={"target": ruling["target"]}
+    )
+    assert done.status_code == 200, done.text
+    after = command("rulings")["data"]["items"][-1]
+    assert after["review"] == "relayed-reviewed" and not after["needsReview"]
+    assert after["reviewedBy"] == "user"
+
+
+def test_adds_on_every_recording_path(tmp_path):
+    imported(tmp_path)
+    ruling = command(
+        "ruling", "add", "--title", "T", "--decided", "D.", "--quote", "q",
+        "--adds", "a scope", "--apply",
+    )["data"]["ruling"]  # fmt: skip
+    assert ruling["needsReview"] and ruling["adds"] == "a scope"
+    out = command("relay", "--quote", "words", "--adds", "an about", "--apply")
+    relayed = out["data"]["annotation"]
+    assert out["data"]["needsReview"] and out["data"]["adds"] == "an about"
+    respond_fixture(
+        tmp_path,
+        {
+            "decisions": [
+                {
+                    "question": "Keep A?",
+                    "options": [
+                        {"label": "Yes", "description": "y"},
+                        {"label": "No", "description": "n"},
+                    ],
+                }
+            ]
+        },
+    )
+    answered = command(
+        "decision", "answer", "DQ-0001", "--option", "Yes", "--quote", "yes",
+        "--adds", "reads yes as keep", "--apply",
+    )["data"]["decision"]  # fmt: skip
+    assert answered["answer"]["review"] == "relayed-unreviewed"
+    assert answered["answer"]["adds"] == "reads yes as keep"
+    rule = command(
+        "decision", "rule", "DQ-0001", "--title", "Keep A", "--decided",
+        "A is kept everywhere.", "--adds", "everywhere", "--apply",
+    )["data"]["ruling"]  # fmt: skip
+    assert rule["adds"] == "everywhere"
+    targets = {i["target"] for i in command("review", "list")["data"]["items"]}
+    # The rule's card stands for the answer; the relayed words stand alone.
+    assert targets == {ruling["target"], relayed["id"], rule["target"]}
+    empty = command(
+        "ruling", "add", "--title", "T", "--decided", "D.", "--quote", "q",
+        "--adds", " ", code=2,
+    )["error"]  # fmt: skip
+    assert empty["code"] == "USAGE_EMPTY_TEXT"
+
+
+def test_review_confirm_on_the_users_instruction(tmp_path):
+    imported(tmp_path)
+    flagged = _restating_ruling(tmp_path, adds="an extra scope")
+    plain = _restating_ruling(tmp_path, title="Second")
+    missing = command("review", "confirm", flagged["id"], "--apply", code=7)
+    assert missing["error"]["code"] == "USER_ONLY"
+    dry = command(
+        "review", "confirm", flagged["id"], "--authorized-by", "yes, confirm it",
+        code=4,
+    )["data"]  # fmt: skip
+    assert dry["dryRun"] and [c["target"] for c in dry["confirmed"]] == [
+        flagged["target"]
+    ]
+    assert command("rulings")["data"]["items"][-2]["needsReview"]
+    # Plain decision ids, ruling targets and unflagged rulings are accepted.
+    done = command(
+        "review", "confirm", flagged["target"], str(plain["number"]),
+        "--authorized-by", "yes, confirm both", "--apply",
+    )["data"]  # fmt: skip
+    assert {c["target"] for c in done["confirmed"]} == {
+        flagged["target"],
+        plain["target"],
+    }
+    states = {r["id"]: r for r in command("rulings")["data"]["items"]}
+    assert states[flagged["id"]]["review"] == "relayed-reviewed"
+    assert states[flagged["id"]]["reviewedBy"] == "agent-for-user"
+    assert states[flagged["id"]]["reviewAuthorization"] == "yes, confirm both"
+    # The event log tells an agent's confirmation from the user's click.
+    with AnnotationStore.open("off2on") as store:
+        events = [
+            e
+            for e in store.rows("annotation_events")
+            if e["entity_type"] == "confirmation"
+            and e["entity_id"] == flagged["target"]
+        ]
+        assert [e["actor"] for e in events] == ["agent-for-user"]
+        assert "yes, confirm both" in events[0]["after"]
+        row = store.get("user_confirmations", flagged["target"])
+        assert (row["confirmed_by"], row["authorization"]) == (
+            "agent-for-user",
+            "yes, confirm both",
+        )
+    from expnote.research.decision_store import DecisionStore
+
+    with DecisionStore.open("off2on") as decisions:
+        last = decisions.events(flagged["number"])[-1]
+        assert (last["action"], last["actor"]) == ("review", "agent-for-user")
+    # Settled items are refused.
+    again = command(
+        "review", "confirm", flagged["id"], "--authorized-by", "again", code=5
+    )["error"]
+    assert again["code"] == "REVIEW_NOT_PENDING" and again["remediation"]
+    unknown = command("review", "confirm", "DQ-0099", "--authorized-by", "x", code=3)
+    assert unknown["error"]["code"] == "ADDRESS_NOT_FOUND"
+
+
+def test_review_flag_puts_an_item_in_the_queue(tmp_path):
+    imported(tmp_path)
+    plain = _restating_ruling(tmp_path)
+    command("review", "flag", plain["id"], "--adds", "the word stored", code=4)
+    assert command("review", "list")["data"]["items"] == []
+    command("review", "flag", plain["id"], "--adds", "the word stored", "--apply")
+    command("review", "flag", plain["target"], "--adds", "replaced note", "--apply")
+    (item,) = command("review", "list")["data"]["items"]
+    assert (item["target"], item["adds"]) == (plain["target"], "replaced note")
+    client, headers = web()
+    group = client.post(
+        f"{P}/topics/toy/confirm-all",
+        headers=headers,
+        json={"expectedTargets": [plain["target"]]},
+    )
+    assert group.status_code == 200, group.text
+    assert command("review", "list")["data"]["items"] == []
+    refused = command("review", "flag", plain["id"], "--adds", "x", code=5)
+    assert refused["error"]["code"] == "REVIEW_NOT_PENDING"
+
+
+def test_unflagged_ruling_can_be_corrected_where_it_is_shown(tmp_path):
+    imported(tmp_path)
+    plain = _restating_ruling(tmp_path)
+    client, headers = web()
+    response = client.post(
+        f"{P}/confirmations",
+        headers=headers,
+        json={"target": plain["target"], "state": "corrected", "replacement": "Mine."},
+    )
+    assert response.status_code == 200, response.text
+    rows = {r["id"]: r for r in command("rulings", "--all")["data"]["items"]}
+    assert rows[plain["id"]]["review"] == "corrected"
+
+
+def test_migration_keeps_the_old_queue(tmp_path):
+    """A v7 store: every item queued before stays queued; new ones are not."""
+    imported(tmp_path)
+    old = _restating_ruling(tmp_path)
+    reviewed = _restating_ruling(tmp_path, title="Reviewed")
+    client, headers = web()
+    client.post(
+        f"{P}/confirmations", headers=headers, json={"target": reviewed["target"]}
+    )
+    path = store_path("off2on")
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE review_flags")
+        conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
+    with AnnotationStore.open("off2on") as store:
+        assert store.meta_get("schema_version") == "8"
+        flags = {r["target"]: r for r in store.rows("review_flags")}
+    assert path.with_name("annotations.sqlite.v7.bak").is_file()
+    assert flags[old["target"]]["needs_review"] == 1
+    assert flags[old["target"]]["flagged_by"] == "migration"
+    assert reviewed["target"] not in flags
+    # Its relayed words were unconfirmed too: flagged, merged into the card.
+    assert flags[old["basisId"]]["needs_review"] == 1
+    queue = client.get(f"{P}/topics/toy").json()["data"]["unconfirmed"]
+    assert [u["target"] for u in queue] == [old["target"]]
+    new = _restating_ruling(tmp_path, title="New")
+    assert not command("rulings")["data"]["items"][-1]["needsReview"]
+    assert new["review"] == "relayed"
+
+
+# ---------------------------------------------------------------- reword in place
+
+
+def test_reword_an_unreviewed_ruling_in_place(tmp_path):
+    from expnote.research.decision_store import DecisionStore
+
+    imported(tmp_path)
+    ruling = _restating_ruling(tmp_path, adds="adds the word stored")
+    dry = command(
+        "ruling", "reword", ruling["id"], "--decided",
+        "The archive never overwrites a response.", "--why", "back to the words",
+        code=4,
+    )["data"]  # fmt: skip
+    assert dry["dryRun"] and dry["reworded"][0]["version"] == ruling["version"] + 1
+    done = command(
+        "ruling", "reword", ruling["id"], "--decided",
+        "The archive never overwrites a response.", "--why", "back to the words",
+        "--clear-flag", "--apply",
+    )["data"]["reworded"][0]  # fmt: skip
+    assert done["flag"] == "dropped" and done["id"] == ruling["id"]
+    now = command("rulings")["data"]["items"][-1]
+    assert (now["id"], now["number"]) == (ruling["id"], ruling["number"])
+    assert now["decided"] == "The archive never overwrites a response."
+    assert now["version"] == ruling["version"] + 1
+    assert now["review"] == "relayed" and not now["needsReview"]
+    assert now["adds"] is None and now["rewordedAt"]
+    (previous,) = now["previousWording"]
+    assert previous["decided"] == "The archive never overwrites a stored response."
+    assert previous["why"] == "back to the words" and previous["actor"] == "agent"
+    with DecisionStore.open("off2on") as decisions:
+        event = decisions.events(ruling["number"])[-1]
+        assert (event["action"], event["actor"]) == ("reword", "agent")
+    with AnnotationStore.open("off2on") as store:
+        assert any(
+            e["action"] == "reword" and e["actor"] == "agent"
+            for e in store.rows("annotation_events")
+        )
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
+    assert "- Reworded by agent on" in consensus
+    # --adds sets the note again; the two options exclude each other.
+    command(
+        "ruling", "reword", ruling["id"], "--title", "No overwrite of archives",
+        "--why", "shorter", "--adds", "says archives", "--apply",
+    )  # fmt: skip
+    assert command("rulings")["data"]["items"][-1]["adds"] == "says archives"
+    both = command(
+        "ruling", "reword", ruling["id"], "--title", "X", "--why", "w",
+        "--adds", "a", "--clear-flag", code=2,
+    )["error"]  # fmt: skip
+    assert both["code"] == "USAGE_BAD_OPTION"
+    no_why = command("ruling", "reword", ruling["id"], "--title", "Y", code=2)
+    assert no_why["error"]["code"] == "USAGE_EMPTY_TEXT"
+
+
+def test_reword_is_refused_on_the_users_words_and_reviewed_rulings(tmp_path):
+    imported(tmp_path)
+    ruling = _restating_ruling(tmp_path)
+    command(
+        "review", "confirm", ruling["id"], "--authorized-by", "yes", "--apply"
+    )
+    reviewed = command(
+        "ruling", "reword", ruling["id"], "--title", "X", "--why", "w", code=5
+    )["error"]
+    assert reviewed["code"] == "RULING_NOT_REWORDABLE" and reviewed["remediation"]
+    client, headers = web()
+    typed = _user_typed_ruling(tmp_path, client, headers)
+    own = command(
+        "ruling", "reword", typed["id"], "--title", "X", "--why", "w", code=5
+    )["error"]
+    assert own["code"] == "RULING_NOT_REWORDABLE"
+    # The decision store refuses a direct text change of a reviewed ruling.
+    from expnote.research.decision_store import DecisionStore
+
+    with DecisionStore.open("off2on") as decisions:
+        with pytest.raises(sqlite3.IntegrityError):
+            decisions.conn.execute(
+                "UPDATE decisions SET title='X', version=version+1 WHERE number=?",
+                (ruling["number"],),
+            )
+
+
+def test_reword_batch_file_is_all_or_nothing(tmp_path):
+    imported(tmp_path)
+    a = _restating_ruling(tmp_path, title="A")
+    b = _restating_ruling(tmp_path, title="B")
+    good = write(
+        tmp_path / "reword.yaml",
+        yaml.safe_dump(
+            {
+                "reword": [
+                    {"target": a["id"], "title": "A2", "why": "w"},
+                    {"target": b["target"], "decided": "B2.", "why": "w"},
+                ]
+            }
+        ),
+    )
+    bad = write(
+        tmp_path / "bad.yaml",
+        yaml.safe_dump(
+            [
+                {"target": a["id"], "title": "A3", "why": "w"},
+                {"target": "TOY-DEC-0999", "title": "Z", "why": "w"},
+            ]
+        ),
+    )
+    command("ruling", "reword", "--file", str(bad), "--apply", code=3)
+    assert command("rulings")["data"]["items"][-2]["title"] == "A"
+    done = command("ruling", "reword", "--file", str(good), "--apply")["data"]
+    assert [r["id"] for r in done["reworded"]] == [a["id"], b["id"]]
+    titles = [r["title"] for r in command("rulings")["data"]["items"][-2:]]
+    assert titles == ["A2", "B"]
+
+
+def test_expnote_folder_name_is_reserved_for_generated_files(tmp_path):
+    registered_vault(tmp_path)
+    error = command("topic", "new", "_expnote", "--title", "X", "--apply", code=2)
+    assert error["error"]["code"] == "USAGE_BAD_OPTION"
+    assert "reserved" in error["error"]["message"]

@@ -348,12 +348,18 @@ def test_topic_comments_confirmations_and_find(tmp_path):
         assert created["annotation"]["origin"] == "ui"
         assert created["annotation"]["target"] == "topic"
     with AnnotationStore.open("off2on") as store, store.transaction():
-        first = discussions.relay_item(store, "round", "main", "recorded quote")
-        second = discussions.relay_item(store, "round", "main", "another quote")
+        first = discussions.relay_item(
+            store, "round", "main", "recorded quote", adds="an about"
+        )
+        second = discussions.relay_item(
+            store, "round", "main", "another quote", adds="an about"
+        )
+        # Relayed words without an adds note are in effect and not queued.
+        discussions.relay_item(store, "round", "main", "plain quote")
     detail = client.get(P + "/topics/round").json()["data"]
     assert len(detail["unconfirmed"]) == 2
     assert detail["rounds"][0]["docs"][0]["doc_id"] == doc["doc_id"]
-    assert len(detail["open_feedback"]) == 4
+    assert len(detail["open_feedback"]) == 5
     assert client.get(P + "/rounds/round").json()["data"] == detail
     post("/confirmations", {"target": first["id"], "state": "confirmed"})
     with AnnotationStore.open("off2on") as store:
@@ -364,7 +370,9 @@ def test_topic_comments_confirmations_and_find(tmp_path):
     )
     assert corrected["annotations"][0]["corrects"] == second["id"]
     with AnnotationStore.open("off2on") as store, store.transaction():
-        third = discussions.relay_item(store, "round", "main", "last quote")
+        third = discussions.relay_item(
+            store, "round", "main", "last quote", adds="an about"
+        )
     assert post(
         "/topics/round/confirm-all", {"expectedTargets": [third["id"]]}
     )["targets"] == [third["id"]]
@@ -411,6 +419,14 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
             )
     detail = client.get(P + "/topics/round").json()["data"]
     assert detail["rulings"][0]["predecessors"][0]["number"] == 1
+    # Agent-recorded and not flagged: in force, not queued, still reviewable.
+    assert detail["unconfirmed"] == []
+    assert detail["rulings"][0]["review"] == "relayed"
+    from expnote.research.discuss_records import flag_review
+
+    with AnnotationStore.open("off2on") as store, store.transaction():
+        flag_review(store, "decision:research:2", "a reading of the words")
+    detail = client.get(P + "/topics/round").json()["data"]
     assert [u["target"] for u in detail["unconfirmed"]] == ["decision:research:2"]
     response = client.post(
         P + "/topics/round/confirm-all",

@@ -240,7 +240,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -691,6 +691,7 @@ TABLES = (
     "decision_cursors",
     "main_decisions",
     "main_decision_members",
+    "review_flags",
 )
 KEYS = dict(
     zip(
@@ -716,6 +717,7 @@ KEYS = dict(
             "id",
             "reader_id",
             "id",
+            "target",
             "target",
         ),
         strict=True,
@@ -1030,6 +1032,7 @@ class AnnotationStore:
         _migrate_v4_to_v5(store, record_event=False)
         _migrate_v5_to_v6(store, record_event=False)
         _migrate_v6_to_v7(store, record_event=False)
+        _migrate_v7_to_v8(store, record_event=False)
         return store
 
     @classmethod
@@ -1051,6 +1054,7 @@ class AnnotationStore:
             _migrate_v4_to_v5(store, record_event=False)
             _migrate_v5_to_v6(store, record_event=False)
             _migrate_v6_to_v7(store, record_event=False)
+            _migrate_v7_to_v8(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -2079,6 +2083,7 @@ def migrated_copy(store):
         sqlite3.connect(":memory:", isolation_level=None), Path(":memory:")
     )
     store.conn.backup(mem.conn)
+    mem.source_path = store.path
     while version < SCHEMA_VERSION:
         MIGRATIONS[version](mem)
         version = int(mem.meta_get("schema_version") or version + 1)
@@ -2195,6 +2200,136 @@ def _migrate_v6_to_v7(store, *, record_event=True):
             )
 
 
+# Added by the v7 -> v8 step: review by exception. A row in `review_flags`
+# marks an item the agent recorded on the user's behalf (a ruling
+# `decision:<scope>:<n>`, a relayed decision answer `dq:<id>`, relayed words
+# `ANN-n`) as needing the user's review (`needs_review=1`), with `adds`: what
+# the agent's wording adds beyond the user's quoted words. An item without a
+# row, or with needs_review=0, is in force and not queued. `user_confirmations`
+# records who confirmed: the user in the Web UI (`user`), or an agent on the
+# user's explicit instruction (`agent-for-user`, `authorization` holds the
+# user's words).
+V8_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS review_flags(target TEXT PRIMARY KEY,
+    needs_review INTEGER NOT NULL DEFAULT 0 CHECK(needs_review IN (0,1)),
+    adds TEXT,
+    flagged_at TEXT NOT NULL,
+    flagged_by TEXT NOT NULL,
+    cleared_at TEXT)
+"""
+V8_COLUMNS = (
+    (
+        "user_confirmations",
+        "confirmed_by",
+        "TEXT NOT NULL DEFAULT 'user' "
+        "CHECK(confirmed_by IN ('user','agent-for-user'))",
+    ),
+    ("user_confirmations", "authorization", "TEXT"),
+)
+
+
+def _decision_rows_beside(store):
+    """(scope, number, status, confirmed_by) of the decisions next to `store`.
+
+    Read-only; None when the store is in memory without a source file, or the
+    decision store is absent or unreadable.
+    """
+    source = getattr(store, "source_path", None) or store.path
+    if not source or str(source) == ":memory:":
+        return None
+    path = Path(source).parent / "decisions.sqlite"
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            tables = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            out = []
+            for scope, table in (
+                ("research", "decisions"),
+                ("engineering", "engineering_decisions"),
+            ):
+                if table in tables:
+                    out += [
+                        (scope, int(n), status, by)
+                        for n, status, by in conn.execute(
+                            f"SELECT number, status, confirmed_by FROM {table}"
+                        )
+                    ]
+            return out
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def _migrate_v7_to_v8(store, *, record_event=True):
+    """Additive and idempotent: `review_flags` and two confirmation columns.
+
+    Every item that was in the confirmation queue before this step keeps
+    needing review (`needs_review=1`): relayed words not yet confirmed or
+    corrected, relayed decision answers not yet reviewed, and agent-worded
+    rulings not yet reviewed (from `ruling_meta`, and from the decision store
+    beside this one when it can be read). Items no longer in force may be
+    flagged too; the queue shows only items in force.
+    """
+    conn = store.conn
+    decisions = _decision_rows_beside(store)
+    with _raw_transaction(conn):
+        conn.execute(V8_TABLES_SQL)
+        for table, column, declaration in V8_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        at = now_iso()
+        settled = {r[0] for r in conn.execute("SELECT target FROM user_confirmations")}
+        targets = {
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM annotations WHERE origin='relayed' "
+                "AND visibility='published' AND confirmation='unconfirmed'"
+            )
+        }
+        targets |= {
+            f"dq:{r[0]}"
+            for r in conn.execute(
+                "SELECT id FROM user_decisions WHERE status='answered' "
+                "AND answered_by='relayed' AND answer_review='unreviewed'"
+            )
+        }
+        targets |= {
+            r[0]
+            for r in conn.execute(
+                "SELECT target FROM ruling_meta WHERE origin='relayed'"
+            )
+        }
+        if decisions is not None:
+            targets |= {
+                f"decision:{scope}:{number}"
+                for scope, number, status, by in decisions
+                if status == "confirmed" and by == "agent-for-user"
+            }
+        for target in sorted(targets - settled):
+            conn.execute(
+                "INSERT OR IGNORE INTO review_flags(target, needs_review, adds, "
+                "flagged_at, flagged_by) VALUES(?,1,NULL,?,'migration')",
+                (target, at),
+            )
+        store.meta_set("schema_version", "8")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 7},
+                {"schema_version": 8},
+            )
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2208,4 +2343,5 @@ MIGRATIONS = {
     4: _migrate_v4_to_v5,
     5: _migrate_v5_to_v6,
     6: _migrate_v6_to_v7,
+    7: _migrate_v7_to_v8,
 }

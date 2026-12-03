@@ -140,13 +140,12 @@ def test_in_place_adoption_and_generated_files(tmp_path):
         "_expnote/CONSENSUS.md",
         "_expnote/DECISIONS.md",
         "_expnote/ROADMAP.md",
-        "toy_discussion_20261201/_expnote/CONSENSUS.md",
-        "toy_discussion_20261201/_expnote/DECISIONS.md",
-        "toy_discussion_20261201/_expnote/FEEDBACK.md",
-        "toy_discussion_20261201/_expnote/MAINLINE.md",
+        "_expnote/FEEDBACK.md",
     }
     files = set(snapshot(external))
     assert expected_generated <= files
+    # One set of generated files, in the root; nothing inside a topic folder.
+    assert not [f for f in files if "/_expnote/" in f and not f.startswith("_expnote")]
     # The hand-written top-level file is untouched; nothing transient exists.
     assert (external / "ROADMAP.md").read_text().startswith("# hand-written")
     assert not [f for f in files if f.endswith(TRANSIENT) or "__pycache__" in f]
@@ -248,7 +247,8 @@ def test_moving_an_internal_project_to_an_external_root_and_back(tmp_path):
     command("root", "--set", str(external), "--move", "--apply")
     assert not (internal / "moved").exists()
     assert (external / "moved/02_summary.md").is_file()
-    assert (external / "moved/_expnote/FEEDBACK.md").is_file()
+    assert (external / "_expnote/FEEDBACK.md").is_file()
+    assert not (external / "moved/_expnote").exists()
     assert (external / "_expnote/annotations.jsonl").is_file()
     assert not (context.resolved.material_dir / "ops/annotations.jsonl").exists()
     items_after = command("read", "--all")["data"]["items"]

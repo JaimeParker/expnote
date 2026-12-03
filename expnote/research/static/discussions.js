@@ -8,8 +8,12 @@ const enc=encodeURIComponent;
 export const discussionHref=(p,kind='',id='',query='')=>`#/p/${enc(p)}/${kind||'discussions'}${id?'/'+enc(id):''}${query}`;
 const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
 const QUEUE_KIND={'relayed-words':'转述原话','ruling':'裁定','decision-answer':'决定的回答','round-close':'结束轮次'};
-const REVIEW_LABEL={'user':'你本人','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅'};
-const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':'ok'):null;
+const REVIEW_LABEL={'user':'你本人','relayed':'agent 转述 · 未标记审阅','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment':'agent 据你的批注拟定 · 未标记审阅','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅'};
+// Agent-relayed and not flagged: in force without review, shown with a quiet mark that
+// differs from "your own" and from "reviewed".
+const RELAYED_QUIET=new Set(['relayed','comment']);
+const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok'):null;
+const addsNote=(text,target)=>text?h('p',{class:'discuss-adds-note small','data-adds':target||''},`agent added: ${text}`):null;
 const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'muted',rejected:'muted'};
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
 
@@ -196,6 +200,9 @@ export async function discussionsPage(ctx) {
               h('p', {class:'discussion-verbatim'}, dec.decided || ''),
               dec.reason ? h('div', null, h('h4', null, '依据'), h('p', {class:'discussion-verbatim muted'}, dec.reason)) : null,
               dec.authorization ? h('div', null, h('h4', null, '用户授权原文'), h('blockquote', {class:'discussion-verbatim'}, dec.authorization)) : null,
+              local ? h('div', {class:'chips'}, reviewChip(local.review)) : null,
+              local ? rewordNote(local) : null,
+              local ? reviewControls(local) : null,
             );
           }
         } catch (err) {
@@ -206,7 +213,52 @@ export async function discussionsPage(ctx) {
       }
 
       // ---- Shared renderers ----
-      const rulingCard = r => h('article', {class:'discuss-ruling'},
+      // Review controls where a ruling is shown: Confirm / Reject / Correct for one that
+      // needs your review (same requests as the queue card); a folded Correct / Reject for
+      // an agent-relayed ruling that is not flagged, so a record can be fixed where found.
+      const reviewControls = r => {
+        if (!r || !r.target || !r.inForce) return null;
+        const replacement = h('textarea', {'aria-label':`Correct ${r.target}`, placeholder:'输入你的原话或更正内容…'});
+        const reject = h('button', {
+          type:'button',
+          class:'btn small ghost',
+          title:'不是我的意思：撤回裁定，历史保留',
+          onclick: () => act('confirmations', {target:r.target, state:'rejected'}, `已拒绝 ${r.id}`),
+        }, '拒绝 (Reject)');
+        const correct = h('div', {class:'discuss-correct-box'},
+          replacement,
+          h('button', {type:'button', class:'btn small', onclick: () => act('confirmations', {target:r.target, state:'corrected', replacement:replacement.value}, `已更正 ${r.id}`)}, '保存更正'),
+        );
+        if (r.needsReview) {
+          return h('div', {class:'discuss-ruling-review', 'data-review':r.target},
+            addsNote(r.adds, r.target),
+            h('div', {class:'discuss-confirm-actions'},
+              h('button', {type:'button', class:'btn small primary', onclick: () => act('confirmations', {target:r.target, state:'confirmed'}, `已确认 ${r.id}`)}, '确认'),
+              reject,
+            ),
+            h('details', {class:'discuss-correct-fold'}, h('summary', null, '更正 (Correct)'), correct),
+          );
+        }
+        if (RELAYED_QUIET.has(r.review)) {
+          return h('details', {class:'discuss-correct-fold discuss-ruling-fix', 'data-review':r.target},
+            h('summary', null, 'Correct / Reject'),
+            correct,
+            h('div', {class:'discuss-confirm-actions'}, reject),
+          );
+        }
+        return null;
+      };
+      const rewordNote = r => r.rewordedAt
+        ? h('details', {class:'discuss-reworded'},
+            h('summary', {class:'small muted'}, `reworded by agent on ${String(r.rewordedAt).slice(0, 10)}`),
+            (r.previousWording || []).map(w => h('div', {class:'discuss-previous-wording small'},
+              h('p', {class:'muted'}, `v${w.version}${w.why ? ` · ${w.why}` : ''}`),
+              w.title ? h('p', null, w.title) : null,
+              w.decided ? h('p', {class:'discussion-verbatim muted'}, w.decided) : null,
+            )),
+          )
+        : null;
+      const rulingCard = r => h('article', {class:`discuss-ruling${r.needsReview ? ' needs-review' : ''}`},
         h('div', {class:'discuss-ruling-head'},
           h('a', {
             class:'discuss-ruling-link',
@@ -219,6 +271,9 @@ export async function discussionsPage(ctx) {
         r.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${r.warning}`) : null,
         h('p', {class:'discussion-verbatim'}, r.decided),
         r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, r.basisQuote) : null,
+        (r.restatedFrom || []).map(o => o.basisQuote ? h('blockquote', {class:'discussion-verbatim muted', title:`basis of ${o.id}`}, `${o.id}: ${o.basisQuote}`) : null),
+        rewordNote(r),
+        reviewControls(r),
         r.predecessors?.length
           ? h('details', {class:'discuss-predecessors'},
               h('summary', null, `replaces ${r.predecessors.map(p => p.id).join(', ')}`),
@@ -226,6 +281,94 @@ export async function discussionsPage(ctx) {
             )
           : null,
       );
+
+      // Main decisions group the methodology rulings by roadmap subject; the main decision
+      // is the unit counted, its member rulings are the record behind it (folded). An older
+      // server sends no `main_decisions`: then the panel lists the linked rulings as before.
+      const groupConfirm = g => g.awaitingReview
+        ? h('button', {
+            type:'button',
+            class:'btn small primary discuss-group-confirm',
+            onclick: e => {
+              // On the summary row: confirm without unfolding the group.
+              e?.preventDefault?.();
+              e?.stopPropagation?.();
+              act(`topics/${enc(ctx.arg)}/confirm-all`, {group:g.id, expectedTargets:g.awaitingTargets}, `已确认 ${g.id} 的 ${g.awaitingTargets.length} 条裁定`);
+            },
+          }, `Confirm this group (${g.awaitingReview})`)
+        : null;
+      const mainGroup = g => {
+        const statementBox = h('textarea', {'aria-label':`Statement of ${g.id}`}, g.statement);
+        const members = g.members || [];
+        const live = members.filter(m => m.inForce || m.status === 'proposed');
+        const ended = members.filter(m => !(m.inForce || m.status === 'proposed'));
+        const fold = h('details', {class:'discuss-main-group', 'data-main':g.id, open: store.get(`fold.main.${g.id}`, false) ? true : null},
+          h('summary', null,
+            h('span', {class:'date'}, g.date), ' ',
+            h('strong', {class:'discuss-main-statement'}, g.statement), ' ',
+            chip(g.statementBy === 'user' ? 'your words' : 'agent summary', g.statementBy === 'user' ? 'ok' : 'muted'), ' ',
+            g.awaitingReview ? chip(`${g.awaitingReview} to review`, 'warn') : null,
+            g.inForce ? null : chip('not in force', 'muted'),
+            groupConfirm(g),
+          ),
+          h('div', {class:'discuss-main-body'},
+            h('p', {class:'muted small'}, g.statementBy === 'user'
+              ? 'The statement is in your words; the rulings below are the record.'
+              : `The statement is ${g.author || 'an agent'}'s summary of the rulings below, not your words.`),
+            h('details', {class:'discuss-main-members', open: g.awaitingReview ? true : null},
+              h('summary', null, `your words behind this (${live.length})`),
+              h('div', {class:'discuss-rulings-list'}, live.map(rulingCard)),
+              ended.length
+                ? h('details', {class:'discuss-main-history'},
+                    h('summary', {class:'small muted'}, `history (${ended.length})`),
+                    h('div', {class:'discuss-rulings-list'}, ended.map(rulingCard)),
+                  )
+                : null,
+            ),
+            g.otherMembers ? h('p', {class:'muted small'}, `${g.otherMembers} more rulings of this main decision belong to other topics.`) : null,
+            h('details', {class:'discuss-main-edit'},
+              h('summary', null, 'Edit the statement'),
+              statementBox,
+              h('button', {type:'button', class:'btn small', onclick: () => act(`main-decisions/${enc(g.id)}/statement`, {statement:statementBox.value, expectedVersion:g.version}, `已更新 ${g.id}`)}, 'Save as my words'),
+            ),
+          ),
+        );
+        fold.addEventListener('toggle', () => store.set(`fold.main.${g.id}`, fold.hasAttribute('open')));
+        return fold;
+      };
+      const methodologyBody = () => {
+        const md = d.main_decisions;
+        if (!md) {
+          return (d.linked_decisions || []).length
+            ? h('ul', {class:'discuss-decisions'}, (d.linked_decisions || []).map(([scope, n]) => h('li', null, chip(scope), h('a', {href:`#/p/${enc(ctx.project)}/decision/${n}`, onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:n, label:`#${n}`, href:`#/p/${enc(ctx.project)}/decision/${n}`}); }}, `#${n}`))))
+            : emptyState('尚无关联 Decision。');
+        }
+        const groups = md.groups || [];
+        const ungrouped = md.ungrouped || [];
+        if (!groups.length && !ungrouped.length) return emptyState('尚无方法论裁定。');
+        const bySubject = new Map();
+        for (const g of groups) {
+          if (!bySubject.has(g.subject)) bySubject.set(g.subject, {title:g.subjectTitle, items:[]});
+          bySubject.get(g.subject).items.push(g);
+        }
+        const waiting = ungrouped.filter(r => r.needsReview).length;
+        return h('div', {class:'discuss-main-decisions'},
+          [...bySubject].map(([id, sub]) => h('section', {class:'discuss-main-subject'},
+            h('h3', null, sub.title, ' ', h('span', {class:'muted small'}, id)),
+            sub.items.map(mainGroup),
+          )),
+          ungrouped.length
+            ? h('details', {class:'discuss-main-group discuss-main-ungrouped', open: waiting ? true : null},
+                h('summary', null, `Ungrouped · ${ungrouped.length} rulings`, waiting ? ' ' : null, waiting ? chip(`${waiting} to review`, 'warn') : null),
+                h('div', {class:'discuss-rulings-list'}, ungrouped.map(rulingCard)),
+              )
+            : null,
+        );
+      };
+      // Headline: main decisions in force, then ungrouped rulings (as the home page says).
+      const mainCount = d.main_decisions
+        ? (d.main_decisions.counts?.label || `${(d.main_decisions.groups || []).length} decisions`)
+        : (d.linked_decisions || []).length;
 
       // ---- Tab 1: Overview (Triage Queue + Agent Questions + Rulings + Active Summary + Quick Find/Comment) ----
       const overviewTab = h('div', {class:'discuss-tab-panel', 'data-tab':'overview'});
@@ -291,6 +434,7 @@ export async function discussionsPage(ctx) {
                 a.warning ? h('p', {class:'discuss-queue-warning', role:'note'}, `⚠ ${a.warning}`) : null,
                 a.queueKind === 'relayed-words' ? null : h('p', {class:'discussion-verbatim discuss-confirm-body'}, a.body),
                 a.quote ? h('blockquote', {class:'discussion-verbatim discuss-queue-quote', 'data-queue-quote':a.target}, a.quote) : null,
+                addsNote(a.adds, a.target),
                 h('div', {class:'discuss-confirm-actions'},
                   h('button', {type:'button', class:'btn small primary', onclick:confirmFn}, '确认'),
                   h('button', {
@@ -354,7 +498,9 @@ export async function discussionsPage(ctx) {
 
       const overviewGrid = h('div', {class:'discuss-overview-grid'});
       overviewGrid.append(
-        panel('Current Rulings', rulings.length ? h('div', {class:'discuss-rulings-list'}, rulings.map(rulingCard)) : emptyState('尚无已确认裁定。'), {count:rulings.length}),
+        d.main_decisions
+          ? panel('Current Rulings', methodologyBody(), {count:mainCount, className:'discuss-current-rulings'})
+          : panel('Current Rulings', rulings.length ? h('div', {class:'discuss-rulings-list'}, rulings.map(rulingCard)) : emptyState('尚无已确认裁定。'), {count:rulings.length}),
         h('section', {class:'discuss-summaries'},
           summaries.length
             ? summaries.map(doc => h('article', {class:'panel discuss-summary-card'},
@@ -580,73 +726,6 @@ export async function discussionsPage(ctx) {
         }, '批准本轮'),
         approvalErr,
       );
-      // Main decisions group the methodology rulings by roadmap subject. An older server
-      // sends no `main_decisions`: then the panel lists the linked rulings as before.
-      const mainGroup = g => {
-        const statementBox = h('textarea', {'aria-label':`Statement of ${g.id}`}, g.statement);
-        const fold = h('details', {class:'discuss-main-group', 'data-main':g.id, open: store.get(`fold.main.${g.id}`, false) ? true : null},
-          h('summary', null,
-            h('span', {class:'date'}, g.date), ' ',
-            h('strong', {class:'discuss-main-statement'}, g.statement), ' ',
-            chip(g.statementBy === 'user' ? 'your words' : 'agent summary', g.statementBy === 'user' ? 'ok' : 'muted'), ' ',
-            chip(`${g.memberCount} rulings`),
-            g.awaitingReview ? chip(`${g.awaitingReview} to review`, 'warn') : null,
-            g.inForce ? null : chip('not in force', 'muted'),
-          ),
-          h('div', {class:'discuss-main-body'},
-            h('p', {class:'muted small'}, g.statementBy === 'user'
-              ? 'The statement is in your words; the rulings below are the record.'
-              : `The statement is ${g.author || 'an agent'}'s summary of the rulings below, not your words.`),
-            g.awaitingReview
-              ? h('div', {class:'discuss-main-confirm'},
-                  h('button', {
-                    type:'button',
-                    class:'btn small primary',
-                    onclick: () => act(`topics/${enc(ctx.arg)}/confirm-all`, {group:g.id, expectedTargets:g.awaitingTargets}, `已确认 ${g.id} 的 ${g.awaitingTargets.length} 条裁定`),
-                  }, `Confirm this group (${g.awaitingReview})`),
-                )
-              : null,
-            h('div', {class:'discuss-rulings-list'}, (g.members || []).map(rulingCard)),
-            g.otherMembers ? h('p', {class:'muted small'}, `${g.otherMembers} more rulings of this main decision belong to other topics.`) : null,
-            h('details', {class:'discuss-main-edit'},
-              h('summary', null, 'Edit the statement'),
-              statementBox,
-              h('button', {type:'button', class:'btn small', onclick: () => act(`main-decisions/${enc(g.id)}/statement`, {statement:statementBox.value, expectedVersion:g.version}, `已更新 ${g.id}`)}, 'Save as my words'),
-            ),
-          ),
-        );
-        fold.addEventListener('toggle', () => store.set(`fold.main.${g.id}`, fold.hasAttribute('open')));
-        return fold;
-      };
-      const methodologyBody = () => {
-        const md = d.main_decisions;
-        if (!md) {
-          return (d.linked_decisions || []).length
-            ? h('ul', {class:'discuss-decisions'}, (d.linked_decisions || []).map(([scope, n]) => h('li', null, chip(scope), h('a', {href:`#/p/${enc(ctx.project)}/decision/${n}`, onclick: e => { e.preventDefault(); openPeek({kind:'decision', number:n, label:`#${n}`, href:`#/p/${enc(ctx.project)}/decision/${n}`}); }}, `#${n}`))))
-            : emptyState('尚无关联 Decision。');
-        }
-        const groups = md.groups || [];
-        const ungrouped = md.ungrouped || [];
-        if (!groups.length && !ungrouped.length) return emptyState('尚无方法论裁定。');
-        const bySubject = new Map();
-        for (const g of groups) {
-          if (!bySubject.has(g.subject)) bySubject.set(g.subject, {title:g.subjectTitle, items:[]});
-          bySubject.get(g.subject).items.push(g);
-        }
-        return h('div', {class:'discuss-main-decisions'},
-          [...bySubject].map(([id, sub]) => h('section', {class:'discuss-main-subject'},
-            h('h3', null, sub.title, ' ', h('span', {class:'muted small'}, id)),
-            sub.items.map(mainGroup),
-          )),
-          ungrouped.length
-            ? h('details', {class:'discuss-main-group discuss-main-ungrouped'},
-                h('summary', null, `Ungrouped · ${ungrouped.length} rulings`),
-                h('div', {class:'discuss-rulings-list'}, ungrouped.map(rulingCard)),
-              )
-            : null,
-        );
-      };
-      const mainCount = d.main_decisions ? (d.main_decisions.groups || []).length : (d.linked_decisions || []).length;
       roundsTab.append(h('div', {class:'discuss-round-panels'},
         panel('Methodology Decisions', methodologyBody(), {count:mainCount, className:'discuss-main-panel'}),
         panel('Round Approvals',

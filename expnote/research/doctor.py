@@ -150,8 +150,8 @@ def run_doctor(
             code,
             "warn",
             f"{where}: {message}",
-            "expnote discuss export-store --apply --force"
-            if code == "DISCUSS_MAINLINE_DIVERGED"
+            "expnote discuss export-store --apply"
+            if code == "DISCUSS_TOPIC_EXPORT_LEFTOVER"
             else None,
         )
         for code, where, message in health(context)

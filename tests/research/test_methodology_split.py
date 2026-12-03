@@ -260,10 +260,10 @@ def test_restore_of_an_export_without_domain_derives_it(tmp_path):
 # ---------------------------------------------------------------- live split
 
 
-def _ruling(title, quote, topic="toy"):
+def _ruling(title, quote, topic="toy", adds=None):
     return command(
         "ruling", "add", "--title", title, "--decided", f"{title}.", "--quote", quote,
-        "--topic", topic, "--apply",
+        "--topic", topic, *(("--adds", adds) if adds else ()), "--apply",
     )["data"]["ruling"]  # fmt: skip
 
 
@@ -296,7 +296,15 @@ def test_new_rulings_are_methodology_and_stay_off_the_project_side(tmp_path):
         f"/api/research/projects/off2on/decisions/{ruling['number']}"
     ).json()["data"]["decision"]
     assert detail["domain"] == "methodology"
-    assert detail["methodology"] == {"topic": "toy", "level": "topic"}
+    info = detail["methodology"]
+    assert (info["topic"], info["level"]) == ("toy", "topic")
+    # Its review, so the page offers what the ruling card offers.
+    review = info["review"]
+    assert (review["target"], review["review"], review["needsReview"]) == (
+        f"decision:research:{ruling['number']}",
+        "relayed",
+        False,
+    )
     # Checks do not hold a ruling to decision-note rules.
     codes = {
         (f["code"], f["where"])
@@ -314,10 +322,14 @@ ROADMAP = (
 )
 
 
-def _grouping_world(tmp_path):
+def _grouping_world(tmp_path, flagged=False):
+    """Five rulings; `flagged`: each with an adds note (in the review queue)."""
     imported(tmp_path)
     command("roadmap", "apply", str(write(tmp_path / "r.yaml", ROADMAP)), "--apply")
-    made = [_ruling(f"Rule {i}", f"words {i}") for i in range(1, 6)]
+    made = [
+        _ruling(f"Rule {i}", f"words {i}", adds="a detail" if flagged else None)
+        for i in range(1, 6)
+    ]
     TARGETS.clear()
     TARGETS.update({r["id"]: f"decision:research:{r['number']}" for r in made})
     return [r["id"] for r in made]
@@ -328,7 +340,7 @@ LAYER = "\u7814\u7a76"  # the profile's research layer
 
 
 def test_main_decision_cli_and_batch(tmp_path):
-    ids = _grouping_world(tmp_path)
+    ids = _grouping_world(tmp_path, flagged=True)
     dry = command(
         "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
         "Objective is A", "-m", ids[0], "-m", ids[1], "--author", "model-x", code=4,
@@ -390,7 +402,7 @@ def test_main_decision_cli_and_batch(tmp_path):
     rulings = {r["id"]: r for r in command("rulings", "--all")["data"]["items"]}
     assert all(rulings[i]["review"] == "relayed-unreviewed" for i in ids)
     # The consensus record: main decisions by subject, members under each.
-    consensus = (topic_root("toy") / "_expnote/CONSENSUS.md").read_text()
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
     order = [
         consensus.index(x)
         for x in (
@@ -417,7 +429,7 @@ def test_main_decision_cli_and_batch(tmp_path):
 
 
 def test_main_decisions_in_the_web_ui(tmp_path):
-    ids = _grouping_world(tmp_path)
+    ids = _grouping_world(tmp_path, flagged=True)
     command(
         "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
         "Objective is A", "-m", ids[0], "-m", ids[1], "--apply",
@@ -489,7 +501,7 @@ def test_main_decisions_in_the_web_ui(tmp_path):
 
 
 def test_home_methodology_section(tmp_path):
-    ids = _grouping_world(tmp_path)
+    ids = _grouping_world(tmp_path, flagged=True)
     respond_fixture(
         tmp_path,
         {
@@ -560,9 +572,10 @@ def test_relayed_answer_and_its_ruling_share_one_card(tmp_path):
             ]
         },
     )
-    ruling = command("decision", "rule", "DQ-0001", "--title", "Keep A", "--apply")[
-        "data"
-    ]["ruling"]
+    ruling = command(
+        "decision", "rule", "DQ-0001", "--title", "Keep A", "--adds", "says A",
+        "--apply",
+    )["data"]["ruling"]  # fmt: skip
     client, headers = web()
     queue = client.get(f"{P}/topics/toy").json()["data"]["unconfirmed"]
     target = f"decision:research:{ruling['number']}"
@@ -617,6 +630,17 @@ def test_grouping_backup_in_the_external_root(tmp_path):
     )  # fmt: skip
     lines = (external / "_expnote/main-decisions.jsonl").read_text().splitlines()
     assert json.loads(lines[0])["members"] == [f"decision:research:{ruling['number']}"]
+    # The rulings backup carries the discussion review: state, flag and note.
+    backed = [
+        json.loads(x)
+        for x in (external / "_expnote/rulings.jsonl").read_text().splitlines()
+    ]
+    line = next(x for x in backed if x.get("number") == ruling["number"])
+    assert (line["reviewState"], line["needsReview"], line["adds"]) == (
+        "relayed",
+        False,
+        None,
+    )
     assert "main_decisions" in (external / "_expnote/annotations.jsonl").read_text()
     exported = vault.rglob("*.jsonl")
     assert not any("main_decision" in p.read_text() for p in exported)
@@ -646,7 +670,7 @@ def _node(script, env):
 
 
 def test_pages_render_new_and_old_payloads(tmp_path):
-    ids = _grouping_world(tmp_path)
+    ids = _grouping_world(tmp_path, flagged=True)
     command(
         "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
         "Objective is A", "-m", ids[0], "-m", ids[1], "--apply",
@@ -658,8 +682,11 @@ def test_pages_render_new_and_old_payloads(tmp_path):
         for name in ("home", "plans", "decisions", "todos")
     }
     topic = client.get(f"{P}/topics/toy").json()
+    number = int(TARGETS[ids[0]].rsplit(":", 1)[1])
+    ruling = client.get(f"{base}/decisions/{number}").json()
+    assert ruling["data"]["decision"]["methodology"]["review"]["needsReview"]
     path = tmp_path / "pages.json"
-    path.write_text(json.dumps({"bodies": bodies, "topic": topic}))
+    path.write_text(json.dumps({"bodies": bodies, "topic": topic, "ruling": ruling}))
     _node("methodology_pages.mjs", {"PAGES_PAYLOAD": str(path)})
 
 
@@ -730,3 +757,87 @@ def test_a_batch_changing_a_user_statement_fails_before_writing(tmp_path):
         "user",
         "L2",
     )
+
+
+# ---------------------------------------------------------------- counting and merging
+
+
+def test_headline_counts_are_main_decisions(tmp_path):
+    ids = _grouping_world(tmp_path)
+    for n, members in enumerate(([ids[0], ids[1]], [ids[2]])):
+        command(
+            "main", "create", "--subject", "L1", "--date", f"2026-12-0{n + 1}",
+            "--statement", f"Main {n}", *[x for m in members for x in ("-m", m)],
+            "--apply",
+        )  # fmt: skip
+    client, _ = web()
+    topic = client.get(f"{P}/topics/toy").json()["data"]
+    counts = topic["main_decisions"]["counts"]
+    assert counts == {
+        "decisions": 2,
+        "ungrouped": 2,
+        "label": "2 decisions · 2 ungrouped",
+    }
+    entry = client.get("/api/research/projects/off2on/home").json()["data"][
+        "methodology"
+    ]["topics"][0]
+    assert (entry["mainDecisions"], entry["ungrouped"], entry["countLabel"]) == (
+        2,
+        2,
+        "2 decisions · 2 ungrouped",
+    )
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
+    assert "In force: 2 decisions · 2 ungrouped." in consensus
+    # Nothing is flagged, so nothing is counted as waiting.
+    assert entry["toConfirm"] == 0
+    assert all(g["awaitingReview"] == 0 for g in topic["main_decisions"]["groups"])
+
+
+def test_supersede_retires_a_restated_ruling(tmp_path):
+    ids = _grouping_world(tmp_path)
+    command(
+        "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
+        "Objective is A", "-m", ids[0], "--apply",
+    )  # fmt: skip
+    command("review", "flag", ids[0], "--adds", "a detail", "--apply")
+    args = ("ruling", "supersede", ids[0], "--by", ids[1], "--reason", "restated")
+    missing = command(*args, "--apply", code=7)["error"]
+    assert missing["code"] == "USER_ONLY"
+    words = ("--authorized-by", "yes, 1 is said again by 2")
+    dry = command(*args, *words, code=4)["data"]
+    assert dry["dryRun"] and dry["superseded"] == ids[0]
+    done = command(*args, *words, "--apply")["data"]
+    assert done["by"] == ids[1] and done["joinedMainDecision"] == "MD-0001"
+    rows = {r["id"]: r for r in command("rulings", "--all")["data"]["items"]}
+    assert rows[ids[0]]["status"] == "superseded" and not rows[ids[0]]["inForce"]
+    assert rows[ids[0]]["supersededById"] == ids[1]
+    assert [x["id"] for x in rows[ids[1]]["restatedFrom"]] == [ids[0]]
+    assert rows[ids[1]]["restatedFrom"][0]["basisQuote"] == "words 1"
+    assert command("review", "list")["data"]["items"] == []
+    group = command("main", "show", "MD-0001")["data"]["mainDecision"]
+    assert [m["id"] for m in group["members"]] == [ids[0], ids[1]]
+    assert group["inForce"] and group["membersInForce"] == 1
+    consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
+    assert f"- Restates {ids[0]} (superseded into this ruling)" in consensus
+    history = consensus.split("## History")[1]
+    assert f"{ids[0]} · Rule 1 — superseded by {ids[1]}" in history
+    # Refusals.
+    for old, new, code, exit_code in (
+        (ids[0], ids[2], "RULING_NOT_IN_FORCE", 5),
+        (ids[2], ids[0], "RULING_NOT_IN_FORCE", 5),
+        (ids[2], ids[2], "RULING_SUPERSEDE_SELF", 2),
+    ):
+        error = command(
+            "ruling", "supersede", old, "--by", new, "--reason", "r", *words,
+            code=exit_code,
+        )["error"]  # fmt: skip
+        assert error["code"] == code and error["remediation"], error
+    plain = run(
+        "decision", "new", "--layer", LAYER, "--title", "Ship",
+        "--decided", "Ship it.", "--reason", "r", "--apply",
+    )["data"]["number"]  # fmt: skip
+    mixed = command(
+        "ruling", "supersede", ids[2], "--by", str(plain), "--reason", "r", *words,
+        code=2,
+    )["error"]  # fmt: skip
+    assert mixed["code"] == "RULING_DOMAIN_MISMATCH"
