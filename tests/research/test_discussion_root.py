@@ -18,6 +18,13 @@ from expnote.research.storage_paths import document_dir
 AUTHOR = "> - Model: m\n> - Dispatcher: main\n> - Date: 2026-12-03\n> - Status: done\n"
 TRANSIENT = (".tmp", ".lock", ".sqlite", "-wal", "-shm", ".bak", ".pyc", ".journal")
 
+TURN_CODES = {
+    "UNPUBLISHED_DOCUMENTS",
+    "ANSWER_NEEDS_FOLLOW_UP",
+    "USER_ITEMS_UNREPLIED",
+    "NO_BRIEF_SINCE_USER_ACTIVITY",
+}
+
 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,6 +339,9 @@ def test_every_discussion_command_runs_with_an_external_root(tmp_path):
         ("signatures",),
         ("topic", "show"),
         ("map",),
+        ("brief", "--body-file", str(write(tmp_path / "b.md", "Found $x$.")),
+         "--model", "m", "--apply"),
+        ("turn", "check"),
         ("export-store", "--apply"),
     ):  # fmt: skip
         result = invoke("discuss", *args, "--json")
@@ -560,7 +570,10 @@ def test_unreadable_file_is_a_coded_error(tmp_path):
         if os.access(locked, os.R_OK):  # running as root: permissions not enforced
             return
         read = command("read")
-        assert [w["code"] for w in read["warnings"]] == ["FILE_UNREADABLE"]
+        # Besides the turn check's findings (see test_discussion_turn.py).
+        assert [
+            w["code"] for w in read["warnings"] if w["code"] not in TURN_CODES
+        ] == ["FILE_UNREADABLE"]
         context = open_project("off2on")
         from expnote.research.discussions import health
 

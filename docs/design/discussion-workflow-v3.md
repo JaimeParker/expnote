@@ -53,6 +53,7 @@ Migration `3 → 4` is version-gated and idempotent (every `ADD COLUMN` / `CREAT
 | `discuss consensus`, `discuss roadmap [apply F]`, `discuss decision list --format markdown` | the three exports, also written under `_expnote/` after every write |
 | `discuss summary scaffold\|check\|template` | B3 scaffold (reports linked under Evidence), section check, writes the editable template |
 | `discuss import`, `find`, `show`, `map`, `export`, `export-store`, `restore-store` | as v2, with the fixes below |
+| `discuss brief --body-file F --model M`, `discuss turn check`, `discuss decision reopen DQ-n` | the end of a turn on the page (§11) |
 
 Per-round agent cost stays at 3 commands for a documents round (`read`, `publish`, `respond`) and 2 for a terminal round (`read`, `respond`).
 
@@ -235,9 +236,51 @@ Migration (decision store; additive, idempotent):
 | pages (Node) | `test_pages_render_new_and_old_payloads` |
 | one set of generated files, clean-up | `test_mainline_natural_sort_and_classes`, `test_consensus_record`, `test_map_rounds_export_and_health` (`test_discuss_map.py`) |
 
-## 11. Limits
+## 11. The end of an agent turn on the page
+
+The user works in the Web UI, hands the turn to the agent in the terminal and comes back to the page. The page then shows what the agent found in that turn and what the user has to do. Four records and one check serve this.
+
+**Decision threads.** An open decision (`DQ-n`) carries a thread. "Ask back" on a decision card (`POST …/topics/{t}/decisions/{dq}/ask-back {text}`) stores the user's text as an ordinary feedback item whose target is `dq:DQ-n` (origin `ui`); the decision stays open and `read` delivers the item like any user item, with `decision: {id, question, status}`. `respond.replies[].to` accepts `DQ-n` (and the ask-back's `ANN-n`): the reply answers each ask-back of the decision that waits for the agent (one reply record each; shown once), or, when none waits, is stored under the decision in `decision_thread`. `discuss decision reopen DQ-n --reason R [--reply T] --apply` reopens an answered decision whose answer was a question: the answer is kept in the thread as the user's words (`previous-answer`, the full answer in `answer_json`), the status returns to open, the reply is posted under it; the event log records actor `agent` with the reason. It is refused with `DECISION_RULED` while a ruling in force was made from the answer (`ruling_target`, or a ruling whose basis or decision reference is the decision). An open decision whose last thread entry is the agent's (or that has none) is `needs-you`; one whose last entry is the user's (an ask-back not marked handled, or a kept answer) is `waiting-for-agent` (`turn` in every decision view). The thread is shown under the card in the open and the answered lists and in `DECISIONS.md`.
+
+**Briefs.** `respond` key `brief: {model, body}` and `discuss brief --body-file F --model M --apply` store a brief `BR-n` with the topic's current round: markdown of at most 2000 characters (`BRIEF_TOO_LONG`), author model required, never edited (an update trigger refuses it). On writing it records the documents published in the topic since the previous brief (from the store's `version` events with source `publish`), the decisions open at that moment with their turn, and the review queue's targets, plus `event_seq`, the store's event counter at that moment. The topic page shows the latest as its first panel, above the tabs: "Latest from the agent (date) · the brief (rendered like agent documents, math included) · New documents · Needs you", the decisions waiting for the agent and the feedback items waiting for it on a separate muted line, older briefs of the topic folded. The project home's Methodology section shows one line per topic: "latest from the agent <date> · n need(s) you" (`latestBrief`, `needsYou`). `FEEDBACK.md` lists the briefs, latest first, under the topic's section. The set of generated files is unchanged.
+
+**Many items at once; items marked as handled.** `replies[].to` takes a list of values and the selectors `round:N` / `round:N-M`: every user item of those rounds (comments and edit suggestions the user wrote; relayed words excluded) that waits for the agent and has no agent reply. One body and `refs`; each item gets its reply record; the whole file is applied or nothing; `written.replies` lists each item with `via`. In the Web UI the user marks one of their own items as handled (`POST …/annotations/{id}/handled {handled}`), or a round's items that wait for the agent (`POST …/topics/{t}/handled {round, handled, expectedIds}`); `annotations.handled_at` / `handled_by` record it, `annotation_awaiting` returns nobody for such an item, and "Reopen" clears it (the item's user revision rises, so `read` delivers it again). Events `handle` / `unhandle`, actor `gui`.
+
+**Counts.** "Needs you" (`needs_you` in the topic payload, `needsYou` on the home) = open decisions whose turn is `needs-you` + the review queue + open agent questions to the user. `undecided` (home) and the Undecided panel count only `needs-you` decisions. The overview tab counts `needs_you.count`, the feedback tab the items that wait for the user. Decisions and items that wait for the agent are listed as the agent's (`waiting_for_agent`, `waitingForAgent`), never counted as the user's work. `expnote next --owner user` leaves out an open decision that waits for the agent (its ask-back is the agent's step, "reply to discussion feedback"); items marked handled are nobody's step.
+
+**Turn check.** `discuss turn check [--topic] [--json]` (read-only; exit 0 clean, 1 with findings); `read` adds the same findings to its warnings and `respond` to its result. Each finding has `code`, `message`, `items` and `remediation`.
+
+| Code | Rule |
+|---|---|
+| `UNPUBLISHED_DOCUMENTS` | Markdown files directly in the topic folder or in `reports/` whose name matches the document rule (`NN_slug.md`, `NN-M_slug.md`) and that are not tracked |
+| `ANSWER_NEEDS_FOLLOW_UP` | decisions answered by the user (Web UI) after the last `respond` (an event `topic respond` recorded by every respond), with no ruling made from the answer and no agent thread entry after the answer |
+| `USER_ITEMS_UNREPLIED` | user items of the open round that wait for the agent and have no agent reply |
+| `NO_BRIEF_SINCE_USER_ACTIVITY` | events after the latest brief's `event_seq`: Web UI actions (actor `gui`) in the topic, ingested direct edits, published document versions |
+
+**`read` and the review queue.** `read` reports `unconfirmed` as the items of `review list` for the topic (the same set as the Web UI's confirm panel: flagged, in force, not yet reviewed), each `{target, id, kind, topic, statement, quote, adds, mergedRelay, mergedAnswer}`. Relayed words that a queued ruling stands for appear as that ruling's `mergedRelay`, not as an item of their own.
+
+**Store (schema v9).** Migration `8 → 9` is additive and idempotent: tables `decision_thread(number, decision_id, topic_id, entry_kind reply|previous-answer, author_type, body, refs_json, answer_json, reason, author_model, author_reader, round_no, event_seq, created_at)` and `discussion_briefs(number, id 'BR-n', topic_id, round_no, body, author_model, author_reader, documents_json, open_decisions_json, to_confirm_json, event_seq, created_at)`, each with an update-refusing trigger, and columns `annotations.handled_at`, `annotations.handled_by`. Before it runs, `AnnotationStore.open` writes `annotations.sqlite.v8.bak` and reports `STORE_MIGRATED`, as the earlier steps do; no row is rewritten or renumbered. Both tables are part of the store backup (`annotations.jsonl`), so `export-store` / `restore-store` round-trip them; a backup written before v9 restores with empty tables.
+
+| Item | Test (`test_discussion_turn.py`) |
+|---|---|
+| ask-back, waiting for the agent, reply under the decision, refusal on an answered one | `test_ask_back_keeps_the_decision_open_and_waiting_for_the_agent` |
+| reply to an ask-back id; thread under an answered decision; thread immutable | `test_reply_to_an_ask_back_id_and_under_an_answered_decision` |
+| reopen: kept answer, reply, event, refusals | `test_reopen_a_decision_answered_with_a_question` |
+| briefs: documents, open decisions, math, latest, limits, FEEDBACK.md, file set | `test_briefs_record_documents_and_open_decisions` |
+| backup round trip | `test_backup_round_trips_briefs_threads_and_handled_items` |
+| lists and round selectors, dry run, all or nothing | `test_reply_to_a_list_and_to_round_selectors` |
+| mark as handled, round group, reopen, user items only | `test_mark_as_handled_takes_items_out_of_every_count` |
+| counts | `test_counts_never_show_the_agents_work_as_the_users` |
+| turn check, read and respond warnings, exit codes | `test_turn_check_findings_and_exit_codes` |
+| `read` queue = `review list` | `test_read_reports_the_review_queue_as_review_list` |
+| v8 → v9 migration | `test_a_v8_store_migrates_to_v9_in_place` |
+| pages (Node) | `test_pages_show_the_turn` (`js/turn_pages.mjs`) |
+
+## 12. Limits
 
 - Attribution stays heuristic for unmarked edits: an agent that edits a tracked file by hand is recorded as `assumed` user feedback. The guide forbids it and gives the in-tool path for every agent write.
 - Mermaid output is checked by a line-grammar test, not rendered.
 - The Web UI is checked through its JSON API and the Node DOM smoke tests, not in a browser.
+- `NO_BRIEF_SINCE_USER_ACTIVITY` counts Web UI actions by the actor recorded on the event (`gui`); a Web UI action on a main decision's statement has no topic and is not counted.
+- A reply to `DQ-n` that answers several waiting ask-backs is stored once per ask-back and shown once in the thread (consecutive equal agent replies are merged for display).
 - Withdrawing a ruling does not reopen feedback items that were settled with it as reason; they keep their own history.

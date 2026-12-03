@@ -89,6 +89,12 @@ REMEDIATIONS = {
     "(`expnote discuss rulings --project-wide --all`)",
     "RULING_NOT_REWORDABLE": "only an agent-worded ruling in force that the user "
     "has not confirmed, corrected or rejected can be reworded; ask the user",
+    "DECISION_RULED": "supersede the ruling first (`expnote discuss ruling "
+    "supersede OLD --by NEW --authorized-by '<the user's words>'`, or the user "
+    "rejects it in the Web UI), or reply under the decision instead "
+    "(replies: [{to: DQ-n, body: ...}])",
+    "BRIEF_TOO_LONG": "shorten the brief to what this turn found and what the "
+    "user has to do; put the detail in a published document and link it",
 }
 REMEDIATION_FALLBACK = f"see `expnote discuss --help` and {GUIDE_REF}"
 
@@ -1965,7 +1971,9 @@ def parse_author_block(text, path):
 
 
 def read_items(store, context, topic, reader, include_all=False, since_round=None):
+    from expnote.research import discuss_turn as turn
     from expnote.research.discuss_records import list_decisions, unread_answers
+    from expnote.research.discuss_review import review_list
 
     answered = unread_answers(store, reader, topic)
     items = []
@@ -2011,10 +2019,19 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             if ann.get("origin") == "external_edit"
             else ann["version_seq"] != doc["current_version_seq"]
         ) if doc else False
+        decision = None
+        if str(ann.get("target") or "").startswith("dq:"):
+            # An ask-back: the user's question on an open decision.
+            row = store.conn.execute(
+                "SELECT id, question, status FROM user_decisions WHERE id=?",
+                (ann["target"][3:],),
+            ).fetchone()
+            decision = dict(row) if row else {"id": ann["target"][3:]}
         items.append(
             {
                 **ann,
                 "anchor": anchor,
+                "decision": decision,
                 "doc": None
                 if not doc
                 else dict(
@@ -2046,11 +2063,9 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             if a["topic_id"] == topic and a["visibility"] == "draft"
         ],
         ingested=[],
-        unconfirmed=[
-            a
-            for a in store.rows("annotations")
-            if a["topic_id"] == topic and a["confirmation"] == "unconfirmed"
-        ],
+        # The user's review queue: the same items as `review list` (flagged,
+        # in force, not yet reviewed).
+        unconfirmed=review_list(context, store, topic),
         unreviewedRulings=[
             {
                 k: r[k]
@@ -2061,9 +2076,16 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
         ],
         answeredDecisions=answered,
         openDecisions=[
-            {k: d[k] for k in ("id", "question", "round", "carried")}
+            {k: d[k] for k in ("id", "question", "round", "carried", "turn")}
             for d in list_decisions(store, topic=topic, status="open")
         ],
+        latestBrief=next(
+            (
+                {k: b[k] for k in ("id", "at", "model", "round")}
+                for b in turn.briefs(store, topic)[:1]
+            ),
+            None,
+        ),
         cursor=None
         if omitted_unread
         else max(
@@ -2231,6 +2253,7 @@ def respond(store, context, topic, reader, payload, decisions):
 
 
 RESPOND_KEYS = {
+    "brief",
     "round",
     "replies",
     "questions",
@@ -2331,6 +2354,8 @@ def _close_basis(store, topic, ident):
 
 def _respond_apply(store, context, topic, reader, payload, decisions):
     from expnote.research import discuss_records as records
+    from expnote.research import discuss_turn as turn
+    from expnote.research.annotation_store import annotation_awaiting
 
     if not isinstance(payload, dict) or set(payload) - RESPOND_KEYS:
         unknown = (
@@ -2398,26 +2423,59 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 basis,
                 "a ruling" if entry in payload.get("rulings", []) else "a settle",
             )
+    reply_plan = []
     for entry in payload.get("replies", []):
-        target = re.fullmatch(r"relayed\[(\d+)\]", str(entry["to"]))
-        if target:
-            if int(target[1]) >= relayed_count:
-                raise conflict("relayed reply index missing")
-            for ref in entry.get("refs", []):
-                resolve_ref(store, context, ref, topic=topic)
-            continue
-        ann = store.get("annotations", entry["to"])
-        if ann["topic_id"] != topic:
-            raise conflict("reply belongs to another topic")
-        if (
-            entry.get("expected_rev") is not None
-            and ann["user_rev"] != entry["expected_rev"]
-        ):
-            raise conflict("annotation received new user activity since read")
-        if cursor_val is not None and ann["user_rev"] > cursor_val:
-            raise conflict("annotation received new user activity since read")
+        if "to" not in entry:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "replies: every entry needs `to`",
+                exit_code=2,
+                remediation="to: ANN-n, DQ-n, relayed[i], round:N, round:N-M, or a "
+                "list of them",
+            )
+        targets = turn.reply_targets(store, topic, entry["to"], relayed_count)
+        if len(targets) > 1 and entry.get("expected_rev") is not None:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "expected_rev applies to a reply to one item",
+                exit_code=2,
+                remediation="leave expected_rev out; cursor guards a reply to "
+                "several items",
+            )
+        checked = []
+        for kind, ident, _given in targets:
+            if kind == "annotation":
+                checked.append(store.get("annotations", ident))
+            elif kind == "decision":
+                checked += [
+                    a
+                    for a in turn.ask_backs(store, ident)
+                    if annotation_awaiting(
+                        a,
+                        [
+                            r
+                            for r in store.rows("annotation_replies")
+                            if r["annotation_id"] == a["id"]
+                        ],
+                    )
+                    == "agent"
+                ]
+        for ann in checked:
+            if (
+                entry.get("expected_rev") is not None
+                and ann["user_rev"] != entry["expected_rev"]
+            ):
+                raise conflict("annotation received new user activity since read")
+            if cursor_val is not None and ann["user_rev"] > cursor_val:
+                raise conflict(
+                    f"{ann['id']} received new user activity since read"
+                )
         for ref in entry.get("refs", []):
             resolve_ref(store, context, ref, topic=topic)
+        reply_plan.append((entry, targets))
+    brief = None
+    if payload.get("brief") is not None:
+        brief = turn.brief_body(payload["brief"])
     for entry in payload.get("settle", []):
         ann = store.get("annotations", entry["id"])
         if ann["topic_id"] != topic:
@@ -2542,21 +2600,39 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         return relayed[int(match[1])] if match else store.get("annotations", value)
 
     replies = []
-    for entry in payload.get("replies", []):
-        ann = store.get("annotations", basis_item(str(entry["to"]))["id"])
-        reply = store.reply(
-            ann["id"],
-            expected_version=ann["version_sha256"],
-            expected_ann_version=ann["version"],
-            body=entry["body"],
-            status=entry.get("status", "answered"),
-            refs=entry.get("refs", []),
-            reader=reader,
-            round_no=current["round_no"],
-        )
-        replies.append({"to": ann["id"], "status": entry.get("status", "answered")})
-        store.ack(reader, [ann["id"]], upto_rev=cursor_val)
-        del reply
+    for entry, targets in reply_plan:
+        status = entry.get("status", "answered")
+        for kind, ident, given in targets:
+            if kind == "decision":
+                answered = turn.reply_to_decision(
+                    store,
+                    topic,
+                    ident,
+                    entry["body"],
+                    refs=entry.get("refs", []),
+                    reader=reader,
+                    round_no=current["round_no"],
+                )
+                replies.append(
+                    {"to": ident, "via": given, "askBacks": answered}
+                )
+                continue
+            ann = store.get(
+                "annotations",
+                relayed[ident]["id"] if kind == "relayed" else ident,
+            )
+            store.reply(
+                ann["id"],
+                expected_version=ann["version_sha256"],
+                expected_ann_version=ann["version"],
+                body=entry["body"],
+                status=status,
+                refs=entry.get("refs", []),
+                reader=reader,
+                round_no=current["round_no"],
+            )
+            replies.append({"to": ann["id"], "status": status, "via": given})
+            store.ack(reader, [ann["id"]], upto_rev=cursor_val)
     questions = []
     for entry in payload.get("questions", []):
         doc = resolve_ref(store, context, entry["at"], topic=topic)
@@ -2730,7 +2806,17 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             closed_by=basis_source(close_item),
             basis=close_item["id"],
         )
+    written_brief = None
+    if brief is not None:
+        written_brief = turn.write_brief(
+            store, context, topic, brief[0], model=brief[1], reader=reader
+        )
+    previous_respond = turn.last_respond_seq(store, topic)
+    turn.record_respond(store, topic, current["round_no"])
     return {
+        "_warnings": turn.turn_findings(
+            store, context, topic, since_respond=previous_respond
+        ),
         "topic": topic,
         "round": current["round_no"],
         "relayed": relayed,
@@ -2744,6 +2830,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             "mapOps": len(payload.get("map", [])),
             "roadmap": bool(payload.get("roadmap")),
             "roundClosed": bool(closed),
+            "brief": written_brief["id"] if written_brief else None,
         },
         "carriedDecisions": (closed or {}).get("openDecisions", []),
     }
@@ -3795,9 +3882,46 @@ def project_feedback_markdown(store) -> bytes:
 
 def feedback_markdown(store, topic_id, *, level=1) -> bytes:
     """One topic's feedback; `level` is the heading level of its title."""
+    from expnote.research import discuss_turn
+
     store.get("discussion_topics", topic_id)
     mark = "#" * level
     parts = [f"{mark} Feedback: {topic_id}\n\n"]
+    topic_briefs = discuss_turn.briefs(store, topic_id)
+    if topic_briefs:
+        parts.append(f"{mark}# Briefs (latest first)\n\n")
+    for brief in topic_briefs:
+        parts.append(
+            f"{mark}## {brief['id']} · {brief['at']} · {brief['model'] or 'agent'}"
+            + (f" · round {brief['round']}" if brief["round"] else "")
+            + "\n\n"
+            + brief["body"]
+            + "\n\n"
+        )
+        if brief["documents"]:
+            parts.append(
+                "New documents: "
+                + ", ".join(
+                    f"{d['label']} {d['title']} ({d['path']})"
+                    for d in brief["documents"]
+                )
+                + "\n\n"
+            )
+        if brief["openDecisions"] or brief["toConfirm"]:
+            parts.append(
+                "Needs you at the time: "
+                + ", ".join(
+                    [
+                        f"{d['id']} {d['question']}"
+                        + (" (waiting for the agent)"
+                           if d.get("turn") == "waiting-for-agent" else "")
+                        for d in brief["openDecisions"]
+                    ]
+                    + ([f"{len(brief['toConfirm'])} item(s) to confirm"]
+                       if brief["toConfirm"] else [])
+                )
+                + "\n\n"
+            )
     replies = store.rows("annotation_replies")
     docs_by_id = {d["doc_id"]: d for d in store.rows("discussion_docs")}
     for ann in store.rows("annotations"):
@@ -3823,9 +3947,14 @@ def feedback_markdown(store, topic_id, *, level=1) -> bytes:
         attribution = (
             f"; attribution: {ann['attribution']}" if ann.get("attribution") else ""
         )
+        handled = (
+            f"; marked handled by the user on {ann['handled_at'][:10]}"
+            if ann.get("handled_at")
+            else ""
+        )
         parts.append(
             f"{mark}# {ann['id']}\n\nOrigin: {ann['origin']}{attribution}; "
-            f"author_type: {ann['author_type']}; status: {ann['status']}\n\n"
+            f"author_type: {ann['author_type']}; status: {ann['status']}{handled}\n\n"
         )
         parts.append(ann["body"] + "\n\n")
         if line_start != "" or line_end != "":

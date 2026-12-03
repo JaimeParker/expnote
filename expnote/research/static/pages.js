@@ -204,9 +204,21 @@ function methodologyPanel(ctx, methodology) {
       h("div", { class: "method-head" }, h("a", { class: "method-title", href: topicHref(t.id) }, t.title || t.id), h("span", { class: "muted small" }, t.openRound ? `round ${t.openRound} open` : "no open round")),
       // The main decision is the unit counted; ungrouped rulings come second.
       t.countLabel ? h("p", { class: "method-count small" }, t.countLabel) : null,
+      // One line per topic: the latest brief's date and what needs the user now (a server
+      // older than this page sends neither field and gets no line).
+      "latestBrief" in t || "needsYou" in t
+        ? h(
+            "p",
+            { class: "method-brief small", "data-needs-you": String(t.needsYou || 0) },
+            t.latestBrief ? `latest from the agent ${dayLabel(t.latestBrief.at)}` : "no brief from the agent yet",
+            " · ",
+            h("b", null, `${t.needsYou || 0} need${t.needsYou === 1 ? "s" : ""} you`),
+          )
+        : null,
       t.undecided || t.toConfirm
         ? h("p", { class: "method-waiting small" }, "waiting for you: ", h("b", null, `${t.undecided || 0} undecided`), ", ", h("b", null, `${t.toConfirm || 0} to confirm`))
         : h("p", { class: "muted small" }, "nothing waits for you"),
+      t.waitingForAgent ? h("p", { class: "method-agent muted small" }, `${t.waitingForAgent} waiting for the agent`) : null,
       (t.latest || []).length
         ? [
             h("h3", { class: "method-sub" }, (t.latest || [])[0].kind === "main" ? "latest decisions" : "latest rulings"),

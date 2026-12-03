@@ -1333,3 +1333,16 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-main-confirm { margin: 6px 0; }
 .discuss-main-edit textarea { width: 100%; min-height: 3.5rem; }
 .methodology-note { margin: 4px 0 0; }
+
+/* The end of an agent turn: "Latest from the agent", decision threads, handled items. */
+.discuss-brief-panel { margin: 10px 0; }
+.discuss-brief-panel .discuss-brief-body { margin: 4px 0 8px; }
+.discuss-brief-needs, .discuss-brief-waiting, .discuss-brief-docs { margin: 4px 0; }
+.discuss-brief-older .discuss-brief { border-top: 1px solid var(--rule); padding-top: 6px; margin-top: 6px; }
+.discuss-thread { list-style: none; margin: 6px 0; padding: 0 0 0 10px; border-left: 2px solid var(--rule); }
+.discuss-thread-entry { margin: 4px 0; }
+.discuss-thread-entry.is-agent .discussion-verbatim { color: var(--muted); }
+.discuss-decision.is-waiting { opacity: 0.85; }
+.discuss-decisions-waiting { margin-top: 10px; }
+.discuss-fb-round-handle { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.discuss-fb-handled { margin-top: 10px; }

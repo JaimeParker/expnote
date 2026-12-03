@@ -894,7 +894,17 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
         has_decisions = store.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='user_decisions'"
         ).fetchone()
+        from expnote.research.discuss_turn import decision_turn, thread_index
+
+        threads = thread_index(store) if has_decisions else {}
         for row in store.rows("user_decisions") if has_decisions else []:
+            if row["status"] == "open" and (
+                decision_turn("open", threads.get(row["id"], []))
+                == "waiting-for-agent"
+            ):
+                # The user asked back: the decision waits for the agent's
+                # reply (its ask-back is listed as discussion feedback).
+                continue
             if row["status"] == "open" or (
                 row["answer_review"] == "unreviewed" and waits(f"dq:{row['id']}")
             ):

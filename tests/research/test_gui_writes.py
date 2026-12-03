@@ -196,6 +196,8 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/status"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/decide"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/attribute"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/handled"),
+        ("POST", f"{prefix}/discussions/topics/{{ident}}/handled"),
         (
             "POST",
             f"{prefix}/discussions/topics/{{topic_id}}/rounds/{{round_no}}/promote",
@@ -211,6 +213,11 @@ def test_only_the_listed_endpoints_can_write(world):
         (
             "POST",
             f"{prefix}/discussions/topics/{{topic_id}}/decisions/{{decision_id}}/answer",
+        ),
+        (
+            "POST",
+            f"{prefix}/discussions/topics/{{topic_id}}/decisions/{{decision_id}}"
+            "/ask-back",
         ),
         ("POST", "/api/research/layout"),
         ("POST", f"{prefix}/templates"),

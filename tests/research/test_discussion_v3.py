@@ -1141,15 +1141,16 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 6 and "annotations.sqlite.v2.bak" in notices[0]["message"]
+    assert len(notices) == 7 and "annotations.sqlite.v2.bak" in notices[0]["message"]
     assert path.with_name("annotations.sqlite.v2.bak").is_file()
     assert path.with_name("annotations.sqlite.v3.bak").is_file()
     assert path.with_name("annotations.sqlite.v4.bak").is_file()
     assert path.with_name("annotations.sqlite.v5.bak").is_file()
     assert path.with_name("annotations.sqlite.v6.bak").is_file()
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
+    assert path.with_name("annotations.sqlite.v8.bak").is_file()
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "8"
+        assert store.meta_get("schema_version") == "9"
         doc = store.get("discussion_docs", "DOC-0001")
         assert (doc["seq"], doc["sub_seq"]) == (17, 1)
         ann = store.get("annotations", "ANN-0001")
@@ -1457,9 +1458,14 @@ def test_ruling_card_stands_for_its_relayed_words(tmp_path):
     assert data["unconfirmed_count"] == len(queue) == 2
     assert ruling["mergedRelay"] == ruling["basisId"] != remark["target"]
     assert _relay_state(ruling["basisId"]) == ("unconfirmed", None)
-    # The agent-facing read still lists both facts separately.
+    # The agent-facing read lists the same queue as `review list`: the ruling's
+    # card stands for its relayed words.
     read = command("read", "--all")["data"]
-    assert ruling["basisId"] in {a["id"] for a in read["unconfirmed"]}
+    assert [u["target"] for u in read["unconfirmed"]] == [
+        x["target"] for x in command("review", "list")["data"]["items"]
+    ]
+    card = next(u for u in read["unconfirmed"] if u["target"] == ruling["target"])
+    assert card["mergedRelay"] == ruling["basisId"]
     assert [r["id"] for r in read["unreviewedRulings"]] == [ruling["id"]]
     response = client.post(
         f"{P}/confirmations",
@@ -1473,6 +1479,7 @@ def test_ruling_card_stands_for_its_relayed_words(tmp_path):
     queue = client.get(f"{P}/topics/toy").json()["data"]["unconfirmed"]
     assert [u["target"] for u in queue] == [remark["target"]]
     read = command("read", "--all")["data"]
+    assert ruling["target"] not in {a["target"] for a in read["unconfirmed"]}
     assert ruling["basisId"] not in {a["id"] for a in read["unconfirmed"]}
     assert read["unreviewedRulings"] == []
 
@@ -2319,7 +2326,7 @@ def test_migration_keeps_the_old_queue(tmp_path):
         conn.execute("DROP TABLE review_flags")
         conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "8"
+        assert store.meta_get("schema_version") == "9"
         flags = {r["target"]: r for r in store.rows("review_flags")}
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
     assert flags[old["target"]]["needs_review"] == 1

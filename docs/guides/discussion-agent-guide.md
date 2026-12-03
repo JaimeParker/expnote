@@ -2,7 +2,7 @@
 
 For the agent that runs methodology discussions with the user through `expnote discuss`. Every write previews by default (exit 4) and needs `--apply`; add `--json` when you parse output. Each error carries a `remediation` line: follow it.
 
-**`--topic`.** Commands that act on a topic infer it when the project has one topic, when exactly one topic has an open round or pending items, or (for `publish`, `summary check`) from the document path. With several topics, pass `--topic <slug>` to `read`, `respond`, `relay`, `round …`, `topic show`, `rulings`, `find`, `map`, `summary …`, `decision add|list`, `ruling add`. Commands that take an id (`decision answer|withdraw|rule DQ-…`) need no topic; `consensus` and `roadmap` are project-wide unless given `--topic`.
+**`--topic`.** Commands that act on a topic infer it when the project has one topic, when exactly one topic has an open round or pending items, or (for `publish`, `summary check`) from the document path. With several topics, pass `--topic <slug>` to `read`, `respond`, `relay`, `brief`, `turn check`, `round …`, `topic show`, `rulings`, `find`, `map`, `summary …`, `decision add|list`, `ruling add`. Commands that take an id (`decision answer|withdraw|rule|reopen DQ-…`) need no topic; `consensus` and `roadmap` are project-wide unless given `--topic`.
 
 **Paths.** A relative document path (`publish` paths, `summary scaffold --write`, `summary check <path>`) is relative to the **topic folder**, wherever the shell is; an absolute path is used as given. Scratch files (`--from`, `--append`, respond/YAML files) are relative to the shell's current directory.
 
@@ -25,7 +25,7 @@ expnote discuss promote --round 4                 # dry run: lists the files and
 
 `promote` copies the summary of a **closed** round to `<project>/discussions-settled/<topic>/` and refreshes `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` there, each with a header saying it is a copy. Applying it is the user's act only: `--apply` runs only in an interactive terminal after typing the topic id, or through "Promote to vault" in the Web UI. **Agents never promote and never ask a tool to do it for them**; tell the user a closed round can be promoted.
 
-**Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
+**Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, briefs `BR-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
 
 ## Rules
 
@@ -46,6 +46,7 @@ expnote discuss promote --round 4                 # dry run: lists the files and
 11. **Implicit rounds**: `respond`, `relay` and `decision add` open a terminal round when none is open; a later `publish` switches it to documents (`ROUND_MODE_SWITCHED`).
 12. **Review by exception (`adds`).** Everything you record on the user's behalf is in force at once. Pass `adds` only when your wording adds something beyond the user's quoted words: a scope, a number, a reading of an ambiguous phrase, a consequence. Say in a few words what it adds (`adds: "applies it to every topic"`). With `adds` the item needs the user's review: it is listed in the Web UI's "Confirm what was recorded as your words" panel and by `review list`, its card shows "agent added: …", and it is counted in every "to review" / "to confirm" number. Without `adds` it is shown with a quiet "relayed by an agent" mark and the user can still correct or reject it where it is shown. Accepted on `ruling add --adds`, `decision rule --adds`, `decision answer --adds`, `relay --adds`, and in `respond` as `adds:` on `rulings[]`, `relayed[]` and `decisions[].answer`. When in doubt, pass `adds`.
 13. **Confirm for the user only on the user's explicit instruction.** `review confirm` records the same confirmation as the user's click, so run it only when the user told you to confirm (for example "yes, those are right, confirm them") and cite their words verbatim in `--authorized-by`. Confirm only the items the instruction covers; anything you are not sure about stays for the user. Never confirm on your own judgement, and never treat silence as consent.
+14. **A turn ends on the page: publish, respond with a brief and the decisions, then `turn check`.** The user reads the Web UI, not your terminal. Before you hand the turn back: publish every document you wrote into the topic folder; put what you found this turn in `brief:` of your `respond` (or `discuss brief`), together with the decisions the user now has to take; reply under every decision the user answered with a question (or reopen it); then run `expnote discuss turn check` and fix what it reports (section (l)). Never ask a follow-up only in the terminal.
 
 ## How `by user:` is read
 
@@ -73,8 +74,11 @@ The list is stored with the project's discussion data; a profile can also set it
 
 ```sh
 expnote discuss read --json                 # note data.cursor, items, answeredDecisions
-expnote discuss respond round.yaml --apply  # opens a terminal round if none is open
+expnote discuss respond round.yaml --apply  # opens a terminal round if none is open; brief: inside
+expnote discuss turn check                  # exit 0: the page is up to date
 ```
+
+`read --json` also reports `openDecisions` (with `turn`), `latestBrief`, `unreviewedRulings` and `unconfirmed`: the user's review queue, the same items as `review list` (each `{target, id, kind, topic, statement, quote, adds, mergedRelay, mergedAnswer}`; flagged, in force, not yet reviewed), and the turn check's findings as warnings.
 
 `respond` may reply to words relayed in the same file: `replies: [{to: relayed[0], body: …}]`.
 
@@ -92,6 +96,7 @@ expnote discuss summary scaffold --title "<subject>" --model <your model> --disp
 expnote discuss read --json
 expnote discuss publish reports/19_alpha.md reports/19-1_beta.md 20_summary.md --apply
 expnote discuss respond round.yaml --apply
+expnote discuss turn check
 ```
 
 `publish` warns `SUMMARY_SECTIONS_MISSING` / `SUMMARY_SECTIONS_ORDER`; `summary check` exits 1 when the outline is wrong. Fix it with a new version (rule 6).
@@ -120,6 +125,10 @@ decisions:
 ```
 
 Also: `decision add <file> --apply` (a file in the same `decisions:` format, entries without `answer`), `decision list [--round N] [--status all] [--project-wide] [--format markdown]`, `decision answer DQ-0003 --option No --quote '<words>' --apply`, `decision withdraw DQ-0003 --reason ... --apply`. `read` reports answers given in the Web UI under `answeredDecisions`.
+
+**Threads under a decision.** On an open decision the user can "Ask back" in the Web UI instead of answering: the question becomes a feedback item whose target is the decision (`target: dq:DQ-0003`; `read` lists it under `items` with `decision: {id, question, status}`), the decision stays open and the page shows it as waiting for the agent. Reply under the decision with `replies: [{to: DQ-0003, body: ...}]` in `respond` (or `to: ANN-…`, the ask-back's id): the reply answers its waiting ask-backs, or, when none waits, is posted under the decision; it is shown in the decision's thread on the page (open and answered lists) and in `DECISIONS.md`. An open decision whose last thread entry is yours shows as "needs you"; one whose last entry is the user's shows as "waiting for agent" and is not counted as the user's work (`openDecisions[].turn` in `read`: `needs-you` | `waiting-for-agent`).
+
+**An answer that is really a question:** `expnote discuss decision reopen DQ-0003 --reason 'the answer asks what weekly costs' [--reply '<your answer>'] [--model <your model>] --apply`. The stored answer is kept in the thread as the user's words (never deleted), the decision is open again and the reply, if given, is posted under it; the event log records actor `agent` and the reason. Refused (`DECISION_RULED`) while a ruling in force was made from the answer: supersede that ruling first (section (k)) or reply under the decision instead. Only an answered decision is reopened (`CONFLICT` otherwise).
 
 ## (e) Rulings
 
@@ -245,13 +254,41 @@ expnote discuss ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 s
 
 `supersede` retires a ruling in force that a later ruling in force restates, on the user's instruction (`--authorized-by`): OLD becomes superseded by NEW, leaves the rulings in force and the review queue, and moves to History in the consensus record. A ruling has one basis quote, so OLD's stays reachable from NEW (`restatedFrom` in `rulings`, "Restates …" in `CONSENSUS.md`, the predecessor card in the Web UI). When NEW is in no main decision it takes OLD's place in OLD's main decision; OLD stays listed there as history. Refused: OLD or NEW not in force (`RULING_NOT_IN_FORCE`), OLD = NEW (`RULING_SUPERSEDE_SELF`), an execution decision or a different scope (`RULING_DOMAIN_MISMATCH`).
 
+## (l) The end of a turn: briefs, items marked as handled, `turn check`
+
+The user works in the Web UI, tells you "done, your turn", and comes back to the page. When they return, the page must already show what you found this turn and what they now have to do.
+
+```sh
+expnote discuss brief --body-file brief.md --model <your model> [--topic T] --apply   # or brief: in respond
+expnote discuss turn check [--topic T] [--json]                                       # read-only; exit 0 clean, 1 with findings
+```
+
+**Brief.** Short markdown (at most 2000 characters): what you found, what changed, what the user should look at. Stored with the round, author model recorded, never edited; many per round, the newest is the latest. When it is stored it records the documents published in the topic since the previous brief and the decisions open at that moment (each marked `needs-you` or `waiting-for-agent`) and the items in the user's review queue. The topic page shows it first, above everything else, as "Latest from the agent (date) · the brief · New documents · Needs you", older briefs folded; the project home shows one line per topic with the date of the latest brief and the "needs you" count; `FEEDBACK.md` lists the briefs under the topic's section; `read` reports the latest under `latestBrief`.
+
+**"Needs you" counts the user's work only:** open decisions whose turn is the user's, items to confirm (the review queue) and your open questions to the user. Decisions waiting for your reply to an ask-back and feedback items waiting for you are shown as yours ("waiting for the agent"), never in a "needs you", "undecided" or "to confirm" number.
+
+**Items marked as handled.** In the Web UI the user can mark their own feedback item, or all of a round's items that wait for you, as handled ("Mark as handled"); such an item waits for nobody: `read` no longer delivers it, it leaves every awaiting count and the turn check, and the user can reopen it ("Reopen"), which delivers it again. Only the user marks or reopens; for many items you answer elsewhere, reply once with `replies: [{to: round:2-5, body: ...}]`.
+
+**`turn check`** (also reported as warnings by `read` and in the result of `respond`); each finding carries `items` and a `remediation`:
+
+| Code | When |
+|---|---|
+| `UNPUBLISHED_DOCUMENTS` | files in the topic folder named like documents (`NN_slug.md`, `NN-M_slug.md`, `reports/…`) that are not tracked: publish them, or move scratch files out of the folder |
+| `ANSWER_NEEDS_FOLLOW_UP` | decisions the user answered (in the Web UI) since your last `respond` with neither a ruling made from the answer nor your reply under the decision; an answer written as a question should be reopened or replied to |
+| `USER_ITEMS_UNREPLIED` | the user's items of the open round that wait for you and have no reply from you |
+| `NO_BRIEF_SINCE_USER_ACTIVITY` | the user did something in the topic (answer, comment, ask-back, confirm, correct, mark as handled, a direct edit) or a document was published after the latest brief |
+
 ## `respond` file reference
 
-Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]` (`to`: `ANN-…` or `relayed[i]`), `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [...]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written`. In YAML, double-quoted strings treat backslashes as escapes (`"\times"` becomes a tab and `imes`): write LaTeX in single quotes or in a block scalar (`|`). `round.note` is the close note when `close: true`, otherwise the round's topic note.
+Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]`, `brief {model, body}`, `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [...]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written`.
+
+- `replies[].to`: one value or a list of values: `ANN-…` (a feedback item, an ask-back included), `relayed[i]` (words relayed in the same file), `DQ-…` (under that decision; see section (d)), `round:N` or `round:N-M` (every user item of those rounds of the topic that waits for the agent and has no agent reply; relayed words are not included). One body and optional `refs` for all; each item gets its own reply record; everything is applied or nothing is. `data.written.replies` lists every item touched, with `via` (the value that named it); a selector that names no item is refused (`ADDRESS_NOT_FOUND`). `expected_rev` is accepted only on a reply to one item; `cursor` guards a reply to several.
+- `brief: {model: <your model>, body: |…}`: what you found this turn, in markdown, at most 2000 characters (`BRIEF_TOO_LONG`); math is written as in documents (`$x$`). It is stored with the round after everything else in the file, so it records the documents published since the previous brief and the decisions open at that moment. A brief is never edited: a new one becomes the latest, older ones stay listed.
+- The result carries the turn check's findings as warnings (section (l)). In YAML, double-quoted strings treat backslashes as escapes (`"\times"` becomes a tab and `imes`): write LaTeX in single quotes or in a block scalar (`|`). `round.note` is the close note when `close: true`, otherwise the round's topic note.
 
 ## Generated files (do not edit; rewritten after every write)
 
-One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `FEEDBACK.md` (one section per topic); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
+One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `FEEDBACK.md` (one section per topic: its briefs, latest first, then its feedback items); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). The store backup carries every table, briefs (`discussion_briefs`) and decision threads (`decision_thread`) included, so `export-store` / `restore-store` round-trip them. `DECISIONS.md` shows each decision's thread. `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
 
 ## Summary
 
@@ -306,10 +343,23 @@ decisions:
     options:
       - {label: "Yes", description: "sortable"}
       - {label: "No", description: "compact"}
+brief:
+  model: claude-opus
+  body: |
+    Report 19 bounds late replies; 20 sums it up. Two questions for you: the
+    wave interval and time zones.
 ```
 
 ```sh
 expnote discuss respond round.yaml --apply
+expnote discuss turn check          # exit 0: published, briefed, nothing unreplied
+```
+
+The user opens the page, answers `DQ-0002` by typing "does a time zone change the sort order?" and leaves. `read` lists it under `answeredDecisions`; `turn check` reports `ANSWER_NEEDS_FOLLOW_UP`. The answer is a question:
+
+```sh
+expnote discuss decision reopen DQ-0002 --reason "the answer is a question" \
+  --reply "No: timestamps are sorted in UTC; the zone only changes how they are shown." --apply
 ```
 
 Later the user answers `DQ-0001` in the Web UI and says "good, this round is done". `read` lists `answeredDecisions: [DQ-0001 …]` and a new cursor (here 4). `close.yaml`:

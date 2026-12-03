@@ -15,6 +15,72 @@ const RELAYED_QUIET=new Set(['relayed','comment']);
 const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok'):null;
 const addsNote=(text,target)=>text?h('p',{class:'discuss-adds-note small','data-adds':target||''},`agent added: ${text}`):null;
 const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'muted',rejected:'muted'};
+// A decision's thread: the user's ask-backs, the agent's replies, an answer kept when the
+// agent reopened the decision because it was really a question.
+const THREAD_LABEL={'ask-back':'你反问','reply':'agent 回复','previous-answer':'你之前的回答（已重新打开）'};
+const TURN_CHIP={'needs-you':['needs you · 待你决定','warn'],'waiting-for-agent':['waiting for the agent · 等待 agent 回复','info']};
+const turnChip=t=>TURN_CHIP[t]?chip(...TURN_CHIP[t]):null;
+export function threadView(dq){
+  const entries=dq.thread||[];
+  if(!entries.length)return null;
+  return h('ol',{class:'discuss-thread','data-thread':dq.id},entries.map(e=>h('li',{class:`discuss-thread-entry is-${e.author}`,'data-kind':e.kind},
+    h('div',{class:'discuss-thread-head small muted'},
+      e.kind==='reply'&&e.author==='user'?'你的回复':(THREAD_LABEL[e.kind]||e.kind),
+      e.at?` · ${String(e.at).slice(0,10)}`:'',
+      e.model?` · ${e.model}`:'',
+      e.handled?' · marked handled':'',
+    ),
+    e.reason?h('p',{class:'small muted'},`reopened because: ${e.reason}`):null,
+    h('p',{class:'discussion-verbatim'},e.body),
+  )));
+}
+// "Latest from the agent": the newest brief of the topic, what it published, and what
+// needs the user now. Items waiting for the agent are shown as the agent's, never counted
+// as the user's work. Older briefs are folded. An older server sends no `briefs`.
+export function briefPanel(d,{url,docHref}){
+  if(!Array.isArray(d.briefs))return null;
+  const [latest,...older]=d.briefs;
+  const needs=d.needs_you||{decisions:[],toConfirm:0,questions:0,count:0};
+  const waiting=d.waiting_for_agent||{decisions:[],items:0};
+  const body=b=>b.html?prose(b.html,'discuss-brief-body'):h('p',{class:'discussion-verbatim discuss-brief-body'},b.body);
+  const docs=b=>(b.documents||[]).length
+    ?h('p',{class:'discuss-brief-docs small'},'New documents: ',b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} ${doc.title}`)]))
+    :null;
+  const needsLine=h('p',{class:'discuss-brief-needs small','data-needs-you':String(needs.count)},
+    h('strong',null,`Needs you (${needs.count}): `),
+    needs.count
+      ?[
+          needs.decisions.map((id,i)=>[i?', ':null,h('a',{href:`#${id}`,onclick:e=>{e.preventDefault?.();document.getElementById?.(id)?.scrollIntoView?.();}},id)]),
+          needs.decisions.length&&(needs.toConfirm||needs.questions)?'; ':null,
+          needs.toConfirm?`${needs.toConfirm} to confirm`:null,
+          needs.toConfirm&&needs.questions?'; ':null,
+          needs.questions?`${needs.questions} agent question${needs.questions>1?'s':''}`:null,
+        ]
+      :'nothing',
+  );
+  const waitingCount=(waiting.decisions||[]).length+(waiting.items||0);
+  const waitingLine=waitingCount
+    ?h('p',{class:'discuss-brief-waiting small muted','data-waiting':String(waitingCount)},`Waiting for the agent: ${[(waiting.decisions||[]).join(', '),waiting.items?`${waiting.items} feedback item${waiting.items>1?'s':''}`:''].filter(Boolean).join('; ')}`)
+    :null;
+  const olderFold=older.length
+    ?h('details',{class:'discuss-brief-older'},h('summary',null,`Earlier briefs of this topic (${older.length})`),
+        older.map(b=>h('article',{class:'discuss-brief is-older','data-brief':b.id},
+          h('p',{class:'small muted'},`${b.id} · ${String(b.at||'').slice(0,16).replace('T',' ')}${b.model?` · ${b.model}`:''}${b.round?` · round ${b.round}`:''}`),
+          body(b),docs(b))))
+    :null;
+  return panel(
+    latest?`Latest from the agent · ${String(latest.at||'').slice(0,10)}`:'Latest from the agent',
+    h('div',{class:'discuss-brief-wrap'},
+      latest
+        ?h('article',{class:'discuss-brief','data-brief':latest.id},
+            h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}${latest.round?` · round ${latest.round}`:''}`),
+            body(latest),docs(latest))
+        :h('p',{class:'muted small'},'No brief from the agent yet.'),
+      needsLine,waitingLine,olderFold,
+    ),
+    {count:needs.count,tone:needs.count?'warn':undefined,className:'discuss-brief-panel'},
+  );
+}
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
 
 function setHidden(el, hide) {
@@ -375,13 +441,20 @@ export async function discussionsPage(ctx) {
 
       const allDecisions = d.decisions || [];
       const openDecisions = allDecisions.filter(x => x.status === 'open');
+      // An open decision whose last thread entry is the user's ask-back waits for the agent:
+      // shown, but not counted as the user's work.
+      const waitingDecisions = openDecisions.filter(x => x.turn === 'waiting-for-agent');
+      const needsDecisions = openDecisions.filter(x => x.turn !== 'waiting-for-agent');
       const answeredDecisions = allDecisions.filter(x => x.status === 'answered');
       const decisionCard = dq => {
-        const text = h('textarea', {'aria-label':`Answer ${dq.id}`, placeholder:'自由回答（可与选项一起提交）…'});
+        const text = h('textarea', {'aria-label':`Answer ${dq.id}`, placeholder:'自由回答（可与选项一起提交）；要先问清楚就用“反问”…'});
         const answer = option => act(`topics/${enc(ctx.arg)}/decisions/${enc(dq.id)}/answer`, {option, text:text.value, expectedVersion:dq.version}, `已回答 ${dq.id}`);
-        return h('article', {class:'annotation-card discuss-decision', id:dq.id},
-          h('div', {class:'chips'}, chip(dq.id, 'warn'), dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null, dq.topic ? null : chip('project-wide', 'info'), dq.link ? chip(dq.link) : null),
+        const askBack = () => act(`topics/${enc(ctx.arg)}/decisions/${enc(dq.id)}/ask-back`, {text:text.value, expectedVersion:dq.version}, `已反问 ${dq.id}，等待 agent 回复`);
+        const waitingForAgent = dq.turn === 'waiting-for-agent';
+        return h('article', {class:`annotation-card discuss-decision${waitingForAgent ? ' is-waiting' : ''}`, id:dq.id, 'data-turn':dq.turn || ''},
+          h('div', {class:'chips'}, chip(dq.id, waitingForAgent ? 'info' : 'warn'), turnChip(dq.turn), dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null, dq.topic ? null : chip('project-wide', 'info'), dq.link ? chip(dq.link) : null),
           h('p', {class:'discussion-verbatim discuss-decision-question'}, dq.question),
+          threadView(dq),
           h('div', {class:'discuss-decision-options'},
             dq.options.map(o => h('button', {type:'button', class:`btn small${o.recommended ? ' primary' : ''}`, 'data-option':o.label, onclick: () => answer(o.label)},
               h('strong', null, o.label + (o.recommended ? ' (Recommended)' : '')),
@@ -390,11 +463,12 @@ export async function discussionsPage(ctx) {
           ),
           h('div', {class:'discuss-decision-free'}, text,
             h('button', {type:'button', class:'btn small', onclick: () => answer(null)}, '只提交文字回答'),
+            h('button', {type:'button', class:'btn small ghost discuss-ask-back', title:'先提问：决定保持未决，问题交给 agent 回复', onclick:askBack}, '反问 (Ask back)'),
           ),
         );
       };
       const byRound = new Map();
-      for (const dq of openDecisions) {
+      for (const dq of needsDecisions) {
         const key = dq.round || 0;
         if (!byRound.has(key)) byRound.set(key, []);
         byRound.get(key).push(dq);
@@ -402,24 +476,32 @@ export async function discussionsPage(ctx) {
       overviewTab.append(panel(
         'Undecided · 待你决定',
         h('div', {class:'discuss-decisions-panel'},
-          openDecisions.length
+          needsDecisions.length
             ? [...byRound].sort((a, b) => a[0] - b[0]).map(([roundNo, items]) => h('section', {class:'discuss-decision-round'},
                 h('h3', null, roundNo ? `Round #${roundNo}` : 'Project-wide'),
                 items.map(decisionCard),
               ))
             : emptyState('目前没有待你决定的事项。'),
+          waitingDecisions.length
+            ? h('section', {class:'discuss-decisions-waiting'},
+                h('h3', null, `Waiting for the agent · 等待 agent 回复 (${waitingDecisions.length})`),
+                h('p', {class:'muted small'}, '你已反问，agent 回复后会回到上面的列表。'),
+                waitingDecisions.map(decisionCard),
+              )
+            : null,
           answeredDecisions.length
             ? h('details', {class:'discuss-decisions-answered'},
                 h('summary', null, `已回答 ${answeredDecisions.length}`),
-                h('ul', null, answeredDecisions.map(dq => h('li', null,
+                h('ul', null, answeredDecisions.map(dq => h('li', {'data-decision':dq.id},
                   chip(dq.id), ' ', dq.question, ' → ',
                   h('strong', null, [dq.answer.option, dq.answer.text].filter(Boolean).join(' — ')),
                   ' ', reviewChip(dq.answer.review),
+                  threadView(dq),
                 ))),
               )
             : null,
         ),
-        {count:openDecisions.length, tone:openDecisions.length ? 'warn' : undefined, className:'discuss-undecided-panel'},
+        {count:needsDecisions.length, tone:needsDecisions.length ? 'warn' : undefined, className:'discuss-undecided-panel'},
       ));
 
       if (unconfirmed.length) {
@@ -791,6 +873,11 @@ export async function discussionsPage(ctx) {
                       ),
                     ),
                     h('p', {class:'discussion-verbatim'}, a.body),
+                    a.author_type === 'user' && a.kind !== 'agent_question'
+                      ? h('div', {class:'discuss-fb-handle'},
+                          h('button', {type:'button', class:'btn small ghost', 'data-handle':a.id, title:'已在别处处理：不再算作等待 agent，可随时重新打开', onclick: () => act(`annotations/${enc(a.id)}/handled`, {handled:true}, `已标记 ${a.id} 为已处理`)}, 'Mark as handled'),
+                        )
+                      : null,
                   );
                   feedbackCards.push({a, card});
                   triageItems.push({el:card, confirm:null, tab:'feedback'});
@@ -800,17 +887,41 @@ export async function discussionsPage(ctx) {
             )),
           )
         : emptyState('所有反馈已闭环！');
-      feedbackTab.append(panel('Open Feedback', h('div', null, fbSeg, fbGroupsNode), {count:openFeedback.length}));
+      // Per round: mark all of the user's items that still wait for the agent as handled.
+      const handleRounds = (d.handle_rounds || []).filter(r => (r.waiting || []).length);
+      const roundHandleBar = handleRounds.length
+        ? h('div', {class:'discuss-fb-round-handle'},
+            handleRounds.map(r => h('button', {
+              type:'button',
+              class:'btn small ghost',
+              'data-handle-round':String(r.round),
+              title:'这一轮你的批注都已在别处处理',
+              onclick: () => act(`topics/${enc(ctx.arg)}/handled`, {round:r.round, handled:true, expectedIds:r.waiting}, `已标记 Round #${r.round} 的 ${r.waiting.length} 条为已处理`),
+            }, `Mark round #${r.round} as handled (${r.waiting.length})`)),
+          )
+        : null;
+      const handledList = (d.handled_feedback || []).length
+        ? h('details', {class:'discuss-fb-handled'},
+            h('summary', null, `Handled by you (${d.handled_feedback.length})`),
+            h('ul', null, d.handled_feedback.map(a => h('li', {'data-handled':a.id},
+              h('a', {class:'num', href:jump(a)}, a.id), ' ',
+              h('span', {class:'discussion-verbatim small'}, a.body), ' ',
+              h('button', {type:'button', class:'btn small ghost', onclick: () => act(`annotations/${enc(a.id)}/handled`, {handled:false}, `已重新打开 ${a.id}`)}, 'Reopen'),
+            ))),
+          )
+        : null;
+      feedbackTab.append(panel('Open Feedback', h('div', null, fbSeg, roundHandleBar, fbGroupsNode, handledList), {count:openFeedback.length}));
       applyFbFilter(uiState.feedbackFilter);
 
       // ---- Workbench Header + Apple Segmented Tabs ----
       const tabPanels = {overview:overviewTab, map:mapTab, rounds:roundsTab, feedback:feedbackTab};
       const tabButtons = new Map();
       const tabDefs = [
-        ['overview', '总览', unconfirmed.length + questions.length + openDecisions.length],
+        // Counted as the user's work only: items waiting for the agent are left out.
+        ['overview', '总览', d.needs_you ? d.needs_you.count : unconfirmed.length + questions.length + needsDecisions.length],
         ['map', '主线地图', mapNodes.length],
         ['rounds', '轮次与文档', (d.rounds || []).length],
-        ['feedback', '反馈队列', openFeedback.length],
+        ['feedback', '反馈队列', openFeedback.filter(a => a.awaiting === 'user').length],
       ];
       function selectTab(next) {
         if (!tabPanels[next]) return;
@@ -869,6 +980,7 @@ export async function discussionsPage(ctx) {
         closeRoundFold,
       );
 
+      const latestPanel = briefPanel(d, {url, docHref: id => url('discuss-doc', id)});
       const head = h('div', {class:'discuss-workbench-head'},
         pageHead({
           crumbs: [...crumbs, {label:ctx.arg}],
@@ -881,6 +993,7 @@ export async function discussionsPage(ctx) {
             chip(`${(d.linked_decisions || []).length} linked decisions`),
           ],
         }),
+        latestPanel,
         h('div', {class:'discuss-workbench-bar'}, tabBar, headerActions),
       );
 

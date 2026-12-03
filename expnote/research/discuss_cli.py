@@ -21,7 +21,8 @@ discuss_app = typer.Typer(
     help="Methodology discussions: topics, rounds, feedback, rulings, decisions, "
     "roadmap.",
     epilog="Documents round: read --json -> publish <paths> --apply -> respond "
-    "<file> --apply. Terminal round: read --json -> respond <file> --apply. "
+    "<file> --apply (with brief:) -> turn check. Terminal round: read --json -> "
+    "respond <file> --apply -> turn check. "
     "Guide: docs/guides/discussion-agent-guide.md. Writes preview by default "
     "(exit 4); add --apply.",
 )
@@ -31,7 +32,7 @@ round_app = typer.Typer(
 )
 decision_app = typer.Typer(
     help="Questions for the user (2-4 options + free text): add, list, answer, "
-    "withdraw, rule."
+    "withdraw, rule, reopen."
 )
 ruling_app = typer.Typer(
     help="Record a topic- or project-level ruling from user words."
@@ -99,10 +100,14 @@ def _read(project, action, *, topic=None):
         from expnote.research.annotation_store import migrated_copy
 
         store = migrated_copy(store)
+        data = action(store, context)
+        extra = data.pop("_warnings", []) if isinstance(data, dict) else []
+        exit_code = data.pop("_exit", 0) if isinstance(data, dict) else 0
         return CommandResult(
-            action(store, context),
-            warnings=_notices(),
+            data,
+            warnings=_notices() + extra,
             meta={"ingested": [a["id"] for a in ingested]},
+            exit_code=exit_code,
         )
 
 
@@ -1181,9 +1186,11 @@ def light_read(
     as_json: JsonOption = False,
 ):
     """Pending feedback (exact anchors, marked/assumed), answered decisions, cursor."""
+    from expnote.research.discuss_turn import turn_findings
+
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic, reader=reader)
-        return discussions.read_items(
+        data = discussions.read_items(
             s,
             c,
             selected,
@@ -1191,6 +1198,8 @@ def light_read(
             all_items,
             since_round,
         )
+        data["_warnings"] = turn_findings(s, c, selected)
+        return data
 
     run_command("discuss read", as_json, lambda: _read(project, action, topic=topic))
 
@@ -1406,6 +1415,7 @@ def light_respond(
             except (ResearchError, OSError) as error:
                 warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
             warnings.extend(discussions.sync_records_export(context, store))
+        warnings.extend(data.pop("_warnings", []))
         if data.get("carriedDecisions"):
             warnings.append(
                 {
@@ -2759,4 +2769,120 @@ def ruling_reword(
         "discuss ruling reword",
         as_json,
         lambda: _review_write(project, apply, change),
+    )
+
+
+# ---------------------------------------------------------------- end of a turn
+
+
+turn_app = typer.Typer(
+    help="The end of an agent turn: check what would leave the page out of date."
+)
+discuss_app.add_typer(turn_app, name="turn")
+
+
+def _turn_text(data):
+    if not data["findings"]:
+        return f"{data['topic']}: the page is up to date"
+    lines = [f"{data['topic']}: {len(data['findings'])} finding(s)"]
+    for finding in data["findings"]:
+        lines.append(f"{finding['code']}: {finding['message']}")
+        lines.append(f"  try: {finding['remediation']}")
+    return "\n".join(lines)
+
+
+@turn_app.command("check")
+def turn_check(
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Read-only: unpublished documents, answers without follow-up, unreplied
+    items, no brief since the user acted. Exit 0 when clean, 1 with findings."""
+    from expnote.research.discuss_turn import turn_findings
+
+    def action(s, c):
+        selected = discussions.infer_topic(s, c, topic)
+        findings = turn_findings(s, c, selected)
+        return {
+            "topic": selected,
+            "clean": not findings,
+            "findings": findings,
+            "_exit": 1 if findings else 0,
+        }
+
+    run_command(
+        "discuss turn check",
+        as_json,
+        lambda: _read(project, action, topic=topic),
+        render=_turn_text,
+    )
+
+
+@discuss_app.command("brief")
+def brief_cmd(
+    body_file: str = typer.Option(
+        ..., "--body-file", help="Markdown file with the brief (short; see the guide)."
+    ),
+    model: str = typer.Option(..., help="Your model (recorded as the author)."),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Store what this turn found as the topic's latest brief (shown on the page)."""
+    from expnote.research.discuss_turn import write_brief
+
+    def action(s, c):
+        text = _bytes(body_file).decode("utf-8")
+        selected = discussions.infer_topic(s, c, topic, reader=reader)
+        return {
+            "brief": write_brief(
+                s,
+                c,
+                selected,
+                text,
+                model=model,
+                reader=discussions.resolve_reader(s, selected, reader),
+            )
+        }
+
+    run_command(
+        "discuss brief", as_json, lambda: _write(project, apply, action, topic=topic)
+    )
+
+
+@decision_app.command("reopen")
+def decision_reopen(
+    ident: str = typer.Argument(..., help="An answered decision, such as DQ-0007."),
+    reason: str = typer.Option(..., help="Why: e.g. the answer is a question."),
+    reply: str | None = typer.Option(
+        None, help="Your reply, posted under the decision after the kept answer."
+    ),
+    model: str | None = typer.Option(None, help="Your model (recorded on the reply)."),
+    reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Reopen a decision whose stored answer is really a question; the answer
+    stays in the thread as the user's words."""
+    from expnote.research.discuss_turn import reopen_decision
+
+    def action(s, c):
+        row = s.get("user_decisions", ident)
+        topic = row["topic_id"] or row.get("raised_topic")
+        return reopen_decision(
+            s,
+            c,
+            ident,
+            reason=reason,
+            reply=reply,
+            reader=discussions.resolve_reader(s, topic, reader) if topic else reader,
+            model=model,
+        )
+
+    run_command(
+        "discuss decision reopen", as_json, lambda: _write(project, apply, action)
     )

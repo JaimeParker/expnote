@@ -240,7 +240,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -692,6 +692,8 @@ TABLES = (
     "main_decisions",
     "main_decision_members",
     "review_flags",
+    "decision_thread",
+    "discussion_briefs",
 )
 KEYS = dict(
     zip(
@@ -719,6 +721,8 @@ KEYS = dict(
             "id",
             "target",
             "target",
+            "number",
+            "number",
         ),
         strict=True,
     )
@@ -744,6 +748,9 @@ def annotation_awaiting(ann, replies):
     if ann.get("status") in ("settled", "dismissed"):
         return None
     if ann.get("confirmation") == "corrected":
+        return None
+    if ann.get("handled_at"):
+        # The user marked it as handled: it waits for nobody.
         return None
     if replies:
         last = replies[-1]["author_type"]
@@ -1033,6 +1040,7 @@ class AnnotationStore:
         _migrate_v5_to_v6(store, record_event=False)
         _migrate_v6_to_v7(store, record_event=False)
         _migrate_v7_to_v8(store, record_event=False)
+        _migrate_v8_to_v9(store, record_event=False)
         return store
 
     @classmethod
@@ -1055,6 +1063,7 @@ class AnnotationStore:
             _migrate_v5_to_v6(store, record_event=False)
             _migrate_v6_to_v7(store, record_event=False)
             _migrate_v7_to_v8(store, record_event=False)
+            _migrate_v8_to_v9(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -2330,6 +2339,84 @@ def _migrate_v7_to_v8(store, *, record_event=True):
             )
 
 
+# Added by the v8 -> v9 step: the end of an agent turn on the page.
+# `decision_thread`: entries under a user decision (`DQ-n`) that are not
+# feedback items: an agent's reply posted under the decision, and the user's
+# previous answer kept when an agent reopens a decision whose answer was really
+# a question (`previous-answer`, `answer_json` holds the answer as it stood).
+# A user's ask-back on an open decision is an ordinary feedback item whose
+# target is `dq:DQ-n`. `discussion_briefs`: what an agent found in one turn
+# (`BR-n`), with the documents published in the round since the previous
+# brief, the open decisions and the items to confirm at that moment, and
+# `event_seq`, the store's event counter when it was written (what happened
+# after it is newer). `annotations.handled_at` / `handled_by`: the user marked
+# the item as handled in the Web UI; it then waits for nobody.
+V9_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS decision_thread(number INTEGER PRIMARY KEY,
+    decision_id TEXT NOT NULL,
+    topic_id TEXT,
+    entry_kind TEXT NOT NULL CHECK(entry_kind IN ('reply','previous-answer')),
+    author_type TEXT NOT NULL CHECK(author_type IN ('user','agent')),
+    body TEXT NOT NULL CHECK(length(trim(body))>0),
+    refs_json TEXT NOT NULL DEFAULT '[]',
+    answer_json TEXT,
+    reason TEXT,
+    author_model TEXT,
+    author_reader TEXT,
+    round_no INTEGER,
+    event_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL)""",
+    """CREATE INDEX IF NOT EXISTS decision_thread_decision
+    ON decision_thread(decision_id, number)""",
+    """CREATE TRIGGER IF NOT EXISTS decision_thread_immutable
+BEFORE UPDATE ON decision_thread
+BEGIN
+    SELECT RAISE(ABORT, 'decision thread entries are immutable');
+END""",
+    """CREATE TABLE IF NOT EXISTS discussion_briefs(number INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    topic_id TEXT NOT NULL,
+    round_no INTEGER,
+    body TEXT NOT NULL CHECK(length(trim(body))>0),
+    author_model TEXT,
+    author_reader TEXT,
+    documents_json TEXT NOT NULL DEFAULT '[]',
+    open_decisions_json TEXT NOT NULL DEFAULT '[]',
+    to_confirm_json TEXT NOT NULL DEFAULT '[]',
+    event_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS discussion_briefs_immutable
+BEFORE UPDATE ON discussion_briefs
+BEGIN
+    SELECT RAISE(ABORT, 'briefs are immutable');
+END""",
+)
+V9_COLUMNS = (
+    ("annotations", "handled_at", "TEXT"),
+    ("annotations", "handled_by", "TEXT"),
+)
+
+
+def _migrate_v8_to_v9(store, *, record_event=True):
+    """Additive and idempotent: two tables and two annotation columns."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        for statement in V9_STATEMENTS:
+            conn.execute(statement)
+        for table, column, declaration in V9_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        store.meta_set("schema_version", "9")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 8},
+                {"schema_version": 9},
+            )
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2344,4 +2431,5 @@ MIGRATIONS = {
     5: _migrate_v5_to_v6,
     6: _migrate_v6_to_v7,
     7: _migrate_v7_to_v8,
+    8: _migrate_v8_to_v9,
 }

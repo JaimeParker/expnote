@@ -855,9 +855,13 @@ def review_decision_answer(
     return new
 
 
-def decision_view(store, row, rounds=None, flags=None):
+def decision_view(store, row, rounds=None, flags=None, threads=None):
+    from expnote.research import discuss_turn
+
     rounds = rounds if rounds is not None else store.rows("discussion_rounds")
     flags = flags if flags is not None else review_flags(store)
+    threads = threads if threads is not None else discuss_turn.thread_index(store)
+    thread = threads.get(row["id"], [])
     flag = flags.get(f"dq:{row['id']}")
     raised = row.get("raised_topic") or row["topic_id"]
     round_row = next(
@@ -913,6 +917,11 @@ def decision_view(store, row, rounds=None, flags=None):
         rulingInForce=resolve_target(store, row["ruling_target"])
         if row["ruling_target"]
         else None,
+        # Entries under the decision: the user's ask-backs, the agent's
+        # replies, answers kept when it was reopened.
+        thread=thread,
+        # Whose turn an open decision is: needs-you or waiting-for-agent.
+        turn=discuss_turn.decision_turn(row["status"], thread),
         userRev=row["user_rev"],
         createdAt=row["created_at"],
         updatedAt=row["updated_at"],
@@ -921,8 +930,11 @@ def decision_view(store, row, rounds=None, flags=None):
 
 
 def list_decisions(store, *, topic=None, project=False, round_no=None, status=None):
+    from expnote.research.discuss_turn import thread_index
+
     rounds = store.rows("discussion_rounds")
     flags = review_flags(store)
+    threads = thread_index(store)
     out = []
     for row in store.rows("user_decisions"):
         if not project and row["topic_id"] not in (topic, None):
@@ -931,7 +943,7 @@ def list_decisions(store, *, topic=None, project=False, round_no=None, status=No
             continue
         if status and status != "all" and row["status"] != status:
             continue
-        out.append(decision_view(store, row, rounds, flags))
+        out.append(decision_view(store, row, rounds, flags, threads))
     out.sort(key=lambda d: (d["raisedIn"] or "", d["round"] or 0, d["id"]))
     return out
 
@@ -955,9 +967,12 @@ def unread_answers(store, reader, topic):
         for r in store.rows("decision_cursors")
         if r["reader_id"] == reader
     }
+    from expnote.research.discuss_turn import thread_index
+
     rounds = store.rows("discussion_rounds")
+    threads = thread_index(store)
     return [
-        decision_view(store, row, rounds)
+        decision_view(store, row, rounds, threads=threads)
         for row in store.rows("user_decisions")
         if row["topic_id"] in (topic, None)
         and row["user_rev"] > cursors.get(row["id"], 0)
@@ -1231,6 +1246,12 @@ def decisions_markdown(store, topic=None):
                 where += ", carried forward (its round is closed)"
             scope = f"topic {d['topic']}" if d["topic"] else "project-wide"
             lines += [f"### {d['id']} · {d['question']}", "", f"- {scope}, {where}"]
+            if d.get("turn"):
+                lines.append(
+                    "- Waiting for the agent (your question is unanswered)"
+                    if d["turn"] == "waiting-for-agent"
+                    else "- Needs you"
+                )
             if d["link"]:
                 lines.append(f"- About: {d['link']}")
             for o in d["options"]:
@@ -1251,8 +1272,34 @@ def decisions_markdown(store, topic=None):
                 lines.append(f"- Became ruling #{d['ruling'].rsplit(':', 1)[-1]}")
             if d["withdrawnReason"]:
                 lines.append(f"- Withdrawn: {d['withdrawnReason']}")
+            lines += _thread_lines(d.get("thread") or [])
             lines.append("")
     return "\n".join(lines).encode("utf-8")
+
+
+THREAD_LABELS = {
+    "ask-back": "You asked back",
+    "previous-answer": "Your earlier answer (the decision was reopened)",
+    "reply": "Agent reply",
+}
+
+
+def _thread_lines(thread):
+    """A decision's thread in DECISIONS.md: who wrote what, in order."""
+    if not thread:
+        return []
+    lines = ["", "Thread:", ""]
+    for e in thread:
+        label = THREAD_LABELS.get(e["kind"], e["kind"])
+        if e["kind"] == "reply" and e["author"] == "user":
+            label = "Your reply"
+        head = f"- {label} ({e['id']}, {str(e.get('at') or '')[:10]})"
+        if e.get("handled"):
+            head += ", marked handled by you"
+        if e.get("reason"):
+            head += f"; reopened because: {e['reason']}"
+        lines += [head + ":", "", _quote_block(e["body"]), ""]
+    return lines
 
 
 # ---------------------------------------------------------------- roadmap

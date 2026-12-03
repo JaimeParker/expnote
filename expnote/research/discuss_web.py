@@ -231,12 +231,15 @@ def round_payload(store, context, round_id):
         if a["topic_id"] == round_id
     ]
     published = [a for a in items if a["visibility"] == "published"]
-    active = [
+    live = [
         a
         for a in published
         if a["status"] in ("open", "needs_research", "answered")
         and a.get("confirmation") != "corrected"
     ]
+    # Items the user marked as handled wait for nobody; listed apart.
+    active = [a for a in live if not a.get("handled_at")]
+    handled = [a for a in live if a.get("handled_at")]
     def has_target(decision, expected):
         return any(str(t).strip("[]") == expected for t in decision.get("targets", []))
 
@@ -302,6 +305,45 @@ def round_payload(store, context, round_id):
             )
         )
     row["agent_questions"] = [a for a in active if a["kind"] == "agent_question"]
+    row["handled_feedback"] = handled
+    from expnote.research import discuss_turn
+
+    row["briefs"] = discuss_turn.briefs(store, round_id)
+    # What the page counts as the user's work, and what waits for the agent.
+    needs_decisions = [
+        d["id"]
+        for d in row["decisions"]
+        if d["status"] == "open" and d["turn"] == "needs-you"
+    ]
+    waiting_decisions = [
+        d["id"]
+        for d in row["decisions"]
+        if d["status"] == "open" and d["turn"] == "waiting-for-agent"
+    ]
+    questions = sum(
+        a["kind"] == "agent_question" and a["awaiting"] == "user" for a in active
+    )
+    row["needs_you"] = dict(
+        decisions=needs_decisions,
+        toConfirm=len(row["unconfirmed"]),
+        questions=questions,
+        count=len(needs_decisions) + len(row["unconfirmed"]) + questions,
+    )
+    row["waiting_for_agent"] = dict(
+        decisions=waiting_decisions,
+        items=row["awaiting_agent_count"],
+    )
+    # Per round, the user's items that wait for the agent: a round-level
+    # "Mark as handled" acts on them.
+    by_round = {}
+    for a in active:
+        if a["awaiting"] == "agent" and discuss_turn.is_user_item(a):
+            by_round.setdefault(a["round_no"], []).append(a["id"])
+    row["handle_rounds"] = [
+        {"round": n, "waiting": ids}
+        for n, ids in sorted(by_round.items(), key=lambda x: x[0] or 0)
+        if n is not None
+    ]
     row["map"] = discussions.map_read(store, context, round_id)
     row["map_diff"] = row["map"]["changes"]
     topic_doc_ids = {d["doc_id"] for d in row["docs"]}
@@ -347,8 +389,11 @@ def methodology_home(project_id):
     """The project home's Methodology section: one entry per topic.
 
     Per topic: its open round, how many decisions wait for the user
-    (`undecided`, the Undecided panel) and how many cards the confirm panel
-    shows (`toConfirm`), the main decisions and ungrouped rulings in force
+    (`undecided`, the Undecided panel; decisions waiting for the agent's reply
+    are not counted) and how many cards the confirm panel shows (`toConfirm`),
+    `needsYou` (the topic page's "needs you" count), `waitingForAgent`
+    (decisions and items waiting for the agent), the latest brief, the main
+    decisions and ungrouped rulings in force
     (`mainDecisions`, `ungrouped`, `countLabel`), the three newest main
     decisions by date (else the three newest rulings in force), and the date
     of the latest activity.
@@ -376,13 +421,25 @@ def methodology_home(project_id):
                 *(g["updatedAt"] for g in groups),
             ]
             open_round = row["open_round"]
+            latest_brief = row["briefs"][0] if row["briefs"] else None
+            stamps.append(latest_brief["at"] if latest_brief else None)
             topics.append(
                 {
                     "id": tid,
                     "title": topic["title"],
                     "openRound": open_round["round_no"] if open_round else None,
-                    "undecided": sum(d["status"] == "open" for d in row["decisions"]),
+                    # Open decisions that need the user (not those waiting for
+                    # the agent's reply to the user's ask-back).
+                    "undecided": len(row["needs_you"]["decisions"]),
                     "toConfirm": len(row["unconfirmed"]),
+                    "needsYou": row["needs_you"]["count"],
+                    "waitingForAgent": len(row["waiting_for_agent"]["decisions"])
+                    + row["waiting_for_agent"]["items"],
+                    "latestBrief": {
+                        k: latest_brief[k] for k in ("id", "at", "model", "round")
+                    }
+                    if latest_brief
+                    else None,
                     "mainDecisions": row["main_decisions"]["counts"]["decisions"],
                     "ungrouped": row["main_decisions"]["counts"]["ungrouped"],
                     "countLabel": row["main_decisions"]["counts"]["label"],
@@ -842,6 +899,13 @@ def router_for(service):
                     (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
                     vers[-1],
                 )
+            if row["briefs"]:
+                from expnote.research.render import render_markdown
+
+                # Rendered like agent documents: sanitised markdown with math.
+                with service.view(project_id) as view:
+                    for brief in row["briefs"]:
+                        brief["html"] = render_markdown(brief["body"], view)
             return _ok("discussions round", row)
 
     @router.get("/topics/{topic_id}/map")
@@ -878,6 +942,19 @@ def router_for(service):
             )
         except ResearchError as error:
             return _fail("discussion decision answer", error)
+
+    @router.post("/topics/{topic_id}/decisions/{decision_id}/ask-back")
+    async def decision_ask_back(
+        project_id: str, topic_id: str, decision_id: str, request: Request
+    ):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(
+                request, project_id, "ask-back", (topic_id, decision_id)
+            )
+        except ResearchError as error:
+            return _fail("discussion decision ask-back", error)
 
     @router.post("/topics/{topic_id}/rounds/{round_no}/promote")
     async def promote(project_id: str, topic_id: str, round_no: str, request: Request):
@@ -1243,6 +1320,44 @@ def router_for(service):
                         by="user",
                         expected_version=version,
                     )
+                }
+            if action == "ask-back":
+                from expnote.research import discuss_turn
+
+                topic, dq = ident
+                row = store.get("user_decisions", dq)
+                if row["version"] != body.get("expectedVersion", row["version"]):
+                    raise conflict("decision changed; reload before asking back")
+                return {
+                    "annotation": discuss_turn.add_ask_back(
+                        store, topic, dq, body.get("text"), actor="gui"
+                    ),
+                    "decision": dq,
+                }
+            if action in {"handled", "topic-handled"}:
+                from expnote.research import discuss_turn
+
+                handled_flag = body.get("handled", True)
+                if not isinstance(handled_flag, bool):
+                    raise _bad_value("handled must be true or false")
+                if action == "handled":
+                    ids = [ident]
+                else:
+                    store.get("discussion_topics", ident)
+                    round_no = body.get("round")
+                    if not isinstance(round_no, int) or isinstance(round_no, bool):
+                        raise _bad_value("round (a number) is required")
+                    ids = discuss_turn.round_items_for_handling(
+                        store, ident, round_no, handled_flag
+                    )
+                    expected = body.get("expectedIds")
+                    if expected is not None and sorted(expected) != sorted(ids):
+                        raise conflict("the round's items changed; reload first")
+                return {
+                    "changed": discuss_turn.set_handled(
+                        store, ids, handled_flag, actor="gui"
+                    ),
+                    "handled": handled_flag,
                 }
             if action == "decision-answer":
                 from expnote.research import discuss_records as records
@@ -1636,6 +1751,8 @@ def router_for(service):
         ("/annotations/{ident}/status", "POST", "status"),
         ("/annotations/{ident}/decide", "POST", "decide"),
         ("/annotations/{ident}/attribute", "POST", "attribute"),
+        ("/annotations/{ident}/handled", "POST", "handled"),
+        ("/topics/{ident}/handled", "POST", "topic-handled"),
         ("/rounds/{ident}/approve", "POST", "approve"),
         ("/main-decisions/{ident}/statement", "POST", "main-statement"),
     ]:

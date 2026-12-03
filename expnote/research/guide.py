@@ -29,6 +29,13 @@ RESEARCH_GUIDE = {
         "Documents loop: discuss read --json → discuss publish <paths...> --apply "
         "→ discuss respond <file> --apply (with cursor and ack: upto).",
         "Terminal loop: discuss read --json → discuss respond <file> --apply.",
+        "A turn ends on the page: publish, respond with a brief (brief: {model, "
+        "body}) and the decisions, then discuss turn check (exit 1 lists "
+        "unpublished documents, answers without follow-up, unreplied user items, "
+        "no brief since the user acted). Reply under a decision with replies: "
+        "[{to: DQ-n}]; reopen one answered with a question with discuss decision "
+        "reopen DQ-n --reason ... --reply ... --apply; reply to many items with "
+        "to: [ids] or round:N-M.",
         "Only the user closes a round: in the Web UI, or respond round: {close: "
         "true, basis: \"relayed[0]\"} with the user's words relayed in the same file.",
         "Questions the user must decide: ask in the terminal when the user can "
@@ -172,6 +179,11 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote discuss ack --upto <cursor> --apply",
                 "Acknowledge processed items that needed no reply.",
+            ),
+            _step(
+                "expnote discuss turn check",
+                "Before handing the turn back: exit 0 when the page shows this "
+                "turn (documents published, brief written, answers followed up).",
             ),
             _step(
                 "expnote discuss respond - --apply",

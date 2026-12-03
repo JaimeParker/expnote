@@ -62,7 +62,7 @@ Markdown 本身仍可独立阅读。
    :start-after: # start discussion
    :end-before: # end discussion
 
-文档轮次采用四条命令：
+文档轮次采用四条命令，最后检查页面是否已是最新：
 
 .. code-block:: bash
 
@@ -70,6 +70,7 @@ Markdown 本身仍可独立阅读。
    expnote discuss publish reports/07_analysis.md 08_summary.md --apply
    expnote discuss respond response.yaml --apply
    expnote discuss ack --upto 42 --apply
+   expnote discuss turn check
 
 把 42 换成 ``read`` 返回的实际 ``cursor``。``read`` 不确认已读，但会把磁盘上的
 直接修改采集为用户反馈。子 agent 只运行只读的 ``discuss read``，**绝不 ack**；
@@ -100,7 +101,22 @@ Markdown 本身仍可独立阅读。
        decided: 使用峰值损失。
        reason: 用户选择了这个标准。
        basis: relayed[0]
+   brief:
+     model: example-model
+     body: |
+       报告 07 比较了两个标准，08 做了总结；判读规则已记录。
    ack: upto
+
+一轮工作在页面上结束：用户看的是 Web UI，而不是终端。``brief`` 保存本轮的发现
+（至多 2000 字符，写入后不再修改；最新一条显示在 Topic 页面最上方）；也可单独运行
+``expnote discuss brief --body-file brief.md --model M --apply``。
+``replies[].to`` 还接受 id 列表、决定 ``DQ-0003``（回复挂在该决定下）以及
+``round:2`` 或 ``round:2-4``（这些轮次中尚无回复的全部用户反馈）。
+把问题当作回答写入的决定，用 ``expnote discuss decision reopen DQ-0003 --reason
+'...' --reply '...' --apply`` 重新打开；原回答作为用户原话保留在该决定的讨论串中。
+``expnote discuss turn check``（只读，有发现时退出码为 1）报告主题目录中未发布的
+文档、既无裁定也无回复的回答、尚无回复的用户反馈，以及用户最近一次操作之后还没有
+brief；``read`` 和 ``respond`` 以 warning 形式给出相同的发现。
 
 ``relayed`` 只能填写用户实际说过的原话，也可单独运行
 ``expnote discuss relay --quote '用户原话' --apply``，等待用户确认或纠正。
@@ -121,7 +137,14 @@ Markdown 本身仍可独立阅读。
 在 Discussions 中审阅
 ~~~~~~~~~~~~~~~~~~~~~
 
-打开 Web UI 的 Topic 页面。**Confirm Queue（确认队列）** 用于确认或纠正 agent
+打开 Web UI 的 Topic 页面。最上方的 **Latest from the agent（agent 最新进展）**
+展示最新的 brief、此前以来发布的文档，以及现在需要用户处理的事项；较早的 brief
+折叠显示，等待 agent 的事项标为 agent 的工作，绝不计入用户的待办数。在
+**Undecided（待你决定）** 中，对某个决定点 **Ask back（反问）**，文字会作为提问而
+不是回答提交：决定保持未决、等待 agent，agent 的回复显示在该决定的讨论串中。
+在反馈页，**Mark as handled（标记为已处理）**（针对用户自己的一条反馈，或某一轮中仍
+等待 agent 的全部反馈）把用户认为已经处理的事项移出所有等待计数；**Reopen（重新打开）**
+可撤销。**Confirm Queue（确认队列）** 用于确认或纠正 agent
 转述的原话及代用户记录的裁定；**Current Rulings（当前裁定）** 展示有效的方法论决策。
 **Carried-Forward Open Feedback（延续的未解决反馈）** 保留旧文档、旧版本的待处理内容。
 **Rounds Timeline（轮次时间线）** 展示模式、文档及带来源引用的回复。

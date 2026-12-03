@@ -248,7 +248,7 @@ def test_v1_file_migration_and_export_restore(tmp_path, monkeypatch):
         assert preview.meta_get("schema_version") == "1"
     with AnnotationStore.open("p") as store:
         assert store.migrated is True
-        assert store.meta_get("schema_version") == "8"
+        assert store.meta_get("schema_version") == "9"
         assert [d["seq"] for d in store.rows("discussion_docs")] == [2, 1]
         assert store.rows("discussion_rounds")[0]["mode"] == "documents"
         assert store.rows("reader_cursors")[0]["acked_user_rev"] == 2

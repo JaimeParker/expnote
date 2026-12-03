@@ -64,7 +64,7 @@ selects a note). ``publish`` reads title and provenance from the file.
    :start-after: # start discussion
    :end-before: # end discussion
 
-The documents round uses four commands:
+The documents round uses four commands, then a check that the page is up to date:
 
 .. code-block:: bash
 
@@ -72,6 +72,7 @@ The documents round uses four commands:
    expnote discuss publish reports/07_analysis.md 08_summary.md --apply
    expnote discuss respond response.yaml --apply
    expnote discuss ack --upto 42 --apply
+   expnote discuss turn check
 
 Use the actual ``cursor`` returned by ``read`` instead of 42. ``read`` does not
 acknowledge feedback; it can ingest direct file edits as user feedback. Sub-agents
@@ -103,7 +104,26 @@ A response YAML can combine replies, questions, relayed words and rulings:
        decided: Use peak loss.
        reason: The user selected this criterion.
        basis: relayed[0]
+   brief:
+     model: example-model
+     body: |
+       Report 07 compares the two criteria; 08 sums it up. The readout rule
+       is recorded.
    ack: upto
+
+A turn ends on the page: the user reads the Web UI, not the terminal. ``brief``
+stores what the turn found (at most 2000 characters, never edited; the newest is
+shown first on the topic page); ``expnote discuss brief --body-file brief.md
+--model M --apply`` stores one on its own. ``replies[].to`` also takes a list of
+ids, a decision ``DQ-0003`` (the reply goes under the decision) and ``round:2`` or
+``round:2-4`` (every user item of those rounds still without a reply). An answer
+that is really a question is reopened with ``expnote discuss decision reopen
+DQ-0003 --reason '...' --reply '...' --apply``; the answer stays in the
+decision's thread as the user's words. ``expnote discuss turn check`` (read-only,
+exit 1 with findings) reports unpublished documents in the topic folder, answers
+without a ruling or a reply, the user's items without a reply and the absence of
+a brief since the user last acted; ``read`` and ``respond`` report the same
+findings as warnings.
 
 Only include ``relayed`` quotes actually spoken by the user. Alternatively use
 ``expnote discuss relay --quote 'USER_WORDS' --apply``. These records await user
@@ -124,7 +144,15 @@ Add replies or relayed words as needed. A round can also close explicitly with
 Review in Discussions
 ~~~~~~~~~~~~~~~~~~~~~
 
-Open a Topic in the Web UI. The **Confirm Queue** lets the user confirm or correct
+Open a Topic in the Web UI. **Latest from the agent**, at the top, shows the
+newest brief, the documents published since the previous one and what needs the
+user now; older briefs are folded, and what waits for the agent is listed as the
+agent's, never counted as the user's work. In **Undecided**, **Ask back** on a
+decision sends the text as a question instead of an answer: the decision stays
+open, waits for the agent and shows the agent's reply in its thread. In the
+feedback tab, **Mark as handled** (on one of the user's items, or on all of a
+round's items still waiting for the agent) takes items the user considers done
+out of every waiting count; **Reopen** reverses it. The **Confirm Queue** lets the user confirm or correct
 relayed words and rulings recorded on their behalf. **Current Rulings** shows the
 active methodology decisions. **Carried-Forward Open Feedback** keeps unresolved
 items from earlier documents and versions visible. The **Rounds Timeline** shows
