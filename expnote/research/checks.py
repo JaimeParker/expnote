@@ -7,8 +7,11 @@ file system. Messages are English; `where` follows the project-relative note pat
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
-from pathlib import PurePosixPath
+import stat
+import threading
+from pathlib import Path, PurePosixPath
 
 from expnote.research.decision_store import ENGINEERING
 from expnote.research.decisions import parse_decision_ref
@@ -947,20 +950,79 @@ def _check_parse(notes: list[Note], sink: FindingSink, stats: dict) -> None:
     stats["parse"] = {"notes": len(notes), "failed": bad}
 
 
-def _identical_shared_image(snap: VaultSnapshot, paths: list[str]) -> bool:
+_IMAGE_DIGEST_LOCK = threading.Lock()
+_IMAGE_DIGEST_CACHE: dict[tuple[str, int, int, int, int, int], str] = {}
+_IMAGE_DIGEST_MAX = 8192
+
+
+def _image_sha256(path: Path, st) -> str:
+    key = (
+        str(path),
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+    )
+    with _IMAGE_DIGEST_LOCK:
+        cached = _IMAGE_DIGEST_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with _IMAGE_DIGEST_LOCK:
+        if len(_IMAGE_DIGEST_CACHE) >= _IMAGE_DIGEST_MAX:
+            _IMAGE_DIGEST_CACHE.clear()
+        _IMAGE_DIGEST_CACHE[key] = digest
+    return digest
+
+
+def _identical_shared_image(
+    snap: VaultSnapshot,
+    paths: list[str],
+    *,
+    managed_root: Path | None = None,
+    vault_root: Path | None = None,
+) -> bool:
     """Allow a Research original and its byte-identical copy in the vault."""
     if snap.managed_images_dir is None:
         return False
     try:
-        managed_root = snap.managed_images_dir.resolve()
-        vault_root = snap.vault_root.resolve()
-        files = [snap.attachment_paths[name].resolve(strict=True) for name in paths]
-        managed = [path for path in files if path.is_relative_to(managed_root)]
-        vault = [path for path in files if path.is_relative_to(vault_root)]
-        if len(managed) != 1 or len(vault) != len(files) - 1:
+        m_raw = snap.managed_images_dir
+        v_raw = snap.vault_root
+        m_root = managed_root if managed_root is not None else m_raw.resolve()
+        v_root = vault_root if vault_root is not None else v_raw.resolve()
+        managed: list[tuple[Path, object]] = []
+        vault: list[tuple[Path, object]] = []
+        for name in paths:
+            raw = snap.attachment_paths[name]
+            st = raw.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                target = raw.resolve(strict=True)
+                st = target.stat()
+                in_managed = target.is_relative_to(m_root)
+                in_vault = target.is_relative_to(v_root)
+            else:
+                target = raw
+                in_managed = target.is_relative_to(m_raw) or target.is_relative_to(
+                    m_root
+                )
+                in_vault = target.is_relative_to(v_raw) or target.is_relative_to(v_root)
+                if not in_managed and not in_vault:
+                    target = raw.resolve(strict=True)
+                    st = target.stat()
+                    in_managed = target.is_relative_to(m_root)
+                    in_vault = target.is_relative_to(v_root)
+            if in_managed:
+                managed.append((target, st))
+            if in_vault:
+                vault.append((target, st))
+        if len(managed) != 1 or len(vault) != len(paths) - 1:
             return False
-        source = managed[0].read_bytes()
-        return all(path.read_bytes() == source for path in vault)
+        m_path, m_st = managed[0]
+        if any(v_st.st_size != m_st.st_size for _, v_st in vault):
+            return False
+        source_hash = _image_sha256(m_path, m_st)
+        return all(_image_sha256(v_path, v_st) == source_hash for v_path, v_st in vault)
     except (KeyError, OSError):
         return False
 
@@ -977,8 +1039,16 @@ def _check_uniqueness(snap: VaultSnapshot, sink: FindingSink, stats: dict) -> No
                 "note file name (case-insensitive) is duplicated: "
                 + "; ".join(sorted(paths)),
             )
+    managed_root = (
+        snap.managed_images_dir.resolve()
+        if snap.managed_images_dir is not None
+        else None
+    )
+    vault_root = snap.vault_root.resolve() if managed_root is not None else None
     for key, paths in sorted(snap.attach_index.items()):
-        if len(paths) > 1 and not _identical_shared_image(snap, paths):
+        if len(paths) > 1 and not _identical_shared_image(
+            snap, paths, managed_root=managed_root, vault_root=vault_root
+        ):
             groups += 1
             sink.add(
                 "FAIL",

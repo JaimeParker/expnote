@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from expnote.research.index import (
     IndexReader,
@@ -25,6 +27,7 @@ class ProjectView:
     index: IndexReader
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     cache: dict = dataclasses.field(default_factory=dict)
+    _shared_checks: tuple[threading.Lock, dict[str | None, Any]] | None = None
 
     def __enter__(self) -> ProjectView:
         return self
@@ -73,8 +76,18 @@ class ProjectView:
         from expnote.research.checks import run_checks
 
         key = ("checks", plan_id)
-        if key not in self.cache:
-            self.cache[key] = run_checks(self.snapshot, plan_id)
+        if key in self.cache:
+            return self.cache[key]
+        if self._shared_checks is not None:
+            lock, shared = self._shared_checks
+            with lock:
+                result = shared.get(plan_id)
+                if result is None:
+                    result = run_checks(self.snapshot, plan_id)
+                    shared[plan_id] = result
+            self.cache[key] = result
+            return result
+        self.cache[key] = run_checks(self.snapshot, plan_id)
         return self.cache[key]
 
     def today(self) -> str:

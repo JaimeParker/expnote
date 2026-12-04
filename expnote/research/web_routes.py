@@ -19,8 +19,10 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
@@ -32,6 +34,7 @@ from fastapi.responses import (
     RedirectResponse,
     Response,
 )
+from starlette.middleware.gzip import GZipMiddleware
 
 from expnote.research import adopt, appearance, entities, templates, todo_writes, writes
 from expnote.research.bundle import (
@@ -51,7 +54,13 @@ from expnote.research.envelope import (
 )
 from expnote.research.errors import ResearchError
 from expnote.research.home import build_home, display_strings, plan_rows
-from expnote.research.index import IMAGE_EXTS, refresh_index
+from expnote.research.index import (
+    IMAGE_EXTS,
+    ensure_index,
+    index_path,
+    refresh_index,
+    snapshot_from_index,
+)
 from expnote.research.registry import (
     ProjectContext,
     load_registry,
@@ -70,7 +79,7 @@ from expnote.research.render import (
 )
 from expnote.research.search import SearchFilters, search_notes
 from expnote.research.todos import all_todos, filter_todos, manual_backend
-from expnote.research.view import ProjectView, open_view
+from expnote.research.view import ProjectView
 
 STATIC_DIR = Path(__file__).parent / "static"
 ASSET_TYPES = {".js": "text/javascript", ".css": "text/css"}
@@ -96,7 +105,7 @@ IMAGE_TYPES = {
     "bmp": "image/bmp",
 }
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
-REFRESH_INTERVAL_SECONDS = 2.0
+REFRESH_INTERVAL_SECONDS = 10.0
 BACKLINK_LIMIT = 100
 STATUS_BY_EXIT = {2: 422, 3: 404, 5: 409, 6: 503}
 STATUS_BY_CODE = {
@@ -173,6 +182,49 @@ def _ok(
     return _json(success_envelope(command, result))
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return None
+
+
+def _sqlite_stamp(path: Path) -> tuple:
+    db_stat = _file_stamp(path)
+    db_change = b""
+    if db_stat is not None and db_stat[1] >= 28:
+        try:
+            with path.open("rb") as fh:
+                fh.seek(24)
+                db_change = fh.read(4)
+        except OSError:
+            pass
+    wal = Path(f"{path}-wal")
+    wal_stat = _file_stamp(wal)
+    wal_head = b""
+    if wal_stat is not None and wal_stat[1] >= 24:
+        try:
+            with wal.open("rb") as fh:
+                wal_head = fh.read(24)
+        except OSError:
+            pass
+    return (db_stat, db_change, wal_stat, wal_head)
+
+
+@dataclass
+class _CachedProject:
+    stamp: tuple
+    snapshot: Any
+    workflow: dict | None
+    submissions: dict | None
+    proposals: dict
+    checks_lock: threading.Lock = field(default_factory=threading.Lock)
+    checks: dict[str | None, Any] = field(default_factory=dict)
+    html_lock: threading.Lock = field(default_factory=threading.Lock)
+    topic_html: dict[tuple[str, bool, str], str] = field(default_factory=dict)
+
+
 class ResearchService:
     """Opens views for requests; refreshes the index at most every few seconds."""
 
@@ -186,9 +238,85 @@ class ResearchService:
         self.run_app = run_app
         self.clock = clock
         self.refresh_interval = refresh_interval
-        self._lock = threading.Lock()
+        self._meta_lock = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._refresh_locks: dict[str, threading.Lock] = {}
         self._last_refresh: dict[str, float] = {}
+        self._refreshing: set[str] = set()
+        self._snapshots: dict[str, _CachedProject] = {}
+        self._generations: dict[str, int] = {}
         self.write_token = secrets.token_urlsafe(32)
+
+    def _project_lock(self, project_id: str) -> threading.Lock:
+        with self._meta_lock:
+            lock = self._locks.get(project_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[project_id] = lock
+            return lock
+
+    def _refresh_lock(self, project_id: str) -> threading.Lock:
+        with self._meta_lock:
+            lock = self._refresh_locks.get(project_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._refresh_locks[project_id] = lock
+            return lock
+
+    def invalidate(self, project_id: str) -> None:
+        with self._meta_lock:
+            self._snapshots.pop(project_id, None)
+            self._generations[project_id] = self._generations.get(project_id, 0) + 1
+
+    def _state_stamp(
+        self, context: ProjectContext, idx_conn: sqlite3.Connection
+    ) -> tuple:
+        from expnote.research.annotation_store import store_path as ann_store_path
+        from expnote.research.decision_store import store_path as dec_store_path
+        from expnote.research.index import _meta_get
+        from expnote.research.todo_store import store_path as todo_store_path
+
+        entry = context.entry
+        pid = entry.id
+        resolved = context.resolved
+        with self._meta_lock:
+            gen = self._generations.get(pid, 0)
+        extra_files: list[tuple[int, int, int, int] | None] = []
+        if entry.layout == "split":
+            extra_files.append(
+                _file_stamp(resolved.material_dir / context.profile.deviation_register)
+            )
+        else:
+            extra_files.append(
+                _file_stamp(resolved.project_dir / context.profile.deviation_register)
+            )
+            if context.profile.legacy_decision_table:
+                extra_files.append(
+                    _file_stamp(
+                        resolved.project_dir / context.profile.legacy_decision_table
+                    )
+                )
+        idx_file = index_path(resolved.index_id)
+        idx_stat = _file_stamp(idx_file)
+        idx_rev = (
+            idx_stat[0] if idx_stat is not None else None,
+            _meta_get(idx_conn, "content_rev"),
+        )
+        return (
+            gen,
+            _file_stamp(registry_path()),
+            context.profile_sha256,
+            entry.layout,
+            entry.vault_root,
+            entry.project_dir,
+            entry.discussions_dir,
+            tuple(entry.workspaces),
+            idx_rev,
+            _sqlite_stamp(dec_store_path(pid)),
+            _sqlite_stamp(ann_store_path(pid)),
+            _sqlite_stamp(todo_store_path(pid)),
+            tuple(extra_files),
+        )
 
     def authorize_write(self, request: Request) -> None:
         """Origin/Host and token checks every GUI write must pass (CSRF, rebinding)."""
@@ -218,26 +346,120 @@ class ResearchService:
     def view(self, project_id: str, refresh: bool = False) -> Iterator[ProjectView]:
         context = open_project(project_id)
         stats = self._refresh(context, force=refresh)
-        view = open_view(context=context, refresh=False, clock=self.clock)
+        index = ensure_index(context, refresh=False)
         if stats is not None:
-            view.index.stats = stats
+            index.stats = stats
         try:
+            cached = self._cached_snapshot(context, index.conn)
+            view = ProjectView(
+                context,
+                cached.snapshot,
+                index,
+                _shared_checks=(cached.checks_lock, cached.checks),
+            )
+            view.cache["topic_html_cache"] = (cached.html_lock, cached.topic_html)
+            if cached.workflow is not None:
+                view.cache.update(
+                    workflow=cached.workflow,
+                    submissions=cached.submissions,
+                    proposals=cached.proposals,
+                )
+            if self.clock is not None:
+                view.clock = self.clock
             yield view
         finally:
-            view.close()
+            index.close()
+
+    def _cached_snapshot(
+        self, context: ProjectContext, idx_conn: sqlite3.Connection
+    ) -> _CachedProject:
+        pid = context.entry.id
+        stamp = self._state_stamp(context, idx_conn)
+        with self._meta_lock:
+            hit = self._snapshots.get(pid)
+        if hit is not None and hit.stamp == stamp:
+            return hit
+        lock = self._project_lock(pid)
+        with lock:
+            stamp = self._state_stamp(context, idx_conn)
+            with self._meta_lock:
+                hit = self._snapshots.get(pid)
+            if hit is not None and hit.stamp == stamp:
+                return hit
+            states = submissions = None
+            proposals: dict = {}
+            if context.entry.layout == "split":
+                from expnote.research.workflow import read_state
+
+                states, submissions = read_state(pid, proposals=proposals)
+            snapshot = snapshot_from_index(context, idx_conn, states)
+            entry = _CachedProject(
+                stamp=stamp,
+                snapshot=snapshot,
+                workflow=states,
+                submissions=submissions,
+                proposals=proposals,
+            )
+            with self._meta_lock:
+                self._snapshots[pid] = entry
+            return entry
 
     def ensure_fresh(self, project_id: str, refresh: bool = False) -> None:
         self._refresh(open_project(project_id), force=refresh)
 
+    def _run_refresh_locked(self, context: ProjectContext):
+        return refresh_index(context)
+
     def _refresh(self, context: ProjectContext, force: bool):
         key = context.entry.id
-        with self._lock:
-            due = time.monotonic() - self._last_refresh.get(key, float("-inf"))
+        with self._meta_lock:
+            now = time.monotonic()
+            last = self._last_refresh.get(key)
+            due = now - last if last is not None else float("inf")
             if not force and due < self.refresh_interval:
                 return None
-            stats = refresh_index(context)
-            self._last_refresh[key] = time.monotonic()
-            return stats
+            needs_sync = (
+                force
+                or self.refresh_interval <= 0
+                or last is None
+                or not index_path(context.resolved.index_id).is_file()
+            )
+            if not needs_sync:
+                if key in self._refreshing:
+                    return None
+                self._refreshing.add(key)
+                self._last_refresh[key] = now
+
+        refresh_lock = self._refresh_lock(key)
+        if needs_sync:
+            with refresh_lock:
+                with self._meta_lock:
+                    now = time.monotonic()
+                    last = self._last_refresh.get(key)
+                    due = now - last if last is not None else float("inf")
+                    if not force and last is not None and due < self.refresh_interval:
+                        return None
+                stats = self._run_refresh_locked(context)
+                with self._meta_lock:
+                    self._last_refresh[key] = time.monotonic()
+                return stats
+
+        def _bg_refresh() -> None:
+            try:
+                with refresh_lock:
+                    self._run_refresh_locked(context)
+                    with self._meta_lock:
+                        self._last_refresh[key] = time.monotonic()
+            except Exception:  # noqa: BLE001 - background refresh is best-effort
+                pass
+            finally:
+                with self._meta_lock:
+                    self._refreshing.discard(key)
+
+        threading.Thread(
+            target=_bg_refresh, name=f"expnote-refresh-{key}", daemon=True
+        ).start()
+        return None
 
 
 def _project_summary(entry) -> dict:
@@ -327,6 +549,7 @@ def build_router(service: ResearchService) -> APIRouter:
             data = await run_in_threadpool(
                 templates.write, project_id, action, ident, scope, expected, text
             )
+            service.invalidate(project_id)
             return _ok("templates", data)
         except ResearchError as error:
             return _failure("templates", error)
@@ -357,6 +580,8 @@ def build_router(service: ResearchService) -> APIRouter:
                 expected=_text(body, "expectedPlanHash"),
                 actor="gui",
             )
+            if not dry_run:
+                service.invalidate(project_id)
             return _ok("project storage", result.data)
         except ResearchError as error:
             return _failure("project storage", error)
@@ -394,9 +619,18 @@ def build_router(service: ResearchService) -> APIRouter:
         status: str | None = None,
         legacy: bool | None = None,
         include_archived: bool = False,
+        ids_only: bool = False,
         refresh: bool = False,
     ) -> JSONResponse:
         with service.view(project_id, refresh) as view:
+            if ids_only:
+                rows = [
+                    {"id": str(page.get("id"))}
+                    for page in entities.plan_pages(
+                        view, include_archived=include_archived
+                    )
+                ]
+                return _ok("plans", {"plans": rows}, view, total=len(rows))
             rows = plan_rows(
                 view,
                 status=status,
@@ -1087,6 +1321,8 @@ def build_router(service: ResearchService) -> APIRouter:
                         apply=not dry_run,
                         actor=GUI_ACTOR,
                     )
+                    if not dry_run:
+                        service.invalidate(project_id)
                     return _ok(command, result.data, view, result.warnings)
 
             return await run_in_threadpool(work)
@@ -1556,6 +1792,7 @@ def mount_research(
 def create_research_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     """An app with the research GUI only (no expnote workspace needed)."""
     app = FastAPI(title="expnote research", docs_url=None, redoc_url=None)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.get("/")
     def root() -> RedirectResponse:

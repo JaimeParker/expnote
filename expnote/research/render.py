@@ -463,6 +463,7 @@ class StashMath(Preprocessor):
 
     def run(self, lines):
         self.tokens.clear()
+        self.math_index = 0
         text = "\n".join(lines)
         out, last = [], 0
         for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(text):
@@ -767,6 +768,60 @@ def render_topic_inline(
         InlineParagraph(engine.parser), "inline_paragraph", 100
     )
     return engine.convert(text).removeprefix("<p>").removesuffix("</p>")
+
+
+class TopicRenderer:
+    """Reusable Markdown engines and LinkResolver for Topic payloads."""
+
+    def __init__(self, view: ProjectView):
+        resolver = LinkResolver(view, False)
+        self._block_engine = markdown.Markdown(
+            extensions=[
+                "fenced_code",
+                "sane_lists",
+                "tables",
+                "toc",
+                ObsidianExtension(resolver, False),
+            ],
+            extension_configs={
+                "toc": {"slugify": slugify_unicode, "anchorlink": False},
+                "tables": {"use_align_attribute": True},
+            },
+            output_format="html",
+        )
+        self._block_engine.preprocessors.register(
+            NormalizeTopicLists(self._block_engine), "topic_lists", 24
+        )
+        self._inline_engine = markdown.Markdown(
+            extensions=[ObsidianExtension(resolver, inline=True, allow_links=True)],
+            output_format="html",
+        )
+        self._inline_engine.parser.blockprocessors.register(
+            InlineParagraph(self._inline_engine.parser), "inline_paragraph", 100
+        )
+        self._label_engine = markdown.Markdown(
+            extensions=[ObsidianExtension(resolver, inline=True, allow_links=False)],
+            output_format="html",
+        )
+        self._label_engine.parser.blockprocessors.register(
+            InlineParagraph(self._label_engine.parser), "inline_paragraph", 100
+        )
+
+    def block(self, text: str, *, frontmatter: bool = False) -> str:
+        self._block_engine.reset()
+        return self._block_engine.convert(
+            strip_frontmatter(text) if frontmatter else text
+        )
+
+    def inline(self, text: str) -> str:
+        self._inline_engine.reset()
+        return (
+            self._inline_engine.convert(text).removeprefix("<p>").removesuffix("</p>")
+        )
+
+    def label(self, text: str) -> str:
+        self._label_engine.reset()
+        return self._label_engine.convert(text).removeprefix("<p>").removesuffix("</p>")
 
 
 BREAK_RE = re.compile(r"<br\s*/?>", re.I)

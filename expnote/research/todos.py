@@ -703,20 +703,26 @@ def derived_todos(
     view: ProjectView, include_runs: bool = False
 ) -> tuple[list[dict], list[dict]]:
     """(items, warnings) for the catalogue of the design (section 9.4)."""
-    derive = _Derive(view)
-    items = [
-        *derive.decisions_proposed(),
-        *derive.evidence(),
-        *derive.plans(),
-        *derive.gate_blocked(),
-        *derive.reopen_unmarked(),
-        *derive.open_deviations(),
-        *derive.reviews_due(),
-        *derive.conflict_files(),
-        *derive.unadopted_plan_drafts(),
-    ]
+    base = view.cache.get("derived_todos_base")
+    derive = None
+    if base is None:
+        derive = _Derive(view)
+        base = [
+            *derive.decisions_proposed(),
+            *derive.evidence(),
+            *derive.plans(),
+            *derive.gate_blocked(),
+            *derive.reopen_unmarked(),
+            *derive.open_deviations(),
+            *derive.reviews_due(),
+            *derive.conflict_files(),
+            *derive.unadopted_plan_drafts(),
+        ]
+        view.cache["derived_todos_base"] = base
+    items = list(base)
     warnings: list[dict] = []
     if include_runs:
+        derive = derive or _Derive(view)
         stale, warnings = derive.stale_runs()
         items += stale
     return items, warnings

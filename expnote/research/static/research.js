@@ -24,6 +24,7 @@ async function request(url, options = {}) {
   try {
     response = await fetch(url, { ...options, headers: { Accept: "application/json", ...(options.headers || {}) } });
   } catch (cause) {
+    if (cause?.name === "AbortError") throw cause;
     throw new ApiError({ code: "NETWORK", message: "The server did not answer.", remediation: "Is `expnote web` still running?" }, 0);
   }
   let body = null;
@@ -36,12 +37,12 @@ async function request(url, options = {}) {
   return body;
 }
 
-export async function api(path, params = {}) {
+export async function api(path, params = {}, options = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== null && value !== undefined && value !== "") query.set(key, String(value));
   }
-  return request(`${API}${path}${query.toString() ? `?${query}` : ""}`);
+  return request(`${API}${path}${query.toString() ? `?${query}` : ""}`, options);
 }
 
 // The per-process write token is templated into the page as a <meta>; read it when a write happens.
@@ -66,21 +67,22 @@ const topnav = document.getElementById("topnav");
 const switchBox = document.getElementById("projectSwitch");
 const searchInput = document.getElementById("searchInput");
 let navigation = 0;
+let activeAbort = null;
 
 // ---- routing ------------------------------------------------------------------------------
 
 export { parseHash };
 
 function resolveRoute({ parts, params }) {
-  if (!parts.length) return { page: PAGES.home, ctx: { params } };
+  if (!parts.length) return { kind: "home", page: PAGES.home, ctx: { params } };
   if (parts[0] !== "p" || !parts[1]) return null;
   const project = parts[1];
   const kind = parts[2];
   const arg = parts.slice(3).join("/");
   const ctx = { project, params, arg };
-  if (!kind) return { page: PAGES.project, ctx };
+  if (!kind) return { kind: "project", page: PAGES.project, ctx };
   const page = PAGES[kind];
-  return page ? { page, ctx } : null;
+  return page ? { kind, page, ctx } : null;
 }
 
 function scrollToAnchor(hash) {
@@ -97,17 +99,29 @@ async function refreshPage() {
 nav.refresh = refreshPage;
 
 const laneLoaded = new Set();
+const laneLoading = new Map();
+const NO_LANE_KINDS = new Set(["home", "discussions", "discuss", "discuss-doc"]);
 
-// Plan colours follow the plan list order, so fetch it once per project.
-async function ensureLanes(project) {
-  if (!project || laneLoaded.has(project)) return;
-  try {
-    const body = await api(`/projects/${encodeURIComponent(project)}/plans`, { include_archived: "true" });
-    setLaneOrder(body.data.plans.map((p) => p.id));
-    laneLoaded.add(project);
-  } catch {
-    /* colours fall back to a hash of the plan id */
-  }
+// Plan colours follow the plan list order, so fetch lightweight plan IDs once per project.
+function ensureLanes(project) {
+  if (!project || laneLoaded.has(project)) return Promise.resolve();
+  if (laneLoading.has(project)) return laneLoading.get(project);
+  const pending = api(`/projects/${encodeURIComponent(project)}/plans`, {
+    include_archived: "true",
+    ids_only: "true",
+  })
+    .then((body) => {
+      setLaneOrder(body.data.plans.map((p) => p.id));
+      laneLoaded.add(project);
+    })
+    .catch(() => {
+      /* colours fall back to a hash of the plan id */
+    })
+    .finally(() => {
+      laneLoading.delete(project);
+    });
+  laneLoading.set(project, pending);
+  return pending;
 }
 
 async function show({ silent = false } = {}) {
@@ -124,7 +138,15 @@ async function show({ silent = false } = {}) {
     return;
   }
   const token = ++navigation;
-  if (!silent) nav.view = null;
+  if (!silent) {
+    activeAbort?.abort();
+    nav.view = null;
+  }
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  if (!silent) activeAbort = controller;
+  const pageApi = controller
+    ? (path, params = {}, options = {}) => api(path, params, { signal: controller.signal, ...options })
+    : api;
   const match = resolveRoute(parsed);
   state.project = match && match.ctx.project ? match.ctx.project : state.project;
   updateChrome(parsed);
@@ -138,8 +160,10 @@ async function show({ silent = false } = {}) {
   if (!silent) clear(main).append(skeleton(6));
   main.setAttribute("aria-busy", "true");
   try {
-    await ensureLanes(match.ctx.project);
-    const view = await match.page({ ...match.ctx, state, api, post });
+    if (match.ctx.project && !NO_LANE_KINDS.has(match.kind)) {
+      await ensureLanes(match.ctx.project);
+    }
+    const view = await match.page({ ...match.ctx, state, api: pageApi, post });
     if (token !== navigation) return;
     clear(main).append(view.node);
     nav.view = view;
@@ -154,7 +178,7 @@ async function show({ silent = false } = {}) {
       target?.scrollIntoView();
     }
   } catch (error) {
-    if (token !== navigation) return;
+    if (error?.name === "AbortError" || token !== navigation) return;
     clear(main).append(errorBox(error, () => show()));
     document.title = "Error · expnote research";
   } finally {

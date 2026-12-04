@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import markdown as markdown_lib
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from starlette.middleware.gzip import GZipMiddleware
 
 from expnote.db import (
     append_event,
@@ -54,6 +55,7 @@ def create_app(
     root: Path, state_dir: Path | None = None, *, research: bool = True
 ) -> FastAPI:
     app = FastAPI(title="expnote", docs_url=None, redoc_url=None)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     research_mounted = False
     root = root.resolve()
     state_dir = state_dir.resolve() if state_dir is not None else None

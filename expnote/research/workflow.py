@@ -202,27 +202,35 @@ def virtual_note(context, note, states):
     if kind in TYPES:
         fm.setdefault("status", INITIAL[kind])
     revision = state.get("revision")
-    text = (
-        revision_text(context.entry.id, revision)
-        if revision and kind != "evidence"
-        else note.text
-    )
-    base = parse_note(note.path, note.rel, text)
-    lines = base.body.split("\n")
-    for key, predicate in _predicates(context.profile).items():
-        if kind == "evidence" or key not in state.get("sections", {}):
-            continue
-        replacement = state["sections"][key].split("\n")
-        span = find_section("\n".join(lines), predicate)
-        if span:
-            lines[span[0] : span[1]] = replacement
-        else:
-            lines.extend(["", *replacement])
-    header = base.text[: -len(base.body)] if base.body else base.text
-    text = header + "\n".join(lines)
+    if revision and kind != "evidence":
+        base = parse_note(
+            note.path, note.rel, revision_text(context.entry.id, revision)
+        )
+    else:
+        base = note
+    sections = state.get("sections", {})
+    sections_changed = False
+    if kind != "evidence" and sections:
+        lines = base.body.split("\n")
+        for key, predicate in _predicates(context.profile).items():
+            if key not in sections:
+                continue
+            replacement = sections[key].split("\n")
+            span = find_section("\n".join(lines), predicate)
+            if span:
+                lines[span[0] : span[1]] = replacement
+            else:
+                lines.extend(["", *replacement])
+            sections_changed = True
+        header = base.text[: -len(base.body)] if base.body else base.text
+        text = header + "\n".join(lines)
+    else:
+        text = base.text
     items = [(key, json.dumps(value, ensure_ascii=False)) for key, value in fm.items()]
     if items and base.has_fm:
         text = edit_frontmatter(text, items, frozenset(FIELDS - fm.keys()))
+    elif not sections_changed:
+        return base
     return parse_note(note.path, note.rel, text)
 
 

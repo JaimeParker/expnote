@@ -197,14 +197,33 @@ class ResolvedProject:
     images_dir: Path
     profile_note: Path
     path_note: str | None = None
+    _research_dir_ready: bool = dataclasses.field(
+        default=False, init=False, repr=False, compare=False
+    )
+    _research_dir_cached: Path | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _research_prefix_cached: str | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _discussions_dir_ready: bool = dataclasses.field(
+        default=False, init=False, repr=False, compare=False
+    )
+    _discussions_dir_cached: Path | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def research_dir(self) -> Path | None:
-        if self.entry.layout == "split":
-            from expnote.research.writeback import project_state_dir
+        if not self._research_dir_ready:
+            if self.entry.layout == "split":
+                from expnote.research.writeback import project_state_dir
 
-            return project_state_dir(self.entry.id)
-        return None
+                self._research_dir_cached = project_state_dir(self.entry.id)
+            else:
+                self._research_dir_cached = None
+            self._research_dir_ready = True
+        return self._research_dir_cached
 
     @property
     def index_id(self) -> str:
@@ -222,28 +241,36 @@ class ResolvedProject:
     @property
     def discussions_dir(self) -> Path | None:
         """The configured external discussions root, or None (the default)."""
-        value = self.entry.discussions_dir
-        return Path(value) if value else None
+        if not self._discussions_dir_ready:
+            value = self.entry.discussions_dir
+            self._discussions_dir_cached = Path(value) if value else None
+            self._discussions_dir_ready = True
+        return self._discussions_dir_cached
 
     def logical_path(self, path: Path) -> str:
         external = self.discussions_dir
         if external and path.is_relative_to(external):
             return (DISCUSS_PREFIX / path.relative_to(external)).as_posix()
-        if self.research_dir and path.is_relative_to(self.research_dir):
+        rdir = self.research_dir
+        if rdir and path.is_relative_to(rdir):
             prefix = self.project_dir.relative_to(self.vault_root)
-            return (
-                prefix / ".research" / path.relative_to(self.research_dir)
-            ).as_posix()
+            return (prefix / ".research" / path.relative_to(rdir)).as_posix()
         return path.relative_to(self.vault_root).as_posix()
 
     def physical_path(self, rel: str) -> Path:
         external = self.discussions_dir
-        if external and rel.startswith(DISCUSS_PREFIX.as_posix() + "/"):
-            return external / rel[len(DISCUSS_PREFIX.as_posix()) + 1 :]
-        if self.research_dir:
-            prefix = self.logical_path(self.research_dir) + "/"
+        if external:
+            discuss_prefix = DISCUSS_PREFIX.as_posix() + "/"
+            if rel.startswith(discuss_prefix):
+                return external / rel[len(discuss_prefix) :]
+        rdir = self.research_dir
+        if rdir:
+            prefix = self._research_prefix_cached
+            if prefix is None:
+                prefix = self.logical_path(rdir) + "/"
+                self._research_prefix_cached = prefix
             if rel.startswith(prefix):
-                return self.research_dir / rel[len(prefix) :]
+                return rdir / rel[len(prefix) :]
         return self.vault_root / rel
 
 

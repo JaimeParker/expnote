@@ -3,7 +3,7 @@
 import contextlib
 import json
 import sqlite3
-from functools import cache, partial
+from functools import cache
 
 from fastapi import APIRouter, Request
 
@@ -20,9 +20,8 @@ from expnote.research.discuss_cli import _write
 from expnote.research.errors import ResearchError
 from expnote.research.registry import open_project
 from expnote.research.render import (
+    TopicRenderer,
     render_discussion,
-    render_topic_inline,
-    render_topic_markdown,
 )
 from expnote.research.workflow import revision_text
 from expnote.research.writeback import WriteContext
@@ -390,13 +389,99 @@ def round_payload(store, context, round_id):
     return row
 
 
+def round_summary_payload(store, context, round_id):
+    """Slim summary of one topic for the Discussions list page."""
+    topic = store.get("discussion_topics", round_id)
+    if topic is None:
+        return round_payload(store, context, round_id)
+    docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == round_id]
+    latest_summary_version = next(
+        (d["current_version_seq"] for d in docs if d["doc_kind"] == "summary"),
+        None,
+    )
+    items = [
+        annotation(store, a)
+        for a in store.rows("annotations")
+        if a["topic_id"] == round_id
+    ]
+    published = [a for a in items if a["visibility"] == "published"]
+    live = [
+        a
+        for a in published
+        if a["status"] in ("open", "needs_research", "answered")
+        and a.get("confirmation") != "corrected"
+    ]
+    active = [a for a in live if not a.get("handled_at")]
+    decisions = discussions.rulings(context, round_id, include_all=True, store=store)
+    from expnote.research import discuss_records as records
+
+    flags = records.review_flags(store)
+    decision_views = records.list_decisions(store, topic=round_id, status="all")
+    unconfirmed = review_queue(
+        store, published, decisions, decision_views, round_id, flags
+    )
+    open_round = next(
+        (
+            dict(r)
+            for r in store.rows("discussion_rounds")
+            if r["topic_id"] == round_id and r["status"] == "open"
+        ),
+        None,
+    )
+    return {
+        **topic,
+        "round_id": topic["topic_id"],
+        "open_round": open_round,
+        "latest_summary_version": latest_summary_version,
+        "draft_count": sum(a["visibility"] == "draft" for a in items),
+        "awaiting_agent_count": sum(a["awaiting"] == "agent" for a in active),
+        "awaiting_user_count": sum(a["awaiting"] == "user" for a in active),
+        "unconfirmed_count": len(unconfirmed),
+        "last_ruling_date": max((d["date"] for d in decisions), default=None),
+    }
+
+
 class TopicMarkup:
-    """Attach HTML to Web payloads, reusing rendered text within the request."""
+    """Attach HTML to Web payloads, reusing Markdown engines and rendered text."""
 
     def __init__(self, view):
-        self.block = cache(partial(render_topic_markdown, view=view))
-        self.inline = cache(partial(render_topic_inline, view=view))
-        self.label = cache(partial(render_topic_inline, view=view, allow_links=False))
+        renderer = TopicRenderer(view)
+        shared = view.cache.get("topic_html_cache")
+        if shared is not None:
+            lock, store = shared
+
+            def cached(mode, fn):
+                local = {}
+
+                def run(text, frontmatter=False):
+                    key = (mode, frontmatter, text)
+                    hit = local.get(key)
+                    if hit is not None:
+                        return hit
+                    with lock:
+                        hit = store.get(key)
+                    if hit is None:
+                        hit = (
+                            fn(text, frontmatter=frontmatter)
+                            if mode == "block"
+                            else fn(text)
+                        )
+                        with lock:
+                            if len(store) >= 8192:
+                                store.clear()
+                            store[key] = hit
+                    local[key] = hit
+                    return hit
+
+                return run
+
+            self.block = cached("block", renderer.block)
+            self.inline = cached("inline", renderer.inline)
+            self.label = cached("label", renderer.label)
+        else:
+            self.block = cache(renderer.block)
+            self.inline = cache(renderer.inline)
+            self.label = cache(renderer.label)
 
     @staticmethod
     def fields(row, render, *names, **aliases):
@@ -999,7 +1084,7 @@ def router_for(service):
                 "discussions",
                 {
                     "rounds": [
-                        round_payload(store, context, r["topic_id"])
+                        round_summary_payload(store, context, r["topic_id"])
                         for r in store.rows("discussion_topics")
                     ]
                 },
@@ -1837,6 +1922,7 @@ def router_for(service):
                                 ),
                             }
                         )
+        service.invalidate(project_id)
         return _ok("discussion " + action, result.data, warnings=result.warnings)
 
     def register(path, method, action):

@@ -601,16 +601,29 @@ def _refresh(
         _reresolve_links(conn, resolver, skip=set(parsed))
     run_warnings = _resolve_run_links(conn, context, workspaces)
     stats.warnings += run_warnings
-    conn.execute(
-        "UPDATE notes SET plan_id = CASE WHEN type='plan' THEN entity_id ELSE "
-        "(SELECT p.entity_id FROM notes p WHERE p.type='plan' "
-        "AND p.cstem=notes.plan_link "
-        "LIMIT 1) END"
+    content_changed = (
+        rebuilt
+        or profile_changed
+        or name_set_changed
+        or bool(parsed)
+        or bool(derive_only)
+        or stats.files_changed > 0
     )
+    if content_changed:
+        conn.execute(
+            "UPDATE notes SET plan_id = CASE WHEN type='plan' THEN entity_id ELSE "
+            "(SELECT p.entity_id FROM notes p WHERE p.type='plan' "
+            "AND p.cstem=notes.plan_link "
+            "LIMIT 1) END"
+        )
     derive_ids = set(parsed) | derive_only
     if profile_changed:
         derive_ids |= {r[0] for r in conn.execute("SELECT file_id FROM notes")}
-    _write_derived(conn, context, derive_ids, parsed)
+    if derive_ids:
+        _write_derived(conn, context, derive_ids, parsed)
+    rev = int(_meta_get(conn, "content_rev") or 0)
+    if content_changed or rev == 0:
+        _meta_set(conn, "content_rev", str(rev + 1))
     _meta_set(conn, profile_key, context.profile_sha256)
     _meta_set(conn, "built_at", datetime.now(UTC).replace(microsecond=0).isoformat())
     _meta_set(conn, "pruned_dirs", json.dumps(pruned, ensure_ascii=False))
