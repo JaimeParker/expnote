@@ -139,13 +139,24 @@ brief；``read`` 和 ``respond`` 以 warning 形式给出相同的发现。
 
 打开 Web UI 的 Topic 页面。最上方的 **Latest from the agent（agent 最新进展）**
 展示最新的 brief、此前以来发布的文档，以及现在需要用户处理的事项；较早的 brief
-折叠显示，等待 agent 的事项标为 agent 的工作，绝不计入用户的待办数。在
-**Undecided（待你决定）** 中，对某个决定点 **Ask back（反问）**，文字会作为提问而
+折叠显示，等待 agent 的事项标为 agent 的工作，绝不计入用户的待办数。
+**Undecided（待你决定）** 每个未决决定占一行：编号、一行摘要（没有摘要时为问题的第一行）
+和指向所属文档章节的链接。点开链接即进入该文档，决定卡片位于对应章节标题之后（链接未指明
+章节或找不到该标题时位于文档开头，并有说明）：问题、选项和自由回答都在卡片里，结合文档上下文
+直接回答。未关联文档的决定，其完整卡片折叠在该行下方。对某个决定点 **Ask back（反问）**，文字会作为提问而
 不是回答提交：决定保持未决、等待 agent，agent 的回复显示在该决定的讨论串中。
+**Glossary（术语表）** 显示项目级术语和本主题术语：agent 提议的术语排在前面，每条可
+**Agree（同意）**、**Edit and agree（修改后同意，用你的措辞）** 或 **Reject（拒绝）**；
+已同意的术语折叠在表格中，每条可 **Retire（停用）**。
 在反馈页，**Mark as handled（标记为已处理）**（针对用户自己的一条反馈，或某一轮中仍
 等待 agent 的全部反馈）把用户认为已经处理的事项移出所有等待计数；**Reopen（重新打开）**
 可撤销。**Confirm Queue（确认队列）** 用于确认或纠正 agent
-转述的原话及代用户记录的裁定；**Current Rulings（当前裁定）** 展示有效的方法论决策。
+转述的原话及代用户记录的裁定（**Confirm all** 一次确认整个队列）。
+**Confirmed for you by the agent（agent 代你确认）** 面板含本项目的代为确认开关，默认关闭：
+开启后，agent 记录的带 ``adds`` 说明的条目按这一常设许可由 agent 代用户确认，不进入队列，
+而是按时间倒序列在该面板中（附用户原话和说明），每条可 **Reject（拒绝，效果与在队列中拒绝相同）**、
+**Flag for my review（放回队列）** 或 **Confirm（确认）**。开启时已在队列中的条目保持不变。
+**Current Rulings（当前裁定）** 展示有效的方法论决策。
 **Carried-Forward Open Feedback（延续的未解决反馈）** 保留旧文档、旧版本的待处理内容。
 **Rounds Timeline（轮次时间线）** 展示模式、文档及带来源引用的回复。
 通过 **Find Box（搜索框）** 查找之前的讨论；主题评论和批准无需绑定文档。
@@ -255,4 +266,4 @@ brief；``read`` 和 ``respond`` 以 warning 形式给出相同的发现。
 
 使用 ``expnote discuss map --since-round N --format json|mermaid`` 查看图谱变更。
 通过 ``respond.map`` 添加节点、关联证据并更新自身状态。
-讨论根目录下生成的 ``_expnote/ROADMAP.md`` 包含各主题的图谱，``_expnote/CONSENSUS.md`` 包含当前裁决；主题 Web UI 提供主线图和每轮变更摘要。
+讨论根目录下生成的 ``_expnote/ROADMAP.md`` 包含各主题的图谱，``_expnote/CONSENSUS.md`` 包含当前裁决，``_expnote/GLOSSARY.md`` 包含已同意的术语（先项目级，再按主题）及尚未同意的提议；主题 Web UI 提供主线图和每轮变更摘要。

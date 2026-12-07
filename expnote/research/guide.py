@@ -49,7 +49,11 @@ RESEARCH_GUIDE = {
         "Confirm for the user (discuss review confirm <targets> --authorized-by "
         "'<their words>' --apply) only on the user's explicit instruction, citing "
         "their words; anything you are not sure about stays for the user. "
-        "discuss review flag <target> --adds puts an item in the queue.",
+        "discuss review flag <target> --adds puts an item in the queue. "
+        "Delegated confirmation (discuss review delegate --on|--off "
+        "--authorized-by '<their words>') is switched only by the user; while "
+        "on, items with adds are confirmed for the user instead of queued. "
+        "Pass adds exactly as with it off.",
         "Fix your own wording in place with discuss ruling reword (unreviewed "
         "rulings only, --why required); retire a ruling a later one restates with "
         "discuss ruling supersede OLD --by NEW --authorized-by '<their words>'.",

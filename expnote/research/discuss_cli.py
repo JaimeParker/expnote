@@ -19,7 +19,7 @@ from expnote.research.writeback import WriteContext, write_lock
 
 discuss_app = typer.Typer(
     help="Methodology discussions: topics, rounds, feedback, rulings, decisions, "
-    "roadmap.",
+    "glossary, roadmap.",
     epilog="Documents round: read --json -> publish <paths> --apply -> respond "
     "<file> --apply (with brief:) -> turn check. Terminal round: read --json -> "
     "respond <file> --apply -> turn check. "
@@ -45,6 +45,9 @@ summary_app = typer.Typer(
     help="The round's summary: scaffold, check, template (required sections)."
 )
 diagram_app = typer.Typer(help="Store, list and export algorithm flow diagrams.")
+glossary_app = typer.Typer(
+    help="Terms agreed with the user (agents propose them in respond): list."
+)
 discuss_app.add_typer(round_app, name="round")
 discuss_app.add_typer(topic_app, name="topic")
 discuss_app.add_typer(decision_app, name="decision")
@@ -52,6 +55,7 @@ discuss_app.add_typer(ruling_app, name="ruling")
 discuss_app.add_typer(roadmap_app, name="roadmap")
 discuss_app.add_typer(summary_app, name="summary")
 discuss_app.add_typer(diagram_app, name="diagram")
+discuss_app.add_typer(glossary_app, name="glossary")
 main_app = typer.Typer(
     help="Main decisions: methodology rulings grouped under one short statement "
     "(an agent summary), by roadmap subject."
@@ -1415,11 +1419,14 @@ def light_ack(
             ]
         s.ack(active, chosen, upto_rev=upto)
         answers = []
+        terms = []
         if upto is not None:
+            from expnote.research import glossary
             from expnote.research.discuss_records import ack_answers_upto
 
             answers = ack_answers_upto(s, active, selected, upto)
-        return {"acked": chosen, "ackedDecisions": answers}
+            terms = glossary.ack_upto(s, active, selected, upto)
+        return {"acked": chosen, "ackedDecisions": answers, "ackedTerms": terms}
 
     run_command(
         "discuss ack", as_json, lambda: _write(project, apply, action, topic=topic)
@@ -1437,27 +1444,40 @@ def light_relay(
     adds: str | None = typer.Option(
         None,
         help="What your wording adds beyond the user's quoted words; puts it in "
-        "the user's review queue. Leave out when it only restates them.",
+        "the user's review queue (or, while delegated confirmation is on, "
+        "records it as confirmed for the user). Leave out when it only "
+        "restates them.",
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Apply."),
 ):
     """Record the user's terminal words verbatim (marked relayed)."""
+    from expnote.research.discuss_records import delegated_flags
+
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic, reader=reader)
+        ann = discussions.relay_item(
+            s,
+            selected,
+            discussions.resolve_reader(s, selected, reader),
+            quote,
+            kind,
+            about,
+            model,
+            adds=adds,
+        )
+        review = (
+            None
+            if adds is None
+            else "delegated"
+            if ann["id"] in delegated_flags(s)
+            else "queued"
+        )
         return {
-            "annotation": discussions.relay_item(
-                s,
-                selected,
-                discussions.resolve_reader(s, selected, reader),
-                quote,
-                kind,
-                about,
-                model,
-                adds=adds,
-            ),
-            "needsReview": adds is not None,
+            "annotation": ann,
+            "needsReview": review == "queued",
+            "confirmedForUser": review == "delegated",
             "adds": adds,
         }
 
@@ -1831,7 +1851,9 @@ def _two_store_write(project, apply, action, *, scopes=("research",)):
 @decision_app.command("add")
 def decision_add(
     file: str = typer.Argument(
-        ..., help="YAML: question, options [{label, description, recommended}], link."
+        ...,
+        help="YAML: question, summary, options [{label, description, recommended}], "
+        "link.",
     ),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
     project_level: bool = typer.Option(
@@ -1855,13 +1877,14 @@ def decision_add(
         for entry in entries:
             if not isinstance(entry, dict) or set(entry) - {
                 "question",
+                "summary",
                 "options",
                 "link",
                 "project",
             }:
                 raise ResearchError(
                     "USAGE_BAD_OPTION",
-                    "the file holds decisions: [{question, options, link, "
+                    "the file holds decisions: [{question, summary, options, link, "
                     "project}] (the respond format, without answer)",
                     exit_code=2,
                     remediation="see section (d) of "
@@ -1877,9 +1900,10 @@ def decision_add(
                     question=entry.get("question"),
                     options=entry.get("options"),
                     link=entry.get("link"),
+                    summary=entry.get("summary"),
                 )
             )
-        return {"decisions": out}
+        return {"decisions": out, "_warnings": records.decision_notices(out)}
 
     run_command("discuss decision add", as_json, lambda: _write(project, apply, action))
 
@@ -1912,6 +1936,39 @@ def decision_list(
 
     run_command(
         "discuss decision list",
+        as_json,
+        lambda: _read(project, action),
+        render=_text("markdown") if format == "markdown" else None,
+    )
+
+
+@glossary_app.command("list")
+def glossary_list(
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    project_wide: bool = typer.Option(
+        False, "--project-wide", help="Every topic's terms, not only one topic's."
+    ),
+    all_terms: bool = typer.Option(False, "--all", help="Include retired terms."),
+    format: str = typer.Option("json", help="json or markdown (GLOSSARY.md)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Project-level terms and the topic's: agreed (use them) and proposed."""
+    from expnote.research import glossary
+
+    def action(s, c):
+        if format == "markdown":
+            return {"markdown": glossary.glossary_markdown(s).decode()}
+        selected = None if project_wide else discussions.infer_topic(s, c, topic)
+        return {
+            "topic": selected,
+            "items": glossary.terms(
+                s, selected, project=project_wide, include_retired=all_terms
+            ),
+        }
+
+    run_command(
+        "discuss glossary list",
         as_json,
         lambda: _read(project, action),
         render=_text("markdown") if format == "markdown" else None,
@@ -2754,27 +2811,94 @@ def _review_text(data):
             lines.append(f"    words: {item['quote']}")
         if item.get("adds"):
             lines.append(f"    agent added: {item['adds']}")
+    if data.get("delegated"):
+        return "\n".join(lines) or "nothing was confirmed for the user by an agent"
     return "\n".join(lines) or "nothing awaits the user's review"
 
 
 @review_app.command("list")
 def review_list_cmd(
     topic: str | None = typer.Option(None, help="Only this topic's queue."),
+    delegated: bool = typer.Option(
+        False,
+        "--delegated",
+        help="List instead the items confirmed for the user by an agent under "
+        "the standing permission (delegated confirmation), newest first.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """Items that need the user's review: target, statement, words, adds note."""
-    from expnote.research import discuss_review
+    from expnote.research import discuss_records, discuss_review
+
+    def action(s, c):
+        setting = discuss_records.review_delegation(s)
+        if delegated:
+            queue = discuss_review.review_list(c, s, topic)
+            items = discuss_review.delegated_items(c, s, topic, queue=queue)
+        else:
+            items = discuss_review.review_list(c, s, topic)
+        return {"items": items, "delegated": delegated, "reviewDelegation": setting}
 
     run_command(
         "discuss review list",
         as_json,
-        lambda: _read(
-            project,
-            lambda s, c: {"items": discuss_review.review_list(c, s, topic)},
-        ),
+        lambda: _read(project, action),
         render=_review_text,
     )
+
+
+@review_app.command("delegate")
+def review_delegate_cmd(
+    on: bool | None = typer.Option(
+        None,
+        "--on/--off",
+        help="Turn delegated confirmation on or off for the project.",
+    ),
+    authorized_by: str | None = typer.Option(
+        None,
+        "--authorized-by",
+        help="The user's own words instructing the change (required).",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+):
+    """Turn delegated confirmation on or off, only on the user's instruction.
+
+    While it is on, an item an agent records with `adds` is confirmed for the
+    user under that standing permission instead of entering the review queue;
+    the user sees it on the page and can still reject it. Items already in the
+    queue stay there.
+    """
+    from expnote.research import discuss_review
+
+    def action(s, c):
+        if on is None:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "say --on or --off",
+                exit_code=2,
+                remediation="expnote discuss review delegate --on --authorized-by "
+                "'<the user's words>' --apply",
+            )
+        return discuss_review.delegate(s, on, authorized_by=authorized_by)
+
+    run_command(
+        "discuss review delegate",
+        as_json,
+        lambda: _write(project, apply, action, actor="agent-for-user"),
+        render=_delegation_text,
+    )
+
+
+def _delegation_text(data):
+    setting = data["reviewDelegation"]
+    state = "on" if setting["on"] else "off"
+    text = f"delegated confirmation is {state}"
+    if setting.get("words"):
+        text += f" (the user's words: {setting['words']})"
+    return text + (" [dry run]" if data.get("dryRun") else "")
 
 
 def _targets_file(path):

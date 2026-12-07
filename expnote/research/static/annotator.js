@@ -29,7 +29,7 @@ export function readDocumentText(root) {
   function walk(node) {
     if (node.nodeType === 3) { const start = text.length; text += node.textContent; chunks.push({node, start, end: text.length}); return; }
     if (node.nodeType !== 1) return;
-    if (node.matches('script,style,svg,button,input,textarea,select,[hidden],[aria-hidden="true"]') || ['none','hidden'].includes(globalThis.getComputedStyle?.(node).display) || globalThis.getComputedStyle?.(node).visibility === 'hidden' || globalThis.getComputedStyle?.(node).userSelect === 'none') return;
+    if (node.matches('script,style,svg,button,input,textarea,select,[hidden],[aria-hidden="true"],[data-annotate-skip]') || ['none','hidden'].includes(globalThis.getComputedStyle?.(node).display) || globalThis.getComputedStyle?.(node).visibility === 'hidden' || globalThis.getComputedStyle?.(node).userSelect === 'none') return;
     if (node.matches('.math[data-display]')) { const start = text.length; text += node.dataset.tex ?? node.textContent; chunks.push({node, start, end:text.length, atomic:true}); return; }
     for (const child of node.childNodes) walk(child);
     if (node.matches('p,li,pre,tr,td,th,h1,h2,h3,h4,h5,h6,br')) text += '\n';

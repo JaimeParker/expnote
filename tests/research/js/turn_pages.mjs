@@ -56,7 +56,7 @@ assert.equal(undecided.byClass('count')[0].textContent,String(expect.needs.lengt
 const waiting=undecided.byClass('discuss-decisions-waiting')[0];
 const waitingCard=waiting.byClass('discuss-decision')[0];
 assert.equal(waitingCard.getAttribute('data-turn'),'waiting-for-agent');
-assert.equal(waitingCard.attrs.id,expect.waiting[0]);
+assert.equal(waitingCard.getAttribute('data-decision'),expect.waiting[0]);
 const thread=waitingCard.byClass('discuss-thread')[0];
 assert.equal(thread.getAttribute('data-thread'),expect.waiting[0]);
 assert.equal(thread.byClass('discuss-thread-entry')[0].getAttribute('data-kind'),'ask-back');

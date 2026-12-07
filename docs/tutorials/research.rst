@@ -147,13 +147,30 @@ Review in Discussions
 Open a Topic in the Web UI. **Latest from the agent**, at the top, shows the
 newest brief, the documents published since the previous one and what needs the
 user now; older briefs are folded, and what waits for the agent is listed as the
-agent's, never counted as the user's work. In **Undecided**, **Ask back** on a
+agent's, never counted as the user's work. **Undecided** lists one row per open
+decision: its id, its one-line summary (or the first line of the question) and a
+link to the document section it belongs to. Following the link opens the
+document with the decision's card right after that section's heading (at the top
+of the document, with a note, when the link names no section or the heading is
+gone): the question, the options and a free-text answer, answered there with the
+document's context. A decision linked to no document keeps its card folded under
+its row. **Ask back** on a
 decision sends the text as a question instead of an answer: the decision stays
-open, waits for the agent and shows the agent's reply in its thread. In the
+open, waits for the agent and shows the agent's reply in its thread. **Glossary**
+shows the project's terms and the topic's: terms an agent proposed come first,
+each with **Agree**, **Edit and agree** (your own wording) and **Reject**; agreed
+terms are in a folded table, each with **Retire**. In the
 feedback tab, **Mark as handled** (on one of the user's items, or on all of a
 round's items still waiting for the agent) takes items the user considers done
 out of every waiting count; **Reopen** reverses it. The **Confirm Queue** lets the user confirm or correct
-relayed words and rulings recorded on their behalf. **Current Rulings** shows the
+relayed words and rulings recorded on their behalf (**Confirm all** confirms the
+whole queue). **Confirmed for you by the agent** holds the project's
+delegated-confirmation switch, off by default: while it is on, items an agent
+records with an ``adds`` note are confirmed for the user under that standing
+permission instead of entering the queue, and are listed there, newest first,
+with the user's words and the note, each with **Reject** (as from the queue),
+**Flag for my review** (back to the queue) and **Confirm**. Switching it on
+leaves the items already in the queue where they are. **Current Rulings** shows the
 active methodology decisions. **Carried-Forward Open Feedback** keeps unresolved
 items from earlier documents and versions visible. The **Rounds Timeline** shows
 round modes, documents and replies with source references. Use the **Find Box**
@@ -277,5 +294,6 @@ For the CLI workflow that agents can consult, run ``expnote guide research``.
 Read map changes with ``expnote discuss map --since-round N --format json|mermaid``.
 Use ``respond.map`` to add nodes, link evidence, and update own statuses.
 The discussions root's generated ``_expnote/ROADMAP.md`` contains each topic's map
-and ``_expnote/CONSENSUS.md`` the rulings in force;
+and ``_expnote/CONSENSUS.md`` the rulings in force; ``_expnote/GLOSSARY.md`` the
+agreed terms (project-level, then per topic) and the proposals not yet agreed;
 the topic Web UI offers a Main-Line Map and per-round change summaries.

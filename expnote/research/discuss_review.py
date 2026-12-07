@@ -115,6 +115,7 @@ def pending_card(context, store, target, *, reviewable=None):
     from expnote.research.discuss_web import pending_relays, reviewable_rulings
 
     flags = records.review_flags(store)
+    notes = {**records.delegated_flags(store), **flags}
     settled = {c["target"] for c in store.rows("user_confirmations")}
     if target.startswith("ANN-"):
         ann = store.get("annotations", target)
@@ -132,7 +133,7 @@ def pending_card(context, store, target, *, reviewable=None):
             statement=ann["body"],
             quote=ann["body"],
             needsReview=target in flags,
-            adds=(flags.get(target) or {}).get("adds"),
+            adds=(notes.get(target) or {}).get("adds"),
         )
     if target.startswith("dq:"):
         row = store.get("user_decisions", target[3:])
@@ -149,7 +150,7 @@ def pending_card(context, store, target, *, reviewable=None):
             statement=f"{row['question']} → {answer}",
             quote=row["answer_quote"],
             needsReview=target in flags,
-            adds=(flags.get(target) or {}).get("adds"),
+            adds=(notes.get(target) or {}).get("adds"),
         )
     reviewable = reviewable if reviewable is not None else reviewable_rulings(
         store, context
@@ -206,6 +207,125 @@ def review_list(context, store, topic=None):
                 )
             )
     return items
+
+
+def delegated_items(context, store, topic=None, *, queue=None):
+    """Items confirmed for the user by an agent under the standing permission
+    (delegated confirmation) that the user can still review, newest first.
+
+    Each: target, id, kind, topic, statement, quote, adds, at, and the
+    setting it was recorded under (`authorizedBy`, `setBy`). A ruling stands
+    for the relayed words and the relayed answer it rests on (as in the
+    queue); items the queue already shows are left out (`queue`: its cards).
+    """
+    from expnote.research.discuss_web import reviewable_rulings
+
+    delegated = records.delegated_flags(store)
+    if not delegated:
+        return []
+    settings = {r["number"]: r for r in store.rows("review_delegation")}
+    settled = {c["target"] for c in store.rows("user_confirmations")}
+    reviewable = reviewable_rulings(store, context)
+    queued = set()
+    for card in queue or ():
+        queued.update(
+            x
+            for x in (card["target"], card.get("mergedRelay"), card.get("mergedAnswer"))
+            if x
+        )
+    closes = {
+        r["close_basis"]: r
+        for r in store.rows("discussion_rounds")
+        if r.get("close_basis")
+    }
+    anns = {a["id"]: a for a in store.rows("annotations")}
+    answers = {d["id"]: d for d in store.rows("user_decisions")}
+    items, merged = [], set()
+    for target, flag in delegated.items():
+        item = None
+        if target.startswith("ANN-"):
+            ann = anns.get(target)
+            if (
+                ann is None
+                or ann["origin"] != "relayed"
+                or ann["visibility"] != "published"
+                or ann["confirmation"] != "unconfirmed"
+                or target in settled
+            ):
+                continue
+            close = closes.get(target)
+            item = dict(
+                id=target,
+                kind="round-close" if close else "relayed-words",
+                topic=ann["topic_id"],
+                statement=f"Round #{close['round_no']} was closed on these words"
+                if close
+                else ann["body"],
+                quote=ann["body"],
+            )
+        elif target.startswith("dq:"):
+            row = answers.get(target[3:])
+            if (
+                row is None
+                or row["status"] != "answered"
+                or row["answered_by"] != "relayed"
+                or row["answer_review"] != "unreviewed"
+            ):
+                continue
+            answer = " — ".join(
+                x for x in (row["answer_option"], row["answer_text"]) if x
+            )
+            item = dict(
+                id=row["id"],
+                kind="decision-answer",
+                topic=row["topic_id"] or row.get("raised_topic"),
+                statement=f"{row['question']} → {answer}",
+                quote=row["answer_quote"],
+            )
+        else:
+            card = reviewable.get(target)
+            if card is None or not card["review"].endswith("-delegated"):
+                continue
+            item = dict(
+                id=card["id"],
+                kind="ruling",
+                topic=card.get("topic"),
+                statement=card["decided"],
+                quote=card.get("basisQuote"),
+                mergedRelay=card.get("mergedRelay"),
+                mergedAnswer=card.get("mergedAnswer"),
+            )
+            merged.update(x for x in (item["mergedRelay"], item["mergedAnswer"]) if x)
+        if topic is not None and item["topic"] != topic:
+            continue
+        if target in queued:
+            continue
+        setting = settings.get(flag["delegation"]) or {}
+        items.append(
+            dict(
+                item,
+                target=target,
+                adds=flag["adds"],
+                at=flag["delegated_at"],
+                setBy=setting.get("set_by"),
+                authorizedBy=setting.get("words"),
+            )
+        )
+    items = [i for i in items if i["target"] not in merged]
+    items.sort(key=lambda i: (i["at"], i["target"]), reverse=True)
+    return items
+
+
+def delegate(store, on, *, authorized_by):
+    """Turn delegated confirmation on or off on the user's words."""
+    words = _authorized(
+        authorized_by, "turning delegated confirmation on or off"
+    )
+    return {
+        "reviewDelegation": records.set_review_delegation(
+            store, on, set_by="agent-for-user", words=words, actor=AGENT_FOR_USER
+        )
+    }
 
 
 def confirm(context, store, decisions, refs, *, authorized_by):
@@ -441,17 +561,20 @@ def reword(
         dict(clean, version=row["version"], why=why.strip()),
         actor="agent",
     )
+    flagged = "unchanged"
     if clear_flag:
         records.clear_review(store, ruling["target"], drop=True, actor="agent")
+        flagged = "dropped"
     elif note is not None:
-        records.flag_review(store, ruling["target"], note, by="agent")
+        queued = records.queue_review(store, ruling["target"], note, by="agent")
+        flagged = "set" if queued == "queued" else "confirmed-for-user"
     return dict(
         id=ruling["id"],
         target=ruling["target"],
         version=row["version"],
         previous=before,
         now={k: row[k] for k in ("title", "decided", "reason")},
-        flag="dropped" if clear_flag else "set" if note is not None else "unchanged",
+        flag=flagged,
     )
 
 

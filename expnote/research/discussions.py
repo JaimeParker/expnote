@@ -2066,9 +2066,10 @@ def close_round(store, topic, note="", *, closed_by="user-ui", basis=None):
 
 def round_list(store, topic):
     """Rounds of a topic with mode, notes, who closed them and their documents."""
-    from expnote.research.discuss_records import review_flags
+    from expnote.research.discuss_records import delegated_flags, review_flags
 
     flags = review_flags(store)
+    delegated = delegated_flags(store)
     docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == topic]
     anns = {a["id"]: a for a in store.rows("annotations") if a["topic_id"] == topic}
     decisions = store.rows("user_decisions")
@@ -2090,6 +2091,8 @@ def round_list(store, topic):
                 if basis and basis["confirmation"] == "corrected"
                 else "relayed-unreviewed"
                 if r.get("close_basis") in flags
+                else "relayed-delegated"
+                if r.get("close_basis") in delegated
                 else "relayed"
             )
         out.append(
@@ -2171,10 +2174,16 @@ def parse_author_block(text, path):
 
 def read_items(store, context, topic, reader, include_all=False, since_round=None):
     from expnote.research import discuss_turn as turn
-    from expnote.research.discuss_records import list_decisions, unread_answers
+    from expnote.research import glossary
+    from expnote.research.discuss_records import (
+        list_decisions,
+        review_delegation,
+        unread_answers,
+    )
     from expnote.research.discuss_review import review_list
 
     answered = unread_answers(store, reader, topic)
+    term_changes = glossary.unread_changes(store, reader, topic)
     items = []
     omitted_unread = False
     unread_ids = (
@@ -2273,9 +2282,17 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             for r in rulings(context, topic, store=store)
             if r["needsReview"]
         ],
+        # Delegated confirmation: while on, items written with `adds` are
+        # confirmed for the user and stay out of `unconfirmed`.
+        reviewDelegation=review_delegation(store),
         answeredDecisions=answered,
         openDecisions=[
-            {k: d[k] for k in ("id", "question", "round", "carried", "turn")}
+            {
+                k: d[k]
+                for k in (
+                    "id", "summary", "question", "link", "round", "carried", "turn"
+                )
+            }
             for d in list_decisions(store, topic=topic, status="open")
         ],
         latestBrief=next(
@@ -2285,10 +2302,16 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             ),
             None,
         ),
+        # The terms to use: project-level and this topic's, agreed and proposed.
+        glossary=glossary.terms(store, topic),
+        # The user's glossary actions (agree, reject, retire) not yet acknowledged.
+        glossaryChanges=term_changes,
         cursor=None
         if omitted_unread
         else max(
-            [a["user_rev"] for a in items] + [d["userRev"] for d in answered],
+            [a["user_rev"] for a in items]
+            + [d["userRev"] for d in answered]
+            + [t["userRev"] for t in term_changes],
             default=0,
         ),
     )
@@ -2301,9 +2324,11 @@ def relay_item(
 
     They need the user's review only with `adds`: what the agent's framing of
     the words adds beyond them (for example an `about` the user did not say).
+    While delegated confirmation is on they are confirmed for the user instead
+    (`discuss_records.queue_review`).
     """
     from expnote.db import now_iso
-    from expnote.research.discuss_records import adds_text, flag_review
+    from expnote.research.discuss_records import adds_text, queue_review
 
     if not isinstance(quote, str) or not quote.strip():
         raise ResearchError("USAGE_EMPTY_TEXT", "quote is empty", exit_code=2)
@@ -2350,7 +2375,7 @@ def relay_item(
     store.event("annotation", ann["id"], "relay", None, ann)
     store.ack(reader, [ann["id"]])
     if adds is not None:
-        flag_review(store, ann["id"], adds)
+        queue_review(store, ann["id"], adds)
     return ann
 
 
@@ -2362,17 +2387,45 @@ def _section_regex(section):
     )
 
 
+RULING_REF = re.compile(r"(?:(?:D|DEC)-|#)\d+")
+MAP_REF = re.compile(r"(?:map:)?(N\d+)")
+
+
+def find_document(docs, ref, topic=None):
+    """(document row, section) a reference names, or (None, section).
+
+    `ref` is a document's number (`17`, `17-1`), doc id or file key, with an
+    optional ` §<heading>`; ruling and map-node references name no document.
+    """
+    if not isinstance(ref, str) or RULING_REF.fullmatch(ref) or MAP_REF.fullmatch(ref):
+        return None, None
+    name, _, section = ref.partition(" §")
+    doc = next(
+        (
+            d
+            for d in docs
+            if (topic is None or d["topic_id"] == topic)
+            and (
+                name in seq_names(d) | {d["doc_id"], d["file_key"]}
+                or d["file_key"].endswith("/" + name)
+            )
+        ),
+        None,
+    )
+    return doc, section or None
+
+
 def resolve_ref(store, context, ref, topic=None):
     from expnote.research.decision_store import read_store
 
-    if re.fullmatch(r"(?:(?:D|DEC)-|#)\d+", ref):
+    if RULING_REF.fullmatch(ref):
         with read_store(context.entry.id) as decisions:
             if decisions and decisions.get(int(re.search(r"\d+$", ref)[0])):
                 return None
         raise ResearchError(
             "ADDRESS_NOT_FOUND", "decision reference missing", exit_code=3
         )
-    map_match = re.fullmatch(r"(?:map:)?(N\d+)", ref)
+    map_match = MAP_REF.fullmatch(ref)
     if map_match:
         node_id = map_match[1]
         found = next(
@@ -2389,21 +2442,7 @@ def resolve_ref(store, context, ref, topic=None):
                 "ADDRESS_NOT_FOUND", f"map node reference missing: {ref}", exit_code=3
             )
         return None
-    name, _, section = ref.partition(" §")
-    docs = [
-        d
-        for d in store.rows("discussion_docs")
-        if topic is None or d["topic_id"] == topic
-    ]
-    doc = next(
-        (
-            d
-            for d in docs
-            if name in seq_names(d) | {d["doc_id"], d["file_key"]}
-            or d["file_key"].endswith("/" + name)
-        ),
-        None,
-    )
+    doc, section = find_document(store.rows("discussion_docs"), ref, topic)
     if not doc:
         raise ResearchError(
             "ADDRESS_NOT_FOUND",
@@ -2413,11 +2452,14 @@ def resolve_ref(store, context, ref, topic=None):
             "optionally with ' §<heading number>'",
         )
     text = revision_text(context.entry.id, doc["current_sha256"])
-    if section and not any(
-        re.match(_section_regex(section), line) for line in text.splitlines()
-    ):
+    if section and not section_located(text, section):
         raise ResearchError("ADDRESS_NOT_FOUND", f"section missing: {ref}", exit_code=3)
     return doc
+
+
+def section_located(text, section):
+    """True when a heading of `text` is the section a ` §<heading>` names."""
+    return any(re.match(_section_regex(section), line) for line in text.splitlines())
 
 
 def _memory_image(conn):
@@ -2464,6 +2506,7 @@ RESPOND_KEYS = {
     "cursor",
     "map",
     "roadmap",
+    "glossary",
 }
 RESPOND_FIELDS = {
     "replies": {"to", "body", "status", "refs", "expected_rev"},
@@ -2483,8 +2526,9 @@ RESPOND_FIELDS = {
         "level",
         "decision",
     },
-    "decisions": {"question", "options", "link", "answer", "project"},
+    "decisions": {"question", "summary", "options", "link", "answer", "project"},
     "settle": {"id", "status", "basis", "expected_rev"},
+    "glossary": {"term", "definition", "aliases", "level", "basis", "model"},
 }
 GUIDE = "docs/guides/discussion-agent-guide.md"
 
@@ -2554,8 +2598,12 @@ def _close_basis(store, topic, ident):
 def _respond_apply(store, context, topic, reader, payload, decisions):
     from expnote.research import discuss_records as records
     from expnote.research import discuss_turn as turn
+    from expnote.research import glossary
     from expnote.research.annotation_store import annotation_awaiting
 
+    start_seq = store.conn.execute(
+        "SELECT COALESCE(MAX(seq),0) FROM annotation_events"
+    ).fetchone()[0]
     if not isinstance(payload, dict) or set(payload) - RESPOND_KEYS:
         unknown = (
             sorted(set(payload) - RESPOND_KEYS) if isinstance(payload, dict) else []
@@ -2603,25 +2651,28 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                             "USAGE_EMPTY_TEXT", f"{key}: {field} is empty", exit_code=2
                         )
     relayed_count = len(payload.get("relayed", []))
-    for entry in payload.get("rulings", []) + payload.get("settle", []):
-        basis = entry.get("basis")
-        match = re.fullmatch(r"relayed\[(\d+)\]", basis or "")
-        if match:
-            if int(match[1]) >= relayed_count:
-                raise conflict("relayed basis index missing")
-        elif basis and re.fullmatch(r"DQ-\d+", basis):
-            if entry in payload.get("settle", []):
-                raise conflict("settle basis must be a feedback item")
-            row = store.get("user_decisions", basis)
-            if row["status"] != "answered":
-                raise conflict(f"{basis} is not answered yet")
-        elif basis:
-            authored_basis(
-                store,
-                topic,
-                basis,
-                "a ruling" if entry in payload.get("rulings", []) else "a settle",
-            )
+    purposes = {"rulings": "a ruling", "settle": "a settle", "glossary": "a term"}
+    for key, purpose in purposes.items():
+        for entry in payload.get(key, []):
+            basis = entry.get("basis")
+            if basis is not None and not isinstance(basis, str):
+                raise ResearchError(
+                    "USAGE_BAD_OPTION",
+                    f"{key}: basis is an id such as relayed[0], ANN-0001 or DQ-0001",
+                    exit_code=2,
+                )
+            match = re.fullmatch(r"relayed\[(\d+)\]", basis or "")
+            if match:
+                if int(match[1]) >= relayed_count:
+                    raise conflict("relayed basis index missing")
+            elif basis and re.fullmatch(r"DQ-\d+", basis):
+                if key == "settle":
+                    raise conflict("settle basis must be a feedback item")
+                row = store.get("user_decisions", basis)
+                if row["status"] != "answered":
+                    raise conflict(f"{basis} is not answered yet")
+            elif basis:
+                authored_basis(store, topic, basis, purpose)
     reply_plan = []
     for entry in payload.get("replies", []):
         if "to" not in entry:
@@ -2798,6 +2849,27 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         match = re.fullmatch(r"relayed\[(\d+)\]", value or "")
         return relayed[int(match[1])] if match else store.get("annotations", value)
 
+    def word_basis(basis_ref):
+        """The user's words a ruling or a term rests on: {id, quote, source}."""
+        if re.fullmatch(r"DQ-\d+", basis_ref):
+            row = store.get("user_decisions", basis_ref)
+            answer = " — ".join(
+                x for x in (row["answer_option"], row["answer_text"]) if x
+            )
+            return dict(
+                id=basis_ref,
+                quote=row["answer_quote"] or answer,
+                user_typed=False,
+                source="relayed" if row["answered_by"] == "relayed" else "user-ui",
+            )
+        item = basis_item(basis_ref)
+        return dict(
+            id=item["id"],
+            quote=item["body"],
+            user_typed=False,
+            source=basis_source(item),
+        )
+
     replies = []
     for entry, targets in reply_plan:
         status = entry.get("status", "answered")
@@ -2858,6 +2930,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             basis=basis["id"],
         )
     added_decisions = []
+    added_views = []
     for entry in payload.get("decisions", []):
         project_level = bool(entry.get("project"))
         row = records.add_decision(
@@ -2870,6 +2943,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             options=entry.get("options"),
             link=entry.get("link"),
             asked_via="terminal" if entry.get("answer") else "expnote",
+            summary=entry.get("summary"),
         )
         answer = entry.get("answer")
         if answer is not None:
@@ -2896,6 +2970,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 adds=answer.get("adds"),
             )
         added_decisions.append(row["id"])
+        added_views.append(row)
     subject_aliases = {}
     if payload.get("roadmap") is not None:
         subject_aliases = records.roadmap_apply(store, context, payload["roadmap"])
@@ -2928,26 +3003,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 adds=entry.get("adds"),
             )
         else:
-            basis = None
-            if basis_ref and re.fullmatch(r"DQ-\d+", basis_ref):
-                row = store.get("user_decisions", basis_ref)
-                answer = " — ".join(
-                    x for x in (row["answer_option"], row["answer_text"]) if x
-                )
-                basis = dict(
-                    id=basis_ref,
-                    quote=row["answer_quote"] or answer,
-                    user_typed=False,
-                    source="relayed" if row["answered_by"] == "relayed" else "user-ui",
-                )
-            elif basis_ref:
-                item = basis_item(basis_ref)
-                basis = dict(
-                    id=item["id"],
-                    quote=item["body"],
-                    user_typed=False,
-                    source=basis_source(item),
-                )
+            basis = word_basis(basis_ref) if basis_ref else None
             ruling = records.record_ruling(
                 store,
                 context,
@@ -2982,6 +3038,22 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                 for link in entry.get("map", [])
             ],
         )
+    terms = []
+    brief_model = brief[1] if brief is not None else None
+    for entry in payload.get("glossary", []):
+        terms.append(
+            glossary.propose(
+                store,
+                topic=topic,
+                term=entry.get("term"),
+                definition=entry.get("definition"),
+                aliases=entry.get("aliases"),
+                level=entry.get("level", "topic"),
+                round_no=current["round_no"],
+                proposed_by=entry.get("model") or brief_model or "agent",
+                basis=word_basis(entry["basis"]) if entry.get("basis") else None,
+            )
+        )
     ack = payload.get("ack")
     if ack:
         if ack == "upto":
@@ -2993,6 +3065,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             ]
             store.ack(reader, ids, upto_rev=cursor_val)
             records.ack_answers_upto(store, reader, topic, cursor_val)
+            glossary.ack_upto(store, reader, topic, cursor_val)
         else:
             store.ack(reader, ack, upto_rev=cursor_val)
     closed = None
@@ -3015,7 +3088,8 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
     return with_map_diagnostics(store, context, topic, {
         "_warnings": turn.turn_findings(
             store, context, topic, since_respond=previous_respond
-        ),
+        )
+        + records.decision_notices(added_views),
         "topic": topic,
         "round": current["round_no"],
         "relayed": relayed,
@@ -3026,10 +3100,14 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             "settled": [e["id"] for e in payload.get("settle", [])],
             "decisions": added_decisions,
             "rulings": new_rulings,
+            "glossary": [{"id": t["id"], "status": t["status"]} for t in terms],
             "mapOps": len(payload.get("map", [])),
             "roadmap": bool(payload.get("roadmap")),
             "roundClosed": bool(closed),
             "brief": written_brief["id"] if written_brief else None,
+            # Items recorded with `adds` that delegated confirmation took out of
+            # the user's queue (confirmed for the user by the agent).
+            "confirmedForUser": records.delegated_since(store, start_seq),
         },
         "carriedDecisions": (closed or {}).get("openDecisions", []),
     }, decision_rows=decisions.rows())
@@ -4975,7 +5053,8 @@ def sync_records_export(context, store, *, force=False):
     """Regenerate the project's generated record files, all in `<root>/_expnote/`.
 
     `ROADMAP.md` (lanes, then each topic's map), `CONSENSUS.md`,
-    `DECISIONS.md`, `FEEDBACK.md` (one section per topic), and with an
+    `DECISIONS.md`, `GLOSSARY.md` (once a term exists), `FEEDBACK.md` (one
+    section per topic), and with an
     external root the `.jsonl` store backups. Nothing is generated inside a
     topic folder; files older versions generated there are removed
     (`remove_legacy_topic_exports`). Returns warnings for files that could not
@@ -5014,6 +5093,17 @@ def sync_records_export(context, store, *, force=False):
                 lambda: project_feedback_markdown(store),
                 "feedback_export_sha256",
                 "discussion-feedback",
+            )
+        )
+    if store.rows("glossary_terms") or store.meta_get("glossary_export_sha256"):
+        from expnote.research.glossary import glossary_markdown
+
+        outputs.append(
+            (
+                root / "_expnote" / "GLOSSARY.md",
+                lambda: glossary_markdown(store),
+                "glossary_export_sha256",
+                "glossary-export",
             )
         )
     if diagram_list(store) or store.meta_get("diagrams_export_sha256"):

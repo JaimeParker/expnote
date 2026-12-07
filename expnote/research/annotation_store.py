@@ -240,7 +240,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -695,6 +695,9 @@ TABLES = (
     "decision_thread",
     "discussion_briefs",
     "discussion_diagrams",
+    "glossary_terms",
+    "glossary_cursors",
+    "review_delegation",
 )
 KEYS = dict(
     zip(
@@ -725,6 +728,9 @@ KEYS = dict(
             "number",
             "number",
             "diagram_id",
+            "id",
+            "reader_id",
+            "number",
         ),
         strict=True,
     )
@@ -1045,6 +1051,7 @@ class AnnotationStore:
         _migrate_v8_to_v9(store, record_event=False)
         _migrate_v9_to_v10(store, record_event=False)
         _migrate_v10_to_v11(store, record_event=False)
+        _migrate_v11_to_v12(store, record_event=False)
         return store
 
     @classmethod
@@ -1070,6 +1077,7 @@ class AnnotationStore:
             _migrate_v8_to_v9(store, record_event=False)
             _migrate_v9_to_v10(store, record_event=False)
             _migrate_v10_to_v11(store, record_event=False)
+            _migrate_v11_to_v12(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -2471,6 +2479,90 @@ def _migrate_v10_to_v11(store, *, record_event=True):
             )
 
 
+# Added by the v11 -> v12 step. `user_decisions.summary`: one line naming the
+# decision, listed in the Undecided panel (NULL for decisions written before).
+# `glossary_terms`: the terms of a project (`topic_id` NULL) or of a topic,
+# `TERM-n`. An agent proposes (`proposed`); a term is `agreed` by the user in
+# the Web UI (`agreed_by='user'`) or on the user's words cited as basis
+# (`agreed_by` = the basis source, `basis_id`/`basis_quote` hold them);
+# `retired` ends it. One live (not retired) entry per term per scope, compared
+# case-insensitively (`term_key`). `glossary_cursors`: what each reader has
+# acknowledged of the user's glossary actions (`user_rev`).
+# `review_delegation`: the project's delegated-confirmation setting, one row per
+# change (the latest row holds; no row is off). Set by the user in the Web UI
+# (`set_by='user-ui'`) or by an agent on the user's words (`agent-for-user`,
+# `words` holds them). While it is on, an item that would enter the user's
+# review queue is recorded in `review_flags` with `needs_review=0`,
+# `delegated_at` and `delegation` (the setting row): confirmed for the user by
+# the agent under the standing permission, kept with its `adds` note.
+V12_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS glossary_terms(number INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    topic_id TEXT,
+    term TEXT NOT NULL CHECK(length(trim(term))>0),
+    term_key TEXT NOT NULL,
+    definition TEXT NOT NULL CHECK(length(trim(definition))>0),
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'proposed'
+        CHECK(status IN ('proposed','agreed','retired')),
+    proposed_by TEXT NOT NULL,
+    agreed_by TEXT CHECK(agreed_by IS NULL OR agreed_by IN
+        ('user','relayed','user-comment','user-ui')),
+    basis_id TEXT,
+    basis_quote TEXT,
+    retired_reason TEXT,
+    round_no INTEGER,
+    user_rev INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    agreed_at TEXT,
+    retired_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    CHECK(status!='agreed' OR (agreed_by IS NOT NULL AND
+        (agreed_by='user' OR basis_id IS NOT NULL))))""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS glossary_live_term
+    ON glossary_terms(COALESCE(topic_id, ''), term_key) WHERE status!='retired'""",
+    """CREATE TABLE IF NOT EXISTS glossary_cursors(reader_id TEXT NOT NULL,
+    term_id TEXT NOT NULL,
+    acked_rev INTEGER NOT NULL,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY(reader_id, term_id))""",
+    """CREATE TABLE IF NOT EXISTS review_delegation(number INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    set_by TEXT NOT NULL CHECK(set_by IN ('user-ui','agent-for-user')),
+    words TEXT,
+    at TEXT NOT NULL,
+    CHECK(set_by='user-ui' OR length(trim(COALESCE(words,'')))>0))""",
+)
+V12_COLUMNS = (
+    ("review_flags", "delegated_at", "TEXT"),
+    ("review_flags", "delegation", "INTEGER"),
+)
+
+
+def _migrate_v11_to_v12(store, *, record_event=True):
+    """Additive and idempotent: a decision summary column, the glossary tables,
+    the delegated-confirmation setting and its two `review_flags` columns."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if "summary" not in _columns(conn, "user_decisions"):
+            conn.execute("ALTER TABLE user_decisions ADD COLUMN summary TEXT")
+        for statement in V12_STATEMENTS:
+            conn.execute(statement)
+        for table, column, declaration in V12_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        store.meta_set("schema_version", "12")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 11},
+                {"schema_version": 12},
+            )
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2488,4 +2580,5 @@ MIGRATIONS = {
     8: _migrate_v8_to_v9,
     9: _migrate_v9_to_v10,
     10: _migrate_v10_to_v11,
+    11: _migrate_v11_to_v12,
 }

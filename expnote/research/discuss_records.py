@@ -44,6 +44,10 @@ REVIEW_LABELS = {
     "proposed": "proposed by agent, not in force",
     "corrected": "relayed by agent, corrected by the user",
     "rejected": "relayed by agent, rejected by the user",
+    "relayed-delegated": "relayed by agent, confirmed for you by the agent under "
+    "your standing permission",
+    "comment-delegated": "worded by agent from your comment, confirmed for you by "
+    "the agent under your standing permission",
 }
 
 
@@ -114,18 +118,23 @@ def adds_text(adds):
     return " ".join(adds.split())
 
 
-def flag_review(store, target, adds, *, by="cli"):
-    """Mark `target` as needing the user's review; set or replace its note."""
+def flag_review(store, target, adds, *, by="cli", actor=None):
+    """Mark `target` as needing the user's review; set or replace its note.
+
+    An item confirmed for the user under the standing permission goes back to
+    the queue (its delegation mark is cleared).
+    """
     at = _now()
     before = store.conn.execute(
         "SELECT * FROM review_flags WHERE target=?", (target,)
     ).fetchone()
     store.conn.execute(
         "INSERT INTO review_flags(target, needs_review, adds, flagged_at, "
-        "flagged_by, cleared_at) VALUES(?,1,?,?,?,NULL) ON CONFLICT(target) DO "
+        "flagged_by, cleared_at, delegated_at, delegation) "
+        "VALUES(?,1,?,?,?,NULL,NULL,NULL) ON CONFLICT(target) DO "
         "UPDATE SET needs_review=1, adds=excluded.adds, "
         "flagged_at=excluded.flagged_at, flagged_by=excluded.flagged_by, "
-        "cleared_at=NULL",
+        "cleared_at=NULL, delegated_at=NULL, delegation=NULL",
         (target, adds, at, by),
     )
     store.event(
@@ -134,11 +143,136 @@ def flag_review(store, target, adds, *, by="cli"):
         "flag",
         dict(before) if before else None,
         {"needs_review": 1, "adds": adds},
+        actor=actor,
     )
 
 
+# ---------------------------------------------------------------- delegated review
+
+
+def review_delegation(store):
+    """The project's delegated-confirmation setting (off when never set).
+
+    {on, number, setBy, words, at}: `setBy` is `user-ui` (the Web UI) or
+    `agent-for-user` (an agent on the user's words, `words`).
+    """
+    row = store.conn.execute(
+        "SELECT * FROM review_delegation ORDER BY number DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return dict(on=False, number=None, setBy=None, words=None, at=None)
+    return dict(
+        on=bool(row["enabled"]),
+        number=row["number"],
+        setBy=row["set_by"],
+        words=row["words"],
+        at=row["at"],
+    )
+
+
+def set_review_delegation(store, on, *, set_by, words=None, actor=None):
+    """Turn delegated confirmation on or off; the user's act.
+
+    `set_by='user-ui'` from the Web UI, or `agent-for-user` with the user's
+    words. Turning it on settles nothing already in the queue.
+    """
+    if not isinstance(on, bool):
+        raise _bad("on must be true or false")
+    if set_by not in ("user-ui", "agent-for-user"):
+        raise _bad("set_by is user-ui or agent-for-user")
+    words = words.strip() if isinstance(words, str) and words.strip() else None
+    if set_by == "agent-for-user" and words is None:
+        raise ResearchError(
+            "USER_ONLY",
+            "turning delegated confirmation on or off is the user's decision",
+            exit_code=7,
+            remediation="pass --authorized-by with the user's own words "
+            "instructing it; without them the user switches it in the Web UI",
+        )
+    before = review_delegation(store)
+    at = _now()
+    store.conn.execute(
+        "INSERT INTO review_delegation(enabled, set_by, words, at) VALUES(?,?,?,?)",
+        (int(on), set_by, words, at),
+    )
+    after = review_delegation(store)
+    store.event(
+        "review-delegation",
+        "project",
+        "on" if on else "off",
+        before,
+        after,
+        actor=actor,
+    )
+    return after
+
+
+def queue_review(store, target, adds, *, by="cli"):
+    """Put `target` in the user's review queue with its `adds` note.
+
+    While delegated confirmation is on, the item is instead recorded as
+    confirmed for the user by the agent under the standing permission: kept
+    with its note, out of the queue, listed apart (`delegated_items`), and the
+    user can still reject it or put it back in the queue. An item already in
+    the queue stays there (its note is replaced). Returns `queued` or
+    `delegated`.
+    """
+    setting = review_delegation(store)
+    before = store.conn.execute(
+        "SELECT * FROM review_flags WHERE target=?", (target,)
+    ).fetchone()
+    if not setting["on"] or (before is not None and before["needs_review"]):
+        flag_review(store, target, adds, by=by)
+        return "queued"
+    at = _now()
+    store.conn.execute(
+        "INSERT INTO review_flags(target, needs_review, adds, flagged_at, "
+        "flagged_by, cleared_at, delegated_at, delegation) "
+        "VALUES(?,0,?,?,?,NULL,?,?) ON CONFLICT(target) DO "
+        "UPDATE SET needs_review=0, adds=excluded.adds, "
+        "flagged_at=excluded.flagged_at, flagged_by=excluded.flagged_by, "
+        "cleared_at=NULL, delegated_at=excluded.delegated_at, "
+        "delegation=excluded.delegation",
+        (target, adds, at, by, at, setting["number"]),
+    )
+    store.event(
+        "review-flag",
+        target,
+        "delegate",
+        dict(before) if before else None,
+        {"needs_review": 0, "adds": adds, "delegation": setting["number"]},
+    )
+    return "delegated"
+
+
+def delegated_flags(store):
+    """{target: row} of items confirmed for the user under the standing
+    permission and not put back in the queue since."""
+    return {
+        r["target"]: r
+        for r in store.rows("review_flags")
+        if not r["needs_review"] and r.get("delegated_at")
+    }
+
+
+def delegated_since(store, seq):
+    """Targets delegated by events after event number `seq`, in order."""
+    return [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT entity_id FROM annotation_events WHERE seq>? AND "
+            "entity_type='review-flag' AND action='delegate' ORDER BY seq",
+            (seq,),
+        )
+    ]
+
+
 def clear_review(store, target, *, drop=False, actor=None):
-    """The need for review is met (or dropped with its note when `drop`)."""
+    """The need for review is met (or dropped with its note when `drop`).
+
+    An item confirmed for the user under the standing permission
+    (`needs_review=0`) is left as it is.
+    """
     row = store.conn.execute(
         "SELECT * FROM review_flags WHERE target=?", (target,)
     ).fetchone()
@@ -147,8 +281,11 @@ def clear_review(store, target, *, drop=False, actor=None):
     if drop:
         store.conn.execute("DELETE FROM review_flags WHERE target=?", (target,))
     elif row["needs_review"]:
+        # A reviewed item is not one confirmed under the standing permission,
+        # whatever mark an earlier writer left on the row.
         store.conn.execute(
-            "UPDATE review_flags SET needs_review=0, cleared_at=? WHERE target=?",
+            "UPDATE review_flags SET needs_review=0, cleared_at=?, "
+            "delegated_at=NULL, delegation=NULL WHERE target=?",
             (_now(), target),
         )
     else:
@@ -168,12 +305,14 @@ def confirmations(store):
     return {c["target"]: c for c in store.rows("user_confirmations")}
 
 
-def review_state(row, meta, confirmed, flagged=None):
+def review_state(row, meta, confirmed, flagged=None, delegated=()):
     """The review state of a ruling.
 
     `flagged`: targets that need the user's review; an agent-worded ruling not
-    yet reviewed is `<kind>-unreviewed` when flagged, else `<kind>` (in force,
-    not queued). None treats every such ruling as flagged.
+    yet reviewed is `<kind>-unreviewed` when flagged, `<kind>-delegated` when
+    in `delegated` (confirmed for the user under the standing permission),
+    else `<kind>` (in force, not queued). None treats every such ruling as
+    flagged.
     """
     if row["status"] == "proposed":
         return "proposed"
@@ -195,6 +334,8 @@ def review_state(row, meta, confirmed, flagged=None):
             return f"{kind}-reviewed"
         if flagged is None or target in flagged:
             return f"{kind}-unreviewed"
+        if target in delegated:
+            return f"{kind}-delegated"
         return kind
     if row.get("confirmed_by") == "user":
         return f"{kind}-reviewed"
@@ -209,8 +350,14 @@ def agent_worded(review):
 
 
 def awaiting_user(review):
-    """Agent-worded and not yet confirmed, corrected or rejected by the user."""
-    return review in ("relayed", "comment") or review.endswith("-unreviewed")
+    """Agent-worded and not yet confirmed, corrected or rejected by the user.
+
+    A ruling confirmed for the user under the standing permission counts: the
+    user can still review it.
+    """
+    return review in ("relayed", "comment") or review.endswith(
+        ("-unreviewed", "-delegated")
+    )
 
 
 def _basis(row, meta):
@@ -291,11 +438,12 @@ def ruling_rows(context, store, topic=None, *, include_all=False, project=False)
     meta = _meta(store)
     confirmed = _confirmed_targets(store)
     flags = review_flags(store)
+    delegated = delegated_flags(store)
     confirms = confirmations(store)
     by_number = {(r.get("scope", "research"), r["number"]): r for r in rows}
     reviews = {
         decision_target(r): review_state(
-            r, meta.get(decision_target(r)), confirmed, flags
+            r, meta.get(decision_target(r)), confirmed, flags, delegated
         )
         for r in rows
     }
@@ -419,7 +567,11 @@ def ruling_rows(context, store, topic=None, *, include_all=False, project=False)
                 needsReview=bool(
                     awaiting_user(review) and in_force and target in flags
                 ),
-                adds=flags[target]["adds"] if target in flags else None,
+                adds=flags[target]["adds"]
+                if target in flags
+                else delegated[target]["adds"]
+                if target in delegated
+                else None,
                 reviewedBy=(confirms.get(target) or {}).get("confirmed_by"),
                 reviewAuthorization=(confirms.get(target) or {}).get(
                     "authorization"
@@ -578,14 +730,21 @@ def record_ruling(
         ),
     )
     store.event("ruling", f"decision:{scope}:{number}", "record", None, record)
-    if basis and not basis.get("user_typed") and (adds or overrides_user):
-        flag_review(store, f"decision:{scope}:{number}", adds, by=actor)
-    flagged = bool(basis and not basis.get("user_typed") and (adds or overrides_user))
+    review = None
+    if basis and not basis.get("user_typed"):
+        target = f"decision:{scope}:{number}"
+        if overrides_user:
+            # Replacing a ruling the user typed always waits for the user.
+            flag_review(store, target, adds, by=actor)
+            review = "queued"
+        elif adds:
+            review = queue_review(store, target, adds, by=actor)
     return dict(
         row,
         scope=scope,
         target=f"decision:{scope}:{number}",
-        needsReview=flagged,
+        needsReview=review == "queued",
+        confirmedForUser=review == "delegated",
         adds=adds,
     )
 
@@ -663,6 +822,28 @@ def _validate_options(options):
     return out
 
 
+SUMMARY_LIMIT = 120
+
+
+def decision_summary(summary):
+    """The one-line summary of a decision, whitespace collapsed; None when absent."""
+    if summary is None:
+        return None
+    if not isinstance(summary, str) or not summary.strip():
+        raise _bad(
+            "decision summary is empty",
+            "give one line naming the decision, or leave summary out",
+            code="USAGE_EMPTY_TEXT",
+        )
+    line = " ".join(summary.split())
+    if len(line) > SUMMARY_LIMIT:
+        raise _bad(
+            f"decision summary is {len(line)} characters; at most {SUMMARY_LIMIT}",
+            "keep the summary to one short line; the question holds the detail",
+        )
+    return line
+
+
 def add_decision(
     store,
     context,
@@ -675,12 +856,14 @@ def add_decision(
     asked_via="expnote",
     created_by="agent",
     raised_topic=None,
+    summary=None,
 ):
     from expnote.research import discussions
 
     if not isinstance(question, str) or not question.strip():
         raise _bad("decision question is empty", code="USAGE_EMPTY_TEXT")
     clean = _validate_options(options)
+    summary = decision_summary(summary)
     if link is not None:
         if not isinstance(link, str) or not link.strip():
             raise _bad("decision link must be a reference such as '17 §2'")
@@ -699,6 +882,7 @@ def add_decision(
         topic_id=topic,
         round_no=round_no,
         question=question.strip(),
+        summary=summary,
         options_json=json.dumps(clean, ensure_ascii=False),
         link=link,
         asked_via=asked_via,
@@ -711,6 +895,41 @@ def add_decision(
     store.insert("user_decisions", row)
     store.event("decision-request", row["id"], "add", None, row)
     return decision_view(store, store.get("user_decisions", row["id"]))
+
+
+def decision_notices(views):
+    """Warnings (not errors) for open decisions the Undecided panel shows
+    poorly: no summary (the panel falls back to the question's first line), or
+    no link to a document section (the card cannot be shown beside its
+    context and is answered from the panel)."""
+    views = [d for d in views if d["status"] == "open"]
+    out = []
+    unsummarised = [d["id"] for d in views if not d.get("summary")]
+    if unsummarised:
+        out.append(
+            dict(
+                code="DECISION_WITHOUT_SUMMARY",
+                message="decision(s) without a summary; the Undecided panel shows "
+                "the first line of the question: " + ", ".join(unsummarised),
+                remediation="give each decision summary: <one line, at most "
+                f"{SUMMARY_LIMIT} characters>",
+                items=unsummarised,
+            )
+        )
+    unlinked = [d["id"] for d in views if not d.get("linkTarget")]
+    if unlinked:
+        out.append(
+            dict(
+                code="DECISION_WITHOUT_DOCUMENT_LINK",
+                message="decision(s) not linked to a document section; the user "
+                "reads and answers them in the Undecided panel without the "
+                "document's context: " + ", ".join(unlinked),
+                remediation="link each decision to the section that explains it: "
+                "link: \"<NN> §<heading>\"",
+                items=unlinked,
+            )
+        )
+    return out
 
 
 def _option_label(row, option):
@@ -786,7 +1005,7 @@ def answer_decision(
     new = store.get("user_decisions", ident)
     store.event("decision-request", ident, "answer", row, new, actor=actor)
     if adds is not None:
-        flag_review(store, f"dq:{ident}", adds, by=actor)
+        queue_review(store, f"dq:{ident}", adds, by=actor)
     if by == "relayed" and reader:
         ack_decisions(store, reader, [ident])
     return decision_view(store, new)
@@ -855,14 +1074,42 @@ def review_decision_answer(
     return new
 
 
-def decision_view(store, row, rounds=None, flags=None, threads=None):
+def link_target(docs, row):
+    """The document a decision's `link` names: {docId, label, title, section},
+    or None when the link is absent or names no document (a ruling or a map
+    node). The link is looked up in the decision's topic, or the topic it was
+    raised in for a project-wide decision."""
+    from expnote.research.discussions import find_document, seq_label
+
+    if not row.get("link"):
+        return None
+    doc, section = find_document(
+        docs, row["link"], row["topic_id"] or row.get("raised_topic")
+    )
+    if doc is None:
+        return None
+    return dict(
+        docId=doc["doc_id"],
+        topic=doc["topic_id"],
+        label=seq_label(doc),
+        title=doc["title"],
+        section=section,
+    )
+
+
+def decision_view(
+    store, row, rounds=None, flags=None, threads=None, docs=None, delegated=None
+):
     from expnote.research import discuss_turn
 
     rounds = rounds if rounds is not None else store.rows("discussion_rounds")
+    docs = docs if docs is not None else store.rows("discussion_docs")
     flags = flags if flags is not None else review_flags(store)
+    delegated = delegated if delegated is not None else delegated_flags(store)
     threads = threads if threads is not None else discuss_turn.thread_index(store)
     thread = threads.get(row["id"], [])
     flag = flags.get(f"dq:{row['id']}")
+    standing = delegated.get(f"dq:{row['id']}")
     raised = row.get("raised_topic") or row["topic_id"]
     round_row = next(
         (
@@ -881,6 +1128,8 @@ def decision_view(store, row, rounds=None, flags=None, threads=None):
             if row["answer_review"] == "reviewed"
             else "relayed-unreviewed"
             if flag
+            else "relayed-delegated"
+            if standing
             else "relayed"
         )
     return dict(
@@ -893,9 +1142,13 @@ def decision_view(store, row, rounds=None, flags=None, threads=None):
             row["status"] == "open" and round_row and round_row["status"] == "closed"
         ),
         question=row["question"],
+        # One line naming the decision (None for decisions written without one).
+        summary=row.get("summary"),
         options=json.loads(row["options_json"]),
         freeText=True,
         link=row["link"],
+        # The document section the link names, where the page shows the card.
+        linkTarget=link_target(docs, row),
         askedVia=row["asked_via"],
         status=row["status"],
         answer=None
@@ -908,7 +1161,7 @@ def decision_view(store, row, rounds=None, flags=None, threads=None):
             review=review,
             reviewLabel=REVIEW_LABELS.get(review, review),
             needsReview=review == "relayed-unreviewed",
-            adds=flag["adds"] if flag else None,
+            adds=(flag or standing or {}).get("adds"),
             at=row["answered_at"],
             round=row["answered_round"],
         ),
@@ -934,7 +1187,9 @@ def list_decisions(store, *, topic=None, project=False, round_no=None, status=No
 
     rounds = store.rows("discussion_rounds")
     flags = review_flags(store)
+    delegated = delegated_flags(store)
     threads = thread_index(store)
+    docs = store.rows("discussion_docs")
     out = []
     for row in store.rows("user_decisions"):
         if not project and row["topic_id"] not in (topic, None):
@@ -943,7 +1198,9 @@ def list_decisions(store, *, topic=None, project=False, round_no=None, status=No
             continue
         if status and status != "all" and row["status"] != status:
             continue
-        out.append(decision_view(store, row, rounds, flags, threads))
+        out.append(
+            decision_view(store, row, rounds, flags, threads, docs, delegated)
+        )
     out.sort(key=lambda d: (d["raisedIn"] or "", d["round"] or 0, d["id"]))
     return out
 
@@ -971,8 +1228,9 @@ def unread_answers(store, reader, topic):
 
     rounds = store.rows("discussion_rounds")
     threads = thread_index(store)
+    docs = store.rows("discussion_docs")
     return [
-        decision_view(store, row, rounds, threads=threads)
+        decision_view(store, row, rounds, threads=threads, docs=docs)
         for row in store.rows("user_decisions")
         if row["topic_id"] in (topic, None)
         and row["user_rev"] > cursors.get(row["id"], 0)
@@ -1228,7 +1486,8 @@ def decisions_markdown(store, topic=None):
         f"# {title}",
         "",
         "Generated by expnote; answer open decisions in the Web UI (Discussions → "
-        "topic → Undecided) or tell the agent in the terminal.",
+        "topic → Undecided, then the document the decision links to) or tell the "
+        "agent in the terminal.",
         "",
     ]
     for status, heading in (
@@ -1246,6 +1505,8 @@ def decisions_markdown(store, topic=None):
                 where += ", carried forward (its round is closed)"
             scope = f"topic {d['topic']}" if d["topic"] else "project-wide"
             lines += [f"### {d['id']} · {d['question']}", "", f"- {scope}, {where}"]
+            if d.get("summary"):
+                lines.append(f"- Summary: {d['summary']}")
             if d.get("turn"):
                 lines.append(
                     "- Waiting for the agent (your question is unanswered)"

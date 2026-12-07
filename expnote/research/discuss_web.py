@@ -270,6 +270,14 @@ def round_payload(store, context, round_id):
     row["unconfirmed"] = review_queue(
         store, published, decisions, row["decisions"], round_id, flags
     )
+    from expnote.research import discuss_review
+
+    # Delegated confirmation: the project setting, and this topic's items an
+    # agent confirmed for the user under it (newest first, still reviewable).
+    row["review_delegation"] = records.review_delegation(store)
+    row["delegated"] = discuss_review.delegated_items(
+        context, store, round_id, queue=row["unconfirmed"]
+    )
     from expnote.research import main_decisions
 
     row["main_decisions"] = main_decisions.view(
@@ -351,6 +359,10 @@ def round_payload(store, context, round_id):
     row["map"] = discussions.map_read(store, context, round_id)
     row["map_diff"] = row["map"]["changes"]
     row["diagrams"] = discussions.diagram_list(store, round_id)
+    from expnote.research import glossary
+
+    # Project-level terms and this topic's, proposed and agreed.
+    row["glossary"] = glossary.terms(store, round_id)
     topic_doc_ids = {d["doc_id"] for d in row["docs"]}
     all_versions = [
         v for v in store.rows("doc_versions") if v["doc_id"] in topic_doc_ids
@@ -504,6 +516,7 @@ class TopicMarkup:
 
     def decision(self, row):
         self.fields(row, self.block, "question")
+        self.fields(row, self.inline, "summary")
         self.answer(row.get("answer"))
         for option in row["options"]:
             self.fields(option, self.label, "label", "description")
@@ -585,6 +598,11 @@ class TopicMarkup:
                 self.ruling(ruling)
         for item in row["round_list"]:
             self.fields(item, self.block, "openNote", "closeNote")
+        for item in row.get("glossary", []):
+            self.fields(item, self.label, "term")
+            self.fields(item, self.inline, "definition")
+        for item in row.get("delegated", []):
+            self.fields(item, self.block, "statement", agentAddedHtml="adds")
         for approval in row["approvals"]:
             self.fields(approval, self.block, "summary")
         self.map(row["map"])
@@ -592,6 +610,34 @@ class TopicMarkup:
             self.fields(lane, self.label, "title")
         for node in row["roadmap"]["nodes"]:
             self.fields(node, self.block, "statement", nextStepHtml="needsNext")
+
+
+def linked_decisions(store, doc_id, text):
+    """Open and answered decisions whose link names document `doc_id`.
+
+    Each carries `linkSection` (the heading the link names, or None) and
+    `sectionFound` (whether `text` has that heading); the page shows a card at
+    the top of the document when the section is absent or not found.
+    """
+    from expnote.research import discuss_records as records
+
+    out = []
+    for d in records.list_decisions(store, project=True, status="all"):
+        target = d.get("linkTarget")
+        if d["status"] not in ("open", "answered") or not target:
+            continue
+        if target["docId"] != doc_id:
+            continue
+        section = target["section"]
+        out.append(
+            dict(
+                d,
+                linkSection=section,
+                sectionFound=bool(section)
+                and discussions.section_located(text, section),
+            )
+        )
+    return out
 
 
 def methodology_home(project_id):
@@ -1275,11 +1321,14 @@ def router_for(service):
                 and b["version_seq"] == seq
                 and b["status"] == "draft"
             ]
+            linked = linked_decisions(store, doc_id, text)
             with service.view(project_id) as view:
                 rendered = render_discussion(text, view, store)
                 markup = TopicMarkup(view)
                 for item in anns + carried:
                     markup.annotation(item)
+                for item in linked:
+                    markup.decision(item)
                 for item in [doc, *topic_docs.values()]:
                     markup.fields(item, markup.label, "title")
             return _ok(
@@ -1305,6 +1354,9 @@ def router_for(service):
                     "annotations": anns,
                     "activeDraftBatch": batches[0] if batches else None,
                     "carriedOpen": carried,
+                    # Decisions whose link names this document: shown and
+                    # answered at the section the link names.
+                    "decisions": linked,
                 },
             )
 
@@ -1577,6 +1629,62 @@ def router_for(service):
                         store, ids, handled_flag, actor="gui"
                     ),
                     "handled": handled_flag,
+                }
+            if action == "review-delegation":
+                from expnote.research import discuss_records as records
+
+                on = body.get("on")
+                if not isinstance(on, bool):
+                    raise _bad_value("on must be true or false")
+                return {
+                    "reviewDelegation": records.set_review_delegation(
+                        store, on, set_by="user-ui", actor="gui"
+                    )
+                }
+            if action == "review-flag":
+                from expnote.research import discuss_records as records
+                from expnote.research import discuss_review
+
+                target = body.get("target")
+                standing = records.delegated_flags(store)
+                if not isinstance(target, str) or target not in standing:
+                    raise _bad_value(
+                        "target is not an item confirmed for you by the agent"
+                    )
+                # Still reviewable (not settled, in force); refused otherwise.
+                discuss_review.pending_card(context, store, target)
+                records.flag_review(
+                    store,
+                    target,
+                    standing[target]["adds"],
+                    by="user-ui",
+                    actor="gui",
+                )
+                return {"flagged": target}
+            if action in {"glossary-agree", "glossary-reject", "glossary-retire"}:
+                from expnote.research import glossary
+
+                if action != "glossary-agree":
+                    return {
+                        "term": glossary.retire(
+                            store,
+                            ident,
+                            expected_version=body.get("expectedVersion"),
+                            reason=body.get("reason"),
+                            status="proposed"
+                            if action == "glossary-reject"
+                            else "agreed",
+                        )
+                    }
+                return {
+                    "term": glossary.agree(
+                        store,
+                        ident,
+                        expected_version=body.get("expectedVersion"),
+                        term=body.get("term"),
+                        definition=body.get("definition"),
+                        aliases=body.get("aliases"),
+                    )
                 }
             if action == "decision-answer":
                 from expnote.research import discuss_records as records
@@ -1959,6 +2067,22 @@ def router_for(service):
         except ResearchError as error:
             return _fail("discussion confirmations", error)
 
+    def register_plain(path, action):
+        async def endpoint(project_id: str, request: Request):
+            from expnote.research.errors import ResearchError
+
+            try:
+                return await mutate(request, project_id, action, "")
+            except ResearchError as error:
+                return _fail("discussion " + action, error)
+
+        router.add_api_route(path, endpoint, methods=["POST"])
+
+    # Delegated confirmation: the user switches it, and puts an item an agent
+    # confirmed for them back in their review queue.
+    register_plain("/review-delegation", "review-delegation")
+    register_plain("/review-flags", "review-flag")
+
     for path, method, action in [
         ("/topics/{ident}/comments", "POST", "comments"),
         ("/topics/{ident}/confirm-all", "POST", "confirm-all"),
@@ -1975,6 +2099,11 @@ def router_for(service):
         ("/topics/{ident}/handled", "POST", "topic-handled"),
         ("/rounds/{ident}/approve", "POST", "approve"),
         ("/main-decisions/{ident}/statement", "POST", "main-statement"),
+        # Agree to a proposed term (optionally reworded), reject a proposed
+        # term, retire an agreed one.
+        ("/glossary/{ident}/agree", "POST", "glossary-agree"),
+        ("/glossary/{ident}/reject", "POST", "glossary-reject"),
+        ("/glossary/{ident}/retire", "POST", "glossary-retire"),
     ]:
         register(path, method, action)
     return router

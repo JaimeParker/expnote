@@ -25,7 +25,7 @@ expnote discuss promote --round 4                 # dry run: lists the files and
 
 `promote` copies the summary of a **closed** round to `<project>/discussions-settled/<topic>/` and refreshes `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` there, each with a header saying it is a copy. Applying it is the user's act only: `--apply` runs only in an interactive terminal after typing the topic id, or through "Promote to vault" in the Web UI. **Agents never promote and never ask a tool to do it for them**; tell the user a closed round can be promoted.
 
-**Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, briefs `BR-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
+**Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, briefs `BR-0001`, glossary terms `TERM-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
 
 ## Rules
 
@@ -44,8 +44,9 @@ expnote discuss promote --round 4                 # dry run: lists the files and
 9. Sub-agents run `read` only; they never `ack` and never `respond`.
 10. **Cursor**: `read --json` returns `data.cursor`, the highest user-activity number it delivered; `0` means nothing was pending. Put it in `respond` as `cursor: <n>` together with `ack: upto` to acknowledge everything delivered, including items you did not reply to (they stay open and visible in the Web UI and `read --all`). `cursor` is required only with `ack: upto`.
 11. **Implicit rounds**: `respond`, `relay` and `decision add` open a terminal round when none is open; a later `publish` switches it to documents (`ROUND_MODE_SWITCHED`).
-12. **Review by exception (`adds`).** Everything you record on the user's behalf is in force at once. Pass `adds` only when your wording adds something beyond the user's quoted words: a scope, a number, a reading of an ambiguous phrase, a consequence. Say in a few words what it adds (`adds: "applies it to every topic"`). With `adds` the item needs the user's review: it is listed in the Web UI's "Confirm what was recorded as your words" panel and by `review list`, its card shows "agent added: …", and it is counted in every "to review" / "to confirm" number. Without `adds` it is shown with a quiet "relayed by an agent" mark and the user can still correct or reject it where it is shown. Accepted on `ruling add --adds`, `decision rule --adds`, `decision answer --adds`, `relay --adds`, and in `respond` as `adds:` on `rulings[]`, `relayed[]` and `decisions[].answer`. When in doubt, pass `adds`.
+12. **Review by exception (`adds`).** Everything you record on the user's behalf is in force at once. Pass `adds` only when your wording adds something beyond the user's quoted words: a scope, a number, a reading of an ambiguous phrase, a consequence. Say in a few words what it adds (`adds: "applies it to every topic"`). With `adds` the item needs the user's review: it is listed in the Web UI's "Confirm what was recorded as your words" panel and by `review list`, its card shows "agent added: …", and it is counted in every "to review" / "to confirm" number. Without `adds` it is shown with a quiet "relayed by an agent" mark and the user can still correct or reject it where it is shown. Accepted on `ruling add --adds`, `decision rule --adds`, `decision answer --adds`, `relay --adds`, and in `respond` as `adds:` on `rulings[]`, `relayed[]` and `decisions[].answer`. When in doubt, pass `adds`. Delegated confirmation (rule 13a) changes who confirms such an item, not what you record: pass `adds` exactly as you would with it off.
 13. **Confirm for the user only on the user's explicit instruction.** `review confirm` records the same confirmation as the user's click, so run it only when the user told you to confirm (for example "yes, those are right, confirm them") and cite their words verbatim in `--authorized-by`. Confirm only the items the instruction covers; anything you are not sure about stays for the user. Never confirm on your own judgement, and never treat silence as consent.
+13a. **Delegated confirmation is the user's standing permission.** A per-project setting, off by default. The user switches it in the Web UI (the "Confirmed for you by the agent" panel on a topic's overview), or tells you to: then run `review delegate --on` (or `--off`) with their words verbatim in `--authorized-by` (`USER_ONLY` without them); never switch it on your own judgement. While it is on, an item you record with `adds` does not enter the queue: it is recorded as confirmed for the user by the agent under that permission (review state `relayed-delegated` / `comment-delegated` for rulings, `relayed-delegated` for relayed answers and relayed round closes), with its `adds` note kept. It is not counted by `review list`, `read`'s `unconfirmed` and `unreviewedRulings`, the page's "to confirm" numbers or a brief's `toConfirm`; `review list --delegated` and the panel list it, newest first, and the user can reject it there (the same effect as rejecting it from the queue), put it back in the queue, or confirm it. Two cases still enter the queue while it is on: a ruling that replaces a ruling the user typed, and an item you put there with `review flag`. Switching it on settles nothing already in the queue (an item in the queue stays there when you reword it with a new note); switching it off leaves what was confirmed under it as it is. `read --json` reports the setting as `reviewDelegation`; `relay` reports `confirmedForUser`, and `respond` lists such items under `written.confirmedForUser`. Tell the user which items were confirmed for them.
 14. **A turn ends on the page: publish, respond with a brief and the decisions, then `turn check`.** The user reads the Web UI, not your terminal. Before you hand the turn back: publish every document you wrote into the topic folder; put what you found this turn in `brief:` of your `respond` (or `discuss brief`), together with the decisions the user now has to take; reply under every decision the user answered with a question (or reopen it); then run `expnote discuss turn check` and fix what it reports (section (l)). Never ask a follow-up only in the terminal.
 
 ## How `by user:` is read
@@ -78,7 +79,7 @@ expnote discuss respond round.yaml --apply  # opens a terminal round if none is 
 expnote discuss turn check                  # exit 0: the page is up to date
 ```
 
-`read --json` also reports `openDecisions` (with `turn`), `latestBrief`, `unreviewedRulings` and `unconfirmed`: the user's review queue, the same items as `review list` (each `{target, id, kind, topic, statement, quote, adds, mergedRelay, mergedAnswer}`; flagged, in force, not yet reviewed), and the turn check's findings as warnings.
+`read --json` also reports `openDecisions` (with `turn`), `latestBrief`, `reviewDelegation` (the delegated-confirmation setting, rule 13a), `unreviewedRulings` and `unconfirmed`: the user's review queue, the same items as `review list` (each `{target, id, kind, topic, statement, quote, adds, mergedRelay, mergedAnswer}`; flagged, in force, not yet reviewed), and the turn check's findings as warnings.
 
 `respond` may reply to words relayed in the same file: `replies: [{to: relayed[0], body: …}]`.
 
@@ -110,7 +111,8 @@ In `respond`: `relayed: [{quote: "<verbatim>", about: "20 §3"}]` (cite it as `r
 ```yaml
 decisions:
   - question: "How should responses be grouped in the archive?"
-    link: "20 §Results"        # optional document location
+    summary: "Archive grouping"   # one line, at most 120 characters, listed in Undecided
+    link: "20 §Results"        # the document section that explains the decision
     options:                   # 2 to 4; at most one recommended; free text is always allowed
       - {label: "Per wave", description: "simple, coarse"}
       - {label: "Per respondent", description: "stable, needs a lookup table", recommended: true}
@@ -124,11 +126,31 @@ decisions:
     options: [{label: "YAML", description: "as now"}, {label: "TOML", description: "stricter"}]
 ```
 
+**Where the user reads and answers.** The topic page's Undecided panel only lists: one row per open decision with its id, its `summary` (the question's first line when there is none) and a link to the section `link` names. The full card (question, thread, options with descriptions, free-text answer, "Ask back") is shown in that document, right after the heading the link names, or at the top of the document with a note when the link names no section or the heading is not found; the user answers there, with the document as context. So give every decision a `summary` and a `link` to a published document of the topic (`NN`, `NN-M`, a doc id or `reports/<file>.md`, with ` §<heading>`), and write the background the user needs into that section. A decision without a document link (none, a ruling `#4` or a map node `N4`) keeps its full card folded under its row in the panel. `respond` and `decision add` warn `DECISION_WITHOUT_SUMMARY` and `DECISION_WITHOUT_DOCUMENT_LINK` for such open decisions (warnings, not errors; the decision is written). The decision views (`decision list`, the page) carry `summary` and `linkTarget` (`{docId, topic, label, title, section}`, or null); `read` lists `summary` and `link` under `openDecisions`; `DECISIONS.md` shows the summary.
+
 Also: `decision add <file> --apply` (a file in the same `decisions:` format, entries without `answer`), `decision list [--round N] [--status all] [--project-wide] [--format markdown]`, `decision answer DQ-0003 --option No --quote '<words>' --apply`, `decision withdraw DQ-0003 --reason ... --apply`. `read` reports answers given in the Web UI under `answeredDecisions`.
 
 **Threads under a decision.** On an open decision the user can "Ask back" in the Web UI instead of answering: the question becomes a feedback item whose target is the decision (`target: dq:DQ-0003`; `read` lists it under `items` with `decision: {id, question, status}`), the decision stays open and the page shows it as waiting for the agent. Reply under the decision with `replies: [{to: DQ-0003, body: ...}]` in `respond` (or `to: ANN-…`, the ask-back's id): the reply answers its waiting ask-backs, or, when none waits, is posted under the decision; it is shown in the decision's thread on the page (open and answered lists) and in `DECISIONS.md`. An open decision whose last thread entry is yours shows as "needs you"; one whose last entry is the user's shows as "waiting for agent" and is not counted as the user's work (`openDecisions[].turn` in `read`: `needs-you` | `waiting-for-agent`).
 
 **An answer that is really a question:** `expnote discuss decision reopen DQ-0003 --reason 'the answer asks what weekly costs' [--reply '<your answer>'] [--model <your model>] --apply`. The stored answer is kept in the thread as the user's words (never deleted), the decision is open again and the reply, if given, is posted under it; the event log records actor `agent` and the reason. Refused (`DECISION_RULED`) while a ruling in force was made from the answer: supersede that ruling first (section (k)) or reply under the decision instead. Only an answered decision is reopened (`CONFLICT` otherwise).
+
+## (d2) Glossary
+
+Each project has a glossary: project-level terms (visible from every topic) and each topic's own. Use the agreed terms in documents, replies and briefs; where you need a term that is not there, propose it. **Agreement is the user's**: you only propose. A term is agreed when the user agrees in the Web UI (the topic page's Glossary panel: Agree, Edit and agree with their own wording, Reject; agreed terms can be retired), or when you record it with the user's own words as `basis`, under the same rules as a ruling's basis (rule 5: `relayed[i]`, a user-authored `ANN-…`, an answered `DQ-…`). Never mark a term agreed without the user's words: there is no `status` key, and a basis that is not the user's words is refused (`USER_ONLY`, `USER_WORDS_REQUIRED`, `CONFLICT`).
+
+```yaml
+glossary:
+  - term: "retry budget"
+    definition: "How many retries one request may use before it fails."
+    aliases: ["retry limit"]    # words this term replaces; optional
+    level: topic                # topic (default) | project
+  - term: "cache line"
+    definition: "The unit of transfer between cache and memory."
+    level: project
+    basis: relayed[0]           # the user said so: recorded as agreed
+```
+
+One live (not retired) term per name per level, compared case-insensitively: proposing a name already proposed or agreed at that level is refused (`CONFLICT`); the same entry with a `basis` agrees a proposed one (with your wording). A topic-level term may refine a project-level term of the same name: inside that topic the topic's agreed entry is the one in force (`refines` / `refinedBy`, `inForce`). The proposer recorded is the entry's `model`, else the brief's model, else `agent`. `read --json` lists the terms the topic sees under `glossary` (agreed and proposed, project-level and the topic's) and the user's glossary actions you have not acknowledged under `glossaryChanges`; they count in `cursor` and are acknowledged by `ack: upto`. `expnote discuss glossary list [--project-wide] [--all] [--format markdown]` lists them; `GLOSSARY.md` is the export.
 
 ## (e) Rulings
 
@@ -287,9 +309,11 @@ expnote discuss review list [--topic T] --json      # target, statement, the use
 expnote discuss review confirm TOY-DEC-0012 dq:DQ-0003 --authorized-by '<the user's words>' --apply
 expnote discuss review confirm --file targets.yaml --authorized-by '<the user's words>' --apply
 expnote discuss review flag TOY-DEC-0014 --adds "reads 'soon' as within a week" --apply
+expnote discuss review delegate --on --authorized-by '<the user's words>' --apply   # or --off
+expnote discuss review list --delegated [--topic T] --json   # confirmed for the user under the setting
 ```
 
-Targets: relayed words `ANN-0007`; a relayed answer `DQ-0003` or `dq:DQ-0003`; a ruling by id (`TOY-DEC-0012`), `#12`, its number, or `decision:research:12`. `review confirm` accepts any item recorded on the user's behalf that is in force and not yet reviewed, flagged or not; it refuses one that is not in force or already confirmed, corrected or rejected (`REVIEW_NOT_PENDING`) and runs only with `--authorized-by` (`USER_ONLY`). The event log records the confirmation with actor `agent-for-user` and the user's words, so it never reads as the user's own click; `rulings` shows `reviewedBy: agent-for-user`. A ruling card that stands for its relayed words or relayed answer settles them too (`alsoSettled`). `--file` takes a YAML list of targets (or `targets: [...]`). `review flag` puts an item in the queue with a note, or replaces the note. Only the user corrects or rejects (Web UI).
+Targets: relayed words `ANN-0007`; a relayed answer `DQ-0003` or `dq:DQ-0003`; a ruling by id (`TOY-DEC-0012`), `#12`, its number, or `decision:research:12`. `review confirm` accepts any item recorded on the user's behalf that is in force and not yet reviewed, flagged or not; it refuses one that is not in force or already confirmed, corrected or rejected (`REVIEW_NOT_PENDING`) and runs only with `--authorized-by` (`USER_ONLY`). The event log records the confirmation with actor `agent-for-user` and the user's words, so it never reads as the user's own click; `rulings` shows `reviewedBy: agent-for-user`. A ruling card that stands for its relayed words or relayed answer settles them too (`alsoSettled`). `--file` takes a YAML list of targets (or `targets: [...]`). `review flag` puts an item in the queue with a note, or replaces the note; it also takes an item confirmed for the user under delegated confirmation back to the queue. Only the user corrects or rejects (Web UI). `review delegate` turns delegated confirmation on or off (rule 13a) on the user's words only; the setting row records who set it (`user-ui` or `agent-for-user`), when, and the words. `review list --delegated` lists what was confirmed for the user under it and can still be reviewed, each with `at`, `authorizedBy` and `setBy`.
 
 ## (k) Rewording and retiring your rulings
 
@@ -329,7 +353,7 @@ expnote discuss turn check [--topic T] [--json]                                 
 
 ## `respond` file reference
 
-Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]`, `brief {model, body}`, `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [...]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written`.
+Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]`, `brief {model, body}`, `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [{question, summary, options, link, project, answer}]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `glossary [{term, definition, aliases, level, basis, model}]` (section (d2)), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written` (`data.written.glossary`: each term's id and status).
 
 - `replies[].to`: one value or a list of values: `ANN-…` (a feedback item, an ask-back included), `relayed[i]` (words relayed in the same file), `DQ-…` (under that decision; see section (d)), `round:N` or `round:N-M` (every user item of those rounds of the topic that waits for the agent and has no agent reply; relayed words are not included). One body and optional `refs` for all; each item gets its own reply record; everything is applied or nothing is. `data.written.replies` lists every item touched, with `via` (the value that named it); a selector that names no item is refused (`ADDRESS_NOT_FOUND`). `expected_rev` is accepted only on a reply to one item; `cursor` guards a reply to several.
 - `brief: {model: <your model>, body: |…}`: what you found this turn, in markdown, at most 2000 characters (`BRIEF_TOO_LONG`); math is written as in documents (`$x$`). It is stored with the round after everything else in the file, so it records the documents published since the previous brief and the decisions open at that moment. A brief is never edited: a new one becomes the latest, older ones stay listed.
@@ -337,7 +361,7 @@ Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status,
 
 ## Generated files (do not edit; rewritten after every write)
 
-One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `FEEDBACK.md` (one section per topic: its briefs, latest first, then its feedback items); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). The store backup carries every table, briefs (`discussion_briefs`) and decision threads (`decision_thread`) included, so `export-store` / `restore-store` round-trip them. `DECISIONS.md` shows each decision's thread. `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
+One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `GLOSSARY.md` (once a term exists: the project-level terms, then one section per topic; agreed terms as a table of term, definition and the words it replaces, proposals listed apart as not agreed), `FEEDBACK.md` (one section per topic: its briefs, latest first, then its feedback items); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). The store backup carries every table, briefs (`discussion_briefs`) and decision threads (`decision_thread`) included, so `export-store` / `restore-store` round-trip them. `DECISIONS.md` shows each decision's thread. `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
 
 ## Summary
 
@@ -384,14 +408,21 @@ rulings:
     level: project
 decisions:
   - question: "Wave interval for the next survey round?"
+    summary: "Wave interval"
     link: "20 §Results"
     options:
       - {label: "2 weeks", description: "matches report 19"}
       - {label: "4 weeks", description: "safer for large panels", recommended: true}
   - question: "Store timestamps with a time zone?"
+    summary: "Time zones in timestamps"
+    link: "20 §Results"
     options:
       - {label: "Yes", description: "sortable"}
       - {label: "No", description: "compact"}
+glossary:
+  - term: "wave"
+    definition: "One survey round sent to the whole panel at once."
+    aliases: ["batch"]
 brief:
   model: claude-opus
   body: |

@@ -10,10 +10,11 @@ const enc=encodeURIComponent;
 export const discussionHref=(p,kind='',id='',query='')=>`#/p/${enc(p)}/${kind||'discussions'}${id?'/'+enc(id):''}${query}`;
 const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
 const QUEUE_KIND={'relayed-words':'转述原话','ruling':'裁定','decision-answer':'决定的回答','round-close':'结束轮次'};
-const REVIEW_LABEL={'user':'你本人','relayed':'agent 转述 · 未标记审阅','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment':'agent 据你的批注拟定 · 未标记审阅','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅'};
-// Agent-relayed and not flagged: in force without review, shown with a quiet mark that
-// differs from "your own" and from "reviewed".
-const RELAYED_QUIET=new Set(['relayed','comment']);
+const REVIEW_LABEL={'user':'你本人','relayed':'agent 转述 · 未标记审阅','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment':'agent 据你的批注拟定 · 未标记审阅','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅','relayed-delegated':'agent 转述 · agent 代你确认（常设许可）','comment-delegated':'agent 据你的批注拟定 · agent 代你确认（常设许可）'};
+// Agent-relayed and not flagged, or confirmed for you by the agent under your standing
+// permission: in force without your review, shown with a quiet mark that differs from
+// "your own" and from "reviewed".
+const RELAYED_QUIET=new Set(['relayed','comment','relayed-delegated','comment-delegated']);
 const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok'):null;
 const addsNote=(item,target)=>item.adds?h('div',{class:'discuss-adds-note small','data-adds':target||''},'agent added: ',mdBlock(item.agentAddedHtml,item.adds)):null;
 const quoteNodes=(text,formula)=>formula?.tex ? mathSpan(formula.tex,formula.display) : mathNodes(text);
@@ -139,6 +140,147 @@ export function briefPanel(d,{url,docHref}){
   );
 }
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
+// One line naming a decision: its summary, or the first line of its question (cut at 120
+// characters) when it has none or the server sends no summary.
+const firstLine=text=>{const line=String(text||'').split('\n').map(x=>x.trim()).find(Boolean)||'';return line.length>120?line.slice(0,119)+'…':line;};
+export const decisionLine=dq=>dq.summary?mdInline(dq.summaryHtml,dq.summary):h('span',null,mathNodes(firstLine(dq.question)));
+const sectionLabel=t=>t?`${t.label}${t.section?` §${t.section}`:''}`:'';
+// A decision in full: question, thread, options with descriptions, free-text answer and
+// "Ask back"; an answered one shows its answer instead of the controls. `act(path, body,
+// okMsg)` posts with the version the page was read at and reloads. Shown on the document
+// page at the section the decision's link names, and folded in the Undecided panel for a
+// decision linked to no document.
+export function decisionCard(dq,{act,topic,id=dq.id,note=null}){
+  const text=h('textarea',{'aria-label':`Answer ${dq.id}`,placeholder:'自由回答（可与选项一起提交）；要先问清楚就用“反问”…'});
+  const answer=option=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/answer`,{option,text:text.value,expectedVersion:dq.version},`已回答 ${dq.id}`);
+  const askBack=()=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/ask-back`,{text:text.value,expectedVersion:dq.version},`已反问 ${dq.id}，等待 agent 回复`);
+  const waitingForAgent=dq.turn==='waiting-for-agent';
+  const answered=dq.status==='answered'&&dq.answer;
+  return h('article',{class:`annotation-card discuss-decision${waitingForAgent?' is-waiting':''}${answered?' is-answered':''}`,id,'data-decision':dq.id,'data-turn':dq.turn||''},
+    h('div',{class:'chips'},chip(dq.id,answered?'ok':waitingForAgent?'info':'warn'),answered?chip('answered · 已回答','ok'):turnChip(dq.turn),dq.carried?chip(`carried from round ${dq.round}`,'warn'):null,dq.topic?null:chip('project-wide','info'),dq.link?chip(dq.link):null),
+    note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,
+    dq.summary?h('p',{class:'discuss-decision-summary'},h('strong',null,mdInline(dq.summaryHtml,dq.summary))):null,
+    mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
+    threadView(dq),
+    answered
+      ?h('p',{class:'discuss-decision-answer'},h('strong',null,'→ ',['option','text'].filter(key=>dq.answer[key]).map((key,i)=>[i?' — ':null,mdInline(dq.answer[key+'Html'],dq.answer[key])])),' ',reviewChip(dq.answer.review))
+      :[
+          h('div',{class:'discuss-decision-options'},
+            (dq.options||[]).map(o=>h('button',{type:'button',class:`btn small${o.recommended?' primary':''}`,'data-option':o.label,onclick:()=>answer(o.label)},
+              h('strong',null,mdInline(o.labelHtml,o.label),o.recommended?' (Recommended)':''),
+              h('span',{class:'muted small'},' — ',mdInline(o.descriptionHtml,o.description)),
+            )),
+          ),
+          h('div',{class:'discuss-decision-free'},text,
+            h('button',{type:'button',class:'btn small',onclick:()=>answer(null)},'只提交文字回答'),
+            h('button',{type:'button',class:'btn small ghost discuss-ask-back',title:'先提问：决定保持未决，问题交给 agent 回复',onclick:askBack},'反问 (Ask back)'),
+          ),
+        ],
+  );
+}
+// The glossary of a topic: project-level terms and the topic's. Proposed terms first, each
+// with Agree, Edit and agree (the user's own wording) and Reject; agreed terms in a folded
+// table with Retire. `act(path, body, okMsg)` posts with the version the page was read at.
+const splitAliases=text=>String(text||'').split(/[,，;；]/).map(x=>x.trim()).filter(Boolean);
+// Delegated confirmation: the project's switch (the user's act), and the items an agent
+// confirmed for you under it, newest first. Each can still be rejected (as from the
+// queue), put back in your review queue, or confirmed by you.
+export function delegatedPanel(d,{act}){
+  const setting=d.review_delegation||{on:false};
+  const items=d.delegated||[];
+  const toggle=h('button',{
+    type:'button',
+    class:`btn small ${setting.on?'ghost':''}`.trim(),
+    'data-delegation':setting.on?'off':'on',
+    onclick:()=>{
+      if(!setting.on&&typeof globalThis.confirm==='function'&&!globalThis.confirm('开启后，agent 记录的带 adds 的条目不再进入待确认队列，而是由 agent 代你确认；你随时可以在这里拒绝或放回队列。开启？'))return;
+      act('review-delegation',{on:!setting.on},setting.on?'已关闭代为确认':'已开启代为确认');
+    },
+  },setting.on?'关闭 (Turn off)':'开启 (Turn on)');
+  const state=h('div',{class:'discuss-delegation-bar'},
+    chip(setting.on?'on · 已开启':'off · 未开启',setting.on?'warn':'muted'),
+    h('span',{class:'muted small'},setting.on
+      ?'agent 记录的、措辞超出你原话的条目（adds）由 agent 按你的常设许可代为确认，不进入待确认队列。'
+      :'开启后，agent 记录的、措辞超出你原话的条目（adds）由 agent 代你确认，不再弹出待确认队列；已在队列中的条目不受影响。'),
+    setting.on&&setting.at?h('span',{class:'muted small'},`since ${String(setting.at).slice(0,16).replace('T',' ')}`,setting.setBy==='agent-for-user'?' · set by agent on your words':' · set by you'):null,
+    toggle,
+  );
+  const words=setting.on&&setting.words?h('blockquote',{class:'discussion-verbatim small'},mathNodes(setting.words)):null;
+  const card=i=>h('article',{class:'annotation-card discuss-delegated-item','data-delegated':i.target},
+    h('div',{class:'chips'},chip(i.id||i.target,'info'),chip(QUEUE_KIND[i.kind]||i.kind,'info'),chip('agent 代你确认','info'),i.at?chip(String(i.at).slice(0,16).replace('T',' ')):null),
+    mdBlock(i.statementHtml,i.statement,'discuss-confirm-body'),
+    i.quote?h('blockquote',{class:'discussion-verbatim discuss-queue-quote'},mathNodes(i.quote)):null,
+    addsNote(i,i.target),
+    h('div',{class:'discuss-confirm-actions'},
+      h('button',{type:'button',class:'btn small ghost','data-delegated-action':'reject',title:'不是我的意思：撤回（裁定被撤销、回答被清空），历史保留',onclick:()=>act('confirmations',{target:i.target,state:'rejected'},`已拒绝 ${i.id||i.target}`)},'拒绝 (Reject)'),
+      h('button',{type:'button',class:'btn small','data-delegated-action':'flag',title:'放回待确认队列，由你亲自审阅',onclick:()=>act('review-flags',{target:i.target},`已放回队列 ${i.id||i.target}`)},'放回队列 (Flag for my review)'),
+      h('button',{type:'button',class:'btn small ghost','data-delegated-action':'confirm',onclick:()=>act('confirmations',{target:i.target,state:'confirmed'},`已确认 ${i.id||i.target}`)},'我已确认 (Confirm)'),
+    ),
+  );
+  return panel('Confirmed for you by the agent · agent 代你确认',
+    h('div',{class:'discuss-delegated'},
+      state,
+      words,
+      items.length?h('div',{class:'discuss-delegated-list'},items.map(card)):null,
+    ),
+    {count:items.length,className:'discuss-delegated-panel'},
+  );
+}
+
+export function glossaryPanel(items,{act}){
+  const proposed=items.filter(t=>t.status==='proposed');
+  const agreed=items.filter(t=>t.status==='agreed');
+  const level=t=>t.level==='project'?chip('project-wide','info'):chip('this topic');
+  const proposedCard=t=>{
+    const term=h('input',{type:'text','aria-label':`Term ${t.id}`,value:t.term});
+    const definition=h('textarea',{'aria-label':`Definition ${t.id}`},t.definition);
+    const aliases=h('input',{type:'text','aria-label':`Replaces ${t.id}`,value:(t.aliases||[]).join(', '),placeholder:'它替换的说法，逗号分隔'});
+    return h('article',{class:'annotation-card discuss-term is-proposed','data-term':t.id},
+      h('div',{class:'chips'},chip(t.id,'warn'),level(t),chip('proposed · 待你同意','warn'),t.proposedBy?chip(`by ${t.proposedBy}`):null,t.refines?chip(`refines ${t.refines}`,'info'):null),
+      h('p',{class:'discuss-term-line'},h('strong',null,mdInline(t.termHtml,t.term)),' — ',mdInline(t.definitionHtml,t.definition)),
+      (t.aliases||[]).length?h('p',{class:'small muted'},'replaces: ',t.aliases.join(', ')):null,
+      h('div',{class:'discuss-confirm-actions'},
+        h('button',{type:'button',class:'btn small primary','data-glossary':'agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{expectedVersion:t.version},`已同意术语 ${t.term}`)},'同意 (Agree)'),
+        h('button',{type:'button',class:'btn small ghost','data-glossary':'reject',onclick:()=>act(`glossary/${enc(t.id)}/reject`,{expectedVersion:t.version},`已拒绝术语 ${t.term}`)},'拒绝 (Reject)'),
+      ),
+      h('details',{class:'discuss-correct-fold'},h('summary',null,'修改后同意 (Edit and agree)'),
+        h('div',{class:'discuss-term-edit'},term,definition,aliases,
+          h('button',{type:'button',class:'btn small','data-glossary':'edit-agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{expectedVersion:t.version,term:term.value,definition:definition.value,aliases:splitAliases(aliases.value)},`已按你的措辞同意 ${term.value}`)},'保存并同意'),
+        ),
+      ),
+    );
+  };
+  const agreedTable=agreed.length
+    ?h('details',{class:'discuss-glossary-agreed'},
+        h('summary',null,`已同意 ${agreed.length} · Agreed terms`),
+        table(['Term','Definition','Replaces','Level',''],agreed.map(t=>[
+          h('strong',{'data-term':t.id},mdInline(t.termHtml,t.term)),
+          mdInline(t.definitionHtml,t.definition),
+          (t.aliases||[]).join(', '),
+          h('span',{class:'chips'},level(t),t.refinedBy?chip(`refined by ${t.refinedBy}`,'muted'):null,t.refines?chip(`refines ${t.refines}`,'info'):null),
+          h('button',{type:'button',class:'btn small ghost','data-glossary':'retire',title:'不再使用这个术语（历史保留）',onclick:()=>act(`glossary/${enc(t.id)}/retire`,{expectedVersion:t.version},`已停用术语 ${t.term}`)},'停用 (Retire)'),
+        ]),{className:'discuss-glossary-table'}),
+      )
+    :null;
+  return panel('Glossary · 术语表',
+    h('div',{class:'discuss-glossary'},
+      proposed.length?h('div',{class:'discuss-glossary-proposed'},proposed.map(proposedCard)):null,
+      agreedTable,
+      !proposed.length&&!agreed.length?emptyState('尚无术语。Agent 会在讨论中提议术语，由你同意。'):null,
+    ),
+    {count:proposed.length,tone:proposed.length?'warn':undefined,className:'discuss-glossary-panel'},
+  );
+}
+// Where a decision card goes in a rendered document: right after the heading its link
+// names (matched like `NN §<heading>` references: the heading text starts with the
+// section, optionally after "§"), or null when the link names no section or no heading
+// matches.
+export function sectionHeading(headings,section){
+  if(!section)return null;
+  const esc=String(section).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const re=new RegExp(`^(?:§\\s*)?${esc}(?:\\s|[.)、:]|$)`);
+  return headings.find(el=>re.test(String(el.textContent||'').trim()))||null;
+}
 
 function setHidden(el, hide) {
   if (!el) return;
@@ -514,25 +656,30 @@ export async function discussionsPage(ctx) {
       const waitingDecisions = openDecisions.filter(x => x.turn === 'waiting-for-agent');
       const needsDecisions = openDecisions.filter(x => x.turn !== 'waiting-for-agent');
       const answeredDecisions = allDecisions.filter(x => x.status === 'answered');
-      const decisionCard = dq => {
-        const text = h('textarea', {'aria-label':`Answer ${dq.id}`, placeholder:'自由回答（可与选项一起提交）；要先问清楚就用“反问”…'});
-        const answer = option => act(`topics/${enc(ctx.arg)}/decisions/${enc(dq.id)}/answer`, {option, text:text.value, expectedVersion:dq.version}, `已回答 ${dq.id}`);
-        const askBack = () => act(`topics/${enc(ctx.arg)}/decisions/${enc(dq.id)}/ask-back`, {text:text.value, expectedVersion:dq.version}, `已反问 ${dq.id}，等待 agent 回复`);
+      // The Undecided panel lists: one row per decision with a link to the document
+      // section where its card is shown and answered. A decision linked to no document
+      // (no link, a ruling or a map node, or an older server without `linkTarget`) keeps
+      // its full card folded under the row.
+      const decisionRow = dq => {
+        const target = dq.linkTarget;
         const waitingForAgent = dq.turn === 'waiting-for-agent';
-        return h('article', {class:`annotation-card discuss-decision${waitingForAgent ? ' is-waiting' : ''}`, id:dq.id, 'data-turn':dq.turn || ''},
-          h('div', {class:'chips'}, chip(dq.id, waitingForAgent ? 'info' : 'warn'), turnChip(dq.turn), dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null, dq.topic ? null : chip('project-wide', 'info'), dq.link ? chip(dq.link) : null),
-          mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
-          threadView(dq),
-          h('div', {class:'discuss-decision-options'},
-            dq.options.map(o => h('button', {type:'button', class:`btn small${o.recommended ? ' primary' : ''}`, 'data-option':o.label, onclick: () => answer(o.label)},
-              h('strong', null, mdInline(o.labelHtml,o.label), o.recommended ? ' (Recommended)' : ''),
-              h('span', {class:'muted small'}, ' — ', mdInline(o.descriptionHtml,o.description)),
-            )),
+        return h('article', {class:`discuss-decision-row${waitingForAgent ? ' is-waiting' : ''}`, id:dq.id, 'data-decision':dq.id, 'data-turn':dq.turn || ''},
+          h('div', {class:'discuss-decision-row-head'},
+            chip(dq.id, waitingForAgent ? 'info' : 'warn'),
+            h('span', {class:'discuss-decision-line'}, decisionLine(dq)),
+            turnChip(dq.turn),
+            dq.carried ? chip(`carried from round ${dq.round}`, 'warn') : null,
+            dq.topic ? null : chip('project-wide', 'info'),
+            target
+              ? h('a', {class:'btn small discuss-decision-goto', href:url('discuss-doc', target.docId, `?dq=${enc(dq.id)}`)}, `${sectionLabel(target)} · 去文档回答 →`)
+              : null,
           ),
-          h('div', {class:'discuss-decision-free'}, text,
-            h('button', {type:'button', class:'btn small', onclick: () => answer(null)}, '只提交文字回答'),
-            h('button', {type:'button', class:'btn small ghost discuss-ask-back', title:'先提问：决定保持未决，问题交给 agent 回复', onclick:askBack}, '反问 (Ask back)'),
-          ),
+          target
+            ? null
+            : h('details', {class:'discuss-decision-fold'},
+                h('summary', {class:'small'}, dq.link ? `展开回答（${dq.link} 不是文档章节）` : '展开回答（未关联文档）'),
+                decisionCard(dq, {act, topic:ctx.arg, id:null}),
+              ),
         );
       };
       const byRound = new Map();
@@ -547,14 +694,14 @@ export async function discussionsPage(ctx) {
           needsDecisions.length
             ? [...byRound].sort((a, b) => a[0] - b[0]).map(([roundNo, items]) => h('section', {class:'discuss-decision-round'},
                 h('h3', null, roundNo ? `Round #${roundNo}` : 'Project-wide'),
-                items.map(decisionCard),
+                items.map(decisionRow),
               ))
             : emptyState('目前没有待你决定的事项。'),
           waitingDecisions.length
             ? h('section', {class:'discuss-decisions-waiting'},
                 h('h3', null, `Waiting for the agent · 等待 agent 回复 (${waitingDecisions.length})`),
                 h('p', {class:'muted small'}, '你已反问，agent 回复后会回到上面的列表。'),
-                waitingDecisions.map(decisionCard),
+                waitingDecisions.map(decisionRow),
               )
             : null,
           answeredDecisions.length
@@ -629,6 +776,9 @@ export async function discussionsPage(ctx) {
         ));
       }
 
+      // An older server sends no `review_delegation`: then there is no panel.
+      if (d.review_delegation) overviewTab.append(delegatedPanel(d, {act}));
+
       if (questions.length) {
         overviewTab.append(panel(
           'Agent Questions · 待你回答的问题',
@@ -648,6 +798,9 @@ export async function discussionsPage(ctx) {
           {className:'discussion-alert', count:questions.length, tone:'warn'},
         ));
       }
+
+      // An older server sends no `glossary`: then there is no panel.
+      if (Array.isArray(d.glossary)) overviewTab.append(glossaryPanel(d.glossary, {act}));
 
       const overviewGrid = h('div', {class:'discuss-overview-grid'});
       overviewGrid.append(
@@ -1152,11 +1305,39 @@ export async function discussionsPage(ctx) {
           outlineItems.push({id:el.id,text:el.textContent,level:el.tagName==='H3'?3:2,el});
         }
       }
+      // Decisions linked to this document: each card right after the heading its link
+      // names, or at the top of the document (with a note) when the link names no section
+      // or the heading is not found. Cards inside the document are skipped by the
+      // annotator (`data-annotate-skip`). An older server sends no `decisions`.
+      const decisionError=h('p',{class:'discuss-inline-error',role:'alert'});
+      const decisionAct=async(path,body,okMsg)=>{
+        try{
+          decisionError.textContent='';
+          await write(path,body);
+          if(okMsg)notify(okMsg);
+          await load();
+        }catch(e){
+          decisionError.textContent=e.message||String(e);
+          notify(e.message||String(e),{tone:'bad'});
+        }
+      };
+      const headings=content.querySelectorAll?[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]:[];
+      const decisionCards=new Map(), topCards=[];
+      for(const dq of Array.isArray(d.decisions)?d.decisions:[]){
+        const heading=sectionHeading(headings,dq.linkSection);
+        const placed=heading&&typeof heading.after==='function';
+        const note=placed?null:dq.linkSection?`§${dq.linkSection} 未在本文档中找到，此决定显示在文档开头。`:'链接未指明章节，此决定显示在文档开头。';
+        const card=decisionCard(dq,{act:decisionAct,topic:d.round_id,note});
+        decisionCards.set(dq.id,card);
+        const slot=h('div',{class:'discuss-doc-decision','data-annotate-skip':'','data-decision-slot':dq.id},card);
+        if(placed)heading.after(slot);else topCards.push(slot);
+      }
+      const topDecisions=topCards.length||decisionCards.size?h('section',{class:'discuss-doc-decisions-top','aria-label':'Decisions'},decisionError,topCards):null;
       const here=url('discuss-doc',d.doc_id,archived?`?v=${d.versionSeq}`:'');
       const makeOutline=()=>h('ul',{class:'outline'},outlineItems.map(o=>h('li',{'data-level':o.level},h('a',{href:here,'data-target':o.id,onclick:e=>{e.preventDefault();o.el.scrollIntoView({behavior:'smooth',block:'start'});}},o.text))));
       const sideOutline=outlineItems.length?h('nav',{class:'outline-side discuss-outline-side','aria-label':'Contents'},h('h2',null,'目录 Contents'),makeOutline()):h('div',{class:'outline-side discuss-outline-side'});
       const foldOutline=outlineItems.length?h('details',{class:'outline-fold discuss-outline-fold'},h('summary',null,'目录 Contents ',h('span',{class:'count'},String(outlineItems.length))),makeOutline()):null;
-      const mainCol=h('article',{class:'discussion-main'},foldOutline,content);
+      const mainCol=h('article',{class:'discussion-main'},foldOutline,topDecisions,content);
       const reader=h('div',{class:`discussion-reader${outlineHidden?' is-outline-hidden':''}`},sideOutline,mainCol);
 
       const outlineToggle=outlineItems.length?h('button',{
@@ -1213,6 +1394,9 @@ export async function discussionsPage(ctx) {
       const section=ctx.params.get('section');if(section)setTimeout(()=>outlineItems.find(o=>o.text.startsWith(section))?.el.scrollIntoView(),0);
       // Attach after the page has mounted so ranges see the rendered document.
       setTimeout(()=>{if(token!==gen||!content.isConnected)return;annotate(content,d,write,load,false,reader,notify);const ann=ctx.params.get('ann');if(ann)node.querySelector('#'+ann)?.scrollIntoView();},0);
+      // Followed from the Undecided panel (`?dq=DQ-n`): scroll to the decision and mark it.
+      const dqParam=ctx.params.get('dq'),target=dqParam&&decisionCards.get(dqParam);
+      if(target){setClass(target,'is-highlighted',true);setTimeout(()=>{if(token===gen)target.scrollIntoView?.({behavior:'smooth',block:'center'});},0);}
     }
     await load();
   } else {

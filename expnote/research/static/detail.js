@@ -141,8 +141,9 @@ function revisionImpact(workflow) {
 // A methodology ruling opened from a direct link: it belongs to a discussion, not to the
 // project's execution decisions, so say so and link back to its topic. Its review shows
 // here too: Confirm / Correct / Reject when it needs your review, a folded Correct /
-// Reject when an agent relayed it without flagging it (the topic page's controls).
-const QUIET_REVIEW = new Set(["relayed", "comment"]);
+// Reject when an agent relayed it without flagging it or confirmed it for you under your
+// standing permission (the topic page's controls).
+const QUIET_REVIEW = new Set(["relayed", "comment", "relayed-delegated", "comment-delegated"]);
 function methodologyNote(ctx, info) {
   const P = ctx.project;
   const topic = info && info.topic;
@@ -175,7 +176,7 @@ function methodologyNote(ctx, info) {
     { class: "methodology-ruling" },
     note,
     h("p", { class: "small" }, h("span", { class: `chip ${r.needsReview ? "warn" : QUIET_REVIEW.has(r.review) ? "info" : "ok"}` }, r.reviewLabel || r.review)),
-    r.needsReview && r.adds ? h("p", { class: "discuss-adds-note small" }, `agent added: ${r.adds}`) : null,
+    (r.needsReview || String(r.review).endsWith("-delegated")) && r.adds ? h("p", { class: "discuss-adds-note small" }, `agent added: ${r.adds}`) : null,
     r.rewordedAt
       ? h("details", { class: "discuss-reworded" }, h("summary", { class: "small muted" }, `reworded by agent on ${String(r.rewordedAt).slice(0, 10)}`), (r.previousWording || []).map((w) => h("div", { class: "small" }, h("p", { class: "muted" }, `v${w.version}${w.why ? ` · ${w.why}` : ""}`), w.title ? h("p", null, w.title) : null, w.decided ? h("p", { class: "muted" }, w.decided) : null)))
       : null,

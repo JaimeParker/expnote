@@ -145,7 +145,7 @@ def test_v2_migration(tmp_path):
         store.meta_set("preserved", "yes")
         path = store.path
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "11"
+        assert store.meta_get("schema_version") == "12"
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()
@@ -372,11 +372,11 @@ def test_v11_migration_idempotent_and_preview(tmp_path):
         store.meta_set("schema_version", "10")
     with AnnotationStore.open_for_preview("off2on") as source:
         with migrated_copy(source) as preview:
-            assert preview.meta_get("schema_version") == "11"
+            assert preview.meta_get("schema_version") == "12"
             assert preview.rows("map_nodes")[0]["missing_upstream"] == ""
         assert source.meta_get("schema_version") == "10"
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "11"
+        assert store.meta_get("schema_version") == "12"
         with store.transaction():
             store.conn.execute("UPDATE map_nodes SET missing_upstream='keep'")
         _migrate_v10_to_v11(store)

@@ -1466,3 +1466,29 @@ a.hit-title:hover { color: var(--accent); }
 .map-connections ul { padding-left: 18px; }
 .map-connections li { margin: 6px 0; }
 .map-missing-links { overflow-wrap: anywhere; }
+
+/* Undecided panel: one row per decision, linked to the document section that holds it. */
+.discuss-decision-row { display: grid; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.discuss-decision-row:last-child { border-bottom: 0; }
+.discuss-decision-row-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.discuss-decision-line { flex: 1 1 16rem; min-width: 0; }
+.discuss-decision-row.is-waiting { opacity: 0.85; }
+.discuss-decision-fold > summary { cursor: pointer; font-size: var(--font-small); color: var(--muted); }
+.discuss-decision-summary { margin: 0; }
+.discuss-decision-note { margin: 0; }
+/* Decision cards inside a document, after the heading their link names. */
+.discuss-doc-decisions-top { display: grid; gap: 10px; margin-bottom: 12px; }
+.discuss-doc-decision { margin: 10px 0 16px; }
+.discuss-decision.is-highlighted { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--tint); }
+/* Glossary panel. */
+.discuss-glossary { display: grid; gap: 10px; }
+.discuss-glossary-proposed { display: grid; gap: 8px; }
+.discuss-term-line { margin: 0; }
+.discuss-term-edit { display: grid; gap: 6px; margin-top: 8px; }
+.discuss-term-edit input, .discuss-term-edit textarea { width: 100%; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 6px 8px; }
+.discuss-glossary-agreed > summary { cursor: pointer; }
+/* Delegated confirmation: the switch and the items an agent confirmed for the user. */
+.discuss-delegated { display: grid; gap: 10px; }
+.discuss-delegation-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.discuss-delegated-list { display: grid; gap: 8px; }
+.discuss-delegated-item .discuss-confirm-actions { margin-top: 6px; }
