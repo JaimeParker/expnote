@@ -1,4 +1,4 @@
-import {h,s,clear,chip,prose,mdInline} from '/research/ui.js';
+import {h,s,clear,chip,prose,mdInline,mdBlock} from '/research/ui.js';
 import {mathNodes,renderMath} from '/research/math.js';
 
 export const NODE_W=264, NODE_H=104, COL_GAP=136, ROW_GAP=48;
@@ -38,18 +38,32 @@ function wrapStatement(text, maxUnits = 24, maxLines = 3) {
   return lines;
 }
 
-// Kahn traversal; when a cycle stalls traversal, break it at the first input node.
+const naturalId = (a, b) => a.node_id.localeCompare(b.node_id, 'en', {numeric:true});
+
+// Connected nodes use Kahn layers; visible isolates use a compact natural-ID grid.
 export function layoutMap(nodes, edges) {
-  const pending=new Set(nodes.map(n=>n.node_id)), layers=new Map();
-  const active=edges.filter(e=>e.removed_round==null);
-  while(pending.size){
-    const id=[...pending].find(id=>!active.some(e=>e.dst===id&&pending.has(e.src)))||pending.values().next().value;
-    const parents=active.filter(e=>e.dst===id&&layers.has(e.src)).map(e=>layers.get(e.src)+1);
-    layers.set(id,Math.max(0,...parents));pending.delete(id);
+  const ordered = [...nodes].sort(naturalId), ids = new Set(ordered.map(n => n.node_id));
+  const active = edges.filter(e => e.removed_round == null && e.src !== e.dst && ids.has(e.src) && ids.has(e.dst));
+  const connectedIds = new Set(active.flatMap(e => [e.src, e.dst]));
+  const connected = ordered.filter(n => connectedIds.has(n.node_id));
+  const isolated = ordered.filter(n => !connectedIds.has(n.node_id));
+  const pending = new Set(connected.map(n => n.node_id)), layers = new Map();
+  while (pending.size) {
+    const id = [...pending].find(id => !active.some(e => e.dst === id && pending.has(e.src))) || pending.values().next().value;
+    const parents = active.filter(e => e.dst === id && layers.has(e.src)).map(e => layers.get(e.src) + 1);
+    layers.set(id, Math.max(0, ...parents));
+    pending.delete(id);
   }
-  const rows=new Map();
-  return nodes.map(n=>{const layer=layers.get(n.node_id), row=rows.get(layer)||0;rows.set(layer,row+1);
-    return {...n,x:28+layer*(NODE_W+COL_GAP),y:28+row*(NODE_H+ROW_GAP),width:NODE_W,height:NODE_H};});
+  const rows = new Map();
+  const layout = connected.map(n => {
+    const layer = layers.get(n.node_id), row = rows.get(layer) || 0;
+    rows.set(layer, row + 1);
+    return {...n, x:28 + layer * (NODE_W + COL_GAP), y:28 + row * (NODE_H + ROW_GAP), width:NODE_W, height:NODE_H};
+  });
+  const top = layout.length ? Math.max(...layout.map(n => n.y + NODE_H)) + ROW_GAP : 28;
+  return layout.concat(isolated.map((n, i) => ({...n,
+    x:28 + (i % 3) * (NODE_W + COL_GAP), y:top + Math.floor(i / 3) * (NODE_H + ROW_GAP), width:NODE_W, height:NODE_H,
+  })));
 }
 
 export function renderMapView({project,topicId,mapData={},docs=[],write,reload,onCopyMermaid,onPeek,onToast,state}) {
@@ -70,6 +84,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
   const message = h('p', {class:'map-status-note muted small', role:'status'});
   const nodes = mapData.nodes || [], edges = mapData.edges || [];
   const status = n => n.status || n.own_status || 'open';
+  const diagnostics = mapData.diagnostics || {warnings:[], reminders:[], nodeFlags:{}};
   const count = nodes.filter(n => folded.has(status(n))).length;
 
   let naturalW = 640, naturalH = 220;
@@ -235,6 +250,46 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     }
   }
 
+  function jumpTo(id) {
+    const target = nodes.find(n => n.node_id === id);
+    if (!target) {
+      show(null);
+      detail.append(h('p', {class:'muted small'}, `${id} is outside this map's round filter. Open the full topic map to inspect it.`));
+      return;
+    }
+    enabled.add(status(target));
+    for (const btn of filterGroup.children) {
+      if (btn.classList?.contains(`map-status-${status(target)}`)
+          || (btn.getAttribute('class') || '').split(' ').includes(`map-status-${status(target)}`)) {
+        btn.setAttribute('aria-pressed', 'true');
+      }
+    }
+    // Show all also reveals non-main-line nodes and any nested or folded parent.
+    all = true;
+    mem.all = true;
+    mode.textContent = 'Main line';
+    mode.setAttribute('aria-pressed', 'true');
+    draw();
+    show(target);
+    nodeEls.get(id)?.focus?.();
+    detail.scrollIntoView?.({block:'nearest'});
+  }
+
+  const nodeChip = id => h('button', {type:'button', class:'chip map-node-chip', onclick:() => jumpTo(id)}, id);
+  const notices = h('div', {class:'map-diagnostics'});
+  for (const warning of diagnostics.warnings || []) {
+    notices.append(h('div', {class:'map-warning-bar', role:'status'},
+      h('span', null, warning.message),
+      h('span', {class:'chips'}, (warning.nodeIds || []).map(nodeChip)),
+    ));
+  }
+  for (const reminder of diagnostics.reminders || []) {
+    notices.append(h('div', {class:'map-pending-note small', role:'note'},
+      h('span', null, reminder.message),
+      h('span', {class:'chips'}, (reminder.nodeIds || []).map(nodeChip)),
+    ));
+  }
+
   function show(n) {
     selectedId = n ? n.node_id : null;
     mem.selectedId = selectedId;
@@ -309,6 +364,32 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
       .filter(c => c.target === n.node_id || c.target?.split(':').includes(n.node_id))
       .map(c => h('li', null, `Round ${c.round_no}: ${c.op} · ${c.actor || c.actor_type || ''}`));
 
+    const connections = h('div', {class:'map-detail-block map-connections'}, h('h4', null, 'Connections'));
+    for (const [label, direction, other] of [['Incoming', 'dst', 'src'], ['Outgoing', 'src', 'dst']]) {
+      const linked = edges.filter(e => e.removed_round == null && e[direction] === n.node_id);
+      connections.append(h('h5', null, label), linked.length
+        ? h('ul', null, linked.map(e => {
+          const neighbor = nodes.find(item => item.node_id === e[other]);
+          const flags = diagnostics.nodeFlags?.[e[other]];
+          const reason = e.src === e.dst ? 'self-loop; does not count toward connectivity'
+            : flags?.activeMainLine === false || (neighbor && (!neighbor.main_line || folded.has(status(neighbor))))
+              ? 'non-main-line or terminal/folded; does not count toward active main-line connectivity'
+              : !neighbor ? 'outside this round filter; open the full topic map' : '';
+          return h('li', null, `${e.rel} `, nodeChip(e[other]), reason ? h('span', {class:'muted small'}, ` · ${reason}`) : null);
+        }))
+        : h('p', {class:'muted small'}, 'None'));
+    }
+    const gaps = h('div', {class:'map-detail-block map-missing-links'});
+    for (const [key, html, label] of [
+      ['missing_upstream', 'missingUpstreamHtml', 'Missing upstream'],
+      ['missing_downstream', 'missingDownstreamHtml', 'Missing downstream'],
+      ['needs_next', 'needsNextHtml', 'Needs next'],
+    ]) {
+      if (n[key]) gaps.append(h('h4', null, label), mdBlock(n[html], n[key]));
+    }
+    if (diagnostics.nodeFlags?.[n.node_id]?.unlinked) {
+      gaps.append(h('p', {class:'map-warning-bar'}, '未连接：link this node to the active main line or declare missing upstream / downstream.'));
+    }
     const error = h('p', {class:'map-form-error', role:'alert'});
 
     function foldForm(title, fields, action, openByDefault = false) {
@@ -348,6 +429,8 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
           ? h('p', {class:'discussion-verbatim map-detail-statement'}, mathNodes(n.statement))
           : prose(n.statementHtml, 'discuss-md map-detail-statement'),
         statusLine,
+        connections,
+        gaps,
         childBtn ? h('div', {class:'map-detail-actions'}, childBtn) : null,
         h('div', {class:'map-detail-block'},
           h('h4', null, 'Evidence'),
@@ -388,7 +471,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
 
     for (const e of edges) {
       const a = byId.get(e.src), b = byId.get(e.dst);
-      if (!a || !b || e.removed_round != null) continue;
+      if (!a || !b || e.removed_round != null || e.src === e.dst) continue;
       const x = a.x + NODE_W, y = a.y + NODE_H / 2, tx = b.x, ty = b.y + NODE_H / 2, m = (x + tx) / 2;
       const t = y === ty ? 0.5 : 0.34, u = 1 - t;
       const lx = u * u * u * x + 3 * u * u * t * m + 3 * u * t * t * m + t * t * t * tx;
@@ -402,8 +485,9 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
 
     for (const n of layout) {
       const st = status(n);
+      const flags = diagnostics.nodeFlags?.[n.node_id] || {};
       const group = s('g', {
-        class:`map-node map-status-${st}`,
+        class:`map-node map-status-${st}${flags.unlinked ? ' is-unlinked' : ''}${flags.pending ? ' is-pending-links' : ''}`,
         tabindex: 0,
         role:'button',
         'aria-label':`${n.node_id}: ${n.statement}`,
@@ -427,6 +511,12 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
         bodyText.append(s('tspan', {x:n.x + 14, dy: i ? 18 : 0}, lines[i]));
       }
       group.append(bodyText);
+      if (flags.unlinked || flags.pending) {
+        const label = flags.pending
+          ? flags.missingUpstream && flags.missingDownstream ? '缺前后置' : flags.missingUpstream ? '缺前序' : '缺后续'
+          : '未连接';
+        group.append(s('text', {class:'map-link-badge', x:n.x + NODE_W - 12, y:n.y + NODE_H - 8, 'text-anchor':'end'}, label));
+      }
 
       const childCount = nodes.filter(c => c.parent_node === n.node_id).length;
       if (childCount > 0) {
@@ -507,7 +597,7 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     applyFocus();
   }
 
-  root.append(controls, message, h('div', {class:'map-workspace'}, canvas, detail));
+  root.append(controls, message, notices, h('div', {class:'map-workspace'}, canvas, detail));
   draw();
   if (selectedId) {
     const existing = nodes.find(n => n.node_id === selectedId);

@@ -532,7 +532,11 @@ class TopicMarkup:
 
     def map(self, row):
         for node in row["nodes"]:
-            self.fields(node, self.block, "statement")
+            self.fields(
+                node, self.block, "statement",
+                missingUpstreamHtml="missing_upstream",
+                missingDownstreamHtml="missing_downstream", needsNextHtml="needs_next",
+            )
             self.fields(node, self.inline, "statusReason")
         for change in row["changes"]:
             for node in (change["before"], change["after"]):

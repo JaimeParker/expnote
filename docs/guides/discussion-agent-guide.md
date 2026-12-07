@@ -166,6 +166,55 @@ round:
 
 In flow style quote it: `round: {close: true, basis: "relayed[0]"}`. Alone: `expnote discuss round close --quote '<words>' --note '...' --apply`. Rounds: `round list`, `round open --mode documents --note '...' --apply`.
 
+## Main-Line Map connectivity
+
+Use explicit map edges to connect the topic's main line. With two or more active
+main-line nodes, **every** node (including N1) needs an active main-line neighbor
+or a declared missing input/output. All edge relations count; parent nesting,
+evidence references and `links` do not. Rejected, parked, superseded and
+non-main-line neighbors do not count. Status is derived from rulings and edges.
+
+Add and link in one `respond` transaction; `ref` is local to that payload:
+
+```yaml
+map:
+  - add: {ref: next, kind: claim, statement: "The next claim"}
+  - link: [N1, supports, next]
+```
+
+When the connection is not yet known, describe the gap explicitly:
+
+```yaml
+map:
+  - add:
+      kind: question
+      statement: "What completes the argument?"
+      missing_upstream: "Need the assumptions or evidence this uses."
+      missing_downstream: "Need the conclusion or next test it enables."
+  - set: {id: N2, missing_upstream: null}  # explicitly clear a resolved gap
+```
+
+`missing_upstream` and `missing_downstream` accept text or null. Outer whitespace
+is stripped; internal newlines are preserved. Null, empty or whitespace-only text
+clears the field. An omitted field on `set` stays unchanged. Adding an edge does
+**not** clear a gap: clear it explicitly when resolved. `needs_next` remains the
+next action, separate from these missing connections.
+
+`MAP_UNLINKED_NODES` flags isolated active nodes without either explanation.
+`MAP_DISCONNECTED_COMPONENTS` flags multiple separate components (isolated nodes
+with declared gaps are exempt from that component warning). `MAP_PENDING_LINKS`
+is a quiet reminder of explicit gaps, even when the node has other connections.
+A topic with zero or one active main-line node has no connectivity warnings.
+Diagnostics always cover the whole topic, including under `map --since-round`.
+
+`read`, `respond`, `brief`, `round close` and `turn check` expose map diagnostics;
+`respond` computes them after all operations so add-and-link does not warn midway.
+Map warnings are non-blocking: `turn check` still exits 0 unless its existing
+turn findings require exit 1. `check` and `doctor` report connectivity warnings;
+pending reminders are not health warnings. Brief text and round records do not
+store these live diagnostics. ROADMAP exports include the missing fields and a
+summary; Mermaid diagnostic comments contain only codes, counts and node IDs.
+
 ## (g) Roadmap
 
 One lane per **subject** (ordered, project-defined); inside a lane each **step** has a date and the steps run left to right, earliest first. A step is a subject-level decision, rejected route, established result or open question, never a round. Step kinds: `claim`, `question`, `ruling`, `route`, `risk`, `definition`, and for coarse steps also `result`. Status: `settled` (a ruling in force), `rejected` (a `rejected-route` ruling, or superseded/withdrawn), `established` (supported by documents, not decided by the user), `in_progress`, `open`. You may set only `open`, `in_progress`, `established`; link a ruling in `links` for the rest. A step with `decision: DQ-…` shows that decision and its state in the diagram.

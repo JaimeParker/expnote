@@ -1141,7 +1141,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 8 and "annotations.sqlite.v2.bak" in notices[0]["message"]
+    assert len(notices) == 9 and "annotations.sqlite.v2.bak" in notices[0]["message"]
     assert path.with_name("annotations.sqlite.v2.bak").is_file()
     assert path.with_name("annotations.sqlite.v3.bak").is_file()
     assert path.with_name("annotations.sqlite.v4.bak").is_file()
@@ -1150,8 +1150,9 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
     assert path.with_name("annotations.sqlite.v8.bak").is_file()
     assert path.with_name("annotations.sqlite.v9.bak").is_file()
+    assert path.with_name("annotations.sqlite.v10.bak").is_file()
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "10"
+        assert store.meta_get("schema_version") == "11"
         doc = store.get("discussion_docs", "DOC-0001")
         assert (doc["seq"], doc["sub_seq"]) == (17, 1)
         ann = store.get("annotations", "ANN-0001")
@@ -2327,7 +2328,7 @@ def test_migration_keeps_the_old_queue(tmp_path):
         conn.execute("DROP TABLE review_flags")
         conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "10"
+        assert store.meta_get("schema_version") == "11"
         flags = {r["target"]: r for r in store.rows("review_flags")}
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
     assert flags[old["target"]]["needs_review"] == 1

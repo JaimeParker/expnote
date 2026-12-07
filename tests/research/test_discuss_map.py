@@ -59,7 +59,7 @@ def test_map_rounds_export_and_health(tmp_path):
     assert all(
         re.fullmatch(
             r'    N\d+\["[^"]*"\]:::[a-z_]+|    N\d+ -->\|[a-z-]+\| N\d+'
-            r"|    classDef [a-z_]+ .+",
+            r"|    classDef [a-z_]+ .+|    %% .+",
             line,
         )
         for line in mermaid.splitlines()[1:]
@@ -145,7 +145,7 @@ def test_v2_migration(tmp_path):
         store.meta_set("preserved", "yes")
         path = store.path
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "10"
+        assert store.meta_get("schema_version") == "11"
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()
@@ -268,3 +268,228 @@ def test_respond_same_payload_alias_numbered_heading_and_bad_kind(tmp_path):
         code=2,
     )
     assert bad["error"]["code"] == "USAGE_BAD_OPTION"
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 12])
+def test_connectivity_diagnostics_natural_order(count):
+    from expnote.research.discussions import map_diagnostics
+
+    nodes = [dict(node_id=f"N{i}", main_line=1, status="open")
+             for i in range(count, 0, -1)]
+    data = map_diagnostics(nodes, [], topic_id="topic")
+    ids = [f"N{i}" for i in range(1, count + 1)]
+    assert data["components"] == [[n] for n in ids]
+    assert data["unlinked"] == (ids if count > 1 else [])
+    assert [w["code"] for w in data["warnings"]] == (
+        ["MAP_UNLINKED_NODES", "MAP_DISCONNECTED_COMPONENTS"] if count > 1 else []
+    )
+
+
+def test_connectivity_uses_only_active_main_line_edges():
+    from expnote.research.discussions import map_diagnostics
+
+    nodes = [dict(node_id=f"N{i}", main_line=1, status="open")
+             for i in range(1, 9)]
+    nodes[2]["missing_upstream"] = "await proof"
+    nodes[3]["main_line"] = 0
+    nodes[4]["status"] = "parked"
+    nodes[5]["status"] = "superseded"
+    nodes[6]["status"] = "rejected"
+    edges = [dict(src="N1", dst=n, rel="contradicts", removed_round=None)
+             for n in ["N1", "N4", "N5", "N6", "N7"]]
+    edges.append(dict(src="N1", dst="N2", removed_round=1))
+    data = map_diagnostics(nodes, edges, topic_id="topic")
+    assert data["unlinked"] == ["N1", "N2", "N8"]
+    assert data["pending"] == ["N3"]
+    assert data["nodeFlags"]["N5"]["component"] is None
+    edges += [dict(src="N1", dst="N2"), dict(src="N2", dst="N8")]
+    data = map_diagnostics(nodes, edges)
+    assert data["warnings"] == []  # pending singleton does not split the graph
+    assert data["reminders"][0]["code"] == "MAP_PENDING_LINKS"
+    edges.append(dict(src="N3", dst="N8"))
+    assert map_diagnostics(nodes, edges)["pending"] == ["N3"]
+    nodes[3]["main_line"] = 1
+    edges.append(dict(src="N3", dst="N4"))
+    edges = [e for e in edges if e["src"] != "N1" and e["src"] != "N2"]
+    edges += [dict(src="N1", dst="N2")]
+    data = map_diagnostics(nodes, edges)
+    assert data["components"] == [["N1", "N2"], ["N3", "N4", "N8"]]
+    assert [w["code"] for w in data["warnings"]] == ["MAP_DISCONNECTED_COMPONENTS"]
+
+
+@pytest.mark.parametrize("bad", [1, True, [], {}])
+@pytest.mark.parametrize("field", ["missing_upstream", "missing_downstream"])
+def test_missing_io_validation(tmp_path, bad, field):
+    context = setup_map(tmp_path)
+    with AnnotationStore.open("off2on") as store:
+        for op in ({"set": {"id": "N1", field: bad}},
+                   {"add": {"kind": "claim", "statement": "x", field: bad}}):
+            with pytest.raises(ResearchError) as err, store.transaction():
+                map_apply(store, context, "topic", 1, [op])
+            assert err.value.code == "USAGE_BAD_OPTION"
+            assert err.value.exit_code == 2
+
+
+def test_missing_io_persistence_and_full_topic_diagnostics(tmp_path):
+    context = setup_map(tmp_path)
+    respond_fixture(tmp_path, {"map": [
+        {"set": {"id": "N1", "missing_upstream": "  proof | x\nnext  "}},
+        {"unlink": ["N1", "raises", "N2"]},
+    ]})
+    with AnnotationStore.open("off2on") as store:
+        data = map_read(store, context, "topic", since_round=99)
+        assert data["nodes"] == []
+        assert data["diagnostics"]["unlinked"] == ["N2"]
+        assert data["diagnostics"]["pending"] == ["N1"]
+        assert "proof" not in data["mermaid"]
+        assert "%% MAP_PENDING_LINKS: 1 N1" in data["mermaid"]
+        from expnote.research.discussions import topic_map_lines
+        text = "\n".join(topic_map_lines(context, store, "topic"))
+        assert "Missing upstream | Missing downstream" in text
+        assert r"proof \| x next" in text
+    respond_fixture(tmp_path, {"map": [{"link": ["N1", "supports", "N2"]}]})
+    data = command("map")["data"]
+    assert data["nodes"][0]["missing_upstream"] == "proof | x\nnext"
+    assert data["diagnostics"]["pending"] == ["N1"]
+    for clear in [None, "", "  "]:
+        respond_fixture(tmp_path, {"map": [
+            {"set": {"id": "N1", "missing_upstream": clear}}
+        ]})
+        assert command("map")["data"]["nodes"][0]["missing_upstream"] == ""
+
+
+def test_v11_migration_idempotent_and_preview(tmp_path):
+    from expnote.research.annotation_store import (
+        _migrate_v10_to_v11,
+        migrated_copy,
+        store_path,
+    )
+
+    setup_map(tmp_path)
+    with AnnotationStore.open("off2on") as store:
+        for column in ("missing_upstream", "missing_downstream"):
+            store.conn.execute(f"ALTER TABLE map_nodes DROP COLUMN {column}")
+        store.meta_set("schema_version", "10")
+    with AnnotationStore.open_for_preview("off2on") as source:
+        with migrated_copy(source) as preview:
+            assert preview.meta_get("schema_version") == "11"
+            assert preview.rows("map_nodes")[0]["missing_upstream"] == ""
+        assert source.meta_get("schema_version") == "10"
+    with AnnotationStore.open("off2on") as store:
+        assert store.meta_get("schema_version") == "11"
+        with store.transaction():
+            store.conn.execute("UPDATE map_nodes SET missing_upstream='keep'")
+        _migrate_v10_to_v11(store)
+        assert store.rows("map_nodes")[0]["missing_upstream"] == "keep"
+    assert store_path("off2on").with_suffix(".sqlite.v10.bak").is_file()
+
+
+def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
+    from writekit import invoke
+
+    registered_vault(tmp_path)
+    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    linked = respond_fixture(tmp_path, {"map": [
+        {"add": {"ref": "first", "kind": "claim", "statement": "First"}},
+        {"add": {"ref": "second", "kind": "claim", "statement": "Second"}},
+        {"link": ["first", "supports", "second"]},
+    ]})
+    assert not [w for w in linked["warnings"] if w["code"].startswith("MAP_")]
+    unlinked = respond_fixture(tmp_path, {"map": [
+        {"unlink": ["N1", "supports", "N2"]}
+    ]})
+
+    def assert_warnings(result):
+        codes = [w["code"] for w in result["warnings"] if w["code"].startswith("MAP_")]
+        assert codes == ["MAP_UNLINKED_NODES", "MAP_DISCONNECTED_COMPONENTS"]
+        assert result["data"]["diagnostics"]["unlinked"] == ["N1", "N2"]
+
+    assert_warnings(unlinked)
+    assert_warnings(command("read"))
+    checked = command("turn", "check")
+    assert checked["data"]["clean"] is True
+    assert checked["data"]["findings"] == []
+    assert_warnings(checked)
+    text = tmp_path / "brief.md"
+    text.write_text("Found two claims.")
+    assert_warnings(command(
+        "brief", "--body-file", str(text), "--model", "test", "--apply"
+    ))
+    context = open_project("off2on")
+    expected = {"MAP_UNLINKED_NODES", "MAP_DISCONNECTED_COMPONENTS"}
+    assert {c for c, w, m in health(context) if c.startswith("MAP_")} == expected
+    assert all(w == "topic:topic" for c, w, m in health(context)
+               if c.startswith("MAP_"))
+    for cmd in ("check", "doctor"):
+        result = invoke(cmd, "--json")
+        assert result.exit_code in (0, 1), result.output
+        payload = json.loads(result.stdout)
+        rows = payload["data"].get("findings", payload["data"].get("checks", []))
+        found = [r for r in rows if r.get("code", r.get("id")) in expected]
+        assert {r.get("code", r.get("id")) for r in found} == expected, payload
+        assert all(r.get("level", r.get("status", "")).lower() == "warn" for r in found)
+    # Existing unpublished-document findings remain blocking.
+    root = document_dir(context.resolved, context.profile, "discuss") / "topic"
+    report = root / "reports/01_draft.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("# Draft\n")
+    blocking = command("turn", "check", code=1)
+    assert_warnings(blocking)
+    assert "UNPUBLISHED_DOCUMENTS" in {f["code"] for f in blocking["data"]["findings"]}
+    report.unlink()
+    assert_warnings(command("round", "close", "--quote", "Close this round", "--apply"))
+    # Combined paths emit each diagnostic only once, after all map operations.
+    combined = respond_fixture(tmp_path, {
+        "relayed": [{"quote": "Close the next round"}],
+        "round": {"close": True, "basis": "relayed[0]"},
+        "brief": {"body": "Recorded two claims.", "model": "test"},
+    })
+    assert_warnings(combined)
+    with AnnotationStore.open("off2on") as store:
+        assert all("MAP_" not in b["body"] for b in store.rows("discussion_briefs"))
+        assert all("MAP_" not in r["close_note"]
+                   for r in store.rows("discussion_rounds"))
+    respond_fixture(tmp_path, {"map": [
+        {"set": {"id": "N1", "missing_upstream": "Waiting"}},
+        {"set": {"id": "N2", "missing_downstream": "Next"}},
+    ]})
+    assert not [c for c, _, _ in health(context) if c.startswith("MAP_")]
+    reminders = command("read")["data"]["diagnostics"]["reminders"]
+    assert reminders[0]["code"] == "MAP_PENDING_LINKS"
+
+
+def test_gap_html_versions_and_same_transaction_derived_status(tmp_path):
+    from test_discussion_v3 import P, web
+
+    context = setup_map(tmp_path)
+    response = respond_fixture(tmp_path, {"map": [
+        {"set": {"id": "N1", "missing_upstream": " **Proof** $x$ ",
+                 "missing_downstream": "Next $y$", "needs_next": "Test $z$"}},
+        {"set": {"id": "N1", "statement": "Updated claim"}},
+    ]})
+    assert response["data"]["diagnostics"]["pending"] == ["N1"]
+    with AnnotationStore.open("off2on") as store:
+        node = map_read(store, context, "topic")["nodes"][0]
+        assert node["missing_upstream"] == "**Proof** $x$"
+        assert node["version"] == 3
+        changes = [c for c in store.rows("map_changes") if c["op"] == "set"]
+        assert json.loads(changes[0]["before_json"])["missing_upstream"] == ""
+        after = json.loads(changes[0]["after_json"])
+        assert after["missing_upstream"] == "**Proof** $x$"
+    client, _ = web()
+    node = client.get(f"{P}/topics/topic/map").json()["data"]["nodes"][0]
+    for key, tex in [("missingUpstreamHtml", "x"),
+                     ("missingDownstreamHtml", "y"), ("needsNextHtml", "z")]:
+        assert f'data-tex="{tex}"' in node[key]
+    assert "<strong>Proof</strong>" in node["missingUpstreamHtml"]
+    response = respond_fixture(tmp_path, {
+        "map": [{"unlink": ["N1", "raises", "N2"]}],
+        "relayed": [{"quote": "Park the claim"}],
+        "rulings": [{"title": "Park", "decided": "Park claim", "reason": "User",
+                     "basis": "relayed[0]",
+                     "map": [{"node": "N1", "effect": "parked"}]}],
+    })
+    # The new ruling already excludes N1 inside respond's uncommitted transaction.
+    assert response["data"]["diagnostics"]["warnings"] == []
+    assert response["data"]["diagnostics"]["pending"] == []
+    assert response["data"]["diagnostics"]["components"] == [["N2"]]

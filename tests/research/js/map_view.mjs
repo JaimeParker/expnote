@@ -149,3 +149,54 @@ view.byClass('map-filter')[0].dispatch('click');
 const badges=view.byClass('map-child-badge');
 assert.ok(badges.length>=1);
 walk(view,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+
+// Isolates form a deterministic, naturally sorted grid below connected nodes.
+const isolated = Array.from({length:12}, (_, i) => ({node_id:`N${i + 1}`}));
+const grid = layoutMap([...isolated].reverse(), [
+  {src:'N1', dst:'N1'}, {src:'N2', dst:'N3', removed_round:1}, {src:'outside', dst:'N4'},
+]);
+assert.deepEqual(grid.map(n => n.node_id), isolated.map(n => n.node_id));
+assert.deepEqual(grid, layoutMap(isolated, []));
+assert.equal(new Set(grid.map(n => n.x)).size, 3);
+assert.equal(new Set(grid.map(n => n.y)).size, 4);
+const mixed = layoutMap([...isolated].reverse(), [{src:'N1', dst:'N2'}]);
+const connectedBottom = Math.max(...mixed.slice(0, 2).map(n => n.y + n.height));
+assert.ok(mixed.slice(2).every(n => n.y >= connectedBottom + 48));
+for (const boxes of [grid, mixed]) for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
+  assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+}
+const diagnosticState = {enabled:new Set(['open'])};
+const diagnosticView = renderMapView({project:'test', topicId:'topic', state:diagnosticState, mapData:{
+  nodes:[
+    {node_id:'N1', kind:'claim', statement:'Root', status:'open', main_line:1},
+    {node_id:'N2', kind:'claim', statement:'Missing', status:'supported', main_line:1, parent_node:'N1', missing_upstream:'Proof $x$', missing_downstream:'Next', needs_next:'Verify'},
+    {node_id:'N3', kind:'claim', statement:'Terminal', status:'parked', main_line:0},
+  ],
+  edges:[{src:'N2', dst:'N3', rel:'supports'}, {src:'N9', dst:'N2', rel:'answers'}, {src:'N1', dst:'N2', rel:'raises', removed_round:2}],
+  diagnostics:{
+    warnings:[{code:'MAP_UNLINKED_NODES', message:'Unlinked nodes', nodeIds:['N1', 'N9']}],
+    reminders:[{code:'MAP_PENDING_LINKS', message:'Pending links', nodeIds:['N2']}],
+    nodeFlags:{N1:{unlinked:true}, N2:{pending:true, missingUpstream:true, missingDownstream:true}, N3:{activeMainLine:false}},
+  },
+}});
+assert.equal(diagnosticView.byClass('map-warning-bar').length, 1);
+assert.equal(diagnosticView.byClass('map-pending-note').length, 1);
+assert.equal(diagnosticView.byClass('map-link-badge')[0].textContent, '未连接');
+diagnosticView.byClass('map-pending-note')[0].byTag('button')[0].dispatch('click');
+assert.equal(diagnosticState.selectedId, 'N2');
+assert.equal(diagnosticState.enabled.has('supported'), true);
+assert.ok(diagnosticView.byClass('map-node').some(n => n.getAttribute('data-node-id') === 'N2'));
+assert.ok(diagnosticView.byClass('map-link-badge').some(n => n.textContent === '缺前后置'));
+const inspector = diagnosticView.byClass('map-detail')[0];
+for (const text of ['Connections','Incoming','Outgoing','answers','supports','non-main-line or terminal/folded','Missing upstream','Proof','Missing downstream','Needs next','Verify']) assert.ok(inspector.textContent.includes(text), text);
+assert.ok(!inspector.textContent.includes('raises'));
+inspector.byClass('map-node-chip').find(n => n.textContent === 'N3').dispatch('click');
+assert.equal(diagnosticState.selectedId, 'N3');
+assert.ok(diagnosticView.byClass('map-node').some(n => n.getAttribute('data-node-id') === 'N3'));
+diagnosticView.byClass('map-warning-bar')[0].byTag('button').find(n => n.textContent === 'N9').dispatch('click');
+assert.match(inspector.textContent, /N9.*round filter/);
+assert.equal(diagnosticState.selectedId, null);
+diagnosticView.byClass('map-warning-bar')[0].byTag('button')[0].dispatch('click');
+assert.match(inspector.textContent, /未连接/);
+walk(diagnosticView, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+assert.equal(diagnosticView.byTag('rect').length, diagnosticView.byClass('map-node').length);

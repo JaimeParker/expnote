@@ -894,6 +894,9 @@ def answers_needing_follow_up(store, topic, since_seq):
 def turn_findings(store, context, topic, *, since_respond=None):
     """What would leave the page out of date if the agent's turn ended now.
 
+    Map diagnostics are attached separately to command output: they must never
+    become blocking findings or change the turn-check exit status.
+
     `since_respond`: the event number of the last `respond` (default: the
     latest recorded one).
     """

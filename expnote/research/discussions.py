@@ -1341,6 +1341,11 @@ def health(context):
                     "discussion schema migration required",
                 )
             ]
+        topics = sorted(store.rows("discussion_topics"), key=lambda t: t["topic_id"])
+        for topic in topics:
+            diagnostics = map_read(store, context, topic["topic_id"])["diagnostics"]
+            findings.extend((w["code"], f"topic:{topic['topic_id']}", w["message"])
+                            for w in diagnostics["warnings"])
         docs = store.rows("discussion_docs")
         for n in store.rows("map_nodes"):
             for evidence in json.loads(n["evidence_json"]):
@@ -3007,7 +3012,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         )
     previous_respond = turn.last_respond_seq(store, topic)
     turn.record_respond(store, topic, current["round_no"])
-    return {
+    return with_map_diagnostics(store, context, topic, {
         "_warnings": turn.turn_findings(
             store, context, topic, since_respond=previous_respond
         ),
@@ -3027,7 +3032,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             "brief": written_brief["id"] if written_brief else None,
         },
         "carriedDecisions": (closed or {}).get("openDecisions", []),
-    }
+    }, decision_rows=decisions.rows())
 
 
 def publish_paths(
@@ -4209,13 +4214,104 @@ def export_topic(context, *, topic_id, **options):
     return export_round(context, round_id=topic_id, **options)
 
 
-def map_read(store, context, topic_id, *, since_round=None):
+def map_diagnostics(nodes, edges, *, topic_id=None):
+    """Pure, full-topic connectivity diagnostics using already derived states."""
+    by_id = {n["node_id"]: n for n in nodes}
+    ordered = sorted(by_id, key=_natural_id)
+    active = {
+        ident for ident in ordered
+        if by_id[ident].get("main_line") == 1
+        and by_id[ident].get("status") not in {"rejected", "parked", "superseded"}
+    }
+    neighbors = {ident: set() for ident in ordered if ident in active}
+    for edge in edges:
+        src, dst = edge["src"], edge["dst"]
+        if (edge.get("removed_round") is None and src != dst
+                and src in active and dst in active):
+            neighbors[src].add(dst)
+            neighbors[dst].add(src)
+    pending = [ident for ident in ordered if ident in active and (
+        by_id[ident].get("missing_upstream") or by_id[ident].get("missing_downstream")
+    )]
+    unlinked = [ident for ident in ordered if len(active) > 1
+                and ident in active and not neighbors[ident] and ident not in pending]
+    components = []
+    unseen = set(active)
+    for ident in ordered:
+        if ident not in unseen:
+            continue
+        todo, component = [ident], set()
+        while todo:
+            current = todo.pop()
+            if current in component:
+                continue
+            component.add(current)
+            todo.extend(neighbors[current] - component)
+        unseen -= component
+        components.append(sorted(component, key=_natural_id))
+    component_of = {ident: i for i, group in enumerate(components) for ident in group}
+    warnings, reminders = [], []
+
+    def notice(code, ids, message, remediation):
+        return dict(code=code, topic=topic_id, nodeIds=ids,
+                    message=message, remediation=remediation)
+
+    if unlinked:
+        warnings.append(notice(
+            "MAP_UNLINKED_NODES", unlinked,
+            "Active main-line nodes have no active main-line connections: "
+            + ", ".join(unlinked),
+            "Link these nodes, or declare missing_upstream / missing_downstream.",
+        ))
+    connected = [c for c in components if not (len(c) == 1 and c[0] in pending)]
+    if len(connected) >= 2:
+        warnings.append(notice(
+            "MAP_DISCONNECTED_COMPONENTS",
+            sorted((ident for c in connected for ident in c), key=_natural_id),
+            f"Active main line has {len(connected)} disconnected components.",
+            "Connect the separate main-line components with explicit map edges.",
+        ))
+    if pending:
+        reminders.append(notice(
+            "MAP_PENDING_LINKS", pending,
+            "Declared missing main-line connections: " + ", ".join(pending),
+            "Resolve the declared gaps, then explicitly clear their missing fields.",
+        ))
+    return dict(
+        scope="topic", warnings=warnings, reminders=reminders,
+        unlinked=unlinked, pending=pending, components=components,
+        nodeFlags={ident: dict(
+            unlinked=ident in unlinked, pending=ident in pending,
+            missingUpstream=bool(by_id[ident].get("missing_upstream")),
+            missingDownstream=bool(by_id[ident].get("missing_downstream")),
+            component=component_of.get(ident), activeMainLine=ident in active,
+        ) for ident in ordered},
+    )
+
+
+def with_map_diagnostics(store, context, topic, data, *, decision_rows=None):
+    """Attach current diagnostics to output only; never persist them in records."""
+    diagnostics = map_read(
+        store, context, topic, decision_rows=decision_rows
+    )["diagnostics"]
+    data["diagnostics"] = diagnostics
+    warnings = data.setdefault("_warnings", [])
+    seen = {(w["code"], w.get("topic")) for w in warnings}
+    for warning in diagnostics["warnings"]:
+        if (warning["code"], warning.get("topic")) not in seen:
+            warnings.append(warning)
+    return data
+
+
+def map_read(store, context, topic_id, *, since_round=None, decision_rows=None):
     """Read the map, deriving display states from current decisions and edges."""
     from expnote.research.decision_store import read_store
 
     store.get("discussion_topics", topic_id)
-    with read_store(context.entry.id) as decisions:
-        rows = decisions.rows() if decisions else []
+    if decision_rows is None:
+        with read_store(context.entry.id) as decisions:
+            decision_rows = decisions.rows() if decisions else []
+    rows = decision_rows
     from expnote.research.discuss_records import chain_links, resolve_target
 
     by_target = {
@@ -4293,9 +4389,10 @@ def map_read(store, context, topic_id, *, since_round=None):
         and max(e["created_round"], e["removed_round"] or 0) > since_round
     }
     result = {
+        "diagnostics": map_diagnostics(nodes.values(), edges, topic_id=topic_id),
         "nodes": [
             n
-            for n in nodes.values()
+            for n in sorted(nodes.values(), key=lambda n: _natural_id(n["node_id"]))
             if since_round is None
             or n["updated_round"] > since_round
             or n["node_id"] in edge_touched
@@ -4436,6 +4533,8 @@ def map_apply(
                     created_round=round_no,
                     updated_round=round_no,
                     version=0,
+                    missing_upstream="",
+                    missing_downstream="",
                 )
             unknown = set(value) - {
                 "ref",
@@ -4449,6 +4548,8 @@ def map_apply(
                 "subject",
                 "date",
                 "needs_next",
+                "missing_upstream",
+                "missing_downstream",
                 "links",
                 "decision",
             }
@@ -4458,6 +4559,15 @@ def map_apply(
                     f"unknown map node keys {sorted(unknown)}",
                     exit_code=2,
                 )
+            for key in ("missing_upstream", "missing_downstream"):
+                if key in value:
+                    text = value[key]
+                    if text is not None and not isinstance(text, str):
+                        raise ResearchError(
+                            "USAGE_BAD_OPTION", f"{key} must be a string or null",
+                            exit_code=2,
+                        )
+                    row[key] = (text or "").strip()
             for key in ("statement", "own_status", "needs_next"):
                 if key in value:
                     row[key] = value[key]
@@ -4644,6 +4754,12 @@ def mermaid_text(map_data):
         if e["removed_round"] is None and e["src"] in nodes and e["dst"] in nodes:
             lines.append(f"    {e['src']} -->|{e['rel']}| {e['dst']}")
     lines += list(CLASS_DEFS)
+    diagnostics = map_data.get("diagnostics") or map_diagnostics(
+        map_data["nodes"], map_data["edges"]
+    )
+    for notice in diagnostics["warnings"] + diagnostics["reminders"]:
+        ids = sorted(notice["nodeIds"], key=_natural_id)
+        lines.append(f"    %% {notice['code']}: {len(ids)} " + ", ".join(ids))
     return "\n".join(lines) + "\n"
 
 
@@ -4661,8 +4777,9 @@ def topic_map_lines(context, store, topic_id):
     lines = [
         f"### {topic_id}",
         "",
-        "| id | kind | status | statement | evidence | round |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| id | kind | status | statement | evidence | round | "
+        "Missing upstream | Missing downstream |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for n in sorted(data["nodes"], key=lambda n: _natural_id(n["node_id"])):
         evidence_text = ", ".join(
@@ -4680,6 +4797,8 @@ def topic_map_lines(context, store, topic_id):
                     n["statement"],
                     evidence_text,
                     n["updated_round"],
+                    n.get("missing_upstream", ""),
+                    n.get("missing_downstream", ""),
                 )
             )
             + " |"
@@ -4693,6 +4812,8 @@ def topic_map_lines(context, store, topic_id):
     ]
     if edges:
         lines += ["", *edges]
+    for notice in data["diagnostics"]["warnings"] + data["diagnostics"]["reminders"]:
+        lines += ["", f"{notice['code']}: {notice['message']}"]
     lines += ["", "```mermaid", data["mermaid"].rstrip(), "```", ""]
     return lines
 

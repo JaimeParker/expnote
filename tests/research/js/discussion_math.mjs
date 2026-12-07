@@ -291,3 +291,17 @@ assert.ok(posts[0][0].endsWith('/decisions/DQ-0020/answer'));
 assert.equal(posts[0][1].option, rawLabel);
 assert.equal(posts[0][1].expectedVersion, 7);
 assertSafe(topic);
+
+// Clamping never removes or duplicates formulas, including the next step.
+const roadmapCard = topic.byClass('discuss-roadmap-step')[0];
+const roadmapBody = roadmapCard.byClass('discuss-roadmap-step-body')[0];
+const roadmapToggle = roadmapCard.byClass('discuss-roadmap-toggle')[0];
+checkFormulas(roadmapBody, ['l_s', 'l_n']);
+const mathBefore = roadmapBody.byClass('math');
+assert.equal(mathBefore.length, 2);
+roadmapToggle.dispatch('click');
+assert.equal(roadmapToggle.textContent, '收起');
+assert.deepEqual(roadmapBody.byClass('math'), mathBefore);
+roadmapToggle.dispatch('click');
+assert.equal(roadmapToggle.textContent, '展开');
+checkFormulas(roadmapBody, ['l_s', 'l_n']);

@@ -240,7 +240,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -1044,6 +1044,7 @@ class AnnotationStore:
         _migrate_v7_to_v8(store, record_event=False)
         _migrate_v8_to_v9(store, record_event=False)
         _migrate_v9_to_v10(store, record_event=False)
+        _migrate_v10_to_v11(store, record_event=False)
         return store
 
     @classmethod
@@ -1068,6 +1069,7 @@ class AnnotationStore:
             _migrate_v7_to_v8(store, record_event=False)
             _migrate_v8_to_v9(store, record_event=False)
             _migrate_v9_to_v10(store, record_event=False)
+            _migrate_v10_to_v11(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -2452,6 +2454,23 @@ def _migrate_v9_to_v10(store, *, record_event=True):
             )
 
 
+def _migrate_v10_to_v11(store, *, record_event=True):
+    """Add explicit missing input/output explanations, preserving existing maps."""
+    with _raw_transaction(store.conn):
+        for column in ("missing_upstream", "missing_downstream"):
+            if column not in _columns(store.conn, "map_nodes"):
+                store.conn.execute(
+                    f"ALTER TABLE map_nodes ADD COLUMN {column} "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+        store.meta_set("schema_version", "11")
+        if record_event:
+            store.event(
+                "store", "annotations", "migrate",
+                {"schema_version": 10}, {"schema_version": 11},
+            )
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2468,4 +2487,5 @@ MIGRATIONS = {
     7: _migrate_v7_to_v8,
     8: _migrate_v8_to_v9,
     9: _migrate_v9_to_v10,
+    10: _migrate_v10_to_v11,
 }

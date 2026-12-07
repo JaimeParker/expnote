@@ -1341,9 +1341,10 @@ def light_round_close(
             quote,
             "approval",
         )
-        return discussions.close_round(
+        data = discussions.close_round(
             s, selected, note, closed_by="relayed", basis=basis["id"]
         )
+        return discussions.with_map_diagnostics(s, c, selected, data)
 
     run_command("discuss round close", as_json, lambda: _write(project, apply, action))
 
@@ -1371,7 +1372,7 @@ def light_read(
             since_round,
         )
         data["_warnings"] = turn_findings(s, c, selected)
-        return data
+        return discussions.with_map_diagnostics(s, c, selected, data)
 
     run_command("discuss read", as_json, lambda: _read(project, action, topic=topic))
 
@@ -2976,12 +2977,12 @@ def turn_check(
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic)
         findings = turn_findings(s, c, selected)
-        return {
+        return discussions.with_map_diagnostics(s, c, selected, {
             "topic": selected,
             "clean": not findings,
             "findings": findings,
             "_exit": 1 if findings else 0,
-        }
+        })
 
     run_command(
         "discuss turn check",
@@ -3009,7 +3010,7 @@ def brief_cmd(
     def action(s, c):
         text = _bytes(body_file).decode("utf-8")
         selected = discussions.infer_topic(s, c, topic, reader=reader)
-        return {
+        return discussions.with_map_diagnostics(s, c, selected, {
             "brief": write_brief(
                 s,
                 c,
@@ -3018,7 +3019,7 @@ def brief_cmd(
                 model=model,
                 reader=discussions.resolve_reader(s, selected, reader),
             )
-        }
+        })
 
     run_command(
         "discuss brief", as_json, lambda: _write(project, apply, action, topic=topic)

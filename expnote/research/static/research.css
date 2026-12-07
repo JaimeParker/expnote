@@ -1411,7 +1411,7 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-decision-free textarea { min-height: 3em; }
 .discuss-roadmap { display: grid; gap: 14px; }
 .discuss-roadmap-lane h3 { margin: 0 0 6px; }
-.discuss-roadmap-steps { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.discuss-roadmap-steps { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .discuss-roadmap-step { border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; max-width: 22rem; }
 .discuss-roadmap-step p { margin: 4px 0 0; }
 .discuss-roadmap-step.is-rejected { border-style: dashed; color: var(--muted); }
@@ -1444,3 +1444,25 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-decisions-waiting { margin-top: 10px; }
 .discuss-fb-round-handle { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .discuss-fb-handled { margin-top: 10px; }
+
+/* Keep full Roadmap prose and math in the DOM while limiting the initial height. */
+.discuss-roadmap-lane.is-unassigned > summary { cursor: pointer; margin-bottom: 8px; }
+.discuss-roadmap-lane.is-unassigned > summary .chip { margin-left: 8px; }
+.discuss-roadmap-step { min-width: 0; }
+.discuss-roadmap-step-body { max-height: 12rem; overflow: hidden; overflow-wrap: anywhere; }
+.discuss-roadmap-step.is-overflowing:not(.is-expanded) .discuss-roadmap-step-body {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent);
+}
+.discuss-roadmap-step.is-expanded .discuss-roadmap-step-body { max-height: none; overflow: visible; }
+.discuss-roadmap-toggle { margin-top: 6px; }
+.discuss-roadmap-toggle[hidden] { display: none; }
+.map-diagnostics { display: grid; gap: 6px; }
+.map-warning-bar, .map-pending-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; }
+.map-warning-bar { background: var(--warn-soft, #fff5df); color: var(--warn, #895100); border: 1px solid currentColor; }
+.map-pending-note { color: var(--muted); background: var(--surface-alt, #f3f5f7); }
+.map-node.is-unlinked .map-node-card { stroke-dasharray: 5 3; }
+.map-link-badge { font-size: 11px; font-weight: 600; fill: var(--muted); }
+.map-node.is-unlinked .map-link-badge { fill: var(--warn, #895100); }
+.map-connections ul { padding-left: 18px; }
+.map-connections li { margin: 6px 0; }
+.map-missing-links { overflow-wrap: anywhere; }

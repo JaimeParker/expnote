@@ -270,3 +270,67 @@ for(const observer of observers) if(!observer.disconnected) observer.callback([]
 assert.equal(triggerDom.body.byClass('annotation-trigger').length,0);
 assert.equal(triggerDom.body.byClass('annotation-composer').length,0);
 console.log('annotation trigger only shows for a live in-root selection and retracts on every selection loss');
+
+// Roadmap folds only unassigned lanes and measures each full-text card with one observer.
+const {renderRoadmap} = await import('/research/discussions.js');
+const savedMutationObserver = globalThis.MutationObserver;
+const roadmapRemovals = [];
+globalThis.MutationObserver = class {
+  constructor(callback) { this.callback = callback; roadmapRemovals.push(this); }
+  observe() {}
+  disconnect() { this.disconnected = true; }
+};
+const roadmapView = renderRoadmap({subjects:[
+  {id:'assigned', title:'Assigned', nodes:['R1']},
+  {id:'unassigned', title:'Unassigned', nodes:['R2']},
+], nodes:[
+  {key:'R1', status:'open', statement:'Full statement '.repeat(100), needsNext:'Complete next step'},
+  {key:'R2', status:'open', statement:'Second'},
+]});
+const lanes = roadmapView.byClass('discuss-roadmap-lane');
+assert.equal(lanes[0].tagName, 'SECTION');
+assert.equal(lanes[1].tagName, 'DETAILS');
+assert.equal(lanes[1].hasAttribute('open'), false);
+assert.equal(lanes[1].byTag('summary')[0].byClass('chip')[0].textContent, '1');
+const bodies = roadmapView.byClass('discuss-roadmap-step-body');
+const contents = roadmapView.byClass('discuss-roadmap-step-content');
+const toggles = roadmapView.byClass('discuss-roadmap-toggle');
+assert.equal(new Set(bodies.map(b => b.getAttribute('id'))).size, 2);
+assert.equal(toggles[0].getAttribute('aria-controls'), bodies[0].getAttribute('id'));
+assert.equal(toggles[0].hidden, false); // hidden tab / unmeasurable remains usable
+const observer = triggerDom.resizeObservers.filter(o => o.targets.has(bodies[0]));
+assert.equal(observer.length, 1);
+assert.equal(observer[0].targets.size, 4);
+assert.ok(observer[0].targets.has(contents[0]));
+const fullText = contents[0].textContent;
+bodies[0].clientHeight = 192; bodies[0].scrollHeight = 193;
+triggerDom.resize(bodies[0]);
+assert.equal(toggles[0].hidden, true);
+bodies[0].scrollHeight = 400;
+triggerDom.resize(contents[0]);
+assert.equal(toggles[0].hidden, false);
+assert.ok(roadmapView.byClass('discuss-roadmap-step')[0].getAttribute('class').includes('is-overflowing'));
+toggles[0].dispatch('click');
+assert.equal(toggles[0].textContent, '收起');
+assert.equal(toggles[0].getAttribute('aria-expanded'), 'true');
+bodies[0].clientHeight = 400;
+triggerDom.resize(bodies[0]);
+assert.equal(toggles[0].hidden, false);
+assert.equal(contents[0].textContent, fullText);
+toggles[0].dispatch('click');
+assert.equal(toggles[0].getAttribute('aria-expanded'), 'false');
+bodies[1].clientHeight = 50; bodies[1].scrollHeight = 50;
+lanes[1].dispatch('toggle');
+assert.equal(toggles[1].hidden, true);
+bodies[1].clientHeight = 0;
+roadmapView.measure();
+assert.equal(toggles[1].hidden, false);
+assert.doesNotMatch(toHtml(roadmapView), /style=/);
+roadmapView.isConnected = true;
+roadmapRemovals[0].callback();
+assert.equal(observer[0].disconnected, false);
+roadmapView.isConnected = false;
+roadmapRemovals[0].callback();
+assert.equal(observer[0].disconnected, true);
+assert.equal(roadmapRemovals[0].disconnected, true);
+globalThis.MutationObserver = savedMutationObserver;

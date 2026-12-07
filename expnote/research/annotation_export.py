@@ -220,6 +220,7 @@ def _upgrade_records(records):
         _migrate_v7_to_v8,
         _migrate_v8_to_v9,
         _migrate_v9_to_v10,
+        _migrate_v10_to_v11,
     )
 
     with AnnotationStore(
@@ -244,4 +245,5 @@ def _upgrade_records(records):
         _migrate_v7_to_v8(legacy)
         _migrate_v8_to_v9(legacy)
         _migrate_v9_to_v10(legacy)
+        _migrate_v10_to_v11(legacy)
         return {t: legacy.rows(t) for t in TABLES}

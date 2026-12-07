@@ -23,6 +23,60 @@ const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'mut
 const THREAD_LABEL={'ask-back':'你反问','reply':'agent 回复','previous-answer':'你之前的回答（已重新打开）'};
 const TURN_CHIP={'needs-you':['needs you · 待你决定','warn'],'waiting-for-agent':['waiting for the agent · 等待 agent 回复','info']};
 const turnChip=t=>TURN_CHIP[t]?chip(...TURN_CHIP[t]):null;
+let roadmapBodySequence = 0;
+
+export function renderRoadmap(roadmap) {
+  const root = h('div', {class:'discuss-roadmap'}), cards = [];
+  const nodesByKey = new Map(roadmap.nodes.map(n => [n.key, n]));
+  function measure() {
+    for (const {card, body, button, expanded} of cards) {
+      const measurable = body.clientHeight > 0 && body.scrollHeight > 0;
+      const overflowing = measurable && body.scrollHeight > body.clientHeight + 1;
+      button.hidden = !expanded() && measurable && !overflowing;
+      button.textContent = expanded() ? '收起' : '展开';
+      button.setAttribute('aria-expanded', String(expanded()));
+      setClass(card, 'is-overflowing', !expanded() && overflowing);
+    }
+  }
+  for (const lane of roadmap.subjects) {
+    const steps = (lane.nodes || []).map(key => nodesByKey.get(key)).filter(Boolean);
+    const unassigned = lane.id === 'unassigned';
+    const laneNode = h(unassigned ? 'details' : 'section', {class:`discuss-roadmap-lane${unassigned ? ' is-unassigned' : ''}`},
+      h(unassigned ? 'summary' : 'h3', null, mdInline(lane.titleHtml, lane.title), unassigned ? chip(String(steps.length)) : null),
+      h('ol', {class:'discuss-roadmap-steps'}, steps.map(n => {
+        let isExpanded = false;
+        const id = `roadmap-step-body-${++roadmapBodySequence}`;
+        const content = h('div', {class:'discuss-roadmap-step-content'},
+          mdBlock(n.statementHtml, n.statement),
+          n.needsNext ? h('div', {class:'muted small'}, 'Needs next: ', mdBlock(n.nextStepHtml, n.needsNext)) : null,
+        );
+        const body = h('div', {class:'discuss-roadmap-step-body', id}, content);
+        const button = h('button', {type:'button', class:'btn small ghost discuss-roadmap-toggle',
+          'aria-expanded':'false', 'aria-controls':id,
+          onclick:() => { isExpanded = !isExpanded; setClass(card, 'is-expanded', isExpanded); measure(); },
+        }, '展开');
+        const card = h('li', {class:`discuss-roadmap-step is-${n.status}`},
+          h('div', {class:'chips'}, chip(n.date || 'undated'), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
+          body, button,
+        );
+        cards.push({card, body, content, button, expanded:() => isExpanded});
+        return card;
+      })),
+    );
+    if (unassigned) laneNode.addEventListener('toggle', measure);
+    root.append(laneNode);
+  }
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+  for (const {body, content} of cards) { resize?.observe(body); resize?.observe(content); }
+  const removal = typeof MutationObserver === 'function' && document.body
+    ? new MutationObserver(() => { if (!root.isConnected) root.destroy(); }) : null;
+  removal?.observe(document.body, {childList:true, subtree:true});
+  root.destroy = () => { resize?.disconnect(); removal?.disconnect(); };
+  root.measure = measure;
+  measure();
+  return root;
+}
+
 export function threadView(dq){
   const entries=dq.thread||[];
   if(!entries.length)return null;
@@ -708,24 +762,10 @@ export async function discussionsPage(ctx) {
       ));
 
       const roadmap = d.roadmap || {subjects:[], nodes:[]};
-      if ((roadmap.nodes || []).length) {
-        const nodesByKey = new Map(roadmap.nodes.map(n => [n.key, n]));
-        mapTab.append(panel(
-          'Roadmap · 按主题与时间',
-          h('div', {class:'discuss-roadmap'},
-            roadmap.subjects.map(lane => h('section', {class:'discuss-roadmap-lane'},
-              h('h3', null, mdInline(lane.titleHtml,lane.title)),
-              h('ol', {class:'discuss-roadmap-steps'},
-                (lane.nodes || []).map(key => nodesByKey.get(key)).filter(Boolean).map(n => h('li', {class:`discuss-roadmap-step is-${n.status}`},
-                  h('div', {class:'chips'}, chip(n.date || 'undated'), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
-                  mdBlock(n.statementHtml,n.statement),
-                  n.needsNext ? h('div', {class:'muted small'}, 'Needs next: ', mdBlock(n.nextStepHtml,n.needsNext)) : null,
-                )),
-              ),
-            )),
-          ),
-          {count:roadmap.nodes.length, className:'discuss-roadmap-panel'},
-        ));
+      const roadmapView = roadmap.nodes.length ? renderRoadmap(roadmap) : null;
+      if (roadmapView) {
+        mapTab.append(panel('Roadmap · 按主题与时间', roadmapView,
+          {count:roadmap.nodes.length, className:'discuss-roadmap-panel'}));
       }
 
       // ---- Tab 3: Rounds Timeline & Documents ----
@@ -964,6 +1004,7 @@ export async function discussionsPage(ctx) {
         uiState.triageIdx = -1;
         store.set(tabKey, next);
         for (const [k, p] of Object.entries(tabPanels)) setHidden(p, k !== next);
+        if (next === 'map') roadmapView?.measure();
         for (const [k, btn] of tabButtons) {
           btn.setAttribute('aria-pressed', String(k === next));
           btn.setAttribute('aria-selected', String(k === next));
@@ -1035,7 +1076,8 @@ export async function discussionsPage(ctx) {
       const stage = h('div', {class:'discuss-stage'}, overviewTab, mapTab, roundsTab, feedbackTab);
       workbenchBody.append(stage, peekDrawer);
       node.append(head, workbenchBody);
-      renderMath(node);
+      renderMath(node).then(() => roadmapView?.measure());
+      roadmapView?.measure();
       selectTab(uiState.tab);
       if (uiState.peek) openPeek(uiState.peek);
       if (silent && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
