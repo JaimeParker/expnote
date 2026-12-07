@@ -386,3 +386,29 @@ expnote discuss decision list --status all --format markdown
 expnote discuss roadmap apply roadmap.yaml --apply   # the file of section (g)
 expnote discuss roadmap
 ```
+
+## Algorithm flow diagrams
+
+Store topic-scoped Mermaid sources in SQLite and browse them in the topic's
+Map tab. Diagram slugs are safe identifiers unique within a topic; the stable
+primary key is `<topic-id>:<slug>`. Updates increment `version`, and archive
+and restore are soft-delete operations. Each mutation is recorded in the
+discussion event log. Active diagrams are exported to
+`<discussions-root>/_expnote/DIAGRAMS.md`, including when the discussions root
+is external to the vault.
+
+```sh
+expnote discuss diagram list [--topic <topic>] [--include-archived] --json
+expnote discuss diagram show <slug> [--topic <topic>] --json
+expnote discuss diagram set <slug> --title "Algorithm flow" \
+  --file flow.mmd [--summary "..."] [--round 2] [--topic <topic>]
+expnote discuss diagram set <slug> --title "Algorithm flow" --stdin --apply
+expnote discuss diagram set <slug> --title "Algorithm flow" \
+  --mermaid 'flowchart TD; A[Start] --> B[End]' --apply
+expnote discuss diagram archive <slug> [--topic <topic>] --apply
+expnote discuss diagram restore <slug> [--topic <topic>] --apply
+```
+
+`set` requires exactly one source option (`--file`, `--stdin`, or `--mermaid`).
+Writes preview by default; `--apply` persists the SQLite change, audit event,
+and generated Markdown export.

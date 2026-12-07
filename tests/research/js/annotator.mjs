@@ -38,9 +38,9 @@ assert.equal(resolveAnchorRange(root,{exact:'missing-text'}),null);
 
 // Discussion views must render actual nodes, including nested mapped collections.
 const {installDom, toHtml}=await import('./dom_shim.mjs');
-installDom();
+const dom=installDom();
 const {discussionsPage}=await import('/research/discussions.js');
-const docs=['summary','report','note'].map((doc_kind,i)=>({doc_kind,doc_id:`doc-${i}`,title:`Document ${i}`,current_version_seq:2,provenance:{author_model:'Model',dispatcher:'main'}}));
+const docs=['summary','report','note'].map((doc_kind,i)=>({seq:i+1,doc_kind,doc_id:`doc-${i}`,title:`Document ${i}`,current_version_seq:2,provenance:{author_model:'Model',dispatcher:'main'}}));
 const round={title:'Review',status:'open',docs,annotations:[{id:'ANN-0001',kind:'agent_question',status:'open',doc_id:'doc-1',version_seq:1,body:'Full question?',anchor:{exact:'Quote'}}],approvals:[{approved_by:'user',created_at:'today',summary:'Approved'}],linked_decisions:[['methodology',1]]};
 const ctx={project:'test',arg:'round',kind:'round',params:new URLSearchParams(),api:async()=>({data:round})};
 const view=(await discussionsPage(ctx)).node;
@@ -110,7 +110,7 @@ for(const rendered of [directVersion,cards,document.body]){
   walk(rendered,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
   assert.doesNotMatch(toHtml(rendered),/\[object (?:Object|HTMLElement)\]/);
 }
-const topicData={...round,decisions:[{id:'DQ-0001',round:1,carried:true,topic:'round',status:'open',question:'Pick one?',version:1,options:[{label:'Alpha',description:'first',recommended:true},{label:'Beta',description:'second',recommended:false}]},{id:'DQ-0002',round:1,topic:'round',status:'answered',question:'Done?',options:[],answer:{option:'Yes',text:null,review:'relayed-unreviewed'}}],roadmap:{subjects:[{id:'L1',title:'Definitions',nodes:['R1']}],nodes:[{key:'R1',date:'2026-11-20',status:'settled',statement:'Defined'}]},unconfirmed:[{id:'ANN-22',target:'ANN-22',body:'Recorded words',queueKind:'relayed-words'}],rulings:[{id:'D-002',number:2,decided:'Current',category:'constraint',level:'project',review:'relayed-unreviewed',basisQuote:'user words',predecessors:[{id:'D-001',number:1,decided:'Old'}]}],open_feedback:[{id:'ANN-23',doc_id:'doc-0',version_seq:1,status:'open',body:'Carried',carried_from_version:1}],rounds:[{round_no:1,mode:'documents',status:'closed',docs,replies:[{body:'Answer',refs:['D-002','01 §Section']}],rulings:[]}]};
+const topicData={...round,decisions:[{id:'DQ-0001',round:1,carried:true,topic:'round',status:'open',question:'Pick one?',version:1,options:[{label:'Alpha',description:'first',recommended:true},{label:'Beta',description:'second',recommended:false}]},{id:'DQ-0002',round:1,topic:'round',status:'answered',question:'Done?',options:[],answer:{option:'Yes',text:null,review:'relayed-unreviewed'}}],map:{nodes:[{node_id:'M1',kind:'claim',statement:'Map claim',status:'open',main_line:true,evidence:[{seq:1,section:'Proof'}]}],edges:[]},roadmap:{subjects:[{id:'L1',title:'Definitions',nodes:['R1']}],nodes:[{key:'R1',date:'2026-11-20',status:'settled',statement:'Defined'}]},unconfirmed:[{id:'ANN-22',target:'ANN-22',body:'Recorded words',queueKind:'relayed-words'}],rulings:[{id:'D-002',number:2,decided:'Current',category:'constraint',level:'project',review:'relayed-unreviewed',basisQuote:'user words',predecessors:[{id:'D-001',number:1,decided:'Old'}]}],open_feedback:[{id:'ANN-23',doc_id:'doc-0',version_seq:1,status:'open',body:'Carried',carried_from_version:1}],rounds:[{round_no:1,mode:'documents',status:'closed',docs,replies:[{body:'Answer',refs:['D-002','01 §Section']}],rulings:[]}]};
 const topicView=(await discussionsPage({...ctx,api:async()=>({data:topicData})})).node;
 for(const title of ['Confirm what was recorded as your words','Current Rulings','Open Feedback','Rounds Timeline','Find Box','Comment on the topic','carried from v1','replaces D-001','Undecided','Alpha (Recommended)','Beta','carried from round 1','agent 转述 · 待你审阅','project-wide','拒绝 (Reject)','Roadmap · 按主题与时间','Definitions','2026-11-20'])assert.ok(topicView.textContent.includes(title),title);
 assert.ok(!topicView.textContent.includes('Beta (Recommended)'));
@@ -134,6 +134,7 @@ assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,true);
 tabBtns.find(b=>b.getAttribute('data-tab-btn')==='map').dispatch('click');
 assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,false);
 assert.equal(panels.find(p=>p.getAttribute('data-tab')==='overview').hidden,true);
+topicView.isConnected=true;
 const peek=topicView.byClass('discuss-peek')[0];
 assert.equal(peek.hidden,true);
 topicView.byClass('reply-refs')[0].byTag('a')[0].dispatch('click');
@@ -141,6 +142,35 @@ await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(peek.hidden,false);
 peek.byTag('button').find(b=>b.getAttribute('aria-label')==='Close preview').dispatch('click');
 assert.equal(peek.hidden,true);
+
+// Fullscreen survives map writes; Escape closes Side-Peek before exiting it.
+let mapView=topicView.byClass('map-view')[0];
+mapView.byClass('map-fullscreen-btn')[0].dispatch('click');
+assert.equal(mapView.isFullscreen(),true);
+mapView.byClass('map-node')[0].dispatch('click');
+const previousFetch=globalThis.fetch;
+globalThis.fetch=async()=>({ok:true,json:async()=>({})});
+const comment=mapView.byClass('map-detail')[0].byTag('form')[0];
+comment.byTag('textarea')[0].value='Map note';
+comment.dispatch('submit');
+await new Promise(resolve=>setTimeout(resolve,0));
+globalThis.fetch=previousFetch;
+mapView=topicView.byClass('map-view')[0];
+assert.equal(mapView.isFullscreen(),true);
+assert.equal(mapView.byClass('map-fullscreen-btn')[0].getAttribute('aria-pressed'),'true');
+mapView.byClass('map-node')[0].dispatch('click');
+mapView.byClass('map-evidence-chip')[0].dispatch('click');
+await new Promise(resolve=>setTimeout(resolve,0));
+const mapPeek=topicView.byClass('discuss-peek')[0];
+assert.equal(mapPeek.hidden,false);
+dom.fireKeyDown({key:'Escape'});
+assert.equal(mapPeek.hidden,true);
+assert.equal(mapView.isFullscreen(),true);
+dom.fireKeyDown({key:'Escape'});
+assert.equal(mapView.isFullscreen(),false);
+mapView.setFullscreen(true);
+topicView.byClass('discuss-tabs')[0].byTag('button').find(b=>b.getAttribute('data-tab-btn')==='overview').dispatch('click');
+assert.equal(mapView.isFullscreen(),false);
 const annFilters=cards.byClass('annotation-filters')[0].byTag('button');
 assert.equal(annFilters.length,4);
 annFilters[3].dispatch('click'); // direct edits only
@@ -149,3 +179,94 @@ annFilters[0].dispatch('click'); // all
 assert.equal(cards.byClass('annotation-card').filter(c=>!c.hidden).length,4);
 walk(topicView,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
 walk(cards,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+
+// ---- Annotation trigger: only a live selection inside root may show it -----------------
+globalThis.innerWidth=1200;globalThis.innerHeight=800;
+// The production browser supplies layout; this stub keeps the visibility maths deterministic.
+globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',userSelect:'auto',overflow:'visible',overflowX:'visible',overflowY:'visible'});
+const observers=[];
+globalThis.MutationObserver=class{
+  constructor(callback){this.callback=callback;this.targets=[];observers.push(this);}
+  observe(target){this.targets.push(target);}
+  disconnect(){this.disconnected=true;this.targets=[];}
+};
+const triggerDom=installDom();
+const triggerMath=el('span',new Text_('x^2 rendered'));
+triggerMath.setAttribute('class','math');
+triggerMath.dataset={tex:'x^2',mathIndex:'0',display:'1'};
+const triggerText=new Text_('甲 正文'), triggerParagraph=el('p',triggerText,triggerMath);
+const triggerCell=el('td',new Text_('单元格')), triggerTable=el('table',el('tr',triggerCell));
+const triggerRoot=el('article',triggerParagraph,triggerTable);
+triggerRoot.isConnected=true;
+annotate(triggerRoot,{annotations:[]},async()=>{},async()=>{},false,new Element_('div'));
+const trigger=triggerDom.body.byClass('annotation-trigger')[0], composerBox=triggerDom.body.byClass('annotation-composer')[0];
+assert.ok(trigger&&composerBox);
+assert.equal(trigger.hidden,true);
+assert.equal(composerBox.hidden,true);
+const selectRange=range=>triggerDom.setSelection(range?{rangeCount:1,isCollapsed:false,getRangeAt:()=>range}:null);
+const textRange=document.createRange();textRange.selectNodeContents(triggerText);
+const formulaRange=document.createRange();formulaRange.selectNodeContents(triggerMath);
+
+// Hovering a formula or a cell without selecting must not surface the trigger.
+triggerRoot.dispatch('pointerover',{target:triggerMath});
+assert.equal(trigger.hidden,true);
+triggerRoot.dispatch('pointerover',{target:triggerCell});
+assert.equal(trigger.hidden,true);
+
+// A real selection inside root shows the trigger, labelled by target kind.
+selectRange(textRange);
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,false);
+assert.equal(trigger.getAttribute('hidden'),null);
+assert.equal(trigger.textContent,'批注');
+selectRange(formulaRange);
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,false);
+assert.equal(trigger.textContent,'批注公式');
+
+// Collapsing the selection hides it again.
+triggerDom.setSelection({rangeCount:1,isCollapsed:true,getRangeAt:()=>textRange});
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,true);
+assert.equal(trigger.getAttribute('hidden'),'');
+
+// A pointerdown inside root hides it; releasing anywhere (even outside root) settles it.
+selectRange(formulaRange);
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,false);
+triggerRoot.dispatch('pointerdown',{target:triggerMath});
+assert.equal(trigger.hidden,true);
+triggerDom.fireDocument('pointerup');
+assert.equal(trigger.hidden,false);
+
+// Clicking outside root hides it immediately.
+triggerDom.fireDocument('pointerdown',{target:new Element_('section')});
+assert.equal(trigger.hidden,true);
+
+// Losing page focus hides it.
+selectRange(textRange);
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,false);
+triggerDom.fireWindow('blur');
+assert.equal(trigger.hidden,true);
+
+// Double-clicking a formula still opens the composer directly (the listener sits on root).
+triggerRoot.dispatch('dblclick',{target:triggerMath});
+assert.equal(composerBox.hidden,false);
+assert.equal(composerBox.getAttribute('hidden'),null);
+assert.equal(trigger.hidden,true);
+assert.equal(composerBox.getAttribute('style'),null);
+// An open composer keeps the floating trigger out of the way even while text is selected.
+selectRange(textRange);
+triggerDom.fireDocument('selectionchange');
+assert.equal(trigger.hidden,true);
+triggerDom.fireKeyDown({key:'Escape'});
+assert.equal(composerBox.hidden,true);
+
+// Unmounting root must retract the floating prompts instead of leaking them into the next route.
+triggerRoot.isConnected=false;
+triggerRoot.remove();
+for(const observer of observers) if(!observer.disconnected) observer.callback([],observer);
+assert.equal(triggerDom.body.byClass('annotation-trigger').length,0);
+assert.equal(triggerDom.body.byClass('annotation-composer').length,0);
+console.log('annotation trigger only shows for a live in-root selection and retracts on every selection loss');

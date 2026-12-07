@@ -240,7 +240,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -694,6 +694,7 @@ TABLES = (
     "review_flags",
     "decision_thread",
     "discussion_briefs",
+    "discussion_diagrams",
 )
 KEYS = dict(
     zip(
@@ -723,6 +724,7 @@ KEYS = dict(
             "target",
             "number",
             "number",
+            "diagram_id",
         ),
         strict=True,
     )
@@ -1041,6 +1043,7 @@ class AnnotationStore:
         _migrate_v6_to_v7(store, record_event=False)
         _migrate_v7_to_v8(store, record_event=False)
         _migrate_v8_to_v9(store, record_event=False)
+        _migrate_v9_to_v10(store, record_event=False)
         return store
 
     @classmethod
@@ -1064,6 +1067,7 @@ class AnnotationStore:
             _migrate_v6_to_v7(store, record_event=False)
             _migrate_v7_to_v8(store, record_event=False)
             _migrate_v8_to_v9(store, record_event=False)
+            _migrate_v9_to_v10(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -2417,6 +2421,37 @@ def _migrate_v8_to_v9(store, *, record_event=True):
             )
 
 
+def _migrate_v9_to_v10(store, *, record_event=True):
+    """Add the per-topic algorithm diagram store."""
+    with _raw_transaction(store.conn):
+        store.conn.execute(
+            """CREATE TABLE IF NOT EXISTS discussion_diagrams (
+                diagram_id TEXT PRIMARY KEY,
+                topic_id TEXT NOT NULL REFERENCES discussion_topics(topic_id),
+                slug TEXT NOT NULL,
+                title TEXT NOT NULL,
+                mermaid TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                round_no INTEGER,
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                UNIQUE(topic_id, slug)
+            )"""
+        )
+        store.meta_set("schema_version", "10")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 9},
+                {"schema_version": 10},
+            )
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2432,4 +2467,5 @@ MIGRATIONS = {
     6: _migrate_v6_to_v7,
     7: _migrate_v7_to_v8,
     8: _migrate_v8_to_v9,
+    9: _migrate_v9_to_v10,
 }

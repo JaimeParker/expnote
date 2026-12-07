@@ -534,6 +534,15 @@ def test_pages_and_assets_are_served_with_csp(client):
         response = client.get(f"/research/{asset}")
         assert response.status_code == 200 and kind in response.headers["content-type"]
         assert "default-src" in response.headers["content-security-policy"]
+    mermaid = client.get("/research/mermaid/mermaid.min.js")
+    assert (
+        mermaid.status_code == 200
+        and "javascript" in mermaid.headers["content-type"]
+    )
+    assert mermaid.headers["content-security-policy"] == (
+        "default-src 'self'; img-src 'self' data:"
+    )
+    assert client.get("/research/mermaid/missing.js").status_code == 404
     assert client.get("/research/nope.js").status_code == 404
     assert client.get("/research/../pyproject.toml").status_code == 404
     deep = client.get("/research/p/off2on/plan/PLAN-900A", follow_redirects=False)
@@ -559,6 +568,10 @@ def test_static_assets_have_no_external_or_inline_code():
             assert not re.search(r"<[a-z][^>]* style=", text)
     for path in (static / "katex").glob("*.*"):
         if path.suffix in (".mjs", ".css"):
+            text = path.read_text(encoding="utf-8")
+            assert "@import" not in text and "url(http" not in text, path.name
+    for path in (static / "mermaid").glob("*.*"):
+        if path.suffix in (".mjs", ".js", ".css"):
             text = path.read_text(encoding="utf-8")
             assert "@import" not in text and "url(http" not in text, path.name
 

@@ -555,7 +555,7 @@ def test_read_reports_the_review_queue_as_review_list(tmp_path):
 # ---------------------------------------------------------------- migration
 
 
-def test_a_v8_store_migrates_to_v9_in_place(tmp_path):
+def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
     imported(tmp_path)
     _decision(tmp_path)
     respond_fixture(tmp_path, {"relayed": [{"quote": "invented words"}]})
@@ -572,7 +572,7 @@ def test_a_v8_store_migrates_to_v9_in_place(tmp_path):
             for t in ("annotations", "user_decisions", "annotation_replies", "meta")
         }
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "9"
+        assert store.meta_get("schema_version") == "10"
         assert store.migrated
         for table in ("annotations", "user_decisions", "annotation_replies"):
             rows = [

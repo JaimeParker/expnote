@@ -626,6 +626,198 @@ def safe_slug(value):
     return value
 
 
+def diagram_list(store, topic_id=None, *, include_archived=False):
+    """List stored diagrams in stable topic/slug order."""
+    rows = store.rows("discussion_diagrams")
+    if topic_id is not None:
+        rows = [row for row in rows if row["topic_id"] == topic_id]
+    if not include_archived:
+        rows = [row for row in rows if row["archived_at"] is None]
+    return sorted(rows, key=lambda row: (row["topic_id"], row["slug"]))
+
+
+def diagram_show(store, topic_id, slug):
+    """Return one diagram or a coded not-found error."""
+    row = next(
+        (
+            row
+            for row in store.rows("discussion_diagrams")
+            if row["topic_id"] == topic_id and row["slug"] == slug
+        ),
+        None,
+    )
+    if row is None:
+        raise ResearchError(
+            "NOT_FOUND",
+            f"no diagram {slug!r} in discussion topic {topic_id!r}",
+            exit_code=3,
+        )
+    return row
+
+
+def diagram_set(
+    store,
+    context,
+    topic_id,
+    slug,
+    *,
+    title,
+    mermaid,
+    summary="",
+    round_no=None,
+    actor="agent",
+):
+    """Create or revise a topic diagram, recording its versioned audit event."""
+    safe_slug(slug)
+    if store.conn.execute(
+        "SELECT 1 FROM discussion_topics WHERE topic_id=?", (topic_id,)
+    ).fetchone() is None:
+        raise ResearchError(
+            "NOT_FOUND", f"no discussion topic {topic_id!r}", exit_code=3
+        )
+    if not isinstance(mermaid, str) or not mermaid.strip():
+        raise ResearchError(
+            "USAGE_EMPTY_TEXT", "Mermaid source must not be empty or whitespace",
+            exit_code=2,
+        )
+    from expnote.db import now_iso
+
+    diagram_id = f"{topic_id}:{slug}"
+    before = next(
+        (
+            row
+            for row in store.rows("discussion_diagrams")
+            if row["diagram_id"] == diagram_id
+        ),
+        None,
+    )
+    at = now_iso()
+    if before is None:
+        after = {
+            "diagram_id": diagram_id,
+            "topic_id": topic_id,
+            "slug": slug,
+            "title": title,
+            "mermaid": mermaid,
+            "summary": summary,
+            "round_no": round_no,
+            "version": 1,
+            "updated_by": actor,
+            "created_at": at,
+            "updated_at": at,
+            "archived_at": None,
+        }
+        store.insert("discussion_diagrams", after)
+    else:
+        after = {
+            **before,
+            "title": title,
+            "mermaid": mermaid,
+            "summary": summary,
+            "round_no": round_no,
+            "version": before["version"] + 1,
+            "updated_by": actor,
+            "updated_at": at,
+            "archived_at": None,
+        }
+        store.conn.execute(
+            """UPDATE discussion_diagrams
+            SET title=?, mermaid=?, summary=?, round_no=?, version=?,
+                updated_by=?, updated_at=?, archived_at=NULL
+            WHERE diagram_id=?""",
+            (
+                after["title"],
+                after["mermaid"],
+                after["summary"],
+                after["round_no"],
+                after["version"],
+                after["updated_by"],
+                after["updated_at"],
+                diagram_id,
+            ),
+        )
+    store.event("diagram", diagram_id, "set", before, after, actor=actor)
+    return after
+
+
+def diagram_archive(store, topic_id, slug, *, actor="agent"):
+    """Soft-delete one diagram."""
+    from expnote.db import now_iso
+
+    before = diagram_show(store, topic_id, slug)
+    if before["archived_at"] is not None:
+        return before
+    at = now_iso()
+    after = {
+        **before,
+        "archived_at": at,
+        "updated_at": at,
+        "updated_by": actor,
+    }
+    store.conn.execute(
+        "UPDATE discussion_diagrams SET archived_at=?, updated_at=?, updated_by=? "
+        "WHERE diagram_id=?",
+        (after["archived_at"], after["updated_at"], actor, before["diagram_id"]),
+    )
+    store.event(
+        "diagram", before["diagram_id"], "archive", before, after, actor=actor
+    )
+    return after
+
+
+def diagram_restore(store, topic_id, slug, *, actor="agent"):
+    """Restore a soft-deleted diagram."""
+    from expnote.db import now_iso
+
+    before = diagram_show(store, topic_id, slug)
+    if before["archived_at"] is None:
+        return before
+    at = now_iso()
+    after = {
+        **before,
+        "archived_at": None,
+        "updated_at": at,
+        "updated_by": actor,
+    }
+    store.conn.execute(
+        "UPDATE discussion_diagrams SET archived_at=NULL, updated_at=?, updated_by=? "
+        "WHERE diagram_id=?",
+        (at, actor, before["diagram_id"]),
+    )
+    store.event(
+        "diagram", before["diagram_id"], "restore", before, after, actor=actor
+    )
+    return after
+
+
+def diagrams_markdown(store):
+    """Render the active diagrams as deterministic Markdown."""
+    lines = ["# Algorithm Flow Diagrams", ""]
+    for row in diagram_list(store):
+        source = row["mermaid"]
+        longest = max(
+            (len(run) for run in re.findall(r"`+", source)),
+            default=0,
+        )
+        fence = "`" * max(3, longest + 1)
+        lines.extend(
+            [
+                f"## {row['title']}",
+                "",
+                (
+                    f"Topic: `{row['topic_id']}` · Slug: `{row['slug']}` · "
+                    f"Version: {row['version']} · Round: "
+                    f"{row['round_no'] if row['round_no'] is not None else '—'} · "
+                    f"Updated: `{row['updated_at']}`"
+                ),
+            ]
+        )
+        if row["summary"]:
+            lines.extend(["", row["summary"]])
+        lines.extend(["", f"{fence}mermaid", source, fence, ""])
+    return "\n".join(lines).rstrip() + "\n"
+
+
 DOC_NAME = re.compile(r"(\d+)(?:-(\d+))?_(.+)\.md")
 
 
@@ -4701,6 +4893,15 @@ def sync_records_export(context, store, *, force=False):
                 lambda: project_feedback_markdown(store),
                 "feedback_export_sha256",
                 "discussion-feedback",
+            )
+        )
+    if diagram_list(store) or store.meta_get("diagrams_export_sha256"):
+        outputs.append(
+            (
+                root / "_expnote" / "DIAGRAMS.md",
+                lambda: diagrams_markdown(store).encode("utf-8"),
+                "diagrams_export_sha256",
+                "diagrams-export",
             )
         )
     if getattr(context.resolved, "discussions_dir", None) and (

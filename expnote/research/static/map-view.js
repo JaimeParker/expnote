@@ -73,24 +73,52 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
   const count = nodes.filter(n => folded.has(status(n))).length;
 
   let naturalW = 640, naturalH = 220;
-  let vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+  let fitBox = { x: 0, y: 0, w: naturalW, h: naturalH };
+  let vb = {...fitBox};
+  let isFitted = true;
+  let fullscreen = Boolean(mem.fullscreen);
   let activeSvg = null;
+  let fullscreenBtn = null;
   const zoomLabel = h('span', {class:'map-zoom-label num'}, '100%');
+
+  function viewportSize() {
+    const rect = canvas.getBoundingClientRect?.();
+    return {
+      cw: canvas.clientWidth || rect?.width || 0,
+      ch: canvas.clientHeight || rect?.height || 0,
+    };
+  }
+
+  function computeFitBox() {
+    const {cw, ch} = viewportSize();
+    if (cw <= 0 || ch <= 0) return {x:0, y:0, w:naturalW, h:naturalH};
+    const scale = Math.min(cw / naturalW, ch / naturalH);
+    const fitW = cw / scale, fitH = ch / scale;
+    return {
+      x: (naturalW - fitW) / 2,
+      y: (naturalH - fitH) / 2,
+      w: fitW,
+      h: fitH,
+    };
+  }
 
   function syncViewBox() {
     if (!activeSvg) return;
     activeSvg.setAttribute('viewBox', `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
-    const pct = Math.round((naturalW / Math.max(1, vb.w)) * 100);
+    const pct = isFitted ? 100 : Math.round((fitBox.w / Math.max(1, vb.w)) * 100);
     zoomLabel.textContent = `${pct}%`;
   }
 
   function resetView() {
-    vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+    fitBox = computeFitBox();
+    vb = {...fitBox};
+    isFitted = true;
     syncViewBox();
   }
 
   function zoomBy(factor, cxRatio = 0.5, cyRatio = 0.5) {
-    const minW = naturalW * 0.4, maxW = naturalW * 2.2;
+    const minW = Math.min(fitBox.w, naturalW) * 0.15;
+    const maxW = Math.max(fitBox.w, naturalW) * 2.5;
     const nextW = Math.max(minW, Math.min(maxW, vb.w * factor));
     const scale = nextW / vb.w;
     const nextH = vb.h * scale;
@@ -98,8 +126,22 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     vb.y += (vb.h - nextH) * cyRatio;
     vb.w = nextW;
     vb.h = nextH;
+    isFitted = false;
     syncViewBox();
   }
+
+  function setFullscreen(value) {
+    fullscreen = Boolean(value);
+    mem.fullscreen = fullscreen;
+    setClass(root, 'is-fullscreen', fullscreen);
+    fullscreenBtn.setAttribute('aria-pressed', String(fullscreen));
+    fullscreenBtn.setAttribute('aria-label', fullscreen ? 'Exit fullscreen map' : 'Expand map fullscreen');
+    fullscreenBtn.setAttribute('title', fullscreen ? 'Exit fullscreen' : 'Fullscreen');
+    fullscreenBtn.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
+  }
+
+  root.setFullscreen = setFullscreen;
+  root.isFullscreen = () => fullscreen;
 
   const mode = h('button', {
     type:'button',
@@ -143,11 +185,22 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     filterGroup.append(btn);
   }
 
+  fullscreenBtn = h('button', {
+    type:'button',
+    class:'btn small map-fullscreen-btn',
+    'aria-pressed': String(fullscreen),
+    'aria-label': fullscreen ? 'Exit fullscreen map' : 'Expand map fullscreen',
+    title: fullscreen ? 'Exit fullscreen' : 'Fullscreen',
+    onclick: () => setFullscreen(!fullscreen),
+  }, fullscreen ? 'Exit fullscreen' : 'Fullscreen');
+  setClass(root, 'is-fullscreen', fullscreen);
+
   const viewportGroup = h('div', {class:'map-control-group map-viewport-tools'},
     h('button', {type:'button', class:'btn small', 'aria-label':'Zoom out', title:'Zoom out', onclick: () => zoomBy(1.22)}, '−'),
     zoomLabel,
     h('button', {type:'button', class:'btn small', 'aria-label':'Zoom in', title:'Zoom in', onclick: () => zoomBy(0.82)}, '+'),
     h('button', {type:'button', class:'btn small', title:'Fit graph to view', onclick: resetView}, 'Fit'),
+    fullscreenBtn,
     h('button', {type:'button', class:'btn small ghost', onclick: async () => {
       try {
         if (onCopyMermaid) await onCopyMermaid(mapData.mermaid || '');
@@ -289,23 +342,25 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     }
 
     detail.append(
-      head,
-      n.statementHtml == null
-        ? h('p', {class:'discussion-verbatim map-detail-statement'}, mathNodes(n.statement))
-        : prose(n.statementHtml, 'discuss-md map-detail-statement'),
-      statusLine,
-      childBtn ? h('div', {class:'map-detail-actions'}, childBtn) : null,
-      h('div', {class:'map-detail-block'},
-        h('h4', null, 'Evidence'),
-        evidenceItems.length ? h('ul', {class:'chips map-evidence-list'}, evidenceItems) : h('p', {class:'muted small'}, '无关联证据引用。'),
-      ),
-      h('details', {class:'map-form-fold', open: historyItems.length && historyItems.length <= 4 ? true : null},
-        h('summary', null, `Change history (${historyItems.length})`),
-        historyItems.length ? h('ul', {class:'map-history-list'}, historyItems) : h('p', {class:'muted small'}, '尚无变更记录。'),
-      ),
-      foldForm('Comment on this node', {body:'textarea'}, 'comment', false),
-      foldForm('Rule on this node', {effect:'select', title:'input', decided:'textarea', reason:'textarea'}, 'rule', false),
-      error,
+      ...[
+        head,
+        n.statementHtml == null
+          ? h('p', {class:'discussion-verbatim map-detail-statement'}, mathNodes(n.statement))
+          : prose(n.statementHtml, 'discuss-md map-detail-statement'),
+        statusLine,
+        childBtn ? h('div', {class:'map-detail-actions'}, childBtn) : null,
+        h('div', {class:'map-detail-block'},
+          h('h4', null, 'Evidence'),
+          evidenceItems.length ? h('ul', {class:'chips map-evidence-list'}, evidenceItems) : h('p', {class:'muted small'}, '无关联证据引用。'),
+        ),
+        h('details', {class:'map-form-fold', open: historyItems.length && historyItems.length <= 4 ? true : null},
+          h('summary', null, `Change history (${historyItems.length})`),
+          historyItems.length ? h('ul', {class:'map-history-list'}, historyItems) : h('p', {class:'muted small'}, '尚无变更记录。'),
+        ),
+        foldForm('Comment on this node', {body:'textarea'}, 'comment', false),
+        foldForm('Rule on this node', {effect:'select', title:'input', decided:'textarea', reason:'textarea'}, 'rule', false),
+        error,
+      ].filter(Boolean),
     );
     renderMath(detail);
   }
@@ -318,13 +373,14 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
     const layout = layoutMap(visible, edges), byId = new Map(layout.map(n => [n.node_id, n]));
     naturalW = Math.max(640, ...layout.map(n => n.x + NODE_W + 28));
     naturalH = Math.max(220, ...layout.map(n => n.y + NODE_H + 28));
-    vb = { x: 0, y: 0, w: naturalW, h: naturalH };
+    fitBox = computeFitBox();
+    vb = {...fitBox};
+    isFitted = true;
 
     const svg = s('svg', {
       class:'map-svg',
-      width: naturalW,
-      height: naturalH,
       viewBox: `0 0 ${naturalW} ${naturalH}`,
+      preserveAspectRatio:'xMidYMid meet',
       role:'group',
       'aria-label':'Main-Line Map',
     });
@@ -394,40 +450,60 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
       nodeEls.set(n.node_id, group);
     }
 
-    // Pure-SVG drag pan and ctrl/meta wheel zoom (zero inline styles).
-    let panning = false, startX = 0, startY = 0, origX = 0, origY = 0;
+    // Pure-SVG drag pan and modifier-wheel zoom (zero inline styles).
+    let panning = false, pointerId = null, captured = false;
+    let startX = 0, startY = 0, origX = 0, origY = 0;
     svg.addEventListener('pointerdown', e => {
       if (e.target && e.target !== svg) return;
       panning = true;
+      pointerId = e.pointerId;
       startX = e.clientX || 0;
       startY = e.clientY || 0;
       origX = vb.x;
       origY = vb.y;
+      svg.setPointerCapture?.(pointerId);
+      captured = typeof svg.setPointerCapture === 'function'
+        && (typeof svg.hasPointerCapture !== 'function' || svg.hasPointerCapture(pointerId));
       setClass(canvas, 'is-panning', true);
     });
     svg.addEventListener('pointermove', e => {
-      if (!panning) return;
-      const rect = svg.getBoundingClientRect?.();
+      if (!panning || (pointerId != null && e.pointerId !== pointerId)) return;
+      const rect = canvas.getBoundingClientRect?.();
       const scaleX = rect && rect.width ? vb.w / rect.width : 1;
       const scaleY = rect && rect.height ? vb.h / rect.height : 1;
-      vb.x = origX - ((e.clientX || 0) - startX) * scaleX;
-      vb.y = origY - ((e.clientY || 0) - startY) * scaleY;
+      const dx = (e.clientX || 0) - startX, dy = (e.clientY || 0) - startY;
+      if (dx || dy) isFitted = false;
+      vb.x = origX - dx * scaleX;
+      vb.y = origY - dy * scaleY;
       syncViewBox();
     });
-    const endPan = () => { panning = false; setClass(canvas, 'is-panning', false); };
+    const endPan = e => {
+      if (!panning || (e?.pointerId != null && pointerId != null && e.pointerId !== pointerId)) return;
+      const activePointer = pointerId;
+      panning = false;
+      pointerId = null;
+      setClass(canvas, 'is-panning', false);
+      if (captured && e?.type !== 'lostpointercapture'
+          && (typeof svg.hasPointerCapture !== 'function' || svg.hasPointerCapture(activePointer))) {
+        svg.releasePointerCapture?.(activePointer);
+      }
+      captured = false;
+    };
     svg.addEventListener('pointerup', endPan);
-    svg.addEventListener('pointerleave', endPan);
+    svg.addEventListener('pointercancel', endPan);
+    svg.addEventListener('lostpointercapture', e => endPan(e));
+    svg.addEventListener('pointerleave', e => { if (!captured) endPan(e); });
     svg.addEventListener('wheel', e => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!fullscreen && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const rect = svg.getBoundingClientRect?.();
+      const rect = canvas.getBoundingClientRect?.();
       const rx = rect && rect.width ? Math.max(0, Math.min(1, ((e.clientX || 0) - rect.left) / rect.width)) : 0.5;
       const ry = rect && rect.height ? Math.max(0, Math.min(1, ((e.clientY || 0) - rect.top) / rect.height)) : 0.5;
       zoomBy((e.deltaY || 0) > 0 ? 1.12 : 0.89, rx, ry);
     });
 
     canvas.append(svg);
-    syncViewBox();
+    resetView();
     applyFocus();
   }
 
@@ -436,6 +512,38 @@ export function renderMapView({project,topicId,mapData={},docs=[],write,reload,o
   if (selectedId) {
     const existing = nodes.find(n => n.node_id === selectedId);
     if (existing) show(existing);
+  }
+
+  let resizeObserver = null, disconnectObserver = null;
+  root.destroy = () => {
+    resizeObserver?.disconnect();
+    disconnectObserver?.disconnect();
+  };
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => {
+      const {cw, ch} = viewportSize();
+      if (cw <= 0 || ch <= 0) return;
+      const previousFitW = fitBox.w;
+      const centerX = vb.x + vb.w / 2, centerY = vb.y + vb.h / 2;
+      const zoom = previousFitW / Math.max(1, vb.w);
+      fitBox = computeFitBox();
+      if (isFitted) {
+        vb = {...fitBox};
+      } else {
+        vb.w = fitBox.w / zoom;
+        vb.h = vb.w * (fitBox.h / fitBox.w);
+        vb.x = centerX - vb.w / 2;
+        vb.y = centerY - vb.h / 2;
+      }
+      syncViewBox();
+    });
+    resizeObserver.observe(canvas);
+  }
+  if (typeof MutationObserver === 'function' && document.body) {
+    disconnectObserver = new MutationObserver(() => {
+      if (!root.isConnected) root.destroy();
+    });
+    disconnectObserver.observe(document.body, {childList:true, subtree:true});
   }
   return root;
 }

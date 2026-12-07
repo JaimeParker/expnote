@@ -89,6 +89,11 @@ KATEX_TYPES = {
     ".css": "text/css",
     ".woff2": "font/woff2",
 }
+MERMAID_TYPES = {
+    ".mjs": "text/javascript",
+    ".js": "text/javascript",
+    ".css": "text/css",
+}
 CSP = "default-src 'self'; img-src 'self' data:"
 SECURITY_HEADERS = {
     "Content-Security-Policy": CSP,
@@ -1758,6 +1763,24 @@ def build_pages_router(service: ResearchService) -> APIRouter:
         return FileResponse(
             file,
             media_type=KATEX_TYPES[file.suffix],
+            headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
+        )
+
+    mermaid_dir = STATIC_DIR / "mermaid"
+    mermaid = {
+        p.relative_to(mermaid_dir).as_posix(): p
+        for p in mermaid_dir.rglob("*")
+        if p.is_file() and p.suffix in MERMAID_TYPES
+    }
+
+    @router.get("/research/mermaid/{path:path}")
+    def research_mermaid(path: str):
+        file = mermaid.get(path)
+        if file is None:
+            return Response("not found", status_code=404, headers=SECURITY_HEADERS)
+        return FileResponse(
+            file,
+            media_type=MERMAID_TYPES[file.suffix],
             headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
         )
 

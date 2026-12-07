@@ -145,7 +145,7 @@ def test_v2_migration(tmp_path):
         store.meta_set("preserved", "yes")
         path = store.path
     with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "9"
+        assert store.meta_get("schema_version") == "10"
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()

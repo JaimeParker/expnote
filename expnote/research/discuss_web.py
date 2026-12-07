@@ -350,6 +350,7 @@ def round_payload(store, context, round_id):
     ]
     row["map"] = discussions.map_read(store, context, round_id)
     row["map_diff"] = row["map"]["changes"]
+    row["diagrams"] = discussions.diagram_list(store, round_id)
     topic_doc_ids = {d["doc_id"] for d in row["docs"]}
     all_versions = [
         v for v in store.rows("doc_versions") if v["doc_id"] in topic_doc_ids
@@ -1117,6 +1118,15 @@ def router_for(service):
             with service.view(project_id) as view:
                 TopicMarkup(view).map(row)
             return _ok("discussion map", row)
+
+    @router.get("/topics/{topic_id}/diagrams")
+    @_guarded("discussion diagrams")
+    def topic_diagrams(project_id: str, topic_id: str):
+        with _preview_store(project_id) as store:
+            return _ok(
+                "discussion diagrams",
+                {"diagrams": discussions.diagram_list(store, topic_id)},
+            )
 
     @router.post("/topics/{topic_id}/map/{node_id}/comment")
     async def map_comment(

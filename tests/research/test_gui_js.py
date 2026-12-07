@@ -96,3 +96,15 @@ def test_every_page_renders_without_errors(server):
         assert by_name[name]["previews"] == 1, name
     plan = next(r for r in report["results"] if r["name"] == "plan PLAN-900A")
     assert plan["nodes"] > 100 and plan["h1"].startswith("PLAN-900A")
+
+
+def test_mermaid_panel_interaction_and_sanitization():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "mermaid_view.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

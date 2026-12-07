@@ -44,12 +44,14 @@ roadmap_app = typer.Typer(
 summary_app = typer.Typer(
     help="The round's summary: scaffold, check, template (required sections)."
 )
+diagram_app = typer.Typer(help="Store, list and export algorithm flow diagrams.")
 discuss_app.add_typer(round_app, name="round")
 discuss_app.add_typer(topic_app, name="topic")
 discuss_app.add_typer(decision_app, name="decision")
 discuss_app.add_typer(ruling_app, name="ruling")
 discuss_app.add_typer(roadmap_app, name="roadmap")
 discuss_app.add_typer(summary_app, name="summary")
+discuss_app.add_typer(diagram_app, name="diagram")
 main_app = typer.Typer(
     help="Main decisions: methodology rulings grouped under one short statement "
     "(an agent summary), by roadmap subject."
@@ -228,6 +230,176 @@ def _write(
     return CommandResult(
         data or {}, warnings=warnings, meta={"ingested": [a["id"] for a in ingested]}
     )
+
+
+def _diagram_topic(store, context, topic, slug=None):
+    if topic:
+        return discussions.infer_topic(store, context, topic)
+    if slug:
+        matches = [
+            row
+            for row in discussions.diagram_list(store, include_archived=True)
+            if row["slug"] == slug
+        ]
+        if len(matches) == 1:
+            return matches[0]["topic_id"]
+        if len(matches) > 1:
+            raise ResearchError(
+                "USAGE_TOPIC_REQUIRED",
+                "more than one topic has this diagram slug",
+                exit_code=2,
+            )
+    return discussions.infer_topic(store, context, None)
+
+
+@diagram_app.command("list")
+def diagram_list(
+    topic: str | None = typer.Option(None, help="Filter by discussion topic."),
+    include_archived: bool = typer.Option(False, help="Include archived diagrams."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """List stored algorithm flow diagrams."""
+    run_command(
+        "discuss diagram list",
+        as_json,
+        lambda: _read(
+            project,
+            lambda store, context: {
+                "diagrams": discussions.diagram_list(
+                    store,
+                    discussions.infer_topic(store, context, topic) if topic else None,
+                    include_archived=include_archived,
+                )
+            },
+        ),
+    )
+
+
+@diagram_app.command("show")
+def diagram_show(
+    slug: str = typer.Argument(..., help="Diagram slug."),
+    topic: str | None = typer.Option(None, help="Discussion topic."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Show one stored diagram and its Mermaid source."""
+    run_command(
+        "discuss diagram show",
+        as_json,
+        lambda: _read(
+            project,
+            lambda store, context: {
+                "diagram": discussions.diagram_show(
+                    store, _diagram_topic(store, context, topic, slug), slug
+                )
+            },
+        ),
+    )
+
+
+@diagram_app.command("set")
+def diagram_set(
+    slug: str = typer.Argument(..., help="Diagram slug."),
+    title: str = typer.Option(..., help="Human-readable diagram title."),
+    file: str | None = typer.Option(None, "--file", help="Mermaid source file path."),
+    stdin: bool = typer.Option(
+        False, "--stdin", help="Read Mermaid source from stdin."
+    ),
+    mermaid_source: str | None = typer.Option(
+        None, "--mermaid", help="Mermaid source text."
+    ),
+    summary: str = typer.Option("", help="Optional diagram summary."),
+    round_no: int | None = typer.Option(
+        None, "--round", help="Discussion round number."
+    ),
+    topic: str | None = typer.Option(None, help="Discussion topic."),
+    project: ProjectOption = None,
+    apply: bool = typer.Option(
+        False,
+        help=(
+            "Write changes; default is dry-run, exit code 4 when changes "
+            "are pending."
+        ),
+    ),
+    as_json: JsonOption = False,
+):
+    """Create or update a topic diagram; provide exactly one source option."""
+    supplied = sum((file is not None, stdin, mermaid_source is not None))
+    if supplied != 1:
+        raise typer.BadParameter("provide exactly one of --file, --stdin, or --mermaid")
+    if file is not None:
+        raw = _bytes(file)
+        try:
+            source = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "Mermaid source file must be UTF-8", exit_code=2
+            ) from error
+    elif stdin:
+        import sys
+
+        try:
+            source = sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "Mermaid stdin must be UTF-8", exit_code=2
+            ) from error
+    else:
+        source = mermaid_source or ""
+
+    def action(store, context):
+        topic_id = _diagram_topic(store, context, topic)
+        return {
+            "diagram": discussions.diagram_set(
+                store,
+                context,
+                topic_id,
+                slug,
+                title=title,
+                mermaid=source,
+                summary=summary,
+                round_no=round_no,
+                actor="cli",
+            )
+        }
+
+    run_command(
+        "discuss diagram set",
+        as_json,
+        lambda: _write(project, apply, action, actor="cli", topic=topic),
+    )
+
+
+def _diagram_archive_command(action_name, action):
+    def command(
+        slug: str = typer.Argument(..., help="Diagram slug."),
+        topic: str | None = typer.Option(None, help="Discussion topic."),
+        project: ProjectOption = None,
+        apply: bool = typer.Option(
+            False,
+            help=(
+                "Write changes; default is dry-run, exit code 4 when changes "
+                "are pending."
+            ),
+        ),
+        as_json: JsonOption = False,
+    ):
+        def mutate(store, context):
+            topic_id = _diagram_topic(store, context, topic, slug)
+            return {"diagram": action(store, topic_id, slug, actor="cli")}
+
+        run_command(
+            f"discuss diagram {action_name}",
+            as_json,
+            lambda: _write(project, apply, mutate, actor="cli", topic=topic),
+        )
+
+    diagram_app.command(action_name)(command)
+
+
+_diagram_archive_command("archive", discussions.diagram_archive)
+_diagram_archive_command("restore", discussions.diagram_restore)
 
 
 @topic_app.command("new")

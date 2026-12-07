@@ -9,6 +9,7 @@ export class Node_ {
   }
   get firstChild() { return this.childNodes[0] || null; }
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   appendChild(child) { return this._add(child); }
   _add(child) {
     if (child.parent) child.parent.removeChild(child);
@@ -30,6 +31,17 @@ export class Node_ {
     parent.childNodes.splice(i, 1, ...nodes);
     nodes.forEach((n) => { n.parent = parent; });
   }
+  querySelectorAll(selector) {
+    const matches = (element) => {
+      if (selector === '*') return true;
+      if (selector.startsWith('.')) {
+        return (element.getAttribute('class') || '').split(/\s+/).includes(selector.slice(1));
+      }
+      return element.tagName.toLowerCase() === selector.toLowerCase();
+    };
+    return this.query(matches);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 
 export class Text_ extends Node_ {
@@ -37,18 +49,60 @@ export class Text_ extends Node_ {
   get textContent() { return this.data; }
 }
 
+export class Range_ {
+  constructor() {
+    this.startContainer = null;
+    this.startOffset = 0;
+    this.endContainer = null;
+    this.endOffset = 0;
+  }
+  get commonAncestorContainer() { return this.startContainer; }
+  selectNodeContents(node) {
+    const texts = [];
+    (function walk(n) { if (n.nodeType === 3) texts.push(n); else (n.childNodes || []).forEach(walk); })(node);
+    if (!texts.length) { this.startContainer = node; this.endContainer = node; this.startOffset = 0; this.endOffset = node.childNodes.length; return; }
+    this.startContainer = texts[0]; this.startOffset = 0;
+    this.endContainer = texts[texts.length - 1]; this.endOffset = texts[texts.length - 1].data.length;
+  }
+  intersectsNode(node) {
+    if (node === this.startContainer || node === this.endContainer) return true;
+    if (node.nodeType !== 1) return false;
+    const texts = [];
+    (function walk(n) { if (n.nodeType === 3) texts.push(n); else (n.childNodes || []).forEach(walk); })(node);
+    return texts.includes(this.startContainer) || texts.includes(this.endContainer);
+  }
+  setStartBefore(node) { this.startContainer = node; this.startOffset = 0; }
+  setEndAfter(node) { this.endContainer = node; this.endOffset = node.childNodes.length; }
+  setStart(node, offset) { this.startContainer = node; this.startOffset = offset; }
+  setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; }
+  getClientRects() { return [{ left: 100, top: 100, right: 220, bottom: 120, width: 120, height: 20 }]; }
+  getBoundingClientRect() { return this.getClientRects()[0]; }
+}
+
 export class Element_ extends Node_ {
   constructor(tag) {
     super(1);
     this.tagName = tag.toUpperCase();
+    this.localName = tag.toLowerCase();
     this.attrs = {};
     this.raw = null;
+    this.style = {};
     this.hidden = false;
+    this.clientWidth = 0;
+    this.clientHeight = 0;
+    this.pointerCaptures = new Set();
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  getAttributeNames() { return Object.keys(this.attrs); }
   removeAttribute(k) { delete this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }
+  remove() { this.parent?.removeChild(this); }
+  attachShadow() {
+    this.shadowRoot = new Element_('shadowroot');
+    this.shadowRoot.adoptedStyleSheets = [];
+    return this.shadowRoot;
+  }
   // Like the browser: anything that is not a Node (an array, null) is appended as its string form.
   append(...nodes) { nodes.forEach((n) => this._add(n instanceof Node_ ? n : new Text_(String(n)))); }
   replaceChildren(...nodes) {
@@ -66,7 +120,13 @@ export class Element_ extends Node_ {
     (map[type] ||= []).push(fn);
     listeners.set(this, map);
   }
-  dispatch(type, event = {}) { ((listeners.get(this) || {})[type] || []).forEach((fn) => fn({ target: this, preventDefault() {}, ...event })); }
+  dispatch(type, event = {}) { ((listeners.get(this) || {})[type] || []).forEach((fn) => fn({ type, target: this, preventDefault() {}, ...event })); }
+  getBoundingClientRect() {
+    return {left:0, top:0, right:this.clientWidth, bottom:this.clientHeight, width:this.clientWidth, height:this.clientHeight};
+  }
+  setPointerCapture(pointerId) { this.pointerCaptures.add(pointerId); }
+  hasPointerCapture(pointerId) { return this.pointerCaptures.has(pointerId); }
+  releasePointerCapture(pointerId) { this.pointerCaptures.delete(pointerId); }
   focus() {}
   select() {}
   blur() {}
@@ -96,13 +156,26 @@ export function installDom() {
   };
   const location = { hash: "" };
   const body = new Element_("body");
+  const resizeObservers = [];
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); this.disconnected = false; resizeObservers.push(this); }
+    observe(target) { this.targets.add(target); }
+    disconnect() { this.disconnected = true; this.targets.clear(); }
+    trigger(target) {
+      if (!this.disconnected && this.targets.has(target)) {
+        this.callback([{target, contentRect:target.getBoundingClientRect()}], this);
+      }
+    }
+  };
   const token = { value: "" };
+  const selection = { value: null };
   globalThis.document = {
     // The write token lives in a <meta> the server templates into the page.
     querySelector: (selector) => (selector.includes("expnote-token") ? { getAttribute: () => token.value } : null),
     createElement: (tag) => new Element_(tag),
     createElementNS: (_ns, tag) => new Element_(tag),
     createTextNode: (t) => new Text_(t),
+    createRange: () => new Range_(),
     getElementById: (id) => ids[id],
     addEventListener: (type, fn) => { (documentListeners[type] ||= []).push(fn); },
     documentElement: root,
@@ -112,6 +185,7 @@ export function installDom() {
   globalThis.window = {
     location,
     addEventListener: (type, fn) => { (windowListeners[type] ||= []).push(fn); },
+    getSelection: () => selection.value,
     scrollTo() {},
     confirm: () => true,
     // Wide screen: master-detail previews render, so the smoke run covers them.
@@ -123,7 +197,14 @@ export function installDom() {
     ids,
     location,
     body,
+    resizeObservers,
+    resize: target => resizeObservers.forEach(observer => observer.trigger(target)),
     setToken: (value) => { token.value = value; },
+    setSelection: (value) => { selection.value = value; },
+    fireDocument: (type, event = {}) => (documentListeners[type] || []).forEach((fn) =>
+      fn({ type, target: body, preventDefault() {}, ...event })),
+    fireWindow: (type, event = {}) => (windowListeners[type] || []).forEach((fn) =>
+      fn({ type, target: globalThis.window, preventDefault() {}, ...event })),
     fireKeyDown: (event) => (documentListeners.keydown || []).forEach((fn) =>
       fn({ target: body, preventDefault() {}, ...event })),
     fireHashChange: () => (windowListeners.hashchange || []).forEach((fn) => fn()),

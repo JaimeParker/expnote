@@ -1,4 +1,5 @@
 import {renderMapView,renderMapDiff} from '/research/map-view.js';
+import {renderMermaidPanel} from '/research/mermaid-view.js';
 import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,icon} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {replyRefs,annotate} from '/research/annotator.js';
@@ -130,6 +131,7 @@ export async function discussionsPage(ctx) {
       tab: initialTab,
       feedbackFilter: 'all',
       mapState: {},
+      mermaidState: {},
       peek: null,
       triageIdx: -1,
     };
@@ -139,6 +141,8 @@ export async function discussionsPage(ctx) {
     let searchInputRef = null;
     let activeTabSetter = null;
     let closePeekRef = null;
+    let mapFullscreenControl = null;
+    let mermaidFullscreenControl = null;
     let triageItems = [];
 
     function visibleTriage() {
@@ -160,6 +164,7 @@ export async function discussionsPage(ctx) {
       const savedScroll = silent ? (window.scrollY || 0) : 0;
       const d = (await ctx.api(base + '/rounds/' + enc(ctx.arg))).data;
       if (token !== renderGen) return;
+      mermaidFullscreenControl?.destroy?.();
       clear(node);
       triageItems = [];
 
@@ -674,20 +679,32 @@ export async function discussionsPage(ctx) {
 
       // ---- Tab 2: Main-Line Map ----
       const mapTab = h('div', {class:'discuss-tab-panel', 'data-tab':'map'});
+      mapFullscreenControl = renderMapView({
+        project: ctx.project,
+        topicId: ctx.arg,
+        mapData: d.map || {},
+        docs: d.docs || [],
+        write,
+        reload: () => renderTopic(true),
+        onPeek: openPeek,
+        onToast: notify,
+        state: uiState.mapState,
+      });
       mapTab.append(panel(
         'Main-Line Map',
-        renderMapView({
-          project: ctx.project,
-          topicId: ctx.arg,
-          mapData: d.map || {},
-          docs: d.docs || [],
-          write,
-          reload: () => renderTopic(true),
-          onPeek: openPeek,
-          onToast: notify,
-          state: uiState.mapState,
-        }),
+        mapFullscreenControl,
         {count:mapNodes.length, className:'discuss-map-panel'},
+      ));
+      mermaidFullscreenControl = renderMermaidPanel({
+        diagrams:d.diagrams || [],
+        state:uiState.mermaidState,
+        onCopyMermaid:text => navigator.clipboard.writeText(text),
+        onToast:notify,
+      });
+      mapTab.append(panel(
+        'Algorithm Flow',
+        mermaidFullscreenControl,
+        {count:(d.diagrams || []).length, className:'discuss-mermaid-panel'},
       ));
 
       const roadmap = d.roadmap || {subjects:[], nodes:[]};
@@ -939,6 +956,10 @@ export async function discussionsPage(ctx) {
       ];
       function selectTab(next) {
         if (!tabPanels[next]) return;
+        if (next !== 'map') {
+          mapFullscreenControl?.setFullscreen(false);
+          mermaidFullscreenControl?.setFullscreen(false);
+        }
         uiState.tab = next;
         uiState.triageIdx = -1;
         store.set(tabKey, next);
@@ -1025,8 +1046,22 @@ export async function discussionsPage(ctx) {
       if (!node.isConnected) return;
       if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = e.target?.tagName || '';
+      if (e.key === 'Escape') {
+        if (uiState.peek) {
+          closePeekRef?.();
+          e.preventDefault();
+        } else if (mapFullscreenControl?.isFullscreen()) {
+          mapFullscreenControl.setFullscreen(false);
+          e.preventDefault();
+        } else if (mermaidFullscreenControl?.isFullscreen()) {
+          mermaidFullscreenControl.setFullscreen(false);
+          e.preventDefault();
+        } else if (['INPUT','TEXTAREA','SELECT'].includes(tag)) {
+          e.target.blur?.();
+        }
+        return;
+      }
       if (['INPUT','TEXTAREA','SELECT'].includes(tag)) {
-        if (e.key === 'Escape') { e.target.blur?.(); closePeekRef?.(); }
         return;
       }
       if (e.key === '/') { e.preventDefault(); activeTabSetter?.('overview'); searchInputRef?.focus?.(); }
@@ -1034,7 +1069,6 @@ export async function discussionsPage(ctx) {
       else if (e.key === '2') activeTabSetter?.('map');
       else if (e.key === '3') activeTabSetter?.('rounds');
       else if (e.key === '4') activeTabSetter?.('feedback');
-      else if (e.key === 'Escape') closePeekRef?.();
       else if (e.key === 'j' || e.key === 'J') {
         if (visibleTriage().length) { e.preventDefault(); setTriageIndex(uiState.triageIdx + 1); }
       } else if (e.key === 'k' || e.key === 'K') {

@@ -109,7 +109,8 @@ function statusTone(st) {
 }
 
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null) {
-  const panel=h('aside',{class:'annotation-panel','aria-label':'Annotations'}), composer=h('div',{class:'annotation-composer',hidden:true}), floating=h('button',{type:'button',class:'btn annotation-trigger',hidden:true,onpointerdown:e=>e.preventDefault()},'批注');
+  const panel=h('aside',{class:'annotation-panel','aria-label':'Annotations'}), composer=h('div',{class:'annotation-composer'}), floating=h('button',{type:'button',class:'btn annotation-trigger',onpointerdown:e=>e.preventDefault()},'批注');
+  setHidden(composer,true); setHidden(floating,true);
   let anchor=null, editing=null, dragging=false;
   const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea',{'aria-label':'批注内容',placeholder:'输入批注内容…'});
   async function act(fn, okMsg=null) {
@@ -120,10 +121,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     } catch(e) {
       error.textContent=e.message || String(e);
       onToast?.(e.message || String(e), {tone:'bad'});
-      if (!composer.hidden) composer.hidden=false;
+      if (!composer.hidden) setHidden(composer,false);
     }
   }
-  const close=()=>{composer.hidden=true; floating.hidden=true; highlight('expnote-ann-active',[]);};
+  const hideFloating=()=>setHidden(floating,true);
+  const close=()=>{setHidden(composer,true); hideFloating(); highlight('expnote-ann-active',[]);};
   const save=()=>act(async()=>{
     if(!input.value.trim()) return;
     await write(editing?`annotations/${editing.id}`:`docs/${data.doc_id}/drafts`,{body:input.value,anchor,expectedSha256:data.sha256,...(editing?{expectedVersion:editing.version}:{})},editing?'PATCH':'POST');
@@ -136,22 +138,24 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   document.body.append(floating,composer);
 
   function open(a,ann=null) {
+    // Measure the trigger before hiding it: the composer anchors next to it.
+    const fRect=floating.hidden?null:floating.getBoundingClientRect();
     anchor=a; editing=ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
     input.value=ann?.body || '';
     const range=resolveAnchorRange(root,a);
-    const fRect=floating.hidden?null:floating.getBoundingClientRect();
     const rRect=range?.getBoundingClientRect?.();
     const rect=(fRect&&fRect.width&&fRect.height)?fRect:(rRect&&rRect.width&&rRect.height)?rRect:{left:24,top:80,bottom:80};
-    composer.hidden=false;
+    setHidden(floating,true);
+    setHidden(composer,false);
     const width=composer.offsetWidth||360, height=composer.offsetHeight||220;
     composer.style.left=`${Math.max(8,Math.min(innerWidth-width-8,rect.left||24))}px`;
     const below=(rect.bottom??rect.top??80)+8;
     const top=below+height+8<=innerHeight?below:Math.max(8,(rect.top||80)-height-8);
     composer.style.top=`${Math.max(8,Math.min(innerHeight-height-8,top))}px`;
-    floating.hidden=true; highlight('expnote-ann-active',[range]); input.focus();
+    highlight('expnote-ann-active',[range]); input.focus();
   }
-  floating.onclick=()=>open(anchor);
+  floating.onclick=()=>{if(anchor)open(anchor);};
 
   function locate(ann, feedbackEl=null) {
     const r=resolveAnchorRange(root,ann.anchor);
@@ -174,36 +178,39 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     return true;
   }
 
+  // The trigger is only ever visible while a live, non-empty selection sits inside root.
   function showSelection() {
-    floating.hidden=true; if(dragging||readonly||!root.isConnected) return;
-    const sel=window.getSelection(); if(!sel?.rangeCount||sel.isCollapsed) return;
-    const r=sel.getRangeAt(0); if(!root.contains(r.commonAncestorContainer)) return;
-    floating.textContent='批注'; anchor=captureSelection(root,r); if(!anchor?.exact.trim()) return;
+    hideFloating();
+    if(!composer.hidden) return;
+    const sel=window.getSelection?.();
+    const r=sel?.rangeCount&&!sel.isCollapsed?sel.getRangeAt(0):null;
+    if(readonly||!root.isConnected||!r||!root.contains?.(r.commonAncestorContainer)) { if(!editing) anchor=null; return; }
+    if(dragging) return;
+    const captured=captureSelection(root,r);
+    if(!captured?.exact.trim()) { if(!editing) anchor=null; return; }
     let rect=[...r.getClientRects()].find(r=>r.width&&r.height); if(!rect) return;
+    anchor=captured;
+    floating.textContent=captured.targetKind==='formula'?'批注公式':captured.targetKind==='table_cell'?'批注单元格':'批注';
     let left=Math.max(8,rect.left),right=Math.min(innerWidth-8,rect.right),top=Math.max(8,rect.top),bottom=Math.min(innerHeight-8,rect.bottom);
     for(let el=r.startContainer.parentElement;el&&el!==document.body;el=el.parentElement) { const style=getComputedStyle(el); if(/auto|scroll|hidden/.test(style.overflow+style.overflowX+style.overflowY)) { const b=el.getBoundingClientRect(); left=Math.max(left,b.left);right=Math.min(right,b.right);top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom); } }
     if(right<=left||bottom<=top)return;
-    floating.hidden=false; const box=floating.getBoundingClientRect(); floating.style.left=`${Math.max(8,Math.min(innerWidth-box.width-8,right+8))}px`; floating.style.top=`${bottom+box.height+16<innerHeight?bottom+8:Math.max(8,top-box.height-8)}px`;
+    setHidden(floating,false); const box=floating.getBoundingClientRect(); floating.style.left=`${Math.max(8,Math.min(innerWidth-box.width-8,right+8))}px`; floating.style.top=`${bottom+box.height+16<innerHeight?bottom+8:Math.max(8,top-box.height-8)}px`;
   }
 
   const abort=new AbortController(), opts={signal:abort.signal};
-  root.addEventListener('pointerdown',()=>{dragging=true;floating.hidden=true;},opts);
-  for(const event of ['pointerup','mouseup']) root.addEventListener(event,()=>{dragging=false;showSelection();},opts);
+  root.addEventListener('pointerdown',()=>{dragging=true;hideFloating();},opts);
+  // Release anywhere on the page: a drag that ends outside root still settles the trigger.
+  for(const event of ['pointerup','mouseup']) document.addEventListener(event,()=>{dragging=false;showSelection();},opts);
+  document.addEventListener('pointerdown',e=>{
+    if(e.target!==floating&&!floating.contains?.(e.target))hideFloating();
+    if(root.contains?.(e.target))dragging=true;
+  },opts);
   document.addEventListener('selectionchange',showSelection,opts);
-  for(const event of ['scroll','resize']) window.addEventListener(event,()=>{floating.hidden=true;}, {...opts,capture:true});
+  for(const event of ['scroll','resize']) window.addEventListener(event,hideFloating,{...opts,capture:true});
+  window.addEventListener('blur',hideFloating,opts);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideFloating();},opts);
   document.addEventListener('keydown',e=>{if(!e.isComposing&&e.keyCode!==229&&e.key==='Escape')close();},opts);
   root.addEventListener('dblclick',e=>{if(readonly)return;const target=e.target.closest('.math[data-display],td,th');if(!target)return;const range=document.createRange();range.selectNodeContents(target);const a=captureSelection(root,range);if(a)open(a);},opts);
-  root.addEventListener('pointerover',e=>{
-    const sel=window.getSelection();
-    if(readonly||dragging||!composer.hidden||(sel&&sel.rangeCount&&!sel.isCollapsed))return;
-    const target=e.target.closest?.('.math[data-display],td,th');
-    if(!target){floating.hidden=true;return;}
-    const r=document.createRange();r.selectNodeContents(target);anchor=captureSelection(root,r);if(!anchor)return;
-    floating.textContent=anchor.targetKind==='formula'?'批注公式':'批注单元格';
-    floating.hidden=false;const rect=target.getBoundingClientRect(),box=floating.getBoundingClientRect();
-    floating.style.left=`${Math.max(8,Math.min(innerWidth-box.width-8,rect.right))}px`;
-    floating.style.top=`${Math.max(8,Math.min(innerHeight-box.height-8,rect.top-box.height))}px`;
-  },opts);
   root.addEventListener('click',e=>{
     const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(!point)return;
     for(const ann of data.annotations){
@@ -243,7 +250,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
               await reload();
             }, `已发布 ${drafts.length} 条批注`),
           }, `文档批注完成（发布 ${drafts.length} 条批注）`)
-        : h('p', {class:'muted small'}, '划选正文、悬停公式或双击单元格添加草稿。'),
+        : h('p', {class:'muted small'}, '划选正文或公式，或双击公式、单元格添加草稿。'),
     ));
   }
 
@@ -284,7 +291,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
   if (!annotations.length) {
     panel.append(emptyState(
-      readonly ? '此版本没有批注。' : '划选正文、悬停公式或双击表格单元格添加批注草稿。',
+      readonly ? '此版本没有批注。' : '划选正文或公式，或双击公式、单元格添加批注草稿。',
       readonly ? '历史版本为只读快照。' : '完成后点击「文档批注完成」统一发布。',
     ));
   }
@@ -456,12 +463,14 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   const observer = new MutationObserver(() => {
     if (!root.isConnected) {
       abort.abort();
+      setHidden(floating,true); setHidden(composer,true);
+      anchor=null; editing=null;
       floating.remove();
       composer.remove();
       observer.disconnect();
       for (const key of ['active','draft','published','pulse']) highlight(`expnote-ann-${key}`, []);
     }
   });
-  observer.observe(document.body, {childList:true, subtree:true});
+  if (document.body) observer.observe(document.body, {childList:true, subtree:true});
   return panel;
 }
