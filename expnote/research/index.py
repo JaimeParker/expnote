@@ -464,6 +464,14 @@ def refresh_index(
     return stats
 
 
+# State-directory folders that hold copies and bookkeeping, not live notes.
+# "backups" is the folder `methodology_adopt.BACKUP_DIR` names (kept as a literal
+# so the index does not import the adoption module and its stores).
+STATE_DIRS_NOT_INDEXED = frozenset(
+    {"journal", "migration", "revisions", "exports", "proposals", "backups"}
+)
+
+
 def walk_project(context: ProjectContext) -> tuple[list[WalkEntry], list[str]]:
     """Use the same input set for indexing and freshness diagnostics."""
     profile = context.profile
@@ -476,8 +484,7 @@ def walk_project(context: ProjectContext) -> tuple[list[WalkEntry], list[str]]:
             if (
                 not folder.is_dir()
                 or folder.is_symlink()
-                or folder.name
-                in {"journal", "migration", "revisions", "exports", "proposals"}
+                or folder.name in STATE_DIRS_NOT_INDEXED
                 or folder.name.startswith(".")
             ):
                 continue
