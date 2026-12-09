@@ -23,19 +23,25 @@
 - Mutating CLI commands should write audit events to the configured
   `events.jsonl`.
 - Keep run workspace state outside the research vault.
-- Agents that use `expnote discuss` follow
-  `docs/guides/discussion-agent-guide.md`; update it with the command surface.
-- A project's discussions may live outside the vault (`discuss root`); keep
+- Agents that use `expnote methodology` (the same commands as `expnote
+  discuss`) follow `docs/guides/discussion-agent-guide.md`; update it with the
+  command surface.
+- A project's discussions may live outside the vault (`methodology root`); keep
   every discussion path going through `document_dir(..., "discuss")`,
   `file_key`/`file_path` and `vault_rel`, which know that root.
-- `expnote discuss promote --apply` is the user's act (interactive terminal or
-  Web UI only); agents never run it or work around that check.
+- `expnote methodology promote --apply` (also `expnote discuss promote`) is the
+  user's act (interactive terminal or Web UI only); agents never run it or work
+  around that check.
 
 ## Testing
 
 - Add or update tests before changing behavior when fixing bugs or expanding CLI
   guarantees.
 - Use `CliRunner` tests for CLI behavior and temporary directories for workspaces.
+- Tests run with temporary config and data homes (`tests/conftest.py`); under
+  test, `config_home()` and `data_home()` raise `RealHomeUnderTest` for a home
+  outside the temporary directory. Do not bypass this, and give test projects
+  synthetic ids (the fixture project is `mockid`).
 - Verify soft-deleted records are hidden from normal list/query/projection flows.
 - Run focused tests while iterating, then run the full suite:
 

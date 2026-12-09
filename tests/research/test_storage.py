@@ -10,7 +10,7 @@ from expnote.research.workflow import identity
 
 
 def _move(*options):
-    args = ("project", "storage", "off2on", *options)
+    args = ("project", "storage", "mockid", *options)
     planned = run(*args)
     assert planned["_exit"] == 4, planned
     assert not planned["data"]["conflicts"], planned
@@ -24,11 +24,11 @@ def test_storage_round_trip_keeps_identity_and_links(tmp_path):
     analysis = project / "Analysis test.md"
     ev_stem = Path(EV_PATH).stem
     analysis.write_text(f"Read [[{ev_stem}#Figures|the evidence]].\n", encoding="utf-8")
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    paths = run("project", "show", "off2on")["data"]
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    paths = run("project", "show", "mockid")["data"]
     original = Path(paths["absEvidenceDir"]) / Path(EV_PATH).name
-    with open_view("off2on") as view:
-        ident = identity("off2on", view.snapshot.note(ev_stem.casefold()))
+    with open_view("mockid") as view:
+        ident = identity("mockid", view.snapshot.note(ev_stem.casefold()))
     assert f"/record/{ident}?anchor=Figures" in analysis.read_text()
     _move("--ev", "vault")
     assert (project / EV_PATH).is_file() and not original.exists()
@@ -37,16 +37,16 @@ def test_storage_round_trip_keeps_identity_and_links(tmp_path):
     _move("--ev", "research", "--res", "vault")
     assert original.is_file() and (project / RES_PATH).is_file()
     assert f"/record/{ident}?anchor=Figures" in analysis.read_text()
-    with open_view("off2on") as view:
-        assert identity("off2on", view.snapshot.note(ev_stem.casefold())) == ident
+    with open_view("mockid") as view:
+        assert identity("mockid", view.snapshot.note(ev_stem.casefold())) == ident
 
 
 def test_storage_refuses_changed_preview(tmp_path):
     _, project = registered_vault(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    args = ("project", "storage", "off2on", "--ev", "vault")
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    args = ("project", "storage", "mockid", "--ev", "vault")
     plan = run(*args)["data"]
-    source = Path(run("project", "show", "off2on")["data"]["absEvidenceDir"])
+    source = Path(run("project", "show", "mockid")["data"]["absEvidenceDir"])
     note = source / Path(EV_PATH).name
     note.write_bytes(note.read_bytes() + b"\nChanged by a sync client.\n")
     out = run(*args, "--expect", plan["planHash"], "--apply")
@@ -60,8 +60,8 @@ def test_storage_restore_after_interruption(tmp_path, monkeypatch):
     from expnote.research import storage
 
     _, project = registered_vault(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    planned = storage.migrate_storage("off2on", ev="vault")
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    planned = storage.migrate_storage("mockid", ev="vault")
     source = Path(planned.data["moves"][0]["source"])
     original = source.read_bytes()
 
@@ -72,11 +72,11 @@ def test_storage_restore_after_interruption(tmp_path, monkeypatch):
         runtime.setattr(storage, "_set_positions", interrupt)
         with pytest.raises(KeyboardInterrupt):
             storage.migrate_storage(
-                "off2on", ev="vault", apply=True, expected=planned.data["planHash"]
+                "mockid", ev="vault", apply=True, expected=planned.data["planHash"]
             )
     assert (project / EV_PATH).is_file()
-    assert run("project", "storage", "off2on")["data"]["interrupted"]
-    assert run("project", "restore-storage", "off2on", "--apply")["_exit"] == 0
+    assert run("project", "storage", "mockid")["data"]["interrupted"]
+    assert run("project", "restore-storage", "mockid", "--apply")["_exit"] == 0
     assert source.read_bytes() == original
     assert not (project / EV_PATH).exists()
     _move("--ev", "vault")
@@ -90,7 +90,7 @@ def test_web_storage_preview_is_protected_and_switches_images(tmp_path):
     from test_gui_writes import P, make_world, post
 
     world = make_world(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
     before = world.client.get(f"{P}/storage").json()["data"]
     assert before["evidenceLocation"] == "research"
     unauthorized = world.client.post(f"{P}/storage", json={"ev": "vault"})
@@ -113,7 +113,7 @@ def test_web_storage_preview_is_protected_and_switches_images(tmp_path):
     assert embeds
     for href in embeds + shown["figureUrls"]:
         assert href and world.client.get(unescape(href)).status_code == 200
-    source = Path(data["absVaultImagesDir"]) / "o2o_demo.png"
+    source = Path(data["absVaultImagesDir"]) / "demo_plot.png"
     assert source.is_file()
     known_image = source.read_bytes()
     (source.parent / "authored.png").write_bytes(known_image)
@@ -125,9 +125,9 @@ def test_web_storage_preview_is_protected_and_switches_images(tmp_path):
 
 def test_publish_evidence_preserves_edit_after_storage_change(tmp_path):
     _, project = registered_vault(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
     stem = Path(EV_PATH).stem
-    path = Path(run("project", "show", "off2on")["data"]["absEvidenceDir"]) / (
+    path = Path(run("project", "show", "mockid")["data"]["absEvidenceDir"]) / (
         stem + ".md"
     )
     source = path.read_text()
@@ -161,12 +161,12 @@ def test_migrated_ev_exposes_formal_labels_recorded_only_in_sqlite(tmp_path):
     from expnote.research.workflow import put
 
     world = make_world(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    with open_view("off2on") as view:
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    with open_view("mockid") as view:
         note = view.snapshot.note(EV_STEM.casefold())
-        ident = identity("off2on", note)
+        ident = identity("mockid", note)
         previous = view.cache["workflow"][ident]
-    with DecisionStore.open("off2on") as store, store.transaction():
+    with DecisionStore.open("mockid") as store, store.transaction():
         put(
             store.conn,
             ident,

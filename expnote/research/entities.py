@@ -316,7 +316,9 @@ def list_decisions(
 
 
 def methodology_ref(project_id: str, decision: Decision) -> dict:
-    """The discussion a methodology ruling belongs to: {topic, level}.
+    """The discussion a methodology ruling belongs to: {topic, level}, and
+    `archive`, the id of its archive record once the project is adopted
+    (3.15; read-only, shown at `#/p/<p>/m/<id>`, no review then).
 
     From the discussion store's record of the ruling when it has one, else
     from the ruling's `topic:` target.
@@ -326,7 +328,7 @@ def methodology_ref(project_id: str, decision: Decision) -> dict:
     from expnote.research.writeback import project_state_dir
 
     target = f"decision:{decision.scope or RESEARCH}:{decision.number}"
-    found = None
+    found = archived = None
     path = project_state_dir(project_id) / "annotations.sqlite"
     if path.is_file():
         try:
@@ -335,6 +337,7 @@ def methodology_ref(project_id: str, decision: Decision) -> dict:
                 found = conn.execute(
                     "SELECT topic_id, level FROM ruling_meta WHERE target=?", (target,)
                 ).fetchone()
+                archived = _archive_record(conn, target)
             finally:
                 conn.close()
         except sqlite3.Error:
@@ -345,10 +348,33 @@ def methodology_ref(project_id: str, decision: Decision) -> dict:
         "project" if "project" in decision.targets else "topic"
     )
     out = {"topic": topic, "level": level}
+    if archived is not None:
+        out["archive"] = archived
+        return out
     review = _ruling_review(project_id, target) if path.is_file() else None
     if review:
         out["review"] = review
     return out
+
+
+def _archive_record(conn, alias: str) -> str | None:
+    """The archive record an old alias names, or None (not adopted, or the
+    store predates the archive tables)."""
+    names = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('record_aliases', 'archive_marks')"
+        )
+    }
+    if len(names) < 2:
+        return None
+    row = conn.execute(
+        "SELECT a.rec_id FROM record_aliases a JOIN archive_marks m "
+        "ON m.rec_id=a.rec_id WHERE a.alias=?",
+        (alias,),
+    ).fetchone()
+    return row[0] if row else None
 
 
 def _ruling_review(project_id: str, target: str) -> dict | None:

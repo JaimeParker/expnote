@@ -14,7 +14,7 @@ export function replyRefs(reply, project, docs=[], onPeek=null) {
   return h('div',{class:'chips reply-refs'},refs.map(ref=>{
     const [name,section]=ref.split(' §'), doc=docs.find(d=>[String(d.seq),String(d.seq).padStart(2,'0'),d.doc_id,d.file_key].includes(name));
     const decision=/^(?:D|DEC)-([0-9]+)$/.exec(ref);
-    const href=decision?`#/p/${encodeURIComponent(project)}/decision/${Number(decision[1])}`:doc?`#/p/${encodeURIComponent(project)}/discuss-doc/${encodeURIComponent(doc.doc_id)}${section?'?section='+encodeURIComponent(section):''}`:`#/p/${encodeURIComponent(project)}/discuss/${encodeURIComponent(reply.topic_id||'')}?ref=${encodeURIComponent(ref)}`;
+    const href=decision?`#/p/${encodeURIComponent(project)}/decision/${Number(decision[1])}`:doc?`#/p/${encodeURIComponent(project)}/methodology/doc/${encodeURIComponent(doc.doc_id)}${section?'?section='+encodeURIComponent(section):''}`:`#/p/${encodeURIComponent(project)}/methodology/topic/${encodeURIComponent(reply.topic_id||'')}?ref=${encodeURIComponent(ref)}`;
     const onclick=onPeek&&(decision||doc)?e=>{
       e.preventDefault();
       if(decision) onPeek({kind:'decision',number:Number(decision[1]),label:ref,href});
@@ -106,6 +106,109 @@ export function authorLabel(author) {
 function highlight(name,ranges) { if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set(name,new Highlight(...ranges.filter(Boolean))); }
 function statusTone(st) {
   return st==='settled'?'ok':st==='open'||st==='needs_research'?'info':st==='answered'?'warn':'muted';
+}
+
+// The publish dialog: one option of the project's batch actions must be picked
+// (built from `actions`, so a change of the option set changes the dialog); an
+// option with `needsText` takes the instruction typed beside it. `onPublish`
+// gets {action, instruction, shownActions}; the instruction is sent as typed.
+// While the request runs the button is disabled (one publish per press); a refusal
+// is said in the dialog's own language with the server's words under it; Esc closes
+// the dialog and takes it out of the page.
+export function publishRefusal(error) {
+  const code=error?.code?`${error.code}: `:'';
+  const text=error?.message||String(error);
+  const lead=error?.code==='TIMEOUT'?'发布没有得到回应，无法知道这一批是否已经发布。请关闭对话框，重新载入页面查看当前状态。'
+    :error?.status===409?'这一批批注在你打开页面之后已被改动，没有发布。请关闭对话框、重新载入页面后再发布。'
+    :'发布没有成功。请核对下面服务器的说明，必要时关闭对话框、重新载入页面后再试。';
+  return {lead,detail:`${code}${text}`};
+}
+export function publishDialog(actions, count, onPublish, onCancel) {
+  const dialog=h('dialog',{class:'panel batch-publish-dialog','aria-label':'发布批注'});
+  const error=h('p',{class:'annotation-error',role:'alert'});
+  const texts=new Map();
+  const radios=new Map();
+  let busy=false;
+  // The picked option is the checked radio; nothing else holds the choice.
+  const picked=()=>actions.find(a=>radios.get(a.key)?.checked);
+  const submit=h('button',{type:'button',class:'btn primary small',disabled:true,onclick:async()=>{
+    if(busy)return;
+    const action=picked();
+    if(!action){error.textContent='请选择一项：这一批批注要 agent 做什么。';return;}
+    const instruction=action.needsText?(texts.get(action.key).value||''):'';
+    if(action.needsText&&!instruction.trim()){error.textContent='这一项需要写一句指示。';return;}
+    error.textContent='';
+    busy=true;refresh();
+    try{
+      await onPublish({action:action.key,...(action.needsText?{instruction}:{}),shownActions:actions.map(a=>({key:a.key,label:a.label,needsText:Boolean(a.needsText)}))});
+    }catch(e){
+      const {lead,detail}=publishRefusal(e);
+      error.textContent='';
+      error.append(lead,h('br'),h('span',{class:'small muted'},detail));
+    }finally{
+      busy=false;refresh();
+    }
+  }},`发布 ${count} 条批注`);
+  // The text box works only while its option is the checked one; its text
+  // stays in the box when another option is checked.
+  const refresh=()=>{
+    const action=picked();
+    for(const [key,box] of texts){
+      if(action?.key===key)box.removeAttribute('disabled');else box.setAttribute('disabled','');
+    }
+    const ready=Boolean(action)&&(!action.needsText||Boolean((texts.get(action.key).value||'').trim()));
+    if(ready&&!busy)submit.removeAttribute('disabled');else submit.setAttribute('disabled','');
+    if(busy)submit.setAttribute('aria-busy','true');else submit.removeAttribute('aria-busy');
+  };
+  const check=key=>{
+    for(const [k,r] of radios)r.checked=k===key;
+    refresh();
+  };
+  const options=actions.map(a=>{
+    const radio=h('input',{type:'radio',name:'batch-action',value:a.key,'data-action':a.key,onchange:()=>check(a.key),onclick:()=>check(a.key)});
+    radios.set(a.key,radio);
+    const row=h('label',{class:'field check batch-action-option'},radio,a.label);
+    if(!a.needsText)return row;
+    const text=h('textarea',{'aria-label':a.label,'data-instruction':a.key,placeholder:'写下你的指示…',onfocus:()=>check(a.key),oninput:()=>check(a.key)});
+    texts.set(a.key,text);
+    return h('div',{class:'batch-action-text'},row,text);
+  });
+  refresh();
+  dialog.append(
+    h('h2',null,'这一批批注要 agent 做什么？'),
+    actions.length?h('div',{class:'batch-action-options',role:'radiogroup'},options):h('p',{class:'muted'},'没有可选的选项，暂时不能发布。'),
+    error,
+    // The button that publishes comes first in the tab order; the style puts it on the right.
+    h('div',{class:'actions'},
+      submit,
+      h('button',{type:'button',class:'btn small',onclick:()=>onCancel?.()},'取消'),
+    ),
+  );
+  dialog.addEventListener('close',()=>{dialog.remove();onCancel?.();});
+  return dialog;
+}
+
+// What a published batch asks of the agent, as the page says it.
+export function batchState(batch) {
+  const action=batch.action?.label||batch.action?.key||'';
+  if(batch.state==='history')return '发布于选项对话框之前';
+  if(batch.state==='uninstructed')return '已发布，尚无指示：agent 会在终端问你要做什么';
+  if(batch.state==='notes')return '你的笔记';
+  if(batch.state==='open')return `已交给 agent：${action}${batch.instruction?`（${batch.instruction}）`:''}`;
+  if(batch.state==='delivered'){
+    if(batch.delivered)return `已交付：${batch.delivered.doc} v${batch.delivered.versionSeq}`;
+    return `已交付：${(batch.deliveredRecords||[]).join('、')}`;
+  }
+  return '';
+}
+
+export function batchList(batches, project) {
+  const href=batch=>batch.delivered?`#/p/${encodeURIComponent(project||'')}/methodology/doc/${encodeURIComponent(batch.delivered.doc)}?v=${batch.delivered.versionSeq}`:null;
+  return h('ul',{class:'batch-list'},batches.map(batch=>h('li',{'data-batch':batch.batchId,'data-state':batch.state},
+    h('span',{class:'num'},batch.batchId),' ',
+    href(batch)?h('a',{href:href(batch)},batchState(batch)):h('span',null,batchState(batch)),
+    batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
+  )));
 }
 
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null) {
@@ -232,25 +335,42 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
   const annotations = data.annotations || [];
   const drafts = annotations.filter(a => a.visibility === 'draft');
-  const openCount = annotations.filter(a => !['settled','dismissed'].includes(a.status)).length;
+  // Archived annotations (an adopted project's old ones) are history: shown in place,
+  // read-only, and not counted as open.
+  const isOpen = a => !a.archived && !['settled','dismissed'].includes(a.status);
+  const openCount = annotations.filter(isOpen).length;
+  const archivedCount = annotations.filter(a => a.archived).length;
   const directCount = annotations.filter(a => a.origin === 'external_edit').length;
 
   if (!readonly) {
     panel.append(h('div', {class: drafts.length ? 'annotation-queue has-drafts' : 'annotation-queue'},
       h('div', {class:'annotation-queue-head'},
         h('h3', null, `草稿中：${drafts.length} 条批注`),
-        h('span', {class:'muted small num'}, `${openCount}/${annotations.length} 未闭环`),
+        h('span', {class:'muted small num'}, `${openCount}/${annotations.length} 未闭环${archivedCount ? ` · ${archivedCount} 条已归档（只读）` : ''}`),
       ),
       drafts.length
         ? h('button', {
             type:'button',
             class:'btn primary small',
-            onclick: () => act(async () => {
-              await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version});
-              await reload();
-            }, `已发布 ${drafts.length} 条批注`),
+            onclick: () => {
+              const shut=()=>{dialog.close?.();dialog.remove();};
+              const dialog=publishDialog(data.batchActions||[], drafts.length, async choice => {
+                await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version, ...choice});
+                shut();
+                onToast?.(`已发布 ${drafts.length} 条批注`);
+                await reload();
+              }, shut);
+              document.body.append(dialog);
+              dialog.showModal?.();
+            },
           }, `文档批注完成（发布 ${drafts.length} 条批注）`)
         : h('p', {class:'muted small'}, '划选正文或公式，或双击公式、单元格添加草稿。'),
+    ));
+  }
+  if ((data.batches || []).length) {
+    panel.append(h('div', {class:'batch-states'},
+      h('h3', null, '已发布的批注批次'),
+      batchList(data.batches, data.project_id),
     ));
   }
 
@@ -268,7 +388,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     for (const [key, btn] of filterButtons) btn.setAttribute('aria-pressed', String(key === next));
     for (const {ann, card} of cardEntries) {
       const show = next === 'all'
-        || (next === 'open' && !['settled','dismissed'].includes(ann.status))
+        || (next === 'open' && isOpen(ann))
         || (next === 'draft' && ann.visibility === 'draft')
         || (next === 'direct' && ann.origin === 'external_edit');
       setHidden(card, !show);
@@ -301,11 +421,12 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const locateNote = h('p', {class:'annotation-locate-note muted small', role:'status'});
     const settled = ['settled','dismissed'].includes(ann.status);
     const card = h('section', {
-      class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}`,
+      class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}${ann.archived ? ' is-archived' : ''}`,
       id: ann.id,
       'data-status': ann.status,
       'data-visibility': ann.visibility,
       'data-origin': ann.origin || 'ui',
+      'data-archived': ann.archived ? '' : null,
     });
     // Bi-directional hover tethering: hovering card softly pulses anchor in document.
     card.addEventListener('pointerenter', () => {
@@ -320,6 +441,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       chip(ann.kind),
       chip(ann.status, statusTone(ann.status)),
       chip(ann.visibility, ann.visibility==='draft'?'info':'muted'),
+      ann.archived ? chip('archived · 已归档（只读）', 'muted') : null,
     );
     card.append(head);
     if (ann.anchor?.exact) card.append(h('blockquote', null, ann.anchor.exact));
@@ -335,7 +457,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const actions = h('div', {class:'annotation-card-actions'},
       h('button', {type:'button', class:'btn small', onclick: () => locate(ann, locateNote)}, '定位'),
     );
-    if (ann.origin === 'external_edit' && ann.status !== 'dismissed') {
+    if (ann.origin === 'external_edit' && ann.status !== 'dismissed' && !ann.archived) {
       actions.append(h('button', {
         type:'button',
         class:'btn small',
@@ -368,7 +490,15 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       actions.append(h('a', {class:'chip', href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`}, `Decision #${ann.decision_number}`));
     }
 
-    if (ann.visibility === 'published') {
+    if (ann.visibility === 'published' && ann.archived) {
+      card.append(actions, locateNote);
+      const replies = ann.replies || [];
+      if (replies.length) {
+        const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
+        const docs = data.topic_docs || [data];
+        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, h('strong', null, authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs)))));
+      }
+    } else if (ann.visibility === 'published') {
       const statusSel = h('select', {
         class:'annotation-status-select',
         'aria-label':'Status',

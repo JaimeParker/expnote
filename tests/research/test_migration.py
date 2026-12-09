@@ -401,7 +401,7 @@ def test_step_view_deletes_the_generated_note_and_repoints_links(migrated):
     assert not (migrated.proj / "决策记录--研究视图.md").exists()
     assert "[[决策记录]]" in migrated.text("Off MOC.md")
     assert "研究视图" not in migrated.text("Off MOC.md").replace("`", "")
-    deletes = [r for r in audit_records() if r["payload"]["op"] == "delete"]
+    deletes = [r for r in audit_records("off2on") if r["payload"]["op"] == "delete"]
     record = next(r for r in deletes if r["payload"]["path"].endswith("研究视图.md"))
     pre_image = Path(record["payload"]["journal"])
     assert pre_image.is_file() and "生成物，勿手改" in pre_image.read_text("utf-8")
@@ -464,7 +464,11 @@ def test_step_projection_turns_the_workspace_projection_off(migrated):
 
     parsed = read_config(migrated.workspace_dir, state_dir=migrated.workspace_dir)
     assert "obsidian_root" not in parsed and parsed["index_path"] == "index.md"
-    audit = [r for r in audit_records() if r["payload"]["address"] == "projection:off"]
+    audit = [
+        r
+        for r in audit_records("off2on")
+        if r["payload"]["address"] == "projection:off"
+    ]
     assert audit and Path(audit[0]["payload"]["journal"]).is_file()
 
 
@@ -473,7 +477,7 @@ def test_step_rename_and_links_follow(migrated):
     new = migrated.proj / "theory/归档/H-04 “引号”测试.md"
     assert not old.exists() and new.is_file()
     assert "[[H-04 “引号”测试]]" in migrated.text("theory/归档/H-01 假说.md")
-    renames = [r for r in audit_records() if r["payload"]["op"] == "rename"]
+    renames = [r for r in audit_records("off2on") if r["payload"]["op"] == "rename"]
     assert renames and renames[0]["payload"]["address"].startswith("from:")
 
 
@@ -711,7 +715,7 @@ def test_cleanup_deletes_with_journaled_pre_images_and_keeps_unknown_dirs(migrat
     assert not (migrated.proj / "results/.aws").exists()
     assert (migrated.proj / ".agents/notes.txt").read_text() == "keep me"  # non-empty
     assert (migrated.proj / "templates/模板--人读方案.md").is_file()
-    deletes = [r["payload"] for r in audit_records()
+    deletes = [r["payload"] for r in audit_records("off2on")
                if r["payload"]["command"] == "migrate cleanup"]  # fmt: skip
     assert deletes and all(Path(d["journal"]).is_file() for d in deletes)
     runs_note = next(d for d in deletes if d["path"].endswith("runs/abc12345.md"))

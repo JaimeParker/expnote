@@ -21,7 +21,7 @@ from expnote.research.todo_store import (
 )
 from expnote.research.view import open_view
 
-PID = "off2on"
+PID = "mockid"
 OLD_FILE = (
     "---\ntype: todo-list\n---\n# 待办\n\n"
     "- [ ] 用户事项 [[别的笔记]] [id:: T-0007] [plan:: PLAN-900A] "

@@ -38,7 +38,7 @@ def test_terminal_relay_and_respond(tmp_path):
         assert result.exit_code == 0, result.output
         return json.loads(result.stdout)["data"]
 
-    run("topic", "new", "terminal", "--title", "Terminal", "--apply")
+    run("topic", "new", "20261207_terminal", "--title", "Terminal", "--apply")
     quote = "“Q” $$x$$ | preserved"
     ann = run("relay", "--quote", quote, "--apply")["annotation"]
     assert ann["origin"] == "relayed"
@@ -50,7 +50,7 @@ def test_terminal_relay_and_respond(tmp_path):
         + "\n    body: Answer\nack: upto\n"
     )
     run("respond", str(payload), "--apply")
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.rows("discussion_rounds")[0]["status"] == "closed"
         assert not store.rows("discussion_docs")
 
@@ -58,12 +58,13 @@ def test_terminal_relay_and_respond(tmp_path):
 def test_user_only_respond_rolls_back(tmp_path):
     registered_vault(tmp_path)
     result = invoke(
-        "discuss", "topic", "new", "topic", "--title", "Topic", "--apply", "--json"
-    )
+        "discuss", "topic", "new", "20261207_topic", "--title", "Topic",
+        "--apply", "--json",
+    )  # fmt: skip
     assert result.exit_code == 0, result.output
     result = invoke("discuss", "relay", "--quote", "agent words", "--apply", "--json")
     ann = json.loads(result.stdout)["data"]["annotation"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         ann = {
             **ann,
             "number": 2,
@@ -82,7 +83,7 @@ def test_user_only_respond_rolls_back(tmp_path):
     result = invoke("discuss", "respond", str(payload), "--apply", "--json")
     assert result.exit_code == 5, result.output
     assert json.loads(result.stdout)["error"]["code"] == "USER_ONLY"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.rows("annotation_events") == before
         assert len(store.rows("annotations")) == 2
 
@@ -90,8 +91,9 @@ def test_user_only_respond_rolls_back(tmp_path):
 def test_ruling_custom_layers(tmp_path):
     registered_vault(tmp_path)
     result = invoke(
-        "discuss", "topic", "new", "topic", "--title", "Topic", "--apply", "--json"
-    )
+        "discuss", "topic", "new", "20261207_topic", "--title", "Topic",
+        "--apply", "--json",
+    )  # fmt: skip
     assert result.exit_code == 0, result.output
     payload = tmp_path / "rule.yaml"
     payload.write_text(
@@ -112,14 +114,15 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     from expnote.research.storage_paths import document_dir
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     original_command = command
 
     def command(*args, **kwargs):
-        return original_command(*args, "--topic", "topic", **kwargs)
+        return original_command(*args, "--topic", "20261207_topic", **kwargs)
 
-    context = open_project("off2on")
-    root = document_dir(context.resolved, context.profile, "discuss") / "topic"
+    context = open_project("mockid")
+    root = document_dir(context.resolved, context.profile, "discuss")
+    root = root / "20261207_topic"
     report = root / "reports/05_beta.md"
     report.parent.mkdir(parents=True, exist_ok=True)
     author = (
@@ -129,8 +132,10 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     command("round", "open", "--mode", "terminal", "--apply")
     published = command("publish", str(report), "--apply")
     assert published["warnings"][0]["code"] == "ROUND_MODE_SWITCHED"
-    command("round", "close", "--apply", code=5)
-    command("round", "close", "--quote", "close it", "--apply")
+    command("round", "close", "--apply", code=7)
+    command(
+        "round", "close", "--quote", "close it", "--agent", "test-model", "--apply"
+    )
     ann = command("relay", "--quote", "needle “Q” $$x$$ |", "--apply")["data"][
         "annotation"
     ]
@@ -142,7 +147,7 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
             "round": {"close": True, "basis": ann["id"]},
         },
     )
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         rounds = store.rows("discussion_rounds")
         assert rounds[-1]["mode"] == "terminal" and rounds[-1]["status"] == "closed"
         assert json.loads(store.rows("annotation_replies")[0]["refs_json"]) == [
@@ -170,7 +175,7 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     cycle("ack", "--upto", str(cursor), "--apply")
     assert calls == ["read", "publish", "respond", "ack"]
     assert docs[0]["seq"] == 7 and docs[0]["title"] == "Gamma"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         version = next(
             v for v in store.rows("doc_versions") if v["doc_id"] == docs[0]["doc_id"]
         )
@@ -213,8 +218,8 @@ def test_rulings_supersede_and_propose(tmp_path):
     from expnote.research.decision_store import DecisionStore
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
-    with DecisionStore.open("off2on") as decisions, decisions.transaction():
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
+    with DecisionStore.open("mockid") as decisions, decisions.transaction():
         decisions.insert(
             dict(
                 number=12,
@@ -225,7 +230,7 @@ def test_rulings_supersede_and_propose(tmp_path):
                 decided="Old",
                 reason="Old",
                 plans=[],
-                targets=["topic:topic"],
+                targets=["topic:20261207_topic"],
                 supersedes=[],
                 source="cli",
                 scope="research",
@@ -249,7 +254,7 @@ def test_rulings_supersede_and_propose(tmp_path):
             ],
         },
     )
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         assert decisions.get(12)["status"] == "superseded"
         assert decisions.get(12)["superseded_by"] == 13
     assert [r["number"] for r in command("rulings")["data"]["items"]] == [13]
@@ -257,7 +262,7 @@ def test_rulings_supersede_and_propose(tmp_path):
         tmp_path,
         {"rulings": [{"title": "Proposal", "decided": "Maybe", "reason": "Consider"}]},
     )
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         assert decisions.get(14)["status"] == "proposed"
 
 
@@ -268,9 +273,9 @@ def test_respond_prevalidates_every_entry_without_writes(tmp_path):
     from expnote.research.decision_store import store_path as decision_path
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     ann = command("relay", "--quote", "Question", "--apply")["data"]["annotation"]
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         before = {
             t: store.rows(t)
             for t in (
@@ -304,11 +309,11 @@ def test_respond_prevalidates_every_entry_without_writes(tmp_path):
         )
         result = invoke("discuss", "respond", str(path), "--apply", "--json")
         assert result.exit_code in (2, 3, 5), result.output
-        assert not decision_path("off2on").exists()
-        with AnnotationStore.open("off2on") as store:
+        assert not decision_path("mockid").exists()
+        with AnnotationStore.open("mockid") as store:
             assert {t: store.rows(t) for t in before} == before
     # An agent-origin settlement basis is also forbidden, even after a valid reply.
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         store.insert(
             "annotations",
             {
@@ -330,7 +335,7 @@ def test_respond_prevalidates_every_entry_without_writes(tmp_path):
     result = invoke("discuss", "respond", str(path), "--apply", "--json")
     assert result.exit_code == 5
     assert json.loads(result.stdout)["error"]["code"] == "USER_ONLY"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.rows("annotation_replies") == []
 
 
@@ -342,7 +347,7 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
     from expnote.research.view import open_view
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     ann = command(
         "relay", "--quote", "Please investigate", "--adds", "an about", "--apply"
     )["data"]["annotation"]
@@ -361,7 +366,7 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
             ]
         },
     )
-    with open_view(context=open_project("off2on")) as view:
+    with open_view(context=open_project("mockid")) as view:
         agent, _ = next_steps(view, "agent")
         user, _ = next_steps(view, "user")
     assert any(s["ref"] == ann["id"] for s in agent["steps"])
@@ -371,7 +376,7 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
     assert not any(s["kind"] == "decision-proposed" for s in user["steps"])
     assert any(s["kind"] == "discussion-ruling-proposed" for s in user["steps"])
     assert any(s["kind"] == "discussion-ruling-confirmation" for s in user["steps"])
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         store.insert(
             "user_confirmations",
             dict(
@@ -381,6 +386,6 @@ def test_next_includes_discussion_and_confirmation_work(tmp_path):
                 at="2026-12-02",
             ),
         )
-    with open_view(context=open_project("off2on")) as view:
+    with open_view(context=open_project("mockid")) as view:
         user, _ = next_steps(view, "user")
     assert not any(s["kind"] == "discussion-ruling-confirmation" for s in user["steps"])

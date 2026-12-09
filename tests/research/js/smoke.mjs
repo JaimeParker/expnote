@@ -146,7 +146,7 @@ if (proposed) {
   }
 }
 
-const openPlan = (await api(`${P}/plans`)).data.plans.find((p) => p.status === "draft");
+const openPlan = (await api(`${P}/plans`)).data.plans.find((p) => p.id === "PLAN-900C");
 check("an open plan exists", openPlan);
 if (openPlan) {
   await go(`#/p/${enc(project)}/plan/${enc(openPlan.id)}`);
@@ -172,6 +172,21 @@ if (openPlan) {
   check("the dry-run shows forced_close and the new decision", closeDiff.includes("+forced_close: true") && closeDiff.includes("+status: confirmed"), closeDiff);
   buttonLike(dialog, "Cancel").dispatch("click");
   check("Cancel closes the dialog", main.byClass("confirm-panel").length === 0);
+}
+// A plan with neither a methodology link nor the user's request is refused at the link gate,
+// before the result gates; a forced close skips only the result gates, so none is offered.
+const unlinkedPlan = (await api(`${P}/plans`)).data.plans.find((p) => p.id === "PLAN-900E");
+check("an unlinked plan exists", unlinkedPlan);
+if (unlinkedPlan) {
+  await go(`#/p/${enc(project)}/plan/${enc(unlinkedPlan.id)}`);
+  await afterFetch();
+  const closeUnlinked = buttonLike(main, "Close plan");
+  check("an unlinked plan offers Close plan", closeUnlinked);
+  closeUnlinked.dispatch("click");
+  await afterFetch();
+  const refusal = main.byClass("confirm-panel")[0];
+  check("an unlinked plan is refused with the link gate and no forced close", refusal && refusal.textContent.includes("LOOP.PLAN_UNLINKED") && !buttonLike(refusal, "Close without final RES"), refusal && refusal.textContent);
+  buttonLike(refusal, "Cancel").dispatch("click");
 }
 const closedPlan = (await api(`${P}/plans`)).data.plans.find((p) => p.status === "closed");
 if (closedPlan) {

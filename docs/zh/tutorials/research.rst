@@ -46,10 +46,10 @@ Markdown 本身仍可独立阅读。
 
 .. code-block:: bash
 
-   expnote discuss topic new warmup-method --title 'Warmup methodology' --apply
+   expnote discuss topic new 20261207_warmup-method --title 'Warmup methodology' --apply
    expnote discuss topic list --json
-   expnote discuss topic show warmup-method --json
-   expnote discuss round open --topic warmup-method --mode documents --apply
+   expnote discuss topic show 20261207_warmup-method --json
+   expnote discuss round open --topic 20261207_warmup-method --mode documents --apply
 
 可以省略显式开启轮次：首次 publish、respond 或 relay 会按需开启。
 无法唯一推断主题时，用 ``--topic`` 指定。新文档使用编号文件名，并包含作者信息块
@@ -132,7 +132,7 @@ brief；``read`` 和 ``respond`` 以 warning 形式给出相同的发现。
    ack: upto
 
 按需加入回复或转述。也可显式执行
-``expnote discuss round close --topic warmup-method --apply`` 关闭轮次。
+``expnote discuss round close --topic 20261207_warmup-method --apply`` 关闭轮次。
 
 在 Discussions 中审阅
 ~~~~~~~~~~~~~~~~~~~~~
@@ -166,8 +166,8 @@ brief；``read`` 和 ``respond`` 以 warning 形式给出相同的发现。
 
 .. code-block:: bash
 
-   expnote discuss find 'peak loss' --topic warmup-method --json
-   expnote discuss rulings --topic warmup-method --json
+   expnote discuss find 'peak loss' --topic 20261207_warmup-method --json
+   expnote discuss rulings --topic 20261207_warmup-method --json
    expnote discuss show DOC-ID --version 1 --lines 1:20
 
 导入与导出

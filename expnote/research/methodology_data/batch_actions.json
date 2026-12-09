@@ -1,0 +1,6 @@
+[
+  {"action_key": "rewrite", "label": "按批注改写当前 document（同一 document 的新版本）", "delivers": "version", "needs_text": 0, "ordinal": 1, "enabled": 1},
+  {"action_key": "research", "label": "深入调研后写下一份 document", "delivers": "document", "needs_text": 0, "ordinal": 2, "enabled": 1},
+  {"action_key": "free", "label": "自由写一句指示", "delivers": "any", "needs_text": 1, "ordinal": 3, "enabled": 1},
+  {"action_key": "record-only", "label": "只记录，不要 agent 做事", "delivers": "none", "needs_text": 0, "ordinal": 4, "enabled": 1}
+]

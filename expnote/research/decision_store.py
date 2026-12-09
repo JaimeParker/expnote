@@ -469,6 +469,41 @@ def _gate(message: str, code: str = "DEC.TRANSITION") -> ResearchError:
     )
 
 
+def _refuse_frozen(store: DecisionStore, decisions: str, rows=()) -> None:
+    """Refuse a whole-table reload that would touch the adopted project's
+    methodology rulings (10.3 step 5).
+
+    Adopt freezes those rows with triggers; this refuses before anything is
+    deleted instead of failing halfway. It looks at both the rows already
+    stored and the rows the reload would write (their domains normalized the
+    way the migration stores them), so a reload that would bring a
+    methodology row in from an export is refused too.
+    """
+    frozen = store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+        "AND name='methodology_rows_frozen_u' AND tbl_name=?",
+        (decisions,),
+    ).fetchone()
+    if frozen is None:
+        return
+    held = store.conn.execute(
+        f"SELECT count(*) FROM {decisions} WHERE domain='methodology'"
+    ).fetchone()[0]
+    incoming = sum(1 for row in rows if row.get("domain") == METHODOLOGY)
+    if not held and not incoming:
+        return
+    raise ResearchError(
+        "ARCHIVED",
+        f"{held} methodology ruling(s) of this project are archived, and the "
+        f"reload carries {incoming}: they are read-only, so the table is not "
+        "reloaded",
+        exit_code=5,
+        remediation="reload only decisions this project still keeps, or restore "
+        "the store from the backup make adopt wrote",
+        details={"methodologyRows": held, "incomingMethodologyRows": incoming},
+    )
+
+
 class DecisionStore:
     """Read/write handle; opening for write creates the file and the schema."""
 
@@ -1168,6 +1203,20 @@ class DecisionStore:
             at=at,
         )
 
+    def _with_domains(self, table_scope: str, rows: list[dict]) -> list[dict]:
+        """Each row with a domain: an export written before decisions had one
+        is given the domain the migration would store."""
+        found, referenced = [], None
+        for row in rows:
+            if row.get("domain") is None:
+                if referenced is None:
+                    referenced = referenced_rulings(self.path.parent)
+                row = dict(
+                    row, domain=backfill_domain(row, table_scope, referenced)
+                )
+            found.append(row)
+        return found
+
     def replace_all(
         self,
         rows: list[dict],
@@ -1179,6 +1228,8 @@ class DecisionStore:
         """Reload one table while retaining the other and the shared ID sequence."""
         table_scope = validate_scope(scope, self.separated)
         decisions, history = TABLES[table_scope]
+        rows = self._with_domains(table_scope, rows)
+        _refuse_frozen(self, decisions, rows)
         if self.separated:
             self.conn.execute(
                 f"DELETE FROM decision_sources WHERE number IN "
@@ -1186,13 +1237,7 @@ class DecisionStore:
             )
         self.conn.execute(f"DELETE FROM {history}")
         self.conn.execute(f"DELETE FROM {decisions}")
-        referenced = None
         for row in rows:
-            if row.get("domain") is None:
-                # An export written before decisions had a domain.
-                if referenced is None:
-                    referenced = referenced_rulings(self.path.parent)
-                row = dict(row, domain=backfill_domain(row, table_scope, referenced))
             self._write_row(row, table_scope)
         for event in events:
             self.conn.execute(

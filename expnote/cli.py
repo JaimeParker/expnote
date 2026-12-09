@@ -43,7 +43,7 @@ from expnote.markdown import (
 from expnote.research import cli as research_cli
 from expnote.research import commands as research_commands
 from expnote.research import write_commands as research_write_commands
-from expnote.research.discuss_cli import discuss_app
+from expnote.research.methodology_cli import methodology_app
 from expnote.wandb_live import (
     WandbLiveError,
     fetch_wandb_run_state,
@@ -148,7 +148,16 @@ app.add_typer(
     rich_help_panel="Research layer (vault)",
 )
 
-app.add_typer(discuss_app, name="discuss", rich_help_panel="Research layer (vault)")
+app.add_typer(
+    methodology_app,
+    name="methodology",
+    help="Methodology: Rulings, Decisions, Questions, Findings, Risks, sources and "
+    "links; discussion topics, rounds and documents. Writes preview by default "
+    "(exit 4); add --apply. Guide: docs/guides/discussion-agent-guide.md.",
+    rich_help_panel="Research layer (vault)",
+)
+# The same app as `discuss` (hidden): every `expnote discuss ...` runs it.
+app.add_typer(methodology_app, name="discuss", hidden=True)
 app.add_typer(
     research_commands.todo_app, name="todo", rich_help_panel="Research layer (vault)"
 )

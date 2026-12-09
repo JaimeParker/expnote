@@ -63,7 +63,7 @@ def setup_external(tmp_path):
 def test_unset_root_is_the_default_under_the_project(tmp_path):
     registered_vault(tmp_path)
     data = command("root")["data"]
-    context = open_project("off2on")
+    context = open_project("mockid")
     assert data["external"] is False and data["setting"] is None
     assert data["root"] == str(
         document_dir(context.resolved, context.profile, "discuss")
@@ -109,7 +109,7 @@ def test_in_place_adoption_and_generated_files(tmp_path):
     command("import", str(topic), "--apply")
     after = snapshot(topic)
     assert {k: v for k, v in after.items() if not k.startswith("_expnote/")} == before
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         keys = sorted(d["file_key"] for d in store.rows("discussion_docs"))
     assert keys == [
         "@discuss/toy_discussion_20261201/01_question.md",
@@ -164,7 +164,7 @@ def test_in_place_adoption_and_generated_files(tmp_path):
         for k in set(vault_before) | set(vault_after)
         if vault_before.get(k) != vault_after.get(k)
     }
-    context = open_project("off2on")
+    context = open_project("mockid")
     assert not (context.resolved.project_dir / "discussions").exists()
     assert all("discussion" not in k and "annotations" not in k for k in changed), (
         changed
@@ -218,7 +218,7 @@ def test_guard_allows_the_root_and_nothing_else_outside(tmp_path):
 
     vault, proj, external = setup_external(tmp_path)
     command("root", "--set", str(external), "--apply")
-    ctx = WriteContext.for_project(open_project("off2on"))
+    ctx = WriteContext.for_project(open_project("mockid"))
     assert vault_rel(ctx, external / "t" / "x.md") == "@discuss/t/x.md"
     stray = tmp_path / "other_repo" / "x.md"
     try:
@@ -241,7 +241,7 @@ def test_guard_allows_the_root_and_nothing_else_outside(tmp_path):
 def test_moving_an_internal_project_to_an_external_root_and_back(tmp_path):
     """Existing annotations stay attached; files move, keys are rewritten."""
     vault, proj, external = setup_external(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
     internal = document_dir(context.resolved, context.profile, "discuss")
     source = make_topic(tmp_path / "src" / "moved")
     command("import", str(source), "--apply")
@@ -263,7 +263,7 @@ def test_moving_an_internal_project_to_an_external_root_and_back(tmp_path):
         (a["id"], a["body"]) for a in items_before
     ]
     assert items_after[0]["doc"]["path"] == "@discuss/moved/02_summary.md"
-    assert command("read")["meta"]["ingested"] == []
+    assert "ingested" not in command("read")["meta"]
     # And back to the default root.
     command("root", "--clear", "--move", "--apply")
     assert (internal / "moved/02_summary.md").is_file()
@@ -281,7 +281,7 @@ def test_web_ui_serves_external_documents(tmp_path):
     topic = make_topic(external / "web_topic")
     command("import", str(topic), "--apply")
     client = TestClient(create_research_app(), base_url="http://127.0.0.1:8812")
-    base = "/api/research/projects/off2on/discussions"
+    base = "/api/research/projects/mockid/discussions"
     detail = client.get(f"{base}/topics/web_topic").json()
     assert detail["ok"], detail
     doc = next(
@@ -374,7 +374,7 @@ def test_external_root_keeps_discussion_rulings_out_of_the_vault(tmp_path):
 
     vault, proj, external = setup_external(tmp_path)
     _closed_round_with_summary(tmp_path, external)
-    with DecisionStore.open("off2on") as decisions, decisions.transaction():
+    with DecisionStore.open("mockid") as decisions, decisions.transaction():
         decisions.insert(
             dict(
                 number=1, id="TOY-DEC-0001", title="Plan decision", date="2026-12-03",
@@ -404,7 +404,7 @@ def test_external_root_keeps_discussion_rulings_out_of_the_vault(tmp_path):
 
 def test_internal_root_keeps_exporting_rulings_to_the_vault(tmp_path):
     root, proj = registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
     respond_fixture(
         tmp_path,
         {
@@ -504,7 +504,7 @@ def test_web_ui_promotes_a_closed_round_only(tmp_path):
     app = create_research_app()
     client = TestClient(app, base_url="http://127.0.0.1:8812")
     headers = {"X-Expnote-Token": app.state.research.write_token}
-    base = "/api/research/projects/off2on/discussions"
+    base = "/api/research/projects/mockid/discussions"
     rounds = command("round", "list")["data"]["items"]
     closed = next(
         r["round"]
@@ -569,20 +569,28 @@ def test_unreadable_file_is_a_coded_error(tmp_path):
     try:
         if os.access(locked, os.R_OK):  # running as root: permissions not enforced
             return
+        # Documents are read from the store: read and publish do not need the
+        # file; health reports it, and exporting over it is a coded error.
         read = command("read")
         # Besides the turn check's findings (see test_discussion_turn.py).
         assert [
             w["code"] for w in read["warnings"] if w["code"] not in TURN_CODES
-        ] == ["FILE_UNREADABLE"]
-        context = open_project("off2on")
+        ] == []
+        context = open_project("mockid")
         from expnote.research.discussions import health
 
         assert "DISCUSS_UNREADABLE" in [f[0] for f in health(context)]
         scratch = write(tmp_path / "new.md", "# New\n")
+        published = command(
+            "publish", "reports/01-1_note.md", "--from", str(scratch),
+            "--allow-no-author-block", "--force-unread", "--apply",
+        )["data"]["documents"][0]  # fmt: skip
+        locked.chmod(0o644)
+        assert locked.read_text() != "# New\n"
+        locked.chmod(0)
         result = invoke(
-            "discuss", "publish", "reports/01-1_note.md", "--from", str(scratch),
-            "--apply", "--json",
-        )  # fmt: skip
+            "methodology", "doc", "export", published["doc_id"], "--apply", "--json"
+        )
         assert "Traceback" not in result.output
         error = json.loads(result.stdout)["error"]
         assert error["code"] == "FILE_UNREADABLE" and error["remediation"]
@@ -595,7 +603,7 @@ def test_check_passes_with_discussion_rulings(tmp_path):
 
     registered_vault(tmp_path)
     baseline = invoke("check", "--json")
-    command("topic", "new", "t", "--title", "T", "--apply")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
     respond_fixture(
         tmp_path,
         {

@@ -969,6 +969,25 @@ def ensure_index(
     return IndexReader(open_reader(context.resolved.index_id), stats)
 
 
+def memory_index(context: ProjectContext) -> IndexReader:
+    """Build a live index in memory without opening or modifying the on-disk index."""
+    vault_id = context.resolved.index_id
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.executescript(DDL)
+        _meta_set(conn, "index_schema", str(INDEX_SCHEMA))
+        _meta_set(conn, "vault_id", vault_id)
+        _meta_set(conn, "engine_version", ENGINE_VERSION)
+        conn.execute("PRAGMA foreign_keys=ON")
+        stats = _refresh(conn, context, True, None)
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
+    return IndexReader(conn, stats)
+
+
 # ---- snapshot from the index --------------------------------------------------------
 
 

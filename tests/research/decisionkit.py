@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import os
+
 from expnote.research.decision_store import DecisionStore
+
+# Importing a test helper turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 
 def decision_record(number: int, **overrides) -> dict:
@@ -39,7 +44,7 @@ def decision_record(number: int, **overrides) -> dict:
     return record
 
 
-def seed(*numbers: int, project_id: str = "off2on", **overrides) -> None:
+def seed(*numbers: int, project_id: str = "mockid", **overrides) -> None:
     """Insert one decision per number (same overrides for all)."""
     with DecisionStore.open(project_id) as store, store.transaction():
         for number in numbers:
@@ -48,13 +53,13 @@ def seed(*numbers: int, project_id: str = "off2on", **overrides) -> None:
             )
 
 
-def seed_records(*records: dict, project_id: str = "off2on") -> None:
+def seed_records(*records: dict, project_id: str = "mockid") -> None:
     with DecisionStore.open(project_id) as store, store.transaction():
         for record in records:
             store.insert_imported(record, actor="test")
 
 
-def reseed(number: int, *, project_id: str = "off2on", **overrides) -> None:
+def reseed(number: int, *, project_id: str = "mockid", **overrides) -> None:
     """Replace a stored decision (tests build states the store never lets happen)."""
     with DecisionStore.open(project_id) as store, store.transaction():
         store.conn.execute("DELETE FROM decisions WHERE number=?", (number,))

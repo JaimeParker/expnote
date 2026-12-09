@@ -147,8 +147,12 @@ const QUIET_REVIEW = new Set(["relayed", "comment", "relayed-delegated", "commen
 function methodologyNote(ctx, info) {
   const P = ctx.project;
   const topic = info && info.topic;
-  const href = topic ? `#/p/${encodeURIComponent(P)}/discuss/${encodeURIComponent(topic)}` : route.discussions(P);
-  const note = h("p", { class: "small methodology-note" }, "A methodology ruling from the discussions. ", h("a", { href }, topic ? `Back to ${topic}` : "Open the discussions"));
+  const href = topic ? route.methodologyTopic(P, topic) : route.methodology(P);
+  const note = h("p", { class: "small methodology-note" }, "A methodology ruling from the discussions. ", h("a", { href }, topic ? `Back to ${topic}` : "Open the methodology page"));
+  // Archived by adopt: read-only, shown as its archive record; no review is offered.
+  if (info && info.archive) {
+    return h("p", { class: "small methodology-note", "data-archive": info.archive }, "Archived methodology ruling (read-only). ", h("a", { href: route.methodologyRecord(P, info.archive) }, `Open ${info.archive}`));
+  }
   const r = info && info.review;
   if (!r) return note;
   const send = async (body, done) => {
@@ -248,7 +252,7 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
           ["Recorded via", d.source === "db" ? d.recordedVia : d.path],
           ["Version", d.source === "db" ? String(d.version) : null],
         ]),
-        h("div", { class: "row-actions", "data-slot": "decision-actions" }, decisionActions(ctx, d)),
+        h("div", { class: "row-actions", "data-slot": "decision-actions" }, d.methodology && d.methodology.archive ? null : decisionActions(ctx, d)),
         h("h3", null, "Cited by ", h("span", { class: "count" }, String(refs.length))),
         cited,
       ),

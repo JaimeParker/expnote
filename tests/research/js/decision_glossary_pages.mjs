@@ -17,7 +17,7 @@ globalThis.fetch=async(url,options)=>{
 };
 const settle=()=>new Promise(r=>setTimeout(r,0));
 const page=async(payload,kind='round',params='')=>(await discussionsPage({
-  project:'off2on',arg:kind==='round'?payload.data.topic_id:payload.data.doc_id,kind,
+  project:'mockid',arg:kind==='round'?payload.data.topic_id:payload.data.doc_id,kind,
   params:new URLSearchParams(params),api:async()=>clone(payload),
 })).node;
 const safe=node=>assert.doesNotMatch(toHtml(node),/\[object (?:Object|HTMLElement)\]|undefined/);
@@ -31,7 +31,7 @@ const linked=row(expect.linked);
 assert.ok(linked.attrs.class.includes('discuss-decision-row'));
 assert.match(linked.textContent,/Eviction policy for the cache/);
 const goto=linked.byClass('discuss-decision-goto')[0];
-assert.equal(goto.getAttribute('href'),`#/p/off2on/discuss-doc/${encodeURIComponent(expect.docId)}?dq=${expect.linked}`);
+assert.equal(goto.getAttribute('href'),`#/p/mockid/methodology/doc/${encodeURIComponent(expect.docId)}?dq=${expect.linked}`);
 assert.match(goto.textContent,/11 §1/);
 assert.equal(linked.query(e=>e.getAttribute('data-option')).length,0,'no options in a linked row');
 assert.equal(linked.byClass('discuss-decision-question').length,0,'no full question in a linked row');
@@ -55,27 +55,32 @@ assert.ok(glossary,'glossary panel');
 const proposedCard=glossary.query(e=>e.getAttribute('data-term')===expect.proposed&&e.tagName==='ARTICLE')[0];
 assert.match(proposedCard.textContent,/proposed/);
 const button=(root,name)=>root.query(e=>e.getAttribute('data-glossary')===name)[0];
-const version=topic.data.glossary.find(t=>t.id===expect.proposed).version;
+// Every act on a term sends what the card showed (the server checks it: PAGE_STALE).
+const shownOf=t=>({version:t.version,status:t.status,term:t.term,definition:t.definition});
+const shownProposed=shownOf(topic.data.glossary.find(t=>t.id===expect.proposed));
 button(proposedCard,'agree').dispatch('click');
 await settle();
 assert.ok(posts.at(-1)[0].endsWith(`/glossary/${expect.proposed}/agree`));
-assert.deepEqual(posts.at(-1)[1],{expectedVersion:version});
+assert.deepEqual(posts.at(-1)[1],{shown:shownProposed});
 const [term,aliases]=proposedCard.byTag('input');
 term.value='replacement policy';
 aliases.value='eviction policy， victim rule';
 proposedCard.byTag('textarea')[0].value='Which entry leaves the cache.';
 button(proposedCard,'edit-agree').dispatch('click');
 await settle();
-assert.deepEqual(posts.at(-1)[1],{expectedVersion:version,term:'replacement policy',definition:'Which entry leaves the cache.',aliases:['eviction policy','victim rule']});
+assert.deepEqual(posts.at(-1)[1],{shown:shownProposed,term:'replacement policy',definition:'Which entry leaves the cache.',aliases:['eviction policy','victim rule'],aliasesText:'eviction policy， victim rule'});
 button(proposedCard,'reject').dispatch('click');
 await settle();
 assert.ok(posts.at(-1)[0].endsWith(`/glossary/${expect.proposed}/reject`));
+assert.deepEqual(posts.at(-1)[1],{shown:shownProposed});
 const agreed=glossary.byClass('discuss-glossary-agreed')[0];
 assert.equal(agreed.tagName,'DETAILS');
 assert.match(agreed.textContent,/cache line/);
 button(agreed,'retire').dispatch('click');
 await settle();
 assert.ok(posts.at(-1)[0].match(/\/glossary\/TERM-\d+\/retire$/));
+const retiredId=posts.at(-1)[0].match(/\/glossary\/(TERM-\d+)\/retire$/)[1];
+assert.deepEqual(posts.at(-1)[1],{shown:shownOf(topic.data.glossary.find(t=>t.id===retiredId))});
 
 // ---- An older server: no summary, no link target, no glossary. Nothing breaks.
 const old=clone(topic);

@@ -67,5 +67,5 @@ def index_rows(vault_id: str, sql: str, *params):
         conn.close()
 
 
-def vault_id(project: str = "off2on") -> str:
+def vault_id(project: str = "mockid") -> str:
     return data("project", "show", project)["project"]["vault_id"]

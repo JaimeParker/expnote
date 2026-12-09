@@ -905,14 +905,11 @@ class AnnotationReference(InlineProcessor):
         el = etree.Element("span", {"class": "annotation-reference"})
         if ann["doc_id"]:
             href = (
-                page_url(self.project, "discuss-doc", ann["doc_id"])
+                page_url(self.project, "methodology", "doc", ann["doc_id"])
                 + f"?v={ann['version_seq']}&ann={ann['id']}"
             )
         else:
-            href = (
-                page_url(self.project, "discuss", ann["topic_id"])
-                + f"#{ann['id']}"
-            )
+            href = page_url(self.project, "m", ann["id"])
         a = etree.SubElement(el, "a", {"href": href})
         a.text = ann["id"]
         for cls, text in [

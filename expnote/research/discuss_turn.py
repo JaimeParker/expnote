@@ -843,7 +843,7 @@ def user_activity_since(store, topic, since_seq):
             continue
         if entity == "annotation" and action == "ingest":
             if (after or {}).get("topic_id") == topic:
-                found.append(dict(seq=seq, what=f"direct edit {ident}"))
+                found.append(dict(seq=seq, what=f"imported comment {ident}"))
             continue
         if actor != "gui":
             continue

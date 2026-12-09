@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from expnote.cli import app
+
+# Importing this module turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 runner = CliRunner()
 

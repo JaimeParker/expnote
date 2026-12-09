@@ -532,6 +532,7 @@ def prepare_write(view, plan, command, apply):
 def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=False):
     from expnote.research import entities, lifecycle
     from expnote.research.decision_store import RESEARCH
+    from expnote.research.methodology_plan import require_approval_link
     from expnote.research.writes import StoreOp, WritePlan, _decision
 
     if view.context.entry.layout != "split":
@@ -573,6 +574,7 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
             "PLAN_NOT_CLOSED", "reopen applies to a closed PLAN", exit_code=1
         )
     proposal = lifecycle.proposal(view, page, spec) if spec is not None else None
+    require_approval_link(view.project_id, plan_id)
     raw = page.path.read_bytes()
     project = view.project_id
     sha = persist_revision(project, raw) if apply else digest(raw)
@@ -661,6 +663,7 @@ def confirm_submission(view, store, number, actor, at, *, apply):
         )
     from expnote.research import entities, lifecycle
     from expnote.research.checks import _check_plan
+    from expnote.research.methodology_plan import require_approval_link
     from expnote.research.model import FindingSink
     from expnote.research.writes import (
         _clone,
@@ -691,6 +694,7 @@ def confirm_submission(view, store, number, actor, at, *, apply):
         raise ResearchError(
             "PLAN_CLOSED", "reopen the plan before approving a revision", exit_code=1
         )
+    require_approval_link(view.project_id, ident)
     if base and base != revision:
         state["history"] = list(dict.fromkeys([*state.get("history", []), base]))
     state.update(revision=revision, origin="submitted")

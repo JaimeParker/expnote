@@ -1,53 +1,58 @@
 # Discussion workflow: agent guide
 
-For the agent that runs methodology discussions with the user through `expnote discuss`. Every write previews by default (exit 4) and needs `--apply`; add `--json` when you parse output. Each error carries a `remediation` line: follow it.
+For the agent that runs methodology discussions with the user through `expnote methodology`. `expnote discuss` is the same command group under another name: every `expnote discuss …` command line works unchanged, and the JSON envelope's `command` names the group you invoked (`methodology …` or `discuss …`). Every write previews by default (exit 4) and needs `--apply`; add `--json` when you parse output. Each error carries a `remediation` line: follow it. The methodology records (Rulings, Decisions, Questions, Findings, Risks, their sources and links) have their own commands: section (m).
 
 **`--topic`.** Commands that act on a topic infer it when the project has one topic, when exactly one topic has an open round or pending items, or (for `publish`, `summary check`) from the document path. With several topics, pass `--topic <slug>` to `read`, `respond`, `relay`, `brief`, `turn check`, `round …`, `topic show`, `rulings`, `find`, `map`, `summary …`, `decision add|list`, `ruling add`. Commands that take an id (`decision answer|withdraw|rule|reopen DQ-…`) need no topic; `consensus` and `roadmap` are project-wide unless given `--topic`.
 
 **Paths.** A relative document path (`publish` paths, `summary scaffold --write`, `summary check <path>`) is relative to the **topic folder**, wherever the shell is; an absolute path is used as given. Scratch files (`--from`, `--append`, respond/YAML files) are relative to the shell's current directory.
 
+**Documents are not files.** A document's text, every version of it, is kept in the discussion store. Publishing (`doc new`, `doc publish`, `publish`) stores the text and writes no file, neither in the topic folder nor anywhere else. Each document still has a path in its topic folder (`file_key`, shown by `show`): it is where `doc export` writes the document when asked. A file there, or anywhere, is read only by the command you give it to; a file changed on disk does not become a version or a feedback item. Section (b2) lists the document commands.
+
 **Where discussions live.** By default the topic folders sit under the project in the vault (`<project>/discussions/<topic>/`). A project can keep them in a directory outside the vault instead, for example a private research repository:
 
 ```sh
-expnote discuss root                                         # shows the root in use
-expnote discuss root --set /abs/path/to/research/discussion --apply
-expnote discuss root --set /abs/path/... --move --apply      # also moves existing topic folders
-expnote discuss root --clear --move --apply                  # back to the default
+expnote methodology root                                         # shows the root in use
+expnote methodology root --set /abs/path/to/research/discussion --apply
+expnote methodology root --set /abs/path/... --move --apply      # also moves existing topic folders
+expnote methodology root --clear --move --apply                  # back to the default
 ```
 
-The directory name is free. Each topic is a folder directly under the root, named as its topic id. `discuss import <root>/<folder>` adopts such a folder where it is (the dry run says `inPlace: true`); a folder from elsewhere is copied in; a symlinked folder is refused. Older folders next to adopted topics that were never imported are normal: expnote ignores them, and you may still read them as plain files.
+The directory name is free. Each topic is a folder directly under the root, named as its topic id. `methodology import <root>/<folder>` adopts such a folder where it is (the dry run says `inPlace: true`); a folder from elsewhere is copied in; a symlinked folder is refused. Either way the documents' texts are stored, and the files in the topic folder then match them (`doc export` treats them as its own last export). Older folders next to adopted topics that were never imported are normal: expnote ignores them, and you may still read them as plain files.
 
-**Roles.** The vault holds the user's own thinking and finished material; the external root (a git repository) is the workbench for everything made with agents; expnote is the tool between them. With an external root no discuss command writes into the vault: rulings stay in the store and in the root's `_expnote/` records (`CONSENSUS.md`, `rulings.jsonl`), and only the user copies settled material into the vault:
+**Topic ids.** A topic you create is named `YYYYMMDD_<slug>`: the date the topic opens, then the subject (`expnote methodology topic new 20261207_warmup-method --title "Warmup methodology" --apply`). The date must be a real calendar day; a missing date, a `-` instead of `_`, or an empty slug is refused (`USAGE_BAD_OPTION`, exit 2). Only creation is checked: existing and imported topic ids (`20261201_topic`, `placeholder_discussion_20260101`) stay readable, and `methodology import --topic <existing id>` keeps the folder's own name.
+
+**Roles.** The vault holds the user's own thinking and finished material; the external root (a git repository) is the workbench for everything made with agents; expnote is the tool between them. With an external root no methodology command writes into the vault: rulings stay in the store and in the root's `_expnote/` records (`CONSENSUS.md`, `rulings.jsonl`), and only the user copies settled material into the vault:
 
 ```sh
-expnote discuss promote --round 4                 # dry run: lists the files and where they go
+expnote methodology promote --round 4                 # dry run: lists the files and where they go
 ```
 
-`promote` copies the summary of a **closed** round to `<project>/discussions-settled/<topic>/` and refreshes `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` there, each with a header saying it is a copy. Applying it is the user's act only: `--apply` runs only in an interactive terminal after typing the topic id, or through "Promote to vault" in the Web UI. **Agents never promote and never ask a tool to do it for them**; tell the user a closed round can be promoted.
+`promote` copies the summary of a **closed** round to `<project>/discussions-settled/<topic>/` and refreshes `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` there, each with a header saying it is a copy; on a project adopted into the new model (section (o)) it copies the summary and `METHODOLOGY.md` (rendered as the export bundle renders it, section (p)), since those three old record files are archive. Applying it is the user's act only: `--apply` runs only in an interactive terminal after typing the topic id, or through "Promote to vault" in the Web UI. **Agents never promote and never ask a tool to do it for them**; tell the user a closed round can be promoted.
 
 **Ids.** Rulings use the project's decision prefix (for example `TOY-DEC-0004`); `supersedes` takes such ids, or `#4`. Decisions are `DQ-0001`, feedback items `ANN-0001`, briefs `BR-0001`, glossary terms `TERM-0001`, roadmap subjects `L1`, coarse roadmap steps `R1`, topic map nodes `N1`.
 
 ## Rules
 
-1. **Never edit a tracked document by hand.** The tool does not use git: any change on disk that it did not write is recorded as the user's feedback (`assumed` if it carries no `by user:` marker). Your in-tool paths:
-   - new document: write the file in the topic folder, then `publish <path>`;
-   - new version of a published document: write the full new text to a scratch file, then `publish <tracked path> --from <file>`;
+1. **Write a document's text to a scratch file, then publish it.** The store holds the documents; a file you change in the topic folder changes nothing in them. Your in-tool paths:
+   - new document: `doc new --topic T --kind summary|report|note --slug S --title "…" --from <file>` (section (b2));
+   - new version of a published document: write the full new text to a scratch file, then `doc publish DOC --from <file>` (the old form `publish <tracked path> --from <file>` does the same);
    - correction note on a report: `publish <tracked path> --append <note file>`; on a summary it is refused (rule 6; `--allow-summary-append` overrides);
-   - answer to a comment: `respond` → `replies`.
+   - answer to a comment: `respond` → `replies`;
+   - comments the user wrote into a file with `by user:`: `doc import-comments DOC --from <file>`, when the user asks you to (section (b2)).
 2. **File names**: `NN_slug.md` at the top level (summaries), `reports/NN_slug.md` (reports). A report commissioned between two numbers is `NN-M_slug.md` (`17-1_x.md`); order 17 < 17-1 < 17-2 < 18. Cite them as `17-1 §2`.
 3. **Author block** at the top of every document (Chinese or English labels): `Model/模型`, `Dispatcher/派发者`, `Date/日期`, `Status/状态`.
-4. **Relayed words**: when the user says something in the terminal that matters (a comment, a ruling, an answer, "this round is done"), record it verbatim (`relayed: [{quote: ...}]` in `respond`, or `relay --quote`). It takes effect at once, marked as relayed by an agent (`relayed`). Never put words in the user's mouth. **Review by exception** (rule 12): it enters the user's review queue only when you say what your wording adds. A relayed ruling that supersedes a ruling the user typed always enters the queue and is flagged in the consensus record; if the user rejects it, the user's ruling is put back in force (as a reinstated copy that every link to the original follows).
-5. **User words as a basis.** A ruling, a `settle` and a round close need words the user wrote. Accepted: `relayed[i]` (relayed in the same file) or the id of a relayed item (source `relayed`); a `by user:` comment, or a direct edit the user marked "this edit is mine" in the Web UI (source `user-comment`); an item typed in the Web UI (source `user-ui`). Refused with `USER_WORDS_REQUIRED`: an unmarked direct edit (`assumed`) until the user claims it, and your own items. A ruling you word from a user comment shows `comment`, one from relayed words `relayed`; with an `adds` note they show `comment-unreviewed` / `relayed-unreviewed` and wait in the queue until the user reviews them. A round close records its source (`closedBy`: `relayed`, `user-comment` or `user-ui`); a relayed close enters the review queue only when its relayed words carry `adds`. Open decisions of a closed round (topic and project-wide ones raised in it) stay open and are reported as carried.
-6. **One summary per documents round, revised as new versions.** Earlier comments stay with the earlier version; the latest is shown by default with links to older ones. To revise: `read` → `respond` (replies to the comments, `cursor` and `ack: upto`) → `publish <summary> --from <new text>`. `publish --from` is refused with `FEEDBACK_UNREAD` while the summary has unread feedback; `publish <summary> --append` is refused. Do not add a second summary file to the round.
+4. **Relayed words**: when the user says something in the terminal that matters (a comment, a ruling, an answer), record it verbatim (`relayed: [{quote: ...}]` in `respond`, or `relay --quote`). When the user says a round is done, close the round with those words (`round close --quote '<the user's words>'`, or `round: {close: true, quote: ...}` in `respond`; section (f)). It takes effect at once, marked as relayed by an agent (`relayed`). Never put words in the user's mouth. **Review by exception** (rule 12): it enters the user's review queue only when you say what your wording adds. A relayed ruling that supersedes a ruling the user typed always enters the queue and is flagged in the consensus record; if the user rejects it, the user's ruling is put back in force (as a reinstated copy that every link to the original follows).
+5. **User words as a basis.** A ruling, a `settle` and a round close need words the user wrote (a round close takes them directly with `--quote` or `--choice`: section (f)). As a basis, accepted: `relayed[i]` (relayed in the same file) or the id of a relayed item (source `relayed`); a `by user:` comment (imported from a folder or with `doc import-comments`), or a direct-edit item the user marked "this edit is mine" in the Web UI (source `user-comment`); an item typed in the Web UI (source `user-ui`). Refused with `USER_WORDS_REQUIRED`: an unmarked direct-edit item (`assumed`, in stores that hold such items) until the user claims it, and your own items. A ruling you word from a user comment shows `comment`, one from relayed words `relayed`; with an `adds` note they show `comment-unreviewed` / `relayed-unreviewed` and wait in the queue until the user reviews them. A round close records its source (`closedBy`: `relayed`, `user-comment` or `user-ui`); a relayed close enters the review queue only when its relayed words carry `adds`. Open decisions of a closed round (topic and project-wide ones raised in it) stay open and are reported as carried.
+6. **One summary per documents round, revised as new versions.** Earlier comments stay with the earlier version; the latest is shown by default with links to older ones. To revise: `read` → `respond` (replies to the comments, `cursor` and `ack: upto`) → `doc publish <summary DOC> --from <new text>`. `doc publish` (and `publish --from`) is refused with `FEEDBACK_UNREAD` while the summary has unread feedback (`--force-unread` overrides) and with `DRAFTS_PENDING` while the user has unpublished drafts on it; `publish <summary> --append` is refused. Do not add a second summary to the round.
 7. **Summary outline is a paper outline**: Background → Goal → Materials (the round's reports, linked) → Methodology → Results → Discussion → Conclusions → Open decisions (configurable, see "Summary"). Headings name the subject of the section, as in a paper. Never use a reply to a comment as a heading ("2.5 Reply to ANN-0042"); replies go through `respond.replies`. (`summary check` verifies the required sections and their order; it does not detect reply-style headings.)
 8. **Deciding where to ask**: ask in the terminal (question tool: 2-4 options, one may be "(Recommended)", free text always possible) when the user can answer right now, then record question and answer in one step (`decisions` entry with `answer.quote`). Register the decision in expnote (`decisions` entry without `answer`) when the answer depends on material the user has not read yet. Either way the record of what is decided and what is open is complete.
 9. Sub-agents run `read` only; they never `ack` and never `respond`.
 10. **Cursor**: `read --json` returns `data.cursor`, the highest user-activity number it delivered; `0` means nothing was pending. Put it in `respond` as `cursor: <n>` together with `ack: upto` to acknowledge everything delivered, including items you did not reply to (they stay open and visible in the Web UI and `read --all`). `cursor` is required only with `ack: upto`.
 11. **Implicit rounds**: `respond`, `relay` and `decision add` open a terminal round when none is open; a later `publish` switches it to documents (`ROUND_MODE_SWITCHED`).
-12. **Review by exception (`adds`).** Everything you record on the user's behalf is in force at once. Pass `adds` only when your wording adds something beyond the user's quoted words: a scope, a number, a reading of an ambiguous phrase, a consequence. Say in a few words what it adds (`adds: "applies it to every topic"`). With `adds` the item needs the user's review: it is listed in the Web UI's "Confirm what was recorded as your words" panel and by `review list`, its card shows "agent added: …", and it is counted in every "to review" / "to confirm" number. Without `adds` it is shown with a quiet "relayed by an agent" mark and the user can still correct or reject it where it is shown. Accepted on `ruling add --adds`, `decision rule --adds`, `decision answer --adds`, `relay --adds`, and in `respond` as `adds:` on `rulings[]`, `relayed[]` and `decisions[].answer`. When in doubt, pass `adds`. Delegated confirmation (rule 13a) changes who confirms such an item, not what you record: pass `adds` exactly as you would with it off.
+12. **Review by exception (`adds`).** Everything you record on the user's behalf is in force at once. Pass `adds` only when your wording adds something beyond the user's quoted words: a scope, a number, a reading of an ambiguous phrase, a consequence. Say in a few words what it adds (`adds: "applies it to every topic"`). With `adds` the item needs the user's review: it is listed by `review list` with its "agent added: …" note, and it is counted in every "to review" / "to confirm" number. Without `adds` it is shown with a quiet "relayed by an agent" mark and the user can still correct or reject it where it is shown. Accepted on `ruling add --adds`, `decision rule --adds`, `decision answer --adds`, `relay --adds`, and in `respond` as `adds:` on `rulings[]`, `relayed[]` and `decisions[].answer`. When in doubt, pass `adds`. Delegated confirmation (rule 13a) changes who confirms such an item, not what you record: pass `adds` exactly as you would with it off.
 13. **Confirm for the user only on the user's explicit instruction.** `review confirm` records the same confirmation as the user's click, so run it only when the user told you to confirm (for example "yes, those are right, confirm them") and cite their words verbatim in `--authorized-by`. Confirm only the items the instruction covers; anything you are not sure about stays for the user. Never confirm on your own judgement, and never treat silence as consent.
-13a. **Delegated confirmation is the user's standing permission.** A per-project setting, off by default. The user switches it in the Web UI (the "Confirmed for you by the agent" panel on a topic's overview), or tells you to: then run `review delegate --on` (or `--off`) with their words verbatim in `--authorized-by` (`USER_ONLY` without them); never switch it on your own judgement. While it is on, an item you record with `adds` does not enter the queue: it is recorded as confirmed for the user by the agent under that permission (review state `relayed-delegated` / `comment-delegated` for rulings, `relayed-delegated` for relayed answers and relayed round closes), with its `adds` note kept. It is not counted by `review list`, `read`'s `unconfirmed` and `unreviewedRulings`, the page's "to confirm" numbers or a brief's `toConfirm`; `review list --delegated` and the panel list it, newest first, and the user can reject it there (the same effect as rejecting it from the queue), put it back in the queue, or confirm it. Two cases still enter the queue while it is on: a ruling that replaces a ruling the user typed, and an item you put there with `review flag`. Switching it on settles nothing already in the queue (an item in the queue stays there when you reword it with a new note); switching it off leaves what was confirmed under it as it is. `read --json` reports the setting as `reviewDelegation`; `relay` reports `confirmedForUser`, and `respond` lists such items under `written.confirmedForUser`. Tell the user which items were confirmed for them.
-14. **A turn ends on the page: publish, respond with a brief and the decisions, then `turn check`.** The user reads the Web UI, not your terminal. Before you hand the turn back: publish every document you wrote into the topic folder; put what you found this turn in `brief:` of your `respond` (or `discuss brief`), together with the decisions the user now has to take; reply under every decision the user answered with a question (or reopen it); then run `expnote discuss turn check` and fix what it reports (section (l)). Never ask a follow-up only in the terminal.
+13a. **Delegated confirmation is the user's standing permission.** A per-project setting, off by default. The user tells you to switch it: then run `review delegate --on` (or `--off`) with their words verbatim in `--authorized-by` (`USER_ONLY` without them); never switch it on your own judgement. While it is on, an item you record with `adds` does not enter the queue: it is recorded as confirmed for the user by the agent under that permission (review state `relayed-delegated` / `comment-delegated` for rulings, `relayed-delegated` for relayed answers and relayed round closes), with its `adds` note kept. It is not counted by `review list`, `read`'s `unconfirmed` and `unreviewedRulings`, the page's "to confirm" numbers or a brief's `toConfirm`; `review list --delegated` lists it, newest first. Two cases still enter the queue while it is on: a ruling that replaces a ruling the user typed, and an item you put there with `review flag`. Switching it on settles nothing already in the queue (an item in the queue stays there when you reword it with a new note); switching it off leaves what was confirmed under it as it is. `read --json` reports the setting as `reviewDelegation`; `relay` reports `confirmedForUser`, and `respond` lists such items under `written.confirmedForUser`. Tell the user which items were confirmed for them.
+14. **A turn ends on the page: publish, respond with a brief and the decisions, then `turn check`.** The user reads the Web UI, not your terminal. Before you hand the turn back: publish every document you wrote (`doc new`, `doc publish`); put what you found this turn in `brief:` of your `respond` (or `methodology brief`), together with the decisions the user now has to take; reply under every decision the user answered with a question (or reopen it); then run `expnote methodology turn check` and fix what it reports (section (l)). Never ask a follow-up only in the terminal.
 
 ## How `by user:` is read
 
@@ -55,18 +60,18 @@ The marker is `by user:` or `by user：` (any case, optional spaces). Lines insi
 
 - **Marker after other text on a line** (`… text。by user：question`): the comment is the rest of that line; in a table row the row's closing `|` is not part of it. The text before the marker is not part of the comment.
 - **Marker at the start of a line** (alone or followed by text, after any `>` or list marker): the comment is the text after the marker and the lines that follow, blank-line-separated paragraphs, lists and fenced blocks included, up to the next heading of any level, the next marker line, a horizontal rule (`---`) or a line starting with an agent-reply signature. Inside a blockquote it also ends with the blockquote. A reply block **without** a configured signature does not end a comment.
-- **Imported files** follow these two rules as they stand.
-- **Disk edits** (the user typed into a published file) follow them within the text the user added in one changed region (regions separated only by blank lines count as one): text added before the first marker, or after a heading/rule/signature that ended a comment, is a separate `assumed` insertion; in a line that was added with a marker at its end (e.g. the last row of a new table), the text before the marker joins that `assumed` insertion; a line rewritten together with a marker (`- old` → `- new by user: why`) gives the comment and an `assumed` edit suggestion from `- old` to `- new`; other rewrites and deletions are `assumed` edit suggestions.
-- Anchor: the marker line (in the edited version for a disk edit); `anchor.about` is the block the comment follows.
+- **Imported folders** follow these two rules as they stand.
+- **`doc import-comments`** (a copy of a document with the user's comments added) compares the file with the document's current version and applies the two rules within the text the user added in one changed region (regions separated only by blank lines count as one). Only comments are imported: text added without a marker (before the first marker, or after a heading/rule/signature that ended a comment), the text before an end-of-line marker, rewrites and deletions are not, and are counted in `ignoredChanges` (warning `UNMARKED_CHANGES_IGNORED`).
+- Anchor: for an imported folder, the marker line; for `doc import-comments`, the block of the current version the comment follows (`anchor.about`), with `commentLines` naming the comment's lines in the file.
 
 ### Agent-reply signatures
 
 A signature is the start of the first line of an agent reply block, compared after removing leading blockquote markers (`>`), one list marker and spaces from both the setting and the line, so `> **Agent` and `**Agent` are the same value; case and the full-width colon are normalised. Defaults: `by agent:`, `agent reply:`, `reply by agent:`.
 
 ```sh
-expnote discuss signatures                                       # shows the list and where it comes from
-expnote discuss signatures --set '**Main session' --set '**(Main session' --apply
-expnote discuss signatures --clear --apply                       # back to the profile or the defaults
+expnote methodology signatures                                       # shows the list and where it comes from
+expnote methodology signatures --set '**Main session' --set '**(Main session' --apply
+expnote methodology signatures --clear --apply                       # back to the profile or the defaults
 ```
 
 The list is stored with the project's discussion data; a profile can also set it (section `discussions`, key `agent_signatures`, a list of strings), which applies when nothing is stored. **Configure the signatures before the first import of a folder that already contains agent replies**, then read the dry-run plan: every comment is listed with `extent` (first and last line) and `endedBy` (`heading`, `marker`, `rule`, `signature:<value>`, `blockquote end`, `end of file`); `data.signatures` counts lines matched and comments ended per signature. The dry run warns `POSSIBLE_AGENT_REPLY` when a comment's extent contains a later blockquote block that starts with bold text, and `SIGNATURE_UNUSED` when a configured signature matches nothing. With the defaults on such a folder, comments swallow the reply blocks that follow them.
@@ -74,9 +79,9 @@ The list is stored with the project's discussion data; a profile can also set it
 ## (a) Terminal-only round — 2 commands
 
 ```sh
-expnote discuss read --json                 # note data.cursor, items, answeredDecisions
-expnote discuss respond round.yaml --apply  # opens a terminal round if none is open; brief: inside
-expnote discuss turn check                  # exit 0: the page is up to date
+expnote methodology read --json                 # note data.cursor, items, answeredDecisions
+expnote methodology respond round.yaml --apply  # opens a terminal round if none is open; brief: inside
+expnote methodology turn check                  # exit 0: the page is up to date
 ```
 
 `read --json` also reports `openDecisions` (with `turn`), `latestBrief`, `reviewDelegation` (the delegated-confirmation setting, rule 13a), `unreviewedRulings` and `unconfirmed`: the user's review queue, the same items as `review list` (each `{target, id, kind, topic, statement, quote, adds, mergedRelay, mergedAnswer}`; flagged, in force, not yet reviewed), and the turn check's findings as warnings.
@@ -88,23 +93,60 @@ expnote discuss turn check                  # exit 0: the page is up to date
 Sub-agents write `reports/NN_slug.md` (numbers given in the dispatch prompt). You write the summary from the scaffold:
 
 ```sh
-expnote discuss summary scaffold --title "<subject>" --model <your model> --dispatcher <who dispatched you> --write 20_summary.md
+expnote methodology summary scaffold --title "<subject>" --model <your model> --dispatcher <who dispatched you> --write 20_summary.md
 ```
 
-(`--model` and `--dispatcher` are required; the file lands in the topic folder; the scaffold does not count as a round command.) Then:
+(`--model` and `--dispatcher` are required; the file lands where `--write` says, relative to the topic folder unless absolute; the scaffold does not count as a round command.) Then:
 
 ```sh
-expnote discuss read --json
-expnote discuss publish reports/19_alpha.md reports/19-1_beta.md 20_summary.md --apply
-expnote discuss respond round.yaml --apply
-expnote discuss turn check
+expnote methodology read --json
+expnote methodology publish reports/19_alpha.md reports/19-1_beta.md 20_summary.md --apply
+expnote methodology respond round.yaml --apply
+expnote methodology turn check
 ```
 
-`publish` warns `SUMMARY_SECTIONS_MISSING` / `SUMMARY_SECTIONS_ORDER`; `summary check` exits 1 when the outline is wrong. Fix it with a new version (rule 6).
+`publish <paths>` takes files written in the topic folder under their final names (`NN_slug.md`, `reports/NN_slug.md`) and stores them as new documents; it writes nothing. A path that is already a document is refused (`CONFLICT`): its new version comes from `doc publish DOC --from FILE`. A file written anywhere else is published with `doc new` (section (b2)), which picks the next number itself. `publish` and `doc new` warn `SUMMARY_SECTIONS_MISSING` / `SUMMARY_SECTIONS_ORDER`; `summary check` exits 1 when the outline is wrong (for a published summary it checks the stored text). Fix it with a new version (rule 6).
+
+## (b2) Document commands
+
+```sh
+expnote methodology doc new --topic T --kind report --slug waves --title "Wave schedule" --from /tmp/waves.md --agent M --apply
+expnote methodology doc publish DOC-0012 --from /tmp/waves-v2.md [--note "one line for the change record"] --agent M --apply
+expnote methodology doc show DOC-0012 [--version 2] [--lines 1:40]
+expnote methodology doc export DOC-0012 [--version 2] [--dest DIR|FILE] [--force] [--agent M] --apply
+expnote methodology doc import-comments DOC-0012 --from <file the user annotated> --agent M --apply
+expnote methodology doc write-revisions [--agent M] --apply
+```
+
+- **`doc new`** stores a new document of the topic: the next free number, the path `reports/NN_slug.md` for a report and `NN_slug.md` for a summary or note, the round open now (opened as a documents round if needed) or `--round N`. The text must carry the author block (rule 3); `--title` is the document's title. Refused (`CONFLICT`) when a file is already at that path: pick another slug, or publish that file with `publish <path>`.
+- **`doc publish`** stores a new version of the document (the same as `publish <tracked path> --from <file>`).
+- `--from` is a regular UTF-8 file anywhere (`-` reads standard input); a directory, FIFO or device is `USAGE_NOT_A_FILE`, other bytes `USAGE_NOT_UTF8` (exit 2). `doc new`, `doc publish` and `doc import-comments` name you with `--agent` (section (m)) and preview without `--apply` (exit 4, `"applied": false`).
+- **`doc show`** prints a version with line numbers (the same as `show DOC`).
+- **`doc export`** writes a version (default: the current one) to the document's own path in its topic folder, or to `--dest` (a file, or a directory for the document's file name). expnote remembers what it last wrote at the document's own path; when the file there was changed since, the export is refused with `EXPORT_DIVERGED` (exit 5), and so is one over any different file at `--dest`. If the user wrote comments into that file, import them first; `--force` then overwrites. A `--dest` inside the project's state directory (the store, its backups, `revisions/`) is refused (`USAGE_PATH_PROTECTED`, exit 2) also with `--force`, and one at another document's own path is refused (`EXPORT_OTHER_DOCUMENT`, exit 5) unless `--force`. A document published over a file that was there already has no recorded export, so exporting over that file is `EXPORT_DIVERGED` unless the file holds the document's text. `--agent M` is optional; it names you in the audit line. Without `--apply` it reports what it would write (exit 4 when the file would change).
+- **`doc import-comments`** takes the user's `by user:` comments from a file (a copy of the document the user annotated) onto the document's current version, as described in "How `by user:` is read" (attribution `marked`). Run it when the user asks you to. A comment already imported onto the current version (the same text after the same block) is not added again (`alreadyImported`), so a file imported again, or a later copy with more comments, adds only the new ones.
+- **`doc write-revisions`** writes `revisions/<sha256>.md` in the project's data folder for every stored text that has none (a file there is never replaced; one that appeared since the plan must hold the stored text, else `REVISION_INVALID`, exit 6, after the others are written). `--agent M` is optional and goes to the audit line. Code that reads document versions only from those files then reads every version: run it before going back to such code.
+
+## (b3) Batches of the user's annotations
+
+```sh
+expnote methodology inbox [--since <cursor>] --json
+expnote methodology doc publish DOC --from <file> --for-batch BAT-0007 --agent M --apply
+expnote methodology doc new --topic T --kind report --slug S --title "…" --from <file> --for-batch BAT-0007 --agent M --apply
+expnote methodology batch deliver BAT-0007 --records DSN-0012 [--records …] --note "one line: what was done" --agent M --apply
+expnote methodology batch instruct BAT-0007 --action K [--instruction T] (--quote Q | --choice J) --agent M --apply
+expnote methodology batch-actions list [--all]
+expnote methodology batch-actions set KEY [--label L] [--delivers version|document|any|none] [--needs-text|--no-needs-text] [--ordinal N] [--enable|--disable] (--quote Q | --choice J) --agent M --apply
+```
+
+- The user publishes a batch of annotations on the page with one option of the publish dialog (`batch-actions list`; the four initial ones are `rewrite`: a new version of the document, `research`: a new document of the topic, `free`: the user's own instruction, delivered as a version, a document or records, `record-only`: kept as the user's notes). The option and the text the user typed are the user's words. `record-only` closes at once and never waits for you.
+- **`inbox`** (read only) lists `batches` (open instructions, with the instruction, the user's words and the annotations), `uninstructed` (batches published without an instruction after `instructionsSince`, by a page without the dialog: ask the user, then `batch instruct`), `answers` (the user's words recorded after `--since`, with the acts that cite them; a `migrated` standing a load wrote is not the user's words and is not listed; `cursor` is the value to pass next time) and `review` (records under review).
+- **Deliver** what the option asks for: `doc publish --for-batch` (a new version of the batch's document; `free` also takes a version of another document of the topic), `doc new --for-batch` (a new document of the batch's topic), `batch deliver --records` (`free` only: Rulings, Decisions, Questions, Findings or Risks an agent made or changed after the batch was published, and `--note`; the user's own acts on a record, such as an answer, are not a delivery). A delivery of another kind is `BATCH_DELIVERY_MISMATCH` (exit 5); a closed batch `BATCH_CLOSED`; a batch without an instruction `BATCH_UNINSTRUCTED`, or `BATCH_HISTORICAL` when it was published before the dialog existed. The delivery closes the batch and settles its open annotations (archived ones are not changed); the user confirms nothing. With `--for-batch`, the batch's own annotations do not count as unread feedback for `doc publish`. `--note` is your text and is stored as yours. `respond` takes the same deliveries under `deliver` (`respond` file reference).
+- **`batch instruct`** records the user's instruction for an uninstructed batch, on the user's words: a choice names the batch and its picked option stands for the act `--action`. For an option that takes text (`free`) the instruction is the quote, or with `--choice` the `--instruction` text that is the whole description the picked option showed; its label or action key is not an instruction, and an option shown without a description has none to relay (`CHOICE_TEXT_MISMATCH` otherwise: relay the user's own sentence with `--quote`); never your wording.
+- **`batch-actions set`** changes the dialog's options on the user's words (a choice names the key, shows a new label whole and stands for the act `set`). Options are disabled, not removed; what an option delivers stays once a batch used it (`BATCH_ACTION_IN_USE`); one option stays enabled.
 
 ## (c) Relaying terminal words
 
-In `respond`: `relayed: [{quote: "<verbatim>", about: "20 §3"}]` (cite it as `relayed[0]`). Alone: `expnote discuss relay --quote '<verbatim>' --about "20 §3" --apply` (single quotes in the shell so `$` survives).
+In `respond`: `relayed: [{quote: "<verbatim>", about: "20 §3"}]` (cite it as `relayed[0]`). Alone: `expnote methodology relay --quote '<verbatim>' --about "20 §3" --apply` (single quotes in the shell so `$` survives).
 
 ## (d) Decisions for the user
 
@@ -132,7 +174,7 @@ Also: `decision add <file> --apply` (a file in the same `decisions:` format, ent
 
 **Threads under a decision.** On an open decision the user can "Ask back" in the Web UI instead of answering: the question becomes a feedback item whose target is the decision (`target: dq:DQ-0003`; `read` lists it under `items` with `decision: {id, question, status}`), the decision stays open and the page shows it as waiting for the agent. Reply under the decision with `replies: [{to: DQ-0003, body: ...}]` in `respond` (or `to: ANN-…`, the ask-back's id): the reply answers its waiting ask-backs, or, when none waits, is posted under the decision; it is shown in the decision's thread on the page (open and answered lists) and in `DECISIONS.md`. An open decision whose last thread entry is yours shows as "needs you"; one whose last entry is the user's shows as "waiting for agent" and is not counted as the user's work (`openDecisions[].turn` in `read`: `needs-you` | `waiting-for-agent`).
 
-**An answer that is really a question:** `expnote discuss decision reopen DQ-0003 --reason 'the answer asks what weekly costs' [--reply '<your answer>'] [--model <your model>] --apply`. The stored answer is kept in the thread as the user's words (never deleted), the decision is open again and the reply, if given, is posted under it; the event log records actor `agent` and the reason. Refused (`DECISION_RULED`) while a ruling in force was made from the answer: supersede that ruling first (section (k)) or reply under the decision instead. Only an answered decision is reopened (`CONFLICT` otherwise).
+**An answer that is really a question:** `expnote methodology decision reopen DQ-0003 --reason 'the answer asks what weekly costs' [--reply '<your answer>'] [--model <your model>] --apply`. The stored answer is kept in the thread as the user's words (never deleted), the decision is open again and the reply, if given, is posted under it; the event log records actor `agent` and the reason. Refused (`DECISION_RULED`) while a ruling in force was made from the answer: supersede that ruling first (section (k)) or reply under the decision instead. Only an answered decision is reopened (`CONFLICT` otherwise).
 
 ## (d2) Glossary
 
@@ -150,7 +192,7 @@ glossary:
     basis: relayed[0]           # the user said so: recorded as agreed
 ```
 
-One live (not retired) term per name per level, compared case-insensitively: proposing a name already proposed or agreed at that level is refused (`CONFLICT`); the same entry with a `basis` agrees a proposed one (with your wording). A topic-level term may refine a project-level term of the same name: inside that topic the topic's agreed entry is the one in force (`refines` / `refinedBy`, `inForce`). The proposer recorded is the entry's `model`, else the brief's model, else `agent`. `read --json` lists the terms the topic sees under `glossary` (agreed and proposed, project-level and the topic's) and the user's glossary actions you have not acknowledged under `glossaryChanges`; they count in `cursor` and are acknowledged by `ack: upto`. `expnote discuss glossary list [--project-wide] [--all] [--format markdown]` lists them; `GLOSSARY.md` is the export.
+One live (not retired) term per name per level, compared case-insensitively: proposing a name already proposed or agreed at that level is refused (`CONFLICT`); the same entry with a `basis` agrees a proposed one (with your wording). A topic-level term may refine a project-level term of the same name: inside that topic the topic's agreed entry is the one in force (`refines` / `refinedBy`, `inForce`). The proposer recorded is the entry's `model`, else the brief's model, else `agent`. `read --json` lists the terms the topic sees under `glossary` (agreed and proposed, project-level and the topic's) and the user's glossary actions you have not acknowledged under `glossaryChanges`; they count in `cursor` and are acknowledged by `ack: upto`. `expnote methodology glossary list [--project-wide] [--all] [--format markdown]` lists them; `GLOSSARY.md` is the export.
 
 ## (e) Rulings
 
@@ -175,18 +217,20 @@ Without `basis` a ruling is only `proposed`. Add `adds: "<what your wording adds
 
 ## (f) Closing a round
 
-In `respond` (block style, no quotes needed):
+Only the user closes a round. When the user says so in the terminal, transcribe the words (section (n)): `expnote methodology round close --quote '<the user's words>' [--note '...'] [--topic T] --agent M --apply`, or `--choice '<dialog JSON>'` when the user picked "close" in a dialog you showed. The words are stored as the user's words of the close (`user_words`), the round's `close_words` points at them, `round list` shows them as `closeWords` (and the quote as `closeBasisQuote`; `null` for a choice), and the round's open decisions stay open (`openDecisions`, carried). Without words: `USER_WORDS_REQUIRED`, exit 7 for `round close` under either name (`methodology` or `discuss`); in `respond`, `round: {close: true}` without `quote` or `choice` (and without the old `basis`) is `USER_WORDS_REQUIRED` with exit 5 until the project is adopted and exit 7 after.
+
+A round close writes the export bundle (section (p)) after it commits, when `methodology export-dir --set DIR --apply` has been run: the close's JSON carries `export` (`written`, `exportDir`, `files`, `counts`). Without a directory the close still stands and warns `EXPORT_DIR_UNSET`; a bundle that cannot be written warns `EXPORT_FAILED` and the close still stands; `methodology export --apply` writes it afterwards. Without the user's words nothing is closed and nothing is exported.
+
+In `respond` (block style, no quotes needed; `--agent M` names you):
 
 ```yaml
-relayed:
-  - quote: "ok, this part is settled"
 round:
   close: true
-  basis: relayed[0]
+  quote: "ok, this part is settled"
   note: "settled the normalisation"
 ```
 
-In flow style quote it: `round: {close: true, basis: "relayed[0]"}`. Alone: `expnote discuss round close --quote '<words>' --note '...' --apply`. Rounds: `round list`, `round open --mode documents --note '...' --apply`.
+or `round: {close: true, choice: {question: ..., shown: [...], selected: ...}}`. Until the project is adopted, the older form `relayed: [{quote: ...}]` with `round: {close: true, basis: relayed[0]}` still closes the round on a relayed item; once it is adopted `basis` is refused (`USAGE_RETIRED_KEY`). Rounds: `round list`, `round open --mode documents --note '...' --apply`.
 
 ## Main-Line Map connectivity
 
@@ -242,7 +286,7 @@ summary; Mermaid diagnostic comments contain only codes, counts and node IDs.
 One lane per **subject** (ordered, project-defined); inside a lane each **step** has a date and the steps run left to right, earliest first. A step is a subject-level decision, rejected route, established result or open question, never a round. Step kinds: `claim`, `question`, `ruling`, `route`, `risk`, `definition`, and for coarse steps also `result`. Status: `settled` (a ruling in force), `rejected` (a `rejected-route` ruling, or superseded/withdrawn), `established` (supported by documents, not decided by the user), `in_progress`, `open`. You may set only `open`, `in_progress`, `established`; link a ruling in `links` for the rest. A step with `decision: DQ-…` shows that decision and its state in the diagram.
 
 ```yaml
-# expnote discuss roadmap apply roadmap.yaml --apply   (or `roadmap:` inside respond)
+# expnote methodology roadmap apply roadmap.yaml --apply   (or `roadmap:` inside respond)
 # After the worked example below, this file runs as written: "#1" is the archive
 # constraint, "#2" the wave-schedule ruling, DQ-0002 the open date-precision question.
 subjects:
@@ -264,25 +308,25 @@ nodes:                         # coarse steps, e.g. for earlier topic folders
 ## (h) Importing an existing folder
 
 ```sh
-expnote discuss import /path/to/20261201_topic --topic 20261201_topic --json   # dry run: plan, rounds, passages, warnings
-expnote discuss import /path/to/20261201_topic --topic 20261201_topic --apply
+expnote methodology import /path/to/20261201_topic --topic 20261201_topic --json   # dry run: plan, rounds, passages, warnings
+expnote methodology import /path/to/20261201_topic --topic 20261201_topic --apply
 ```
 
 Names are kept (`17-1_x.md` included); each top-level numbered file opens a closed round as its summary; reports join the round of the first summary that cites them. Every marker line becomes one `marked` item, read as described in "How `by user:` is read". If the folder contains agent replies, set the signatures first and check the plan's `comments` extents and warnings (see "Agent-reply signatures").
 
 ## (i) Main decisions
 
-The user reads methodology as a few main decisions, not as a list of rulings. A **main decision** (`MD-0001`) groups the rulings that settle one matter under one short statement, in a roadmap subject (lane). Rulings are methodology decisions: the project's pages and `expnote decision list` never show them; the discussion pages and `discuss rulings` do.
+The user reads methodology as a few main decisions, not as a list of rulings. A **main decision** (`MD-0001`) groups the rulings that settle one matter under one short statement, in a roadmap subject (lane). Rulings are methodology decisions: the project's pages and `expnote decision list` never show them; the discussion pages and `methodology rulings` do.
 
-- **The statement is your summary, not the user's words.** Write it as a plain sentence that the member rulings support; never quote the user in it and never cite it as a basis. Pages label it "agent summary" until the user edits it in the Web UI ("your words"). A statement the user wrote can only be changed in the Web UI: `main edit --statement` and `main apply` refuse a different one (`MAIN_STATEMENT_USER_WORDS`; a batch then writes nothing), while its date, subject and members stay yours to edit.
+- **The statement is your summary, not the user's words.** Write it as a plain sentence that the member rulings support; never quote the user in it and never cite it as a basis. Pages label it "agent summary", or "your words" when the user wrote it. A statement the user wrote stays as written: `main edit --statement` and `main apply` refuse a different one (`MAIN_STATEMENT_USER_WORDS`; a batch then writes nothing), while its date, subject and members stay yours to edit.
 - **Date**: the day the matter was settled, normally the newest member ruling's date. **Subject**: an existing lane id (`roadmap --format json` → `subjects[].id`); add a lane with `roadmap apply` first if none fits.
 - **Members**: rulings in reading order (the one that frames the matter first). A ruling belongs to at most one main decision. Superseded or withdrawn rulings may stay in their group as history; a group whose rulings all ended shows as not in force. Grouping changes nothing in a ruling, its review state or the confirmation queue.
-- **The main decision is what the user counts.** The topic page, the home "Methodology" section and `CONSENSUS.md` count main decisions in force and, separately, ungrouped rulings ("14 decisions · 3 ungrouped"); member rulings are folded under each main decision as "your words behind this (n)". Too many rulings for one matter: group them, and retire the ones a later ruling restates with `ruling supersede` (section (k)).
+- **The main decision is what the user counts.** `CONSENSUS.md` counts main decisions in force and, separately, ungrouped rulings ("14 decisions · 3 ungrouped"); member rulings are listed under each main decision. The topic page shows them, read only, in its folded "Rulings (old model)" part. Too many rulings for one matter: group them, and retire the ones a later ruling restates with `ruling supersede` (section (k)).
 - Group when a round closes, or when the user asks; leave a ruling ungrouped when no group fits.
 
 One-off commands (each a dry run without `--apply`): `main create --subject L2 --date 2026-12-02 --statement "..." -m TOY-DEC-0012 -m TOY-DEC-0013 --author <your model> --apply`, `main assign MD-0003 TOY-DEC-0015 --apply`, `main unassign TOY-DEC-0015 --apply`, `main reorder MD-0003 <all members in order> --apply`, `main edit MD-0003 --date 2026-12-03 --apply`, `main list [--topic T]`, `main show MD-0003`.
 
-For many rulings at once write a batch file, show the dry run to yourself, then apply it (`expnote discuss main apply groups.yaml --author <your model> --apply`). Illustrative file (ids are invented; use yours):
+For many rulings at once write a batch file, show the dry run to yourself, then apply it (`expnote methodology main apply groups.yaml --author <your model> --apply`). Illustrative file (ids are invented; use yours):
 
 ```yaml
 main_decisions:
@@ -305,22 +349,24 @@ A ruling listed under a different main decision moves there (the dry run lists i
 ## (j) The review queue
 
 ```sh
-expnote discuss review list [--topic T] --json      # target, statement, the user's words, the adds note
-expnote discuss review confirm TOY-DEC-0012 dq:DQ-0003 --authorized-by '<the user's words>' --apply
-expnote discuss review confirm --file targets.yaml --authorized-by '<the user's words>' --apply
-expnote discuss review flag TOY-DEC-0014 --adds "reads 'soon' as within a week" --apply
-expnote discuss review delegate --on --authorized-by '<the user's words>' --apply   # or --off
-expnote discuss review list --delegated [--topic T] --json   # confirmed for the user under the setting
+expnote methodology review list [--topic T] --json      # target, statement, the user's words, the adds note
+expnote methodology review confirm TOY-DEC-0012 dq:DQ-0003 --authorized-by '<the user's words>' --apply
+expnote methodology review confirm --file targets.yaml --authorized-by '<the user's words>' --apply
+expnote methodology review flag TOY-DEC-0014 --adds "reads 'soon' as within a week" --apply
+expnote methodology review delegate --on --authorized-by '<the user's words>' --apply   # or --off
+expnote methodology review list --delegated [--topic T] --json   # confirmed for the user under the setting
 ```
 
 Targets: relayed words `ANN-0007`; a relayed answer `DQ-0003` or `dq:DQ-0003`; a ruling by id (`TOY-DEC-0012`), `#12`, its number, or `decision:research:12`. `review confirm` accepts any item recorded on the user's behalf that is in force and not yet reviewed, flagged or not; it refuses one that is not in force or already confirmed, corrected or rejected (`REVIEW_NOT_PENDING`) and runs only with `--authorized-by` (`USER_ONLY`). The event log records the confirmation with actor `agent-for-user` and the user's words, so it never reads as the user's own click; `rulings` shows `reviewedBy: agent-for-user`. A ruling card that stands for its relayed words or relayed answer settles them too (`alsoSettled`). `--file` takes a YAML list of targets (or `targets: [...]`). `review flag` puts an item in the queue with a note, or replaces the note; it also takes an item confirmed for the user under delegated confirmation back to the queue. Only the user corrects or rejects (Web UI). `review delegate` turns delegated confirmation on or off (rule 13a) on the user's words only; the setting row records who set it (`user-ui` or `agent-for-user`), when, and the words. `review list --delegated` lists what was confirmed for the user under it and can still be reviewed, each with `at`, `authorizedBy` and `setBy`.
 
+**Repairing plan review marks (`review --sync`).** `methodology review` without a subcommand lists what is under review. For each confirmed result analysis of a linked, non-exempt plan, `--sync` checks for marks on active `tests` targets. It marks Decisions in `decided` or `review` and Questions in `open`, `answered` or `converted`. The preview lists missing marks and exits 4 even when the list is empty. `--apply` records missing marks, moves the affected `decided` Decisions to `review`, and exits 0 even when there is nothing to repair. It appends an audit line when it writes marks. `--agent M` names the writer and defaults to `system`. The repair preserves previously cleared marks and records the confirmation reason as system or agent text. `plan close` and `plan advance --to closed` run the same repair before the close gate. Both checks report outstanding repairs as FAIL `LOOP.REVIEW_MARK_MISSING` and exit 1.
+
 ## (k) Rewording and retiring your rulings
 
 ```sh
-expnote discuss ruling reword TOY-DEC-0012 --decided "<closer to the user's words>" --why "drop the added scope" --clear-flag --apply
-expnote discuss ruling reword --file reword.yaml --apply
-expnote discuss ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 says it again" --authorized-by '<the user's words>' --apply
+expnote methodology ruling reword TOY-DEC-0012 --decided "<closer to the user's words>" --why "drop the added scope" --clear-flag --apply
+expnote methodology ruling reword --file reword.yaml --apply
+expnote methodology ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 says it again" --authorized-by '<the user's words>' --apply
 ```
 
 `reword` changes the title, decided text or reason of a ruling **you** worded that the user has not confirmed, corrected or rejected (`relayed`, `comment` and the `-unreviewed` states); same id and number, its version goes up, the previous wording stays in the decision store's event log (actor `agent`, with `--why`) and the Web UI shows "reworded by agent on <date>" with the previous wording folded. Any other ruling is refused (`RULING_NOT_REWORDABLE`): you never rewrite what the user signed off. The flag is kept unless you pass `--clear-flag` (drops the flag and its note: use it when the reword removes exactly what the note said was added) or `--adds` (sets or replaces the note); not both. `--file` takes a list (or `reword: [...]`) of `{target, title?, decided?, reason?, why, clear_flag?, adds?}`, applied all or nothing. A main decision's statement is never changed by a member reword.
@@ -332,15 +378,15 @@ expnote discuss ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 s
 The user works in the Web UI, tells you "done, your turn", and comes back to the page. When they return, the page must already show what you found this turn and what they now have to do.
 
 ```sh
-expnote discuss brief --body-file brief.md --model <your model> [--topic T] --apply   # or brief: in respond
-expnote discuss turn check [--topic T] [--json]                                       # read-only; exit 0 clean, 1 with findings
+expnote methodology brief --body-file brief.md --model <your model> [--topic T] --apply   # or brief: in respond
+expnote methodology turn check [--topic T] [--json]                                       # read-only; exit 0 clean, 1 with findings
 ```
 
 **Brief.** Short markdown (at most 2000 characters): what you found, what changed, what the user should look at. Stored with the round, author model recorded, never edited; many per round, the newest is the latest. When it is stored it records the documents published in the topic since the previous brief and the decisions open at that moment (each marked `needs-you` or `waiting-for-agent`) and the items in the user's review queue. The topic page shows it first, above everything else, as "Latest from the agent (date) · the brief · New documents · Needs you", older briefs folded; the project home shows one line per topic with the date of the latest brief and the "needs you" count; `FEEDBACK.md` lists the briefs under the topic's section; `read` reports the latest under `latestBrief`.
 
 **"Needs you" counts the user's work only:** open decisions whose turn is the user's, items to confirm (the review queue) and your open questions to the user. Decisions waiting for your reply to an ask-back and feedback items waiting for you are shown as yours ("waiting for the agent"), never in a "needs you", "undecided" or "to confirm" number.
 
-**Items marked as handled.** In the Web UI the user can mark their own feedback item, or all of a round's items that wait for you, as handled ("Mark as handled"); such an item waits for nobody: `read` no longer delivers it, it leaves every awaiting count and the turn check, and the user can reopen it ("Reopen"), which delivers it again. Only the user marks or reopens; for many items you answer elsewhere, reply once with `replies: [{to: round:2-5, body: ...}]`.
+**Items marked as handled.** A feedback item of the user's marked as handled waits for nobody: `read` does not deliver it, it is in no awaiting count and not in the turn check; reopened, it is delivered again. Only the user marks or reopens; for many items you answer elsewhere, reply once with `replies: [{to: round:2-5, body: ...}]`.
 
 **`turn check`** (also reported as warnings by `read` and in the result of `respond`); each finding carries `items` and a `remediation`:
 
@@ -349,11 +395,192 @@ expnote discuss turn check [--topic T] [--json]                                 
 | `UNPUBLISHED_DOCUMENTS` | files in the topic folder named like documents (`NN_slug.md`, `NN-M_slug.md`, `reports/…`) that are not tracked: publish them, or move scratch files out of the folder |
 | `ANSWER_NEEDS_FOLLOW_UP` | decisions the user answered (in the Web UI) since your last `respond` with neither a ruling made from the answer nor your reply under the decision; an answer written as a question should be reopened or replied to |
 | `USER_ITEMS_UNREPLIED` | the user's items of the open round that wait for you and have no reply from you |
-| `NO_BRIEF_SINCE_USER_ACTIVITY` | the user did something in the topic (answer, comment, ask-back, confirm, correct, mark as handled, a direct edit) or a document was published after the latest brief |
+| `NO_BRIEF_SINCE_USER_ACTIVITY` | the user did something in the topic (answer, comment, ask-back, confirm, correct, mark as handled) or a document was published after the latest brief |
+
+## (m) Methodology records: Rulings, Decisions, Questions, Findings, Risks
+
+The methodology store keeps a project's methodology as linked records: **Rulings** (`RUL-0001`, the few project-wide principles, in four sets: `subject`, `constraints`, `main-line`, `evaluation`), **Decisions** (`DSN-0001`, one design point each: question, options, chosen option, reasons), **Questions** (`QST-0001`, open until Findings answer them), **Findings** (`FND-0001`, one statement, a grade and at least one source), **Risks** (`RSK-0001`, with a fallback) and **working agreements** (`WA-0001`). Records are joined by typed links (`supports`, `contradicts`, `tests`, `produced`, `supersedes`, `depends-on`, `raised-in`); a link the rules do not allow is refused (`LINK_RULE_VIOLATED`, exit 2). These records live beside the topic records of sections (d)–(k); until the project is adopted into the new model (section (o)) the old `decision …` (`DQ-`) and `ruling add|supersede|reword` commands still act on the old records, and after it they are retired (`RETIRED_COMMAND`, exit 2) and the old rows are read-only archive.
+
+**Reads** (no `--apply`; add `--json`):
+
+```sh
+expnote methodology status                       # counts: Rulings, Decisions (agentDefault: decided by an agent), open Questions, Risks, batches
+expnote methodology ruling list [--all]          # Rulings by set, each with its text in force and its pending text
+expnote methodology decisions [--status S|all] [--decided-by user|agent-default]
+expnote methodology questions [--status open|answered|converted|dropped|all]
+expnote methodology risks [--status open|realized|retired|all]
+expnote methodology agreements [--all]           # proposed ones: inForce false (your proposal, not yet the user's)
+expnote methodology glossary list --project-wide # terms: status, proposedBy, inForce
+expnote methodology review                       # Decisions and Questions under review, one item per open review mark
+expnote methodology show <id> [--record]         # any record or object: fields, links, sources, history, the user's words
+expnote methodology source list <id>             # a record's source references
+expnote methodology trace DSN-0001 [--depth 1-3] # a Decision's words, sources, Findings (with sources), plans, dependents
+expnote methodology map [--format json|mermaid] [--with-sources] [--all]  # {nodes, edges, orphans} generated from the live links
+expnote methodology check [--apply]              # structure and source checks; exit 1 on a FAIL
+```
+
+`map` is generated on every read and stores nothing: a node is a Ruling (proposed or in force), a Decision (open, decided, review), an open Question, an open or realized Risk, a recorded Finding, or a Plan that is not exempt (section (m)) and that a live link touches; an edge is a live link between two nodes (`raised-in` is not drawn); `orphans` are the nodes without an edge. Superseded, withdrawn, retired and retracted records are left out unless `--all`; `--with-sources` adds each node's source references as leaves. The same command with `--topic` or `--since-round` reads a topic's map instead (Main-Line Map connectivity; `"archived": true` once the project is adopted), and so does `map` without options on a project that is not adopted, has a topic and holds no record of the new model (Ruling, Decision, Question, Finding, Risk); `--with-sources` or `--all` together with `--topic` or `--since-round` is `USAGE_BAD_OPTION`, exit 2.
+
+Whether a record is in force or superseded is its own status (`state` of a Ruling, `status` of the others); `show` lists `supersededBy` only for a record whose status says it was replaced. `show <id>` takes a record id, a brief, batch, term or agreement id, or an alias; a document id (`DOC-…`) shows the document version with line numbers, and with `--record` the document's record view (fields, links, sources, history) instead. On an adopted project it also takes the old ids the archive holds: `PRJ-DEC-0103` (the project's ruling prefix), `DQ-0025`, `MD-0001`, `map:<topic>:N4`, `roadmap:R1`, and the short forms `N4` (one hit; two topics holding the node are `AMBIGUOUS`, exit 3, with the candidates), `R1`, `#103`, `D-103`, `DEC-103` and `decision:research:103`. Such a record shows the old row read-only under `archive` (`table`, `key`, `row`, `readOnly`), and `successors` names what replaced it: the records whose `supersedes` link points at it, the working agreements whose `replaces_json` names it, and the glossary terms with it as `basis_id` (`none: true` when nothing did). A row someone deleted by hand is `ADDRESS_NOT_FOUND` (exit 3), and `check` does not treat it as an error; `methodology adopt` lists those gaps. `decisions` lists open, decided and review ones unless `--status` says otherwise; `questions` and `risks` list open ones. `rulings` (without `list`) is the old topic rulings view of section (e).
+
+**Writes** are yours, the agent's. Each names you: `--agent <model>` (stored as `agent:<model>`), or `EXPNOTE_ACTOR=agent:<model>` in the environment; without it the write is refused (`USAGE_BAD_ACTOR`, exit 2). Without `--apply` a write runs on a copy of the store and prints the same `data` with `"applied": false` (exit 4); nothing is written. With `--apply` it writes `"applied": true`, appends the audit line and refreshes the `_expnote/` exports.
+
+```sh
+expnote methodology ruling propose --set main-line --title T --text-file F --topic <topic or DOC> [--reason R] [--supersedes RUL-…] --agent M --apply
+expnote methodology ruling amend RUL --text-file F --reason R [--topic T] / ruling retire RUL --reason R / ruling withdraw RUL
+expnote methodology decision new --title T --question Q --option a='…' --option b='…' [--describe a='…'] [--recommend a] [--allow-single] [--topic T] [--raised-in ID] [--depends-on ID] [--supersedes ID]
+expnote methodology decision default DSN --option a --method-ref '<citation>' --reasons R
+expnote methodology decision flag DSN --reason R [--source FND]
+expnote methodology decision keep DSN [--reasons R] / decision change DSN --option b --reasons R    # agent-default ones only; change always takes --reasons
+expnote methodology decision option-add DSN --option c='…' [--describe D] [--recommend]
+expnote methodology decision withdraw DSN --reason R
+expnote methodology question new --text Q [--raised-in ID] / question answer QST --answer A --finding FND / question convert QST --to DSN
+expnote methodology plan link PLAN --tests DSN-or-QST [--tests ID] --prediction P
+expnote methodology plan request PLAN (--quote Q | --choice J) [--tests ID] [--prediction P]
+expnote methodology finding add [--plan PLAN] --statement S --grade real-training|toy|derivation|literature --source '<json>' [--supports ID] [--contradicts ID]
+expnote methodology finding no-consequence FND --reason R | --clear / finding retract FND --reason R [--superseded-by FND]
+expnote methodology review --sync [--agent M] [--apply]                 # repair missing plan review marks
+expnote methodology source add ID --kind K --target T [...] / source refresh REF / source remove REF --reason R
+expnote methodology risk add --statement S --fallback F [--depends-on DSN] / risk set RSK --status realized --evidence FND --note N | retired --note N | open
+expnote methodology link add SRC REL DST [--note N] / link remove SRC REL DST --reason R
+expnote methodology agreement propose --text T [--note N]
+expnote methodology load FILE.yaml [--agent M] [--apply]      # a batch; after adoption only (section (o))
+expnote methodology export-dir [--set DIR | --clear] [--apply] [--json]   # section (p)
+expnote methodology export [--dest DIR] [--exported-at T] [--apply]       # the bundle
+expnote methodology restore-export DIR [--apply]                          # verify, then restore
+```
+
+Options marked `ID` repeat (`--supersedes A --supersedes B`). `decision flag` on a Decision the user decided needs `--source FND-…`, a recorded Finding (`REVIEW_NEEDS_FINDING`, exit 2, without it); a retracted Finding is linked to nothing new (`FINDING_RETRACTED`, exit 5). An agent name is `agent:` and ASCII letters, digits, `.`, `_` and `-`, with at least one letter or digit (`--agent claude-opus-5.5`). `user`, `web` and `system` are not agent names: `--agent user`, `agent:web` or `EXPNOTE_ACTOR=agent:system` is refused (`USAGE_BAD_ACTOR`), by the store as well, for whoever acts or relays; so is a look-alike (full-width letters, a zero-width character, or `.`, `_` and `-` around the name: `agent:user.`, `agent:_web`). A file option reads only a regular UTF-8 file: `--text-file`, `--choice-file`, `doc new|publish|import-comments --from`, the `respond` file, `ruling reword --file`, `review confirm --file`, `roadmap apply`, `main apply`, `decision add`, `import --map` and `diagram set --file`. A directory, FIFO or device is refused unread (`USAGE_NOT_A_FILE`), other bytes (Latin-1, UTF-16) are `USAGE_NOT_UTF8`, both exit 2. A `respond` file that gives one key twice in a mapping, or one spelling as two types (`1:` and `"1":`), is refused as a whole (`USAGE_DUPLICATE_KEY`, exit 2, naming the key and its line). Input with a lone surrogate (bytes that are not UTF-8 on the command line, a `\ud800` escape in JSON or YAML) is `USAGE_NOT_UTF8`, exit 2, and nothing is written. The old `ruling reword`, `review flag` and `review confirm` act on old rulings and decisions only; given a `RUL-…` or `DSN-…` they refuse (`USAGE_BAD_ID`) and name the methodology command. Options of `review` go after its subcommand (`review list --json`); before it they are refused. `question answer --finding FND` links the Finding with `supports` unless it already supports or contradicts the Question. `question convert` needs an open Decision (`CONFLICT`, exit 5, otherwise). `finding no-consequence` applies to a Finding a plan produced.
+
+**Before plan approval.** Record the Decision or Question the plan tests and your prediction with `plan link`. If the user asked for the plan, use `plan request` and relay their verbatim request or the terminal dialog they answered. The selected option's `act` is `request` and the dialog shows the plan ID. Tests and prediction are optional for a user request; they are recorded under your name (a `plan-prediction` event and your `tests` link events), and the user's `plan-link` event holds only the request. In a split project a draft plan with no `workflow` row is not exempt: it meets this gate at its first approval. Both commands preview by default and write with `--apply`. Both `expnote plan submit` and `expnote plan advance --to approved` require this record (`LOOP.PLAN_UNLINKED`, exit 5). Plans exempted at schema migration keep their existing workflow and refuse either new recording command (`PLAN_EXEMPT`). The migration warns with `LOOP.EXEMPTION_EMPTY` if the decision store has no workflow IDs to exempt. A previously approved plan can be backfilled once if it has no link record. Use `expnote plan bundle PLAN --sections methodology` for the origin, prediction, tested records and produced Findings.
+
+**Findings from plans.** With `finding add --plan PLAN`, give at least one `plan-material` source for that plan's result analysis. Use `planPart: result` with its result note ID, or `planPart: analysis` with its linked workspace analysis ID. The command records the Finding and its `produced` link together. `link add PLAN produced FND` and `produced` links in `respond` and `load` apply the same source rule and refuse exempt plans with `PLAN_EXEMPT`.
+
+**After the result analysis.** When a result analysis is finalised (`res review RES --verdict pass`), expnote marks eligible `tests` targets in a second transaction. A `decided` Decision moves to `review`. Decisions already in `review` and eligible Questions receive a mark for the newly confirmed result. Each mark names the plan and result. `review_marks` is deduplicated on record, source and reason, so a repeat writes nothing, and a mark the user has already reviewed is not added again. Neither the mark nor its reason is ever stored as the user's words. If the process stops between the result commit and this step, `methodology check` and `expnote check` report FAIL `LOOP.REVIEW_MARK_MISSING` and exit 1. Run `methodology review --sync` (preview, exit 4) and then `--apply` (exit 0; `--agent M` or `system` names the writer). `plan close` and `plan advance --to closed` write the same missing marks before they check the close gate. A plan exempted at schema migration triggers none of this (section (m), `LOOP.EXEMPTION_EMPTY`).
+
+**Closing a plan.** `plan close` and `plan advance --to closed` check the methodology close gate. A plan with an active `tests` link needs at least one recorded Finding from its result analysis (FAIL `LOOP.NO_FINDING`), even if the target Decision was withdrawn. Each recorded Finding with an active `produced` link must still cite the plan result or a linked analysis (`FINDING_NEEDS_PLAN_SOURCE`) and must be linked to methodology — a live `supports`/`contradicts` to a Decision, Ruling, Question or Risk, or a Decision, Question or Risk whose `raised-in` points at it — or marked with `finding no-consequence` (FAIL `LOOP.FINDING_UNRESOLVED`, which names the Findings). A `plan request` without tests can close without a Finding and gets the WARN reminder `LOOP.USER_PLAN_REMINDER`. A plan that is neither exempt nor has a link record is refused (FAIL `LOOP.PLAN_UNLINKED`); where the store has not been moved to schema 14 yet, the plans in the decision store's `workflow` are the exempt ones, the same set the move freezes. A refused close has already written the review marks of section 8.3 and may have moved a Decision to `review`: the error says so (`details.reviewMarksWritten`); `plan withdraw` is not gated, and `--force` skips the lifecycle gates, not this one. When the result analysis found nothing worth recording, add one Finding and mark it "no consequence for the method" with its reason.
+
+**Sources.** A Finding cites at least one source; a Decision, Question or Risk may cite sources too. `--source` (on `finding add`) is a JSON object with the keys of `source add`: `kind`, `target`, `planPart`, `version`, `anchor`, `title`, `citation`, `library`, `vaultRoot`, `note`. The kinds: `plan-material` (`planPart` `plan`, `evidence` or `result` with the note id, or `analysis` with `<workspace>:<doc id>`), `document` (a `DOC-…` id and its `version`), `markdown` (an absolute path to a `.md` file), `zotero` (the 8-character item key; you give `title` and `citation`, taken from your Zotero tool; `library` is `group:<id>` for a group library), `obsidian` (a path relative to the vault, the project's unless `vaultRoot` names another). `anchor` is `§<heading number or title>` or `"<words>"`. expnote reads a target to store its title and sha256 and never writes it; it never contacts Zotero. Each source in JSON output carries `state` (as last checked: `ok`, `changed`, `missing`, `unchecked` for Zotero), `url` (what the page opens) and `path` for files.
+
+**`check`** reports `{level, code, where, message}`: FAIL `METHOD.FINDING_NO_SOURCE`, `DOC.TEXT_MISSING`, `METHOD.PLAN_DANGLING` (a plan record has no matching indexed plan), `LOOP.PLAN_UNTESTED` (a methodology plan has no live tests link), `LOOP.REVIEW_MARK_MISSING` (a finalised result analysis whose tested records carry no review mark, repaired by `review --sync`); WARN `METHOD.DECISION_NO_FINDING` (a Decision the user decided has no supporting Finding), `METHOD.QUESTION_STALE` (30 days without a link change), `METHOD.RISK_NO_LINK`, `METHOD.ORPHAN` (a map node with no other node's edge), `METHOD.RULING_SOFT_LIMIT` (more than 15 in force), `LOOP.REVIEW_OPEN` (under review for 14 days), `LOOP.USER_PLAN_REMINDER` (a user-requested plan without tests closed without Findings), `LOOP.PLAN_UNLINKED` (an approved plan that is not exempt has no link), `LOOP.EXEMPTION_EMPTY`, `SOURCE.CHANGED`, `SOURCE.MISSING` (also a document anchor not found; an Obsidian note may be named where the same content now lies), `SOURCE.UNREADABLE` (the target cannot be read or is not a regular file; the other sources are still checked); INFO `SOURCE.NEWER_VERSION`. Warnings alone, including the warnings in section 8.4, exit 0. Both checks report `LOOP.REVIEW_MARK_MISSING` as FAIL and exit 1. `methodology check` reads targets. `check --apply --agent M` also stores each source's state (`missing` for a target that is no longer a regular file, `unchecked` for one it cannot read). When a target changed and the citation still holds, `source refresh REF`; when it no longer holds, `source remove` (and retract the Finding if needed).
+
+**What only the user does.** Approving or rejecting a Ruling text, answering a Decision, reopening one the user decided, agreeing to an agreement or a term, adding the user's own agreement or term, retiring an agreed one, dropping a Question and closing a round are the user's acts. You run them for the user only with the user's words, transcribed as section (n) says; without them the act is refused (`USER_WORDS_REQUIRED`, exit 7, under either name, `round close` included), and so is a `supersedes` link from a Decision that is already decided. A `supersedes` link you add to an open Decision takes effect when that Decision is decided (by the user's answer, when it supersedes a Decision the user decided); while it is open, reopened or withdrawn, it keeps nothing superseded, and a Decision an agent decided keeps no Decision the user decided superseded unless the link was added on the user's words. When the user answers, keeps or changes a Decision whose link you added points to a Decision the user decided that is not superseded by this very Decision (its latest supersession), the user's words name that Decision (`DSN-…` in the dialog of a choice, or in the quote); otherwise it is refused (`SUPERSEDE_NOT_SHOWN`, exit 7) and nothing is written: ask again with a dialog that shows both the answered Decision's own id and that id, or, when the message offers it, remove your link (`link remove`, it has not taken effect) and submit the same answer. An act on the user's words settles at once: nothing waits in a queue for a later confirmation. Your proposals (Rulings, agreements, terms) are listed as proposals and stay out of force until the user approves them.
+
+```sh
+expnote methodology decision answer DSN --option a (--quote Q | --choice J | --choice-file F) [--reasons R] --agent M --apply
+expnote methodology decision reopen DSN (--quote|--choice|--choice-file) [--reason R]   # without words: only one an agent decided
+expnote methodology ruling approve RUL --text-id N (--quote|--choice|--choice-file) / ruling reject RUL --text-id N (...)
+expnote methodology agreement approve WA --expected-text T (...) / agreement retire WA [(...)] [--reason R] / agreement add --text T (...) [--note N]
+expnote methodology glossary agree TERM --expected-version N (...) / glossary retire TERM [(...)] [--reason R]
+expnote methodology question drop QST --reason R (...)
+expnote methodology round close [--topic T] [--note N] (...)
+```
+
+An approval names what the user saw: the pending text's `textId` (`ruling list`), the agreement's text, the term's `version` (`glossary list`); a text that changed since is a `CONFLICT` (exit 5), and you show the user the current one. `agreement retire` and `glossary retire` without words withdraw your own proposal. `glossary agree` takes a project-level term; a topic's term is refused (`USAGE_BAD_OPTION`): the user agrees it on the topic page, or you record it with the user's words as `basis` (section (d2)). `decision answer` and `decision reopen` with a `DQ-…` id act on the old decisions of section (d) as before. `data.words` lists the words stored.
+
+## (n) Transcribing the user's words
+
+The user's words are stored as the user's; a recorded statement says no more than they do. Never store your own wording as theirs.
+
+- **`--quote`**: the sentence the user typed, verbatim, in the user's language. Not completed, not translated, not shortened, not paraphrased; a free-text answer is a quote even when it matches an option, and is never reshaped into a choice. It is stored byte for byte.
+- **`--choice`** (or `--choice-file`): only for a dialog you actually showed, as JSON: `{"question": "<the question as shown>", "description": "<the dialog's text beside the question, if it had one>", "shown": [{"label": "...", "description": "...", "act": "..."}, ...], "selected": "<label picked>"}` (`selected` may be a list; `description` and `said_at` optional). `shown` lists every option exactly as shown, each with the `act` it stands for: the option label for a Decision answer, `approve`/`reject` for a Ruling text, `approve` for an agreement, `agree` for a term, `add` for the user's own agreement or term, `retire` (`reject` for a proposal) for retiring one, `drop`, `reopen`, `close`. The store checks the choice: the option picked stands for this act (`CHOICE_MISMATCH`, exit 7, otherwise) and a text acted on (a Ruling text, an agreement, a term with its definition) appears whole in the question or in an option's label or description (`CHOICE_TEXT_MISMATCH`, exit 7); approving a merging Ruling also names there each Ruling the merge retires (`RUL-…`, `CHOICE_TEXT_MISMATCH` otherwise). An option has the keys `label`, `description` and `act` only; another key (`recommended`, say) is refused (`USAGE_BAD_OPTION`, exit 2), not dropped, and so is a field of the wrong type (`"selected": 1`). Each selected item names one shown option and carries nothing that option was not shown with: give the label alone, or the label with the option's own description and act; a description the option did not show is `CHOICE_MISMATCH`. A choice also names the record it acts on: the dialog (its question, its description, an option's label or description) contains the record's id (`DSN-0009`, `QST-0004`, ...; whole: not touching an ASCII letter, digit, `_` or `-`, nor followed by `.` and a digit, so `DSN-00091` or `DSN-0009.5` do not name it, while `回答DSN-0009吗？` does) or its text (a Decision's question, a Question's text, a Finding's or Risk's statement, a Ruling's text; for an agreement or a term, its text or definition), otherwise `CHOICE_TEXT_MISMATCH`, exit 7, and nothing is written. A text shorter than 12 characters (spaces normalised) names nothing: show the id. A dialog that shows another id of the same kind (another `RUL-…` for a Ruling) and not the record's own is about that other record: its text does not bind, show the record's id too (a merge approval names the merging Ruling beside the Rulings it retires). Approving or rejecting a Ruling's retire text names the Ruling by its id or its text in force; the retire text alone does not, and a merge's `merged into RUL-…` names another Ruling, so there only the id binds. So a dialog reused for another Decision with the same option label does not answer it. Only `round close` needs no name: it closes the topic's open round. The choice is stored as shown: the question, the description, the options shown and the selection, a selected option's label, act and description as the dialog showed them (a selection `"  GO "` of the option `Go` is stored as `Go`).
+- Exactly one of `--quote`, `--choice`, `--choice-file`: none is `USER_WORDS_REQUIRED`, two are `USAGE_BAD_OPTION`. `--agent` names you, the agent relaying them. Your own notes go in `--reasons` / `--reason` / `--note`, never in the words.
+
+## (o) Adopting a project into the new model
+
+`methodology adopt` is the one switch that moves a project from the old records (the topic rulings in `decisions.sqlite`, the `DQ-` questions, the topic maps, the roadmap and the main decisions) to the methodology records of section (m). It is the user's act and it is one project-level step, not one per topic.
+
+```sh
+expnote methodology adopt (--quote Q | --choice J | --choice-file F) [--topic T ...] [--agent M]
+expnote methodology adopt ... --apply          # the switch; the user's words are required
+```
+
+Without `--topic` every topic of the store is adopted. The dry run (exit 4) lists the topics, the rows each old table would archive, the ids that resolve to nothing (`gaps`: rows someone removed by hand) and any document version with no stored text (`missingTexts`; adoption stops for it, `DOC_TEXTS_MISSING`, exit 5, until `methodology doc write-revisions --apply` has written its text). The choice form selects an option whose `act` is `adopt` (`CHOICE_MISMATCH`, exit 7, otherwise); a `--quote` is the user's sentence, verbatim.
+
+With `--apply` it writes, in one transaction on both stores:
+
+1. a backup in `<state dir>/backups/adopt-<UTC ts>/`: `annotations.sqlite`, `decisions.sqlite`, `revisions/`, `events.jsonl` and a `manifest.json` (each file's sha256, each table's row count) — written before the transaction starts, so it is the state adoption began from;
+2. a `records` row, an `archive_marks` row and, for a ruling, a `decision:<scope>:<n>` alias for every row it archives: the published feedback items, the `DQ-` decisions, the methodology rulings of `decisions.sqlite`, the main decisions, the topic map nodes and the roadmap nodes. Nothing is deleted (every old table keeps its row count), drafts and draft batches stay usable, and the briefs are not archived;
+3. triggers in `decisions.sqlite` that freeze the `domain='methodology'` rows against INSERT, UPDATE and DELETE; execution decisions and engineering decisions stay writable;
+4. the `adoptions` row with the counts before and after, and `meta.methodology_adopted_at`.
+
+Running it again is refused (`ALREADY_ADOPTED`, exit 5) with the counts of the first run, and writes nothing. If any step fails, both stores roll back; the backup of that attempt stays. Run it with the project's Web server stopped: an old process's writes to archived rows are refused by the triggers, but its pages are the old pages.
+
+**After adoption:**
+
+- The archive is read-only, also against `INSERT OR REPLACE`; `archive_marks` cannot be deleted or edited. A new `supersedes` link may point at an archived record (that is how a loaded record replaces an old ruling, section (m)); removing it changes no state, since an archived record has none.
+- `show` resolves the old ids (section (m)) and names each record's successors.
+- The old commands that wrote those records are retired (`RETIRED_COMMAND`, exit 2, `useInstead` in the error): `decision add|rule`, `ruling add|supersede|reword`, `relay`, `review list|delegate|confirm|flag`, `main create|edit|assign|unassign|reorder|apply`, `roadmap apply` and `ack`. `decision answer|reopen|withdraw` are retired for an old `DQ-…` id only; given a `DSN-…` id they still answer, reopen and withdraw the Decision, so they keep working after adoption. The read-only old views keep working and read the archive: `rulings`, `consensus`, `map`, `roadmap`, `main list|show` and `decision list` carry `"archived": true`.
+- The old page writes are retired too (`RETIRED_ENDPOINT`): the topic map comment and rule, answering a `DQ-`, asking back, a main decision's statement, review delegation and flagging, the confirmations, a round's approval and a topic comment sent as an approval, and a reply or a decision under an annotation. The page's acts on the new records (`…/methodology/…`), its round close, its publish dialog and its glossary buttons keep working. The read pages (topic, document, map, project home) keep serving the archive.
+- `methodology decision import --replace` and any other whole-table reload of `decisions.sqlite` refuse with `ARCHIVED` (exit 5) while frozen rows are there.
+- `respond` refuses the old keys (section (n)) and `round.basis`.
+- `export` without `--topic` writes the export bundle (section (p)); with `--topic` it is the old round export.
+- `promote` copies the round's summary and `METHODOLOGY.md` (sections "Roles" and (p)); the old `ROADMAP.md`, `CONSENSUS.md` and `DECISIONS.md` are not copied.
+
+**Loading the recut records after adoption.** `methodology load FILE.yaml --apply` builds a batch of records from one YAML file: Rulings, Decisions, Questions, Risks, working agreements, project-level terms and links. It runs only on an adopted project (`NOT_ADOPTED`, exit 5, otherwise), because `supersedes`, `replaces`, `basis` and `words.migrated` point at archive records. The whole file is checked before a row is written and applied in one transaction: one bad item writes nothing. The same file again writes nothing; another file on a store that already holds a load is refused (`LOAD_ALREADY_DONE`, exit 5) unless `--allow-second-load`. The dry run (exit 4) lists `keys` (`key` -> new id) and what would be created; `--apply` writes and adds `created`/`skipped` counts.
+
+```yaml
+rulings:
+  - {key: r1, set: subject, title: "…", text: "…", reason: "…", supersedes: [OLD-ID]}
+decisions:
+  - key: d1
+    title: "…"
+    question: "…"
+    options: [{label: a, text: "…"}, {label: b, text: "…"}]   # a decided Decision may have one
+    chosen: a                    # omit for an open Decision (two options or more)
+    decided_by: user             # user | agent-default
+    words:
+      migrated: {archive: OLD-ID, standing: "…", said_at: "YYYY-MM-DD"}   # or quote / choice
+    method_ref: "…"              # agent-default only; forbidden for user
+    reasons: "…"
+    provenance: "…"
+    supersedes: [OLD-ID]
+    depends_on: [r1]
+    sources: [{kind: markdown, target: /abs/note.md}]
+questions: [{key: q1, text: "…", supersedes: [OLD-ID], depends_on: [d1]}]
+risks: [{key: k1, statement: "…", fallback: "…", depends_on: [d1]}]
+agreements: [{text: "…", status: proposed, note: "…", replaces: [OLD-ID]}]
+glossary: [{term: "…", definition: "…", aliases: ["…"], basis: OLD-ID}]
+links: [[q1, depends-on, d1], {src: k1, rel: depends-on, dst: d1, note: "…"}]
+```
+
+- A Ruling is always loaded **`proposed`**, with `proposed_in` empty (it belongs to no topic); a load never approves one — the user approves its text on the page. `set` is one of `subject`, `constraints`, `main-line`, `evaluation`.
+- A `decided` Decision may have a single option (old records often kept only the chosen one); an `open` one needs two or more and no `chosen`/`decided_by`/`words`/`method_ref`. `decided_by: user` needs `words`: a `migrated` standing (only here: `archive` must be an archive record; `standing` is stored verbatim and the pages show it under "Migrated standing" with a link to the archive record, never as the user's own words), a `quote` (the user's sentence) or a `choice` (a terminal dialog, checked as section (n) says; its shown option for the picked label must carry that option's own text, `CHOICE_TEXT_MISMATCH` exit 7 otherwise). `said_at` goes inside `migrated` or beside `words` (both is a usage error unless they agree) and is stored. `decided_by: agent-default` needs `method_ref` and takes no `words`. Labels are stored as one stripped line (`label: " a "`, `chosen: a` and `recommend: A` name the same option).
+- Working agreements: `status: proposed` (the default) is your proposal, out of force; `status: agreed` needs the user's words (`quote`/`choice`), never your wording; a `migrated` standing is refused here (exit 2). `replaces` names archive records.
+- Glossary: with `basis` (an archive record) the term is `agreed` (`agreedBy: relayed`, `basisId` that record); with `words` (`quote`/`choice`, never `migrated`) it is agreed on the user's words; with neither it is your `proposed` term, out of force until the user agrees.
+- `links` and `depends_on` name a `key` of the same file (`d1`, also written `@d1`) or a record id (`DSN-0003`, `DQ-0004`); the link rules still apply (`LINK_RULE_VIOLATED`, exit 2). `supersedes` — on a record or in `links` — points at archive records only (a live record or one of this batch is refused, exit 2).
+- Every Ruling, Decision, Question and Risk has a `key`; it is stored as `load:<sha256[:12]>:<key>` in `record_aliases`. Loading the same file again skips every record it made (agreements, terms, links and sources too) and returns the same ids, with `created` all zero and `skipped` counting them. The replay is keyed by the file's **full sha256** (kept in `meta` with the marker): another file that only shares the first 12 characters is refused (`CONFLICT`, exit 5) rather than skipped, and a `record_aliases` row that already names another record is a conflict too.
+- A file is read like every other: a regular UTF-8 file (`USAGE_NOT_A_FILE`, `USAGE_NOT_UTF8`, `USAGE_DUPLICATE_KEY` for a key given twice in one mapping, `USAGE_UNKNOWN_KEY` for an unknown key, `USAGE_BAD_TEXT` for an unpaired surrogate), exit 2, nothing written. A mapping key that is not text, a YAML alias cycle and a `sources` field of the wrong type (`kind: null`, `anchor: [...]`, `version: "one"`) are usage errors too, before any source is read.
+- No store is opened for writing before adoption is read: a project without `annotations.sqlite` is refused with nothing created. The dry run resolves `plan-material` sources against the research index as it is and never rebuilds it.
+
+**Old commands whose behaviour changes (tell the user):** after adoption the commands listed above stop writing and answer `RETIRED_COMMAND`; `round close` and `respond` `round.close` need `quote` or `choice` and exit 7 without one; the old respond keys are refused; the confirmations and the map/roadmap/main page panels no longer accept writes; and a methodology ruling is read-only, so only the methodology commands change it.
+
+## (p) The export bundle
+
+`expnote methodology export-dir --set DIR --apply` keeps the bundle's directory in the store's `meta.export_dir` (not in `projects.toml`); it must lie outside the vault, the project and expnote's config and data folders (the check `discuss root` makes, a symlink by its target), and `USAGE_PATH_INSIDE_VAULT` (exit 2) refuses anything else. Without `--set` or `--clear` the command shows it; `--clear --apply` removes it; both preview without `--apply` (exit 4, `applied: false`).
+
+`expnote methodology export [--dest DIR] --apply` writes the whole bundle to that directory, or to `--dest DIR` (also outside the vault), and `EXPORT_DIR_UNSET` (exit 5) when neither is set:
+
+- `MANIFEST.json`: the schema version, `exportedAt`, the counts (per table and per kind of record) and the sha256 of every other file.
+- `METHODOLOGY.md`: Rulings by set, Decisions by state (open, under review, the user's, the agent's under a published method), Questions, Risks, working agreements and the glossary. Each entry carries its id, status, text, the user's words and its links; a Decision the old model decided shows its standing as `Migrated: …`, never as a sentence the user wrote.
+- `records.jsonl`: every row of the new model (`records`, `rulings`, `ruling_texts`, `method_decisions`, `decision_options`, `decision_answers`, `questions`, `findings`, `risks`, `source_refs`, `working_agreements`, `batch_instructions`, `doc_texts`, `adoptions`, `archive_marks`, `record_aliases`, `record_events`, `review_marks`, `links`, `user_words`), the two columns `annotation_export` does not carry (`discussion_rounds.close_words`, `glossary_terms.words_id`), and the store's own `meta` rows; one JSON object per line, sorted by table and primary key.
+- `topics/<topic>/<NN>_<slug>.md`, `topics/<topic>/versions/<NN>_<slug>.v<k>.md` and `topics/<topic>/annotations.jsonl` (the topic's annotations, replies and batches with their instructions).
+- `archive/archive.jsonl`: every row of the old tables, in the format `export-store` writes.
+
+Each file is written to a `.tmp` sibling, fsync'd and renamed; files of an earlier export under `topics/` that this export does not write are removed, so the directory mirrors the store. `git` is never run: commit and push the directory yourself. The dry run lists the files, the counts and what would be removed (exit 4).
+
+`expnote methodology restore-export DIR --apply` verifies `MANIFEST.json` and every checksum before it touches SQLite (`MANIFEST_INVALID`, `BUNDLE_INCOMPLETE`, `CHECKSUM_MISMATCH`, exit 5), refuses a target store that holds rows (`STORE_NOT_EMPTY`; the `meta` rows any store writes when it is opened do not count), builds the restored store in memory and runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on it, then writes the rows into the target store's own file under an exclusive lock, checking again that it is empty and running the same checks before it commits (no file is swapped). Export, restore into an empty store, export again gives the same bytes. The dry run checks the same things, writes no store, and lists the rows it would insert (exit 4).
+
+`expnote discuss export --topic <round> --dest DIR` is the old round export, unchanged; without `--topic` the command writes the bundle (`--include-annotations`, `--include-revisions` and `--force` belong to the round form, `USAGE_MISSING_OPTION` without it).
 
 ## `respond` file reference
 
-Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status, refs}]`, `brief {model, body}`, `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [{question, summary, options, link, project, answer}]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `glossary [{term, definition, aliases, level, basis, model}]` (section (d2)), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). The whole file is validated first and applied in one transaction; the dry run (no `--apply`) lists what would be written under `data.written` (`data.written.glossary`: each term's id and status).
+Keys: `round {mode, note, close, quote | choice, basis}`, `cursor`, `replies [{to, body, status, refs}]`, `brief {model, body}`, `questions [{at, exact, body}]`, `relayed [{quote, about, kind, adds}]`, `decisions [{question, summary, options, link, project, answer}]` (`answer {option, text, quote, adds}`), `rulings [...]` (each may carry `adds`), `glossary [{term, definition, aliases, level, basis, model}]` (section (d2); with `quote` or `choice` instead of `basis` and `model`, the user's own project-level term, agreed at once), `settle [{id, status, basis}]`, `map [...]`, `roadmap {subjects, nodes}`, `ack` (`upto` or a list of ids). `records`, `links`, `answers`, `deliver` (below). The whole file is validated first on a copy and applied in one transaction: when any item fails, nothing is written. The dry run (no `--apply`) lists what would be written under `data.written` (`data.written.glossary`: each term's id and status; `records`, `links`, `answers` when the file has those keys). A file with `records`, `links`, `answers`, `deliver` or the user's words (`quote`, `choice`) names you with `respond --agent M` (or `EXPNOTE_ACTOR`). On a project adopted into the new model (section (o)) the old keys `rulings`, `decisions`, `relayed`, `settle`, `ack`, `map`, `roadmap`, `replies` and `questions`, and `round.basis`, are refused (`USAGE_RETIRED_KEY`, exit 2, nothing written), and `round.close` without `quote` or `choice` is `USER_WORDS_REQUIRED` with exit 7 (exit 5 before adoption, where the old `basis` still works).
+
+- `records`: your acts on methodology records, in order, one kind per item: `decision: {title, question, options: [{label, text, description}], recommend, depends_on, raised_in, supersedes, allow_single}`, `question: {text, raised_in}`, `finding: {statement, grade, sources: [{kind, target, ...}], supports, contradicts, raised_in}`, `source: {rec, kind, target, ...}`, `no_consequence: {id, reason}`, `risk: {statement, fallback, depends_on}`, `ruling: {propose: {set, title, text, reason, supersedes} | amend: {id, text, reason} | retire: {id, reason}}` (proposed in the file's topic), `flag: {id, reason, source}`, `default: {id, option, method_ref, reasons}`. `raised_in` defaults to the file's topic. An item may carry `key: <name>`; a later item, link or answer names the record it made `@<name>`. `data.written.records`: `{kind, id, key}` per item (a `source` item also `sourceRef`).
+- `links`: `[SRC, REL, DST]` or `{src, rel, dst, note}`; `data.written.links` lists them.
+- `answers`: the user's acts, each with `quote` or `choice` (section (n)): `{decision: DSN, option, reasons}`, `{ruling: RUL, approve: true | reject: true, text_id}`, `{agreement: WA, approve: true, expected_text}`, `{glossary: TERM, agree: true, expected_version}`. `data.written.answers`: `{target, outcome, wordsId}` (outcome `decided`, `kept`, `changed`, `approved`, `rejected` or `agreed`).
+- `deliver`: your deliveries of batch instructions (section (b3)), after the records: `{batch: BAT, doc: DOC, version: N, note}` (a version already published) or `{batch: BAT, records: [ID or @name …], note}`. A batch of another topic than the file's `--topic` is `BATCH_DELIVERY_MISMATCH` (exit 5). `data.written.delivered`: each batch as `inbox` shows it.
 
 - `replies[].to`: one value or a list of values: `ANN-…` (a feedback item, an ask-back included), `relayed[i]` (words relayed in the same file), `DQ-…` (under that decision; see section (d)), `round:N` or `round:N-M` (every user item of those rounds of the topic that waits for the agent and has no agent reply; relayed words are not included). One body and optional `refs` for all; each item gets its own reply record; everything is applied or nothing is. `data.written.replies` lists every item touched, with `via` (the value that named it); a selector that names no item is refused (`ADDRESS_NOT_FOUND`). `expected_rev` is accepted only on a reply to one item; `cursor` guards a reply to several.
 - `brief: {model: <your model>, body: |…}`: what you found this turn, in markdown, at most 2000 characters (`BRIEF_TOO_LONG`); math is written as in documents (`$x$`). It is stored with the round after everything else in the file, so it records the documents published since the previous brief and the decisions open at that moment. A brief is never edited: a new one becomes the latest, older ones stay listed.
@@ -361,26 +588,27 @@ Keys: `round {mode, note, close, basis}`, `cursor`, `replies [{to, body, status,
 
 ## Generated files (do not edit; rewritten after every write)
 
-One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `GLOSSARY.md` (once a term exists: the project-level terms, then one section per topic; agreed terms as a table of term, definition and the words it replaces, proposals listed apart as not agreed), `FEEDBACK.md` (one section per topic: its briefs, latest first, then its feedback items); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). The store backup carries every table, briefs (`discussion_briefs`) and decision threads (`decision_thread`) included, so `export-store` / `restore-store` round-trip them. `DECISIONS.md` shows each decision's thread. `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote discuss export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
+One set per project, all in `<root>/_expnote/` (nothing is generated inside a topic folder): `ROADMAP.md` (the lanes, then "Topic maps": each topic's map with its nodes, edges and mermaid), `CONSENSUS.md` (rulings, each naming its topic or "project-wide"; headline "In force: n decisions · m ungrouped"), `DECISIONS.md` (questions, each naming its topic), `GLOSSARY.md` (once a term exists: the project-level terms, then one section per topic; agreed terms as a table of term, definition and the words it replaces, proposals listed apart as not agreed), `FEEDBACK.md` (one section per topic: its briefs, latest first, then its feedback items); with an external root also `<root>/_expnote/annotations.jsonl` (the store backup, otherwise `<project>/ops/annotations.jsonl`) `<root>/_expnote/rulings.jsonl` (methodology rulings, which then stay out of the vault's decision log) and `<root>/_expnote/main-decisions.jsonl` (the main decisions and their members). The store backup carries every table, briefs (`discussion_briefs`) and decision threads (`decision_thread`) included, so `export-store` / `restore-store` round-trip them. (Superseded in part by the methodology design: the schema-13 methodology tables and the columns `discussion_rounds.close_words` and `glossary_terms.words_id` are not in this backup, nor are document texts (`doc_texts`; `doc write-revisions` writes them as files), and `restore-store --replace` refuses with `RESTORE_NEEDS_BUNDLE`, exit 5, once those tables hold methodology records; the methodology export bundle (section (p)) carries them, and `restore-export` restores it.) `DECISIONS.md` shows each decision's thread. `CONSENSUS.md` lists the main decisions by subject, each with its rulings, then the ungrouped rulings. On a project adopted into the new model (section (o)) these four files keep the content they had at adoption and no longer change: they are generated from the old tables, which are read-only; the new records go to the export bundle (section (p)), a separate directory. A hand edit makes the next write warn `EXPORT_FAILED` and leaves the file alone; repair with `expnote methodology export-store --apply --force`. Files older versions generated inside topic folders (`<topic>/_expnote/FEEDBACK.md`, `MAINLINE.md`, `CONSENSUS.md`, `DECISIONS.md`) are removed by the next export when they are expnote's own (they start with the title expnote wrote, or still match what it wrote), and an emptied `<topic>/_expnote/` with them; anything else there is left alone. `doctor` lists such leftovers as `DISCUSS_TOPIC_EXPORT_LEFTOVER`.
 
 ## Summary
 
-`expnote discuss summary template --apply` writes the editable template `discussion-summary.md` into the project's template folder (it shows up under "Project references" in the Web UI's template settings). Its `##` headings are the required sections, in order; write them in Chinese if the user does (`## 背景`, `## 目标`, …); numbering prefixes such as `1.` or `一、` are ignored when checking. Placeholders: `{{title}} {{model}} {{dispatcher}} {{date}} {{topic}} {{round}} {{reports}} {{decisions}}`.
+`expnote methodology summary template --apply` writes the editable template `discussion-summary.md` into the project's template folder (it shows up under "Project references" in the Web UI's template settings). Its `##` headings are the required sections, in order; write them in Chinese if the user does (`## 背景`, `## 目标`, …); numbering prefixes such as `1.` or `一、` are ignored when checking. Placeholders: `{{title}} {{model}} {{dispatcher}} {{date}} {{topic}} {{round}} {{reports}} {{decisions}}`.
 
 ## Worked example (invented content)
 
-Topic `20261201_toy` was imported (one `by user:` comment, `ANN-0001`); the user has read summary 18 and typed `by user: why ok?` at the end of its line `Ok.`.
+Topic `20261201_toy` was imported (one `by user:` comment, `ANN-0001`); the user exported summary 18 (`DOC-0003`), typed `by user: why ok?` at the end of its line `Ok.` and asked you to take the comment in:
 
 ```sh
-expnote discuss read --json
-# items: ANN-0001 (import, marked) and ANN-0002 "why ok?" (external_edit, marked, 18_summary.md line 10); cursor 2
+expnote methodology doc import-comments DOC-0003 --from ~/notes/18_summary.md --agent claude-opus --apply
+expnote methodology read --json
+# items: ANN-0001 (import, marked) and ANN-0002 "why ok?" (marked, on DOC-0003's current version); cursor 2
 ```
 
 The user says in the terminal: "never overwrite an archived response, that holds for every topic." You dispatch two reports (19, 19-1), scaffold and write the summary, and publish:
 
 ```sh
-expnote discuss summary scaffold --title "Wave schedule" --model claude-opus --dispatcher main --write 20_summary.md
-expnote discuss publish reports/19_waves.md reports/19-1_followup.md 20_summary.md --apply
+expnote methodology summary scaffold --title "Wave schedule" --model claude-opus --dispatcher main --write 20_summary.md
+expnote methodology publish reports/19_waves.md reports/19-1_followup.md 20_summary.md --apply
 ```
 
 `round.yaml` (the `cursor` is the one your `read` returned):
@@ -431,14 +659,14 @@ brief:
 ```
 
 ```sh
-expnote discuss respond round.yaml --apply
-expnote discuss turn check          # exit 0: published, briefed, nothing unreplied
+expnote methodology respond round.yaml --apply
+expnote methodology turn check          # exit 0: published, briefed, nothing unreplied
 ```
 
 The user opens the page, answers `DQ-0002` by typing "does a time zone change the sort order?" and leaves. `read` lists it under `answeredDecisions`; `turn check` reports `ANSWER_NEEDS_FOLLOW_UP`. The answer is a question:
 
 ```sh
-expnote discuss decision reopen DQ-0002 --reason "the answer is a question" \
+expnote methodology decision reopen DQ-0002 --reason "the answer is a question" \
   --reply "No: timestamps are sorted in UTC; the zone only changes how they are shown." --apply
 ```
 
@@ -460,11 +688,11 @@ round:
 ```
 
 ```sh
-expnote discuss respond close.yaml --apply   # warns DECISIONS_CARRIED: DQ-0002 stays open
-expnote discuss consensus
-expnote discuss decision list --status all --format markdown
-expnote discuss roadmap apply roadmap.yaml --apply   # the file of section (g)
-expnote discuss roadmap
+expnote methodology respond close.yaml --apply   # warns DECISIONS_CARRIED: DQ-0002 stays open
+expnote methodology consensus
+expnote methodology decision list --status all --format markdown
+expnote methodology roadmap apply roadmap.yaml --apply   # the file of section (g)
+expnote methodology roadmap
 ```
 
 ## Algorithm flow diagrams
@@ -478,15 +706,15 @@ discussion event log. Active diagrams are exported to
 is external to the vault.
 
 ```sh
-expnote discuss diagram list [--topic <topic>] [--include-archived] --json
-expnote discuss diagram show <slug> [--topic <topic>] --json
-expnote discuss diagram set <slug> --title "Algorithm flow" \
+expnote methodology diagram list [--topic <topic>] [--include-archived] --json
+expnote methodology diagram show <slug> [--topic <topic>] --json
+expnote methodology diagram set <slug> --title "Algorithm flow" \
   --file flow.mmd [--summary "..."] [--round 2] [--topic <topic>]
-expnote discuss diagram set <slug> --title "Algorithm flow" --stdin --apply
-expnote discuss diagram set <slug> --title "Algorithm flow" \
+expnote methodology diagram set <slug> --title "Algorithm flow" --stdin --apply
+expnote methodology diagram set <slug> --title "Algorithm flow" \
   --mermaid 'flowchart TD; A[Start] --> B[End]' --apply
-expnote discuss diagram archive <slug> [--topic <topic>] --apply
-expnote discuss diagram restore <slug> [--topic <topic>] --apply
+expnote methodology diagram archive <slug> [--topic <topic>] --apply
+expnote methodology diagram restore <slug> [--topic <topic>] --apply
 ```
 
 `set` requires exactly one source option (`--file`, `--stdin`, or `--mermaid`).

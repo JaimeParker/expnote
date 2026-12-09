@@ -100,7 +100,7 @@ def test_only_the_user_switches_it(tmp_path):
         "--apply",
     )["data"]["reviewDelegation"]  # fmt: skip
     assert off["on"] is False and off["words"] == "ask me again"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         rows = store.rows("review_delegation")
         events = [
             e
@@ -135,7 +135,7 @@ def test_the_web_switch(tmp_path):
         "user-ui",
         None,
     )
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         (event,) = [
             e
             for e in store.rows("annotation_events")
@@ -199,7 +199,7 @@ def test_on_items_are_confirmed_for_the_user_and_listed_apart(tmp_path):
     assert data["needs_you"]["toConfirm"] == 0
     assert _targets(data["delegated"]) == _targets(listed["items"])
     assert all(i["agentAddedHtml"] for i in data["delegated"])
-    home = client.get("/api/research/projects/off2on/home").json()["data"]
+    home = client.get("/api/research/projects/mockid/home").json()["data"]
     assert home["methodology"]["topics"][0]["toConfirm"] == 0
     # A brief written now has nothing to confirm; the turn check is unaffected.
     brief = tmp_path / "brief.md"
@@ -399,7 +399,7 @@ def test_the_user_puts_an_item_back_in_the_queue(tmp_path):
 def test_v11_store_keeps_its_queue(tmp_path):
     imported(tmp_path)
     command("relay", "--quote", "a remark", "--adds", "a note", "--apply")
-    path = store_path("off2on")
+    path = store_path("mockid")
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE review_delegation")
         conn.execute("ALTER TABLE review_flags DROP COLUMN delegated_at")
@@ -407,8 +407,8 @@ def test_v11_store_keeps_its_queue(tmp_path):
         conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
         conn.row_factory = sqlite3.Row
         flags = [dict(r) for r in conn.execute("SELECT * FROM review_flags")]
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         rows = store.rows("review_flags")
         assert [{k: r[k] for k in flags[0]} for r in rows] == flags
         assert all(r["delegated_at"] is None for r in rows)
@@ -422,7 +422,7 @@ def test_v11_store_keeps_its_queue(tmp_path):
 # ---------------------------------------------------------------- page (node)
 
 
-def test_the_page_lists_delegated_items_and_switches(tmp_path):
+def test_the_topic_page_shows_no_delegated_items(tmp_path):
     from test_decisions_glossary import _node
 
     imported(tmp_path)
@@ -458,7 +458,7 @@ def test_a_reviewed_item_is_no_longer_marked_as_delegated(tmp_path):
     ann = command(
         "relay", "--quote", "a remark", "--adds", "a note", "--apply"
     )["data"]["annotation"]  # fmt: skip
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         store.conn.execute(
             "UPDATE review_flags SET needs_review=1 WHERE target=?", (ann["id"],)
         )
@@ -471,7 +471,7 @@ def test_a_reviewed_item_is_no_longer_marked_as_delegated(tmp_path):
         json={"target": ann["id"], "state": "confirmed"},
     )
     assert done.status_code == 200, done.text
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         row = store.get("review_flags", ann["id"])
     assert (row["needs_review"], row["delegated_at"]) == (0, None)
     assert command("review", "list", "--delegated")["data"]["items"] == []

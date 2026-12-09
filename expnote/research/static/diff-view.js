@@ -13,7 +13,7 @@ export async function diffView(ctx,doc,parent) {
       const d=(await ctx.api(`/projects/${encodeURIComponent(ctx.project)}/discussions/docs/${encodeURIComponent(doc.doc_id)}/diff`,{from:from.value,to:to.value})).data;
       if(token!==generation)return;
       clear(output);
-      output.append(h('div',{class:'actions'},[from.value,to.value].map(seq=>h('a',{href:`#/p/${encodeURIComponent(ctx.project)}/discuss-doc/${encodeURIComponent(doc.doc_id)}?v=${seq}`},`打开 v${seq} 及原批注 →`))));
+      output.append(h('div',{class:'actions'},[from.value,to.value].map(seq=>h('a',{href:`#/p/${encodeURIComponent(ctx.project)}/methodology/doc/${encodeURIComponent(doc.doc_id)}?v=${seq}`},`打开 v${seq} 及原批注 →`))));
       if(layout==='unified')output.append(h('pre',{class:'diff'},d.unified.split('\n').map(line=>h('span',{class:line.startsWith('+')?'add':line.startsWith('-')?'del':line.startsWith('@@')?'hunk':''},line))));
       else for(const group of d.split)for(const row of group)output.append(h('div',{class:'diff-split','data-tag':row.tag},h('pre',null,row.oldLines.join('')),h('pre',null,row.newLines.join(''))));
     }catch(e){if(token===generation){clear(output);output.append(h('p',{role:'alert'},e.message||String(e)));}}

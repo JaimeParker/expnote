@@ -1,5 +1,9 @@
 # Methodology Discussions & Annotation Feedback — Technical Design Specification
 
+> Superseded in part by the methodology design: a document's text is kept in the discussion store (`doc_texts`), not in a file. Publishing writes no file. A document's file is written by `methodology doc export`, and a folder imported from elsewhere is copied into the topic folder by `discuss import`; `discuss export` writes the generated export files, and `promote` (the user, in a terminal) copies a closed round into the vault. A file changed on disk is read back only by `methodology doc import-comments` (`by user:` comments); see `docs/guides/discussion-agent-guide.md`.
+>
+> Superseded in part as well: once a project is adopted (`methodology adopt`), methodology Rulings live in the store's own `rulings` table, not in `decisions.sqlite` (D5, section 400 and the commands of section 453); the old rows there, like the old `DQ-` decisions, topic maps, roadmap and main decisions, are archived and read-only, and the old commands that wrote them are retired.
+
 - **Status**: Approved Direction / Implementation Contract (`v1.0`)
 - **Date**: 2026-12-02
 - **Scope**: `expnote` Research Layer (`expnote/research/`)

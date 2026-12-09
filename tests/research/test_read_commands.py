@@ -186,7 +186,7 @@ def test_exec_ev_res_deviation_lists(world):
         ("PLAN-900A", "labelled", "filled")
     ]
     assert evs[0]["appendix"]["stem"].startswith("附表--EV") and evs[0]["figures"] == [
-        "o2o_demo.png"
+        "demo_plot.png"
     ]
     assert data("ev", "list", "--label-state", "empty")["ev"] == []
     results = data("res", "list")["results"]

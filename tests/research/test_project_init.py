@@ -61,7 +61,7 @@ def test_the_nearest_ancestor_with_obsidian_is_the_vault_root(tmp_path):
 
 
 def test_default_id_is_a_slug_of_the_folder_name():
-    assert project_init.slugify_id("New Off2On RL") == "new-off2on-rl"
+    assert project_init.slugify_id("New Toy RL") == "new-toy-rl"
     assert project_init.slugify_id("  --Café_项目 2--  ") == "cafe-2"
     assert project_init.slugify_id("项目") == ""
 
@@ -270,15 +270,15 @@ def test_an_existing_profile_is_read_validated_and_reused(tmp_path):
     body = init(proj, "--images-dir", root / IMAGES_REL, apply=True)
     assert body["_exit"] == 0, body
     # no --id: the profile's project_id wins over the folder slug ("demo")
-    assert body["data"]["project"] == "off2on"
+    assert body["data"]["project"] == "mockid"
     assert body["data"]["profile"] == {
         "found": True,
         "willCreate": False,
-        "projectId": "off2on",
+        "projectId": "mockid",
         "created": False,
     }
     assert profile.read_bytes() == before
-    assert audit_records("off2on") == []  # nothing in the vault was written
+    assert audit_records("mockid") == []  # nothing in the vault was written
     assert run("check")["_exit"] == 0
 
 
@@ -286,7 +286,7 @@ def test_the_profile_project_id_must_equal_the_given_id(tmp_path):
     root, proj = build_vault(tmp_path)
     body = init(proj, "--images-dir", root / IMAGES_REL, "--id", "demo")
     assert body["_exit"] == 2 and body["error"]["code"] == "PROFILE_ID_MISMATCH"
-    assert "--id off2on" in body["error"]["remediation"]
+    assert "--id mockid" in body["error"]["remediation"]
     assert not registry_path().exists()
 
 
@@ -309,7 +309,7 @@ def test_images_dir_can_come_from_the_profile(tmp_path):
     edit_profile(proj, "images:\n", f'images:\n  dir: "{IMAGES_REL}"\n')
     body = init(proj, apply=True)
     assert body["_exit"] == 0
-    assert load_registry().projects["off2on"].images_dir == str(root / IMAGES_REL)
+    assert load_registry().projects["mockid"].images_dir == str(root / IMAGES_REL)
 
 
 def test_two_profile_notes_need_an_explicit_choice(tmp_path):
@@ -327,7 +327,7 @@ def test_two_profile_notes_need_an_explicit_choice(tmp_path):
         apply=True,
     )
     assert chosen["_exit"] == 0
-    assert load_registry().projects["off2on"].profile_note == str(proj / PROFILE_NAME)
+    assert load_registry().projects["mockid"].profile_note == str(proj / PROFILE_NAME)
 
 
 # ---- everything must be inside the vault -------------------------------------

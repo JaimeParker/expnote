@@ -48,10 +48,10 @@ Create a topic and inspect it:
 
 .. code-block:: bash
 
-   expnote discuss topic new warmup-method --title 'Warmup methodology' --apply
+   expnote discuss topic new 20261207_warmup-method --title 'Warmup methodology' --apply
    expnote discuss topic list --json
-   expnote discuss topic show warmup-method --json
-   expnote discuss round open --topic warmup-method --mode documents --apply
+   expnote discuss topic show 20261207_warmup-method --json
+   expnote discuss round open --topic 20261207_warmup-method --mode documents --apply
 
 Opening is optional: the first publish, response or relay can open a round.
 Use ``--topic`` when inference is ambiguous. New numbered Markdown files include
@@ -139,7 +139,7 @@ A terminal round needs no document: run ``read --json``, optionally
    ack: upto
 
 Add replies or relayed words as needed. A round can also close explicitly with
-``expnote discuss round close --topic warmup-method --apply``.
+``expnote discuss round close --topic 20261207_warmup-method --apply``.
 
 Review in Discussions
 ~~~~~~~~~~~~~~~~~~~~~
@@ -182,8 +182,8 @@ Find prior answers and inspect their source:
 
 .. code-block:: bash
 
-   expnote discuss find 'peak loss' --topic warmup-method --json
-   expnote discuss rulings --topic warmup-method --json
+   expnote discuss find 'peak loss' --topic 20261207_warmup-method --json
+   expnote discuss rulings --topic 20261207_warmup-method --json
    expnote discuss show DOC-ID --version 1 --lines 1:20
 
 Import and export

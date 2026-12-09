@@ -112,8 +112,22 @@ def test_check_never_writes_under_the_vault(tmp_path, monkeypatch):
     for command in (
         ["check", "--json"],
         ["check", "--plan", "PLAN-900A", "--json"],
-        ["project", "show", "off2on", "--json"],
+        ["project", "show", "mockid", "--json"],
     ):
         result = runner.invoke(app, command)
         assert result.exit_code == 0, result.output
     assert tree_digest(root) == before
+
+
+def test_design_banners_name_every_command_that_writes_a_file():
+    docs = SOURCE_DIR.parents[1] / "docs" / "design"
+    banners = [
+        p for p in sorted(docs.glob("*.md"))
+        if "Superseded in part by the methodology design" in p.read_text("utf-8")
+    ]
+    assert len(banners) >= 7
+    for path in banners:
+        text = path.read_text("utf-8")
+        assert "files are written only by" not in text, path.name
+        for command in ("methodology doc export", "discuss import", "discuss export"):
+            assert command in text, (path.name, command)

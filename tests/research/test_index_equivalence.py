@@ -67,3 +67,34 @@ def test_real_vault_copy_equivalent():
     context = real_context(Path(vault).expanduser())
     for plan_id in (None, "PLAN-001", "PLAN-002A", "PLAN-002C", "PLAN-003A"):
         assert_same(context, plan_id)
+
+
+def test_parity_helpers_read_the_project_folder_from_the_environment(
+    tmp_path, monkeypatch
+):
+    import importlib
+    import shutil
+
+    import parity_oracle
+    import parity_real
+    from minivault import PROFILE_FIXTURE
+
+    project = tmp_path / "vault" / "20 Work" / "Placeholder Study"
+    project.mkdir(parents=True)
+    shutil.copy(PROFILE_FIXTURE, project / PROFILE_FIXTURE.name)
+    monkeypatch.setenv("EXPNOTE_PARITY_PROJECT", "20 Work/Placeholder Study")
+    monkeypatch.setenv("EXPNOTE_PARITY_IMAGES", "30 Media/Placeholder Study")
+    try:
+        importlib.reload(parity_oracle)
+        importlib.reload(parity_real)
+        assert parity_oracle.PROJECT_REL == "20 Work/Placeholder Study"
+        context = parity_real.real_context(tmp_path / "vault")
+        assert context.resolved.project_dir == project
+        images = tmp_path / "vault" / "30 Media" / "Placeholder Study"
+        assert context.resolved.images_dir == images
+        assert context.entry.name == "Placeholder Study"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(parity_oracle)
+        importlib.reload(parity_real)
+    assert parity_oracle.PROJECT_REL == "10 Projects/New Toy RL"

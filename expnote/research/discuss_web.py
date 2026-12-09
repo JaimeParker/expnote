@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import re
 import sqlite3
 from functools import cache
 
@@ -23,7 +24,6 @@ from expnote.research.render import (
     TopicRenderer,
     render_discussion,
 )
-from expnote.research.workflow import revision_text
 from expnote.research.writeback import WriteContext
 
 
@@ -207,6 +207,51 @@ def review_queue(store, published, rulings, decision_views, topic, flags):
     return cards
 
 
+class ArchiveIndex:
+    """What adopt archived (3.15): the ids `archive_marks` holds and the old
+    aliases that name them (`decision:<scope>:<n>` → the ruling's id). Both
+    are empty on a project that is not adopted."""
+
+    def __init__(self, store):
+        self.store = store
+        self.ids, self.aliases = set(), {}
+        if _has_table(store, "archive_marks"):
+            self.ids = {r[0] for r in store.conn.execute(
+                "SELECT rec_id FROM archive_marks"
+            )}  # fmt: skip
+        if self.ids and _has_table(store, "record_aliases"):
+            self.aliases = {
+                alias: rec_id
+                for alias, rec_id in store.conn.execute(
+                    "SELECT alias, rec_id FROM record_aliases"
+                )
+                if rec_id in self.ids
+            }
+
+    def record_of(self, ident):
+        """The archive record an old id or alias names, or None."""
+        ident = str(ident or "").removeprefix("dq:")
+        if ident in self.ids:
+            return ident
+        return self.aliases.get(ident)
+
+    def mark(self, row, ident):
+        """Mark an old-model row in place: `archived`, and for an archived
+        one `archiveId` (its record) and `successors` (what replaced it)."""
+        rec_id = self.record_of(ident)
+        row["archived"] = rec_id is not None
+        if rec_id is not None:
+            from expnote.research import methodology_adopt as adopt
+
+            row["archiveId"] = rec_id
+            row["successors"] = adopt.successors(self.store, rec_id)
+        return row
+
+    def unarchived_cards(self, cards):
+        """The cards (each with a `target`) whose target is not archived."""
+        return [c for c in cards if self.record_of(c.get("target")) is None]
+
+
 def round_payload(store, context, round_id):
     row = discussions.round_details(store, context, round_id)
     # Preserve the phase-1 Web UI payload while SQLite uses topic identifiers.
@@ -255,6 +300,12 @@ def round_payload(store, context, round_id):
         {link for link in row["linked_decisions"] if link in methodology}
         | {(d.get("scope", "research"), d["number"]) for d in decisions}
     )
+    # On an adopted project the archived rows are read-only history: they
+    # wait for nobody and are counted for nobody.
+    archive = ArchiveIndex(store)
+    active = [a for a in active if a["id"] not in archive.ids]
+    for d in decisions:
+        archive.mark(d, d.get("target"))
 
     row.update(
         topic=topic,
@@ -267,16 +318,20 @@ def round_payload(store, context, round_id):
 
     flags = records.review_flags(store)
     row["decisions"] = records.list_decisions(store, topic=round_id, status="all")
-    row["unconfirmed"] = review_queue(
-        store, published, decisions, row["decisions"], round_id, flags
+    for d in row["decisions"]:
+        archive.mark(d, d["id"])
+    row["unconfirmed"] = archive.unarchived_cards(
+        review_queue(store, published, decisions, row["decisions"], round_id, flags)
     )
     from expnote.research import discuss_review
 
     # Delegated confirmation: the project setting, and this topic's items an
     # agent confirmed for the user under it (newest first, still reviewable).
     row["review_delegation"] = records.review_delegation(store)
-    row["delegated"] = discuss_review.delegated_items(
-        context, store, round_id, queue=row["unconfirmed"]
+    row["delegated"] = archive.unarchived_cards(
+        discuss_review.delegated_items(
+            context, store, round_id, queue=row["unconfirmed"]
+        )
     )
     from expnote.research import main_decisions
 
@@ -325,12 +380,14 @@ def round_payload(store, context, round_id):
     needs_decisions = [
         d["id"]
         for d in row["decisions"]
-        if d["status"] == "open" and d["turn"] == "needs-you"
+        if d["status"] == "open" and d["turn"] == "needs-you" and not d["archived"]
     ]
     waiting_decisions = [
         d["id"]
         for d in row["decisions"]
-        if d["status"] == "open" and d["turn"] == "waiting-for-agent"
+        if d["status"] == "open"
+        and d["turn"] == "waiting-for-agent"
+        and not d["archived"]
     ]
     questions = sum(
         a["kind"] == "agent_question" and a["awaiting"] == "user" for a in active
@@ -376,6 +433,10 @@ def round_payload(store, context, round_id):
         row["rounds"].append(
             dict(
                 r,
+                # The user's words the round was closed with (`close_words`:
+                # page, quote or terminal choice), None for a round closed
+                # before them or still open.
+                closeWords=round_close_words(store, r),
                 map_diff=[
                     c for c in row["map"]["changes"] if c["round_no"] == r["round_no"]
                 ],
@@ -399,7 +460,25 @@ def round_payload(store, context, round_id):
             )
         )
     row["open_round"] = next((r for r in row["rounds"] if r["status"] == "open"), None)
+    # The methodology records raised in this topic (6.3).
+    row["raised"] = raised_in_topic(store, context, round_id)
     return row
+
+
+def round_close_words(store, round_row):
+    """The `user_words` a round was closed with (`close_words`, which
+    `store.rows` leaves out), as `methodology show` lists words (the options
+    shown read through `shown_of`), or None."""
+    found = store.conn.execute(
+        "SELECT close_words FROM discussion_rounds WHERE topic_id=? AND round_no=?",
+        (round_row["topic_id"], round_row["round_no"]),
+    ).fetchone()
+    if found is None or found[0] is None:
+        return None
+    from expnote.research import methodology_cli as mc
+    from expnote.research import methodology_store as ms
+
+    return mc.words_view(ms.words(store, found[0]))
 
 
 def round_summary_payload(store, context, round_id):
@@ -418,20 +497,21 @@ def round_summary_payload(store, context, round_id):
         if a["topic_id"] == round_id
     ]
     published = [a for a in items if a["visibility"] == "published"]
+    archive = ArchiveIndex(store)
     live = [
         a
         for a in published
         if a["status"] in ("open", "needs_research", "answered")
         and a.get("confirmation") != "corrected"
     ]
-    active = [a for a in live if not a.get("handled_at")]
+    active = [a for a in live if not a.get("handled_at") and a["id"] not in archive.ids]
     decisions = discussions.rulings(context, round_id, include_all=True, store=store)
     from expnote.research import discuss_records as records
 
     flags = records.review_flags(store)
     decision_views = records.list_decisions(store, topic=round_id, status="all")
-    unconfirmed = review_queue(
-        store, published, decisions, decision_views, round_id, flags
+    unconfirmed = archive.unarchived_cards(
+        review_queue(store, published, decisions, decision_views, round_id, flags)
     )
     open_round = next(
         (
@@ -651,16 +731,18 @@ def methodology_home(project_id):
     decisions and ungrouped rulings in force
     (`mainDecisions`, `ungrouped`, `countLabel`), the three newest main
     decisions by date (else the three newest rulings in force), and the date
-    of the latest activity.
+    of the latest activity. `queue`: the counts of the user's queue (6.4),
+    the three classes of `queue_counts`.
     """
     from expnote.research import main_decisions
     from expnote.research.annotation_store import store_path
 
     if not store_path(project_id).is_file():
-        return {"count": 0, "topics": []}
+        return {"count": 0, "topics": [], "queue": dict(EMPTY_QUEUE)}
     context = open_project(project_id)
     topics = []
     with _preview_store(project_id) as store:
+        queue = queue_counts(store)
         for topic in store.rows("discussion_topics"):
             tid = topic["topic_id"]
             row = round_payload(store, context, tid)
@@ -705,7 +787,7 @@ def methodology_home(project_id):
                 }
             )
     topics.sort(key=lambda t: t["updated"] or "", reverse=True)
-    return {"count": len(topics), "topics": topics}
+    return {"count": len(topics), "topics": topics, "queue": queue}
 
 
 def reviewable_rulings(store, context):
@@ -1121,6 +1203,1400 @@ def apply_review(
     }
 
 
+def dialog_actions(store):
+    """The options of the publish dialog (enabled, in order); none on a store
+    older than schema 13."""
+    from expnote.research import methodology_store as ms
+
+    if not _has_table(store, "batch_actions"):
+        return []
+    return [
+        {
+            "key": r["action_key"],
+            "label": r["label"],
+            "delivers": r["delivers"],
+            "needsText": bool(r["needs_text"]),
+        }
+        for r in ms.batch_actions(store)
+    ]
+
+
+def batch_views(store, doc_ids, version_seq=None):
+    """The published batches on these documents (on one version when given),
+    oldest first, each with its instruction's state (`batch_view`)."""
+    from expnote.research import methodology_store as ms
+
+    if not doc_ids or not _has_table(store, "batch_instructions"):
+        return []
+    marks = ",".join("?" for _ in doc_ids)
+    params = list(doc_ids)
+    where = ""
+    if version_seq is not None:
+        where = " AND version_seq=?"
+        params.append(version_seq)
+    rows = store.conn.execute(
+        f"SELECT batch_id FROM review_batches WHERE status='published' "
+        f"AND doc_id IN ({marks}){where} ORDER BY published_at, batch_id",
+        params,
+    ).fetchall()
+    return [ms.batch_view(store, r[0]) for r in rows]
+
+
+def _has_table(store, name):
+    return (
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+# ---- the methodology page (spec 6.1, 6.2, 6.4) -------------------------------------
+#
+# Every POST of the page is the user's act: it needs the write token, sends
+# what the page showed (`shown`; the round's number for a round close, the
+# dialog's options for the batch actions), which must equal the state now
+# (PAGE_STALE otherwise, nothing written), and is stored as
+# `user_words(kind='page')`: the buttons pressed, the card's text and the
+# buttons and records it showed, and the sentence the user typed (`words`)
+# as typed.
+
+
+def _views():
+    from expnote.research import methodology_cli as mc
+
+    return mc
+
+
+def _page_error(code, message, remediation, exit_code, details=None):
+    return ResearchError(
+        code, message, exit_code=exit_code, remediation=remediation, details=details
+    )
+
+
+def _text_field(body, key, *, required=False):
+    from expnote.research.web_routes import _bad_value
+
+    value = body.get(key)
+    if value is None:
+        if required:
+            raise _page_error(
+                "USAGE_MISSING_OPTION", f"{key} is required", "reload the page", 2
+            )
+        return None
+    if not isinstance(value, str):
+        raise _bad_value(f"{key} must be text")
+    return value
+
+
+def typed_words(body):
+    """The sentence the user typed on the page (`words`), exactly as typed;
+    None when nothing was typed."""
+    value = _text_field(body, "words")
+    return value if value is not None and value.strip() else None
+
+
+def _sent_shown(body, key="shown"):
+    value = body.get(key)
+    if value is None:
+        raise _page_error(
+            "PAGE_SHOWN_REQUIRED",
+            f"{key} (what the page showed) is required",
+            "reload the page and act again",
+            2,
+        )
+    return value
+
+
+def check_shown(sent, current, what):
+    """What the page showed (`sent`) equals the state now (`current`), as
+    JSON: same keys, same values, same types (PAGE_STALE, 409, otherwise)."""
+    if json.dumps(sent, sort_keys=True) != json.dumps(current, sort_keys=True):
+        raise _page_error(
+            "PAGE_STALE",
+            f"{what} changed since the page was loaded",
+            "reload the page and act again",
+            5,
+            details={"shown": sent, "current": current},
+        )
+
+
+def ruling_card(store, rec_id):
+    """A Ruling as `ruling list` shows it, with its label in the set (a1, b2:
+    the set's letter and the ordinal), `draft` (a new Ruling not yet in
+    force) and, on a pending text, `merges` (the Rulings approving it
+    retires) and `mergedInto` (the Ruling whose pending merge proposed this
+    retire text, which is settled with that merge and has no buttons of its
+    own; None otherwise)."""
+    from expnote.research import methodology_store as ms
+
+    view = _views().ruling_view(store, rec_id)
+    letter = "abcd"[ms.RULING_SETS.index(view["set"])]
+    if view["pending"] is not None:
+        view["pending"]["merges"] = ms.merges(store, rec_id)
+        view["pending"]["mergedInto"] = ms.merged_into(store, rec_id)
+    return {
+        **view,
+        "label": f"{letter}{view['ordinal']}",
+        "draft": view["state"] == "proposed",
+    }
+
+
+RULING_SHOWN = ("textId", "action", "body", "reason", "proposedIn", "merges")
+
+
+def ruling_shown(store, rec_id):
+    """What a Ruling card shows of its pending text and sends back:
+    {textId, action, body, reason, proposedIn, merges} of the pending text
+    and `text`, the text in force (None for a draft); None without a
+    pending text."""
+    card = ruling_card(store, rec_id)
+    if card["pending"] is None:
+        return None
+    return {**{k: card["pending"][k] for k in RULING_SHOWN}, "text": card["text"]}
+
+
+def decision_shown(store, rec_id):
+    """What a Decision card shows and the page sends back: {version, status,
+    question, chosen (the label or None), options [{label, text}],
+    willSupersede}."""
+    from expnote.research import methodology_store as ms
+
+    d = ms.decision(store, rec_id)
+    return {
+        "version": d["version"],
+        "status": d["status"],
+        "question": d["question"],
+        "chosen": d["chosen_label"],
+        "options": [{"label": o["label"], "text": o["text"]} for o in d["options"]],
+        "willSupersede": ms.will_supersede(store, rec_id)
+        if d["status"] in ("open", "review")
+        else [],
+    }
+
+
+def _answer_words(store, rec_id, status):
+    """The user's words behind a Decision's current choice (a list of at
+    most one, as `methodology show` lists words): none while it is not
+    decided or when an agent decided it."""
+    from expnote.research import methodology_store as ms
+
+    if status not in ("decided", "review"):
+        return []
+    answer = ms.choice_answer(ms.decision(store, rec_id))
+    if answer is None:
+        return []
+    return _views()._words(store, [answer["words_id"]])
+
+
+def _topic_of(store, rec_id):
+    """The topic a record was raised in: its first `raised-in` link to a
+    topic, or to a document or annotation of one; None otherwise."""
+    mc = _views()
+    for dst in mc._linked(store, rec_id, "raised-in"):
+        kind = mc._kind(store, dst)
+        if kind == "topic":
+            return dst
+        table, column = {
+            "document": ("discussion_docs", "doc_id"),
+            "annotation": ("annotations", "id"),
+        }.get(kind, (None, None))
+        if table:
+            row = store.conn.execute(
+                f"SELECT topic_id FROM {table} WHERE {column}=?", (dst,)
+            ).fetchone()
+            if row and row[0]:
+                return row[0]
+    return None
+
+
+def decision_card(store, context, rec_id):
+    """A Decision as `methodology decisions` shows it, with `willSupersede`
+    (the Decisions the user decided that answering it takes out of force),
+    the user's `words` behind its choice, its `sources`, the `findings` for
+    and against it, the `plans` that test it, `raisedIn`, `dependsOn`,
+    `supersedes` (as `trace` gives them) and the `topic` it was raised in."""
+    mc = _views()
+    view = mc.decision_view(store, rec_id)
+    trace = mc.trace_data(store, context, rec_id)
+    view.update(
+        willSupersede=decision_shown(store, rec_id)["willSupersede"],
+        words=_answer_words(store, rec_id, view["status"]),
+        sources=trace["decision"]["sources"],
+        findings=[
+            {**f, "raisedIn": mc._linked(store, f["id"], "raised-in")}
+            for f in trace["findings"]
+        ],
+        plans=trace["plans"],
+        raisedIn=trace["raisedIn"],
+        dependsOn=trace["dependsOn"],
+        supersedes=trace["supersedes"],
+        topic=_topic_of(store, rec_id),
+    )
+    return view
+
+
+def _findings_on(store, rec_id, project):
+    from expnote.research import methodology_store as ms
+
+    mc = _views()
+    out = []
+    for row in ms.links(store, rec_id)["in"]:
+        if row["rel"] in ("supports", "contradicts") and (
+            mc._kind(store, row["src"]) == "finding"
+        ):
+            out.append({**finding_item(store, row["src"], project), "rel": row["rel"]})
+    return out
+
+
+def finding_item(store, rec_id, project):
+    """A Finding as `methodology show` shows it, with `raisedIn` (the ids
+    its `raised-in` links point at)."""
+    mc = _views()
+    return {
+        **mc.finding_view(store, rec_id, project),
+        "raisedIn": mc._linked(store, rec_id, "raised-in"),
+    }
+
+
+def risk_item(store, rec_id, project):
+    """A Risk as `methodology risks` shows it, with `raisedIn` and its
+    `sources`."""
+    from expnote.research import methodology_store as ms
+
+    mc = _views()
+    return {
+        **mc.risk_view(store, rec_id),
+        "raisedIn": mc._linked(store, rec_id, "raised-in"),
+        "sources": [mc.source_view(s, project) for s in ms.sources(store, rec_id)],
+    }
+
+
+def raised_in_topic(store, context, topic):
+    """The records raised in a topic (6.3): those whose live `raised-in`
+    link points at the topic or at a document or annotation of it, by kind,
+    in id order. `rulingTexts`: the texts of Rulings raised there and the
+    texts proposed there (`proposed_in` the topic or one of its documents),
+    each {ruling, label, title, state, textId, action, body, reason, status,
+    proposedIn, proposedBy, decidedAt, mergedInto} (`mergedInto` as on the
+    Ruling's card for its pending text, None for any other text);
+    `decisions`: as `methodology decisions` shows them, with `raisedIn`;
+    `questions`, `risks`, `findings`: as on the methodology page."""
+    mc = _views()
+    project = context.entry.id
+    out = {k: [] for k in ("rulingTexts", "decisions", "questions", "risks",
+                           "findings")}  # fmt: skip
+    if not _has_table(store, "links"):
+        return out
+    raised_sql = (
+        "SELECT DISTINCT src FROM links WHERE rel='raised-in' "
+        "AND removed_at IS NULL AND (dst=? OR dst IN "
+        "(SELECT doc_id FROM discussion_docs WHERE topic_id=?) OR dst IN "
+        "(SELECT id FROM annotations WHERE topic_id=?))"
+    )
+    raised = _ids(store, raised_sql + " ORDER BY src", topic, topic, topic)
+    kinds = {rec_id: mc._kind(store, rec_id) for rec_id in raised}
+    texts = _ids(
+        store,
+        "SELECT text_id FROM ruling_texts WHERE proposed_in=? OR proposed_in IN "
+        "(SELECT doc_id FROM discussion_docs WHERE topic_id=?) "
+        f"OR rec_id IN ({raised_sql}) ORDER BY text_id",
+        topic,
+        topic,
+        topic,
+        topic,
+        topic,
+    )
+    for text_id in texts:
+        text = dict(
+            store.conn.execute(
+                "SELECT * FROM ruling_texts WHERE text_id=?", (text_id,)
+            ).fetchone()
+        )
+        card = ruling_card(store, text["rec_id"])
+        pending = card["pending"]
+        out["rulingTexts"].append(
+            {
+                "ruling": card["id"],
+                "label": card["label"],
+                "title": card["title"],
+                "state": card["state"],
+                "textId": text_id,
+                "action": text["action"],
+                "body": text["body"],
+                "reason": text["reason"],
+                "status": text["status"],
+                "proposedIn": text["proposed_in"],
+                "proposedBy": text["proposed_by"],
+                "decidedAt": text["decided_at"],
+                "mergedInto": pending["mergedInto"]
+                if pending is not None and pending["textId"] == text_id
+                else None,
+            }
+        )
+    for rec_id in raised:
+        kind = kinds[rec_id]
+        if kind == "decision":
+            out["decisions"].append(
+                {
+                    **mc.decision_view(store, rec_id),
+                    "raisedIn": mc._linked(store, rec_id, "raised-in"),
+                }
+            )
+        elif kind == "question":
+            out["questions"].append(mc.question_view(store, rec_id))
+        elif kind == "risk":
+            out["risks"].append(risk_item(store, rec_id, project))
+        elif kind == "finding":
+            out["findings"].append(finding_item(store, rec_id, project))
+    return out
+
+
+def _ids(store, sql, *params):
+    return [r[0] for r in store.conn.execute(sql, params)]
+
+
+def queue_items(store):
+    """The user's queue (6.4), exactly three classes: a Ruling's pending text
+    (`ruling-text`), an open Decision (`decision-open`) and a Decision the
+    user decided that is under review (`decision-review`). The retire texts
+    of a pending merge are not items of their own: the merging Ruling's
+    text stands for the whole merge (one merge, one item)."""
+    from expnote.research import methodology_store as ms
+
+    items = []
+    for key in ms.RULING_SETS:
+        for rec_id in _ids(
+            store,
+            "SELECT r.rec_id FROM rulings r JOIN ruling_texts t ON t.rec_id=r.rec_id "
+            "WHERE r.set_key=? AND t.status='proposed' ORDER BY r.ordinal, r.rec_id",
+            key,
+        ):
+            card = ruling_card(store, rec_id)
+            if card["pending"]["mergedInto"] is not None:
+                continue
+            items.append(
+                {
+                    "queueKind": "ruling-text",
+                    "id": rec_id,
+                    "title": card["title"],
+                    "label": card["label"],
+                    "textId": card["pending"]["textId"],
+                    "action": card["pending"]["action"],
+                }
+            )
+    for kind, where in (
+        ("decision-open", "status='open'"),
+        ("decision-review", "status='review' AND decided_by='user'"),
+    ):
+        for rec_id, title in store.conn.execute(
+            f"SELECT rec_id, title FROM method_decisions WHERE {where} ORDER BY rec_id"
+        ):
+            items.append({"queueKind": kind, "id": rec_id, "title": title})
+    return items
+
+
+EMPTY_QUEUE = {"count": 0, "rulingTexts": 0, "openDecisions": 0, "reviewDecisions": 0}
+
+
+def queue_counts(store):
+    """{count, rulingTexts, openDecisions, reviewDecisions} of `queue_items`."""
+    items = queue_items(store)
+    by = {k: 0 for k in ("ruling-text", "decision-open", "decision-review")}
+    for item in items:
+        by[item["queueKind"]] += 1
+    return {
+        "count": len(items),
+        "rulingTexts": by["ruling-text"],
+        "openDecisions": by["decision-open"],
+        "reviewDecisions": by["decision-review"],
+    }
+
+
+def _topic_rows(store):
+    """The topics table: id, title, rounds, open round, documents, open and
+    uninstructed batches, latest update."""
+    topics = store.rows("discussion_topics")
+    rounds = store.rows("discussion_rounds")
+    docs = store.rows("discussion_docs")
+    versions = store.rows("doc_versions")
+    anns = store.rows("annotations")
+    out = []
+    for topic in topics:
+        tid = topic["topic_id"]
+        own_rounds = [r for r in rounds if r["topic_id"] == tid]
+        own_docs = [d["doc_id"] for d in docs if d["topic_id"] == tid]
+        batches = batch_views(store, own_docs)
+        stamps = [
+            topic["updated_at"],
+            *(r["opened_at"] for r in own_rounds),
+            *(r["closed_at"] for r in own_rounds),
+            *(v["created_at"] for v in versions if v["doc_id"] in own_docs),
+            *(a["updated_at"] for a in anns if a["topic_id"] == tid),
+        ]
+        open_round = next((r for r in own_rounds if r["status"] == "open"), None)
+        out.append(
+            {
+                "id": tid,
+                "title": topic["title"],
+                "rounds": len(own_rounds),
+                "openRound": open_round["round_no"] if open_round else None,
+                "documents": len(own_docs),
+                "openBatches": sum(b["state"] == "open" for b in batches),
+                "uninstructedBatches": sum(
+                    b["state"] == "uninstructed" for b in batches
+                ),
+                "updated": max((s for s in stamps if s), default=None),
+            }
+        )
+    out.sort(key=lambda t: t["updated"] or "", reverse=True)
+    return out
+
+
+def agreement_item(store, row):
+    """{id, text, status, proposedBy, inForce, note, replaces, createdAt,
+    updatedAt, words}: `words`, the user's words that agreed or retired it."""
+    mc = _views()
+    return {**mc.agreement_view(row), "words": mc._words(store, [row["words_id"]])}
+
+
+def term_item(store, row):
+    """A project-level term as the glossary shows it (`glossary.view`), with
+    `inForce` (agreed), `note` (terms have none: '') and `words`. `row` is
+    the term's full row (`methodology_store` reads it with its `words_id`)."""
+    from expnote.research import glossary
+
+    return {
+        **glossary.view(row),
+        "inForce": row["status"] == "agreed",
+        "note": "",
+        "words": _views()._words(store, [row["words_id"]]),
+    }
+
+
+def requested_plans(store):
+    """The plans the user asked for that no record yet tests or produced.
+
+    A plan with a `plan_links` row of origin `user-request`, not exempt, and
+    no live `tests` or `produced` link of its own is no node of the map and
+    sits on no other list. Each entry is `{id, title, words, prediction,
+    predictionBy, recordedBy, recordedAt}`: `words`, the user's request as
+    stored; `prediction`, when there is one, the agent's, as recorded by
+    `predictionBy`. Read-only."""
+    tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")}
+    if not {"plan_links", "plan_exemptions", "links", "records"} <= tables:
+        return []
+    mc = _views()
+    out = []
+    for row in store.conn.execute(
+        "SELECT p.plan_id, p.prediction, p.words_id, p.recorded_by, p.recorded_at, "
+        "r.title FROM plan_links p LEFT JOIN records r ON r.rec_id=p.plan_id "
+        "WHERE p.origin='user-request' "
+        "AND p.plan_id NOT IN (SELECT note_id FROM plan_exemptions) "
+        "AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src=p.plan_id "
+        "AND l.rel IN ('tests','produced') AND l.removed_at IS NULL) "
+        "ORDER BY p.plan_id"
+    ).fetchall():
+        prediction = (row["prediction"] or "").strip()
+        out.append(
+            {
+                "id": row["plan_id"],
+                "title": row["title"] or row["plan_id"],
+                "words": mc._words(store, [row["words_id"]]),
+                "prediction": prediction or None,
+                "predictionBy": row["recorded_by"] if prediction else None,
+                "recordedBy": row["recorded_by"],
+                "recordedAt": row["recorded_at"],
+            }
+        )
+    return out
+
+
+def methodology_payload(store, context):
+    """The whole methodology page (6.2): Rulings by set, Decisions in four
+    parts, open Questions, open and realized Risks, the plans the user asked
+    for that no record links yet (`requestedPlans`), the topics table,
+    working agreements and glossary terms (agreed first, an agent's proposals
+    marked `inForce: false`), and the user's queue (6.4)."""
+    from expnote.research import methodology_adopt as adopt
+    from expnote.research import methodology_store as ms
+
+    mc = _views()
+    project = context.entry.id
+    sets, in_force = [], 0
+    for key in ms.RULING_SETS:
+        cards = [
+            ruling_card(store, rec_id)
+            for rec_id in _ids(
+                store,
+                "SELECT rec_id FROM rulings WHERE set_key=? ORDER BY ordinal, rec_id",
+                key,
+            )
+        ]
+        cards = [
+            c
+            for c in cards
+            if c["state"] in ("in-force", "proposed") or c["pending"] is not None
+        ]
+        in_force += sum(c["state"] == "in-force" for c in cards)
+        sets.append(
+            {"key": key, "letter": "abcd"[ms.RULING_SETS.index(key)], "rulings": cards}
+        )
+
+    def decisions(where):
+        return [
+            decision_card(store, context, rec_id)
+            for rec_id in _ids(
+                store, f"SELECT rec_id FROM method_decisions WHERE {where} "
+                "ORDER BY rec_id"
+            )
+        ]
+
+    def sources(rec_id):
+        return [mc.source_view(s, project) for s in ms.sources(store, rec_id)]
+
+    groups = {}
+    for card in decisions("status='decided' AND decided_by='user'"):
+        groups.setdefault(card["topic"], []).append(card)
+    titles = {t["topic_id"]: t["title"] for t in store.rows("discussion_topics")}
+    decided = [
+        {"topic": tid, "title": titles.get(tid), "decisions": cards}
+        for tid, cards in sorted(
+            groups.items(), key=lambda g: (g[0] is None, g[0] or "")
+        )
+    ]
+    questions = []
+    for rec_id in _ids(
+        store, "SELECT rec_id FROM questions WHERE status='open' ORDER BY rec_id"
+    ):
+        view = mc.question_view(store, rec_id)
+        view["findings"] = _findings_on(store, rec_id, project)
+        view["sources"] = sources(rec_id)
+        questions.append(view)
+    risks = [
+        risk_item(store, rec_id, project)
+        for rec_id in _ids(
+            store,
+            "SELECT rec_id FROM risks WHERE status IN ('open','realized') "
+            "ORDER BY rec_id",
+        )
+    ]
+    return {
+        "adopted": adopt.adopted(store),
+        "rulings": {
+            "sets": sets,
+            "inForce": in_force,
+            "softLimit": mc.RULING_SOFT_LIMIT,
+            "overLimit": in_force > mc.RULING_SOFT_LIMIT,
+        },
+        "decisions": {
+            "open": decisions("status='open'"),
+            "review": decisions("status='review'"),
+            "decided": decided,
+            "agentDefault": decisions(
+                "status='decided' AND decided_by='agent-default'"
+            ),
+        },
+        "questions": questions,
+        "risks": risks,
+        "requestedPlans": requested_plans(store),
+        "topics": _topic_rows(store),
+        "agreements": [agreement_item(store, r) for r in ms.agreements(store)],
+        "glossary": [term_item(store, t) for t in ms.terms(store)],
+        "queue": {**queue_counts(store), "items": queue_items(store)},
+    }
+
+
+def _new_words(store, since):
+    return _views()._new_words(store, since)
+
+
+def _last_words(store):
+    return _views()._last_words_id(store)
+
+
+def _buttons(*pairs):
+    return [{"label": label, "act": act} for label, act in pairs]
+
+
+def page_ruling(store, rec_id, body, act):
+    """Approve or reject a Ruling's pending text the page showed. A retire
+    text of a pending merge is settled with the merge (MERGE_PENDING)."""
+    from expnote.research import methodology_store as ms
+
+    sent = _sent_shown(body)
+    current = ruling_shown(store, rec_id)
+    merger = ms.merged_into(store, rec_id)
+    if merger is not None:
+        raise _page_error(
+            "MERGE_PENDING",
+            f"the pending retire text of {rec_id} belongs to the merge into "
+            f"{merger}; it is approved or rejected with that merge",
+            f"approve or reject the merge on the card of {merger}",
+            5,
+            details={"mergedInto": merger},
+        )
+    check_shown(sent, current, f"the pending text of {rec_id}")
+    words = ms.page_words(
+        (act,),
+        shown=_buttons(("approve", "approve"), ("reject", "reject"))
+        + [{"label": m, "act": "retires"} for m in current["merges"]],
+        description=current["body"],
+        quote=typed_words(body),
+    )
+    fn = ms.approve_ruling if act == "approve" else ms.reject_ruling
+    fn(store, rec_id, text_id=current["textId"], by=words)
+    return {"ruling": ruling_card(store, rec_id)}
+
+
+# The buttons a Decision card shows besides one per option, by status
+# (6.2): an open one is answered by its options alone.
+DECISION_BUTTONS = {
+    "open": (),
+    "review": ("keep", "change", "reopen"),
+    "decided": ("reopen",),
+}
+
+
+def page_decision(store, context, rec_id, body, act):
+    """Answer an open Decision (`answer`), keep or change the choice of one
+    under review (`keep`, `change`), or reopen a decided one (`reopen`), as
+    the page showed it. The Decisions the answer takes out of force
+    (`willSupersede`) must all be among those the page showed
+    (SUPERSEDE_NOT_SHOWN)."""
+    from expnote.research import methodology_store as ms
+
+    sent = _sent_shown(body)
+    current = decision_shown(store, rec_id)
+    if act != "reopen":
+        shown_ids = sent.get("willSupersede") if isinstance(sent, dict) else None
+        shown_ids = shown_ids if isinstance(shown_ids, list) else []
+        missing = [i for i in current["willSupersede"] if i not in shown_ids]
+        if missing:
+            names = ", ".join(missing)
+            raise _page_error(
+                "SUPERSEDE_NOT_SHOWN",
+                f"answering {rec_id} supersedes {names}, which the user decided, "
+                "and the page did not show it",
+                "reload the page: the Decision card names the Decisions the "
+                "answer takes out of force",
+                7,
+                details={"supersedes": missing},
+            )
+    check_shown(sent, current, rec_id)
+    statuses = {"answer": ("open",), "keep": ("review",), "change": ("review",),
+                "reopen": ("decided", "review")}  # fmt: skip
+    if current["status"] not in statuses[act]:
+        raise _page_error(
+            "CONFLICT",
+            f"{rec_id} is {current['status']}; the page's {act} acts on a "
+            f"Decision that is {' or '.join(statuses[act])}",
+            "reload the page",
+            5,
+        )
+    option = None
+    if act in ("answer", "change"):
+        option = _text_field(body, "option", required=True)
+        if option not in [o["label"] for o in current["options"]]:
+            raise _page_error(
+                "USAGE_BAD_VALUE",
+                f"{option!r} is not an option the page showed for {rec_id}",
+                "pick one of the options shown",
+                2,
+            )
+        if act == "change" and option == current["chosen"]:
+            raise _page_error(
+                "CONFLICT",
+                f"{option} is already chosen for {rec_id}; keep it instead",
+                "use keep to keep the choice",
+                5,
+            )
+    elif act == "keep":
+        option = current["chosen"]
+    buttons = {
+        "answer": (option,),
+        "keep": ("keep", option),
+        "change": ("change", option),
+        "reopen": ("reopen",),
+    }[act]
+    words = ms.page_words(
+        buttons,
+        shown=[
+            {"label": o["label"], "description": o["text"], "act": o["label"]}
+            for o in current["options"]
+        ]
+        + _buttons(*((b, b) for b in DECISION_BUTTONS[current["status"]]))
+        + [{"label": i, "act": "supersedes"} for i in current["willSupersede"]],
+        description=current["question"],
+        quote=typed_words(body),
+    )
+    if act == "reopen":
+        ms.reopen_decision(store, rec_id, by=words)
+    else:
+        ms.answer_decision(store, rec_id, option, by=words)
+    return {"decision": decision_card(store, context, rec_id)}
+
+
+def _agreement_shown(row):
+    """What an agreement card shows and sends back: {status, text, note}."""
+    return {"status": row["status"], "text": row["text"], "note": row["note"]}
+
+
+def _close_buttons(status, *agree):
+    """The buttons of an agreement's or a term's card: `agree` (approve;
+    agree and edit-agree) and reject while it is proposed, retire after."""
+    if status == "proposed":
+        return _buttons(*((a, a) for a in agree), ("reject", "reject"))
+    return _buttons(("retire", "retire"))
+
+
+def page_agreement(store, wa_id, body, act):
+    """Approve a proposed working agreement, or retire one (a proposed one is
+    rejected), as the page showed it."""
+    from expnote.research import methodology_store as ms
+
+    sent = _sent_shown(body)
+    row = ms._agreement(store, wa_id)
+    check_shown(sent, _agreement_shown(row), wa_id)
+    button = act if act == "approve" or row["status"] != "proposed" else "reject"
+    words = ms.page_words(
+        (button,),
+        shown=_close_buttons(row["status"], "approve"),
+        description=row["text"],
+        quote=typed_words(body),
+    )
+    if act == "approve":
+        ms.approve_agreement(store, wa_id, expected_text=row["text"], by=words)
+    else:
+        ms.retire_agreement(store, wa_id, by=words)
+    return {"agreement": agreement_item(store, ms._agreement(store, wa_id))}
+
+
+def _term_shown(row):
+    return {
+        "version": row["version"],
+        "status": row["status"],
+        "term": row["term"],
+        "definition": row["definition"],
+    }
+
+
+TERM_BUTTONS = ("agree", "edit-agree")
+
+
+def _term_click(row, button, typed, fields=()):
+    """The click on a term's card: the term as a shown item, the card's
+    buttons, and the definition the card showed; for `edit-agree` the term
+    and that definition, and the definition the user typed as the quote.
+    `fields`: the other fields the user changed, each
+    {label: "term"|"aliases", act: "typed", text: <what was typed>}."""
+    from expnote.research import methodology_store as ms
+
+    edited = button == "edit-agree"
+    return ms.page_words(
+        (button,),
+        shown=[{"label": row["term"], "act": "term"}]
+        + _close_buttons(row["status"], *TERM_BUTTONS)
+        + list(fields),
+        description=f"{row['term']} — {row['definition']}"
+        if edited
+        else row["definition"],
+        quote=typed,
+        topic=row["topic_id"],
+    )
+
+
+def _plain_text(text):
+    """Text as compared for "did the user change it": line ends as `\n`,
+    outer whitespace dropped."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _typed_definition(body, typed, current):
+    """The definition the user typed to agree in their own wording
+    (`definition`), or None. A definition equal to `current` (the one the
+    page showed) after normalising line ends and stripping is not typed. It
+    is the user's words, stored as typed, so a separate sentence (`words`)
+    is not taken with it."""
+    definition = _text_field(body, "definition")
+    if definition is None or _plain_text(definition) == _plain_text(current):
+        return None
+    if not definition.strip():
+        raise _page_error(
+            "USAGE_EMPTY_TEXT", "the definition typed is empty", "type it again", 2
+        )
+    if typed is not None:
+        raise _page_error(
+            "USAGE_BAD_OPTION",
+            "the definition typed is stored as the user's words; a separate "
+            "sentence (words) is not taken with it",
+            "send the definition alone",
+            2,
+        )
+    return definition
+
+
+def page_term(store, term_id, body, act):
+    """Agree to a proposed project-level term, or retire one (a proposed one
+    is rejected), as the page showed it. Agreeing with `definition` (the
+    user's own wording) is the button `edit-agree`: the typed text becomes
+    the definition and is stored as the user's words, as typed."""
+    from expnote.research import methodology_store as ms
+
+    sent = _sent_shown(body)
+    typed = typed_words(body)
+    row = ms._term(store, term_id)
+    if act == "agree":
+        definition = _typed_definition(body, typed, row["definition"])
+    else:
+        _no_definition(body, act)
+        definition = None
+    if row["topic_id"] is not None:
+        raise _page_error(
+            "USAGE_BAD_OPTION",
+            f"{term_id} is a term of topic {row['topic_id']}; the methodology "
+            "glossary holds project-level terms",
+            "agree to it on the topic page",
+            2,
+        )
+    check_shown(sent, _term_shown(row), term_id)
+    if definition is not None:
+        button = "edit-agree"
+    elif act == "agree" or row["status"] != "proposed":
+        button = act
+    else:
+        button = "reject"
+    words = _term_click(row, button, definition if definition is not None else typed)
+    if act == "agree":
+        ms.agree_term(
+            store,
+            term_id,
+            expected_version=row["version"],
+            by=words,
+            definition=definition,
+        )
+    else:
+        ms.retire_term(store, term_id, by=words)
+    return {"term": term_item(store, ms._term(store, term_id))}
+
+
+def topic_term_close(store, term_id, body, act):
+    """Reject a proposed term (`reject`) or retire an agreed one (`retire`)
+    from the topic page's glossary, a project-level term or the topic's, as
+    the page showed it (`shown`: {version, status, term, definition}; a
+    stale card is PAGE_STALE, nothing written). The click is one
+    `user_words(kind='page')` row, carried by the term's record event, as
+    on the methodology page; `reason` is the retired term's note (by
+    default "rejected by the user" for a reject)."""
+    from expnote.research import methodology_store as ms
+
+    _no_definition(body, act)
+    sent = _sent_shown(body)
+    reason = body.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        from expnote.research.web_routes import _bad_value
+
+        raise _bad_value("reason must be text")
+    row = ms._term(store, term_id)
+    check_shown(sent, _term_shown(row), term_id)
+    status = "proposed" if act == "reject" else "agreed"
+    if row["status"] != status:
+        raise _page_error(
+            "CONFLICT",
+            f"{term_id} is {row['status']}; {act} acts on a term that is {status}",
+            "reload the page",
+            5,
+        )
+    since = _last_words(store)
+    words = _term_click(row, act, typed_words(body))
+    note = (reason or "").strip() or ("rejected by the user" if act == "reject" else "")
+    ms.retire_term(store, term_id, by=words, reason=note)
+    return {
+        "term": term_item(store, ms._term(store, term_id)),
+        "words": _new_words(store, since),
+    }
+
+
+def _no_definition(body, act):
+    """A term is given the user's own definition only by agreeing to it:
+    `definition` sent to reject or retire one is refused, not dropped."""
+    if body.get("definition") is not None:
+        raise _page_error(
+            "USAGE_BAD_OPTION",
+            f"a definition is given only by agreeing to a term, not by {act}",
+            "agree to the term in your wording, or send the request without "
+            "a definition",
+            2,
+        )
+
+
+# The characters JavaScript's String.prototype.trim removes: WhiteSpace (tab, VT, FF,
+# space, no-break space, the other Unicode Zs spaces, the byte order mark) and
+# LineTerminator (LF, CR, U+2028, U+2029). U+0085 and U+001C..U+001F are not among them.
+_JS_TRIM = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+    "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _split_aliases(text):
+    """The alias list the topic page sends from the aliases field as typed
+    (`splitAliases` in discussions.js): split at `,` and `;` and at their
+    full-width forms U+FF0C and U+FF1B, each part trimmed of the characters
+    JavaScript's `trim` removes, empty parts dropped. Repeated aliases stay
+    repeated."""
+    parts = (part.strip(_JS_TRIM) for part in re.split("[,\uff0c;\uff1b]", text))
+    return [part for part in parts if part]
+
+
+def _typed_term_fields(before, body):
+    """What the user changed on the topic page's "edit and agree" form, each
+    compared with the term as stored (as the glossary normalises it):
+    (definition typed or None, [{label, act: "typed", text}] for a changed
+    term and aliases). The term's text is as sent; the aliases' text is
+    `aliasesText`, the text exactly as typed, when the page sends it beside
+    the parsed list, and otherwise the list sent joined with ", ". An
+    `aliasesText` that `_split_aliases` does not split into exactly the
+    `aliases` sent, element by element and before the glossary normalises
+    either, is USAGE_BAD_VALUE."""
+    from expnote.research import glossary
+    from expnote.research.web_routes import _bad_value
+
+    definition = body.get("definition")
+    if isinstance(definition, str) and _plain_text(definition) == _plain_text(
+        before["definition"]
+    ):
+        definition = None
+    fields = []
+    term = body.get("term")
+    if term is not None and not (
+        isinstance(term, str) and " ".join(term.split()) == before["term"]
+    ):
+        fields.append({"label": "term", "act": "typed", "text": term})
+    aliases = body.get("aliases")
+    typed_aliases = body.get("aliasesText")
+    if typed_aliases is not None and not isinstance(typed_aliases, str):
+        raise _bad_value("aliasesText must be text")
+    if aliases is not None:
+        new_term = (
+            " ".join(term.split())
+            if isinstance(term, str) and term.strip()
+            else before["term"]
+        )
+        if typed_aliases is not None:
+            parsed = _split_aliases(typed_aliases)
+            if aliases != parsed:
+                raise _bad_value(
+                    f"aliasesText {typed_aliases!r} splits into the aliases {parsed}, "
+                    "not into the aliases sent; send the list the text was split into"
+                )
+        current = json.loads(before["aliases_json"] or "[]")
+        if glossary._aliases(aliases, new_term) != current:
+            text = typed_aliases
+            if text is None:
+                text = aliases if isinstance(aliases, str) else ", ".join(aliases)
+            fields.append({"label": "aliases", "act": "typed", "text": text})
+    return definition, fields
+
+
+def record_term_click(store, before, button, definition=None, fields=()):
+    """The user's agreement to a term on the topic page, after the glossary
+    wrote it: `user_words(kind='page')` (the term and its definition as the
+    page showed them, the card's buttons, the button pressed and, for
+    `edit-agree`, the definition the user typed as the quote and the other
+    fields typed, `fields`), cited by the term's `words_id` and by an
+    `agree` record event. Returns the words as
+    `methodology show` lists them."""
+    from expnote.research import methodology_store as ms
+
+    words = _term_click(before, button, definition, fields)
+    words_id = ms.record_words(store, words)
+    store.conn.execute(
+        "UPDATE glossary_terms SET words_id=? WHERE id=?", (words_id, before["id"])
+    )
+    ms._event(
+        store,
+        before["id"],
+        "agree",
+        "web",
+        words_id=words_id,
+        before=before,
+        after=ms._term(store, before["id"]),
+    )
+    return _views().words_view(ms.words(store, words_id))
+
+
+def page_round_close(store, topic, body):
+    """The user closes the topic's open round on the page. `round` is the
+    open round the page showed (PAGE_STALE when another round is open or
+    none); `note` the round's close note; `words` a sentence the user typed,
+    stored as typed. The click is `user_words(kind='page')`, which the round's
+    `close_words` points at."""
+    from expnote.research import methodology_store as ms
+
+    store.get("discussion_topics", topic)
+    shown_round = body.get("round")
+    if not isinstance(shown_round, int) or isinstance(shown_round, bool):
+        raise _page_error(
+            "USAGE_MISSING_OPTION",
+            "round (the number of the open round the page showed) is required",
+            "reload the page and close the round again",
+            2,
+        )
+    note = _text_field(body, "note") or ""
+    open_no = store.open_round_no(topic)
+    if open_no != shown_round:
+        raise _page_error(
+            "PAGE_STALE",
+            f"round #{shown_round} is not the open round of {topic} "
+            + (f"(round #{open_no} is)" if open_no is not None else "(none is open)"),
+            "reload the page",
+            5,
+            details={"shown": shown_round, "current": open_no},
+        )
+    words = ms.page_words(
+        ("close",),
+        shown=[{"label": "close", "description": f"#{shown_round}", "act": "close"}],
+        quote=typed_words(body),
+    )
+    row = ms.close_round(store, topic, by=words, note=note)
+    return {
+        "round": row,
+        "openDecisions": discussions.carried_decisions(store, topic, row["round_no"]),
+        "words": round_close_words(store, row),
+    }
+
+
+ACTION_FIELDS = (
+    ("label", "label", str),
+    ("delivers", "delivers", str),
+    ("needsText", "needs_text", bool),
+    ("ordinal", "ordinal", int),
+    ("enabled", "enabled", bool),
+)
+
+
+def _action_fields(current, key):
+    """The fields of option `key` as the page showed them, one shown item
+    each ({label: "<key>.<field>", description: the value, JSON for a
+    number or a boolean}); for a key the list does not hold, the new option
+    the user named ({label: key, act: "new"})."""
+    shown = next((a for a in current if a["key"] == key), None)
+    if shown is None:
+        return [{"label": key, "act": "new"}]
+    return [
+        {
+            "label": f"{key}.{name}",
+            "description": value if isinstance(value, str) else json.dumps(value),
+        }
+        for name, value in shown.items()
+        if name != "key"
+    ]
+
+
+def page_batch_action(store, body):
+    """Add or change an option of the publish dialog. `shownActions` is the
+    option list the page showed (`GET …/methodology/batch-actions`, every
+    option with its fields), which must equal the list now
+    (BATCH_ACTIONS_CHANGED otherwise). The click stores the button `set`,
+    the options listed, the fields of the option changed as shown, and, as
+    the user's words, the new label typed (else the sentence typed)."""
+    from expnote.research import methodology_store as ms
+    from expnote.research.web_routes import _bad_value
+
+    mc = _views()
+    key = _text_field(body, "key", required=True)
+    changes = {}
+    for name, column, kind in ACTION_FIELDS:
+        value = body.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise _bad_value(f"{name} must be {kind.__name__}")
+        changes[column] = value
+    shown = _sent_shown(body, "shownActions")
+    current = [
+        mc._action_view(r) for r in ms.batch_actions(store, include_disabled=True)
+    ]
+    if json.dumps(shown, sort_keys=True) != json.dumps(current, sort_keys=True):
+        raise _page_error(
+            "BATCH_ACTIONS_CHANGED",
+            "the dialog's options changed since the page was loaded",
+            "reload the page and change the option again",
+            5,
+        )
+    typed = typed_words(body)
+    if "label" in changes and typed is not None:
+        raise _page_error(
+            "USAGE_BAD_OPTION",
+            "the label typed is stored as the user's words; a separate "
+            "sentence (words) is not taken with it",
+            "send the label alone",
+            2,
+        )
+    words = ms.page_words(
+        ("set", key),
+        shown=_buttons(("set", "set"))
+        + [{"label": a["key"], "description": a["label"]} for a in current]
+        + _action_fields(current, key),
+        quote=changes.get("label", typed),
+    )
+    row = ms.set_batch_action(store, key, by=words, **changes)
+    return {
+        "action": mc._action_view(row),
+        "actions": [
+            mc._action_view(r) for r in ms.batch_actions(store, include_disabled=True)
+        ],
+    }
+
+
+def _source_not_served(ref_id, why):
+    return _page_error(
+        "SOURCE_NOT_SERVED",
+        f"source reference {ref_id} is not a markdown file this page serves: {why}",
+        "open the source from its record; only registered markdown files are shown",
+        3,
+    )
+
+
+# The page shows a markdown source up to this many bytes; a larger file is
+# refused (SOURCE_TOO_LARGE) before it is read.
+MARKDOWN_SOURCE_LIMIT = 2 * 1024 * 1024
+
+
+def _source_too_large(ref_id, size):
+    return _page_error(
+        "SOURCE_TOO_LARGE",
+        f"the markdown file of source {ref_id} is {size} bytes; the page shows "
+        f"files up to {MARKDOWN_SOURCE_LIMIT} bytes (2 MiB)",
+        "open the file itself, or cite a smaller file",
+        2,
+        {"size": size, "limit": MARKDOWN_SOURCE_LIMIT},
+    )
+
+
+def markdown_source(store, ref_id):
+    """(row, path, bytes) of the registered markdown source `ref_id`. Only a
+    live markdown reference is served, from the absolute path registered when
+    it was linked, and only while that path leads to the same regular file
+    (no symbolic link on the way) and holds at most `MARKDOWN_SOURCE_LIMIT`
+    bytes: any other id, kind or path is refused."""
+    import os
+    from pathlib import Path
+
+    from expnote.research import methodology_store as ms
+
+    if not re.fullmatch(r"[0-9]{1,18}", ref_id):
+        raise _source_not_served(ref_id, "not a reference number")
+    row = store.conn.execute(
+        "SELECT * FROM source_refs WHERE ref_id=?", (int(ref_id),)
+    ).fetchone()
+    if row is None:
+        raise _source_not_served(ref_id, "no such reference")
+    row = dict(row)
+    if row["kind"] != "markdown" or row["removed_at"]:
+        raise _source_not_served(
+            ref_id, "removed" if row["removed_at"] else f"a {row['kind']} source"
+        )
+    path = Path(row["location"] or "")
+    if not (
+        path.is_absolute()
+        and path.suffix.lower() == ".md"
+        and str(path) == row["target"]
+        and os.path.realpath(path) == str(path)
+    ):
+        raise _source_not_served(ref_id, "the registered path does not lead to it")
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        size = 0  # a missing or unreadable file gets its own error from `_read`
+    if size > MARKDOWN_SOURCE_LIMIT:
+        raise _source_too_large(ref_id, size)
+    raw = ms._read(path)
+    if raw is None:
+        raise _page_error(
+            "SOURCE_MISSING",
+            f"the markdown file of source {ref_id} is missing: {path}",
+            "the agent cites the file again (source refresh) or removes it",
+            3,
+        )
+    if len(raw) > MARKDOWN_SOURCE_LIMIT:
+        raise _source_too_large(ref_id, len(raw))
+    return row, path, raw
+
+
+def methodology_router(service):
+    """`/api/research/projects/{p}/methodology`: the page payload, a record
+    (`show`), a Decision's trace, a markdown source, the publish dialog's
+    options, and the user's acts on the page."""
+    import hashlib
+
+    from expnote.research import methodology_store as ms
+    from expnote.research.web_routes import _guarded, _json_body, _ok
+
+    router = APIRouter(prefix="/api/research/projects/{project_id}/methodology")
+
+    @router.get("")
+    @_guarded("methodology")
+    def page(project_id: str):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            return _ok("methodology", methodology_payload(store, context))
+
+    @router.get("/records/{ident}")
+    @_guarded("methodology show")
+    def record(project_id: str, ident: str):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            data = _views().show_record(store, context, ident)
+            if data["record"]["kind"] == "annotation":
+                # The page shows an annotation with its thread.
+                data["replies"] = [
+                    dict(r) for r in store.conn.execute(
+                        "SELECT * FROM annotation_replies WHERE annotation_id=? "
+                        "ORDER BY created_at, reply_id",
+                        (data["record"]["id"],),
+                    )
+                ]  # fmt: skip
+            return _ok("methodology show", data)
+
+    @router.get("/trace/{ident}")
+    @_guarded("methodology trace")
+    def trace(project_id: str, ident: str, depth: int = 1):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            return _ok(
+                "methodology trace", _views().trace_data(store, context, ident, depth)
+            )
+
+    @router.get("/map")
+    @_guarded("methodology map")
+    def generated_map(
+        project_id: str, with_sources: bool = False, include_all: bool = False
+    ):
+        from expnote.research import methodology_adopt as adopt
+        from expnote.research import methodology_map
+
+        open_project(project_id)
+        with _preview_store(project_id) as store:
+            data = methodology_map.build(
+                store, include_all=include_all, with_sources=with_sources
+            )
+            # The older maps and the roadmap are an adopted project's archive;
+            # a project that is not adopted has none.
+            data["adopted"] = adopt.adopted(store)
+            data["archive"] = (
+                methodology_map.archive(store) if data["adopted"] else None
+            )
+            return _ok("methodology map", data)
+
+    @router.get("/sources/{ref_id}/view")
+    @_guarded("methodology source view")
+    def source_file(project_id: str, ref_id: str):
+        with _preview_store(project_id) as store:
+            row, path, raw = markdown_source(store, ref_id)
+            sha = hashlib.sha256(raw).hexdigest()
+            with service.view(project_id) as view:
+                text = raw.decode("utf-8", errors="replace")
+                html = render_discussion(text, view, store)
+        return _ok(
+            "methodology source view",
+            {
+                "ref": row["ref_id"],
+                "rec": row["rec_id"],
+                "title": row["title"],
+                "anchor": row["anchor"],
+                "path": str(path),
+                "state": "ok" if sha == row["content_sha256"] else "changed",
+                "sha256": sha,
+                "linkedSha256": row["content_sha256"],
+                "html": html,
+            },
+        )
+
+    @router.get("/batch-actions")
+    @_guarded("methodology batch-actions")
+    def batch_actions(project_id: str):
+        with _preview_store(project_id) as store:
+            return _ok(
+                "methodology batch-actions",
+                {
+                    "actions": [
+                        _views()._action_view(r)
+                        for r in ms.batch_actions(store, include_disabled=True)
+                    ]
+                },
+            )
+
+    async def act(request, project_id, name, change):
+        service.authorize_write(request)
+        body = await _json_body(request)
+
+        def run(store, context):
+            since = _last_words(store)
+            data = change(store, context, body)
+            return {**data, "words": _new_words(store, since)}
+
+        try:
+            result = _write(
+                project_id, True, run, actor="gui", audit=f"methodology page {name}"
+            )
+        except sqlite3.IntegrityError as error:
+            discussions.translate_integrity(error)
+        service.invalidate(project_id)
+        return _ok("methodology " + name, result.data, warnings=result.warnings)
+
+    def post(path, name, change):
+        async def endpoint(project_id: str, ident: str, request: Request):
+            try:
+                return await act(
+                    request, project_id, name, lambda s, c, b: change(s, c, b, ident)
+                )
+            except ResearchError as error:
+                return _fail("methodology " + name, error)
+
+        router.add_api_route(path, endpoint, methods=["POST"])
+
+    for verb in ("approve", "reject"):
+        post(
+            f"/rulings/{{ident}}/{verb}",
+            f"ruling {verb}",
+            lambda s, c, b, i, v=verb: page_ruling(s, i, b, v),
+        )
+    for verb in ("answer", "keep", "change", "reopen"):
+        post(
+            f"/decisions/{{ident}}/{verb}",
+            f"decision {verb}",
+            lambda s, c, b, i, v=verb: page_decision(s, c, i, b, v),
+        )
+    for verb in ("approve", "retire"):
+        post(
+            f"/agreements/{{ident}}/{verb}",
+            f"agreement {verb}",
+            lambda s, c, b, i, v=verb: page_agreement(s, i, b, v),
+        )
+    for verb in ("agree", "retire"):
+        post(
+            f"/glossary/{{ident}}/{verb}",
+            f"glossary {verb}",
+            lambda s, c, b, i, v=verb: page_term(s, i, b, v),
+        )
+
+    @router.post("/batch-actions")
+    async def set_batch_action(project_id: str, request: Request):
+        try:
+            return await act(
+                request,
+                project_id,
+                "batch-actions set",
+                lambda s, c, b: page_batch_action(s, b),
+            )
+        except ResearchError as error:
+            return _fail("methodology batch-actions set", error)
+
+    return router
+
+
 def router_for(service):
     from expnote.research.web_routes import _bad_value, _expected_version, _guarded, _ok
 
@@ -1148,6 +2624,8 @@ def router_for(service):
         context = open_project(project_id)
         with _preview_store(project_id) as store:
             row = round_payload(store, context, round_id)
+            # The published batches of the topic's documents and their state.
+            row["batches"] = batch_views(store, [d["doc_id"] for d in row["docs"]])
             for doc in row["docs"]:
                 vers = discussions.versions(store, doc["doc_id"])
                 doc["provenance"] = next(
@@ -1253,10 +2731,8 @@ def router_for(service):
     @router.get("/docs/{doc_id}")
     @_guarded("discussion document")
     def document(project_id: str, doc_id: str, version: int | None = None):
-        context = open_project(project_id)
+        discussions.prepare_store(open_project(project_id))
         with AnnotationStore.open(project_id) as store:
-            doc = store.get("discussion_docs", doc_id)
-            discussions.ingest_drift(context, [doc["topic_id"]])
             doc = store.get("discussion_docs", doc_id)
             history = discussions.versions(store, doc_id)
             seq = version or doc["current_version_seq"]
@@ -1265,9 +2741,12 @@ def router_for(service):
                 from expnote.research.web_routes import _not_found
 
                 raise _not_found("document version not found")
-            text = revision_text(project_id, selected["sha256"])
+            text = discussions.doc_text(store, selected["sha256"], project_id)
+            # The annotations of the version shown; an archived one is marked
+            # (`archived`), shown in place and read-only.
+            archive = ArchiveIndex(store)
             anns = [
-                annotation(store, a)
+                dict(annotation(store, a), archived=a["id"] in archive.ids)
                 for a in store.rows("annotations")
                 if a["doc_id"] == doc_id and a["version_seq"] == seq
             ]
@@ -1321,7 +2800,10 @@ def router_for(service):
                 and b["version_seq"] == seq
                 and b["status"] == "draft"
             ]
-            linked = linked_decisions(store, doc_id, text)
+            linked = [
+                archive.mark(d, d["id"]) for d in linked_decisions(store, doc_id, text)
+            ]
+            published_batches = batch_views(store, [doc_id], seq)
             with service.view(project_id) as view:
                 rendered = render_discussion(text, view, store)
                 markup = TopicMarkup(view)
@@ -1353,6 +2835,10 @@ def router_for(service):
                     ),
                     "annotations": anns,
                     "activeDraftBatch": batches[0] if batches else None,
+                    # The options of the publish dialog, in order, and the
+                    # published batches of this version with their state.
+                    "batchActions": dialog_actions(store),
+                    "batches": published_batches,
                     "carriedOpen": carried,
                     # Decisions whose link names this document: shown and
                     # answered at the section the link names.
@@ -1383,22 +2869,23 @@ def router_for(service):
 
     async def mutate(request, project_id, action, ident):
         service.authorize_write(request)
+        # 5.6: an adopted project's old map, decision, main, review and
+        # confirmation writes are retired; the read endpoints keep working.
+        from expnote.research import methodology_adopt as adopt
+
+        adopt.refuse_endpoint(project_id, action)
         try:
             body = await request.json()
         except (ValueError, UnicodeError):
             raise _bad_value("expected JSON object") from None
         if not isinstance(body, dict):
             raise _bad_value("expected JSON object")
+        # A retired write that depends on the body (an approval sent as a
+        # topic comment) is refused once the body is read.
+        adopt.refuse_page_write(project_id, action, body)
 
         if action in {"drafts", "publish"}:
-            with AnnotationStore.open(project_id) as source:
-                doc_id = (
-                    ident
-                    if action == "drafts"
-                    else source.get("review_batches", ident)["doc_id"]
-                )
-                doc = source.get("discussion_docs", doc_id)
-                discussions.ingest_drift(open_project(project_id), [doc["topic_id"]])
+            discussions.prepare_store(open_project(project_id))
 
         def change(store, context, decisions=None):
             if action in {"map-comment", "map-rule"}:
@@ -1533,9 +3020,7 @@ def router_for(service):
                 )
                 return {"decision": row}
             if action == "round-close":
-                return discussions.close_round(
-                    store, ident, body.get("note", ""), closed_by="user-ui"
-                )
+                return page_round_close(store, ident, body)
             if action == "promote":
                 topic, round_text = ident
                 if not str(round_text).isdigit():
@@ -1665,26 +3150,53 @@ def router_for(service):
                 from expnote.research import glossary
 
                 if action != "glossary-agree":
-                    return {
-                        "term": glossary.retire(
-                            store,
-                            ident,
-                            expected_version=body.get("expectedVersion"),
-                            reason=body.get("reason"),
-                            status="proposed"
-                            if action == "glossary-reject"
-                            else "agreed",
-                        )
-                    }
-                return {
-                    "term": glossary.agree(
-                        store,
-                        ident,
-                        expected_version=body.get("expectedVersion"),
-                        term=body.get("term"),
-                        definition=body.get("definition"),
-                        aliases=body.get("aliases"),
+                    return topic_term_close(
+                        store, ident, body, action.removeprefix("glossary-")
                     )
+                from expnote.research import methodology_store as ms
+
+                # As on the methodology page: the card's `shown` is required,
+                # and a stale card is PAGE_STALE, nothing written.
+                sent = _sent_shown(body)
+                before = ms._term(store, ident)
+                check_shown(sent, _term_shown(before), ident)
+                # Only what differs from the term as shown is the user's
+                # typing; a changed definition is the quote, so a sentence
+                # (words) is not taken with it.
+                definition, fields = _typed_term_fields(before, body)
+                typed = typed_words(body)
+                if definition is not None and typed is not None:
+                    raise _page_error(
+                        "USAGE_BAD_OPTION",
+                        "the definition typed is stored as the user's words; a "
+                        "separate sentence (words) is not taken with it",
+                        "send the definition alone",
+                        2,
+                    )
+                # Only a changed definition or alias list is passed on, so an
+                # unchanged one is not rewritten.
+                aliases_typed = any(f["label"] == "aliases" for f in fields)
+                definition_sent = body.get("definition")
+                agreed = glossary.agree(
+                    store,
+                    ident,
+                    expected_version=before["version"],
+                    term=body.get("term"),
+                    definition=definition_sent if definition is not None else None,
+                    aliases=body.get("aliases") if aliases_typed else None,
+                )
+                # The click is the user's act: its words point from the term;
+                # the definition typed is stored as typed.
+                edited = definition is not None or bool(fields)
+                return {
+                    "term": agreed,
+                    "words": record_term_click(
+                        store,
+                        before,
+                        "edit-agree" if edited else "agree",
+                        definition if definition is not None else typed,
+                        fields,
+                    ),
                 }
             if action == "decision-answer":
                 from expnote.research import discuss_records as records
@@ -1862,9 +3374,31 @@ def router_for(service):
                     "batch": store.get("review_batches", batch["batch_id"]),
                 }
             if action == "publish":
+                # The option picked in the publish dialog is required; the
+                # whole write rolls back without one.
+                if body.get("instruction") is not None and not isinstance(
+                    body["instruction"], str
+                ):
+                    raise _bad_value("instruction must be text")
+                shown = body.get("shownActions")
+                if shown is not None and (
+                    not isinstance(shown, list)
+                    or not all(
+                        isinstance(o, dict)
+                        and isinstance(o.get("key"), str)
+                        and isinstance(o.get("label"), str)
+                        and isinstance(o.get("needsText"), bool)
+                        for o in shown
+                    )
+                ):
+                    raise _bad_value(
+                        "shownActions must be a list of {key, label, needsText}"
+                    )
                 batch = store.get("review_batches", ident)
                 doc = store.get("discussion_docs", batch["doc_id"])
-                text = revision_text(project_id, batch["version_sha256"])
+                text = discussions.doc_text(
+                    store, batch["version_sha256"], project_id
+                )
                 for ann in store.rows("annotations"):
                     if ann["batch_id"] == ident and ann["visibility"] == "draft":
                         anchor = json.loads(ann["anchor_json"])
@@ -1881,8 +3415,21 @@ def router_for(service):
                             "UPDATE annotations SET anchor_json=? WHERE id=?",
                             (json.dumps(anchor, ensure_ascii=False), ann["id"]),
                         )
-                store.publish_batch(ident, expected_version=_expected_version(body))
-                return {"batch": store.get("review_batches", ident)}
+                from expnote.research import methodology_store as ms
+
+                published = ms.publish_batch(
+                    store,
+                    ident,
+                    expected_version=_expected_version(body),
+                    action=body.get("action"),
+                    instruction=body.get("instruction"),
+                    shown=shown,
+                )
+                return {
+                    "batch": store.get("review_batches", ident),
+                    "instruction": published["batch"],
+                    "settled": published["settled"],
+                }
             if action == "approve":
                 return store.approve(
                     ident,
@@ -2015,6 +3562,16 @@ def router_for(service):
             )
         except sqlite3.IntegrityError as error:
             discussions.translate_integrity(error)
+        if action == "round-close":
+            # The round close committed; the bundle is written now (11.2). A
+            # missing or unwritable directory is a warning, not a failure.
+            from expnote.research import methodology_export
+
+            exported, export_warnings = methodology_export.after_round_close(
+                project_id
+            )
+            result.data.update(exported)
+            result.warnings.extend(export_warnings)
         export_scopes = set((result.data or {}).pop("_decision_scopes", []))
         if action in {"decide", "map-rule"}:
             export_scopes.add(body.get("scope", "research"))

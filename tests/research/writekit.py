@@ -65,7 +65,7 @@ def make_context(root: Path, quiet: int = 0, project_id: str = "wb") -> WriteCon
     )
 
 
-def audit_records(project_id: str = "off2on") -> list[dict]:
+def audit_records(project_id: str = "mockid") -> list[dict]:
     path = audit_path(WriteContext(project_id, "k", Path("."), 0))
     assert str(path).startswith(str(data_home()))
     if not path.exists():

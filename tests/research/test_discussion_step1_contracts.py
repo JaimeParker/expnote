@@ -19,7 +19,16 @@ from expnote.research.todos import next_steps
 from expnote.research.view import open_view
 from expnote.research.web_routes import create_research_app
 
-P = "/api/research/projects/off2on/discussions"
+P = "/api/research/projects/mockid/discussions"
+M = "/api/research/projects/mockid/methodology"
+
+
+def shown_actions(client, url):
+    """The options the publish dialog shows, as the page script sends them."""
+    return [
+        {"key": a["key"], "label": a["label"], "needsText": a["needsText"]}
+        for a in client.get(url).json()["data"]["batchActions"]
+    ]
 AUTHOR = (
     "\n> Model: test-model\n> Dispatcher: main\n> Date: 2026-12-02\n> Status: draft\n"
 )
@@ -27,7 +36,7 @@ AUTHOR = (
 
 def _setup_web(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "round", "--title", "Round", "--apply")
+    command("topic", "new", "20261207_round", "--title", "Round", "--apply")
     source = tmp_path / "src.md"
     source.write_text("# Doc\n" + AUTHOR + "\n## 1. First\n\nAlpha beta.\n")
     doc = publish_fixture(source, summary=True)["data"]["document"]
@@ -39,14 +48,14 @@ def _setup_web(tmp_path):
 
 def test_p0_1_ack_upto_does_not_swallow_unseen_user_reply(tmp_path):
     client, headers, doc, _ = _setup_web(tmp_path)
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         ann = store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
             body="Initial user note",
             anchor={},
         )
-    first_read = command("read", "--topic", "round")["data"]
+    first_read = command("read", "--topic", "20261207_round")["data"]
     cursor1 = first_read["cursor"]
     assert cursor1 >= 1
     assert [i["id"] for i in first_read["items"]] == [ann["id"]]
@@ -60,8 +69,11 @@ def test_p0_1_ack_upto_does_not_swallow_unseen_user_reply(tmp_path):
     assert res.status_code == 200, res.text
 
     # Ack with the original cursor (even with explicit ID) must NOT swallow reply.
-    command("ack", ann["id"], "--topic", "round", "--upto", str(cursor1), "--apply")
-    second_read = command("read", "--topic", "round")["data"]
+    command(
+        "ack", ann["id"], "--topic", "20261207_round", "--upto", str(cursor1),
+        "--apply",
+    )
+    second_read = command("read", "--topic", "20261207_round")["data"]
     assert [i["id"] for i in second_read["items"]] == [ann["id"]]
     assert second_read["items"][0]["replies"][-1]["body"] == "Follow-up after read"
     assert second_read["cursor"] > cursor1
@@ -94,8 +106,10 @@ def test_p0_1_ack_upto_does_not_swallow_unseen_user_reply(tmp_path):
     assert stale["error"]["code"] == "CONFLICT"
 
     # Cross-topic ack & settle are rejected.
-    command("topic", "new", "other", "--title", "Other", "--apply")
-    cross_ack = command("ack", ann["id"], "--topic", "other", "--apply", code=5)
+    command("topic", "new", "20261207_other", "--title", "Other", "--apply")
+    cross_ack = command(
+        "ack", ann["id"], "--topic", "20261207_other", "--apply", code=5
+    )
     assert cross_ack["error"]["code"] == "CONFLICT"
     yaml_cross = tmp_path / "cross_settle.yaml"
     yaml_cross.write_text(
@@ -104,13 +118,16 @@ def test_p0_1_ack_upto_does_not_swallow_unseen_user_reply(tmp_path):
         encoding="utf-8",
     )
     cross_settle = command(
-        "respond", str(yaml_cross), "--topic", "other", "--apply", code=5
+        "respond", str(yaml_cross), "--topic", "20261207_other", "--apply", code=5
     )
     assert cross_settle["error"]["code"] == "CONFLICT"
 
     # Ack with the new cursor clears the inbox.
-    command("ack", "--topic", "round", "--upto", str(second_read["cursor"]), "--apply")
-    assert command("read", "--topic", "round")["data"]["items"] == []
+    command(
+        "ack", "--topic", "20261207_round", "--upto", str(second_read["cursor"]),
+        "--apply",
+    )
+    assert command("read", "--topic", "20261207_round")["data"]["items"] == []
 
 
 def test_p0_2_draft_privacy_basis_boundary_and_stale_batch_publish(tmp_path):
@@ -130,7 +147,7 @@ def test_p0_2_draft_privacy_basis_boundary_and_stale_batch_publish(tmp_path):
     stale_batch_version = d1["batch"]["version"]
 
     # CLI read must NOT leak draft body text in pendingDrafts.
-    read_out = command("read", "--topic", "round")["data"]
+    read_out = command("read", "--topic", "20261207_round")["data"]
     assert len(read_out["pendingDrafts"]) == 1
     assert "body" not in read_out["pendingDrafts"][0]
     assert "SECRET PRIVATE DRAFT TEXT" not in json.dumps(read_out)
@@ -167,25 +184,36 @@ def test_p0_2_draft_privacy_basis_boundary_and_stale_batch_publish(tmp_path):
     stale_pub = client.post(
         f"{P}/batches/{batch_id}/publish",
         headers=headers,
-        json={"expectedVersion": stale_batch_version},
+        json={
+            "expectedVersion": stale_batch_version,
+            "action": "rewrite",
+            "shownActions": shown_actions(client, f"{P}/docs/{doc['doc_id']}"),
+        },
     )
     assert stale_pub.status_code == 409
 
     fresh_pub = client.post(
         f"{P}/batches/{batch_id}/publish",
         headers=headers,
-        json={"expectedVersion": d2["batch"]["version"]},
+        json={
+            "expectedVersion": d2["batch"]["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, f"{P}/docs/{doc['doc_id']}"),
+        },
     )
     assert fresh_pub.status_code == 200
 
 
 def test_p0_3_light_publish_atomicity_and_from_creates_missing_target(tmp_path):
     registered_vault(tmp_path)
-    context = open_project("off2on")
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
-    topic_dir = document_dir(context.resolved, context.profile, "discuss") / "topic"
+    context = open_project("mockid")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
+    topic_dir = (
+        document_dir(context.resolved, context.profile, "discuss")
+        / "20261207_topic"
+    )
 
-    # Publish <missing-path> --from <source> creates the missing file on disk.
+    # Publish <missing-path> --from <source> creates the document; no file.
     src = tmp_path / "src_summary.md"
     src.write_text("# S1\n" + AUTHOR + "\nBody 1.\n", encoding="utf-8")
     target_summary = topic_dir / "01_summary.md"
@@ -196,14 +224,22 @@ def test_p0_3_light_publish_atomicity_and_from_creates_missing_target(tmp_path):
         "--from",
         str(src),
         "--topic",
-        "topic",
+        "20261207_topic",
         "--apply",
     )
     assert out["ok"] is True
-    assert target_summary.read_bytes() == src.read_bytes()
+    assert not target_summary.exists()
+    first = out["data"]["documents"][0]
 
-    # Multi-file invocation: tracked rewrite + conflicting second summary must leave
-    # the first file's disk bytes untouched when SQLite rolls back.
+    def current_text():
+        with AnnotationStore.open_for_preview("mockid") as store:
+            doc = store.get("discussion_docs", first["doc_id"])
+            return discussions.doc_text(store, doc["current_sha256"], "mockid")
+
+    assert current_text() == src.read_text()
+
+    # Multi-file invocation: tracked rewrite + conflicting second summary must
+    # leave the first document's text untouched when SQLite rolls back.
     src_v2 = tmp_path / "src_v2.md"
     src_v2.write_text("# S1 v2\n" + AUTHOR + "\nUpdated.\n", encoding="utf-8")
     second_summary = topic_dir / "02_second_summary.md"
@@ -215,19 +251,20 @@ def test_p0_3_light_publish_atomicity_and_from_creates_missing_target(tmp_path):
         "--from",
         str(src_v2),
         "--topic",
-        "topic",
+        "20261207_topic",
         "--apply",
         code=5,
     )
     assert failed["error"]["code"] == "CONFLICT"
-    assert target_summary.read_bytes() == src.read_bytes()
+    assert current_text() == src.read_text()
+    assert not target_summary.exists()
 
 
 def test_p0_4_gui_decide_prevalidates_and_respond_survives_audit_error(
     tmp_path, monkeypatch
 ):
     client, headers, doc, _ = _setup_web(tmp_path)
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         ann = store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
@@ -251,7 +288,7 @@ def test_p0_4_gui_decide_prevalidates_and_respond_survives_audit_error(
         },
     )
     assert resp.status_code == 409
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         assert decisions.rows() == []
 
     # Injected audit write failure after commit must not cause split-brain rollback.
@@ -279,73 +316,78 @@ def test_p0_4_gui_decide_prevalidates_and_respond_survives_audit_error(
     )
     assert res["ok"] is True
     assert any(w["code"] == "AUDIT_FAILED" for w in res["warnings"])
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         assert len(decisions.rows()) == 1
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert len(store.rows("map_rulings")) == 1
 
 
-def test_p1_1_and_p1_2_external_edit_versions_trailing_blank_and_feedback(tmp_path):
+def import_comments(doc_id, path):
+    return command(
+        "doc", "import-comments", doc_id, "--from", str(path), "--agent", "m",
+        "--apply",
+    )["data"]  # fmt: skip
+
+
+def test_p1_1_and_p1_2_file_edits_create_nothing_and_comments_carry(tmp_path):
     client, _, doc, _ = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
     path = file_path(context.resolved, doc["file_key"])
     original = path.read_text(encoding="utf-8")
 
-    # Trailing blank line must not trigger IntegrityError.
+    def counts():
+        with AnnotationStore.open_for_preview("mockid") as store:
+            return len(store.rows("doc_versions")), len(store.rows("annotations"))
+
+    before = counts()
+    # Edits of the file on disk, a trailing blank line or an inline insertion,
+    # create no version and no item.
     path.write_text(original + "\n\n", encoding="utf-8")
-    assert discussions.ingest_drift(context) == []
-
-    # First direct inline insertion -> new external snapshot.
-    v1_text = path.read_text(encoding="utf-8")
+    discussions.prepare_store(context)
     path.write_text(
-        v1_text.replace("Alpha beta.", "Alpha [note 1] beta."), encoding="utf-8"
+        original.replace("Alpha beta.", "Alpha [note 1] beta."), encoding="utf-8"
     )
-    first_ingested = discussions.ingest_drift(context)
-    assert len(first_ingested) == 1
-    assert first_ingested[0]["version_seq"] > 1
-    assert "insertAt" in json.loads(first_ingested[0]["anchor_json"])
+    command("read", "--topic", "20261207_round")
+    assert client.get(f"{P}/docs/{doc['doc_id']}").status_code == 200
+    assert counts() == before
 
-    # Second consecutive direct edit -> next snapshot.
+    # The unmarked insertion is not imported; a marked comment is, on the
+    # current version.
+    unmarked = import_comments(doc["doc_id"], path)
+    assert unmarked["imported"] == [] and unmarked["ignoredChanges"] == 1
     path.write_text(
         path.read_text(encoding="utf-8") + "\nby user: second direct note\n",
         encoding="utf-8",
     )
-    second_ingested = discussions.ingest_drift(context)
-    assert len(second_ingested) == 1
-    assert second_ingested[0]["version_seq"] > first_ingested[0]["version_seq"]
+    (ann_id,) = import_comments(doc["doc_id"], path)["imported"]
+    assert counts() == (before[0], before[1] + 1)
 
-    # Both open external edits remain visible on canonical v1 carriedOpen, and read
-    # preserves insertAt + distinct edited/base versions.
     doc_payload = client.get(f"{P}/docs/{doc['doc_id']}").json()["data"]
-    carried_ids = {a["id"] for a in doc_payload["carriedOpen"]}
-    assert {first_ingested[0]["id"], second_ingested[0]["id"]} <= carried_ids
+    assert ann_id in {a["id"] for a in doc_payload["annotations"]}
 
-    read_items = command("read", "--topic", "round")["data"]["items"]
+    read_items = command("read", "--topic", "20261207_round")["data"]["items"]
     by_id = {i["id"]: i for i in read_items}
-    assert "insertAt" in by_id[first_ingested[0]["id"]]["anchor"]
-    assert (
-        by_id[first_ingested[0]["id"]]["doc"]["versionSeq"]
-        != by_id[first_ingested[0]["id"]]["doc"]["baseVersionSeq"]
-    )
+    assert by_id[ann_id]["attribution"] == "marked"
+    assert by_id[ann_id]["doc"]["versionSeq"] == by_id[ann_id]["doc"]["baseVersionSeq"]
 
     feedback_md = (
         document_dir(context.resolved, context.profile, "discuss")
         / "_expnote/FEEDBACK.md"
     ).read_text(encoding="utf-8")
-    assert "## Feedback: round" in feedback_md
+    assert "## Feedback: 20261207_round" in feedback_md
     assert "second direct note" in feedback_md
 
 
 def test_p1_3_unified_awaiting_and_dismissed_does_not_block_rewrite(tmp_path):
     client, headers, doc, source = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
     # Agent asks a question: awaiting must be "user" everywhere (not in agent inbox).
     respond_fixture(
         tmp_path,
         {"questions": [{"at": "01 §1", "exact": "Alpha", "body": "Please confirm?"}]},
     )
-    assert command("read", "--topic", "round")["data"]["items"] == []
-    all_items = command("read", "--topic", "round", "--all")["data"]["items"]
+    assert command("read", "--topic", "20261207_round")["data"]["items"] == []
+    all_items = command("read", "--topic", "20261207_round", "--all")["data"]["items"]
     assert all_items[0]["awaiting"] == "user"
     with open_view(context=context) as view:
         agent_todos, _ = next_steps(view, owner="agent")
@@ -353,30 +395,33 @@ def test_p1_3_unified_awaiting_and_dismissed_does_not_block_rewrite(tmp_path):
     assert not any(t["kind"] == "discussion" for t in agent_todos["steps"])
     assert any(t["kind"] == "discussion" for t in user_todos["steps"])
 
-    # External edit dismissed by user leaves agent inbox and does not block rewrite.
+    # An imported comment dismissed by the user leaves the agent inbox and
+    # does not block a rewrite.
     doc_path = file_path(context.resolved, doc["file_key"])
-    doc_path.write_text(
-        doc_path.read_text(encoding="utf-8") + "\naccidental edit\n", encoding="utf-8"
+    copy = tmp_path / "copy.md"
+    copy.write_text(
+        doc_path.read_text(encoding="utf-8") + "\nby user: accidental note\n",
+        encoding="utf-8",
     )
-    ingested = discussions.ingest_drift(context)
-    assert len(ingested) == 1
+    (ingested,) = import_comments(doc["doc_id"], copy)["imported"]
     dismiss = client.post(
-        f"{P}/annotations/{ingested[0]['id']}/status",
+        f"{P}/annotations/{ingested}/status",
         headers=headers,
         json={"expectedVersion": 1, "status": "dismissed"},
     )
     assert dismiss.status_code == 200
-    assert command("read", "--topic", "round")["data"]["items"] == []
+    assert command("read", "--topic", "20261207_round")["data"]["items"] == []
     source.write_text("# Doc v2\n" + AUTHOR + "\n## 1. First\n\nRewritten.\n")
     rewrote = command(
-        "publish", str(doc_path), "--from", str(source), "--topic", "round", "--apply"
+        "publish", str(doc_path), "--from", str(source), "--topic", "20261207_round",
+        "--apply",
     )
     assert rewrote["ok"] is True
 
 
 def test_p1_4_prefix_disambiguation_find_versions_and_topic_ann_render(tmp_path):
     client, headers, doc, _ = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
 
     # Prefix disambiguation in source_locate.
     text = "# Title\n\nFirst foo bar.\n\nSecond foo bar.\n"
@@ -385,18 +430,23 @@ def test_p1_4_prefix_disambiguation_find_versions_and_topic_ann_render(tmp_path)
 
     # Topic-level annotation [[ANN-...]] renders cleanly without TypeError.
     created = client.post(
-        f"{P}/topics/round/comments",
+        f"{P}/topics/20261207_round/comments",
         headers=headers,
         json={"body": "Topic level note", "kind": "comment"},
     ).json()["data"]["annotation"]
-    with open_view(context=context) as view, AnnotationStore.open("off2on") as store:
+    with open_view(context=context) as view, AnnotationStore.open("mockid") as store:
         html = render_discussion(f"See [[{created['id']}]].", view, store)
-    assert f"discuss/round#{created['id']}" in html
+    # A topic-level annotation links to its record page, which opens.
+    assert f'href="#/p/mockid/m/{created["id"]}"' in html
+    shown = client.get(f"{M}/records/{created['id']}")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["data"]["record"]["id"] == created["id"]
+    assert shown.json()["data"]["record"]["kind"] == "annotation"
 
     # Find returns versionSeq, docId, and typed destination.
-    hits = client.get(f"{P}/topics/round/find?q=Alpha&versions=1").json()["data"][
-        "hits"
-    ]
+    hits = client.get(
+        f"{P}/topics/20261207_round/find?q=Alpha&versions=1"
+    ).json()["data"]["hits"]
     assert hits and hits[0]["docId"] == doc["doc_id"]
     assert hits[0]["versionSeq"] == 1
     assert hits[0]["destination"]["kind"] == "document"
@@ -422,13 +472,13 @@ def test_p1_5_correction_suspends_ruling_transition_supersedes_and_confirm_all_g
             ],
         },
     )
-    detail = client.get(f"{P}/topics/round").json()["data"]
+    detail = client.get(f"{P}/topics/20261207_round").json()["data"]
     assert len(detail["rulings"]) == 1
     assert detail["map"]["nodes"][0]["status"] == "ruled"
 
     # Stale expectedTargets in confirm-all must fail with 409.
     stale_all = client.post(
-        f"{P}/topics/round/confirm-all",
+        f"{P}/topics/20261207_round/confirm-all",
         headers=headers,
         json={"expectedTargets": ["ANN-0001"]},
     )
@@ -449,7 +499,7 @@ def test_p1_5_correction_suspends_ruling_transition_supersedes_and_confirm_all_g
         },
     )
     assert corr.status_code == 200, corr.text
-    after = client.get(f"{P}/topics/round").json()["data"]
+    after = client.get(f"{P}/topics/20261207_round").json()["data"]
     assert len(after["rulings"]) == 1
     assert after["rulings"][0]["decided"] == "Wait for ablation first"
     assert after["rulings"][0]["confirmed_by"] == "user"
@@ -457,7 +507,7 @@ def test_p1_5_correction_suspends_ruling_transition_supersedes_and_confirm_all_g
     assert after["map"]["nodes"][0]["status"] == "open"
 
     # Confirming a proposed successor via transition supersedes its predecessor.
-    with DecisionStore.open("off2on") as ds, ds.transaction():
+    with DecisionStore.open("mockid") as ds, ds.transaction():
         d2 = ds.get(2)
         d3 = ds.insert(
             dict(
@@ -469,7 +519,7 @@ def test_p1_5_correction_suspends_ruling_transition_supersedes_and_confirm_all_g
                 decided="Use B instead",
                 reason="Better",
                 plans=[],
-                targets=["topic:round"],
+                targets=["topic:20261207_round"],
                 supersedes=[2],
                 source="cli",
                 scope="research",
@@ -494,10 +544,14 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
     client, headers, doc, _ = _setup_web(tmp_path)
     # Close open round via GUI, then second close must return 409 (no phantom round).
     r1 = client.post(
-        f"{P}/topics/round/rounds/close", headers=headers, json={"note": "done"}
+        f"{P}/topics/20261207_round/rounds/close",
+        headers=headers,
+        json={"round": 1, "note": "done"},
     )
     assert r1.status_code == 200, r1.text
-    r2 = client.post(f"{P}/topics/round/rounds/close", headers=headers, json={})
+    r2 = client.post(
+        f"{P}/topics/20261207_round/rounds/close", headers=headers, json={"round": 1}
+    )
     assert r2.status_code == 409
 
     # Map cycles rejected; supersedes edge sets statusReason & updated_round.
@@ -509,7 +563,7 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
         "  - link: [b, supersedes, a]\n",
         encoding="utf-8",
     )
-    command("respond", str(yaml_path), "--topic", "round", "--apply")
+    command("respond", str(yaml_path), "--topic", "20261207_round", "--apply")
 
     # Cycle: setting a's parent to b must fail.
     cyc = respond_fixture(
@@ -517,7 +571,7 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
     )
     assert cyc["error"]["code"] == "CONFLICT"
 
-    map_data = client.get(f"{P}/topics/round/map").json()["data"]
+    map_data = client.get(f"{P}/topics/20261207_round/map").json()["data"]
     n1 = next(n for n in map_data["nodes"] if n["node_id"] == "N1")
     assert n1["status"] == "superseded"
     assert n1["statusReason"] == "superseded by N2"
@@ -527,7 +581,7 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
     from expnote.research.annotation_store import SCHEMA_V1_SQL
     from expnote.research.workflow import persist_revision
 
-    real_sha = persist_revision("off2on", b"# Legacy V1 Doc\n\nLegacy needle.\n")
+    real_sha = persist_revision("mockid", b"# Legacy V1 Doc\n\nLegacy needle.\n")
     v1_path = tmp_path / "v1_annotations.sqlite"
     conn = sqlite3.connect(v1_path, isolation_level=None)
     conn.executescript(SCHEMA_V1_SQL)
@@ -576,12 +630,12 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
     assert listed["data"]["rounds"][0]["topic_id"] == "t1"
     found = client.get(f"{P}/topics/t1/find?q=Legacy").json()
     assert found["ok"] is True and found["data"]["hits"]
-    with AnnotationStore.open_for_preview("off2on") as preview:
+    with AnnotationStore.open_for_preview("mockid") as preview:
         assert preview.meta_get("schema_version") == "1"
 
     # Real open migrates colliding 01_ prefixes and preserves approval provenance
     # without turning agent summary into user authorization.
-    with AnnotationStore.open("off2on") as migrated:
+    with AnnotationStore.open("mockid") as migrated:
         seqs = sorted(d["seq"] for d in migrated.rows("discussion_docs"))
         assert seqs == [1, 2]
         approval = migrated.rows("annotations")[0]
@@ -591,7 +645,7 @@ def test_p1_6_p1_7_p1_8_round_close_map_cycles_superseded_reason_and_v1_migratio
         assert approval["round_no"] == 1
 
 
-def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
+def test_codex_review_regressions_two_store_trigger_and_repeated_edits(
     tmp_path, monkeypatch
 ):
     import pytest
@@ -599,25 +653,26 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
     from expnote.research.annotation_store import atomic_two_store
 
     client, headers, doc, source = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
 
-    # 1. Repeated external edits A -> B -> A -> B must capture both B edits and bind
-    # second B's baseVersionSeq to the preceding A snapshot (v3), not canonical v1.
+    # 1. Repeated edits of the file A -> B -> A -> B create no version; the
+    # comment in B, imported twice, is one item on the current version (v1).
     doc_path = file_path(context.resolved, doc["file_key"])
     text_a = doc_path.read_text(encoding="utf-8")
     text_b = text_a + "\nby user: repeated note\n"
-    doc_path.write_text(text_b, encoding="utf-8")
-    b1 = discussions.ingest_drift(context)
-    assert len(b1) == 1 and b1[0]["version_seq"] == 2
-    doc_path.write_text(text_a, encoding="utf-8")
-    discussions.ingest_drift(context)  # v3 (A)
-    doc_path.write_text(text_b, encoding="utf-8")
-    b2 = discussions.ingest_drift(context)
-    assert len(b2) == 1 and b2[0]["version_seq"] == 4
-    assert json.loads(b2[0]["anchor_json"])["baseVersionSeq"] == 3
+    for text in (text_b, text_a, text_b):
+        doc_path.write_text(text, encoding="utf-8")
+        discussions.prepare_store(context)
+    (first,) = import_comments(doc["doc_id"], doc_path)["imported"]
+    assert import_comments(doc["doc_id"], doc_path)["imported"] == []
+    with AnnotationStore.open("mockid") as store:
+        assert len(store.rows("doc_versions")) == 1
+        b1 = [store.get("annotations", first)]
+    assert b1[0]["version_seq"] == 1
+    assert json.loads(b1[0]["anchor_json"])["baseVersionSeq"] == 1
 
     # 2. Basis trigger fires even when updating status_by / status_basis alone.
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         store.status(
             b1[0]["id"], expected_version=1, status="settled", status_by="user"
         )
@@ -629,8 +684,10 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
             )
 
     # 3. Re-confirming a corrected relay returns 409 CONFLICT.
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        relayed = discussions.relay_item(store, "round", "main", "Original quote")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        relayed = discussions.relay_item(
+            store, "20261207_round", "main", "Original quote"
+        )
     c1 = client.post(
         f"{P}/confirmations",
         headers=headers,
@@ -651,8 +708,8 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
     # 4. atomic_two_store rolls back BOTH stores when decisions COMMIT fails
     #    after store has already committed (via SQLite COMMIT authorizer denial).
     with (
-        AnnotationStore.open("off2on") as store,
-        DecisionStore.open("off2on") as decisions,
+        AnnotationStore.open("mockid") as store,
+        DecisionStore.open("mockid") as decisions,
     ):
         before_ann = len(store.rows("annotations"))
         before_dec = len(decisions.rows())
@@ -666,7 +723,9 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
         try:
             with pytest.raises(sqlite3.DatabaseError):
                 with atomic_two_store(store, decisions):
-                    discussions.relay_item(store, "round", "main", "Must roll back")
+                    discussions.relay_item(
+                        store, "20261207_round", "main", "Must roll back"
+                    )
                     decisions.insert(
                         dict(
                             number=1,
@@ -677,7 +736,7 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
                             decided="Yes",
                             reason="Because",
                             plans=[],
-                            targets=["topic:round"],
+                            targets=["topic:20261207_round"],
                             supersedes=[],
                             source="cli",
                             scope="research",
@@ -691,14 +750,19 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
         assert len(decisions.rows()) == before_dec
 
     # 5. Round-close returns persisted incremented version.
-    closed = client.post(f"{P}/topics/round/rounds/close", headers=headers, json={})
+    closed = client.post(
+        f"{P}/topics/20261207_round/rounds/close", headers=headers, json={"round": 1}
+    )
     assert closed.status_code == 200
     assert closed.json()["data"]["round"]["version"] == 2
 
-    # 6. publish_paths rolls back disk file if _apply_one fails after file write.
+    # 6. publish_paths writes no file and appends no audit line of its own.
     import expnote.research.writeback as wb
 
-    topic_dir = document_dir(context.resolved, context.profile, "discuss") / "round"
+    topic_dir = (
+        document_dir(context.resolved, context.profile, "discuss")
+        / "20261207_round"
+    )
     new_src = tmp_path / "new_v.md"
     new_src.write_text("# S\n" + AUTHOR + "\nNew body.\n", encoding="utf-8")
     new_target = topic_dir / "09_rollback.md"
@@ -707,11 +771,10 @@ def test_codex_review_regressions_two_store_trigger_and_repeated_drift(
         raise OSError("audit write failed after replace")
 
     monkeypatch.setattr(wb, "_append_audit", fail_audit)
-    with pytest.raises(OSError, match="audit write failed"):
-        with AnnotationStore.open("off2on") as store, store.transaction():
-            discussions.publish_paths(
-                store, context, "round", [str(new_target)], source=str(new_src)
-            )
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        discussions.publish_paths(
+            store, context, "20261207_round", [str(new_target)], source=str(new_src)
+        )
     assert not new_target.exists()
 
 
@@ -728,42 +791,49 @@ def test_pass3_codex_blockers_and_important_contracts(tmp_path, monkeypatch):
     import pytest
     from writekit import invoke
 
-    from expnote.research import annotation_export, discuss_cli, writeback
+    from expnote.research import annotation_export, discuss_cli
     from expnote.research.decision_store import DecisionStore
     from expnote.research.errors import ResearchError
 
     client, headers, doc, _source = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
     _summary = file_path(context.resolved, doc["file_key"])
-    topic_dir = document_dir(context.resolved, context.profile, "discuss") / "round"
+    topic_dir = (
+        document_dir(context.resolved, context.profile, "discuss")
+        / "20261207_round"
+    )
 
-    # 1. Blocker 1: CAS_MISMATCH / TARGET_EXISTS never clobbers concurrent user file.
+    # 1. Blocker 1: publishing never writes a file, so a user file that
+    # appears at a new document's path is left as it is.
     concurrent_path = topic_dir / "reports" / "09_concurrent.md"
     concurrent_path.parent.mkdir(parents=True, exist_ok=True)
     src_path = tmp_path / "src_09.md"
     src_path.write_text("# S\n" + AUTHOR + "\nAgent draft.\n", encoding="utf-8")
-    real_apply = writeback._apply_one
 
-    def simulate_race(ctx, change, **kwargs):
-        if change.path == concurrent_path and change.create:
-            concurrent_path.write_text("USER CONCURRENT FILE", encoding="utf-8")
-        return real_apply(ctx, change, **kwargs)
+    real_apply = discussions._apply_one
 
-    monkeypatch.setattr(discussions, "_apply_one", simulate_race)
-    with pytest.raises(ResearchError) as exc:
-        with AnnotationStore.open("off2on") as store, store.transaction():
-            discussions.publish_paths(
-                store, context, "round", [str(concurrent_path)], source=str(src_path)
-            )
-    assert exc.value.code == "TARGET_EXISTS"
+    def no_file_write(*_args, **_kwargs):
+        raise AssertionError("publish wrote a file")
+
+    monkeypatch.setattr(discussions, "_apply_one", no_file_write)
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        discussions.publish_paths(
+            store,
+            context,
+            "20261207_round",
+            [str(concurrent_path)],
+            source=str(src_path),
+        )
+    concurrent_path.write_text("USER CONCURRENT FILE", encoding="utf-8")
+    discussions.prepare_store(context)
     assert concurrent_path.read_text(encoding="utf-8") == "USER CONCURRENT FILE"
     concurrent_path.unlink()
     monkeypatch.setattr(discussions, "_apply_one", real_apply)
 
     # 2. Blocker 2: settle freshness, ack='upto' without cursor, and gapped since_round.
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        a1 = discussions.relay_item(store, "round", "main", "r1 feedback")
-        basis = discussions.relay_item(store, "round", "main", "ok close it")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        a1 = discussions.relay_item(store, "20261207_round", "main", "r1 feedback")
+        basis = discussions.relay_item(store, "20261207_round", "main", "ok close it")
         a1_row = store.get("annotations", a1["id"])
         cursor1 = a1_row["user_rev"]
         store.reply(
@@ -782,8 +852,9 @@ def test_pass3_codex_blockers_and_important_contracts(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     res_settle = invoke(
-        "discuss", "respond", str(stale_settle), "--topic", "round", "--apply", "--json"
-    )
+        "discuss", "respond", str(stale_settle), "--topic", "20261207_round",
+        "--apply", "--json",
+    )  # fmt: skip
     assert res_settle.exit_code != 0
     assert json.loads(res_settle.stdout)["error"]["code"] == "CONFLICT"
 
@@ -791,24 +862,27 @@ def test_pass3_codex_blockers_and_important_contracts(tmp_path, monkeypatch):
     no_cursor = tmp_path / "no_cursor.yaml"
     no_cursor.write_text("ack: upto\n", encoding="utf-8")
     res_nc = invoke(
-        "discuss", "respond", str(no_cursor), "--topic", "round", "--apply", "--json"
-    )
+        "discuss", "respond", str(no_cursor), "--topic", "20261207_round",
+        "--apply", "--json",
+    )  # fmt: skip
     assert res_nc.exit_code == 2
     assert json.loads(res_nc.stdout)["error"]["code"] == "USAGE_BAD_OPTION"
 
     # 2c. read --since-round 2 omits unread round-1 items -> cursor must be None.
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        discussions.close_round(store, "round", "done r1")
-        discussions.open_round(store, "round", "terminal")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        discussions.close_round(store, "20261207_round", "done r1")
+        discussions.open_round(store, "20261207_round", "terminal")
     r2_resp = client.post(
-        f"{P}/topics/round/comments",
+        f"{P}/topics/20261207_round/comments",
         headers=headers,
         json={"body": "r2 user comment", "kind": "comment"},
     )
     assert r2_resp.status_code == 200
     r2_ann = r2_resp.json()["data"]["annotation"]
-    with AnnotationStore.open("off2on") as store:
-        r2_read = discussions.read_items(store, context, "round", "main", since_round=2)
+    with AnnotationStore.open("mockid") as store:
+        r2_read = discussions.read_items(
+            store, context, "20261207_round", "main", since_round=2
+        )
     assert any(it["id"] == r2_ann["id"] for it in r2_read["items"])
     assert r2_read["cursor"] is None
 
@@ -833,48 +907,50 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
             return getattr(self._real, name)
     dec.conn = CrashConn(dec.conn)
     with atomic_two_store(store, dec):
-        discussions.relay_item(store, "round", "main", "should be rolled back on crash")
+        discussions.relay_item(
+            store, "20261207_round", "main", "should be rolled back on crash"
+        )
         n = dec.max_number() + 1
         dec.insert(
             dict(
                 number=n, id=f"D-{n:03d}", title="Crash", date="2026-12-02",
                 layer="methodology", decided="Crash", reason="r", plans=[],
-                targets=["topic:round"], supersedes=[], source="cli",
+                targets=["topic:20261207_round"], supersedes=[], source="cli",
                 scope="research", status="proposed",
             ),
             actor="cli",
         )
 """
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         ann_count_before = len(store.rows("annotations"))
-    with DecisionStore.open("off2on") as dec:
+    with DecisionStore.open("mockid") as dec:
         dec_count_before = len(dec.rows())
     proc = subprocess.run(
-        [sys.executable, "-c", crash_script, "off2on"],
+        [sys.executable, "-c", crash_script, "mockid"],
         env=dict(os.environ),
         check=False,
     )
     assert proc.returncode == 99
     # Reopening either store automatically rolls back the committed annotation!
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert len(store.rows("annotations")) == ann_count_before
-    with DecisionStore.open("off2on") as dec:
+    with DecisionStore.open("mockid") as dec:
         assert len(dec.rows()) == dec_count_before
 
     # 4. Important 1: confirm-all requires expectedTargets list.
     bad_all = client.post(
-        f"{P}/topics/round/confirm-all", headers=headers, json={}
+        f"{P}/topics/20261207_round/confirm-all", headers=headers, json={}
     )
     assert bad_all.status_code == 422
 
     # 5. Important 2: superseded ruling not in unconfirmed & cannot be corrected.
-    with DecisionStore.open("off2on") as dec, dec.transaction():
+    with DecisionStore.open("mockid") as dec, dec.transaction():
         d1_no = dec.max_number() + 1
         dec.insert(
             dict(
                 number=d1_no, id=f"D-{d1_no:03d}", title="Old", date="2026-12-02",
                 layer="methodology", decided="Old ruling", reason="r", plans=[],
-                targets=["topic:round"], supersedes=[], source="cli",
+                targets=["topic:20261207_round"], supersedes=[], source="cli",
                 scope="research", domain="methodology", status="confirmed",
                 confirmed_by="agent-for-user",
                 authorization="ANN-0001: ok", confirmed_on="2026-12-02",
@@ -886,14 +962,14 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
             dict(
                 number=d2_no, id=f"D-{d2_no:03d}", title="New", date="2026-12-02",
                 layer="methodology", decided="New ruling", reason="r", plans=[],
-                targets=["topic:round"], supersedes=[d1_no], source="cli",
+                targets=["topic:20261207_round"], supersedes=[d1_no], source="cli",
                 scope="research", domain="methodology", status="confirmed",
                 confirmed_by="agent-for-user",
                 authorization="ANN-0001: ok", confirmed_on="2026-12-02",
             ),
             actor="agent",
         )
-    topic_view = client.get(f"{P}/topics/round").json()["data"]
+    topic_view = client.get(f"{P}/topics/20261207_round").json()["data"]
     unconf_targets = {u["target"] for u in topic_view["unconfirmed"]}
     assert f"decision:research:{d1_no}" not in unconf_targets
     # Recorded without a review flag: in force, shown as relayed, not queued.
@@ -914,11 +990,11 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     assert corr_sup.status_code == 409
 
     # 6. Important 3: restore_rows rejects agent-settled row without valid basis.
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         exported = {t: store.rows(t) for t in annotation_export.TABLES}
     exported["annotations"].append(
         dict(
-            number=999, id="ANN-0999", topic_id="round", doc_id=None,
+            number=999, id="ANN-0999", topic_id="20261207_round", doc_id=None,
             version_seq=None, version_sha256=None, kind="comment", origin="ui",
             author_type="user", author_id="user", status="settled",
             status_by="agent", status_basis=None, visibility="published",
@@ -932,17 +1008,17 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     assert r_exc.value.code == "USER_ONLY"
 
     # 7. Important 4: map-rule rejects nonexistent supersedes predecessor.
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         discussions.map_apply(
             store,
             context,
-            "round",
+            "20261207_round",
             2,
             [{"add": {"kind": "claim", "statement": "Claim 9"}}],
         )
         node_id = store.rows("map_nodes")[-1]["node_id"]
     bad_pred = client.post(
-        f"{P}/topics/round/map/{node_id}/rule",
+        f"{P}/topics/20261207_round/map/{node_id}/rule",
         headers=headers,
         json={
             "effect": "ruled",
@@ -954,19 +1030,23 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     assert bad_pred.status_code == 404
     assert bad_pred.json()["error"]["code"] == "NOT_FOUND"
 
-    # 8. Important 5: external_edit over canonical v1 is NOT superseded & has
-    # populated FEEDBACK.md anchor.
-    _summary.write_text(_summary.read_text(encoding="utf-8") + "\n<!-- note -->\n")
-    discussions.ingest_drift(context, ["round"])
-    with AnnotationStore.open("off2on") as store:
-        r_ext = discussions.read_items(store, context, "round", "main")
-        fb_md = discussions.feedback_markdown(store, "round").decode("utf-8")
+    # 8. Important 5: an imported comment on canonical v1 is NOT superseded &
+    # has a populated FEEDBACK.md anchor.
+    copy = tmp_path / "summary_copy.md"
+    copy.write_text(
+        _summary.read_text(encoding="utf-8") + "\nby user: a note\n", encoding="utf-8"
+    )
+    import_comments(doc["doc_id"], copy)
+    with AnnotationStore.open("mockid") as store:
+        r_ext = discussions.read_items(store, context, "20261207_round", "main")
+        fb_md = discussions.feedback_markdown(store, "20261207_round").decode("utf-8")
     ext_items = [it for it in r_ext["items"] if it["origin"] == "external_edit"]
     assert ext_items and ext_items[-1]["doc"]["superseded"] is False
     assert "01_summary.md lines " in fb_md
     assert "lines :" not in fb_md
 
-    # 9. Minor: outer SQLite COMMIT failure via _write rolls back file + logs rollback.
+    # 9. Minor: an outer SQLite COMMIT failure via _write leaves no document
+    # and no file.
     outer_target = topic_dir / "reports" / "10_outer.md"
     outer_src = tmp_path / "outer.md"
     outer_src.write_text("# Outer\n" + AUTHOR + "\nOuter text.\n", encoding="utf-8")
@@ -997,21 +1077,20 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     )
     with pytest.raises(sqlite3.DatabaseError):
         discuss_cli._write(
-            "off2on",
+            "mockid",
             True,
             lambda s, c: discussions.publish_paths(
-                s, c, "round", [str(outer_target)], source=str(outer_src)
+                s, c, "20261207_round", [str(outer_target)], source=str(outer_src)
             ),
-            ingest=False,
+            prepare=False,
         )
     monkeypatch.setattr(discuss_cli.AnnotationStore, "open", staticmethod(real_open))
     assert not outer_target.exists()
-    audit_lines = writeback.read_audit(writeback.WriteContext.for_project(context))
-    assert any(
-        ev.get("payload", {}).get("command") == "discuss publish"
-        and ev.get("payload", {}).get("op") == "rollback"
-        for ev in audit_lines
-    )
+    with AnnotationStore.open_for_preview("mockid") as store:
+        assert not any(
+            d["file_key"].endswith("10_outer.md")
+            for d in store.rows("discussion_docs")
+        )
 
 
 def test_pass4_codex_final_edge_cases(tmp_path, monkeypatch):
@@ -1032,7 +1111,7 @@ def test_pass4_codex_final_edge_cases(tmp_path, monkeypatch):
     from expnote.research.errors import ResearchError
 
     client, headers, _doc, _source = _setup_web(tmp_path)
-    context = open_project("off2on")
+    context = open_project("mockid")
 
     # 1. Blocker 1: concurrent reader waits for paused writer and never undoes commit.
     ready_file = tmp_path / "writer_paused"
@@ -1056,31 +1135,33 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
             return getattr(self._real, name)
     dec.conn = PauseConn(dec.conn)
     with atomic_two_store(store, dec):
-        discussions.relay_item(store, "round", "main", "must survive concurrent reader")
+        discussions.relay_item(
+            store, "20261207_round", "main", "must survive concurrent reader"
+        )
         n = dec.max_number() + 1
         dec.insert(
             dict(
                 number=n, id=f"D-{n:03d}", title="Live", date="2026-12-02",
                 layer="methodology", decided="Live", reason="r", plans=[],
-                targets=["topic:round"], supersedes=[], source="cli",
+                targets=["topic:20261207_round"], supersedes=[], source="cli",
                 scope="research", status="proposed",
             ),
             actor="cli",
         )
 """
     proc = subprocess.Popen(
-        [sys.executable, "-c", writer_script, "off2on", str(ready_file)],
+        [sys.executable, "-c", writer_script, "mockid", str(ready_file)],
         env=dict(os.environ),
     )
     deadline = time.monotonic() + 5.0
     while not ready_file.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert ready_file.exists()
-    with read_store("off2on") as dec_snap:
+    with read_store("mockid") as dec_snap:
         assert dec_snap is not None
         assert any(r["title"] == "Live" for r in dec_snap.rows())
     assert proc.wait(timeout=5) == 0
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert any(
             a["body"] == "must survive concurrent reader"
             for a in store.rows("annotations")
@@ -1104,11 +1185,11 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
         return real_apply(ctx, change, **kwargs)
 
     monkeypatch.setattr(discussions, "_apply_one", create_during_import)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         plan = discussions.plan_import(store, context, str(imp_src), "imp-topic", "Imp")
     created = []
     with pytest.raises(ResearchError) as imp_exc:
-        with AnnotationStore.open("off2on") as store, store.transaction():
+        with AnnotationStore.open("mockid") as store, store.transaction():
             discussions.apply_import(store, context, plan, created)
     assert imp_exc.value.code == "TARGET_EXISTS"
     assert imp_dest.read_text(encoding="utf-8") == "CONCURRENT USER IMPORT FILE"
@@ -1120,17 +1201,19 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     # 3. Important 3 & 4: settle.expected_rev accepted & checked; self-basis and
     # corrected-relay settlement both restore cleanly.
     c1 = client.post(
-        f"{P}/topics/round/comments",
+        f"{P}/topics/20261207_round/comments",
         headers=headers,
         json={"body": "self-settle me", "kind": "comment"},
     ).json()["data"]["annotation"]
     c2 = client.post(
-        f"{P}/topics/round/comments",
+        f"{P}/topics/20261207_round/comments",
         headers=headers,
         json={"body": "dependent item", "kind": "comment"},
     ).json()["data"]["annotation"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        rel = discussions.relay_item(store, "round", "main", "ok settle dependent")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        rel = discussions.relay_item(
+            store, "20261207_round", "main", "ok settle dependent"
+        )
     # 3a. stale expected_rev on settle must conflict (not USAGE_BAD_OPTION).
     bad_rev = tmp_path / "settle_rev.yaml"
     bad_rev.write_text(
@@ -1139,8 +1222,9 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
         encoding="utf-8",
     )
     res_bad = invoke(
-        "discuss", "respond", str(bad_rev), "--topic", "round", "--apply", "--json"
-    )
+        "discuss", "respond", str(bad_rev), "--topic", "20261207_round",
+        "--apply", "--json",
+    )  # fmt: skip
     assert res_bad.exit_code != 0
     assert json.loads(res_bad.stdout)["error"]["code"] == "CONFLICT"
 
@@ -1155,8 +1239,9 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
         encoding="utf-8",
     )
     res_ok = invoke(
-        "discuss", "respond", str(ok_settle), "--topic", "round", "--apply", "--json"
-    )
+        "discuss", "respond", str(ok_settle), "--topic", "20261207_round",
+        "--apply", "--json",
+    )  # fmt: skip
     assert res_ok.exit_code == 0, res_ok.output
 
     # Correcting the relay reopens c2 so live DB & export stay valid on restore.
@@ -1170,7 +1255,7 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
         },
     )
     assert corr.status_code == 200, corr.text
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.get("annotations", c2["id"])["status"] == "open"
         exported = {t: store.rows(t) for t in annotation_export.TABLES}
     with AnnotationStore.memory() as mem, mem.transaction():
@@ -1181,22 +1266,24 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
 
     # 4. Minor 6: read --all --since-round preserves valid cursor when earlier items
     # are already acked.
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        r1_all = [a["id"] for a in store.inbox("main") if a["topic_id"] == "round"]
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        r1_all = [
+            a["id"] for a in store.inbox("main") if a["topic_id"] == "20261207_round"
+        ]
         store.ack("main", r1_all)
-        discussions.close_round(store, "round", "r1 done")
-        discussions.open_round(store, "round", "terminal")
+        discussions.close_round(store, "20261207_round", "r1 done")
+        discussions.open_round(store, "20261207_round", "terminal")
     r2_c = client.post(
-        f"{P}/topics/round/comments",
+        f"{P}/topics/20261207_round/comments",
         headers=headers,
         json={"body": "round 2 feedback", "kind": "comment"},
     ).json()["data"]["annotation"]
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         r_plain = discussions.read_items(
-            store, context, "round", "main", include_all=False, since_round=2
+            store, context, "20261207_round", "main", include_all=False, since_round=2
         )
         r_all = discussions.read_items(
-            store, context, "round", "main", include_all=True, since_round=2
+            store, context, "20261207_round", "main", include_all=True, since_round=2
         )
     assert r_plain["cursor"] == r2_c["user_rev"]
     assert r_all["cursor"] == r2_c["user_rev"]

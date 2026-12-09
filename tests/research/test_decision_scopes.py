@@ -37,6 +37,11 @@ def test_new_split_project_limits_home_bundles_search_and_todos(tmp_path):
     project.mkdir()
     ok("project", "init", "--project-dir", project, "--layout", "split", "--apply")
     ok("new", "plan", "--id", "PLAN-001", "--title", "Project plan", "--apply")
+    # A new plan is approved only with a methodology link or the user's request.
+    ok(
+        "methodology", "plan", "request", "PLAN-001",
+        "--quote", "Please run this plan.", "--agent", "test-model", "--apply",
+    )  # fmt: skip
     retained = new("research", "shared-token research decision")
     engineering = new("engineering", "shared-token engineering decision")
 
@@ -258,7 +263,7 @@ def test_migration_and_scoped_restore_preserve_history(tmp_path, monkeypatch):
     )["hits"]
     assert [r["entityId"] for r in engineering_hits] == [ident]
     with TestClient(create_research_app()) as client:
-        base = "/api/research/projects/off2on"
+        base = "/api/research/projects/mockid"
         detail = client.get(f"{base}/decisions/{ident}").json()["data"]
         assert "full-running-history" in detail["decision"]["historicalSource"]
         old = client.get(f"{base}/note/Engineering%20archive").json()["data"]
@@ -282,4 +287,4 @@ def test_migration_and_scoped_restore_preserve_history(tmp_path, monkeypatch):
     )
     assert ok("decision", "show", ident)["decision"]["history"] == item["history"]
     assert (project / "ops" / "decisions.jsonl").read_text(encoding="utf-8") == research
-    assert store_path("off2on").is_file()
+    assert store_path("mockid").is_file()

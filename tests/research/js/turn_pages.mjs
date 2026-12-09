@@ -1,7 +1,8 @@
 // The end of an agent turn on the page (TURN_PAYLOAD): the "Latest from the agent" panel at
-// the top of a topic, decision threads and "Ask back", "Mark as handled", and counts that
-// never show the agent's work as the user's. Also with the new fields removed (an older
-// server): the page still renders, without the new pieces.
+// the top of a topic, decision threads and "Ask back". The topic page shows no "needs you"
+// counts, no "Mark as handled" and no tabs: the user's queue is the methodology page's
+// (spec 6.4, 15 A10). Also with the new fields removed (an older server): the page still
+// renders, without the new pieces.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const {installDom}=await import('./dom_shim.mjs');
@@ -18,19 +19,16 @@ globalThis.fetch=async(url,options)=>{
 const settle=()=>new Promise((r)=>setTimeout(r,0));
 
 async function page(payload){
-  const ctx={project:'off2on',arg:payload.data.topic_id,kind:'round',params:new URLSearchParams(),api:async()=>payload};
+  const ctx={project:'mockid',arg:payload.data.topic_id,kind:'round',params:new URLSearchParams(),api:async()=>payload};
   return (await discussionsPage(ctx)).node;
 }
 
 const d=topic.data;
 let node=await page(topic);
 
-// The panel is at the top: the first panel of the page, above the tab bar.
+// The panel is at the top: the first panel of the page.
 const panels=node.byClass('panel');
 assert.ok((panels[0].attrs.class||'').includes('discuss-brief-panel'),'brief panel first');
-const head=node.byClass('discuss-workbench-head')[0];
-const order=head.children.map((c)=>c.attrs.class||'');
-assert.ok(order.findIndex((c)=>c.includes('discuss-brief-panel'))<order.findIndex((c)=>c.includes('discuss-workbench-bar')),`order: ${order}`);
 const brief=panels[0];
 const [latest,older]=d.briefs;
 assert.equal(brief.byClass('discuss-brief')[0].getAttribute('data-brief'),latest.id);
@@ -41,13 +39,9 @@ assert.ok(brief.textContent.includes(latest.model),'author model shown');
 const fold=brief.byClass('discuss-brief-older')[0];
 assert.equal(fold.tagName,'DETAILS');
 assert.ok(fold.textContent.includes(older.id)&&fold.textContent.includes('class="math"'));
-// Needs you: the user's work only; what waits for the agent is shown as the agent's.
-const needs=brief.byClass('discuss-brief-needs')[0];
-assert.equal(needs.getAttribute('data-needs-you'),String(d.needs_you.count));
-for(const id of expect.needs)assert.ok(needs.textContent.includes(id),`needs ${id}`);
-for(const id of expect.waiting)assert.ok(!needs.textContent.includes(id),`not needs ${id}`);
-const waitingLine=brief.byClass('discuss-brief-waiting')[0];
-for(const id of expect.waiting)assert.ok(waitingLine.textContent.includes(id),`waiting ${id}`);
+// No "needs you" or "waiting" counts on the topic page.
+assert.equal(brief.byClass('discuss-brief-needs').length,0);
+assert.equal(brief.byClass('discuss-brief-waiting').length,0);
 
 // The Undecided panel counts the decisions that need the user; the one waiting for the
 // agent is listed apart, with its thread.
@@ -72,40 +66,10 @@ assert.ok(askUrl.endsWith(`/discussions/topics/toy/decisions/${expect.needs[0]}/
 assert.equal(askBody.text,'What does it cost?');
 node=await page(topic);
 
-// "Mark as handled": on the user's own item and on a round's group of them.
-const feedback=node.query((e)=>e.attrs['data-tab']==='feedback')[0];
-const own=d.open_feedback.find((a)=>a.author_type==='user'&&a.awaiting==='agent');
-const button=feedback.query((e)=>e.attrs['data-handle']===own.id)[0];
-assert.ok(button,'Mark as handled on the item');
-button.dispatch('click');
-await settle();
-assert.ok(posts.at(-1)[0].endsWith(`/annotations/${own.id}/handled`));
-assert.deepEqual(posts.at(-1)[1],{handled:true});
-node=await page(topic);
-const round=d.handle_rounds.find((r)=>r.round===2);
-const roundButton=node.query((e)=>e.attrs['data-handle-round']==='2')[0];
-assert.ok(roundButton.textContent.includes(`(${round.waiting.length})`));
-roundButton.dispatch('click');
-await settle();
-assert.ok(posts.at(-1)[0].endsWith('/discussions/topics/toy/handled'));
-assert.deepEqual(posts.at(-1)[1],{round:2,handled:true,expectedIds:round.waiting});
-
-// Tab counts: the user's work only.
-node=await page(topic);
-const tab=(key)=>node.query((e)=>e.attrs['data-tab-btn']===key)[0];
-assert.equal(tab('overview').byClass('count')[0]?.textContent||'0',String(d.needs_you.count));
-const userFeedback=d.open_feedback.filter((a)=>a.awaiting==='user').length;
-assert.equal(tab('feedback').byClass('count')[0]?.textContent||'0',String(userFeedback));
-
-// Handled items are listed apart with Reopen.
-const handledTopic=clone(topic);
-handledTopic.data.handled_feedback=[{...own,handled_at:'2026-12-03T00:00:00+00:00'}];
-node=await page(handledTopic);
-const reopen=node.byClass('discuss-fb-handled')[0].byTag('button')[0];
-assert.equal(reopen.textContent,'Reopen');
-reopen.dispatch('click');
-await settle();
-assert.deepEqual(posts.at(-1)[1],{handled:false});
+// No "Mark as handled", no tabs, no handled list (spec 15 A10).
+assert.equal(node.query((e)=>e.attrs['data-handle']||e.attrs['data-handle-round']).length,0);
+assert.equal(node.query((e)=>e.attrs['data-tab-btn']).length,0);
+assert.equal(node.byClass('discuss-fb-handled').length,0);
 
 // An older server: no briefs, threads or counts; the page renders without the new pieces.
 const old=clone(topic);
@@ -116,14 +80,20 @@ assert.equal(node.byClass('discuss-brief-panel').length,0);
 assert.equal(node.byClass('discuss-decisions-waiting').length,0);
 assert.ok(node.byClass('discuss-undecided-panel').length===1);
 
-// Project home: one line per topic with the latest brief and the "needs you" count.
+// Project home: the user's queue as counts; a server older than the queue sends one line
+// per topic with the latest brief and the "needs you" count.
 const api=async(path)=>{
   const name=path.split('?')[0].split('/').pop();
   assert.ok(home[name],`unexpected request ${path}`);
   return home[name];
 };
-const ctx={project:'off2on',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'off2on',name:'Off2on'}]}};
-const homeNode=(await PAGES.project(ctx)).node;
+const ctx={project:'mockid',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'mockid',name:'Invented Project'}]}};
+let homeNode=(await PAGES.project(ctx)).node;
+assert.equal(homeNode.byClass('method-brief').length,0);
+assert.equal(homeNode.byClass('m-home-queue').length,1);
+const noQueue=clone(home);
+delete noQueue.home.data.methodology.queue;
+homeNode=(await PAGES.project({...ctx,api:async(path)=>noQueue[path.split('?')[0].split('/').pop()]})).node;
 const entry=home.home.data.methodology.topics[0];
 const line=homeNode.byClass('method-brief')[0];
 assert.ok(line.textContent.startsWith('latest from the agent'),line.textContent);
@@ -131,7 +101,7 @@ assert.equal(line.getAttribute('data-needs-you'),String(entry.needsYou));
 assert.ok(line.textContent.includes(`${entry.needsYou} need`));
 assert.ok(homeNode.byClass('method-agent')[0].textContent.includes(`${entry.waitingForAgent} waiting for the agent`));
 // Older server: no line.
-const oldHome=clone(home);
+const oldHome=clone(noQueue);
 for(const t of oldHome.home.data.methodology.topics){delete t.latestBrief;delete t.needsYou;delete t.waitingForAgent;}
 const oldCtx={...ctx,api:async(path)=>oldHome[path.split('?')[0].split('/').pop()]};
 assert.equal((await PAGES.project(oldCtx)).node.byClass('method-brief').length,0);

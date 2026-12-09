@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,18 +21,58 @@ class WorkspaceContext:
     projection_refusal: str | None = None
 
 
+class RealHomeUnderTest(RuntimeError):
+    """Test code resolved a config or data home outside the temporary directory."""
+
+
+def _under_test() -> bool:
+    # The CLI and the web server never import pytest; the test helper modules
+    # set EXPNOTE_TEST_MODE when imported, which covers scripts that call them.
+    return (
+        "pytest" in sys.modules
+        or "_pytest" in sys.modules
+        or "PYTEST_CURRENT_TEST" in os.environ
+        or os.environ.get("EXPNOTE_TEST_MODE") == "1"
+    )
+
+
+def _guard(path: Path) -> Path:
+    """Under test, refuse a default home and any home outside the temp directory.
+
+    The check runs before any file is opened or created.
+    """
+    if not _under_test():
+        return path
+    resolved = path.expanduser().resolve()
+    defaults = (
+        (Path.home() / ".config" / "expnote").resolve(),
+        (Path.home() / ".local" / "share" / "expnote").resolve(),
+    )
+    if any(resolved.is_relative_to(default) for default in defaults):
+        raise RealHomeUnderTest(
+            f"expnote home {resolved} is a default home while running tests; "
+            "point EXPNOTE_CONFIG_HOME and EXPNOTE_DATA_HOME at a temporary directory"
+        )
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    if not resolved.is_relative_to(temp_root):
+        raise RealHomeUnderTest(
+            f"expnote home {resolved} is not under {temp_root} while running tests"
+        )
+    return path
+
+
 def config_home() -> Path:
     base = os.environ.get("EXPNOTE_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")
     if base:
-        return Path(base).expanduser() / "expnote"
-    return Path.home() / ".config" / "expnote"
+        return _guard(Path(base).expanduser() / "expnote")
+    return _guard(Path.home() / ".config" / "expnote")
 
 
 def data_home() -> Path:
     base = os.environ.get("EXPNOTE_DATA_HOME") or os.environ.get("XDG_DATA_HOME")
     if base:
-        return Path(base).expanduser() / "expnote"
-    return Path.home() / ".local" / "share" / "expnote"
+        return _guard(Path(base).expanduser() / "expnote")
+    return _guard(Path.home() / ".local" / "share" / "expnote")
 
 
 def registry_path() -> Path:

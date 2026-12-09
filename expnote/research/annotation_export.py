@@ -3,14 +3,53 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from datetime import datetime, timedelta
 
-from expnote.research.annotation_store import TABLES, AnnotationStore
+from expnote.db import now_iso
+from expnote.research.annotation_store import (
+    INSTRUCTIONS_SINCE,
+    TABLES,
+    AnnotationStore,
+    methodology_rows,
+)
 from expnote.research.decision_export import ExportPlan, sha256_bytes
 from expnote.research.errors import ResearchError
 from expnote.research.writeback import _apply_one, plan_owned_file, write_lock
 
+RESTORE_PARTIAL = {
+    "code": "STORE_RESTORE_PARTIAL",
+    "message": (
+        "this JSONL backup carries the discussion tables only. It does not "
+        "carry the methodology records (rulings, Decisions, Questions, Risks, "
+        "findings, working agreements, links, source references, record "
+        "events), the user's words (`user_words`), batch instructions, plan "
+        "links and exemptions, document texts, or the columns "
+        "`discussion_rounds.close_words` and `glossary_terms.words_id`; none "
+        "of them is restored. A published batch left without an instruction "
+        "stays history and asks for nothing. The export bundle carries all of "
+        "them: restore it into an empty store with `expnote methodology "
+        "restore-export DIR --apply`."
+    ),
+    "remediation": "expnote methodology restore-export DIR --apply",
+}
 
-def export_bytes(store: AnnotationStore, *, round_id=None) -> bytes:
+
+def restore_warnings() -> list[dict]:
+    """The warning `restore-store` reports with every restore of this JSONL."""
+    return [dict(RESTORE_PARTIAL)]
+
+
+def _json_line(row: dict) -> str:
+    """One JSONL line; U+2028/U+2029 escaped so no reader splits a row there."""
+    text = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    text = text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return text + "\n"
+
+
+def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False):
+    """The store's rows as JSONL: published only, or (the bundle's mode) the
+    whole store, drafts, every event and the `sqlite_sequence` marks too."""
     records = []
     published = {
         a["id"] for a in store.rows("annotations") if a["visibility"] == "published"
@@ -22,34 +61,47 @@ def export_bytes(store: AnnotationStore, *, round_id=None) -> bytes:
     }
     for table in TABLES:
         for row in store.rows(table):
-            if table == "annotations" and row["id"] not in published:
-                continue
-            if table == "review_batches" and row["batch_id"] not in batches:
-                continue
-            if (
-                table in ("annotation_replies", "reader_cursors")
-                and row["annotation_id"] not in published
-            ):
-                continue
-            if table == "annotation_events":
+            if not include_drafts:
+                if table == "annotations" and row["id"] not in published:
+                    continue
+                if table == "review_batches" and row["batch_id"] not in batches:
+                    continue
                 if (
-                    row["entity_type"] == "annotation"
-                    and row["entity_id"] not in published
+                    table in ("annotation_replies", "reader_cursors")
+                    and row["annotation_id"] not in published
                 ):
                     continue
-                if row["entity_type"] == "batch" and row["entity_id"] not in batches:
-                    continue
-                if row["entity_type"] in ("batch", "annotation"):
-                    after = json.loads(row["after"]) if row["after"] else None
-                    field = (
-                        "visibility" if row["entity_type"] == "annotation" else "status"
-                    )
-                    if not after or after.get(field) != "published":
+                if table == "annotation_events":
+                    if (
+                        row["entity_type"] == "annotation"
+                        and row["entity_id"] not in published
+                    ):
                         continue
-                    before = json.loads(row["before"]) if row["before"] else None
-                    if before and before.get(field) == "draft":
-                        row = {**row, "before": None}
+                    if (
+                        row["entity_type"] == "batch"
+                        and row["entity_id"] not in batches
+                    ):
+                        continue
+                    if row["entity_type"] in ("batch", "annotation"):
+                        after = json.loads(row["after"]) if row["after"] else None
+                        field = (
+                            "visibility"
+                            if row["entity_type"] == "annotation"
+                            else "status"
+                        )
+                        if not after or after.get(field) != "published":
+                            continue
+                        before = json.loads(row["before"]) if row["before"] else None
+                        if before and before.get(field) == "draft":
+                            row = {**row, "before": None}
             records.append({"recordType": table, **row})
+    if include_drafts:
+        # The high-water marks of the AUTOINCREMENT tables, so a restored row
+        # never reuses the id of a row that was deleted.
+        for name, seq in store.conn.execute(
+            "SELECT name, seq FROM sqlite_sequence ORDER BY name"
+        ):
+            records.append({"recordType": "sqlite_sequence", "name": name, "seq": seq})
     if round_id is not None:
         docs = {
             r["doc_id"]
@@ -94,19 +146,20 @@ def export_bytes(store: AnnotationStore, *, round_id=None) -> bytes:
                 )
             )
         ]
-    return "".join(
-        json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records
-    ).encode("utf-8")
+    return "".join(_json_line(r) for r in records).encode("utf-8")
 
 
 def parse_export(data: bytes) -> dict[str, list[dict]]:
     records = {table: [] for table in (*TABLES, "round_approvals")}
     try:
-        for line in data.decode("utf-8").splitlines():
+        for line in data.decode("utf-8").split("\n"):
             if not line.strip():
                 continue
             row = json.loads(line)
             table = row.pop("recordType")
+            if table == "sqlite_sequence":
+                records.setdefault("sqlite_sequence", []).append(row)
+                continue
             records[table].append(row)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise ResearchError(
@@ -149,7 +202,7 @@ def sync_export(store, ctx, target, *, command, force=False):
     return plan, record
 
 
-def restore_rows(store, records, *, replace=False):
+def restore_rows(store, records, *, replace=False, checked=False):
     records = _upgrade_records(records)
     ann_rows = records.get("annotations", [])
     by_id = {r["id"]: r for r in ann_rows if "id" in r}
@@ -174,11 +227,29 @@ def restore_rows(store, records, *, replace=False):
                     "user-origin basis",
                     exit_code=5,
                 )
-    if any(store.rows(t) for t in TABLES):
-        if not replace:
-            raise ResearchError(
-                "STORE_NOT_EMPTY", "annotations store is not empty", exit_code=5
-            )
+    held = methodology_rows(store) if replace else []
+    if held:
+        raise ResearchError(
+            "RESTORE_NEEDS_BUNDLE",
+            "the store holds methodology records ("
+            + ", ".join(held)
+            + "), which this JSONL backup does not carry; replacing would lose "
+            "them or fail midway",
+            exit_code=5,
+            remediation=(
+                "stop the web server and copy a store backup "
+                "(annotations.sqlite.v<N>.bak) over annotations.sqlite"
+            ),
+        )
+    held = any(store.rows(t) for t in TABLES)
+    if held and not replace and not checked:
+        raise ResearchError(
+            "STORE_NOT_EMPTY", "annotations store is not empty", exit_code=5
+        )
+    if held:
+        # `replace` empties every row; `checked` means the caller verified the
+        # store is empty under its own lock, so the rows left are the schema's
+        # own (a `store migrate` event) and are cleared first.
         trigger = store.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name='annotations_no_delete_published'"
         ).fetchone()[0]
@@ -189,24 +260,128 @@ def restore_rows(store, records, *, replace=False):
     for table in TABLES:
         rows = records[table]
         if table == "annotations":
-            rows = sorted(
-                rows,
-                key=lambda r: (
-                    1
-                    if r.get("status") in ("settled", "dismissed")
-                    and r.get("status_by") == "agent"
-                    else 0
-                ),
-            )
+            _restore_annotations(store, rows)
+            continue
         for row in rows:
-            store.insert(table, row)
+            _insert_row(store, table, row)
+    _restore_sequences(store, records.get("sqlite_sequence", []))
+    if not checked:
+        _hold_batches_as_history(store)
     return sum(len(rows) for rows in records.values())
+
+
+def _hold_batches_as_history(store) -> None:
+    """A restored published batch without an instruction reads as history.
+
+    This JSONL carries no `batch_instructions`, so such a batch had its
+    instruction in the backed-up store and must not wait for one again. A
+    batch is uninstructed when it was published at or after
+    `meta.batch_instructions_since`; that mark moves to just after the latest
+    such publication when it lies at or before it.
+    """
+    latest = store.conn.execute(
+        "SELECT MAX(published_at) FROM review_batches b WHERE status='published' "
+        "AND NOT EXISTS (SELECT 1 FROM batch_instructions i "
+        "WHERE i.batch_id=b.batch_id)"
+    ).fetchone()[0]
+    since = store.meta_get(INSTRUCTIONS_SINCE)
+    if latest is None or since is None or since > latest:
+        return
+    try:
+        after = (datetime.fromisoformat(latest) + timedelta(seconds=1)).isoformat()
+    except ValueError:
+        after = latest + " "
+    store.meta_set(INSTRUCTIONS_SINCE, max(now_iso(), after))
+
+
+def _insert_row(store, table, row) -> None:
+    """One row through `store.insert`; a column the schema lacks is a
+    structured error, not an uncaught SQLite failure."""
+    try:
+        store.insert(table, row)
+    except ValueError as error:
+        raise ResearchError(
+            "BUNDLE_INVALID",
+            f"a {table} row does not match the schema: {error}",
+            exit_code=5,
+        ) from None
+
+
+def _restore_annotations(store, rows) -> None:
+    """Every annotation, its settled `basis` only once all rows are in.
+
+    A published annotation settled on another settled one forms a chain; the
+    schema's insert trigger checks the basis row exists, so each settled row
+    is inserted open and its status applied after the whole set is present.
+    """
+    settled = []
+    for row in rows:
+        if row.get("status") in ("settled", "dismissed") and (
+            row.get("status_by") == "agent"
+        ):
+            settled.append(row)
+            _insert_row(
+                store,
+                "annotations",
+                {
+                    **row,
+                    "status": "open",
+                    "status_by": "user",
+                    "status_basis": None,
+                },
+            )
+        else:
+            _insert_row(store, "annotations", row)
+    for row in settled:
+        try:
+            store.conn.execute(
+                "UPDATE annotations SET status=?, status_by=?, status_basis=? "
+                "WHERE id=?",
+                (row["status"], "agent", row.get("status_basis"), row["id"]),
+            )
+        except sqlite3.IntegrityError as error:
+            raise ResearchError(
+                "RESTORE_INVALID",
+                f"annotation {row['id']} cannot take its settled state: {error}",
+                exit_code=5,
+            ) from None
+
+
+def _restore_sequences(store, rows) -> None:
+    """The AUTOINCREMENT high-water marks, so a restored id is never reused."""
+    tables = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    has_sequence = "sqlite_sequence" in tables
+    for row in rows:
+        name, seq = row.get("name"), row.get("seq")
+        if not isinstance(name, str) or not isinstance(seq, int):
+            raise ResearchError(
+                "BUNDLE_INVALID",
+                "a sqlite_sequence row needs a table name and an integer seq",
+                exit_code=5,
+            )
+        if name not in tables or not has_sequence:
+            # Nothing was inserted into that table, so no mark was made.
+            continue
+        changed = store.conn.execute(
+            "UPDATE sqlite_sequence SET seq=? WHERE name=?", (seq, name)
+        )
+        if changed.rowcount == 0:
+            store.conn.execute(
+                "INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (name, seq)
+            )
 
 
 def _upgrade_records(records):
     if not any("folder_rel" in r for r in records.get("discussion_rounds", [])):
-        return {t: records.get(t, []) for t in TABLES}
-    import sqlite3
+        return {
+            **{t: records.get(t, []) for t in TABLES},
+            "sqlite_sequence": records.get("sqlite_sequence", []),
+        }
     from pathlib import Path
 
     from expnote.research.annotation_store import (
@@ -230,6 +405,8 @@ def _upgrade_records(records):
         legacy.conn.executescript(SCHEMA_V1_SQL)
         legacy.meta_set("schema_version", "1")
         for table, rows in records.items():
+            if table == "sqlite_sequence":
+                continue
             for row in rows:
                 columns = ",".join(row)
                 legacy.conn.execute(
@@ -248,4 +425,7 @@ def _upgrade_records(records):
         _migrate_v9_to_v10(legacy)
         _migrate_v10_to_v11(legacy)
         _migrate_v11_to_v12(legacy)
-        return {t: legacy.rows(t) for t in TABLES}
+        return {
+            **{t: legacy.rows(t) for t in TABLES},
+            "sqlite_sequence": records.get("sqlite_sequence", []),
+        }

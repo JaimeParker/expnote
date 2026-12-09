@@ -24,10 +24,11 @@ RESEARCH_GUIDE = {
         "Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.",
         "Full agent guide: docs/guides/discussion-agent-guide.md.",
         "Topic → Round (terminal | documents) → Document; a documents round has "
-        "exactly one summary (revise it with publish --from: a new version); "
+        "exactly one summary (revise it with doc publish --from: a new version); "
         "a terminal round has none.",
-        "Documents loop: discuss read --json → discuss publish <paths...> --apply "
-        "→ discuss respond <file> --apply (with cursor and ack: upto).",
+        "Documents loop: discuss read --json → discuss doc new|publish --from "
+        "<scratch file> --apply → discuss respond <file> --apply (with cursor and "
+        "ack: upto).",
         "Terminal loop: discuss read --json → discuss respond <file> --apply.",
         "A turn ends on the page: publish, respond with a brief (brief: {model, "
         "body}) and the decisions, then discuss turn check (exit 1 lists "
@@ -36,8 +37,9 @@ RESEARCH_GUIDE = {
         "[{to: DQ-n}]; reopen one answered with a question with discuss decision "
         "reopen DQ-n --reason ... --reply ... --apply; reply to many items with "
         "to: [ids] or round:N-M.",
-        "Only the user closes a round: in the Web UI, or respond round: {close: "
-        "true, basis: \"relayed[0]\"} with the user's words relayed in the same file.",
+        "Only the user closes a round: in the Web UI, or relay the user's words: "
+        "discuss round close --quote '<their words>' (or --choice '<dialog JSON>') "
+        "--agent <model> --apply, or respond round: {close: true, quote: ...}.",
         "Questions the user must decide: ask in the terminal when the user can "
         "answer now (then record it: respond.decisions with answer.quote); register "
         "them (respond.decisions) when the answer needs material not read yet.",
@@ -63,10 +65,11 @@ RESEARCH_GUIDE = {
         "lane); the statement is your summary, never the user's words.",
         "Sub-agents run discuss read (read-only) and never ack; "
         "the main reader acknowledges only processed feedback.",
-        "Never write in place into an already tracked file: use publish --from "
-        "for a new version, publish --append for a correction note, respond.replies "
-        "for answers; direct disk edits are ingested as user feedback (marked by "
-        "'by user:' or assumed).",
+        "Documents live in the store, not in files: write the text to a scratch "
+        "file, then doc new (a new document) or doc publish DOC (a new version); "
+        "publish <path> --append adds a correction note, respond.replies answers. "
+        "A file on disk is read only when you name it: doc export writes one, doc "
+        "import-comments takes the user's by user: comments from one.",
         "Record terminal user words verbatim with discuss relay --quote ... "
         "--apply or respond.relayed; they await the user's review only with adds.",
         "Agents cannot settle/dismiss without a user-origin basis; rulings "
@@ -76,7 +79,7 @@ RESEARCH_GUIDE = {
         "discuss export preserves file names for round trips.",
         "Web UI draft → publish; drafts block writes rather than disappear. "
         "Open feedback carries forward across versions; read never acknowledges "
-        "it, but can ingest direct edits. SQLite holds feedback; the root's "
+        "it. SQLite holds documents and feedback; the root's "
         "_expnote/FEEDBACK.md is the generated readable export (generated files "
         "live only in the discussions root's _expnote/, never in a topic folder).",
         "Writes preview with exit 4 until --apply.",
@@ -164,16 +167,19 @@ RESEARCH_GUIDE = {
     "workflows": {
         "methodology discussion before Plan": [
             _step(
-                'expnote discuss topic new warmup-method --title "Warmup methodology" '
-                '--apply',
-                "Create a topic; topic list/show inspect it.",
+                'expnote discuss topic new 20261207_warmup-method --title "Warmup '
+                'methodology" --apply',
+                "Create a topic; the id is YYYYMMDD_<slug> with a real date; "
+                "topic list/show inspect it.",
             ),
             _step(
                 "expnote discuss read --json", "Read pending feedback and save cursor."
             ),
             _step(
-                "expnote discuss publish <paths...> --apply",
-                "Adopt numbered Markdown with author blocks; reports/ means report.",
+                "expnote discuss doc new --topic <T> --kind report --slug <S> "
+                "--title <TITLE> --from <FILE> --agent <MODEL> --apply",
+                "A new document from a scratch file with an author block; the text "
+                "is stored, no file is written.",
             ),
             _step(
                 "expnote discuss respond <file|-> --apply",
@@ -221,8 +227,9 @@ RESEARCH_GUIDE = {
                 "Inspect immutable source with line numbers.",
             ),
             _step(
-                "expnote discuss publish <TRACKED-PATH> --from <NEW-FILE> --apply",
-                "Rewrite through expnote; never edit the tracked file in place.",
+                "expnote discuss doc publish <DOC-ID> --from <NEW-FILE> --agent "
+                "<MODEL> --apply",
+                "A new version; doc export DOC --apply writes a document's file.",
             ),
             _step(
                 "expnote discuss round open --mode documents --apply",
@@ -234,7 +241,8 @@ RESEARCH_GUIDE = {
                 "Preview first: atomic import preserves names and by user: passages.",
             ),
             _step(
-                "expnote discuss export --topic warmup-method --dest ./external-export "
+                "expnote discuss export --topic 20261207_warmup-method --dest "
+                "./external-export "
                 "--include-annotations --include-revisions --apply",
                 "Round-trip topic files with optional feedback and snapshots.",
             ),

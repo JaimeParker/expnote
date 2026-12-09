@@ -67,12 +67,12 @@ def test_register_returns_envelope_and_activates_first_project(tmp_path):
         and body["command"] == "project register"
     )
     data = body["data"]
-    assert data["project"] == "off2on" and data["workspaces"] == ["w1"]
+    assert data["project"] == "mockid" and data["workspaces"] == ["w1"]
     assert data["absProjectDir"] == str(proj) and len(data["profileSha256"]) == 64
-    assert data["profile"] == {"found": True, "parsed": True, "projectId": "off2on"}
-    assert body["meta"]["project"] == "off2on" and body["meta"]["index"] is None
+    assert data["profile"] == {"found": True, "parsed": True, "projectId": "mockid"}
+    assert body["meta"]["project"] == "mockid" and body["meta"]["index"] is None
     listed = payload(invoke("project", "list", "--json"))["data"]["projects"]
-    assert listed == [{"id": "off2on", "name": "Demo", "active": True, "vaultOk": True}]
+    assert listed == [{"id": "mockid", "name": "Demo", "active": True, "vaultOk": True}]
 
 
 def test_register_path_outside_vault_is_usage_error(tmp_path):
@@ -85,7 +85,7 @@ def test_register_path_outside_vault_is_usage_error(tmp_path):
     assert (
         payload(result)["ok"] is False and error["code"] == "USAGE_PATH_OUTSIDE_VAULT"
     )
-    assert invoke("project", "list", "--json").stdout.count("off2on") == 0
+    assert invoke("project", "list", "--json").stdout.count("mockid") == 0
 
 
 def test_register_without_profile_note_or_with_invalid_one(tmp_path):
@@ -120,12 +120,12 @@ def test_second_project_in_same_vault_shares_vault_id(tmp_path):
     other = root / "10 Projects" / "Second"
     other.mkdir()
     text = PROFILE_FIXTURE.read_text(encoding="utf-8").replace(
-        'project_id: "off2on"', 'project_id: "second"'
+        'project_id: "mockid"', 'project_id: "second"'
     )
     (other / PROFILE_FIXTURE.name).write_text(text, encoding="utf-8")
     result = invoke(*register_args(root, other))
     assert result.exit_code == 0
-    first = payload(invoke("project", "show", "off2on", "--json"))["data"]["project"][
+    first = payload(invoke("project", "show", "mockid", "--json"))["data"]["project"][
         "vault_id"
     ]
     second = payload(invoke("project", "show", "second", "--json"))["data"]["project"][
@@ -136,7 +136,7 @@ def test_second_project_in_same_vault_shares_vault_id(tmp_path):
         "activeProject": "second"
     }
     listed = payload(invoke("project", "list", "--json"))["data"]["projects"]
-    assert {p["id"]: p["active"] for p in listed} == {"off2on": False, "second": True}
+    assert {p["id"]: p["active"] for p in listed} == {"mockid": False, "second": True}
 
 
 def test_show_unknown_project_exit_3(registered):
@@ -145,12 +145,12 @@ def test_show_unknown_project_exit_3(registered):
         result.exit_code == 3
         and payload(result)["error"]["code"] == "PROJECT_NOT_FOUND"
     )
-    assert payload(result)["error"]["details"]["registered"] == ["off2on"]
+    assert payload(result)["error"]["details"]["registered"] == ["mockid"]
 
 
 def test_show_reports_profile_and_paths(registered):
     root, proj = registered
-    data = payload(invoke("project", "show", "off2on", "--json"))["data"]
+    data = payload(invoke("project", "show", "mockid", "--json"))["data"]
     assert data["absImagesDir"] == str(root / IMAGES_REL)
     assert data["profile"]["parsed"] and data["profile"]["schema"] == "3"
     assert data["index"]["built"] is False  # P2: stats instead of null
@@ -163,7 +163,7 @@ def test_check_without_registered_project(tmp_path):
 
 
 def test_check_envelope_and_exit_zero_on_clean_vault(registered):
-    result = invoke("check", "--project", "off2on", "--json")
+    result = invoke("check", "--project", "mockid", "--json")
     assert result.exit_code == 0
     body = payload(result)
     assert body["command"] == "check" and body["ok"] is True
@@ -261,7 +261,7 @@ def test_vault_unavailable_exit_6_with_remediation(registered, tmp_path):
     error = payload(result)["error"]
     assert (
         error["code"] == "VAULT_UNAVAILABLE"
-        and "project rebind off2on" in error["remediation"]
+        and "project rebind mockid" in error["remediation"]
     )
     listed = payload(invoke("project", "list", "--json"))["data"]["projects"]
     assert listed[0]["vaultOk"] is False
@@ -272,7 +272,7 @@ def test_rebind_moves_all_paths(registered, tmp_path):
     new_root = tmp_path / "moved"
     shutil.move(str(root), str(new_root))
     result = invoke(
-        "project", "rebind", "off2on", "--vault-root", str(new_root), "--json"
+        "project", "rebind", "mockid", "--vault-root", str(new_root), "--json"
     )
     assert result.exit_code == 0
     data = payload(result)["data"]
@@ -288,10 +288,10 @@ def test_rebind_keeps_alternates(tmp_path):
     new_root = tmp_path / "moved"
     shutil.move(str(root), str(new_root))
     assert (
-        invoke("project", "rebind", "off2on", "--vault-root", str(new_root)).exit_code
+        invoke("project", "rebind", "mockid", "--vault-root", str(new_root)).exit_code
         == 0
     )
-    shown = payload(invoke("project", "show", "off2on", "--json"))["data"]["project"]
+    shown = payload(invoke("project", "show", "mockid", "--json"))["data"]["project"]
     assert shown["vault_root_alternates"] == ["D:/somewhere"]
 
 
@@ -299,13 +299,13 @@ def test_rebind_to_missing_root_changes_nothing(registered, tmp_path):
     result = invoke(
         "project",
         "rebind",
-        "off2on",
+        "mockid",
         "--vault-root",
         str(tmp_path / "nowhere"),
         "--json",
     )
     assert result.exit_code == 6
-    shown = payload(invoke("project", "show", "off2on", "--json"))["data"]
+    shown = payload(invoke("project", "show", "mockid", "--json"))["data"]
     assert shown["absVaultRoot"] != str(tmp_path / "nowhere")
 
 
@@ -318,7 +318,7 @@ def test_alternate_root_reports_path_note(tmp_path):
     from expnote.research.registry import load_registry, save_registry
 
     registry = load_registry()
-    registry.projects["off2on"].vault_root_alternates = [str(stale)]
+    registry.projects["mockid"].vault_root_alternates = [str(stale)]
     save_registry(registry)
     result = invoke("check", "--json")
     assert result.exit_code == 0

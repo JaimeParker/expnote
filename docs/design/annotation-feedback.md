@@ -1,5 +1,7 @@
 # Annotation feedback for iterative discussion: requirements
 
+> Superseded in part by the methodology design: a document's text is kept in the discussion store (`doc_texts`), not in a file. Publishing writes no file. A document's file is written by `methodology doc export`, and a folder imported from elsewhere is copied into the topic folder by `discuss import`; `discuss export` writes the generated export files, and `promote` (the user, in a terminal) copies a closed round into the vault. A file changed on disk is read back only by `methodology doc import-comments` (`by user:` comments); see `docs/guides/discussion-agent-guide.md`.
+
 Status: DRAFT r1, requirements and evidence only. No design, no code. For the agent that owns expnote.
 Date: 2026-12-02. Author: Claude Sonnet 5.5 (`claude-sonnet-5-5`), subagent dispatched by the main session at the user's request.
 Notation: **[FACT]** read in a file or run output (source given); **[OBSERVED]** seen in the repo state on 2026-12-02; **[NOT VERIFIED]** not checked or not found; **[PROPOSAL]** a requirement written by me, not yet confirmed by the user.

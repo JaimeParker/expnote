@@ -1,5 +1,7 @@
 # Verification of discussion workflow v2 (run against a synthetic project)
 
+> Superseded in part by the methodology design: a document's text is kept in the discussion store (`doc_texts`), not in a file. Publishing writes no file. A document's file is written by `methodology doc export`, and a folder imported from elsewhere is copied into the topic folder by `discuss import`; `discuss export` writes the generated export files, and `promote` (the user, in a terminal) copies a closed round into the vault. A file changed on disk is read back only by `methodology doc import-comments` (`by user:` comments); see `docs/guides/discussion-agent-guide.md`.
+
 - Model: Claude Sonnet subagent (`claude-sonnet-5-5`)
 - Dispatcher: main session
 - Date: 2026-12-02
@@ -83,6 +85,8 @@ Phase 3.
 | P3-7 | `map-view.js` renders 30 nodes without overlap | not run | Node DOM tests exist under `tests/research/js/` (see section 6 for the suite result). The page serves the script (200). |
 
 Phase summary: phase 1 implemented (migration, ingestion, source anchors, guards, carry-forward, topic rename); phase 2 implemented (all commands of §4 present, `status`, `ask`, `approve`, `decide`, `reply`, `inbox`, `publish-report`, `publish-summary` are gone from `discuss --help`); phase 3 implemented (map tables, `discuss map`, `map-view.js`, node comment/rule endpoints, `MAINLINE.md`). Absent or deviating: `discuss show` only partly checked, `round open/close --note` missing, `discuss check` does not exist as a subcommand (the design never named one; `expnote check` is the entry), and CLI `topic show` lacks round data.
+
+Note on the current tree: `expnote discuss check` is a subcommand (the same command as `expnote methodology check`); the sentence above describes the tree this report verified.
 
 ## 4. Defects, worst first
 

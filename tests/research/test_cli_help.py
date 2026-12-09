@@ -23,8 +23,19 @@ def test_top_level_help_points_research_agents_to_the_guide():
 
 def test_every_top_level_command_is_still_listed():
     out = invoke("--help").output
-    for name in ROOT.commands:
+    for name, command in ROOT.commands.items():
+        if not command.hidden:
+            assert name in out, name
+
+
+def test_methodology_is_listed_and_discuss_is_its_hidden_alias():
+    methodology, discuss = ROOT.commands["methodology"], ROOT.commands["discuss"]
+    assert not methodology.hidden and discuss.hidden
+    assert set(methodology.commands) == set(discuss.commands)
+    out = invoke("methodology", "--help").output
+    for name in ("status", "decisions", "trace", "check", "finding", "source"):
         assert name in out, name
+    assert invoke("discuss", "--help").exit_code == 0
 
 
 @pytest.mark.parametrize("group", RESEARCH_GROUPS)

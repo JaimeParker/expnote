@@ -39,7 +39,7 @@ def test_split_init_and_managed_documents(tmp_path):
 
 def test_migration_rehomes_records_and_imports_workflow(tmp_path):
     _, project = registered_vault(tmp_path)
-    command = ("project", "migrate-layout", "off2on")
+    command = ("project", "migrate-layout", "mockid")
     analysis = project / "Analysis.md"
     analysis.write_text(f"Quote [[{Path(EV_PATH).stem}#Figures|source]] here.\n")
     preview = run(*command)
@@ -50,13 +50,13 @@ def test_migration_rehomes_records_and_imports_workflow(tmp_path):
     assert migrated["_exit"] == 0, migrated
     assert (project / PLAN_PATH).is_file()
     assert not (project / RES_PATH).exists()
-    assert "](http://localhost:8765/research/#/p/off2on/record/" in analysis.read_text()
+    assert "](http://localhost:8765/research/#/p/mockid/record/" in analysis.read_text()
     assert "?anchor=Figures)" in analysis.read_text()
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         resolved = view.context.resolved
         assert (resolved.research_dir / RES_PATH).is_file()
         plan = next(n for n in view.snapshot.notes if n.type == "plan")
-        states, _ = read_state("off2on")
+        states, _ = read_state("mockid")
         assert states[plan.get("id")]["fields"]["status"] == plan.get("status")
 
 
@@ -64,8 +64,13 @@ def test_approval_pins_plan_across_edits(tmp_path):
     from test_write_commands import confirm, new_decision
 
     _, project = registered_vault(tmp_path)
-    out = run("project", "migrate-layout", "off2on", "--apply")
+    out = run("project", "migrate-layout", "mockid", "--apply")
     assert out["_exit"] == 0, out
+    requested = run(
+        "methodology", "plan", "request", "PLAN-900B",
+        "--quote", "Please run this plan.", "--agent", "test-model", "--apply",
+    )
+    assert requested["_exit"] == 0, requested
     draft = next(p for p in (project / "plans").glob("*.md") if "900B" in p.name)
     original = draft.read_text()
     decision = new_decision("Approve the saved version")
@@ -85,7 +90,7 @@ def test_approval_pins_plan_across_edits(tmp_path):
     draft.write_text(original + "\nA later edit only in Obsidian.\n")
     approved = confirm(ident)
     assert approved["_exit"] == 0, approved
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         plan = next(n for n in view.snapshot.notes if n.get("id") == "PLAN-900B")
         assert plan.get("status") == "approved"
         assert "A later edit" not in plan.body
@@ -104,7 +109,7 @@ def test_approval_pins_plan_across_edits(tmp_path):
     )
     assert created["_exit"] == 0, created
     path = Path(created["data"]["created"][0]["absPath"])
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         heading = f"## {view.profile.heading_rules}"
     path.write_text(
         path.read_text().replace(heading, heading + "\n\nUse the approved criterion.")
@@ -112,7 +117,7 @@ def test_approval_pins_plan_across_edits(tmp_path):
     freeze = ("exec", "freeze", "PLAN-900B-S1", "--rules-decision", ident, "--apply")
     frozen = run(*freeze)
     assert frozen["_exit"] == 0, frozen
-    states, _ = read_state("off2on")
+    states, _ = read_state("mockid")
     original_revision = states["PLAN-900B"]["revision"]
     assert states["PLAN-900B-S1"]["planRevision"] == original_revision
 
@@ -134,7 +139,7 @@ def test_approval_pins_plan_across_edits(tmp_path):
     confirmed = confirm(second)
     assert confirmed["_exit"] == 0, confirmed
     assert run(*freeze)["_exit"] == 0
-    states, _ = read_state("off2on")
+    states, _ = read_state("mockid")
     assert states["PLAN-900B"]["revision"] != original_revision
     assert states["PLAN-900B-S1"]["planRevision"] == original_revision
 
@@ -145,10 +150,10 @@ def test_review_updates_sqlite_and_conflicts_when_page_is_stale(tmp_path):
     from test_gui_writes import EV_STEM, P, make_world, post
 
     world = make_world(tmp_path)
-    migrated = run("project", "migrate-layout", "off2on", "--apply")
+    migrated = run("project", "migrate-layout", "mockid", "--apply")
     assert migrated["_exit"] == 0, migrated
     rel = world.ev.relative_to(world.proj)
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         path = view.context.resolved.material_dir / rel
     original = path.read_bytes()
     url = f"/ev/{quote(EV_STEM)}"
@@ -179,13 +184,13 @@ def test_review_updates_sqlite_and_conflicts_when_page_is_stale(tmp_path):
 def test_restore_recovers_vault_bytes_and_legacy_registry(tmp_path):
     _, project = registered_vault(tmp_path)
     original = (project / PLAN_PATH).read_bytes()
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    assert run("project", "restore-layout", "off2on")["_exit"] == 4
-    restored = run("project", "restore-layout", "off2on", "--apply")
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    assert run("project", "restore-layout", "mockid")["_exit"] == 4
+    restored = run("project", "restore-layout", "mockid", "--apply")
     assert restored["_exit"] == 0, restored
     assert (project / PLAN_PATH).read_bytes() == original
     assert (project / RES_PATH).is_file()
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         assert view.context.entry.layout == "vault"
 
 
@@ -195,8 +200,8 @@ def test_result_review_uses_the_submitted_revision_and_stable_url(tmp_path):
     world = make_world(tmp_path)
     old = first_read_result(world)
     old.write_text(old.read_text() + "\nSubmitted figure interpretation.\n")
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    with open_view("off2on") as view:
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    with open_view("mockid") as view:
         root = view.context.resolved.material_dir
     moved = root / old.relative_to(world.proj)
     renamed = moved.with_name("Updated title.md")
@@ -216,7 +221,7 @@ def test_result_review_uses_the_submitted_revision_and_stable_url(tmp_path):
         {"expectedSha256": shown["note"]["sha256"], "verdict": "pass"},
     )
     assert applied.status_code == 200, applied.text
-    states, _ = read_state("off2on")
+    states, _ = read_state("mockid")
     assert states["RES-PLAN-900B"]["fields"]["status"] == "confirmed"
 
 
@@ -224,12 +229,12 @@ def test_legacy_card_split_keeps_its_record_id_and_managed_appendix(tmp_path):
     from test_write_commands import split_world
 
     _, project, card = split_world(registered_vault(tmp_path))
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    with open_view("off2on") as view:
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    with open_view("mockid") as view:
         old = next(n for n in view.snapshot.notes if n.stem == card.stem)
     split = run("ev", "split", card.stem, "--exec", "PLAN-900A-S1", "--apply")
     assert split["_exit"] == 0, split
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         appendix = view.context.resolved.physical_path(split["data"]["appendixPath"])
         assert appendix.is_file()
         assert appendix.is_relative_to(view.context.resolved.research_dir)
@@ -242,12 +247,12 @@ def test_legacy_card_split_keeps_its_record_id_and_managed_appendix(tmp_path):
 
 def test_adopt_can_turn_a_user_written_draft_into_a_plan(tmp_path):
     _, project = registered_vault(tmp_path)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
     note = project / "A research idea.md"
     note.write_text("# An idea\n\nA question written by the user.\n")
     result = run("plan", "adopt", note.name, "--id", "PLAN-901", "--apply")
     assert result["_exit"] == 0, result
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         adopted = next(n for n in view.snapshot.notes if n.get("id") == "PLAN-901")
         assert adopted.path.is_relative_to(project)
         assert "A question written by the user." in adopted.body
@@ -258,19 +263,19 @@ def test_shared_images_allow_only_identical_managed_and_vault_copies(tmp_path):
     from minivault import IMAGES_REL
 
     vault, project = registered_vault(tmp_path)
-    image = vault / IMAGES_REL / "o2o_demo.png"
-    (project / "Image analysis.md").write_text("![[o2o_demo.png]]\n", encoding="utf-8")
-    migrated = run("project", "migrate-layout", "off2on", "--apply")
+    image = vault / IMAGES_REL / "demo_plot.png"
+    (project / "Image analysis.md").write_text("![[demo_plot.png]]\n", encoding="utf-8")
+    migrated = run("project", "migrate-layout", "mockid", "--apply")
     assert migrated["_exit"] == 0, migrated
     assert image.is_file()
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         managed = view.context.resolved.images_dir / image.name
         assert managed.read_bytes() == image.read_bytes()
         assert not any(
             x.code == "NAME.DUPLICATE_ATTACHMENT" for x in view.checks().findings
         )
     image.write_bytes(b"different")
-    with open_view("off2on") as view:
+    with open_view("mockid") as view:
         assert any(
             x.code == "NAME.DUPLICATE_ATTACHMENT" for x in view.checks().findings
         )
@@ -281,14 +286,14 @@ def test_vault_res_is_current_with_a_separate_review_version(tmp_path):
 
     world = make_world(tmp_path)
     old = first_read_result(world)
-    old.write_text(old.read_text() + "\n![[o2o_demo.png]]\n")
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    preview = run("project", "results-in-vault", "off2on")
+    old.write_text(old.read_text() + "\n![[demo_plot.png]]\n")
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    preview = run("project", "results-in-vault", "mockid")
     assert preview["_exit"] == 4, preview
     assert not old.exists()
-    moved = run("project", "results-in-vault", "off2on", "--apply")
+    moved = run("project", "results-in-vault", "mockid", "--apply")
     assert moved["_exit"] == 0, moved
-    assert (old.parent.parent / "assets/o2o_demo.png").is_file()
+    assert (old.parent.parent / "assets/demo_plot.png").is_file()
     original = old.read_text()
     old.write_text(original + "\nA new finding.\n")
     note_url = f"{P}/note/RES--PLAN-900B%20%E5%88%A4%E8%AF%BB"
@@ -321,8 +326,8 @@ def test_vault_res_publish_requires_merge_after_author_edits(tmp_path):
 
     world = make_world(tmp_path)
     source = first_read_result(world)
-    assert run("project", "migrate-layout", "off2on", "--apply")["_exit"] == 0
-    assert run("project", "results-in-vault", "off2on", "--apply")["_exit"] == 0
+    assert run("project", "migrate-layout", "mockid", "--apply")["_exit"] == 0
+    assert run("project", "results-in-vault", "mockid", "--apply")["_exit"] == 0
     candidate = tmp_path / "generated.md"
     original = source.read_text()
     candidate.write_text(original + "\nGenerated paragraphs.\n")

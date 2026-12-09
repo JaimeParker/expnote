@@ -73,10 +73,10 @@ def test_type_plan_notes_without_a_plan_id_are_left_out_and_reported(vault):
 def test_project_show_reports_index_stats(tmp_path):
     root, proj = build_vault(tmp_path)
     register(root, proj)
-    before = data("project", "show", "off2on")["index"]
+    before = data("project", "show", "mockid")["index"]
     assert before["built"] is False and before["path"].endswith("index.sqlite")
     run("reindex")
-    index = data("project", "show", "off2on")["index"]
+    index = data("project", "show", "mockid")["index"]
     assert index["built"] is True and index["files"] > 5 and index["notes"] >= 5
     assert index["linksResolved"] + index["linksUnresolved"] > 0
     assert index["builtAt"] and index["conflictFiles"] == 0

@@ -525,11 +525,15 @@ def apply_changes(
     command: str,
     authorization: str | None = None,
     no_quiet: bool = False,
+    lock_held: bool = False,
 ) -> ApplyResult:
-    """Apply planned changes in one burst; a failure reports which files changed."""
+    """Apply planned changes and report any partial write.
+
+    A caller passing `lock_held` owns the project write lock for this operation.
+    """
     result = ApplyResult()
     try:
-        with write_lock(ctx):
+        with contextlib.nullcontext() if lock_held else write_lock(ctx):
             for change in changes:
                 try:
                     record = _apply_one(

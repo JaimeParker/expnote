@@ -30,7 +30,7 @@ def test_fixture_profile_parses_with_every_key():
     note = read_profile_note(PROFILE_FIXTURE)
     assert note.problems == [] and note.parsed
     profile = note.profile
-    assert profile.project_id == "off2on" and profile.schema == "3"
+    assert profile.project_id == "mockid" and profile.schema == "3"
     assert profile.decision_strict_from == 123
     assert profile.label_value_columns == (1,)
     assert len(profile.legacy_status_rules) == 6
@@ -80,8 +80,8 @@ def test_profile_missing_file(tmp_path):
 
 def entry(root: Path, **overrides) -> ProjectEntry:
     values = dict(
-        id="off2on",
-        name="New Off2On RL",
+        id="mockid",
+        name="New Toy RL",
         vault_id="vid",
         vault_root=str(root),
         project_dir=str(root / "10 Projects" / "P"),
@@ -100,8 +100,8 @@ def make_vault(root: Path) -> None:
 
 
 def test_registry_round_trip_is_deterministic(tmp_path):
-    registry = Registry("off2on")
-    registry.projects["off2on"] = entry(
+    registry = Registry("mockid")
+    registry.projects["mockid"] = entry(
         tmp_path, workspaces=["w1", "w2"], vault_root_alternates=["D:/x"]
     )
     registry.projects["a"] = entry(tmp_path, id="a", name='quote " and \\ slash')
@@ -109,11 +109,11 @@ def test_registry_round_trip_is_deterministic(tmp_path):
     path = save_registry(registry)
     assert path == registry_path() and path.read_text(encoding="utf-8") == first
     loaded = load_registry()
-    assert loaded.active_project == "off2on"
+    assert loaded.active_project == "mockid"
     assert loaded.projects["a"].name == 'quote " and \\ slash'
-    assert loaded.projects["off2on"].workspaces == ["w1", "w2"]
+    assert loaded.projects["mockid"].workspaces == ["w1", "w2"]
     assert dump_registry(loaded) == first
-    assert first.index('[projects."a"]') < first.index('[projects."off2on"]')
+    assert first.index('[projects."a"]') < first.index('[projects."mockid"]')
 
 
 def test_registry_path_respects_test_isolation(tmp_path):
@@ -169,7 +169,7 @@ def test_revalidate_ok_and_unavailable(tmp_path):
     with pytest.raises(ResearchError) as caught:
         revalidate(gone)
     assert caught.value.code == "VAULT_UNAVAILABLE" and caught.value.exit_code == 6
-    assert "project rebind off2on" in caught.value.remediation
+    assert "project rebind mockid" in caught.value.remediation
 
 
 def test_revalidate_falls_back_to_alternate_root(tmp_path):

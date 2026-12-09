@@ -1,4 +1,6 @@
 import { discussionsPage } from "/research/discussions.js";
+import { mapPage } from "/research/methodology-map.js";
+import { methodologyPage, queueCounts, recordPage as methodologyRecordPage, sourcePage } from "/research/methodology.js";
 // Page renderers. Each takes ctx {project, params, arg, state, api} and returns
 // Promise<{node, title, keepScroll?, select?, keys?}>. Content from the vault is shown as-is.
 // Master-detail list pages (decisions, evidence, TODOs, search) live in lists.js.
@@ -190,13 +192,18 @@ function plansPanel(ctx, plans, wanted) {
   );
 }
 
-// The latest state of the methodology discussions, one entry per topic. A server
-// that sends no `methodology` (older than this page) gets no section.
+// The Methodology section: the user's queue as three counts with links (spec 6.4). A
+// server older than the queue sends one entry per topic instead, shown as before; one
+// older still sends no `methodology` and gets no section.
 function methodologyPanel(ctx, methodology) {
+  if (methodology && methodology.queue) {
+    const queue = methodology.queue;
+    return panel("Methodology", queueCounts(ctx.project, queue), { count: `${queue.count || 0} for you`, tone: queue.count ? "warn" : undefined, className: "methodology-panel" });
+  }
   if (!methodology || !Array.isArray(methodology.topics)) return null;
   const P = ctx.project;
   const topics = methodology.topics;
-  const topicHref = (id) => `#/p/${encodeURIComponent(P)}/discuss/${encodeURIComponent(id)}`;
+  const topicHref = (id) => route.methodologyTopic(P, id);
   const entry = (t) =>
     h(
       "li",
@@ -719,10 +726,18 @@ function wireOutline(node, items) {
 
 // ---- DECISION / EVIDENCE (full pages share the preview renderers) --------------------------------------
 
+// A methodology ruling an adopted project archived is shown as its archive record
+// (`#/p/<p>/m/<id>`, spec 6.1): the address is replaced and that page shown.
 async function decisionPage(ctx) {
   const P = ctx.project;
   const body = await ctx.api(`${base(P)}/decisions/${enc(ctx.arg)}`);
   const d = body.data.decision;
+  const archived = d.domain === "methodology" && d.methodology && d.methodology.archive;
+  if (archived) {
+    const moved = route.methodologyRecord(P, archived);
+    if (window.history && window.history.replaceState) window.history.replaceState(null, "", moved);
+    return methodologyRecordPage({ ...ctx, arg: archived });
+  }
   const engineering = d.scope === "engineering";
   const listRoute = engineering ? route.engineeringDecisions : route.decisions;
   const node = h("div", { class: "page full-detail" }, h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(route.home(), "Research"), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(listRoute(P, { sel: d.id }), engineering ? "Engineering decisions" : "Decisions")), decisionDetail(ctx, body.data));
@@ -880,10 +895,20 @@ async function healthPage(ctx) {
   return { node, title: "Health" };
 }
 
+// `#/p/<p>/methodology[/topic/<topic>|/doc/<DOC>|/source/<ref>]` (spec 6.1).
+function methodologyRoute(ctx) {
+  const [part, ...rest] = String(ctx.arg || "").split("/");
+  const arg = rest.join("/");
+  if (part === "topic" && arg) return discussionsPage({ ...ctx, kind: "round", arg });
+  if (part === "doc" && arg) return discussionsPage({ ...ctx, kind: "document", arg });
+  if (part === "source" && arg) return sourcePage({ ...ctx, arg });
+  if (part === "map" && !arg) return mapPage(ctx);
+  return methodologyPage(ctx);
+}
+
 export const PAGES = {
-  discussions: discussionsPage,
-  discuss: ctx => discussionsPage({...ctx, kind:"round"}),
-  "discuss-doc": ctx => discussionsPage({...ctx, kind:"document"}),
+  methodology: methodologyRoute,
+  m: methodologyRecordPage,
   record: recordPage,
   revision: revisionPage,
   home: indexPage,

@@ -1,8 +1,9 @@
 import { wireSettings } from "/research/settings.js";
 import { wireImageViewer } from "/research/image-viewer.js";
 // expnote research GUI: shell, hash router and API client. Pages live in pages.js.
-import { baseOf, nav, parseHash } from "/research/nav.js";
+import { baseOf, nav, parseHash, redirectHash } from "/research/nav.js";
 import { PAGES } from "/research/pages.js";
+import { RequestTimeout, fetchJson } from "/research/request.js";
 import { createRevisitRefresh } from "/research/revisit.js";
 import { clear, errorBox, h, icon, route, setLaneOrder, skeleton } from "/research/ui.js";
 
@@ -20,19 +21,15 @@ export class ApiError extends Error {
 }
 
 async function request(url, options = {}) {
-  let response;
+  let response, body;
   try {
-    response = await fetch(url, { ...options, headers: { Accept: "application/json", ...(options.headers || {}) } });
+    ({ response, body } = await fetchJson(url, { ...options, headers: { Accept: "application/json", ...(options.headers || {}) } }));
   } catch (cause) {
+    if (cause instanceof RequestTimeout) throw new ApiError({ code: cause.code, message: cause.message, remediation: cause.remediation, retryable: true }, 0);
     if (cause?.name === "AbortError") throw cause;
     throw new ApiError({ code: "NETWORK", message: "The server did not answer.", remediation: "Is `expnote web` still running?" }, 0);
   }
-  let body = null;
-  try {
-    body = await response.json();
-  } catch {
-    throw new ApiError({ code: `HTTP_${response.status}`, message: `The server answered ${response.status} without JSON.` }, response.status);
-  }
+  if (body === null) throw new ApiError({ code: `HTTP_${response.status}`, message: `The server answered ${response.status} without JSON.` }, response.status);
   if (!body.ok) throw new ApiError(body.error || {}, response.status);
   return body;
 }
@@ -100,7 +97,7 @@ nav.refresh = refreshPage;
 
 const laneLoaded = new Set();
 const laneLoading = new Map();
-const NO_LANE_KINDS = new Set(["home", "discussions", "discuss", "discuss-doc"]);
+const NO_LANE_KINDS = new Set(["home", "methodology", "m"]);
 
 // Plan colours follow the plan list order, so fetch lightweight plan IDs once per project.
 function ensureLanes(project) {
@@ -126,12 +123,19 @@ function ensureLanes(project) {
 
 async function show({ silent = false } = {}) {
   // `#section` inside a rendered note is an in-page anchor, not a route.
-  const hash = window.location.hash;
+  let hash = window.location.hash;
   if (hash && !hash.startsWith("#/")) {
     scrollToAnchor(hash);
     return;
   }
-  const parsed = parseHash(window.location.hash);
+  // An old discussion hash is replaced by its methodology page's (spec 6.1).
+  const moved = redirectHash(hash);
+  if (moved) {
+    if (window.history && window.history.replaceState) window.history.replaceState(null, "", moved);
+    else window.location.hash = moved;
+    hash = moved;
+  }
+  const parsed = parseHash(hash);
   // Only `?sel=` changed on a master-detail page: move the selection, keep the page.
   if (nav.view && nav.view.select && baseOf(hash) === nav.baseKey) {
     nav.view.select(parsed.params.get("sel") || null);
@@ -167,7 +171,7 @@ async function show({ silent = false } = {}) {
     if (token !== navigation) return;
     clear(main).append(view.node);
     nav.view = view;
-    nav.baseKey = baseOf(window.location.hash);
+    nav.baseKey = baseOf(hash);
     document.title = `${view.title} · expnote research`;
     if (silent) window.scrollTo(0, scrolledTo);
     else if (!view.keepScroll) window.scrollTo(0, 0);
@@ -206,7 +210,7 @@ function renderSwitcher() {
 
 const SECTIONS = [
   ["Overview", (p) => route.project(p), []],
-  ["Discussions", (p) => route.discussions(p), ["discussions", "discuss", "discuss-doc"]],
+  ["Methodology", (p) => route.methodology(p), ["methodology", "m"]],
   ["Decisions", (p) => route.decisions(p), ["decisions", "engineering-decisions", "decision"]],
   ["Evidence", (p) => route.evList(p), ["ev"]],
   ["TODOs", (p) => route.todos(p), ["todos", "todo"]],

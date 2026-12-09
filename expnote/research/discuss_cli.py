@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from pathlib import Path
 
 import typer
@@ -20,8 +22,9 @@ from expnote.research.writeback import WriteContext, write_lock
 discuss_app = typer.Typer(
     help="Methodology discussions: topics, rounds, feedback, rulings, decisions, "
     "glossary, roadmap.",
-    epilog="Documents round: read --json -> publish <paths> --apply -> respond "
-    "<file> --apply (with brief:) -> turn check. Terminal round: read --json -> "
+    epilog="Documents round: read --json -> doc new|publish --from <file> --apply "
+    "-> respond <file> --apply (with brief:) -> turn check. Terminal round: read "
+    "--json -> "
     "respond <file> --apply -> turn check. "
     "Guide: docs/guides/discussion-agent-guide.md. Writes preview by default "
     "(exit 4); add --apply.",
@@ -32,10 +35,13 @@ round_app = typer.Typer(
 )
 decision_app = typer.Typer(
     help="Questions for the user (2-4 options + free text): add, list, answer, "
-    "withdraw, rule, reopen."
+    "withdraw, rule, reopen. Methodology Decisions (DSN-): new, default, flag, "
+    "keep, change, option-add, withdraw."
 )
 ruling_app = typer.Typer(
-    help="Record a topic- or project-level ruling from user words."
+    help="Record a topic- or project-level ruling from user words (add, "
+    "supersede, reword). Methodology Rulings (RUL-): list, propose, amend, "
+    "retire, withdraw."
 )
 roadmap_app = typer.Typer(
     help="The project roadmap (subject lanes, dated steps): show, apply.",
@@ -66,19 +72,79 @@ discuss_app.add_typer(main_app, name="main")
 def _notices():
     from expnote.research.annotation_store import drain_migration_notices
 
-    ingest = list(discussions.INGEST_WARNINGS)
-    discussions.INGEST_WARNINGS.clear()
-    return drain_migration_notices() + ingest
+    return drain_migration_notices()
+
+
+def invoked(command):
+    """`command` under the name it was invoked by: this app is registered as
+    both `discuss` and `methodology`, and the envelope names the one used."""
+    from expnote.research.cliutil import _current_context
+
+    names = []
+    try:
+        ctx = _current_context()
+    except RuntimeError:
+        ctx = None
+    while ctx is not None:
+        names.append(ctx.info_name)
+        ctx = ctx.parent
+    group = names[-2] if len(names) >= 2 else None
+    if group == "methodology" and command.split(" ", 1)[0] == "discuss":
+        return "methodology" + command[len("discuss") :]
+    return command
+
+
+def _escaped(value):
+    """`value` with any lone surrogate written as an escape (`\\udcff`), so
+    that an error naming the input can be printed."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_escaped(k): _escaped(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_escaped(item) for item in value]
+    return value
 
 
 def run_command(command, as_json, action, render=None):
-    """The research envelope; every discussion error carries a remediation."""
+    """The research envelope; every discussion error carries a remediation.
+    A lone surrogate in the input (bytes that are not UTF-8 on the command
+    line, or a `\\ud800` escape in JSON or YAML) is USAGE_NOT_UTF8, and an
+    error that quotes such input prints it escaped."""
+    command = invoked(command)
 
     def guarded():
         try:
             return action()
         except ResearchError as error:
-            raise discussions.with_remediation(error) from None
+            error = discussions.with_remediation(error)
+            error.message = _escaped(error.message)
+            error.remediation = _escaped(error.remediation)
+            error.details = _escaped(error.details)
+            raise error from None
+        except UnicodeEncodeError as error:
+            if "surrogates not allowed" not in str(error.reason):
+                raise
+            char = error.object[error.start : error.start + 1]
+            raise discussions.with_remediation(
+                ResearchError(
+                    "USAGE_NOT_UTF8",
+                    f"the input has a lone surrogate (U+{ord(char):04X}), which is "
+                    "not text; nothing was written",
+                    exit_code=2,
+                    remediation="give the text as UTF-8, without a lone \\ud800-"
+                    "\\udfff escape",
+                )
+            ) from None
+        except UnicodeDecodeError as error:
+            # A file given as text that is not UTF-8.
+            raise discussions.with_remediation(
+                ResearchError(
+                    "USAGE_NOT_UTF8",
+                    f"the input is not UTF-8 text (byte {error.start})",
+                    exit_code=2,
+                )
+            ) from None
         except OSError as error:
             # A file expnote cannot read or write: a coded error, no traceback.
             code = (
@@ -99,22 +165,28 @@ def _text(key):
     return lambda data: data[key]
 
 
-def _read(project, action, *, topic=None):
+def archived_flag(store):
+    """`{"archived": True}` once the project is adopted (5.6)."""
+    from expnote.research import methodology_adopt as adopt
+
+    return adopt.archived_flag(store)
+
+
+def _read(project, action, *, topic=None, prepare=True):
     context = open_project(project)
-    ingested = discussions.ingest_drift(context, [topic] if topic else None)
-    with AnnotationStore.open_for_preview(context.entry.id) as store:
+    if prepare:
+        discussions.prepare_store(context)
+        open_store = AnnotationStore.open_for_preview
+    else:
+        open_store = AnnotationStore.read_snapshot
+    with open_store(context.entry.id) as store:
         from expnote.research.annotation_store import migrated_copy
 
         store = migrated_copy(store)
         data = action(store, context)
         extra = data.pop("_warnings", []) if isinstance(data, dict) else []
         exit_code = data.pop("_exit", 0) if isinstance(data, dict) else 0
-        return CommandResult(
-            data,
-            warnings=_notices() + extra,
-            meta={"ingested": [a["id"] for a in ingested]},
-            exit_code=exit_code,
-        )
+        return CommandResult(data, warnings=_notices() + extra, exit_code=exit_code)
 
 
 def _write(
@@ -123,15 +195,18 @@ def _write(
     action,
     *,
     actor="cli",
-    ingest=True,
+    prepare=True,
     topic=None,
     on_commit=None,
     two_store=False,
+    before=None,
+    audit="discuss",
 ):
+    # The audit names the group invoked: discuss or methodology.
+    audit = invoked(audit)
     context = open_project(project)
-    ingested = (
-        discussions.ingest_drift(context, [topic] if topic else None) if ingest else []
-    )
+    if prepare:
+        discussions.prepare_store(context)
     if not apply:
         with AnnotationStore.open_for_preview(context.entry.id) as source:
             with AnnotationStore.memory() as preview:
@@ -144,11 +219,11 @@ def _write(
                     discussions.translate_integrity(error)
                 if isinstance(data, dict):
                     data.pop("_rollbacks", None)
+                held = (data or {}).pop("_warnings", [])
                 return CommandResult(
                     {**(data or {}), "dryRun": True},
                     exit_code=4,
-                    warnings=_notices() + (data or {}).pop("_warnings", []),
-                    meta={"ingested": [a["id"] for a in ingested]},
+                    warnings=_notices() + held,
                 )
     ctx = WriteContext.for_project(context)
     warnings = _notices()
@@ -162,6 +237,9 @@ def _write(
                 with DecisionStore.open(
                     context.entry.id, separated=context.entry.layout == "split"
                 ) as decisions:
+                    if before is not None:
+                        # Written before the transaction starts (adopt's backup).
+                        before(context, store, decisions)
                     with atomic_two_store(store, decisions):
                         data = action(store, context, decisions)
                         if isinstance(data, dict):
@@ -177,39 +255,49 @@ def _write(
                         undo()
                     raise
             if on_commit:
-                on_commit()
+                extra = on_commit()
+                if isinstance(extra, dict):
+                    # What a post-commit step learned (the export bundle of a
+                    # round close) joins the data and its warnings.
+                    held = list((data or {}).pop("_warnings", []) or [])
+                    held += list(extra.pop("_warnings", []) or [])
+                    data = {**(data or {}), **extra}
+                    if held:
+                        data["_warnings"] = held
     except sqlite3.IntegrityError as error:
         discussions.translate_integrity(error)
     warnings.extend((data or {}).pop("_warnings", []))
+    mutated = not (data or {}).pop("_skip_mutation_audit", False)
     # Re-read the project: the command may have changed its settings (root).
     context = open_project(project)
     ctx = WriteContext.for_project(context, actor=ctx.actor)
     from expnote.research.writeback import _append_audit
 
-    try:
-        _append_audit(
-            ctx,
-            {
-                "command": "discuss",
-                "op": "store-mutation",
-                "actor": actor,
-                "store": "annotations.sqlite",
-            },
-        )
-    except OSError as error:
-        warnings.append(
-            {
-                "code": "AUDIT_FAILED",
-                "message": f"SQLite committed; audit write failed: {error}",
-            }
-        )
+    if mutated:
+        try:
+            _append_audit(
+                ctx,
+                {
+                    "command": audit,
+                    "op": "store-mutation",
+                    "actor": actor,
+                    "store": "annotations.sqlite",
+                },
+            )
+        except OSError as error:
+            warnings.append(
+                {
+                    "code": "AUDIT_FAILED",
+                    "message": f"SQLite committed; audit write failed: {error}",
+                }
+            )
     with AnnotationStore.open(context.entry.id) as store:
         try:
             annotation_export.sync_export(
                 store,
                 ctx,
                 discussions.annotations_export_path(context),
-                command="discuss",
+                command=audit,
             )
         except (ResearchError, OSError) as error:
             warnings.append(
@@ -231,9 +319,7 @@ def _write(
                     }
                 )
         warnings.extend(discussions.sync_records_export(context, store))
-    return CommandResult(
-        data or {}, warnings=warnings, meta={"ingested": [a["id"] for a in ingested]}
-    )
+    return CommandResult(data or {}, warnings=warnings)
 
 
 def _diagram_topic(store, context, topic, slug=None):
@@ -332,15 +418,7 @@ def diagram_set(
     supplied = sum((file is not None, stdin, mermaid_source is not None))
     if supplied != 1:
         raise typer.BadParameter("provide exactly one of --file, --stdin, or --mermaid")
-    if file is not None:
-        raw = _bytes(file)
-        try:
-            source = raw.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ResearchError(
-                "USAGE_BAD_OPTION", "Mermaid source file must be UTF-8", exit_code=2
-            ) from error
-    elif stdin:
+    if stdin:
         import sys
 
         try:
@@ -353,6 +431,8 @@ def diagram_set(
         source = mermaid_source or ""
 
     def action(store, context):
+        # A file is read inside the command, so its errors carry the envelope.
+        mermaid = _utf8(_bytes(file), file) if file is not None else source
         topic_id = _diagram_topic(store, context, topic)
         return {
             "diagram": discussions.diagram_set(
@@ -361,7 +441,7 @@ def diagram_set(
                 topic_id,
                 slug,
                 title=title,
-                mermaid=source,
+                mermaid=mermaid,
                 summary=summary,
                 round_no=round_no,
                 actor="cli",
@@ -408,7 +488,7 @@ _diagram_archive_command("restore", discussions.diagram_restore)
 
 @topic_app.command("new")
 def round_new(
-    round_id: str = typer.Argument(..., help="Discussion round slug."),
+    round_id: str = typer.Argument(..., help="Topic id: YYYYMMDD_<slug>."),
     title: str = typer.Option(..., help="Human-readable title."),
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -418,7 +498,6 @@ def round_new(
     ),
 ):
     """Create a discussion round before publishing reports or a summary."""
-    discussions.safe_slug(round_id)
     run_command(
         "discuss topic new",
         as_json,
@@ -498,19 +577,57 @@ def rounds_list(
     )
 
 
+def _not_a_file(path):
+    return ResearchError(
+        "USAGE_NOT_A_FILE",
+        f"{path} is not a regular file; it is not read",
+        exit_code=2,
+        remediation="pass a regular file",
+    )
+
+
 def _bytes(path):
+    """The bytes of the regular file `path` ('-': standard input). A
+    directory, FIFO or device is refused without being read (a FIFO would
+    block): USAGE_NOT_A_FILE."""
     import sys
 
     if path == "-":
         return sys.stdin.buffer.read()
     try:
-        return Path(path).read_bytes()
+        info = os.stat(path)
+    except OSError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise _not_a_file(path)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+    try:
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as handle:
+            # The path may have been swapped between stat and open.
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise _not_a_file(path)
+            return handle.read()
     except OSError as error:
         raise ResearchError(
             "ADDRESS_NOT_FOUND",
             f"cannot read {path}: {error.strerror}",
             exit_code=3,
             remediation="input files are relative to the shell's current directory",
+        ) from None
+
+
+def _utf8(raw, path):
+    """`raw` decoded as UTF-8, as `--text-file` reads it; other bytes are
+    USAGE_NOT_UTF8."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ResearchError(
+            "USAGE_NOT_UTF8",
+            f"{path} is not UTF-8 text (byte {error.start})",
+            exit_code=2,
+            remediation="save the file as UTF-8",
         ) from None
 
 
@@ -653,48 +770,6 @@ def version_diff(
             lambda s, c: discussions.diff(
                 c.entry.id, s, doc_id, from_version, to_version
             ),
-        ),
-    )
-
-
-@discuss_app.command("inbox")
-def inbox(
-    reader: str = typer.Option(
-        ...,
-        help="Persistent reader identity; inbox is read-only, ack advances its cursor.",
-    ),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-    all_items: bool = typer.Option(
-        False, "--all", help="Include already acknowledged published feedback."
-    ),
-    round_id: str | None = typer.Option(None, "--round", help="Discussion round slug."),
-    doc: str | None = typer.Option(None, help="Filter or target stable document ID."),
-    since: str | None = typer.Option(
-        None, help="Only feedback updated after this timestamp."
-    ),
-    status: str | None = typer.Option(
-        None, help="Filter annotation statuses (comma-separated) or round status."
-    ),
-):
-    """Read published feedback without changing state; use ack explicitly afterward."""
-    run_command(
-        "discuss inbox",
-        as_json,
-        lambda: _read(
-            project,
-            lambda s, c: {
-                "items": discussions.inbox(
-                    s,
-                    c,
-                    reader,
-                    include_all=all_items,
-                    round_id=round_id,
-                    doc_id=doc,
-                    since=since,
-                    statuses=status.split(",") if status else None,
-                )
-            },
         ),
     )
 
@@ -931,7 +1006,11 @@ def export_store(
             warnings = []
             if apply:
                 annotation_export.sync_export(
-                    store, ctx, target, command="discuss export-store", force=force
+                    store,
+                    ctx,
+                    target,
+                    command=invoked("discuss export-store"),
+                    force=force,
                 )
                 if store.rows("discussion_topics"):
                     try:
@@ -983,7 +1062,8 @@ def restore_store(
             project,
             apply,
             lambda s, c: {
-                "restored": annotation_export.restore_rows(s, records, replace=replace)
+                "restored": annotation_export.restore_rows(s, records, replace=replace),
+                "_warnings": annotation_export.restore_warnings(),
             },
         )
 
@@ -1004,14 +1084,12 @@ def import_docs(
     """Plan a lossless folder import, then apply it atomically."""
 
     def action():
-        import yaml
-
         selected = source_path or source
         if not selected:
             raise ResearchError("USAGE_BAD_OPTION", "source is required", exit_code=2)
         path = Path(selected)
         chosen = topic or path.name
-        mapping = yaml.safe_load(Path(map_file).read_text()) if map_file else None
+        mapping = _load_yaml(map_file) if map_file else None
         context = open_project(project)
         with AnnotationStore.open_for_preview(context.entry.id) as store:
             plan = discussions.plan_import(store, context, path, chosen, title, mapping)
@@ -1031,7 +1109,7 @@ def import_docs(
             return discussions.apply_import(store, context, current, created)
 
         try:
-            return _write(project, True, mutate, ingest=False, on_commit=created.clear)
+            return _write(project, True, mutate, on_commit=created.clear)
         except BaseException:
             for item in reversed(created):
                 target, expected_sha = (
@@ -1052,48 +1130,9 @@ def import_docs(
     run_command("discuss import", as_json, action)
 
 
-@discuss_app.command("export")
-def export_docs(
-    round_id: str = typer.Option(
-        ..., "--topic", "--round", help="Discussion topic slug."
-    ),
-    dest: str = typer.Option(..., help="External destination directory."),
-    include_annotations: bool = typer.Option(
-        False,
-        "--include-annotations",
-        "--with-feedback",
-        help="Include annotation records in the external export.",
-    ),
-    include_revisions: bool = typer.Option(
-        False,
-        "--include-revisions",
-        "--with-revisions",
-        help="Include immutable Markdown version snapshots in the export.",
-    ),
-    force: bool = typer.Option(
-        False, help="Explicitly overwrite a diverged export or conflicting destination."
-    ),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-    apply: bool = typer.Option(
-        False,
-        help="Write changes; default is dry-run, exit code 4 when changes are pending.",
-    ),
-):
-    """Export a round to an external directory."""
-    run_command(
-        "discuss export",
-        as_json,
-        lambda: discussions.export_round(
-            open_project(project),
-            round_id=round_id,
-            dest=Path(dest),
-            include_annotations=include_annotations,
-            include_revisions=include_revisions,
-            force=force,
-            apply=apply,
-        ),
-    )
+# `discuss export` is one command with two forms, told apart by --topic: a
+# round exported as files (the old form) and the export bundle (11.3). It is
+# registered in methodology_export.py.
 
 
 def _link(store, ann_id, decision, scope, settle, basis=None):
@@ -1253,7 +1292,7 @@ def decide(
                     decisions,
                     WriteContext.for_project(context),
                     decision_export.target_for(context, scope),
-                    command="discuss decide",
+                    command=invoked("discuss decide"),
                     scope=scope,
                 )
             except (ResearchError, OSError) as error:
@@ -1270,23 +1309,51 @@ def decide(
 
 @discuss_app.command("show")
 def show(
-    doc: str = typer.Argument(..., help="Stable document ID."),
+    doc: str = typer.Argument(
+        ..., help="A document ID (DOC-...), or the id of any other record."
+    ),
     version: int | None = typer.Option(None, help="Archived version sequence."),
     lines: str | None = typer.Option(None, help="Inclusive source line slice a:b."),
+    record: bool = typer.Option(
+        False,
+        "--record",
+        help="A document's record view (fields, links, sources, history) "
+        "instead of its text.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """Read an immutable document version with 1-based source line numbers."""
-    run_command(
-        "discuss show",
-        as_json,
-        lambda: _read(
-            project,
-            lambda s, c: discussions.show_document(
-                s, c, doc, version=version, lines=lines
-            ),
-        ),
-    )
+    """A document: an immutable version with 1-based source line numbers (with
+    --record: its record view). Any other id (record, brief, batch, term,
+    agreement, alias): its fields, links, sources, history and the user's
+    words."""
+
+    def action(s, c):
+        if record and (version is not None or lines is not None):
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "--version and --lines show a document's text; --record shows "
+                "its record",
+                exit_code=2,
+            )
+        if not record and (
+            doc.startswith("DOC-")
+            or s.conn.execute(
+                "SELECT 1 FROM discussion_docs WHERE doc_id=?", (doc,)
+            ).fetchone()
+        ):
+            return discussions.show_document(s, c, doc, version=version, lines=lines)
+        if version is not None or lines is not None:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "--version and --lines apply to a document",
+                exit_code=2,
+            )
+        from expnote.research import methodology_cli
+
+        return methodology_cli.show_record(s, c, doc)
+
+    run_command("discuss show", as_json, lambda: _read(project, action))
 
 
 @round_app.command("open")
@@ -1317,7 +1384,16 @@ def light_round_open(
 @round_app.command("close")
 def light_round_close(
     quote: str | None = typer.Option(
-        None, help="The user's words that close the round, verbatim (required)."
+        None, help="The user's words that close the round, verbatim."
+    ),
+    choice: str | None = typer.Option(
+        None,
+        "--choice",
+        help="Or the terminal dialog the user answered, as JSON; the option "
+        "picked stands for the act close.",
+    ),
+    choice_file: str | None = typer.Option(
+        None, "--choice-file", help="Or the same dialog JSON, in a UTF-8 file."
     ),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
     note: str = typer.Option("", help="Closing note (what the round settled)."),
@@ -1325,32 +1401,21 @@ def light_round_close(
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+    agent: str | None = typer.Option(
+        None,
+        "--agent",
+        help="You, relaying the user's words: <model> or agent:<model> "
+        "(default: $EXPNOTE_ACTOR when it is agent:<model>).",
+    ),
 ):
-    """Close the open round on the user's words; open decisions are carried."""
+    """Close the open round on the user's words (stored as the user's words of
+    the close); open decisions are carried."""
+    from expnote.research import methodology_cli
 
-    def action(s, c):
-        selected = discussions.infer_topic(s, c, topic, reader=reader)
-        if not quote or not quote.strip():
-            raise ResearchError(
-                "USER_WORDS_REQUIRED",
-                "only the user closes a round; pass the user's words with --quote",
-                exit_code=5,
-                remediation="expnote discuss round close --quote '<the user's "
-                "words>' --apply, or let the user close it in the Web UI",
-            )
-        basis = discussions.relay_item(
-            s,
-            selected,
-            discussions.resolve_reader(s, selected, reader),
-            quote,
-            "approval",
-        )
-        data = discussions.close_round(
-            s, selected, note, closed_by="relayed", basis=basis["id"]
-        )
-        return discussions.with_map_diagnostics(s, c, selected, data)
-
-    run_command("discuss round close", as_json, lambda: _write(project, apply, action))
+    methodology_cli.round_close(
+        topic, note, reader, (quote, choice, choice_file), project, as_json, apply,
+        agent,
+    )  # fmt: skip
 
 
 @discuss_app.command("read")
@@ -1376,6 +1441,7 @@ def light_read(
             since_round,
         )
         data["_warnings"] = turn_findings(s, c, selected)
+        discussions.with_external_edit_warnings(s, c, selected, data)
         return discussions.with_map_diagnostics(s, c, selected, data)
 
     run_command("discuss read", as_json, lambda: _read(project, action, topic=topic))
@@ -1494,15 +1560,31 @@ def light_respond(
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Apply."),
+    agent: str | None = typer.Option(
+        None,
+        "--agent",
+        help="You, for records, links, answers and the user's words (quote, "
+        "choice): <model> or agent:<model> (default: $EXPNOTE_ACTOR when it is "
+        "agent:<model>).",
+    ),
 ):
-    """Apply one YAML file: replies, relayed, rulings, decisions, map, round."""
+    """Apply one YAML file: replies, relayed, rulings, decisions, map, round;
+    records, links and answers (the methodology records and the user's acts);
+    deliver (the agent's deliveries of batch instructions)."""
     def action():
 
+        from expnote.research import methodology_cli
+        from expnote.research import respond_methodology as rm
         from expnote.research.decision_store import DecisionStore
 
         context = open_project(project)
-        ingested = discussions.ingest_drift(context, [topic] if topic else None)
-        payload = _load_yaml(file)
+        discussions.prepare_store(context)
+        payload = _load_yaml(file, unique_keys=True)
+        by = (
+            methodology_cli._agent(agent)
+            if agent is not None or rm.uses_methodology(payload)
+            else None
+        )
         with (
             AnnotationStore.open_for_preview(context.entry.id) as annotations,
             DecisionStore.open_for_preview(
@@ -1519,6 +1601,7 @@ def light_respond(
                 discussions.resolve_reader(annotations, selected, reader),
                 payload,
                 decision_preview,
+                by,
             )
         if not apply:
             with DecisionStore.open_for_preview(
@@ -1535,11 +1618,10 @@ def light_respond(
                             discussions.resolve_reader(s, sel, reader),
                             payload,
                             decisions,
+                            by,
                         )
 
-                    result = _write(project, False, preview_mutate, ingest=False)
-                    result.meta["ingested"] = [a["id"] for a in ingested]
-                    return result
+                    return _write(project, False, preview_mutate, prepare=False)
 
         # Acquire locks in canonical order: write_lock -> AnnotationStore
         # -> DecisionStore.
@@ -1565,6 +1647,7 @@ def light_respond(
                         discussions.resolve_reader(store, selected, reader),
                         payload,
                         decisions,
+                        by,
                     )
         except sqlite3.IntegrityError as error:
             discussions.translate_integrity(error)
@@ -1575,7 +1658,7 @@ def light_respond(
             _append_audit(
                 ctx,
                 {
-                    "command": "discuss respond",
+                    "command": invoked("discuss respond"),
                     "op": "store-mutation",
                     "actor": "cli",
                     "store": "annotations.sqlite",
@@ -1594,7 +1677,7 @@ def light_respond(
                     store,
                     ctx,
                     discussions.annotations_export_path(context),
-                    command="discuss respond",
+                    command=invoked("discuss respond"),
                 )
             except (ResearchError, OSError) as error:
                 warnings.append(
@@ -1609,6 +1692,14 @@ def light_respond(
                 warnings.append({"code": "EXPORT_FAILED", "message": str(error)})
             warnings.extend(discussions.sync_records_export(context, store))
         warnings.extend(data.pop("_warnings", []))
+        if data.get("roundClosedOnWords"):
+            # The bundle is written after the round close committed (11.2); a
+            # missing or unwritable directory only adds a warning.
+            from expnote.research import methodology_export
+
+            exported, export_warnings = methodology_export.after_round_close(context)
+            data.update(exported)
+            warnings.extend(export_warnings)
         if data.get("carriedDecisions"):
             warnings.append(
                 {
@@ -1629,18 +1720,14 @@ def light_respond(
                             decisions,
                             ctx,
                             decision_export.target_for(context, scope),
-                            command="discuss respond",
+                            command=invoked("discuss respond"),
                             scope=scope,
                         )
                     except (ResearchError, OSError) as error:
                         warnings.append(
                             {"code": "EXPORT_FAILED", "message": str(error)}
                         )
-        return CommandResult(
-            data,
-            warnings=warnings,
-            meta={"ingested": [a["id"] for a in ingested]},
-        )
+        return CommandResult(data, warnings=warnings)
 
     run_command("discuss respond", as_json, action)
 
@@ -1655,7 +1742,6 @@ _deprecated = {
     "approve",
     "decide",
     "link-decision",
-    "inbox",
     "ack",
 }
 discuss_app.registered_commands[:] = [
@@ -1687,7 +1773,9 @@ def light_publish(
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Apply."),
 ):
-    """Publish new documents, or a new version of a tracked one (--from/--append)."""
+    """Publish new documents, or a new version of a tracked one (--from/--append),
+    named by their paths in the topic folder. The text is stored; no file is
+    written (`doc new`, `doc publish` do the same by id)."""
     run_command(
         "discuss publish",
         as_json,
@@ -1732,13 +1820,14 @@ def light_rulings(
         lambda: _read(
             project,
             lambda s, c: {
+                **archived_flag(s),
                 "items": discussions.rulings(
                     c,
                     None if project_wide else discussions.infer_topic(s, c, topic),
                     all_items,
                     store=s,
                     project=project_wide,
-                )
+                ),
             },
         ),
     )
@@ -1767,46 +1856,59 @@ def light_find(
     )
 
 
-@discuss_app.command("map")
-def light_map(
-    topic: str | None = typer.Option(None, help="Topic."),
-    since_round: int | None = typer.Option(None, help="Changes after this round."),
-    format: str = typer.Option("json", help="json or mermaid."),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-):
-    """The topic main-line map (json or mermaid)."""
-    if format == "mermaid" and not as_json:
-        run_command(
-            "discuss map",
-            False,
-            lambda: _read(
-                project,
-                lambda s, c: discussions.map_read(
-                    s, c, discussions.infer_topic(s, c, topic), since_round=since_round
-                ),
-            ),
-            render=_text("mermaid"),
-        )
-        return
-
-    def action(s, c):
-        if format not in ("json", "mermaid"):
-            raise ResearchError(
-                "USAGE_BAD_OPTION", "format must be json or mermaid", exit_code=2
-            )
-        return discussions.map_read(
-            s, c, discussions.infer_topic(s, c, topic), since_round=since_round
-        )
-
-    run_command("discuss map", as_json, lambda: _read(project, action))
-
-
-def _load_yaml(path):
+def _unique_key_loader(path):
+    """A safe YAML loader that refuses a mapping naming one key twice
+    (USAGE_DUPLICATE_KEY, with the key and its line) instead of keeping the
+    last value: the same value, or the same spelling as another type (`1:`
+    and `"1":`). Keys a merge (`<<`) brings in are not counted."""
     import yaml
 
+    class Loader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            if isinstance(node, yaml.MappingNode):
+                seen = set()
+                spellings = set()
+                for key_node, _ in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        continue
+                    key = self.construct_object(key_node, deep=True)
+                    spelling = (
+                        key_node.value
+                        if isinstance(key_node, yaml.ScalarNode)
+                        else None
+                    )
+                    duplicate = spelling is not None and spelling in spellings
+                    if spelling is not None:
+                        spellings.add(spelling)
+                    try:
+                        duplicate = duplicate or key in seen
+                        seen.add(key)
+                    except TypeError:
+                        pass  # an unhashable key: the constructor refuses it
+                    if duplicate:
+                        line = key_node.start_mark.line + 1
+                        raise ResearchError(
+                            "USAGE_DUPLICATE_KEY",
+                            f"{path}: line {line}: the key "
+                            f"{key!r} is given twice in one mapping",
+                            exit_code=2,
+                            remediation="give each key once; nothing was written",
+                            details={"key": str(key), "line": line},
+                        )
+            return super().construct_mapping(node, deep=deep)
+
+    return Loader
+
+
+def _load_yaml(path, *, unique_keys=False):
+    """A YAML file option (`_bytes`, UTF-8 text: `_utf8`); with
+    `unique_keys`, a key given twice in one mapping is refused."""
+    import yaml
+
+    text = _utf8(_bytes(path), path)
+    loader = _unique_key_loader(path) if unique_keys else yaml.SafeLoader
     try:
-        return yaml.safe_load(_bytes(path))
+        return yaml.load(text, Loader=loader)  # noqa: S506 (a SafeLoader)
     except yaml.YAMLError as error:
         raise ResearchError(
             "USAGE_BAD_OPTION",
@@ -1840,7 +1942,7 @@ def _two_store_write(project, apply, action, *, scopes=("research",)):
                     decisions,
                     WriteContext.for_project(context),
                     decision_export.target_for(context, scope),
-                    command="discuss",
+                    command=invoked("discuss"),
                     scope=scope,
                 )
             except (ResearchError, OSError) as error:
@@ -1932,7 +2034,7 @@ def decision_list(
         for d in items:
             key = f"{d['topic'] or 'project'}#{d['round'] or 0}"
             groups.setdefault(key, []).append(d["id"])
-        return {"items": items, "byRound": groups}
+        return {**archived_flag(s), "items": items, "byRound": groups}
 
     run_command(
         "discuss decision list",
@@ -1975,24 +2077,80 @@ def glossary_list(
     )
 
 
+def _only_for(ident, kind, given):
+    """Refuse options that belong to the other id family (none is ignored)."""
+    named = [name for name, value in given if value not in (None, "", False)]
+    if named:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            f"{', '.join(named)} do not apply to {ident}",
+            exit_code=2,
+            remediation=f"{kind}; see expnote methodology decision --help",
+        )
+
+
+_WORDS_HELP = "DSN-...: or the terminal dialog the user answered, as JSON."
+_WORDS_FILE_HELP = "DSN-...: or the same dialog JSON, in a UTF-8 file."
+_AGENT_HELP = (
+    "DSN-...: you, relaying the user's words: <model> or agent:<model> "
+    "(default: $EXPNOTE_ACTOR when it is agent:<model>)."
+)
+
+
 @decision_app.command("answer")
 def decision_answer(
-    ident: str = typer.Argument(..., help="Decision id, such as DQ-0003."),
-    quote: str = typer.Option(..., help="The user's answer in their words, verbatim."),
+    ident: str = typer.Argument(
+        ..., help="Decision id, such as DQ-0003 or a methodology DSN-0003."
+    ),
+    quote: str | None = typer.Option(
+        None, help="The user's answer in their words, verbatim."
+    ),
     option: str | None = typer.Option(None, help="Label of the option chosen."),
-    text: str | None = typer.Option(None, help="Free-text part of the answer."),
-    reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    text: str | None = typer.Option(None, help="DQ-...: free-text part of the answer."),
+    reader: str | None = typer.Option(None, help="DQ-...: reader id (default: main)."),
     adds: str | None = typer.Option(
         None,
-        help="What your wording adds beyond the user's quoted words; puts it in "
-        "the user's review queue. Leave out when it only restates them.",
+        help="DQ-...: what your wording adds beyond the user's quoted words; puts "
+        "it in the user's review queue. Leave out when it only restates them.",
     ),
+    choice: str | None = typer.Option(None, "--choice", help=_WORDS_HELP),
+    choice_file: str | None = typer.Option(
+        None, "--choice-file", help=_WORDS_FILE_HELP
+    ),
+    reasons: str | None = typer.Option(
+        None, help="DSN-...: your note on the answer (not the user's words)."
+    ),
+    agent: str | None = typer.Option(None, "--agent", help=_AGENT_HELP),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
 ):
-    """Record an answer the user gave in the terminal (marked as relayed)."""
+    """Record an answer the user gave in the terminal (marked as relayed). A
+    methodology Decision (DSN-...) is decided, kept or changed at once."""
     from expnote.research import discuss_records as records
+    from expnote.research import methodology_cli
+
+    if methodology_cli.is_decision_id(ident):
+
+        def refuse_dq_options():
+            _only_for(
+                ident,
+                "--text, --reader and --adds answer an old question (DQ-)",
+                (("--text", text), ("--reader", reader), ("--adds", adds)),
+            )
+
+        methodology_cli.decision_answer(
+            ident,
+            option,
+            reasons,
+            (quote, choice, choice_file),
+            project,
+            as_json,
+            apply,
+            agent,
+            check=refuse_dq_options,
+        )
+        return
 
     def action(s, c):
         row = s.get("user_decisions", ident)
@@ -2011,22 +2169,54 @@ def decision_answer(
             )
         }
 
-    run_command(
-        "discuss decision answer", as_json, lambda: _write(project, apply, action)
-    )
+    def run():
+        _only_for(
+            ident,
+            "--choice, --choice-file, --reasons and --agent answer a methodology "
+            "Decision (DSN-)",
+            (
+                ("--choice", choice),
+                ("--choice-file", choice_file),
+                ("--reasons", reasons),
+                ("--agent", agent),
+            ),
+        )
+        if quote is None:
+            raise ResearchError(
+                "USAGE_MISSING_OPTION",
+                "an answer to a question (DQ-) takes the user's words with --quote",
+                exit_code=2,
+                remediation=f"expnote methodology decision answer {ident} --quote "
+                "'<the user's words>' --apply",
+            )
+        return _write(project, apply, action)
+
+    run_command("discuss decision answer", as_json, run)
 
 
 @decision_app.command("withdraw")
 def decision_withdraw(
-    ident: str = typer.Argument(..., help="Decision id, such as DQ-0003."),
+    ident: str = typer.Argument(
+        ..., help="Decision id, such as DQ-0003 or a methodology DSN-0003."
+    ),
     reason: str = typer.Option(..., help="Why the question is no longer needed."),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
+    agent: str | None = typer.Option(
+        None,
+        "--agent",
+        help="DSN-...: the acting agent, <model> or agent:<model> "
+        "(default: $EXPNOTE_ACTOR when it is agent:<model>).",
+    ),
 ):
     """Withdraw an open decision (kept in history)."""
     from expnote.research import discuss_records as records
+    from expnote.research import methodology_cli
 
+    if methodology_cli.is_decision_id(ident):
+        methodology_cli.decision_withdraw(ident, reason, project, as_json, apply, agent)
+        return
     run_command(
         "discuss decision withdraw",
         as_json,
@@ -2159,11 +2349,17 @@ def consensus(
             s.get("discussion_topics", topic)
         if format == "json":
             return {
+                **archived_flag(s),
                 "items": records.ruling_rows(
                     c, s, topic, include_all=True, project=topic is None
-                )
+                ),
             }
-        return {"markdown": records.consensus_markdown(c, s, topic).decode()}
+        # Every envelope of an adopted project names the archive, whatever
+        # format it renders (5.6).
+        return {
+            **archived_flag(s),
+            "markdown": records.consensus_markdown(c, s, topic).decode(),
+        }
 
     run_command(
         "discuss consensus",
@@ -2189,10 +2385,14 @@ def roadmap_show(
     def action(s, c):
         data = records.roadmap_read(c, s)
         if format == "json":
-            return data
+            return {**data, **archived_flag(s)}
+        # Every envelope names the archive, whatever format it renders (5.6).
         if format == "mermaid":
-            return {"text": records.roadmap_mermaid(data)}
-        return {"text": records.roadmap_markdown(data).decode()}
+            return {**archived_flag(s), "text": records.roadmap_mermaid(data)}
+        return {
+            **archived_flag(s),
+            "text": records.roadmap_markdown(data).decode(),
+        }
 
     run_command(
         "discuss roadmap",
@@ -2292,12 +2492,27 @@ def summary_check(
             if absolute
             else discussions.infer_topic(s, c, topic, [path] if path else ())
         )
+        tracked = None
         if path:
             target = (
                 Path(path)
                 if absolute
                 else discussions.resolve_doc_path(c, s, selected, path)
             )
+            tracked = next(
+                (
+                    d
+                    for d in s.rows("discussion_docs")
+                    if file_path(c.resolved, d["file_key"]).resolve()
+                    == target.resolve()
+                ),
+                None,
+            )
+        if tracked is not None:
+            # A tracked document's text is the stored one, not its file.
+            text = discussions.doc_text(s, tracked["current_sha256"], c.entry.id)
+            name = path
+        elif path:
             if not target.is_file():
                 raise ResearchError(
                     "ADDRESS_NOT_FOUND",
@@ -2321,7 +2536,7 @@ def summary_check(
                     "ADDRESS_NOT_FOUND", "no summary published yet", exit_code=3
                 )
             name = docs[-1]["file_key"]
-            text = file_path(c.resolved, name).read_text(encoding="utf-8-sig")
+            text = discussions.doc_text(s, docs[-1]["current_sha256"], c.entry.id)
         result = records.check_summary(text, required)
         result["path"] = name
         return result
@@ -2372,7 +2587,7 @@ def summary_template(
                     _apply_one(
                         ctx,
                         change,
-                        command="discuss summary template",
+                        command=invoked("discuss summary template"),
                         authorization=None,
                         no_quiet=True,
                     )
@@ -2587,7 +2802,8 @@ def main_list(
         "discuss main list",
         as_json,
         lambda: _read(
-            project, lambda s, c: main_decisions.view(c, s, topic=topic)
+            project,
+            lambda s, c: {**main_decisions.view(c, s, topic=topic), **archived_flag(s)},
         ),
         render=_main_text,
     )
@@ -2605,7 +2821,10 @@ def main_show(
     def action(s, c):
         row = main_decisions._get(s, ident)
         groups = main_decisions.view(c, s)["groups"]
-        return {"mainDecision": next(g for g in groups if g["id"] == row["id"])}
+        return {
+            **archived_flag(s),
+            "mainDecision": next(g for g in groups if g["id"] == row["id"]),
+        }
 
     run_command(
         "discuss main show", as_json, lambda: _read(project, action), render=_main_text
@@ -2776,10 +2995,46 @@ def main_apply(
 
 # ---------------------------------------------------------------- review
 
+# The methodology commands that act on a Ruling (RUL-) or Decision (DSN-), by
+# old command; the old commands act only on the old rulings and decisions.
+_NEW_COMMANDS = {
+    "ruling reword": {
+        "RUL-": "expnote methodology ruling amend RUL-... --text-file F --reason R",
+        "DSN-": "expnote methodology decision option-add | withdraw | new",
+    },
+    "review flag": {
+        "RUL-": "expnote methodology ruling amend | retire RUL-... (a pending text "
+        "waits for the user)",
+        "DSN-": "expnote methodology decision flag DSN-... --reason R --source FND-...",
+    },
+    "review confirm": {
+        "RUL-": "expnote methodology ruling approve RUL-... --text-id N --quote "
+        "'<the user's words>' (or --choice)",
+        "DSN-": "expnote methodology decision answer DSN-... --option L --quote "
+        "'<the user's words>' (or --choice)",
+    },
+}
+
+
+def _refuse_methodology_ids(command, refs):
+    """A methodology id given to an old command is refused (it is not read as
+    the number of an old ruling)."""
+    for ref in refs:
+        head = str(ref).strip()[:4].upper()
+        if head in _NEW_COMMANDS[command]:
+            raise ResearchError(
+                "USAGE_BAD_ID",
+                f"{ref} is a methodology record; {command} acts on the old rulings "
+                "and decisions",
+                exit_code=2,
+                remediation=_NEW_COMMANDS[command][head],
+            )
+
 
 review_app = typer.Typer(
     help="The user's review queue: list it, confirm items on the user's explicit "
-    "instruction, flag an item for review."
+    "instruction, flag an item for review. Without a subcommand: the methodology "
+    "records under review."
 )
 discuss_app.add_typer(review_app, name="review")
 
@@ -2940,6 +3195,7 @@ def review_confirm_cmd(
 
     def action():
         refs = list(targets or []) + (_targets_file(file) if file else [])
+        _refuse_methodology_ids("review confirm", refs)
         if not refs:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
@@ -2971,13 +3227,13 @@ def review_flag_cmd(
     """Flag an item for the user's review (sets or replaces its note)."""
     from expnote.research import discuss_review
 
-    run_command(
-        "discuss review flag",
-        as_json,
-        lambda: _write(
+    def run():
+        _refuse_methodology_ids("review flag", [target])
+        return _write(
             project, apply, lambda s, c: discuss_review.flag(c, s, target, adds=adds)
-        ),
-    )
+        )
+
+    run_command("discuss review flag", as_json, run)
 
 
 @ruling_app.command("supersede")
@@ -3042,9 +3298,14 @@ def ruling_reword(
                 "--why ...",
             )
         if file is not None:
-            return {
-                "reworded": discuss_review.reword_batch(c, s, d, _load_yaml(file))
-            }
+            payload = _load_yaml(file)
+            entries = payload.get("reword") if isinstance(payload, dict) else payload
+            if isinstance(entries, list):
+                _refuse_methodology_ids(
+                    "ruling reword",
+                    [e.get("target") for e in entries if isinstance(e, dict)],
+                )
+            return {"reworded": discuss_review.reword_batch(c, s, d, payload)}
         return {
             "reworded": [
                 discuss_review.reword(
@@ -3062,11 +3323,12 @@ def ruling_reword(
             ]
         }
 
-    run_command(
-        "discuss ruling reword",
-        as_json,
-        lambda: _review_write(project, apply, change),
-    )
+    def run():
+        if target is not None:
+            _refuse_methodology_ids("ruling reword", [target])
+        return _review_write(project, apply, change)
+
+    run_command("discuss ruling reword", as_json, run)
 
 
 # ---------------------------------------------------------------- end of a turn
@@ -3101,12 +3363,14 @@ def turn_check(
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic)
         findings = turn_findings(s, c, selected)
-        return discussions.with_map_diagnostics(s, c, selected, {
+        data = {
             "topic": selected,
             "clean": not findings,
             "findings": findings,
             "_exit": 1 if findings else 0,
-        })
+        }
+        discussions.with_external_edit_warnings(s, c, selected, data)
+        return discussions.with_map_diagnostics(s, c, selected, data)
 
     run_command(
         "discuss turn check",
@@ -3152,20 +3416,57 @@ def brief_cmd(
 
 @decision_app.command("reopen")
 def decision_reopen(
-    ident: str = typer.Argument(..., help="An answered decision, such as DQ-0007."),
-    reason: str = typer.Option(..., help="Why: e.g. the answer is a question."),
-    reply: str | None = typer.Option(
-        None, help="Your reply, posted under the decision after the kept answer."
+    ident: str = typer.Argument(
+        ..., help="An answered decision, such as DQ-0007, or a methodology DSN-0007."
     ),
-    model: str | None = typer.Option(None, help="Your model (recorded on the reply)."),
-    reader: str | None = typer.Option(None, help="Reader id (default: main)."),
+    reason: str | None = typer.Option(
+        None,
+        help="Why: e.g. the answer is a question (required for DQ-; for DSN- "
+        "your note, not the user's words).",
+    ),
+    reply: str | None = typer.Option(
+        None,
+        help="DQ-...: your reply, posted under the decision after the kept answer.",
+    ),
+    model: str | None = typer.Option(
+        None, help="DQ-...: your model (recorded on the reply)."
+    ),
+    reader: str | None = typer.Option(None, help="DQ-...: reader id (default: main)."),
+    quote: str | None = typer.Option(
+        None, help="DSN-...: the user's words asking to reopen it, verbatim."
+    ),
+    choice: str | None = typer.Option(None, "--choice", help=_WORDS_HELP),
+    choice_file: str | None = typer.Option(
+        None, "--choice-file", help=_WORDS_FILE_HELP
+    ),
+    agent: str | None = typer.Option(None, "--agent", help=_AGENT_HELP),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
 ):
     """Reopen a decision whose stored answer is really a question; the answer
-    stays in the thread as the user's words."""
+    stays in the thread as the user's words. A methodology Decision (DSN-...)
+    is reopened on the user's words; without them an agent reopens only one an
+    agent decided."""
+    from expnote.research import methodology_cli
     from expnote.research.discuss_turn import reopen_decision
+
+    if methodology_cli.is_decision_id(ident):
+        methodology_cli.decision_reopen(
+            ident,
+            reason,
+            (quote, choice, choice_file),
+            project,
+            as_json,
+            apply,
+            agent,
+            check=lambda: _only_for(
+                ident,
+                "--reply, --model and --reader reopen an old question (DQ-)",
+                (("--reply", reply), ("--model", model), ("--reader", reader)),
+            ),
+        )
+        return
 
     def action(s, c):
         row = s.get("user_decisions", ident)
@@ -3180,6 +3481,26 @@ def decision_reopen(
             model=model,
         )
 
-    run_command(
-        "discuss decision reopen", as_json, lambda: _write(project, apply, action)
-    )
+    def run():
+        _only_for(
+            ident,
+            "--quote, --choice, --choice-file and --agent reopen a methodology "
+            "Decision (DSN-)",
+            (
+                ("--quote", quote),
+                ("--choice", choice),
+                ("--choice-file", choice_file),
+                ("--agent", agent),
+            ),
+        )
+        if reason is None:
+            raise ResearchError(
+                "USAGE_MISSING_OPTION",
+                "reopening a question (DQ-) takes --reason",
+                exit_code=2,
+                remediation=f"expnote methodology decision reopen {ident} --reason "
+                "'<why>' --apply",
+            )
+        return _write(project, apply, action)
+
+    run_command("discuss decision reopen", as_json, run)

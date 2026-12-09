@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -106,14 +107,28 @@ def run_write(
     def action() -> CommandResult:
         with open_view(project) as view:
             plan = build(view)
-            return writes.execute_plan(
-                view,
-                plan,
-                command=command,
-                apply=apply,
-                no_quiet=no_quiet,
-                confirm_command=confirm_command(),
-            )
+            try:
+                return writes.execute_plan(
+                    view,
+                    plan,
+                    command=command,
+                    apply=apply,
+                    no_quiet=no_quiet,
+                    confirm_command=confirm_command(),
+                )
+            except sqlite3.IntegrityError as error:
+                # An adopted project's old rows are read-only (archive): the
+                # store's triggers refuse the write, and this says which rule.
+                if "archived" not in str(error):
+                    raise
+                raise ResearchError(
+                    "ARCHIVED",
+                    f"the store refused the write: {error}",
+                    exit_code=5,
+                    remediation="this project is adopted into the new model: the "
+                    "old records are read-only archive; record the change as a "
+                    "methodology record",
+                ) from None
 
     run_command(command, as_json, action, render_write)
 
@@ -637,6 +652,7 @@ def plan_advance(
             decision=decision,
             superseded_by=superseded_by,
             expected_sha256=expected_sha256,
+            apply=apply,
         ),
         project=project,
         apply=apply,
@@ -672,6 +688,7 @@ def plan_close(
             force=force,
             authorization=authorization,
             expected_sha256=expected_sha256,
+            apply=apply,
         ),
         project=project,
         apply=apply,

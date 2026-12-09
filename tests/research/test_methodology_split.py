@@ -89,7 +89,7 @@ def _write_old_store(path, rows_by_scope):
                 f"VALUES({','.join('?' * len(columns))})",
                 values,
             )
-    conn.execute("INSERT INTO meta VALUES('schema', '2'), ('project', 'off2on')")
+    conn.execute("INSERT INTO meta VALUES('schema', '2'), ('project', 'mockid')")
     conn.execute("INSERT INTO meta VALUES('last_decision_number', '230')")
     conn.commit()
     conn.close()
@@ -124,7 +124,7 @@ def _real_shape():
 
 
 def _reference_rulings(numbers):
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         for n in numbers:
             store.insert(
                 "ruling_meta",
@@ -142,7 +142,7 @@ def _reference_rulings(numbers):
 
 
 def _domains():
-    conn = sqlite3.connect(store_path("off2on"))
+    conn = sqlite3.connect(store_path("mockid"))
     try:
         return {
             (table, n): d
@@ -156,13 +156,13 @@ def _domains():
 def test_backfill_on_the_real_store_shape(tmp_path):
     registered_vault(tmp_path)
     shape = _real_shape()
-    _write_old_store(store_path("off2on"), shape)
+    _write_old_store(store_path("mockid"), shape)
     # Rulings 170-230 are what the discussion store references; #7 is not.
     _reference_rulings(range(170, 231))
-    path = store_path("off2on")
+    path = store_path("mockid")
     before = path.read_bytes()
     # A read before the migration derives the same domains and writes nothing.
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         derived = {r["number"]: r["domain"] for r in store.rows()}
     assert path.read_bytes() == before
     assert not list(path.parent.glob("decisions.sqlite.v*.bak"))
@@ -182,7 +182,7 @@ def test_backfill_on_the_real_store_shape(tmp_path):
     assert derived == {n: d for (t, n), d in domains.items() if t == "decisions"} | {
         n: "execution" for (t, n) in domains if t != "decisions"
     }
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         statuses = [r["status"] for r in store.rows() if r["number"] >= 170]
         assert (statuses.count("confirmed"), statuses.count("proposed")) == (54, 6)
         assert statuses.count("superseded") == 1
@@ -190,7 +190,7 @@ def test_backfill_on_the_real_store_shape(tmp_path):
     # Idempotent: no second backup, nothing changes.
     snapshot = _domains()
     command("topic", "list")
-    DecisionStore.open("off2on").close()
+    DecisionStore.open("mockid").close()
     assert _domains() == snapshot
     assert sorted(p.name for p in path.parent.glob("decisions.sqlite.v*")) == [
         "decisions.sqlite.v2.bak"
@@ -199,7 +199,7 @@ def test_backfill_on_the_real_store_shape(tmp_path):
     # lines read as before, so the vault's export bytes do not change.
     from expnote.research.decision_export import export_bytes
 
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         rows = store.rows(RESEARCH)
     lines = [json.loads(x) for x in export_bytes(rows, []).splitlines()]
     keyed = {x["number"]: x["domain"] for x in lines if "domain" in x}
@@ -210,7 +210,7 @@ def test_backfill_on_the_real_store_shape(tmp_path):
     assert not {d["number"] for d in listed} & ({7} | set(range(170, 231)))
     # Rollback is copying the backup back.
     shutil.copyfile(backup, path)
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         assert {r["number"] for r in store.rows() if r["domain"] == "methodology"} == (
             set(range(170, 231)) | {7}
         )
@@ -222,9 +222,9 @@ def test_backfill_referenced_wins_over_targets(tmp_path):
         RESEARCH: [_old_row(1, targets=[]), _old_row(2, targets=["PLAN-001"])],
         ENGINEERING: [_old_row(3, targets=["project"])],
     }
-    _write_old_store(store_path("off2on"), rows)
+    _write_old_store(store_path("mockid"), rows)
     _reference_rulings([1])
-    DecisionStore.open("off2on").close()
+    DecisionStore.open("mockid").close()
     assert _domains() == {
         ("decisions", 1): "methodology",
         ("decisions", 2): "execution",
@@ -249,7 +249,7 @@ def test_restore_of_an_export_without_domain_derives_it(tmp_path):
     )
     parsed, events = parse_export(old)
     assert [r["domain"] for r in parsed] == ["methodology", "execution"]
-    with DecisionStore.open("off2on") as store, store.transaction():
+    with DecisionStore.open("mockid") as store, store.transaction():
         store.replace_all(parsed, events)
         assert {r["number"]: r["domain"] for r in store.rows()} == {
             1: "methodology",
@@ -270,7 +270,7 @@ def _ruling(title, quote, topic="toy", adds=None):
 def test_new_rulings_are_methodology_and_stay_off_the_project_side(tmp_path):
     imported(tmp_path)
     ruling = _ruling("Use A", "use A")
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         assert store.get(ruling["number"])["domain"] == "methodology"
     # An ordinary decision that targets the project stays execution.
     made = run(
@@ -279,7 +279,7 @@ def test_new_rulings_are_methodology_and_stay_off_the_project_side(tmp_path):
     )  # fmt: skip
     assert made["_exit"] == 0, made
     number = made["data"]["number"]
-    with read_store("off2on") as store:
+    with read_store("mockid") as store:
         assert store.get(number)["domain"] == "execution"
     listed = {d["number"] for d in run("decision", "list")["data"]["decisions"]}
     assert number in listed and ruling["number"] not in listed
@@ -289,11 +289,11 @@ def test_new_rulings_are_methodology_and_stay_off_the_project_side(tmp_path):
     topic = client.get(f"{P}/topics/toy").json()["data"]
     assert [r["number"] for r in topic["rulings"]] == [ruling["number"]]
     assert ["research", number] not in topic["linked_decisions"]
-    home = client.get("/api/research/projects/off2on/home").json()["data"]
+    home = client.get("/api/research/projects/mockid/home").json()["data"]
     assert home["decisions"]["total"] == len(listed)
     # A direct link still opens the ruling, labelled with its topic.
     detail = client.get(
-        f"/api/research/projects/off2on/decisions/{ruling['number']}"
+        f"/api/research/projects/mockid/decisions/{ruling['number']}"
     ).json()["data"]["decision"]
     assert detail["domain"] == "methodology"
     info = detail["methodology"]
@@ -517,7 +517,7 @@ def test_home_methodology_section(tmp_path):
         },
     )
     client, _ = web()
-    home = client.get("/api/research/projects/off2on/home").json()["data"]
+    home = client.get("/api/research/projects/mockid/home").json()["data"]
     topic = client.get(f"{P}/topics/toy").json()["data"]
     section = home["methodology"]
     assert section["count"] == 1
@@ -534,7 +534,7 @@ def test_home_methodology_section(tmp_path):
             "main", "create", "--subject", "L1", "--date", date, "--statement",
             f"Main {n}", "-m", ids[n], "--apply",
         )  # fmt: skip
-    entry = client.get("/api/research/projects/off2on/home").json()["data"][
+    entry = client.get("/api/research/projects/mockid/home").json()["data"][
         "methodology"
     ]["topics"][0]
     assert [(x["date"], x["text"]) for x in entry["latest"]] == [
@@ -548,8 +548,14 @@ def test_home_methodology_section(tmp_path):
 def test_home_methodology_without_discussions(tmp_path):
     registered_vault(tmp_path)
     client, _ = web()
-    home = client.get("/api/research/projects/off2on/home").json()["data"]
-    assert home["methodology"] == {"count": 0, "topics": []}
+    home = client.get("/api/research/projects/mockid/home").json()["data"]
+    assert home["methodology"] == {
+        "count": 0,
+        "topics": [],
+        "queue": {
+            "count": 0, "rulingTexts": 0, "openDecisions": 0, "reviewDecisions": 0,
+        },
+    }  # fmt: skip
 
 
 # ---------------------------------------------------------------- small items
@@ -602,15 +608,26 @@ def test_export_into_the_vault_is_refused_with_an_external_root(tmp_path):
     external = tmp_path / "outside" / "discussion"
     external.mkdir(parents=True)
     command("root", "--set", str(external), "--apply")
-    command("topic", "new", "toy", "--title", "Toy", "--apply")
+    command("topic", "new", "20261207_toy", "--title", "Toy", "--apply")
     for apply in ((), ("--apply",)):
         error = command(
-            "export", "--topic", "toy", "--dest", str(vault / "copy"), *apply, code=2
+            "export",
+            "--topic",
+            "20261207_toy",
+            "--dest",
+            str(vault / "copy"),
+            *apply,
+            code=2,
         )["error"]
         assert error["code"] == "USAGE_PATH_INSIDE_VAULT" and error["remediation"]
     assert not (vault / "copy").exists()
     ok = command(
-        "export", "--topic", "toy", "--dest", str(tmp_path / "elsewhere"), "--apply"
+        "export",
+        "--topic",
+        "20261207_toy",
+        "--dest",
+        str(tmp_path / "elsewhere"),
+        "--apply",
     )
     assert ok["ok"]
 
@@ -620,10 +637,10 @@ def test_grouping_backup_in_the_external_root(tmp_path):
     external = tmp_path / "outside" / "discussion"
     external.mkdir(parents=True)
     command("root", "--set", str(external), "--apply")
-    command("topic", "new", "toy", "--title", "Toy", "--apply")
-    command("round", "open", "--topic", "toy", "--apply")
+    command("topic", "new", "20261207_toy", "--title", "Toy", "--apply")
+    command("round", "open", "--topic", "20261207_toy", "--apply")
     command("roadmap", "apply", str(write(tmp_path / "r.yaml", ROADMAP)), "--apply")
-    ruling = _ruling("Rule", "words")
+    ruling = _ruling("Rule", "words", topic="20261207_toy")
     command(
         "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
         "S", "-m", ruling["id"], "--apply",
@@ -669,24 +686,137 @@ def _node(script, env):
     assert done.returncode == 0, done.stderr + done.stdout
 
 
+AGENT = "agent:model-x"
+
+
+def _methodology_world(tmp_path):
+    """The methodology records of every kind on topic `toy` (invented text): a Ruling
+    in force, a merge of two (its retire texts pending with it), a draft Ruling; a
+    Decision the user decided, an open one that supersedes it, one under review with a
+    Finding against it, one an agent decided; a Question, a Risk, a Finding with a
+    markdown source; a proposed working agreement and a proposed project-level term;
+    a round closed on the page with the user's sentence and an open round."""
+    from expnote.research import methodology_store as ms
+
+    note = write(
+        tmp_path / "notes" / "source.md", "# Placeholder source\n\nInvented.\n"
+    )
+    said = ms.quoted("Placeholder words of the user.", relayed_by=AGENT)
+
+    def approve(s, rec):
+        text = ms.ruling(s, rec)["pending"]["text_id"]
+        ms.approve_ruling(s, rec, text_id=text, by=said)
+
+    def decision(s, title, **extra):
+        return ms.new_decision(
+            s, title=title, question=f"{title}?", by=AGENT, raised_in=["toy"],
+            options=[("a", "Placeholder option a"), ("b", "Placeholder option b")],
+            **extra,
+        )  # fmt: skip
+
+    ids = {}
+    with AnnotationStore.open("mockid") as s:
+        olds = []
+        for n in (1, 2):
+            rec = ms.propose_ruling(
+                s, set_key="subject", title=f"Old {n}", body=f"Old ruling text {n}.",
+                proposed_in="toy", by=AGENT,
+            )  # fmt: skip
+            approve(s, rec)
+            olds.append(rec)
+        ids["merge"] = ms.propose_ruling(
+            s, set_key="subject", title="Merged", body="Merged ruling text.",
+            proposed_in="toy", by=AGENT, reason="Placeholder reason.", supersedes=olds,
+        )  # fmt: skip
+        ids["olds"] = olds
+        ids["draft"] = ms.propose_ruling(
+            s, set_key="constraints", title="Draft", body="Draft ruling text.",
+            proposed_in="toy", by=AGENT,
+        )  # fmt: skip
+        ids["first"] = decision(s, "First placeholder")
+        ms.answer_decision(s, ids["first"], "a", by=said)
+        ids["open"] = decision(s, "Open placeholder", supersedes=[ids["first"]])
+        ids["review"] = decision(s, "Reviewed placeholder")
+        ms.answer_decision(s, ids["review"], "a", by=said)
+        ids["finding"] = ms.add_finding(
+            s, statement="Placeholder finding.", grade="toy", by=AGENT,
+            contradicts=[ids["review"]], raised_in=["toy"],
+            sources=[{"kind": "markdown", "target": str(note)}],
+        )  # fmt: skip
+        ms.flag_decision(
+            s, ids["review"], reason="Placeholder review reason.", by=AGENT,
+            source=ids["finding"],
+        )  # fmt: skip
+        ids["default"] = decision(s, "Defaulted placeholder")
+        ms.default_decision(
+            s, ids["default"], "b", method_ref="Invented Author, 2026.", reasons="R.",
+            by=AGENT,
+        )  # fmt: skip
+        ids["question"] = ms.new_question(
+            s, text="Placeholder question?", by=AGENT, raised_in=["toy"]
+        )
+        ids["risk"] = ms.add_risk(
+            s, statement="Placeholder risk.", fallback="Placeholder fallback.", by=AGENT
+        )
+        ms.add_link(s, ids["risk"], "raised-in", "toy", by=AGENT)
+        ids["agreement"] = ms.propose_agreement(
+            s, text="Placeholder agreement.", by=AGENT, note="Placeholder note."
+        )["wa_id"]
+        ids["term"] = ms.propose_term(
+            s, term="placeholder term", definition="An invented definition.", by=AGENT
+        )["id"]
+    return ids
+
+
 def test_pages_render_new_and_old_payloads(tmp_path):
     ids = _grouping_world(tmp_path, flagged=True)
     command(
         "main", "create", "--subject", "L1", "--date", "2026-12-02", "--statement",
         "Objective is A", "-m", ids[0], "-m", ids[1], "--apply",
     )  # fmt: skip
-    client, _ = web()
-    base = "/api/research/projects/off2on"
+    records = _methodology_world(tmp_path)
+    client, headers = web()
+    topic = client.get(f"{P}/topics/toy").json()["data"]
+    if topic["open_round"] is None:
+        command("round", "open", "--topic", "toy", "--apply")
+        topic = client.get(f"{P}/topics/toy").json()["data"]
+    closed = client.post(
+        f"{P}/topics/toy/rounds/close",
+        headers=headers,
+        json={
+            "round": topic["open_round"]["round_no"],
+            "words": "Invented closing words.",
+        },
+    )
+    assert closed.status_code == 200, closed.text
+    command("round", "open", "--topic", "toy", "--apply")
+    base = "/api/research/projects/mockid"
+    m = f"{base}/methodology"
     bodies = {
         name: client.get(f"{base}/{name}").json()
         for name in ("home", "plans", "decisions", "todos")
     }
+    page = client.get(m).json()
+    assert page["data"]["queue"]["count"] == 4  # merge, draft, open, reviewed
     topic = client.get(f"{P}/topics/toy").json()
-    number = int(TARGETS[ids[0]].rsplit(":", 1)[1])
-    ruling = client.get(f"{base}/decisions/{number}").json()
-    assert ruling["data"]["decision"]["methodology"]["review"]["needsReview"]
+    doc_id = topic["data"]["docs"][0]["doc_id"]
+    document = client.get(f"{P}/docs/{doc_id}").json()
+    (ref,) = client.get(f"{m}/records/{records['finding']}").json()["data"]["sources"]
     path = tmp_path / "pages.json"
-    path.write_text(json.dumps({"bodies": bodies, "topic": topic, "ruling": ruling}))
+    path.write_text(
+        json.dumps(
+            {
+                "bodies": bodies,
+                "page": page,
+                "topic": topic,
+                "document": document,
+                "ids": records,
+                "record": client.get(f"{m}/records/{records['review']}").json(),
+                "trace": client.get(f"{m}/trace/{records['review']}").json(),
+                "source": client.get(f"{m}/sources/{ref['ref']}/view").json(),
+            }
+        )
+    )
     _node("methodology_pages.mjs", {"PAGES_PAYLOAD": str(path)})
 
 
@@ -778,7 +908,7 @@ def test_headline_counts_are_main_decisions(tmp_path):
         "ungrouped": 2,
         "label": "2 decisions · 2 ungrouped",
     }
-    entry = client.get("/api/research/projects/off2on/home").json()["data"][
+    entry = client.get("/api/research/projects/mockid/home").json()["data"][
         "methodology"
     ]["topics"][0]
     assert (entry["mainDecisions"], entry["ungrouped"], entry["countLabel"]) == (

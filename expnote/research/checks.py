@@ -11,6 +11,7 @@ import hashlib
 import re
 import stat
 import threading
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 from expnote.research.decision_store import ENGINEERING
@@ -58,10 +59,27 @@ NEW_CODES = frozenset(
         "LIFE.PLAN_REOPEN_UNMARKED",
         "DEC.NO_OPTIONS",
         "FM.NESTED_MAP",
+        "LOOP.EXEMPTION_EMPTY",
+        "LOOP.PLAN_UNLINKED",
+        "LOOP.PLAN_UNTESTED",
+        "LOOP.REVIEW_MARK_MISSING",
+        "LOOP.NO_FINDING",
+        "LOOP.FINDING_UNRESOLVED",
+        "LOOP.USER_PLAN_REMINDER",
+        "LOOP.REVIEW_OPEN",
+        "METHOD.DECISION_NO_FINDING",
+        "METHOD.QUESTION_STALE",
+        "METHOD.RISK_NO_LINK",
+        "METHOD.ORPHAN",
+        "METHOD.RULING_SOFT_LIMIT",
+        "METHOD.PLAN_DANGLING",
     }
 )
 
 LEVEL_RANK = {"FAIL": 0, "WARN": 1, "INFO": 2}
+RULING_SOFT_LIMIT = 15
+QUESTION_STALE_DAYS = 30
+REVIEW_OPEN_DAYS = 14
 
 
 @dataclasses.dataclass
@@ -1250,6 +1268,75 @@ def _check_deviations(
 # ---- driver --------------------------------------------------------------------------
 
 
+def methodology_warnings(conn, now):
+    """Warnings shared by the project and methodology check commands."""
+    from expnote.research.methodology_plan import ORPHAN_QUERY
+
+    for (rec_id,) in conn.execute(
+        "SELECT d.rec_id FROM method_decisions d WHERE d.decided_by='user' AND "
+        "d.status IN ('decided','review') AND NOT EXISTS (SELECT 1 FROM links l "
+        "JOIN findings f ON f.rec_id=l.src AND f.status='recorded' "
+        "WHERE l.dst=d.rec_id AND l.rel='supports' AND l.removed_at IS NULL) "
+        "ORDER BY d.rec_id"
+    ):
+        yield (
+            "WARN", "METHOD.DECISION_NO_FINDING", rec_id,
+            "a Decision the user decided has no supporting Finding",
+        )
+
+    stale_question = (now - timedelta(days=QUESTION_STALE_DAYS)).isoformat()
+    for (rec_id,) in conn.execute(
+        "SELECT q.rec_id FROM questions q JOIN records r ON r.rec_id=q.rec_id "
+        "WHERE q.status='open' AND julianday(r.created_at)<julianday(?) AND NOT EXISTS "
+        "(SELECT 1 FROM links l WHERE (l.src=q.rec_id OR l.dst=q.rec_id) AND "
+        "(julianday(l.created_at)>=julianday(?) OR "
+        "julianday(l.removed_at)>=julianday(?))) "
+        "ORDER BY q.rec_id",
+        (stale_question,) * 3,
+    ):
+        yield (
+            "WARN", "METHOD.QUESTION_STALE", rec_id,
+            f"open with no link change for over {QUESTION_STALE_DAYS} days",
+        )
+
+    for (rec_id,) in conn.execute(
+        "SELECT k.rec_id FROM risks k WHERE k.status IN ('open','realized') AND NOT "
+        "EXISTS (SELECT 1 FROM links l WHERE l.src=k.rec_id AND l.rel='depends-on' "
+        "AND l.removed_at IS NULL) ORDER BY k.rec_id"
+    ):
+        yield "WARN", "METHOD.RISK_NO_LINK", rec_id, "a Risk hangs on no Decision"
+
+    for (rec_id,) in conn.execute(ORPHAN_QUERY):
+        yield "WARN", "METHOD.ORPHAN", rec_id, "no live edge to another map node"
+
+    in_force = conn.execute(
+        "SELECT COUNT(*) FROM rulings WHERE state='in-force'"
+    ).fetchone()[0]
+    if in_force > RULING_SOFT_LIMIT:
+        yield (
+            "WARN", "METHOD.RULING_SOFT_LIMIT", "rulings",
+            f"{in_force} Rulings in force (soft limit {RULING_SOFT_LIMIT})",
+        )
+
+    stale_review = (now - timedelta(days=REVIEW_OPEN_DAYS)).isoformat()
+    for (rec_id,) in conn.execute(
+        """SELECT d.rec_id FROM method_decisions d WHERE d.status='review'
+        AND julianday(COALESCE(
+            (SELECT e.at FROM record_events e WHERE e.rec_id=d.rec_id
+            AND json_extract(e.after,'$.status')='review'
+            AND json_extract(e.before,'$.status') IS NOT 'review'
+            ORDER BY e.seq DESC LIMIT 1),
+            (SELECT MIN(m.marked_at) FROM review_marks m
+            WHERE m.rec_id=d.rec_id AND m.cleared_at IS NULL)
+        ))<julianday(?) ORDER BY d.rec_id""",
+        (stale_review,),
+    ):
+        yield (
+            "WARN", "LOOP.REVIEW_OPEN", rec_id,
+            f"under review for over {REVIEW_OPEN_DAYS} days",
+        )
+
+
 def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
     profile = snap.profile
     sink = FindingSink()
@@ -1262,6 +1349,17 @@ def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
 
         for code, where, message in health(open_project(snap.profile.project_id)):
             sink.add("WARN", code, where, message)
+    from expnote.research.methodology_plan import (
+        plan_findings,
+        read_plan_store,
+    )
+
+    with read_plan_store(snap.profile.project_id) as plan_store:
+        for item in plan_findings(plan_store, snap, plan_id):
+            sink.add(*item)
+        if plan_store is not None and plan_id is None:
+            for item in methodology_warnings(plan_store, datetime.now(UTC)):
+                sink.add(*item)
     registry = snap.registry
     if plan_id:
         page = snap.plan_page(plan_id)

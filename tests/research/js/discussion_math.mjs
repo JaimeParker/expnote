@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {Element_, Node_, installDom, toHtml, walk} from './dom_shim.mjs';
-import {discussionsPage} from '/research/discussions.js';
+import {discussionsPage, renderRoadmap} from '/research/discussions.js';
 import {annotate} from '/research/annotator.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {h} from '/research/ui.js';
@@ -200,7 +200,6 @@ const ctx = {
   },
 };
 const topic = (await discussionsPage(ctx)).node;
-const tab = key => topic.query(el => el.getAttribute('data-tab') === key)[0];
 const checkFormulas = (surface, expected) => {
   for (const tex of expected) {
     const matches = surface.byClass('math').filter(n => n.getAttribute('data-tex') === tex);
@@ -208,49 +207,30 @@ const checkFormulas = (surface, expected) => {
     assert.ok(matches.every(n => n.byClass('katex').length === 1), `unrendered formula ${tex}`);
   }
 };
+await settle();
 checkFormulas(topic.byTag('h1')[0], ['H']);
 checkFormulas(topic.byClass('discuss-brief-panel')[0], ['b_f','b_p']);
 assert.match(topic.byClass('discuss-brief-older')[0].textContent, /Server-rendered brief/);
 assert.ok(!formulas(topic).includes('b_u'));
-checkFormulas(tab('overview'), [
-  gradient, equation, "a'", 'b', 'o_d', 'd_w','d_q','d_r','d_p','d_e','d_h','d_o','d_t',
-  'q_f','q_x','q_b','q_d','q_w','q_a','g_q','g_w','g_a',
-  'r_t','r_d','r_b','r_s','r_w','r_e','r_y','r_o','r_p','r_f','r_i','s_h','s_s','S',
+// The old model's decision questions (folded cards) and rulings (read only).
+checkFormulas(topic.byClass('discuss-undecided-panel')[0], [
+  gradient, equation, "a'", 'b', 'o_d', 'd_w','d_q','d_r','d_p','d_e',
 ]);
-const quote = topic.byClass('discuss-queue-quote')[0].byClass('math')[0];
-assert.equal(quote.getAttribute('data-display'), '1');
-assert.equal(quote.getAttribute('data-math-index'), null);
-assert.equal(topic.byClass('discuss-questions')[0].byTag('blockquote')[0].byClass('math')[0].getAttribute('data-display'), '0');
-const queueQuote = topic.query(el => el.getAttribute('data-queue-quote') === 'ANN-2')[0];
-assert.match(queueQuote.textContent, /^\*\*Plain quote\*\*/);
-assert.equal(queueQuote.byTag('strong').length, 0);
-assert.equal(tab('overview').byClass('discuss-decision-question')[0].byTag('li').length, 2);
-const fallback = tab('overview').byClass('discuss-decision-question')[1];
+checkFormulas(topic.byClass('discuss-current-rulings')[0], ['r_t','r_d','r_b','s_s']);
+assert.equal(topic.byClass('discuss-undecided-panel')[0].byClass('discuss-decision-question')[0].byTag('li').length, 2);
+const fallback = topic.byClass('discuss-undecided-panel')[0].byClass('discuss-decision-question')[1];
 assert.match(fallback.textContent, /^Waiting /);
 assert.match(fallback.getAttribute('class'), /discussion-verbatim/);
-checkFormulas(tab('map'), ['l_t','l_s','l_n']);
-checkFormulas(tab('rounds'), ['t_o','t_c','t_d','t_r','t_s','p_s','S','T','U']);
-checkFormulas(tab('feedback'), ['f_b','f_h','S']);
+checkFormulas(topic.byClass('discuss-rounds-panel')[0], ['t_o','t_c','S','T','U']);
+checkFormulas(topic.byClass('discuss-docs-panel')[0], ['S','T','U']);
+// Taken away (spec 15 A10): the confirm queue, agent questions, the map, feedback, approvals.
+for (const tex of ['q_x','q_b','g_q','m_c','f_b','f_h','p_s','l_t']) assert.ok(!formulas(topic).includes(tex), tex);
 
 const option = topic.query(el => el.getAttribute('data-option') === rawLabel)[0];
 checkFormulas(option.byTag('strong')[0], ["a'", 'b']);
 checkFormulas(option.byClass('muted')[0], ['o_d']);
 assert.equal(option.byTag('em')[0].textContent, '用');
 assert.equal(option.byTag('code')[0].textContent, '描述');
-const mapCard = topic.byClass('map-node')[0];
-assert.match(mapCard.textContent, /\$m_c\$/);
-assert.deepEqual(formulas(mapCard), []);
-mapCard.dispatch('click');
-await settle();
-checkFormulas(topic.byClass('map-detail')[0], ['m_c','m_r','m_s','m_o']);
-assert.equal(topic.byClass('map-detail-statement')[0].byTag('strong')[0].textContent, 'Claim');
-
-const peek = topic.byClass('discuss-peek')[0];
-topic.byClass('discuss-ruling-link')[0].dispatch('click');
-await settle();
-checkFormulas(peek, ['r_t','r_d','r_q','r_a','r_y','r_e']);
-assert.equal(peek.byTag('em')[0].textContent, 'Decided');
-assert.equal(peek.byTag('code')[0].textContent, 'Authorization');
 
 const search = topic.query(el => el.getAttribute('aria-label') === 'Find in topic')[0];
 search.value = 'Formula';
@@ -262,14 +242,6 @@ checkFormulas(hits[0], ['f_s','f_e']);
 assert.equal(hits[0].byTag('strong')[0].textContent, 'Text');
 assert.match(hits[1].textContent, /Incomplete \$\$x\^2/);
 assert.deepEqual(formulas(hits[1]), []);
-hits[0].byTag('a')[0].dispatch('click');
-await settle();
-checkFormulas(peek, ['v_t']);
-topic.byClass('map-detail-reason')[0].byTag('a')[0].dispatch('click');
-await settle();
-assert.equal(peek.byTag('em')[0].textContent, 'Fetched decision');
-assert.equal(peek.byTag('em')[1].textContent, 'Authorized');
-checkFormulas(peek, ['f_r']);
 assertSafe(topic);
 
 globalThis.MutationObserver = class { observe() {} };
@@ -293,7 +265,10 @@ assert.equal(posts[0][1].expectedVersion, 7);
 assertSafe(topic);
 
 // Clamping never removes or duplicates formulas, including the next step.
-const roadmapCard = topic.byClass('discuss-roadmap-step')[0];
+const roadmapView = renderRoadmap(data.roadmap);
+document.body.append(roadmapView);
+await renderMath(roadmapView);
+const roadmapCard = roadmapView.byClass('discuss-roadmap-step')[0];
 const roadmapBody = roadmapCard.byClass('discuss-roadmap-step-body')[0];
 const roadmapToggle = roadmapCard.byClass('discuss-roadmap-toggle')[0];
 checkFormulas(roadmapBody, ['l_s', 'l_n']);

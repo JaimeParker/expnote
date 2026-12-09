@@ -122,11 +122,20 @@ def set_plan(proj, status, **kw):
 # ---- plan: draft -> approved ----------------------------------------------------
 
 
+def record_plan_request(plan=PLAN):
+    recorded = run(
+        "methodology", "plan", "request", plan, "--quote", "Please run this plan.",
+        "--agent", "test-model", "--apply",
+    )
+    assert recorded["_exit"] == 0, recorded
+
+
 def test_plan_draft_to_approved(world):
     root, proj = world
     assert gate_codes(advance("approved", "--decision", "10")) == ["DEC.NOT_CONFIRMED"]
     assert advance("approved")["_exit"] == 2  # no decision named at all
     assert advance("approved", "--decision", "404")["_exit"] == 3
+    record_plan_request()
     ok = advance("approved", "--decision", "9")
     assert ok["_exit"] == 0
     assert 'approved_decision: "O2O-DEC-0009"' in read(
@@ -213,6 +222,7 @@ def test_legacy_plan_may_be_confirmed_while_the_result_is_first_read(world):
 
 def test_plan_confirmed_to_closed(world):
     root, proj = world
+    record_plan_request()
     set_plan(
         proj,
         "confirmed",
@@ -278,6 +288,7 @@ def confirmed_plan(proj, result="confirmed"):
 
 def test_plan_close_records_a_confirmed_decision_and_closes_the_plan(world):
     root, proj = world
+    record_plan_request()
     confirmed_plan(proj)
     done = close()
     assert done["_exit"] == 0 and done["data"]["decision"] == "O2O-DEC-0011"
@@ -304,11 +315,12 @@ def test_plan_close_by_an_agent_needs_the_users_words(world):
     assert refused["_exit"] == 7 and refused["error"]["code"] == "USER_ONLY"
     assert close(quote="  ")["_exit"] == 7
     assert read(proj / "plans" / f"{PLAN_STEM}.md") == before
-    assert read_rows("off2on") is None
+    assert read_rows("mockid") is None
 
 
 def test_plan_close_without_force_needs_the_closed_gates(world):
     root, proj = world
+    record_plan_request()
     set_plan(proj, "running", approved_decision='"O2O-DEC-0009"')
     blocked = close()
     assert gate_codes(blocked)[0] == "LIFE.TRANSITION"
@@ -316,11 +328,12 @@ def test_plan_close_without_force_needs_the_closed_gates(world):
     confirmed_plan(proj, result="first-read")
     assert gate_codes(close()) == ["LIFE.PLAN_RESULT_NOT_CONFIRMED"]
     assert "status: confirmed" in read(proj / "plans" / f"{PLAN_STEM}.md")
-    assert read_rows("off2on") is None  # a refused close records nothing
+    assert read_rows("mockid") is None  # a refused close records nothing
 
 
 def test_forced_close_skips_the_gates_and_check_keeps_warnings(world):
     root, proj = world
+    record_plan_request()
     set_plan(proj, "draft")
     done = close("--force", reason="用户决定不做了")
     assert done["_exit"] == 0 and done["data"]["forced"] is True
@@ -340,6 +353,7 @@ def test_forced_close_skips_the_gates_and_check_keeps_warnings(world):
 
 def test_forced_close_from_a_confirmed_plan_with_an_unconfirmed_result(world):
     root, proj = world
+    record_plan_request()
     confirmed_plan(proj, result="first-read")
     assert close("--force")["_exit"] == 0
     by_code, fails = plan_findings()
@@ -348,6 +362,7 @@ def test_forced_close_from_a_confirmed_plan_with_an_unconfirmed_result(world):
 
 def test_plan_close_dry_run_and_validation(world):
     root, proj = world
+    record_plan_request()
     set_plan(proj, "draft")
     before = read(proj / "plans" / f"{PLAN_STEM}.md")
     dry = run(
@@ -358,7 +373,7 @@ def test_plan_close_dry_run_and_validation(world):
     assert ops == ["decision-new", "set-key", "export"]
     assert "+forced_close: true" in dry["data"]["changes"][1]["unifiedDiff"]
     assert read(proj / "plans" / f"{PLAN_STEM}.md") == before
-    assert read_rows("off2on") is None
+    assert read_rows("mockid") is None
     blank = run("plan", "close", PLAN, "--reason", " ", "--authorization", QUOTE)
     assert blank["_exit"] == 2 and blank["error"]["code"] == "USAGE_EMPTY_TEXT"
     set_plan(proj, "superseded")
@@ -376,6 +391,7 @@ def test_plan_close_wording_comes_from_the_profile(world):
         '  title_delimiters: "：。；"\n  close_title: "关闭 {plan}"\n'
         '  close_decided: "关闭 {plan}。"',
     )
+    record_plan_request()
     confirmed_plan(proj)
     assert close()["_exit"] == 0
     row = stored_row(11)
@@ -797,7 +813,7 @@ def test_a_decision_moves_only_along_the_lifecycle(world):
 
 
 def stored_row(number):
-    return next(r for r in read_rows("off2on")[0] if r["number"] == number)
+    return next(r for r in read_rows("mockid")[0] if r["number"] == number)
 
 
 # ---- static rows (no writer): paired through `check` on the scenario vaults ----
@@ -941,6 +957,7 @@ def test_schema_2_notes_get_numeric_decision_references(world):
         f"plans/{PLAN_STEM}.md",
         plan_text("draft").replace("schema: 3", "schema: 2"),
     )
+    record_plan_request()
     assert advance("approved", "--decision", "O2O-DEC-0009")["_exit"] == 0
     assert "approved_decision: 9\n" in read(
         plan
@@ -970,6 +987,7 @@ def test_a_gate_decided_on_stale_text_is_refused_at_write_time(world):
     seen = run("plan", "show", PLAN)["data"]["plan"]["sha256"]
     path.write_text(read(path) + "\nhuman edit\n", encoding="utf-8")
     set_mtime(path, 3600)
+    record_plan_request()
     stale = advance("approved", "--decision", "9", "--expected-sha256", seen)
     assert stale["_exit"] == 5 and stale["error"]["code"] == "CAS_MISMATCH"
     assert "status: draft" in read(path)

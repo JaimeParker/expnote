@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC
 from functools import partial
 from pathlib import Path
@@ -58,6 +59,7 @@ from expnote.research.writeback import (
     plan_changes,
     rename_path,
     vault_rel,
+    write_lock,
 )
 
 DRY_RUN_EXIT = 4
@@ -143,6 +145,8 @@ class WritePlan:
     workflow_updates: dict[str, dict] = dataclasses.field(default_factory=dict)
     workflow_reads: set[str] = dataclasses.field(default_factory=set)
     workflow_files: dict[Path, str] = dataclasses.field(default_factory=dict)
+    confirmed_result: tuple[str, str] | None = None  # (plan ID, result ID)
+    closing_plan: str | None = None  # Recheck the Finding gate at commit.
 
 
 def execute_plan(
@@ -169,11 +173,14 @@ def execute_plan(
         plan.finalize(data)
     meta = view.meta()
     if plan.store_op is not None:
-        return _execute_store_plan(
+        result = _execute_store_plan(
             view, context, plan, changes, data, meta,
             command=command, apply=apply, no_quiet=no_quiet,
             confirm_command=confirm_command,
         )  # fmt: skip
+        if apply:
+            _sync_confirmed_result(view, plan, command, result.warnings)
+        return result
     if not changes and not plan.renames:
         data.update(changes=[], applied=False, dryRun=False)
         return CommandResult(data, plan.warnings, meta)
@@ -188,15 +195,20 @@ def execute_plan(
             confirmCommand=confirm_command,
         )
         return CommandResult(data, plan.warnings, meta, exit_code=DRY_RUN_EXIT)
-    result = apply_changes(
-        context,
-        changes,
-        command=command,
-        authorization=plan.authorization,
-        no_quiet=no_quiet,
-    )
+    warnings = list(plan.warnings)
+    closing = plan.closing_plan is not None
+    with write_lock(context) if closing else nullcontext():
+        _recheck_close(view, plan, warnings)
+        result = apply_changes(
+            context,
+            changes,
+            command=command,
+            authorization=plan.authorization,
+            no_quiet=no_quiet,
+            lock_held=closing,
+        )
     applied = list(result.applied)
-    warnings = [*plan.warnings, *result.warnings]
+    warnings.extend(result.warnings)
     for source, target in plan.renames:
         try:
             moved = rename_path(context, source, target, command=command)
@@ -212,8 +224,38 @@ def execute_plan(
             context.reindex()
         except ResearchError as error:
             warnings.append({"code": "REINDEX_FAILED", "message": error.message})
+    _sync_confirmed_result(view, plan, command, warnings)
     data.update(changes=applied, applied=True, dryRun=False)
     return CommandResult(data, warnings, meta)
+
+
+def _recheck_close(view, plan, warnings):
+    if plan.closing_plan is not None:
+        from expnote.research.methodology_plan import require_close_findings
+
+        warnings[:] = [w for w in warnings if w["code"] != "LOOP.USER_PLAN_REMINDER"]
+        warnings.extend(require_close_findings(view, plan.closing_plan))
+
+
+def _sync_confirmed_result(view, plan, command, warnings):
+    if plan.confirmed_result is not None:
+        from expnote.research.methodology_plan import (
+            REVIEW_SYNC_REMEDIATION,
+            apply_plan_review_sync,
+        )
+
+        try:
+            _, extra = apply_plan_review_sync(view, [plan.confirmed_result], command)
+        except ResearchError as error:
+            extra = [
+                {
+                    "code": "LOOP.REVIEW_MARK_MISSING",
+                    "message": f"Result confirmed. {error.message}. Repair with "
+                    "expnote methodology review --sync --apply.",
+                    "remediation": REVIEW_SYNC_REMEDIATION,
+                }
+            ]
+        warnings.extend(extra)
 
 
 def _rename_preview(context: WriteContext, source: Path, target: Path) -> dict:
@@ -297,7 +339,8 @@ def _execute_store_plan(
         return CommandResult(data, warnings, meta, exit_code=DRY_RUN_EXIT)
     applied = [store_change]
     with backend.open(project_id) as store:
-        with store.transaction():
+        with write_lock(context), store.transaction():
+            _recheck_close(view, plan, warnings)
             _check_store_layout(view, backend, store)
             op.apply(store, context.actor, stamp)
             if changes:
@@ -307,6 +350,7 @@ def _execute_store_plan(
                     command=command,
                     authorization=plan.authorization,
                     no_quiet=no_quiet,
+                    lock_held=True,
                 )
                 applied += result.applied
                 warnings += result.warnings
@@ -1044,6 +1088,7 @@ def plan_plan_advance(
     decision: str | None = None,
     superseded_by: str | None = None,
     expected_sha256: str | None = None,
+    apply: bool = False,
 ) -> WritePlan:
     page = entities.find_plan(view, plan_id)
     status = page.get("status")
@@ -1062,6 +1107,11 @@ def plan_plan_advance(
         if to == "running":
             lifecycle.running_gate(view, page, lifecycle.approved(view, page))
     _check_transition(status, to)
+    warnings = []
+    if to == "closed":
+        from expnote.research.methodology_plan import preflight_close
+
+        warnings = preflight_close(view, plan_id, apply=apply, command="plan advance")
     updates: dict[str, str] = {"status": to}
     literals: dict[str, str] = {"status": to}
     if to in ("approved", "closed", "superseded", "withdrawn"):
@@ -1109,9 +1159,16 @@ def plan_plan_advance(
             unmet,
             remediation=f"expnote plan show {plan_id} --json",
         )
+    if to == "approved":
+        from expnote.research.methodology_plan import require_approval_link
+
+        require_approval_link(view.project_id, plan_id)
     passed = [{"code": "LIFE.GATES", "ok": True, "message": f"gates for {to} pass"}]
     edit = _fm_edit(view, page, list(literals.items()), expected_sha256)
-    plan = WritePlan([edit], {**base, "gates": passed})
+    plan = WritePlan(
+        [edit], {**base, "gates": passed}, warnings=warnings,
+        closing_plan=plan_id if to == "closed" else None,
+    )
     if strict and to == "running":
         flow = lifecycle.flow_of(view, page)
         plan.workflow_reads.update(flow["checklist"])
@@ -1313,6 +1370,7 @@ def plan_plan_close(
     authorization: str | None = None,
     by_user: bool = False,
     expected_sha256: str | None = None,
+    apply: bool = False,
 ) -> WritePlan:
     """Close a plan on the user's word: a confirmed decision plus the plan's keys.
 
@@ -1356,6 +1414,11 @@ def plan_plan_close(
             f"plan {plan_id} is {status!r}; only an open plan can be closed",
             [_gate("LIFE.TRANSITION", f"{status} -> closed")],
         )
+    warnings = []
+    if not withdrawn:
+        from expnote.research.methodology_plan import preflight_close
+
+        warnings = preflight_close(view, plan_id, apply=apply, command="plan close")
     number = snap.last_decision_number + 1
     ident = decision_id(profile.decision_id_prefix, number)
     today = written_date(view)
@@ -1431,7 +1494,10 @@ def plan_plan_close(
         else [{"code": "LIFE.GATES", "ok": True, "message": "gates for closed pass"}],
         "waivedGates": waived,
     }
-    plan = WritePlan([edit], data, authorization=authorization, store_op=op)
+    plan = WritePlan(
+        [edit], data, authorization=authorization, store_op=op, warnings=warnings,
+        closing_plan=plan_id if not withdrawn else None,
+    )
     return lifecycle.conclusion(view, page, plan, force=force, withdrawn=withdrawn)
 
 
@@ -1989,6 +2055,8 @@ def plan_res_review(
             )
         )
     plan = WritePlan(edits, base, authorization=authorization)
+    if page is not None and (plan_id := page.get("id")):
+        plan.confirmed_result = (plan_id, res_id)
     return (
         lifecycle.review_result(view, note, page, plan, passed=True) if strict else plan
     )

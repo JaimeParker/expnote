@@ -21,6 +21,10 @@ def _init_split(tmp_path):
     project = vault / "Study"
     project.mkdir()
     _ok("project", "init", "--project-dir", project, "--layout", "split")
+    from expnote.research.annotation_store import AnnotationStore
+
+    with open_view() as view, AnnotationStore.open(view.project_id):
+        pass
 
 
 def _gate(*args, code=None):
@@ -69,6 +73,15 @@ def _contract(criteria="Use the plotted return", review="agent"):
 
 
 def _approve(tmp_path, plan, contract):
+    from expnote.research.methodology_plan import plan_row, read_plan_store
+
+    with open_view() as view, read_plan_store(view.project_id) as store:
+        linked = plan_row(store, plan) is not None
+    if not linked:
+        _ok(
+            "methodology", "plan", "request", plan, "--quote", "Please run this plan.",
+            "--agent", "test-model",
+        )
     decision = _propose("Approve workflow", plan)
     _ok(
         "plan",

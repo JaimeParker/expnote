@@ -23,7 +23,7 @@ from expnote.research.todo_store import read_rows as read_todo_rows
 from expnote.research.web_routes import create_research_app
 
 BASE = "http://127.0.0.1:8812"
-P = "/api/research/projects/off2on"
+P = "/api/research/projects/mockid"
 EV_STEM = "EV--PLAN-900A 新卡"
 WIDE_TABLE = (
     "| Arm | 熵变化 | 随机行为 | 确定性行为 | 备注 |\n"
@@ -96,12 +96,12 @@ def post(world, path, body=None, *, token=True, headers=None):
 
 
 def decision_row(world):
-    return next(r for r in read_rows("off2on")[0] if r["id"] == world.decision_id)
+    return next(r for r in read_rows("mockid")[0] if r["id"] == world.decision_id)
 
 
 def decision_events(world):
     number = decision_row(world)["number"]
-    return [e for e in read_rows("off2on")[1] if e["number"] == number]
+    return [e for e in read_rows("mockid")[1] if e["number"] == number]
 
 
 def approve(world, **extra):
@@ -239,6 +239,17 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/todos/{{todo_id}}/done"),
         ("POST", f"{prefix}/todos/{{todo_id}}/edit"),
         ("POST", f"{prefix}/todos/{{todo_id}}/drop"),
+        ("POST", f"{prefix}/methodology/rulings/{{ident}}/approve"),
+        ("POST", f"{prefix}/methodology/rulings/{{ident}}/reject"),
+        ("POST", f"{prefix}/methodology/decisions/{{ident}}/answer"),
+        ("POST", f"{prefix}/methodology/decisions/{{ident}}/keep"),
+        ("POST", f"{prefix}/methodology/decisions/{{ident}}/change"),
+        ("POST", f"{prefix}/methodology/decisions/{{ident}}/reopen"),
+        ("POST", f"{prefix}/methodology/agreements/{{ident}}/approve"),
+        ("POST", f"{prefix}/methodology/agreements/{{ident}}/retire"),
+        ("POST", f"{prefix}/methodology/glossary/{{ident}}/agree"),
+        ("POST", f"{prefix}/methodology/glossary/{{ident}}/retire"),
+        ("POST", f"{prefix}/methodology/batch-actions"),
     }
     for method in ("put", "patch", "delete"):
         for path in ("/decisions/2", "/todos", f"/ev/{quote(EV_STEM)}/labels"):
@@ -255,7 +266,7 @@ def test_only_the_listed_endpoints_can_write(world):
 
 def test_dry_run_returns_the_diff_and_writes_nothing(world):
     before = snapshot_tree(world.root)
-    rows = read_rows("off2on")
+    rows = read_rows("mockid")
     response = approve(world, dryRun=True)
     assert response.status_code == 200
     data = response.json()["data"]
@@ -268,7 +279,7 @@ def test_dry_run_returns_the_diff_and_writes_nothing(world):
     assert '+{"actor":' not in export["unifiedDiff"]  # sorted keys, one line each
     assert '"status": "confirmed"' in export["unifiedDiff"]
     assert snapshot_tree(world.root) == before and new_audit(world) == []
-    assert read_rows("off2on") == rows
+    assert read_rows("mockid") == rows
 
 
 def test_approve_records_the_user_and_rewrites_the_export(world):
@@ -415,11 +426,21 @@ def test_every_audit_record_names_the_gui_even_if_the_environment_says_otherwise
 # ---- close a plan ------------------------------------------------------------------
 
 
+def record_plan_request(plan):
+    """The user asked for this plan, so the close gate only reminds."""
+    recorded = run(
+        "methodology", "plan", "request", plan, "--quote",
+        "Please run this plan.", "--agent", "test-model", "--apply",
+    )  # fmt: skip
+    assert recorded["_exit"] == 0, recorded
+
+
 def open_plan(world):
     made = run("new", "plan", "--id", "PLAN-901A", "--title", "演示二", "--apply")
     assert made["_exit"] == 0, made
     path = world.root / made["data"]["created"][0]["path"]
     set_mtime(path, 3600)
+    record_plan_request("PLAN-901A")
     world.baseline = len(audit_records())  # the page under test starts here
     return path
 
@@ -484,7 +505,7 @@ def test_closing_without_the_final_res_is_the_users_decision(world):
     set_mtime(path, 3600)
     body = {"expectedSha256": stale, "reason": "r", "force": True}
     error_of(post(world, "/plans/PLAN-901A/close", body), 409, "CAS_MISMATCH")
-    rows = read_rows("off2on")[0]
+    rows = read_rows("mockid")[0]
     assert [r for r in rows if r["plans"] == ["PLAN-901A"]] == []  # nothing recorded
     path.write_text(read(path).replace("\n手改一行\n", ""), encoding="utf-8")
     set_mtime(path, 3600)
@@ -492,7 +513,7 @@ def test_closing_without_the_final_res_is_the_users_decision(world):
     assert done.status_code == 200, done.text
     text = read(path)
     assert "status: closed" in text and "forced_close: true" in text
-    row = next(r for r in read_rows("off2on")[0] if r["plans"] == ["PLAN-901A"])
+    row = next(r for r in read_rows("mockid")[0] if r["plans"] == ["PLAN-901A"])
     assert row["status"] == "confirmed" and row["confirmed_by"] == "user"
     assert row["source"] == "gui" and row["reason"] == "用户决定结项"
     assert row["authorization"] == "用户点了关闭"
@@ -517,6 +538,7 @@ def test_a_confirmed_plan_closes_normally_from_the_gui(world):
     plan = world.proj / "plans/PLAN-900A--demo.md"
     plan.write_text(read(plan).replace("status: closed", "status: confirmed"), "utf-8")
     set_mtime(plan, 3600)
+    record_plan_request("PLAN-900A")
     response = post(
         world,
         "/plans/PLAN-900A/close",
@@ -775,7 +797,7 @@ def test_res_review_refusals(world):
 
 
 def todo_rows():
-    loaded = read_todo_rows("off2on")
+    loaded = read_todo_rows("mockid")
     return loaded[0] if loaded else []
 
 
@@ -789,7 +811,7 @@ def listed_todos(world, **params):
 
 
 def test_todo_add_creates_the_store_for_the_chosen_owner(world):
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
     first = post(world, "/todos", {"text": "回看 [[别的笔记]]", "plan": "PLAN-900A"})
     assert first.status_code == 200, first.text
     assert first.json()["data"]["id"] == "T-0001"
@@ -820,9 +842,9 @@ def test_todo_add_validation(world):
     ):
         response = post(world, "/todos", body)
         assert response.status_code == 422, (body, response.text)
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
     dry = post(world, "/todos", {"text": "试一试", "dryRun": True})
-    assert dry.status_code == 200 and read_todo_rows("off2on") is None
+    assert dry.status_code == 200 and read_todo_rows("mockid") is None
     assert "+text: 试一试" in dry.json()["data"]["changes"][0]["unifiedDiff"]
 
 
@@ -919,7 +941,7 @@ def test_todo_writes_are_refused_until_the_old_file_is_migrated(world):
     ):
         error = error_of(post(world, path, body), 422, "TODO_NOT_MIGRATED")
         assert "todo migrate" in error["remediation"]
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
 
 
 # ---- deviation register ------------------------------------------------------------
@@ -951,7 +973,7 @@ def test_deviation_detail_carries_the_whole_row_and_the_sha_to_close_at(world):
         "disposition",
         "cards",
     }
-    assert 'href="#/p/off2on/' in shown["html"]["cards"]  # related cards are links
+    assert 'href="#/p/mockid/' in shown["html"]["cards"]  # related cards are links
     error_of(world.client.get(f"{P}/deviations/D-99"), 404, "NOT_FOUND")
 
 

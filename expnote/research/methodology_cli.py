@@ -1,0 +1,3615 @@
+"""The methodology commands: reads over the record model and the agent's writes.
+
+`expnote methodology` and `expnote discuss` are one Typer app (the discuss
+app); this module registers the commands that act on the methodology store
+(Rulings, Decisions, Questions, Findings, Risks, source references, links,
+working agreements) on it. Three names the discuss app already had serve both
+models, told apart by their arguments: `show` with an id that is not a
+document, `decision withdraw` with a Decision id (`DSN-`), and `review`
+without a subcommand.
+
+Every write names the acting agent (`--agent <model>`, or `$EXPNOTE_ACTOR`
+when it is `agent:<model>`; the names `user`, `web` and `system` are
+reserved), previews by default on an in-memory copy of the store (exit 4,
+`"applied": false`, nothing written) and writes with `--apply`. An applied
+write runs through `discuss_cli._write`: one transaction, the `events.jsonl`
+audit line, and the `_expnote` exports refreshed after the commit.
+
+The user's own acts (5.4) are transcribed by the agent: answering or
+reopening a Decision, approving or rejecting a Ruling text, agreeing to,
+adding or retiring a working agreement or a term, dropping a Question,
+closing a round. Each takes the user's words as exactly one of `--quote`
+(the user's sentence, stored verbatim), `--choice` (the terminal dialog as
+JSON) or `--choice-file` (the same JSON in a file). The store checks the
+choice against the act and the text approved against the one the user saw;
+this module only passes them through. An act settles at once: nothing is
+queued for a later confirmation.
+
+Source targets are only read (a regular file, for its title and sha256);
+nothing is written to a vault or a markdown file, and Zotero is never
+contacted.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sqlite3
+import stat
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import Annotated
+from urllib.parse import quote
+
+import typer
+
+from expnote.research import discuss_cli, methodology_export, methodology_plan_cli
+from expnote.research import methodology_store as ms
+from expnote.research.annotation_store import AnnotationStore, migrated_copy
+from expnote.research.checks import RULING_SOFT_LIMIT, methodology_warnings
+from expnote.research.commands import JsonOption, ProjectOption
+from expnote.research.discuss_cli import (
+    decision_app,
+    discuss_app,
+    glossary_app,
+    review_app,
+    ruling_app,
+    run_command,
+)
+from expnote.research.envelope import CommandResult
+from expnote.research.errors import ResearchError
+from expnote.research.methodology_names import BY_KIND
+from expnote.research.registry import open_project
+
+methodology_app = discuss_app
+
+question_app = typer.Typer(
+    help="Questions: new, answer, convert; drop (on the user's words)."
+)
+finding_app = typer.Typer(help="Findings: add, no-consequence, retract.")
+source_app = typer.Typer(
+    help="Source references of a record: list, add, refresh, remove."
+)
+risk_app = typer.Typer(help="Risks and their fallbacks: add, set.")
+link_app = typer.Typer(help="Typed links between records: add, remove.")
+agreement_app = typer.Typer(
+    help="Working agreements: propose (an agent's proposal); add, approve, "
+    "retire (on the user's words)."
+)
+discuss_app.add_typer(question_app, name="question")
+discuss_app.add_typer(finding_app, name="finding")
+discuss_app.add_typer(source_app, name="source")
+discuss_app.add_typer(risk_app, name="risk")
+discuss_app.add_typer(link_app, name="link")
+discuss_app.add_typer(agreement_app, name="agreement")
+doc_app = typer.Typer(
+    help="Documents, kept in the methodology store (not files): new, publish, "
+    "show, export, import-comments, write-revisions."
+)
+discuss_app.add_typer(doc_app, name="doc")
+
+AgentOption = Annotated[
+    str | None,
+    typer.Option(
+        "--agent",
+        help="The acting agent: <model> or agent:<model> "
+        "(default: $EXPNOTE_ACTOR when it is agent:<model>).",
+    ),
+]
+ApplyOption = Annotated[
+    bool,
+    typer.Option(
+        "--apply", help="Write; default is a dry run on a copy (exit 4, applied false)."
+    ),
+]
+ManyOption = list[str] | None
+QuoteOption = Annotated[
+    str | None,
+    typer.Option(
+        "--quote", help="The user's own sentence, verbatim (never your rewording)."
+    ),
+]
+ChoiceOption = Annotated[
+    str | None,
+    typer.Option(
+        "--choice",
+        help='The terminal dialog as JSON: {"question": ..., "description": ..., '
+        '"shown": [{"label": ..., "description": ..., "act": ...}, ...], '
+        '"selected": <label>, "said_at": ...}; each shown option names the act it '
+        "stands for; the dialog names the record acted on.",
+    ),
+]
+ChoiceFileOption = Annotated[
+    str | None,
+    typer.Option("--choice-file", help="The same dialog JSON, in a UTF-8 file."),
+]
+
+ForBatchOption = typer.Option(
+    None,
+    "--for-batch",
+    help="Deliver this batch's instruction (BAT-...) with this document; the "
+    "batch closes and its annotations are settled.",
+)
+
+DECISION_PREFIX = BY_KIND["decision"].prefix
+RULING_PREFIX = BY_KIND["ruling"].prefix
+LEVELS = ("FAIL", "WARN", "INFO")
+
+
+# ---- plumbing -----------------------------------------------------------------------
+
+
+def _usage(message, remediation=None, code="USAGE_BAD_OPTION"):
+    return ResearchError(code, message, exit_code=2, remediation=remediation)
+
+
+def _agent(value):
+    """'agent:<model>' from --agent, else from $EXPNOTE_ACTOR. The reserved
+    names (user, web, system) are refused, from either place."""
+    raw = (value or "").strip()
+    if raw and not raw.startswith("agent:"):
+        raw = f"agent:{raw}"
+    if not raw:
+        raw = os.environ.get("EXPNOTE_ACTOR", "").strip()
+        if raw and not ms.AGENT_RE.fullmatch(raw):
+            raise _usage(
+                f"EXPNOTE_ACTOR={raw!r} is malformed: it must read agent:<model>, "
+                "the model made of letters, digits, '.', '_' or '-'",
+                "set EXPNOTE_ACTOR=agent:<model>, or pass --agent <model> (which "
+                "takes precedence)",
+                code="USAGE_BAD_ACTOR",
+            )
+    if ms.reserved_agent(raw):
+        raise _usage(
+            f"{raw} is reserved: user, web and system are not agent names",
+            "pass --agent <your model> (or EXPNOTE_ACTOR=agent:<your model>); the "
+            "user's own acts take the user's words (--quote or --choice)",
+            code="USAGE_BAD_ACTOR",
+        )
+    if not ms.AGENT_RE.fullmatch(raw):
+        raise _usage(
+            "a methodology write names the acting agent",
+            "pass --agent <model> (stored as agent:<model>), or set "
+            "EXPNOTE_ACTOR=agent:<model>",
+            code="USAGE_BAD_ACTOR",
+        )
+    return raw
+
+
+def _audit_agent(value):
+    """`agent:<model>` for an optional, audit-only `--agent` (None: not given).
+    A value given is checked like any agent name; $EXPNOTE_ACTOR is not read
+    here, the audit line takes it by itself."""
+    return _agent(value) if (value or "").strip() else None
+
+
+def _many(values):
+    return [v for v in values or () if v is not None]
+
+
+def _read_file(path, option):
+    """The bytes of the regular file `path` named by `option`. A directory,
+    FIFO or device is refused without being opened (so nothing blocks); a
+    missing or unreadable file is a coded error."""
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        raise _usage(f"{option}: no file {path}", code="USAGE_PATH_NOT_FOUND") from None
+    except OSError as error:
+        raise ResearchError(
+            "FILE_UNREADABLE",
+            f"{option}: {path}: {error.strerror or error}",
+            exit_code=6,
+        ) from None
+    if not stat.S_ISREG(info.st_mode):
+        raise _usage(
+            f"{option}: {path} is not a regular file (a directory, FIFO or device); "
+            "it is not read",
+            "pass a regular file",
+            code="USAGE_NOT_A_FILE",
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as error:
+        raise ResearchError(
+            "FILE_UNREADABLE",
+            f"{option}: {path}: {error.strerror or error}",
+            exit_code=6,
+        ) from None
+    with os.fdopen(fd, "rb") as handle:
+        # The path may have been swapped between stat and open.
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise _usage(
+                f"{option}: {path} is not a regular file; it is not read",
+                code="USAGE_NOT_A_FILE",
+            )
+        return handle.read()
+
+
+def _read_text(path, option="--text-file"):
+    """A UTF-8 text file (`_read_file`); other bytes are USAGE_NOT_UTF8."""
+    raw = _read_file(path, option)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _usage(
+            f"{option}: {path} is not UTF-8 text (byte {error.start})",
+            "save the file as UTF-8",
+            code="USAGE_NOT_UTF8",
+        ) from None
+
+
+def _choice_value(choice, choice_file):
+    text = choice if choice is not None else _read_text(choice_file, "--choice-file")
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise _usage(
+            f"the choice is the dialog as JSON: {error}",
+            '{"question": ..., "shown": [{"label": ..., "act": ...}], '
+            '"selected": <label>}',
+        ) from None
+
+
+def _said(quote, choice, choice_file, by):
+    """The user's words given on the command line (None when none are), as
+    the agent `by` relays them: one of --quote, --choice, --choice-file."""
+    given = [
+        name
+        for name, value in (
+            ("--quote", quote),
+            ("--choice", choice),
+            ("--choice-file", choice_file),
+        )
+        if value is not None
+    ]
+    if len(given) > 1:
+        raise _usage(
+            f"the user's words are one of --quote, --choice, --choice-file, not "
+            f"{' and '.join(given)}",
+            "pass the sentence the user typed with --quote, or the dialog the user "
+            "answered with --choice",
+        )
+    if not given:
+        return None
+    if quote is not None:
+        return ms.relayed_words(quote=quote, relayed_by=by)
+    return ms.relayed_words(
+        choice=_choice_value(choice, choice_file), relayed_by=by
+    )
+
+
+def _words_required(what):
+    return ResearchError(
+        "USER_WORDS_REQUIRED",
+        f"only the user {what}; relay the user's words",
+        exit_code=7,
+        remediation="pass the user's sentence verbatim with --quote '<words>', or "
+        "the terminal dialog the user answered with --choice '<json>'",
+    )
+
+
+def _new_words(store, since):
+    """The user's words recorded after `words_id` `since`."""
+    return [
+        words_view(r)
+        for r in store.conn.execute(
+            "SELECT * FROM user_words WHERE words_id>? ORDER BY words_id", (since,)
+        )
+    ]
+
+
+def _last_words_id(store):
+    return store.conn.execute(
+        "SELECT COALESCE(MAX(words_id), 0) FROM user_words"
+    ).fetchone()[0]
+
+
+def _preview(project, action):
+    """Run `action(store, context)` on an in-memory copy, migrated to the
+    current schema; nothing is written (exit 4)."""
+    context = open_project(project)
+    with AnnotationStore.open_for_preview(context.entry.id) as source:
+        copy = AnnotationStore(
+            sqlite3.connect(":memory:", isolation_level=None), Path(":memory:")
+        )
+        source.conn.backup(copy.conn)
+        store = migrated_copy(copy)
+        store.source_path = source.path
+        try:
+            with store.transaction():
+                data = action(store, context)
+        finally:
+            if store is not copy:
+                store.conn.close()
+            copy.conn.close()
+    extra = data.pop("_warnings", [])
+    return CommandResult(
+        {**data, "applied": False},
+        warnings=discuss_cli._notices() + extra,
+        exit_code=4,
+    )
+
+
+def _apply(project, by, action, audit, on_commit=None):
+    def act(store, context):
+        return {**action(store, context), "applied": True}
+
+    return discuss_cli._write(
+        project, True, act, actor=by, audit=audit, on_commit=on_commit
+    )
+
+
+def _write_cmd(name, as_json, project, apply, agent, action):
+    """A write: action(store, context, by) -> data."""
+
+    def run():
+        by = _agent(agent)
+        bound = lambda s, c: action(s, c, by)  # noqa: E731
+        if not apply:
+            return _preview(project, bound)
+        return _apply(project, by, bound, f"discuss {name}")
+
+    run_command(f"discuss {name}", as_json, run)
+
+
+def _user_cmd(
+    name,
+    as_json,
+    project,
+    apply,
+    agent,
+    said,
+    action,
+    *,
+    what=None,
+    check=None,
+    on_commit=None,
+):
+    """The user's act, relayed by the agent: action(store, context, by) ->
+    data, where `by` is the user's words (`said`: quote, choice, choice file).
+    With `what` the act is the user's alone and needs the words
+    (USER_WORDS_REQUIRED); without it, no words make it the agent's own act,
+    which the store allows or refuses. `data.words` lists the words stored.
+    `check()` runs first (options the command refuses)."""
+
+    def run():
+        if check is not None:
+            check()
+        if what is not None and all(value is None for value in said):
+            raise _words_required(what)
+        agent_id = _agent(agent)
+        words = _said(*said, agent_id)
+        by = agent_id if words is None else words
+
+        def bound(store, context):
+            since = _last_words_id(store)
+            data = action(store, context, by)
+            return {**data, "words": _new_words(store, since)}
+
+        if not apply:
+            return _preview(project, bound)
+        return _apply(project, agent_id, bound, f"discuss {name}", on_commit)
+
+    run_command(f"discuss {name}", as_json, run)
+
+
+def _read_cmd(name, as_json, project, action, render=None, *, prepare=True):
+    run_command(
+        f"discuss {name}", as_json,
+        lambda: discuss_cli._read(project, action, prepare=prepare), render,
+    )
+
+
+@contextlib.contextmanager
+def _materials(context, needed, *, refresh=True):
+    """A plan-material resolver over the research index when `needed`.
+
+    `refresh` is False where a preview must not rebuild the on-disk index
+    (it builds a live in-memory index instead).
+    """
+    if not needed:
+        yield None
+        return
+    from expnote.research.view import open_view
+
+    with open_view(context=context, refresh=refresh, memory=not refresh) as view:
+        yield ms.view_plan_material(view)
+
+
+def _parse_json(text):
+    try:
+        return json.loads(text) if isinstance(text, str) else text
+    except (TypeError, ValueError):
+        return text
+
+
+def _iso(text):
+    if not text:
+        return None
+    at = datetime.fromisoformat(text)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _kind(store, rec_id):
+    row = store.conn.execute(
+        "SELECT kind FROM records WHERE rec_id=?", (rec_id,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _status_of(store, rec_id, kind):
+    table, column = {
+        "ruling": ("rulings", "state"),
+        "decision": ("method_decisions", "status"),
+        "question": ("questions", "status"),
+        "finding": ("findings", "status"),
+        "risk": ("risks", "status"),
+    }.get(kind, (None, None))
+    if table is None:
+        return None
+    row = store.conn.execute(
+        f"SELECT {column} FROM {table} WHERE rec_id=?", (rec_id,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _table_exists(store, name):
+    return bool(
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+    )
+
+
+# ---- views --------------------------------------------------------------------------
+
+
+def _q(text):
+    return quote(str(text), safe="")
+
+
+def source_url(ref, project):
+    """The link the page opens for a source reference (3.8)."""
+    kind, target, p = ref["kind"], ref["target"], _q(project)
+    if kind == "document":
+        return f"#/p/{p}/methodology/doc/{_q(target)}?v={ref['version_seq']}"
+    if kind == "markdown":
+        return f"/api/research/projects/{p}/methodology/sources/{ref['ref_id']}/view"
+    if kind == "zotero":
+        library = ref.get("library") or ""
+        if library.startswith("group:"):
+            return f"zotero://select/groups/{_q(library[6:])}/items/{_q(target)}"
+        return f"zotero://select/library/items/{_q(target)}"
+    if kind == "obsidian":
+        rel = PurePosixPath(target)
+        location = Path(ref.get("location") or "")
+        parts = location.parts
+        vault = parts[-len(rel.parts) - 1] if len(parts) > len(rel.parts) else ""
+        return f"obsidian://open?vault={_q(vault)}&file={_q(rel.with_suffix(''))}"
+    part = ref["plan_part"]
+    if part == "analysis":
+        # The workspace document page is the web server's own page at `/`
+        # (`expnote web --workspace ...` serves it beside the research pages);
+        # `target` is `<workspace>:<doc id>` and the workspace stays in the link.
+        workspace, _, doc_id = target.partition(":")
+        return f"/?workspace={_q(workspace)}#/doc/{_q(doc_id)}"
+    stem = Path(ref["location"]).stem if ref.get("location") else target
+    if part == "plan":
+        return f"#/p/{p}/plan/{_q(target)}"
+    if part == "evidence":
+        return f"#/p/{p}/ev/{_q(stem)}"
+    return f"#/p/{p}/note/{_q(stem)}"
+
+
+def source_view(ref, project):
+    """{ref, kind, planPart?, target, version?, anchor, title, citation?,
+    library?, note, state, checkedAt, url, path?}"""
+    out = {"ref": ref["ref_id"], "kind": ref["kind"]}
+    if ref["kind"] == "plan-material":
+        out["planPart"] = ref["plan_part"]
+    out["target"] = ref["target"]
+    if ref["kind"] == "document":
+        out["version"] = ref["version_seq"]
+    out["anchor"] = ref["anchor"]
+    out["title"] = ref["title"]
+    if ref["kind"] == "zotero":
+        out["citation"] = ref["citation"]
+        out["library"] = ref["library"]
+    out["note"] = ref["note"]
+    out["state"] = ref["check_state"]
+    out["checkedAt"] = ref["checked_at"]
+    out["url"] = source_url(ref, project)
+    if ref.get("location"):
+        out["path"] = ref["location"]
+    if ref.get("removed_at"):
+        out["removedAt"] = ref["removed_at"]
+    return out
+
+
+def words_view(row):
+    description, shown = ms.shown_of(row)
+    return {
+        "wordsId": row["words_id"],
+        "kind": row["kind"],
+        "quote": row["quote"],
+        "question": row["question"],
+        "description": description,
+        "shown": shown,
+        "selected": _parse_json(row["selected_json"]),
+        "archiveRef": row["archive_ref"],
+        "standing": row["standing"],
+        "saidAt": row["said_at"],
+        "relayedBy": row["relayed_by"],
+        "topic": row["topic_id"],
+        "recordedAt": row["recorded_at"],
+    }
+
+
+def _words(store, ids):
+    seen, out = set(), []
+    for words_id in ids:
+        if words_id is None or words_id in seen:
+            continue
+        seen.add(words_id)
+        out.append(words_view(ms.words(store, words_id)))
+    return out
+
+
+def _pending_view(text):
+    if text is None:
+        return None
+    return {
+        "textId": text["text_id"],
+        "action": text["action"],
+        "body": text["body"],
+        "reason": text["reason"],
+        "proposedIn": text["proposed_in"],
+        "proposedBy": text["proposed_by"],
+    }
+
+
+def ruling_view(store, rec_id):
+    r = ms.ruling(store, rec_id)
+    return {
+        "id": r["rec_id"],
+        "set": r["set_key"],
+        "ordinal": r["ordinal"],
+        "title": r["title"],
+        "state": r["state"],
+        "version": r["version"],
+        "text": None if r["text"] is None else r["text"]["body"],
+        "textId": None if r["text"] is None else r["text"]["text_id"],
+        "pending": _pending_view(r["pending"]),
+    }
+
+
+def _mark_view(mark):
+    return {
+        "mark": mark["mark_id"],
+        "reason": mark["reason"],
+        "source": mark["source"],
+        "markedBy": mark["marked_by"],
+        "markedAt": mark["marked_at"],
+    }
+
+
+def _standing(store, d):
+    """The standing of migrated words behind the current choice, else None."""
+    if d["status"] not in ("decided", "review"):
+        return None
+    answer = ms.choice_answer(d)
+    if answer is None or answer["words_id"] is None:
+        return None
+    words = ms.words(store, answer["words_id"])
+    return words["standing"] if words["kind"] == "migrated" else None
+
+
+def decision_view(store, rec_id):
+    d = ms.decision(store, rec_id)
+    chosen = next((o for o in d["options"] if o["option_id"] == d["chosen"]), None)
+    return {
+        "id": d["rec_id"],
+        "title": d["title"],
+        "question": d["question"],
+        "status": d["status"],
+        "decidedBy": d["decided_by"],
+        "chosen": None
+        if chosen is None
+        else {"label": chosen["label"], "text": chosen["text"]},
+        "options": [
+            {
+                "label": o["label"],
+                "text": o["text"],
+                "description": o["description"],
+                "recommended": bool(o["recommended"]),
+            }
+            for o in d["options"]
+        ],
+        "reasons": d["reasons"],
+        "methodRef": d["method_ref"],
+        "version": d["version"],
+        "standing": _standing(store, d),
+        "reviewMarks": [_mark_view(m) for m in d["review_marks"]],
+    }
+
+
+def _linked(store, rec_id, rel, side="out"):
+    column, other = ("src", "dst") if side == "out" else ("dst", "src")
+    return [
+        r[0]
+        for r in store.conn.execute(
+            f"SELECT {other} FROM links WHERE {column}=? AND rel=? "
+            "AND removed_at IS NULL ORDER BY link_id",
+            (rec_id, rel),
+        )
+    ]
+
+
+def question_view(store, rec_id):
+    row = ms.question_row(store, rec_id)
+    return {
+        "id": rec_id,
+        "text": row["text"],
+        "status": row["status"],
+        "answer": row["answer"],
+        "closedBy": row["closed_by"],
+        "closedAt": row["closed_at"],
+        "version": row["version"],
+        "raisedIn": _linked(store, rec_id, "raised-in"),
+    }
+
+
+def risk_view(store, rec_id):
+    row = ms.risk_row(store, rec_id)
+    return {
+        "id": rec_id,
+        "statement": row["statement"],
+        "fallback": row["fallback"],
+        "status": row["status"],
+        "statusNote": row["status_note"],
+        "version": row["version"],
+        "dependsOn": _linked(store, rec_id, "depends-on"),
+    }
+
+
+def finding_view(store, rec_id, project):
+    row = ms.finding_row(store, rec_id)
+    return {
+        "id": rec_id,
+        "statement": row["statement"],
+        "grade": row["grade"],
+        "status": row["status"],
+        "retractReason": row["retract_reason"],
+        "noConsequence": row["no_consequence"] or None,
+        "recordedBy": row["recorded_by"],
+        "sources": [source_view(s, project) for s in ms.sources(store, rec_id)],
+    }
+
+
+def agreement_view(row):
+    return {
+        "id": row["wa_id"],
+        "text": row["text"],
+        "status": row["status"],
+        "proposedBy": row["proposed_by"],
+        "inForce": row["status"] == "agreed",
+        "note": row["note"],
+        "replaces": _parse_json(row["replaces_json"]),
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def _link_view(row, store, side):
+    other = row["dst"] if side == "out" else row["src"]
+    return {
+        "link": row["link_id"],
+        "src": row["src"],
+        "rel": row["rel"],
+        "dst": row["dst"],
+        "otherKind": _kind(store, other),
+        "note": row["note"],
+        "createdBy": row["created_by"],
+        "createdAt": row["created_at"],
+    }
+
+
+# ---- reads (5.2) --------------------------------------------------------------------
+
+
+def status_data(store):
+    from expnote.research.methodology_adopt import adoption_status
+
+    def one(sql, *params):
+        return store.conn.execute(sql, params).fetchone()[0]
+
+    in_force = one("SELECT COUNT(*) FROM rulings WHERE state='in-force'")
+    data = {
+        "adoption": adoption_status(store),
+        "rulings": {
+            "inForce": in_force,
+            "proposed": one("SELECT COUNT(*) FROM rulings WHERE state='proposed'"),
+            "pendingTexts": one(
+                "SELECT COUNT(*) FROM ruling_texts WHERE status='proposed'"
+            ),
+        },
+        "decisions": {
+            status: one("SELECT COUNT(*) FROM method_decisions WHERE status=?", status)
+            for status in ("open", "decided", "review")
+        },
+        "questions": {
+            "open": one("SELECT COUNT(*) FROM questions WHERE status='open'")
+        },
+        "risks": {"open": one("SELECT COUNT(*) FROM risks WHERE status='open'")},
+        "batches": {
+            "open": one("SELECT COUNT(*) FROM batch_instructions WHERE status='open'"),
+            "uninstructed": sum(
+                1
+                for batch in store.conn.execute(
+                    "SELECT * FROM review_batches WHERE status='published'"
+                ).fetchall()
+                if ms.instruction_row(store, batch["batch_id"]) is None
+                and ms.uninstructed(store, dict(batch))
+            ),
+        },
+    }
+    # The Decisions an agent decided by a published method: the current state
+    # only, never the answer rows (an agent's reopen also writes one).
+    data["decisions"]["agentDefault"] = one(
+        "SELECT COUNT(*) FROM method_decisions WHERE status='decided' "
+        "AND decided_by='agent-default'"
+    )
+    warnings = []
+    if in_force > RULING_SOFT_LIMIT:
+        warnings.append(
+            {
+                "code": "METHOD.RULING_SOFT_LIMIT",
+                "message": f"{in_force} Rulings in force (soft limit "
+                f"{RULING_SOFT_LIMIT})",
+            }
+        )
+    missing = _parse_json(store.meta_get("v13_missing_texts") or "[]") or []
+    if missing:
+        warnings.append(
+            {
+                "code": "STORE_MIGRATION_INCOMPLETE",
+                "message": f"{len(missing)} document versions have no stored text",
+            }
+        )
+    data["warnings"] = warnings
+    return data
+
+
+def _status_text(data):
+    lines = []
+    adoption = data["adoption"]
+    if adoption["adopted"]:
+        lines.append(f"Adoption #{adoption['adoptionId']} recorded at {adoption['at']}")
+        lines.append(f"Backup directory {adoption['backupDir']}")
+        for table, counts in sorted(adoption["counts"].items()):
+            lines.append(f"  {table}={counts}")
+    else:
+        lines.append("Adoption: not adopted")
+    for group in ("rulings", "decisions", "questions", "risks", "batches"):
+        counts = ", ".join(f"{key}={value}" for key, value in data[group].items())
+        lines.append(f"{group.capitalize()}: {counts}")
+    lines.extend(f"{w['code']}: {w['message']}" for w in data["warnings"])
+    return "\n".join(lines)
+
+
+@discuss_app.command("status")
+def status(
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Show adoption details and counts of active methodology records."""
+    _read_cmd("status", as_json, project, lambda s, c: status_data(s), _status_text)
+
+
+@ruling_app.command("list")
+def ruling_list(
+    all_items: bool = typer.Option(
+        False, "--all", help="Include retired and rejected Rulings."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Rulings by set: in force and proposed, each with its pending text."""
+
+    def action(store, context):
+        states = None if all_items else ("in-force", "proposed")
+        sets = []
+        for key in ms.RULING_SETS:
+            ids = [
+                r[0]
+                for r in store.conn.execute(
+                    "SELECT rec_id FROM rulings WHERE set_key=? "
+                    "ORDER BY ordinal, rec_id",
+                    (key,),
+                )
+            ]
+            views = [ruling_view(store, i) for i in ids]
+            if states is not None:
+                views = [
+                    v for v in views if v["state"] in states or v["pending"] is not None
+                ]
+            sets.append({"key": key, "rulings": views})
+        return {"sets": sets}
+
+    _read_cmd("ruling list", as_json, project, action)
+
+
+def _check_choice(value, allowed, what):
+    if value not in allowed:
+        raise _usage(f"{what} is one of {', '.join(allowed)}")
+    return value
+
+
+@discuss_app.command("decisions")
+def decisions_list(
+    status: str | None = typer.Option(
+        None,
+        help="open, decided, review, superseded, withdrawn or all "
+        "(default: open, decided and review).",
+    ),
+    decided_by: str | None = typer.Option(
+        None, "--decided-by", help="user or agent-default (who decided it now)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Methodology Decisions: status, who decided, chosen option, options,
+    standing of migrated words, open review marks."""
+
+    def action(store, context):
+        where, params = [], []
+        if status is None:
+            where.append("status IN ('open','decided','review')")
+        elif status != "all":
+            _check_choice(
+                status,
+                ("open", "decided", "review", "superseded", "withdrawn", "all"),
+                "--status",
+            )
+            where.append("status=?")
+            params.append(status)
+        if decided_by is not None:
+            _check_choice(decided_by, ("user", "agent-default"), "--decided-by")
+            where.append("decided_by=?")
+            params.append(decided_by)
+        sql = "SELECT rec_id FROM method_decisions"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        ids = [r[0] for r in store.conn.execute(sql + " ORDER BY rec_id", params)]
+        return {"decisions": [decision_view(store, i) for i in ids]}
+
+    _read_cmd("decisions", as_json, project, action)
+
+
+def _listing(store, table, status, allowed, view):
+    if status != "all":
+        _check_choice(status, allowed, "--status")
+    sql = f"SELECT rec_id FROM {table}"
+    params = ()
+    if status != "all":
+        sql += " WHERE status=?"
+        params = (status,)
+    return [
+        view(store, r[0]) for r in store.conn.execute(sql + " ORDER BY rec_id", params)
+    ]
+
+
+@discuss_app.command("questions")
+def questions_list(
+    status: str = typer.Option(
+        "open", help="open, answered, converted, dropped or all."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Questions with their answers and where they were raised."""
+    _read_cmd(
+        "questions",
+        as_json,
+        project,
+        lambda s, c: {
+            "questions": _listing(
+                s,
+                "questions",
+                status,
+                ("open", "answered", "converted", "dropped", "all"),
+                question_view,
+            )
+        },
+    )
+
+
+@discuss_app.command("risks")
+def risks_list(
+    status: str = typer.Option("open", help="open, realized, retired or all."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Risks with their fallbacks and the Decisions they hang on."""
+    _read_cmd(
+        "risks",
+        as_json,
+        project,
+        lambda s, c: {
+            "risks": _listing(
+                s, "risks", status, ("open", "realized", "retired", "all"), risk_view
+            )
+        },
+    )
+
+
+@discuss_app.command("agreements")
+def agreements_list(
+    all_items: bool = typer.Option(False, "--all", help="Include retired ones."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Working agreements: agreed ones are in force; proposed ones are an
+    agent's proposal (inForce false) and wait for the user."""
+    _read_cmd(
+        "agreements",
+        as_json,
+        project,
+        lambda s, c: {
+            "agreements": [
+                agreement_view(r) for r in ms.agreements(s, include_retired=all_items)
+            ]
+        },
+    )
+
+
+def review_data(store):
+    rows = store.conn.execute(
+        "SELECT m.*, r.kind FROM review_marks m JOIN records r ON r.rec_id=m.rec_id "
+        "WHERE m.cleared_at IS NULL ORDER BY m.marked_at, m.mark_id"
+    ).fetchall()
+    return {
+        "items": [{"id": r["rec_id"], "kind": r["kind"], **_mark_view(r)} for r in rows]
+    }
+
+
+@review_app.callback(invoke_without_command=True)
+def review_items(
+    ctx: typer.Context,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    sync: bool = typer.Option(
+        False, "--sync", help="Find and repair missing plan review marks."
+    ),
+    agent: AgentOption = None,
+    apply: ApplyOption = False,
+):
+    """Without a subcommand: the Decisions and Questions under review, one
+    item per open review mark. With --sync, preview repairs and use --apply
+    to write them. Pass options for a legacy subcommand after its name."""
+    if ctx.invoked_subcommand is not None:
+        given = [
+            name
+            for name, value in (
+                ("--project", project), ("--json", as_json),
+                ("--sync", sync), ("--agent", agent), ("--apply", apply),
+            )
+            if value
+        ]
+        if given:
+            sub = ctx.invoked_subcommand
+
+            def refuse():
+                raise _usage(
+                    f"{' and '.join(given)} before `review {sub}` would not apply "
+                    "to it",
+                    f"put them after the subcommand: review {sub} "
+                    f"{' '.join(given)} ...",
+                )
+
+            run_command(f"discuss review {sub}", as_json, refuse)
+        return
+    if sync:
+        methodology_plan_cli.review_sync(project, as_json, apply, agent)
+        return
+    if apply or agent is not None:
+        def refuse():
+            raise _usage("--apply and --agent require --sync", "use review --sync")
+        run_command("discuss review", as_json, refuse)
+        return
+    _read_cmd("review", as_json, project, lambda s, c: review_data(s))
+
+
+def _object_row(store, found):
+    for _prefix, kind, table, column in ms.UNRECORDED:
+        if kind == found["kind"]:
+            row = store.conn.execute(
+                f"SELECT * FROM {table} WHERE {column}=?", (found["id"],)
+            ).fetchone()
+            return dict(row)
+    raise ResearchError("ADDRESS_NOT_FOUND", f"no {found['id']}", exit_code=3)
+
+
+def _history(store, rec_id):
+    return [
+        {
+            "seq": e["seq"],
+            "action": e["action"],
+            "actor": e["actor"],
+            "wordsId": e["words_id"],
+            "before": _parse_json(e["before"]),
+            "after": _parse_json(e["after"]),
+            "at": e["at"],
+        }
+        for e in ms.events(store, rec_id)
+    ]
+
+
+def _record_fields(store, kind, rec_id, project):
+    if kind == "ruling":
+        view = ruling_view(store, rec_id)
+        view["texts"] = [
+            {
+                "textId": t["text_id"],
+                "seq": t["seq"],
+                "action": t["action"],
+                "body": t["body"],
+                "reason": t["reason"],
+                "proposedBy": t["proposed_by"],
+                "proposedIn": t["proposed_in"],
+                "status": t["status"],
+                "decidedWords": t["decided_words"],
+                "decidedAt": t["decided_at"],
+            }
+            for t in ms.ruling(store, rec_id)["texts"]
+        ]
+        return view
+    if kind == "decision":
+        view = decision_view(store, rec_id)
+        labels = {
+            o["option_id"]: o["label"] for o in ms.decision(store, rec_id)["options"]
+        }
+        view["answers"] = [
+            {
+                "answer": a["answer_id"],
+                "outcome": a["outcome"],
+                "option": labels.get(a["option_id"]),
+                "decidedBy": a["decided_by"],
+                "wordsId": a["words_id"],
+                "reasons": a["reasons"],
+                "at": a["at"],
+            }
+            for a in ms.decision(store, rec_id)["answers"]
+        ]
+        return view
+    if kind == "question":
+        return question_view(store, rec_id)
+    if kind == "finding":
+        view = finding_view(store, rec_id, project)
+        view.pop("sources")
+        return view
+    if kind == "risk":
+        return risk_view(store, rec_id)
+    table, column = {
+        "topic": ("discussion_topics", "topic_id"),
+        "document": ("discussion_docs", "doc_id"),
+        "annotation": ("annotations", "id"),
+    }.get(kind, (None, None))
+    if table is None:
+        return {}
+    row = store.conn.execute(
+        f"SELECT * FROM {table} WHERE {column}=?", (rec_id,)
+    ).fetchone()
+    return {} if row is None else dict(row)
+
+
+def _words_ids(store, kind, rec_id, history):
+    ids = [e["wordsId"] for e in history]
+    if kind == "decision":
+        ids += [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT words_id FROM decision_answers WHERE rec_id=? "
+                "ORDER BY answer_id",
+                (rec_id,),
+            )
+        ]
+    elif kind == "ruling":
+        ids += [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT decided_words FROM ruling_texts WHERE rec_id=? ORDER BY seq",
+                (rec_id,),
+            )
+        ]
+    return ids
+
+
+def _archive(store, context, rec_id, kind):
+    """The old row an archive record stands for (3.15): its table, its old key
+    and the row itself, read-only."""
+    if kind not in ("archive", "annotation"):
+        return None
+    archive_of = store.conn.execute(
+        "SELECT archive_of FROM records WHERE rec_id=?", (rec_id,)
+    ).fetchone()[0]
+    mark = store.conn.execute(
+        "SELECT source_table, source_key FROM archive_marks WHERE rec_id=?", (rec_id,)
+    ).fetchone()
+    if mark is None and kind == "annotation":
+        return None
+    table = mark[0] if mark else archive_of
+    key = mark[1] if mark else None
+    from expnote.research import methodology_adopt as adopt
+
+    row = None if not mark else adopt.archive_row(store, context, table, key)
+    return {"table": table, "key": key, "row": row, "readOnly": True}
+
+
+# The statuses in which a record has been replaced. Whether a record is
+# superseded comes from its own status column: a `supersedes` link into a
+# record that is still live (such as a Ruling in force) does not make it so.
+REPLACED = {
+    "ruling": ("retired",),
+    "decision": ("superseded",),
+    "question": ("converted",),
+    "finding": ("retracted",),
+}
+
+
+def show_record(store, context, ident):
+    """Any record or object by id (3.15 steps 1-3): its fields, links, sources,
+    events, the user's words behind them, and what supersedes it."""
+    from expnote.research import methodology_adopt as adopt
+
+    # 3.15 steps 1-4: a record, an object, an alias, or an old id the archive
+    # holds (the archive fallback lives in `resolve_id`, so every caller of it
+    # resolves an old id the same way).
+    found = ms.resolve_id(store, ident)
+    project = context.entry.id
+    rec_id, kind = found["id"], found["kind"]
+    if kind == "annotation" and not store.conn.execute(
+        "SELECT 1 FROM annotations WHERE id=?", (rec_id,)
+    ).fetchone():
+        # The `records` row outlives a row someone removed by hand: showing it
+        # would name an annotation that is not there.
+        raise ResearchError(
+            "ADDRESS_NOT_FOUND",
+            f"no annotation {rec_id}: the row it named is gone",
+            exit_code=3,
+        )
+    record = {
+        "id": rec_id,
+        "kind": kind,
+        "title": found["title"],
+        "via": found["via"],
+        "shadowed": found["shadowed"],
+    }
+    history = _history(store, rec_id)
+    if found["via"] == "table":
+        row = _object_row(store, found)
+        record = {**row, **record}
+        if kind == "batch":
+            record["batch"] = ms.batch_view(store, rec_id)
+        words_ids = [e["wordsId"] for e in history] + [row.get("words_id")]
+        return {
+            "record": record,
+            "links": {"out": [], "in": []},
+            "sources": [],
+            "history": history,
+            "words": _words(store, words_ids),
+            "archive": None,
+            "supersededBy": [],
+        }
+    meta = store.conn.execute(
+        "SELECT created_at, created_by FROM records WHERE rec_id=?", (rec_id,)
+    ).fetchone()
+    record.update(createdAt=meta[0], createdBy=meta[1])
+    record = {**_record_fields(store, kind, rec_id, project), **record}
+    links = ms.links(store, rec_id)
+    return {
+        "record": record,
+        "links": {
+            side: [_link_view(r, store, side) for r in rows]
+            for side, rows in links.items()
+        },
+        "sources": [source_view(s, project) for s in ms.sources(store, rec_id)],
+        "history": history,
+        "words": _words(store, _words_ids(store, kind, rec_id, history)),
+        "archive": _archive(store, context, rec_id, kind),
+        "successors": adopt.successors(store, rec_id),
+        "supersededBy": [
+            {"id": r["src"], "kind": _kind(store, r["src"])}
+            for r in links["in"]
+            if r["rel"] == "supersedes"
+        ]
+        if _status_of(store, rec_id, kind) in REPLACED.get(kind, ())
+        else [],
+    }
+
+
+@source_app.command("list")
+def source_list(
+    ident: str = typer.Argument(..., help="A Finding, Decision, Question or Risk."),
+    all_items: bool = typer.Option(False, "--all", help="Include removed ones."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """A record's source references, each with its state as last checked and
+    the link the page opens."""
+
+    def action(store, context):
+        rec_id = ms.resolve_id(store, ident)["id"]
+        return {
+            "id": rec_id,
+            "sources": [
+                source_view(s, context.entry.id)
+                for s in ms.sources(store, rec_id, include_removed=all_items)
+            ],
+        }
+
+    _read_cmd("source list", as_json, project, action)
+
+
+def trace_data(store, context, ident, depth=1):
+    if not 1 <= depth <= 3:
+        raise _usage("--depth is 1, 2 or 3")
+    found = ms.resolve_id(store, ident)
+    if found["kind"] != "decision":
+        raise _usage(
+            f"{found['id']} is a {found['kind']}; trace follows a Decision",
+            "methodology show <id> shows any record",
+        )
+    rec_id, project = found["id"], context.entry.id
+    view = decision_view(store, rec_id)
+    d = ms.decision(store, rec_id)
+    links = ms.links(store, rec_id)
+    decision = {
+        "id": rec_id,
+        "title": view["title"],
+        "status": view["status"],
+        "chosen": view["chosen"],
+        "decidedBy": view["decidedBy"],
+        "words": _words(store, [a["words_id"] for a in d["answers"]]),
+        "sources": [source_view(s, project) for s in ms.sources(store, rec_id)],
+    }
+    findings = []
+    for row in links["in"]:
+        if (
+            row["rel"] in ("supports", "contradicts")
+            and _kind(store, row["src"]) == "finding"
+        ):
+            f = finding_view(store, row["src"], project)
+            findings.append(
+                {
+                    "id": f["id"],
+                    "rel": row["rel"],
+                    "grade": f["grade"],
+                    "statement": f["statement"],
+                    "status": f["status"],
+                    "noConsequence": f["noConsequence"],
+                    "sources": f["sources"],
+                }
+            )
+    has_plan_links = _table_exists(store, "plan_links")
+    plans = []
+    for row in links["in"]:
+        if row["rel"] != "tests":
+            continue
+        link = (
+            store.conn.execute(
+                "SELECT origin, prediction, recorded_by FROM plan_links "
+                "WHERE plan_id=?",
+                (row["src"],),
+            ).fetchone()
+            if has_plan_links
+            else None
+        )
+        plans.append(
+            {
+                "id": row["src"],
+                "origin": link[0] if link else None,
+                "prediction": link[1] if link else None,
+                "recordedBy": link[2] if link else None,
+                "produced": _linked(store, row["src"], "produced"),
+            }
+        )
+    dependents, frontier, seen = [], [rec_id], {rec_id}
+    for level in range(1, depth + 1):
+        following = []
+        for current in frontier:
+            for src in _linked(store, current, "depends-on", side="in"):
+                if src in seen:
+                    continue
+                seen.add(src)
+                following.append(src)
+                kind = _kind(store, src)
+                dependents.append(
+                    {
+                        "id": src,
+                        "rel": "depends-on",
+                        "kind": kind,
+                        "status": _status_of(store, src, kind),
+                        "depth": level,
+                    }
+                )
+        frontier = following
+
+    def out(rel):
+        return [
+            {
+                "id": dst,
+                "kind": _kind(store, dst),
+                "status": _status_of(store, dst, _kind(store, dst)),
+            }
+            for dst in _linked(store, rec_id, rel)
+        ]
+
+    return {
+        "decision": decision,
+        "findings": findings,
+        "plans": plans,
+        "dependents": dependents,
+        "dependsOn": [{**item, "rel": "depends-on"} for item in out("depends-on")],
+        "supersedes": out("supersedes"),
+        "raisedIn": out("raised-in"),
+        "reviewMarks": view["reviewMarks"],
+    }
+
+
+@discuss_app.command("trace")
+def trace(
+    ident: str = typer.Argument(..., help="A Decision id (DSN-...)."),
+    depth: int = typer.Option(1, help="Levels of dependents to follow (1 to 3)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """A Decision's chain: its words and sources, the Findings for and against
+    it (with their sources), the plans that test it, what depends on it, what
+    it depends on, supersedes and was raised in, and its review marks."""
+    _read_cmd("trace", as_json, project, lambda s, c: trace_data(s, c, ident, depth))
+
+
+# ---- check --------------------------------------------------------------------------
+
+
+def _anchor_found(text, anchor):
+    """Whether a document version holds the anchor: '§<heading number or
+    title>' matches a heading, '"<words>"' (or any other text) the body."""
+    norm = " ".join(text.split()).casefold()
+    if anchor.startswith("§"):
+        key = " ".join(anchor[1:].split()).casefold()
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                heading = " ".join(line.lstrip().lstrip("#").split()).casefold()
+                if heading == key or heading.startswith(key + " ") or key in heading:
+                    return True
+        return False
+    key = anchor.strip()
+    if len(key) >= 2 and key[0] == key[-1] == '"':
+        key = key[1:-1]
+    return " ".join(key.split()).casefold() in norm
+
+
+def _version_text(store, context, sha):
+    row = store.conn.execute(
+        "SELECT body FROM doc_texts WHERE sha256=?", (sha,)
+    ).fetchone()
+    if row is not None:
+        return bytes(row[0]).decode("utf-8", errors="replace")
+    from expnote.research.workflow import revision_text
+
+    try:
+        return revision_text(context.entry.id, sha)
+    except (OSError, ResearchError):
+        return None
+
+
+def _moved_to(context, sha):
+    """Indexed notes with the same content (an Obsidian note moved)."""
+    from expnote.research.index import ensure_index
+
+    try:
+        reader = ensure_index(context, refresh=False)
+    except (ResearchError, OSError, sqlite3.Error):
+        return []
+    try:
+        return [
+            r[0]
+            for r in reader.conn.execute(
+                "SELECT rel FROM files WHERE sha256=? ORDER BY rel", (sha,)
+            )
+        ]
+    except sqlite3.Error:
+        return []
+    finally:
+        reader.close()
+
+
+def _check_sources(store, context, add, record_by):
+    refs = [
+        dict(r)
+        for r in store.conn.execute(
+            "SELECT * FROM source_refs WHERE removed_at IS NULL ORDER BY ref_id"
+        )
+    ]
+    needed = any(r["kind"] == "plan-material" for r in refs)
+    with _materials(context, needed) as resolve:
+        for ref in refs:
+            where = f"{ref['rec_id']} source {ref['ref_id']}"
+            if ref["kind"] == "zotero":
+                continue
+            try:
+                if record_by is not None:
+                    state = ms.check_source(
+                        store,
+                        ref["ref_id"],
+                        by=record_by,
+                        resolve_plan_material=resolve,
+                    )
+                else:
+                    state = ms.inspect_source(
+                        store, ref["ref_id"], resolve_plan_material=resolve
+                    )["state"]
+            except ResearchError as error:
+                # One unreadable target (SOURCE_UNREADABLE, SOURCE_NOT_A_FILE, ...)
+                # is that source's finding; the other sources are still checked.
+                add(
+                    "WARN", "SOURCE.UNREADABLE", where, f"{error.code}: {error.message}"
+                )
+                continue
+            except OSError as error:
+                add("WARN", "SOURCE.UNREADABLE", where, f"OSError: {error}")
+                continue
+            target = ref["target"] + (
+                f" v{ref['version_seq']}" if ref["kind"] == "document" else ""
+            )
+            if state == "changed":
+                add(
+                    "WARN",
+                    "SOURCE.CHANGED",
+                    where,
+                    f"the {ref['kind']} {target} changed since it was cited; "
+                    f"methodology source refresh {ref['ref_id']} if the citation "
+                    "holds, else remove it",
+                )
+            elif state == "missing":
+                message = f"the {ref['kind']} {target} is not found"
+                if ref["kind"] == "obsidian" and ref["content_sha256"]:
+                    moved = _moved_to(context, ref["content_sha256"])
+                    if moved:
+                        message += f"; it may have moved to {', '.join(moved)}"
+                add("WARN", "SOURCE.MISSING", where, message)
+            if ref["kind"] == "document" and state == "ok":
+                current = store.conn.execute(
+                    "SELECT current_version_seq FROM discussion_docs WHERE doc_id=?",
+                    (ref["target"],),
+                ).fetchone()
+                if current and current[0] and current[0] > ref["version_seq"]:
+                    add(
+                        "INFO",
+                        "SOURCE.NEWER_VERSION",
+                        where,
+                        f"{ref['target']} has version {current[0]}; the source "
+                        f"cites version {ref['version_seq']}",
+                    )
+                if ref["anchor"]:
+                    text = _version_text(store, context, ref["content_sha256"])
+                    if text is not None and not _anchor_found(text, ref["anchor"]):
+                        add(
+                            "WARN",
+                            "SOURCE.MISSING",
+                            where,
+                            f"the anchor {ref['anchor']} is not found in "
+                            f"{ref['target']} v{ref['version_seq']}",
+                        )
+
+
+def _check_structure(store, add, now):
+    for (rec_id,) in store.conn.execute(
+        "SELECT f.rec_id FROM findings f WHERE NOT EXISTS (SELECT 1 FROM source_refs s "
+        "WHERE s.rec_id=f.rec_id AND s.removed_at IS NULL) ORDER BY f.rec_id"
+    ):
+        add("FAIL", "METHOD.FINDING_NO_SOURCE", rec_id, "a finding cites no source")
+    for doc_id, seq in store.conn.execute(
+        "SELECT v.doc_id, v.version_seq FROM doc_versions v WHERE NOT EXISTS "
+        "(SELECT 1 FROM doc_texts t WHERE t.sha256=v.sha256) ORDER BY v.doc_id, "
+        "v.version_seq"
+    ):
+        add("FAIL", "DOC.TEXT_MISSING", f"{doc_id} v{seq}", "no stored text")
+    for finding in methodology_warnings(store.conn, now):
+        add(*finding)
+
+
+def check_data(store, context, *, record_by=None, now=None):
+    """Structure and source checks; `record_by` also records each source's
+    state (an event only when it changes)."""
+    findings = []
+
+    def add(level, code, where, message):
+        findings.append(
+            {"level": level, "code": code, "where": where, "message": message}
+        )
+
+    from expnote.research.methodology_plan import plan_findings
+    from expnote.research.view import open_view
+
+    _check_structure(store, add, now or datetime.now(UTC))
+    # The plans are read from the research index also when the store has no
+    # plan link: an approved plan without one is reported.
+    with open_view(context=context) as view:
+        snapshot = view.snapshot
+    for finding in plan_findings(
+        store.conn, snapshot, exemptions=not store.exemptions_unseeded
+    ):
+        add(*finding)
+    _check_sources(store, context, add, record_by)
+    findings.sort(key=lambda f: (LEVELS.index(f["level"]), f["code"], f["where"]))
+    counts = {level.lower(): 0 for level in LEVELS}
+    for f in findings:
+        counts[f["level"].lower()] += 1
+    return {
+        "findings": findings,
+        "counts": counts,
+        "clean": not (counts["fail"] or counts["warn"]),
+        "_exit": 1 if counts["fail"] else 0,
+    }
+
+
+def _check_text(data):
+    lines = [
+        f"{f['level']}  {f['code']}  {f['where']}  {f['message']}"
+        for f in data["findings"]
+    ]
+    return "\n".join(lines) or "methodology check: clean"
+
+
+@discuss_app.command("check")
+def check(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Also record each source's state as checked (needs --agent).",
+    ),
+    agent: AgentOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Structure and source checks of the methodology records (FAIL, WARN,
+    INFO). Read only unless --apply; exit 1 when a FAIL is found."""
+    if not apply:
+        _read_cmd(
+            "check", as_json, project, check_data, _check_text, prepare=False
+        )
+        return
+
+    def run():
+        by = _agent(agent)
+        result = _apply(
+            project,
+            by,
+            lambda s, c: check_data(s, c, record_by=by),
+            "discuss check",
+        )
+        result.exit_code = result.data.pop("_exit", 0)
+        return result
+
+    run_command("discuss check", as_json, run, _check_text)
+
+
+# ---- writes: Rulings ----------------------------------------------------------------
+
+
+@ruling_app.command("propose")
+def ruling_propose(
+    set_key: str = typer.Option(
+        ..., "--set", help="subject, constraints, main-line or evaluation."
+    ),
+    title: str = typer.Option(..., help="One-line title."),
+    text_file: str = typer.Option(..., "--text-file", help="File with the text."),
+    topic: str = typer.Option(
+        ..., help="The topic (or document id) the Ruling is proposed in."
+    ),
+    reason: str = typer.Option("", help="Why (the agent's words, not the user's)."),
+    supersedes: ManyOption = typer.Option(  # noqa: B008
+        None, "--supersedes", help="A Ruling or archived record it merges (repeat)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Propose a new Ruling; it is in force only once the user approves its text."""
+
+    def action(store, context, by):
+        rec_id = ms.propose_ruling(
+            store,
+            set_key=set_key,
+            title=title,
+            body=_read_text(text_file),
+            proposed_in=topic,
+            by=by,
+            reason=reason,
+            supersedes=_many(supersedes),
+        )
+        return {"ruling": ruling_view(store, rec_id)}
+
+    _write_cmd("ruling propose", as_json, project, apply, agent, action)
+
+
+@ruling_app.command("amend")
+def ruling_amend(
+    ident: str = typer.Argument(..., help="An in-force Ruling (RUL-...)."),
+    text_file: str = typer.Option(..., "--text-file", help="File with the new text."),
+    reason: str = typer.Option(..., help="Why the wording changes."),
+    topic: str | None = typer.Option(None, help="Topic or document it is proposed in."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Propose new wording; the old text holds until the user approves."""
+
+    def action(store, context, by):
+        ms.amend_ruling(
+            store,
+            ident,
+            body=_read_text(text_file),
+            reason=reason,
+            by=by,
+            proposed_in=topic,
+        )
+        return {"ruling": ruling_view(store, ident)}
+
+    _write_cmd("ruling amend", as_json, project, apply, agent, action)
+
+
+@ruling_app.command("retire")
+def ruling_retire(
+    ident: str = typer.Argument(..., help="An in-force Ruling (RUL-...)."),
+    reason: str = typer.Option(..., help="Why it should retire."),
+    topic: str | None = typer.Option(None, help="Topic or document it is proposed in."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Propose retiring a Ruling; it holds until the user approves."""
+
+    def action(store, context, by):
+        ms.retire_ruling(store, ident, reason=reason, by=by, proposed_in=topic)
+        return {"ruling": ruling_view(store, ident)}
+
+    _write_cmd("ruling retire", as_json, project, apply, agent, action)
+
+
+@ruling_app.command("withdraw")
+def ruling_withdraw(
+    ident: str = typer.Argument(..., help="A Ruling with a pending text."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Withdraw the pending text this agent proposed."""
+
+    def action(store, context, by):
+        ms.withdraw_ruling_text(store, ident, by=by)
+        return {"ruling": ruling_view(store, ident)}
+
+    _write_cmd("ruling withdraw", as_json, project, apply, agent, action)
+
+
+# ---- the user's acts on Rulings (5.4) -----------------------------------------------
+
+TextIdOption = Annotated[
+    int,
+    typer.Option(
+        "--text-id",
+        help="The pending text the user saw (pending.textId of ruling list); "
+        "another pending text is a CONFLICT.",
+    ),
+]
+
+
+def _ruling_act(name, ident, text_id, said, project, as_json, apply, agent, act):
+    def action(store, context, by):
+        act(store, ident, text_id=text_id, by=by)
+        return {"ruling": ruling_view(store, ident)}
+
+    _user_cmd(
+        f"ruling {name}",
+        as_json,
+        project,
+        apply,
+        agent,
+        said,
+        action,
+        what=f"{name}s a Ruling's text",
+    )
+
+
+@ruling_app.command("approve")
+def ruling_approve(
+    ident: str = typer.Argument(..., help="A Ruling with a pending text (RUL-...)."),
+    text_id: TextIdOption = ...,
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user approves the pending text: a new Ruling comes into force, an
+    amendment replaces the text in force, a retirement retires it. A choice
+    shows the pending text verbatim."""
+    _ruling_act(
+        "approve", ident, text_id, (quote, choice, choice_file), project, as_json,
+        apply, agent, ms.approve_ruling,
+    )  # fmt: skip
+
+
+@ruling_app.command("reject")
+def ruling_reject(
+    ident: str = typer.Argument(..., help="A Ruling with a pending text (RUL-...)."),
+    text_id: TextIdOption = ...,
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user rejects the pending text; the text in force (if any) holds."""
+    _ruling_act(
+        "reject", ident, text_id, (quote, choice, choice_file), project, as_json,
+        apply, agent, ms.reject_ruling,
+    )  # fmt: skip
+
+
+# ---- writes: Decisions --------------------------------------------------------------
+
+
+def _pairs(values, what):
+    """'label=text' values, in order."""
+    out = []
+    for value in values or ():
+        label, sep, text = value.partition("=")
+        if not sep or not label.strip():
+            raise _usage(f"{what} is label=text: {value!r}")
+        out.append((label.strip(), text))
+    return out
+
+
+@decision_app.command("new")
+def decision_new(
+    title: str = typer.Option(..., help="One-line title."),
+    question: str = typer.Option(..., help="The question the Decision answers."),
+    option: ManyOption = typer.Option(  # noqa: B008
+        None, "--option", help="An option, label='text' (repeat; two or more)."
+    ),
+    describe: ManyOption = typer.Option(  # noqa: B008
+        None, "--describe", help="An option's description, label='text' (repeat)."
+    ),
+    recommend: ManyOption = typer.Option(  # noqa: B008
+        None, "--recommend", help="The label the agent recommends (repeat)."
+    ),
+    allow_single: bool = typer.Option(
+        False, "--allow-single", help="Allow a single option."
+    ),
+    topic: str | None = typer.Option(None, help="Raised in this topic."),
+    raised_in: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--raised-in",
+        help="Raised in this topic, document, annotation or finding (repeat).",
+    ),
+    depends_on: ManyOption = typer.Option(  # noqa: B008
+        None, "--depends-on", help="A Decision or Ruling it rests on (repeat)."
+    ),
+    supersedes: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supersedes",
+        help="A Decision, Question or archived record it replaces once decided "
+        "(repeat).",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Open a Decision with its options (the user answers it)."""
+
+    def action(store, context, by):
+        options = [
+            {"label": label, "text": text} for label, text in _pairs(option, "--option")
+        ]
+        labels = {o["label"]: o for o in options}
+        for label, text in _pairs(describe, "--describe"):
+            if label not in labels:
+                raise _usage(f"--describe names no option {label!r}")
+            labels[label]["description"] = text
+        for label in _many(recommend):
+            if label not in labels:
+                raise _usage(f"--recommend names no option {label!r}")
+            labels[label]["recommended"] = True
+        rec_id = ms.new_decision(
+            store,
+            title=title,
+            question=question,
+            options=options,
+            by=by,
+            allow_single=allow_single,
+            raised_in=([topic] if topic else []) + _many(raised_in),
+            depends_on=_many(depends_on),
+            supersedes=_many(supersedes),
+        )
+        return {"decision": decision_view(store, rec_id)}
+
+    _write_cmd("decision new", as_json, project, apply, agent, action)
+
+
+@decision_app.command("default")
+def decision_default(
+    ident: str = typer.Argument(..., help="An open Decision (DSN-...)."),
+    option: str = typer.Option(..., help="The option label chosen."),
+    method_ref: str = typer.Option(
+        ..., "--method-ref", help="The published method followed (a citation)."
+    ),
+    reasons: str = typer.Option(..., help="Why this option."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Decide a minor design point by following a published method (the user
+    can reopen it)."""
+
+    def action(store, context, by):
+        ms.default_decision(
+            store, ident, option, method_ref=method_ref, reasons=reasons, by=by
+        )
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision default", as_json, project, apply, agent, action)
+
+
+@decision_app.command("flag")
+def decision_flag(
+    ident: str = typer.Argument(..., help="A decided Decision (DSN-...)."),
+    reason: str = typer.Option(..., help="Why it needs another look."),
+    source: str | None = typer.Option(
+        None, help="The Finding (or plan) that prompted it."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Put a decided Decision under review."""
+
+    def action(store, context, by):
+        ms.flag_decision(store, ident, reason=reason, by=by, source=source)
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision flag", as_json, project, apply, agent, action)
+
+
+@decision_app.command("keep")
+def decision_keep(
+    ident: str = typer.Argument(..., help="An agent-default Decision under review."),
+    reasons: str = typer.Option("", help="Why it holds."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """End the review of an agent-default Decision, keeping its option."""
+
+    def action(store, context, by):
+        ms.keep_decision(store, ident, by=by, reasons=reasons)
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision keep", as_json, project, apply, agent, action)
+
+
+@decision_app.command("change")
+def decision_change(
+    ident: str = typer.Argument(..., help="An agent-default Decision under review."),
+    option: str = typer.Option(..., help="The other option chosen."),
+    reasons: str = typer.Option(..., help="Why it changes."),
+    method_ref: str | None = typer.Option(
+        None, "--method-ref", help="The published method now followed."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """End the review of an agent-default Decision with another option."""
+
+    def action(store, context, by):
+        ms.change_decision(
+            store, ident, option, reasons=reasons, by=by, method_ref=method_ref
+        )
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision change", as_json, project, apply, agent, action)
+
+
+@decision_app.command("option-add")
+def decision_option_add(
+    ident: str = typer.Argument(..., help="An open Decision or one under review."),
+    option: str = typer.Option(..., help="The option, label='text'."),
+    describe: str = typer.Option("", help="Its description."),
+    recommend: bool = typer.Option(False, help="The agent recommends it."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Add an option to an open Decision or one under review."""
+
+    def action(store, context, by):
+        ((label, text),) = _pairs([option], "--option")
+        ms.add_option(
+            store,
+            ident,
+            label=label,
+            text=text,
+            by=by,
+            description=describe,
+            recommended=recommend,
+        )
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision option-add", as_json, project, apply, agent, action)
+
+
+def is_decision_id(ident):
+    return ident.startswith(DECISION_PREFIX)
+
+
+def decision_withdraw(ident, reason, project, as_json, apply, agent):
+    """`decision withdraw DSN-...`: an open Decision whose question no longer
+    stands."""
+
+    def action(store, context, by):
+        ms.withdraw_decision(store, ident, by=by, reason=reason)
+        return {"decision": decision_view(store, ident)}
+
+    _write_cmd("decision withdraw", as_json, project, apply, agent, action)
+
+
+def decision_answer(
+    ident, option, reasons, said, project, as_json, apply, agent, *, check=None
+):
+    """`decision answer DSN-...`: the user's answer decides an open Decision,
+    or keeps or changes one under review. A choice selects that option."""
+
+    def action(store, context, by):
+        if option is None:
+            raise _usage(
+                "an answer names the option the user chose",
+                "pass --option <label>",
+                code="USAGE_MISSING_OPTION",
+            )
+        ms.answer_decision(store, ident, option, by=by, reasons=reasons or "")
+        return {"decision": decision_view(store, ident)}
+
+    _user_cmd(
+        "decision answer",
+        as_json,
+        project,
+        apply,
+        agent,
+        said,
+        action,
+        what="answers a Decision",
+        check=check,
+    )
+
+
+def decision_reopen(ident, reason, said, project, as_json, apply, agent, *, check=None):
+    """`decision reopen DSN-...`: back to open, on the user's words; without
+    them an agent reopens only a Decision an agent decided."""
+
+    def action(store, context, by):
+        ms.reopen_decision(store, ident, by=by, reasons=reason or "")
+        return {"decision": decision_view(store, ident)}
+
+    _user_cmd(
+        "decision reopen", as_json, project, apply, agent, said, action, check=check
+    )
+
+
+# ---- writes: Questions --------------------------------------------------------------
+
+
+@question_app.command("new")
+def question_new(
+    text: str = typer.Option(..., help="The question."),
+    raised_in: ManyOption = typer.Option(  # noqa: B008
+        None, "--raised-in", help="Topic, document, annotation or finding (repeat)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Open a Question that Findings will answer."""
+
+    def action(store, context, by):
+        rec_id = ms.new_question(store, text=text, by=by, raised_in=_many(raised_in))
+        return {"question": question_view(store, rec_id)}
+
+    _write_cmd("question new", as_json, project, apply, agent, action)
+
+
+@question_app.command("answer")
+def question_answer(
+    ident: str = typer.Argument(..., help="An open Question (QST-...)."),
+    answer: str = typer.Option(..., help="The answer, one sentence."),
+    finding: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--finding",
+        help="A Finding that answers it (repeat); linked with supports unless it "
+        "already supports or contradicts the Question.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Answer an open Question from recorded Findings."""
+
+    def action(store, context, by):
+        findings = _many(finding)
+        if not findings:
+            raise _usage(
+                "an answer names the Findings it rests on",
+                "pass --finding FND-... (repeat)",
+                code="USAGE_MISSING_OPTION",
+            )
+        with ms.write(store):
+            for fnd in findings:
+                if not any(
+                    ms.live_link(store, fnd, rel, ident)
+                    for rel in ("supports", "contradicts")
+                ):
+                    ms.add_link(store, fnd, "supports", ident, by=by)
+            ms.answer_question(store, ident, answer=answer, by=by)
+        return {"question": question_view(store, ident)}
+
+    _write_cmd("question answer", as_json, project, apply, agent, action)
+
+
+@question_app.command("convert")
+def question_convert(
+    ident: str = typer.Argument(..., help="An open Question (QST-...)."),
+    to: str = typer.Option(..., help="The Decision it becomes (DSN-...)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Turn an open Question into an open Decision (which supersedes it)."""
+
+    def action(store, context, by):
+        # The store refuses a Decision that is not open (CONFLICT).
+        ms.convert_question(store, ident, to=to, by=by)
+        return {"question": question_view(store, ident)}
+
+    _write_cmd("question convert", as_json, project, apply, agent, action)
+
+
+@question_app.command("drop")
+def question_drop(
+    ident: str = typer.Argument(..., help="An open Question (QST-...)."),
+    reason: str = typer.Option("", help="Why it no longer needs an answer (yours)."),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user drops an open Question; you add the reason."""
+
+    def action(store, context, by):
+        ms.drop_question(store, ident, by=by, reason=reason)
+        return {"question": question_view(store, ident)}
+
+    _user_cmd(
+        "question drop",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="drops a Question",
+    )
+
+
+# ---- writes: Findings and sources ---------------------------------------------------
+
+
+SOURCE_KEYS = {
+    "kind": "kind",
+    "target": "target",
+    "plan_part": "plan_part",
+    "planPart": "plan_part",
+    "version": "version_seq",
+    "version_seq": "version_seq",
+    "anchor": "anchor",
+    "title": "title",
+    "citation": "citation",
+    "library": "library",
+    "vault_root": "vault_root",
+    "vaultRoot": "vault_root",
+    "note": "note",
+}
+
+
+def _source_spec(spec, context):
+    """A source given on the command line, as add_source's options; an
+    Obsidian note is in the project's vault unless vault_root says otherwise."""
+    unknown = sorted(set(spec) - set(SOURCE_KEYS))
+    if unknown:
+        raise _usage(
+            f"unknown source keys {unknown}; keys are {sorted(set(SOURCE_KEYS))}"
+        )
+    out = {SOURCE_KEYS[k]: v for k, v in spec.items() if v is not None}
+    if "version_seq" in out and not (
+        isinstance(out["version_seq"], int) and not isinstance(out["version_seq"], bool)
+    ):
+        raise _usage("a document source's version is an integer")
+    if out.get("kind") == "obsidian" and not out.get("vault_root"):
+        out["vault_root"] = str(context.resolved.vault_root)
+    return out
+
+
+def _source_json(text):
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise _usage(f"--source is a JSON object: {error}") from None
+    if not isinstance(value, dict):
+        raise _usage("--source is a JSON object")
+    return value
+
+
+@finding_app.command("add")
+def finding_add(
+    plan: str | None = typer.Option(None, help="The plan whose result this cites."),
+    statement: str = typer.Option(..., help="One sentence."),
+    grade: str = typer.Option(
+        ..., help="real-training, toy, derivation or literature."
+    ),
+    source: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--source",
+        help='A source as JSON, e.g. {"kind": "markdown", "target": "/abs/note.md"}; '
+        "keys as for source add (repeat; at least one).",
+    ),
+    supports: ManyOption = typer.Option(  # noqa: B008
+        None, "--supports", help="A Decision, Ruling, Question or Risk it supports."
+    ),
+    contradicts: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--contradicts",
+        help="A Decision, Ruling, Question or Risk it contradicts.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Record a Finding: a statement, a grade and at least one source."""
+
+    def action(store, context, by):
+        specs = [_source_spec(_source_json(s), context) for s in _many(source)]
+        from expnote.research.methodology_plan import require_finding_source
+        from expnote.research.view import open_view
+
+        with contextlib.ExitStack() as stack:
+            resolve = None
+            if plan is not None or any(s.get("kind") == "plan-material" for s in specs):
+                research = stack.enter_context(open_view(context=context))
+                if plan is not None:
+                    require_finding_source(store, research, plan, specs)
+                resolve = ms.view_plan_material(research)
+            rec_id = ms.add_finding(
+                store,
+                statement=statement,
+                grade=grade,
+                sources=specs,
+                by=by,
+                supports=_many(supports),
+                contradicts=_many(contradicts),
+                resolve_plan_material=resolve,
+            )
+            if plan is not None:
+                ms.add_link(store, plan, "produced", rec_id, by=by)
+        view = finding_view(store, rec_id, context.entry.id)
+        view["supports"] = _linked(store, rec_id, "supports")
+        view["contradicts"] = _linked(store, rec_id, "contradicts")
+        return {"finding": view}
+
+    _write_cmd("finding add", as_json, project, apply, agent, action)
+
+
+@finding_app.command("no-consequence")
+def finding_no_consequence(
+    ident: str = typer.Argument(..., help="A Finding a plan produced (FND-...)."),
+    reason: str | None = typer.Option(None, help="Why it does not bear on the method."),
+    clear: bool = typer.Option(False, "--clear", help="Remove the mark."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Mark a Finding of no consequence for the method (with a reason), or clear it."""
+
+    def action(store, context, by):
+        if clear == (reason is not None):
+            raise _usage("give either --reason or --clear")
+        if clear:
+            ms.clear_no_consequence(store, ident, by=by)
+        else:
+            ms.mark_no_consequence(store, ident, reason=reason, by=by)
+        return {"finding": finding_view(store, ident, context.entry.id)}
+
+    _write_cmd("finding no-consequence", as_json, project, apply, agent, action)
+
+
+@finding_app.command("retract")
+def finding_retract(
+    ident: str = typer.Argument(..., help="A recorded Finding (FND-...)."),
+    reason: str = typer.Option(..., help="Why it no longer holds."),
+    superseded_by: str | None = typer.Option(
+        None, "--superseded-by", help="The Finding that replaces it."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Retract a Finding; a replacement Finding supersedes it."""
+
+    def action(store, context, by):
+        ms.retract_finding(
+            store, ident, reason=reason, by=by, superseded_by=superseded_by
+        )
+        return {"finding": finding_view(store, ident, context.entry.id)}
+
+    _write_cmd("finding retract", as_json, project, apply, agent, action)
+
+
+@source_app.command("add")
+def source_add(
+    ident: str = typer.Argument(..., help="A Finding, Decision, Question or Risk."),
+    kind: str = typer.Option(
+        ..., help="plan-material, document, markdown, zotero or obsidian."
+    ),
+    target: str = typer.Option(
+        ...,
+        help="plan or note id (plan-material; <workspace>:<doc id> for an "
+        "analysis), DOC id, absolute .md path, Zotero item key, or vault-relative "
+        "note path.",
+    ),
+    plan_part: str | None = typer.Option(
+        None, "--plan-part", help="plan, evidence, result or analysis."
+    ),
+    version: int | None = typer.Option(None, help="The document version cited."),
+    anchor: str = typer.Option(
+        "", help="'§<heading number or title>' or '\"<words>\"'."
+    ),
+    title: str | None = typer.Option(None, help="Zotero: the item's title."),
+    citation: str = typer.Option("", help="Zotero: the citation text."),
+    library: str = typer.Option("", help="Zotero: '' (personal) or group:<id>."),
+    vault_root: str | None = typer.Option(
+        None, "--vault-root", help="Obsidian: the vault (default: the project's)."
+    ),
+    note: str = typer.Option("", help="Why this source is cited."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Cite a source; expnote reads the target (never writes it) for its title
+    and sha256. A Zotero item's title and citation are given here."""
+
+    def action(store, context, by):
+        options = _source_spec(
+            {
+                "kind": kind,
+                "target": target,
+                "plan_part": plan_part,
+                "version_seq": version,
+                "anchor": anchor,
+                "title": title,
+                "citation": citation or None,
+                "library": library or None,
+                "vault_root": vault_root,
+                "note": note,
+            },
+            context,
+        )
+        del options["kind"]
+        del options["target"]
+        with _materials(context, kind == "plan-material") as resolve:
+            row = ms.add_source(
+                store,
+                ms.resolve_id(store, ident)["id"],
+                by=by,
+                kind=kind,
+                target=target,
+                resolve_plan_material=resolve,
+                **options,
+            )
+        return {"source": source_view(row, context.entry.id)}
+
+    _write_cmd("source add", as_json, project, apply, agent, action)
+
+
+def _ref(store, ref_id):
+    return ms.source_row(store, ref_id)
+
+
+@source_app.command("refresh")
+def source_refresh(
+    ref: int = typer.Argument(..., help="The source reference number."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Take a new snapshot of a changed target whose citation still holds."""
+
+    def action(store, context, by):
+        needed = _ref(store, ref)["kind"] == "plan-material"
+        with _materials(context, needed) as resolve:
+            row = ms.refresh_source(store, ref, by=by, resolve_plan_material=resolve)
+        return {"source": source_view(row, context.entry.id)}
+
+    _write_cmd("source refresh", as_json, project, apply, agent, action)
+
+
+@source_app.command("remove")
+def source_remove(
+    ref: int = typer.Argument(..., help="The source reference number."),
+    reason: str = typer.Option(..., help="Why the citation no longer holds."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Remove a source reference (a Finding keeps at least one)."""
+
+    def action(store, context, by):
+        ms.remove_source(store, ref, by=by, reason=reason)
+        return {"source": source_view(_ref(store, ref), context.entry.id)}
+
+    _write_cmd("source remove", as_json, project, apply, agent, action)
+
+
+# ---- writes: Risks, links, agreements -----------------------------------------------
+
+
+@risk_app.command("add")
+def risk_add(
+    statement: str = typer.Option(..., help="The risk."),
+    fallback: str = typer.Option(..., help="What to do if it happens."),
+    depends_on: ManyOption = typer.Option(  # noqa: B008
+        None, "--depends-on", help="A Decision it hangs on (repeat)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Record a known risk and its fallback."""
+
+    def action(store, context, by):
+        rec_id = ms.add_risk(
+            store,
+            statement=statement,
+            fallback=fallback,
+            by=by,
+            depends_on=_many(depends_on),
+        )
+        return {"risk": risk_view(store, rec_id)}
+
+    _write_cmd("risk add", as_json, project, apply, agent, action)
+
+
+@risk_app.command("set")
+def risk_set(
+    ident: str = typer.Argument(..., help="A Risk (RSK-...)."),
+    status: str = typer.Option(..., help="realized, retired or open."),
+    note: str = typer.Option("", help="What happened, or why."),
+    evidence: str | None = typer.Option(
+        None, help="realized: the Finding (or plan) that shows it."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Change a Risk's status; a realized Risk puts the Decisions it hangs on
+    under review."""
+
+    def action(store, context, by):
+        _check_choice(status, ("realized", "retired", "open"), "--status")
+        flagged = []
+        if status == "realized":
+            if evidence is None:
+                raise _usage(
+                    "a realized risk cites the Finding or plan that shows it",
+                    "pass --evidence FND-...",
+                    code="USAGE_MISSING_OPTION",
+                )
+            flagged = ms.realize_risk(
+                store, ident, evidence=evidence, note=note, by=by
+            )["flagged"]
+        elif status == "retired":
+            ms.retire_risk(store, ident, by=by, note=note)
+        else:
+            ms.reopen_risk(store, ident, by=by, note=note)
+        return {"risk": risk_view(store, ident), "flagged": flagged}
+
+    _write_cmd("risk set", as_json, project, apply, agent, action)
+
+
+@link_app.command("add")
+def link_add(
+    src: str = typer.Argument(..., help="The source record."),
+    rel: str = typer.Argument(
+        ...,
+        help="supports, contradicts, tests, produced, supersedes, depends-on or "
+        "raised-in.",
+    ),
+    dst: str = typer.Argument(..., help="The target record."),
+    note: str = typer.Option("", help="A note on the link."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Add a typed link allowed by the link rules."""
+
+    def action(store, context, by):
+        from expnote.research.methodology_plan import add_context_link
+
+        link_id = add_context_link(store, context, src, rel, dst, by=by, note=note)
+        return {
+            "link": {"link": link_id, "src": src, "rel": rel, "dst": dst, "note": note}
+        }
+
+    _write_cmd("link add", as_json, project, apply, agent, action)
+
+
+@link_app.command("remove")
+def link_remove(
+    src: str = typer.Argument(..., help="The source record."),
+    rel: str = typer.Argument(..., help="The link type."),
+    dst: str = typer.Argument(..., help="The target record."),
+    reason: str = typer.Option(..., help="Why the link goes."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Mark a link removed (links are never deleted)."""
+
+    def action(store, context, by):
+        row = ms.live_link(store, src, rel, dst)
+        ms.remove_link(store, src, rel, dst, by=by, reason=reason)
+        return {
+            "link": {
+                "link": row["link_id"],
+                "src": src,
+                "rel": rel,
+                "dst": dst,
+                "removed": True,
+            }
+        }
+
+    _write_cmd("link remove", as_json, project, apply, agent, action)
+
+
+@agreement_app.command("propose")
+def agreement_propose(
+    text: str = typer.Option(..., help="The working agreement."),
+    note: str = typer.Option("", help="Where it comes from."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Propose a working agreement: listed as the agent's proposal, not in
+    force and not in the user's queue until the user agrees."""
+
+    def action(store, context, by):
+        row = ms.propose_agreement(store, text=text, by=by, note=note)
+        return {"agreement": agreement_view(row)}
+
+    _write_cmd("agreement propose", as_json, project, apply, agent, action)
+
+
+# ---- the user's acts on agreements, terms and rounds (5.4) --------------------------
+
+
+@agreement_app.command("add")
+def agreement_add(
+    text: str = typer.Option(..., help="The agreement, as the user said or saw it."),
+    note: str = typer.Option("", help="Where it comes from."),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user's own working agreement: agreed and in force at once."""
+
+    def action(store, context, by):
+        row = ms.propose_agreement(store, text=text, by=by, note=note)
+        return {"agreement": agreement_view(row)}
+
+    _user_cmd(
+        "agreement add",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="adds an agreement in force (yours is agreement propose)",
+    )
+
+
+@agreement_app.command("approve")
+def agreement_approve(
+    ident: str = typer.Argument(..., help="A proposed agreement (WA-...)."),
+    expected_text: str = typer.Option(
+        ...,
+        "--expected-text",
+        help="The agreement's text as the user saw it; another text is a CONFLICT.",
+    ),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user agrees to an agreement an agent proposed; it is in force from
+    now. A choice shows its text verbatim."""
+
+    def action(store, context, by):
+        row = ms.approve_agreement(store, ident, expected_text=expected_text, by=by)
+        return {"agreement": agreement_view(row)}
+
+    _user_cmd(
+        "agreement approve",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="agrees to a working agreement",
+    )
+
+
+@agreement_app.command("retire")
+def agreement_retire(
+    ident: str = typer.Argument(..., help="An agreement (WA-...)."),
+    reason: str = typer.Option("", help="Why (yours, not the user's words)."),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Retire an agreement on the user's words (an agreed one: act retire; a
+    proposed one: act reject); without them, withdraw your own proposal."""
+
+    def action(store, context, by):
+        row = ms.retire_agreement(store, ident, by=by, reason=reason)
+        return {"agreement": agreement_view(row)}
+
+    _user_cmd(
+        "agreement retire",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+    )
+
+
+def _term_view(row):
+    from expnote.research import glossary
+
+    return glossary.view(row)
+
+
+@glossary_app.command("agree")
+def glossary_agree(
+    ident: str = typer.Argument(..., help="A proposed project-level term (TERM-...)."),
+    expected_version: int = typer.Option(
+        ...,
+        "--expected-version",
+        help="The term's version the user saw (glossary list: version); another "
+        "is a CONFLICT.",
+    ),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user agrees to a term an agent proposed; it is in force from now. A
+    choice shows its definition verbatim."""
+
+    def action(store, context, by):
+        row = ms.agree_term(store, ident, expected_version=expected_version, by=by)
+        return {"term": _term_view(row)}
+
+    _user_cmd(
+        "glossary agree",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="agrees to a glossary term",
+    )
+
+
+@glossary_app.command("retire")
+def glossary_retire(
+    ident: str = typer.Argument(..., help="A project-level term (TERM-...)."),
+    reason: str = typer.Option("", help="Why (yours, not the user's words)."),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Retire a term on the user's words (an agreed one: act retire; a
+    proposed one: act reject); without them, withdraw your own proposal."""
+
+    def action(store, context, by):
+        row = ms.retire_term(store, ident, by=by, reason=reason)
+        return {"term": _term_view(row)}
+
+    _user_cmd(
+        "glossary retire",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+    )
+
+
+def round_close(topic, note, reader, said, project, as_json, apply, agent):
+    """`round close`: the user closes the topic's open round. The words are
+    stored in `user_words` and the round's `close_words` points at them; the
+    open decisions of the round stay open and are reported as carried."""
+    from expnote.research import discussions
+
+    def action(store, context, by):
+        selected = discussions.infer_topic(store, context, topic, reader=reader)
+        row = ms.close_round(store, selected, by=by, note=note or "")
+        data = {
+            "round": row,
+            "openDecisions": discussions.carried_decisions(
+                store, selected, row["round_no"]
+            ),
+        }
+        return discussions.with_map_diagnostics(store, context, selected, data)
+
+    def export():
+        # The bundle is written after the close commits (11.2); a missing or
+        # unwritable directory only adds a warning.
+        if not apply:
+            return None
+        data, warnings = methodology_export.after_round_close(project)
+        return {**data, "_warnings": warnings}
+
+    _user_cmd(
+        "round close",
+        as_json,
+        project,
+        apply,
+        agent,
+        said,
+        action,
+        what="closes a round",
+        on_commit=export,
+    )
+
+
+# ---- documents (section 7 of the design) ----------------------------------------
+
+
+def _doc_input(path, option="--from"):
+    """A UTF-8 file named by `option` (`discuss_cli._bytes`: a regular file
+    only, or '-' for standard input), as bytes."""
+    raw = discuss_cli._bytes(path)
+    discuss_cli._utf8(raw, path)
+    return raw
+
+
+@doc_app.command("new")
+def doc_new(
+    source: str = typer.Option(
+        ..., "--from", help="The text: a UTF-8 Markdown file anywhere (or - for stdin)."
+    ),
+    kind: str = typer.Option(..., "--kind", help="summary, report or note."),
+    slug: str = typer.Option(
+        ..., "--slug", help="Safe slug: letters, digits, _ and -."
+    ),
+    title: str = typer.Option(..., "--title", help="The document's title."),
+    topic: str | None = typer.Option(None, "--topic", help="Topic (inferred if one)."),
+    round_no: int | None = typer.Option(
+        None, "--round", help="An existing round of the topic (default: the open one)."
+    ),
+    note: str = typer.Option("", "--note", help="Change note of the first version."),
+    for_batch: str | None = ForBatchOption,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """A new document of the topic from --from: the next free number, path
+    reports/NN_slug.md (report) or NN_slug.md. The text is stored; no file is
+    written. The author block is required. With --for-batch it delivers that
+    batch's instruction (a new document, or `any`), which closes it."""
+    from expnote.research import discussions
+
+    def action(store, context, by):
+        raw = _doc_input(source)
+        if for_batch is not None:
+            batch = ms.open_instruction(store, for_batch, "document")[0]
+            selected = _batch_topic(store, batch, topic)
+        else:
+            selected = discussions.infer_topic(store, context, topic)
+        data = discussions.doc_new(
+            store,
+            context,
+            selected,
+            kind=kind,
+            slug=slug,
+            title=title,
+            raw=raw,
+            round_no=round_no,
+            note=note,
+        )
+        if for_batch is not None:
+            data["delivered"] = ms.deliver_batch(
+                store,
+                for_batch,
+                by=by,
+                doc=data["document"]["doc_id"],
+                version=data["document"]["current_version_seq"],
+                note=note,
+            )
+        return data
+
+    _write_cmd("doc new", as_json, project, apply, agent, action)
+
+
+@doc_app.command("publish")
+def doc_publish(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    source: str = typer.Option(
+        ..., "--from", help="The full new text: a UTF-8 file anywhere (or - for stdin)."
+    ),
+    note: str = typer.Option("", "--note", help="One line for the change record."),
+    force_unread: bool = typer.Option(
+        False, "--force-unread", help="Publish although feedback on it is unread."
+    ),
+    for_batch: str | None = ForBatchOption,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """A new version of a document from --from. The text is stored; no file
+    is written. With --for-batch it delivers that batch's instruction (a new
+    version of the batch's document, or `any`), which closes it; the batch's
+    own annotations do not count as unread feedback."""
+    from expnote.research import discussions
+
+    def action(store, context, by):
+        exempt = ()
+        if for_batch is not None:
+            ms.open_instruction(store, for_batch, "version")
+            exempt = [a["id"] for a in ms.batch_annotations(store, for_batch)]
+        data = discussions.doc_publish(
+            store,
+            context,
+            doc,
+            _doc_input(source),
+            note=note,
+            force_unread=force_unread,
+            unread_exempt=exempt,
+        )
+        if for_batch is not None:
+            data["delivered"] = ms.deliver_batch(
+                store,
+                for_batch,
+                by=by,
+                doc=data["document"]["doc_id"],
+                version=data["document"]["current_version_seq"],
+                note=note,
+            )
+        return data
+
+    _write_cmd("doc publish", as_json, project, apply, agent, action)
+
+
+@doc_app.command("show")
+def doc_show(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    version: int | None = typer.Option(None, help="Version number (default: current)."),
+    lines: str | None = typer.Option(None, help="Inclusive line slice a:b."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """A version of a document with 1-based line numbers (the same as
+    `show DOC`)."""
+    from expnote.research import discussions
+
+    _read_cmd(
+        "doc show",
+        as_json,
+        project,
+        lambda s, c: discussions.show_document(s, c, doc, version=version, lines=lines),
+    )
+
+
+@doc_app.command("export")
+def doc_export(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    version: int | None = typer.Option(None, help="Version number (default: current)."),
+    dest: str | None = typer.Option(
+        None,
+        "--dest",
+        help="A file, or a directory for the document's file name (default: the "
+        "document's own path in the topic folder).",
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite a file changed outside expnote."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(
+        False, "--apply", help="Write; default is a dry run (exit 4)."
+    ),
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent",
+            help="The acting agent (<model> or agent:<model>), named in the audit "
+            "line; optional.",
+        ),
+    ] = None,
+):
+    """Write a version of a document to a file. At the document's own path a
+    file changed since expnote last wrote it is EXPORT_DIVERGED (exit 5)
+    unless --force; elsewhere, any different file there is. With --dest,
+    expnote's own state directory (store, backups, revision files) is always
+    refused, and another document's file is refused unless --force."""
+    from expnote.research import annotation_export, discussions
+
+    def run():
+        actor = _audit_agent(agent)
+        context = open_project(project)
+        discussions.prepare_store(context)
+        if not apply:
+            with AnnotationStore.open_for_preview(context.entry.id) as store:
+                plan = discussions.plan_doc_export(
+                    migrated_copy(store),
+                    context,
+                    doc,
+                    version=version,
+                    dest=dest,
+                    force=force,
+                )
+            return CommandResult(
+                discussions.export_view(plan, False),
+                warnings=discuss_cli._notices(),
+                exit_code=4 if plan["before"] != plan["raw"] else 0,
+            )
+        plan = discussions.apply_doc_export(
+            context, doc, version=version, dest=dest, force=force, actor=actor
+        )
+        warnings = discuss_cli._notices()
+        if plan["tracked"]:
+            from expnote.research.writeback import WriteContext
+
+            with AnnotationStore.open(context.entry.id) as store:
+                try:
+                    annotation_export.sync_export(
+                        store,
+                        WriteContext.for_project(context, actor),
+                        discussions.annotations_export_path(context),
+                        command=discuss_cli.invoked("discuss doc export"),
+                    )
+                except (ResearchError, OSError) as error:
+                    warnings.append(
+                        {
+                            "code": "EXPORT_FAILED",
+                            "message": f"SQLite committed; export needs repair: "
+                            f"{error}",
+                        }
+                    )
+        return CommandResult(discussions.export_view(plan, True), warnings=warnings)
+
+    run_command("discuss doc export", as_json, run)
+
+
+@doc_app.command("import-comments")
+def doc_import_comments(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    source: str = typer.Option(
+        ...,
+        "--from",
+        help="A copy of the document with the user's `by user:` comments added.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user's `by user:` comments in --from as feedback items on the
+    document's current version (attribution marked); other changes in the
+    file are ignored. Run it when the user asks."""
+    from expnote.research import discussions
+
+    def action(store, context, by):
+        return discussions.import_comments(
+            store, context, doc, _doc_input(source), Path(source).name
+        )
+
+    _write_cmd("doc import-comments", as_json, project, apply, agent, action)
+
+
+@doc_app.command("write-revisions")
+def doc_write_revisions(
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(
+        False, "--apply", help="Write; default is a dry run (exit 4)."
+    ),
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent",
+            help="The acting agent (<model> or agent:<model>), named in the audit "
+            "line; optional.",
+        ),
+    ] = None,
+):
+    """Write revisions/<sha256>.md for every stored document text that has no
+    such file, so that code reading only revisions/ reads every version.
+    Files there are never replaced."""
+    from expnote.research import discussions
+
+    def run():
+        actor = _audit_agent(agent)
+        context = open_project(project)
+        discussions.prepare_store(context)
+        with AnnotationStore.open_for_preview(context.entry.id) as store:
+            missing, present, unusable = discussions.plan_write_revisions(
+                store, context.entry.id
+            )
+        warnings = discuss_cli._notices()
+        if unusable:
+            warnings.append(
+                {
+                    "code": "REVISION_UNUSABLE",
+                    "message": f"{len(unusable)} revision file(s) or stored text(s) "
+                    "do not match their sha256; nothing is written for them",
+                }
+            )
+        data = {
+            "missing": [sha for sha, _ in missing],
+            "present": present,
+            "unusable": unusable,
+        }
+        if not apply:
+            return CommandResult(
+                {**data, "written": [], "applied": False},
+                warnings=warnings,
+                exit_code=4 if missing else 0,
+            )
+        written = discussions.write_revisions(context, missing, actor)
+        return CommandResult(
+            {**data, "written": written, "applied": True}, warnings=warnings
+        )
+
+    run_command("discuss doc write-revisions", as_json, run)
+
+
+# ---- annotation batches (sections 3.13 and 4.6 of the design) ------------------------
+
+batch_app = typer.Typer(
+    help="Batches of the user's annotations: instruct (on the user's words), "
+    "deliver (records for a free instruction)."
+)
+batch_actions_app = typer.Typer(
+    help="The options of the page's publish dialog: list; set (on the user's words)."
+)
+discuss_app.add_typer(batch_app, name="batch")
+discuss_app.add_typer(batch_actions_app, name="batch-actions")
+
+
+def _batch_topic(store, batch, topic):
+    """The topic of a batch's document; a different --topic is refused."""
+    found = store.get("discussion_docs", batch["doc_id"])["topic_id"]
+    if topic is not None and topic != found:
+        raise ResearchError(
+            "BATCH_DELIVERY_MISMATCH",
+            f"{batch['batch_id']} belongs to topic {found}, not {topic}",
+            exit_code=5,
+            remediation="leave --topic out: the new document goes to the batch's "
+            "topic",
+        )
+    return found
+
+
+def _annotation_view(ann):
+    anchor = _parse_json(ann["anchor_json"]) or {}
+    return {
+        "id": ann["id"],
+        "status": ann["status"],
+        "body": ann["body"],
+        "exact": anchor.get("exact"),
+        "sectionPath": anchor.get("sectionPath"),
+        "source": anchor.get("source"),
+    }
+
+
+def _batch_entry(store, batch_id):
+    view = ms.batch_view(store, batch_id)
+    view["annotations"] = [
+        _annotation_view(a) for a in ms.batch_annotations(store, batch_id)
+    ]
+    if view["wordsId"] is not None:
+        view["words"] = _words(store, [view["wordsId"]])
+    return view
+
+
+def inbox_data(store, since=0):
+    """What waits for the agent at the start of a turn: the open instructions
+    of published batches, the batches published without one after
+    `meta.batch_instructions_since` (ask the user), the user's words recorded
+    after words id `since` with the acts that cite them, and the records under
+    review. A `migrated` standing written by `methodology load` is not the
+    user's words and is not listed. `cursor` is the last words id; pass it as
+    --since next time."""
+    published = [
+        dict(r)
+        for r in store.conn.execute(
+            "SELECT * FROM review_batches WHERE status='published' "
+            "ORDER BY published_at, batch_id"
+        )
+    ]
+    batches, waiting = [], []
+    for batch in published:
+        row = ms.instruction_row(store, batch["batch_id"])
+        if row is None:
+            if ms.uninstructed(store, batch):
+                waiting.append(_batch_entry(store, batch["batch_id"]))
+        elif row["status"] == "open":
+            batches.append(_batch_entry(store, batch["batch_id"]))
+    answers = []
+    for row in store.conn.execute(
+        "SELECT * FROM user_words WHERE words_id>? AND kind<>'migrated' "
+        "ORDER BY words_id",
+        (since,),
+    ):
+        acts = [
+            {"id": e["rec_id"], "action": e["action"], "actor": e["actor"],
+             "at": e["at"]}  # fmt: skip
+            for e in store.conn.execute(
+                "SELECT rec_id, action, actor, at FROM record_events "
+                "WHERE words_id=? ORDER BY seq",
+                (row["words_id"],),
+            )
+        ]
+        answers.append({**words_view(row), "acts": acts})
+    return {
+        "batches": batches,
+        "uninstructed": waiting,
+        "instructionsSince": ms.instructions_since(store),
+        "answers": answers,
+        "cursor": _last_words_id(store),
+        "review": review_data(store)["items"],
+    }
+
+
+@discuss_app.command("inbox")
+def inbox(
+    since: int = typer.Option(
+        0, "--since", help="Words id from the last inbox's cursor (default: all)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """What waits for you at the start of a turn (read only): open batch
+    instructions with their annotations, `uninstructed` batches (published
+    without an instruction: ask the user, then `batch instruct`), the user's
+    answers since --since, and the records under review."""
+    _read_cmd("inbox", as_json, project, lambda s, c: inbox_data(s, since))
+
+
+@batch_app.command("instruct")
+def batch_instruct(
+    batch: str = typer.Argument(..., help="The batch (BAT-...)."),
+    action_key: str = typer.Option(
+        ..., "--action", help="The option the user picked (batch-actions list)."
+    ),
+    instruction: str | None = typer.Option(
+        None,
+        "--instruction",
+        help="For an option that takes text, with --choice: the text of the option "
+        "the user picked; with --quote the quote is the instruction.",
+    ),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user's instruction for a batch published without one (listed under
+    `uninstructed` by `inbox`). A choice names the batch, and the option the
+    user picked stands for the act <--action>."""
+
+    def action(store, context, by):
+        return ms.instruct_batch(
+            store, batch, action_key, by=by, instruction=instruction
+        )
+
+    _user_cmd(
+        "batch instruct",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="says what the agent is to do with a batch",
+    )
+
+
+@batch_app.command("deliver")
+def batch_deliver(
+    batch: str = typer.Argument(..., help="The batch (BAT-...)."),
+    records: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--records",
+        help="ID: a Ruling, Decision, Question, Finding or Risk made or changed "
+        "after the batch was published.",
+    ),
+    note: str = typer.Option(
+        "", "--note", help="One line: what was done (your text, stored as such)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Deliver a free instruction (`any`) with records; the batch closes and
+    its annotations are settled. A document is delivered with `doc publish`
+    or `doc new` and --for-batch."""
+
+    def action(store, context, by):
+        return ms.deliver_batch(
+            store, batch, by=by, records=_many(records), note=note
+        )
+
+    _write_cmd("batch deliver", as_json, project, apply, agent, action)
+
+
+def _action_view(row):
+    return {
+        "key": row["action_key"],
+        "label": row["label"],
+        "delivers": row["delivers"],
+        "needsText": bool(row["needs_text"]),
+        "ordinal": row["ordinal"],
+        "enabled": bool(row["enabled"]),
+    }
+
+
+@batch_actions_app.command("list")
+def batch_actions_list(
+    include_disabled: bool = typer.Option(
+        False, "--all", help="Include disabled options."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """The options of the publish dialog, in dialog order."""
+    _read_cmd(
+        "batch-actions list",
+        as_json,
+        project,
+        lambda s, c: {
+            "actions": [
+                _action_view(r)
+                for r in ms.batch_actions(s, include_disabled=include_disabled)
+            ]
+        },
+    )
+
+
+@batch_actions_app.command("set")
+def batch_actions_set(
+    key: str = typer.Argument(..., help="The option's key (lower case, digits, -)."),
+    label: str | None = typer.Option(None, "--label", help="The text on the page."),
+    delivers: str | None = typer.Option(
+        None, "--delivers", help="version, document, any or none."
+    ),
+    needs_text: bool | None = typer.Option(
+        None, "--needs-text/--no-needs-text", help="Whether the user writes text."
+    ),
+    ordinal: int | None = typer.Option(None, "--ordinal", help="Place in the dialog."),
+    enabled: bool | None = typer.Option(
+        None, "--enable/--disable", help="Show or hide the option."
+    ),
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Add or change an option of the publish dialog, on the user's words. A
+    choice names the key, shows a new label whole, and the option the user
+    picked stands for the act `set`."""
+
+    def action(store, context, by):
+        row = ms.set_batch_action(
+            store,
+            key,
+            by=by,
+            label=label,
+            delivers=delivers,
+            needs_text=needs_text,
+            ordinal=ordinal,
+            enabled=enabled,
+        )
+        return {
+            "action": _action_view(row),
+            "actions": [
+                _action_view(r) for r in ms.batch_actions(store, include_disabled=True)
+            ],
+        }
+
+    _user_cmd(
+        "batch-actions set",
+        as_json,
+        project,
+        apply,
+        agent,
+        (quote, choice, choice_file),
+        action,
+        what="changes the options of the publish dialog",
+    )
+
+
+# ---- loading an adopted project's records (10.4) ------------------------------------
+
+
+@discuss_app.command("load")
+def load(
+    file: str = typer.Argument(..., help="YAML file of records to load (10.4)."),
+    agent: AgentOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    allow_second_load: bool = typer.Option(
+        False,
+        "--allow-second-load",
+        help="Load this file although the store holds a load of another file "
+        "(every record of this file is created again).",
+    ),
+):
+    """Load a batch of records from a YAML file (after adoption): Rulings as
+    proposals, decided Decisions with their standing, Questions, Risks,
+    agreements, terms and links. Dry run by default (exit 4). Running the same
+    file again does nothing; another file on a store that holds a load is
+    refused (LOAD_ALREADY_DONE) unless --allow-second-load."""
+    from expnote.research import methodology_adopt as adopt_store
+    from expnote.research import methodology_load
+
+    def run():
+        by = _agent(agent)
+        # The file's own shape is checked first (a malformed file keeps its
+        # usage error), then adoption is read without opening a store for
+        # writing: a refusal creates no `annotations.sqlite`.
+        payload, sha = methodology_load.read(file)
+        if not methodology_load.adopted_read_only(project):
+            raise methodology_load.not_adopted()
+
+        def action(store, context, *, dry_run=False):
+            # Re-checked inside the write lock (and the preview transaction).
+            if not adopt_store.adopted(store):
+                raise methodology_load.not_adopted()
+            return methodology_load.apply(
+                store,
+                context,
+                payload,
+                sha,
+                by,
+                dry_run=dry_run,
+                allow_second=allow_second_load,
+            )
+
+        if not apply:
+            return _preview(
+                project,
+                lambda store, context: action(store, context, dry_run=True),
+            )
+
+        def written(store, context):
+            data = action(store, context)
+            return {
+                **data,
+                "applied": True,
+                "_skip_mutation_audit": data["alreadyLoaded"],
+            }
+
+        return discuss_cli._write(
+            project, True, written, actor=by, audit="discuss load"
+        )
+
+    run_command("discuss load", as_json, run)
+
+
+# ---- adoption (10.3) -----------------------------------------------------------------
+
+
+@discuss_app.command("adopt")
+def adopt(
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    topic: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--topic",
+        help="Only this topic (repeatable); default: every topic of the store.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Archive the old model and switch the project to the new one: the
+    Rulings, the user's decisions, the topic maps, the roadmap and the main
+    decisions become read-only records; takes the user's words."""
+    from expnote.research import methodology_adopt as adopt_store
+    from expnote.research.decision_store import DecisionStore
+
+    topics = _many(topic)
+
+    def dry_run():
+        by = _agent(agent)
+
+        def action(store, context):
+            # Adoption is one project-level switch: a partial --topic list is a
+            # usage error before the user's words are read (10.3, 15 B20).
+            adopt_store.refuse_partial_topics(store, topics)
+            said = _said(quote, choice, choice_file, by)
+            if said is None:
+                raise _words_required("adopts a project into the new model")
+            # A choice stands for the act `adopt` in the preview too (9).
+            adopt_store.check_words(said)
+            with DecisionStore.open_for_preview(
+                context.entry.id, separated=context.entry.layout == "split"
+            ) as decisions:
+                return adopt_store.plan(store, decisions, context, topics)
+
+        return _preview(project, action)
+
+    def run():
+        if not apply:
+            return dry_run()
+        by = _agent(agent)
+        said = _said(quote, choice, choice_file, by)
+        if said is None:
+            raise _words_required("adopts a project into the new model")
+        made = {}
+
+        def before(context, store, decisions):
+            # A partial --topic list is refused before the backup is written,
+            # and a project adopted before writes nothing at all.
+            adopt_store.refuse_partial_topics(store, topics)
+            if adopt_store.adopted(store):
+                raise adopt_store.already_adopted(store)
+            # The act and the stored texts are checked before the backup:
+            # a refused adopt writes nothing.
+            adopt_store.check_words(said)
+            adopt_store.check_texts(store)
+            made["backup"] = adopt_store.write_backup(context)
+
+        def action(store, context, decisions):
+            return adopt_store.adopt(
+                store,
+                decisions,
+                context,
+                words=said,
+                chosen_topics=topics,
+                backup_dir=made["backup"],
+            )
+
+        return discuss_cli._write(
+            project,
+            True,
+            action,
+            actor=by,
+            two_store=True,
+            before=before,
+            audit="discuss adopt",
+        )
+
+    run_command("discuss adopt", as_json, run)
+
+
+def map_data(store, *, fmt="json", with_sources=False, include_all=False):
+    """The generated map; `fmt` mermaid adds the flowchart text as `mermaid`."""
+    from expnote.research import methodology_map
+
+    if fmt not in ("json", "mermaid"):
+        raise _usage(f"unknown format {fmt!r}", "use --format json or mermaid")
+    data = methodology_map.build(
+        store, include_all=include_all, with_sources=with_sources
+    )
+    if fmt == "mermaid":
+        data["mermaid"] = methodology_map.mermaid(data)
+    return data
+
+
+# The kinds of record only the new model writes (topics, documents and
+# annotations are records of both models).
+NEW_MODEL_KINDS = ("ruling", "decision", "question", "finding", "risk")
+
+
+def _topic_map_is_default(store):
+    """Whether `map` with no option reads a topic's map (the old model's):
+    the project is not adopted (`methodology_adopt.adopted`), holds no
+    record of a NEW_MODEL_KINDS kind, and has a topic. Otherwise, a fresh
+    project included, it reads the generated map."""
+    from expnote.research import methodology_adopt as adopt_store
+
+    if adopt_store.adopted(store):
+        return False
+    marks = ",".join("?" for _ in NEW_MODEL_KINDS)
+    if store.conn.execute(
+        f"SELECT 1 FROM records WHERE kind IN ({marks}) LIMIT 1", NEW_MODEL_KINDS
+    ).fetchone():
+        return False
+    return store.conn.execute(
+        "SELECT 1 FROM discussion_topics LIMIT 1"
+    ).fetchone() is not None
+
+
+def topic_map_data(store, context, topic, since_round, fmt):
+    """A topic's map (`discussions.map_read`), marked `archived` once the
+    project is adopted (5.6)."""
+    from expnote.research import discussions
+
+    if fmt not in ("json", "mermaid"):
+        raise ResearchError(
+            "USAGE_BAD_OPTION", "format must be json or mermaid", exit_code=2
+        )
+    return {
+        **discussions.map_read(
+            store,
+            context,
+            discussions.infer_topic(store, context, topic),
+            since_round=since_round,
+        ),
+        **discuss_cli.archived_flag(store),
+    }
+
+
+@discuss_app.command("map")
+def map_command(
+    topic: str | None = typer.Option(
+        None, help="Read this topic's map (the old model's)."
+    ),
+    since_round: int | None = typer.Option(
+        None, help="The topic map's changes after this round."
+    ),
+    fmt: str = typer.Option("json", "--format", help="json or mermaid."),
+    with_sources: bool = typer.Option(
+        False,
+        "--with-sources",
+        help="Add each node's source references (generated map only).",
+    ),
+    include_all: bool = typer.Option(
+        False,
+        "--all",
+        help="Include superseded, withdrawn and retired records (generated map "
+        "only).",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """A map, read only, in two uses.
+
+    With --topic or --since-round: a topic's map, as the topic's rounds wrote
+    it (marked `archived` once the project is adopted).
+
+    Otherwise: the mind map generated from the records and their live links,
+    `{nodes, edges, orphans}`; orphans are the nodes without an edge. A
+    project that is not adopted, has a topic and holds no Ruling, Decision,
+    Question, Finding or Risk still uses the old model: there it reads the
+    topic's map, the topic inferred, unless --with-sources or --all asks
+    for the generated map.
+
+    --format mermaid prints a flowchart (with --json: also in `mermaid`)."""
+    topic_asked = topic is not None or since_round is not None
+    read = {"topic": False}
+
+    def action(s, c):
+        if topic_asked and (with_sources or include_all):
+            raise _usage(
+                "--with-sources and --all belong to the generated map, not to a "
+                "topic's map (--topic, --since-round)",
+                "drop --topic and --since-round to read the generated map",
+            )
+        if not (with_sources or include_all) and (
+            topic_asked or _topic_map_is_default(s)
+        ):
+            read["topic"] = True
+            return topic_map_data(s, c, topic, since_round, fmt)
+        return map_data(
+            s, fmt=fmt, with_sources=with_sources, include_all=include_all
+        )
+
+    def render(data):
+        if fmt == "mermaid":
+            return data["mermaid"]
+        return None if read["topic"] else json.dumps(data, indent=2)
+
+    _read_cmd("map", as_json, project, action, render=render)
+
+
+# The commands of the old model answer RETIRED_COMMAND once their project is
+# adopted (5.6). They are wrapped here, after all of them are registered.
+from expnote.research import methodology_adopt as _methodology_adopt  # noqa: E402
+
+methodology_plan_cli.register(discuss_app)
+_methodology_adopt.retire_commands(discuss_app)

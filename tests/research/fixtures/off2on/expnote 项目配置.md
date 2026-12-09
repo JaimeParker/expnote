@@ -1,9 +1,9 @@
 ---
 type: project-profile
 schema: "3"
-project_id: "off2on"
+project_id: "mockid"
 images:
-  required_prefix: "o2o_"
+  required_prefix: "demo_"
 headings:
   rules: "规则摘要（须确认）"
   labels: ["看图标签", "用户批注"]
@@ -121,4 +121,4 @@ folders:
 ---
 # expnote 项目配置
 
-Off2On 项目的 expnote 研究层配置：frontmatter 即配置，工具只读不写。
+Toy 项目的 expnote 研究层配置：frontmatter 即配置，工具只读不写。

@@ -4,11 +4,25 @@
 
 import { mathNodes, renderMath } from "/research/math.js";
 
+// The element whose `onclick` handler is running, for the code that handler calls: an act
+// finds there the button that was pressed (`pressedButton`).
+let pressed = null;
+export const pressedButton = () => pressed;
+
 export function h(tag, props, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
     if (value === null || value === undefined || value === false) continue;
-    if (key.startsWith("on") && typeof value === "function") {
+    if (key === "onclick" && typeof value === "function") {
+      el.addEventListener("click", (event) => {
+        pressed = el;
+        try {
+          return value(event);
+        } finally {
+          pressed = null;
+        }
+      });
+    } else if (key.startsWith("on") && typeof value === "function") {
       el.addEventListener(key.slice(2), value);
     } else if (key === "class") {
       el.setAttribute("class", value);
@@ -18,6 +32,35 @@ export function h(tag, props, ...children) {
   }
   append(el, children);
   return el;
+}
+
+// The card a button belongs to: its nearest <article>, else its nearest list item, row or section.
+function cardOf(button) {
+  let near = null;
+  for (let el = button.parentElement || button.parent; el; el = el.parentElement || el.parent) {
+    if (el.tagName === "ARTICLE") return el;
+    if (!near && ["LI", "TR", "SECTION"].includes(el.tagName)) near = el;
+  }
+  return near;
+}
+
+// While a click's request is pending: the pressed button shows it (`is-pending`, `aria-busy`) and
+// every button of its card is disabled. Returns the function that undoes it. Without a button
+// (an act not started by a click) nothing changes.
+export function holdCard(button) {
+  if (!button || button.tagName !== "BUTTON") return () => {};
+  const card = cardOf(button);
+  const buttons = [...(card && card.querySelectorAll ? card.querySelectorAll("button") : []), button]
+    .filter((b, i, all) => all.indexOf(b) === i && !b.hasAttribute("disabled"));
+  for (const b of buttons) b.setAttribute("disabled", "");
+  const classes = (button.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  button.setAttribute("class", [...classes, "is-pending"].join(" "));
+  button.setAttribute("aria-busy", "true");
+  return () => {
+    for (const b of buttons) b.removeAttribute("disabled");
+    button.setAttribute("class", classes.join(" "));
+    button.removeAttribute("aria-busy");
+  };
 }
 
 export function append(el, children) {
@@ -82,7 +125,11 @@ export function icon(name, label) {
 
 const enc = encodeURIComponent;
 export const route = {
-  discussions: p => `#/p/${enc(p)}/discussions`,
+  methodology: p => `#/p/${enc(p)}/methodology`,
+  methodologyTopic: (p, topic) => `#/p/${enc(p)}/methodology/topic/${enc(topic)}`,
+  methodologyDoc: (p, doc, query) => `#/p/${enc(p)}/methodology/doc/${enc(doc)}${qs(query)}`,
+  methodologySource: (p, ref) => `#/p/${enc(p)}/methodology/source/${enc(ref)}`,
+  methodologyRecord: (p, id) => `#/p/${enc(p)}/m/${enc(id)}`,
   home: () => "#/",
   project: (p, query) => `#/p/${enc(p)}${qs(query)}`,
   plan: (p, id) => `#/p/${enc(p)}/plan/${enc(id)}`,

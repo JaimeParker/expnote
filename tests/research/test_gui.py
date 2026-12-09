@@ -28,7 +28,7 @@ from expnote.web import create_app
 
 GOLDEN = Path(__file__).parent / "golden" / "home.json"
 FIXED_NOW = datetime(2026, 10, 22, 9, 0, tzinfo=UTC)
-P = "/api/research/projects/off2on"
+P = "/api/research/projects/mockid"
 RICH_NOTE = """---
 type: theory
 plan: "[[PLAN-900A--demo]]"
@@ -40,7 +40,7 @@ description: 富文本
 决策 [[O2O-DEC-0125]]，旧式 [[决策记录]] #2、#3 与 [[决策记录|总表]] #5。
 运行 [[abcd1234]]，文档 [[doc00001]]，未知 [[zzzz9999]]。
 
-![[o2o_demo.png|200]] ![[不存在.png]]
+![[demo_plot.png|200]] ![[不存在.png]]
 
 | 名称 | 链接 |
 |---|---|
@@ -164,7 +164,7 @@ def test_every_get_endpoint_answers_with_the_envelope_and_csp(client):
         f"{P}/check",
         f"{P}/doctor",
         f"{P}/note/{quote('理论')}",
-        f"{P}/image/o2o_demo.png",
+        f"{P}/image/demo_plot.png",
     ]
     for path in paths:
         response = client.get(path)
@@ -177,14 +177,14 @@ def test_every_get_endpoint_answers_with_the_envelope_and_csp(client):
             body = response.json()
             assert body["ok"], path
             if path != "/api/research/projects":
-                assert body["meta"]["project"] == "off2on", path
+                assert body["meta"]["project"] == "mockid", path
 
 
 def test_projects_lists_health_and_features(client):
     body = ok(client, "/api/research/projects")["data"]
     assert body["features"] == {"runApp": False}
     [project] = body["projects"]
-    assert project["id"] == "off2on" and project["vaultOk"] and project["active"]
+    assert project["id"] == "mockid" and project["vaultOk"] and project["active"]
     assert project["workspaces"] == ["w1"]
 
 
@@ -246,7 +246,7 @@ def test_ev_endpoints_carry_sha_tables_and_figures(client):
     )
     stem = listing["ev"][0]["stem"]
     ev = ok(client, f"{P}/ev/{quote(stem)}")["data"]["ev"]
-    assert len(ev["sha256"]) == 64 and ev["figures"] == ["o2o_demo.png"]
+    assert len(ev["sha256"]) == 64 and ev["figures"] == ["demo_plot.png"]
     assert ev["labelTable"]["rows"] and all(
         r["filled"] for r in ev["labelTable"]["rows"]
     )
@@ -293,7 +293,7 @@ def test_ev_table_cells_render_inline_markdown_without_raw_html(world):
         'data-tex="a|b">a|b</span>'
     ) in cell
     assert "<code>x=1</code><br>" in cell and "<strong>粗</strong>" in cell
-    assert 'href="#/p/off2on/plan/PLAN-900A"' in cell
+    assert 'href="#/p/mockid/plan/PLAN-900A"' in cell
     assert "<script" not in cell and "&lt;script" in cell
     assert ev["endpointTable"]["rows"][0][1].startswith("`x=1`")  # raw text stays
     values = ev["labelTable"]["rows"][0]
@@ -310,7 +310,7 @@ def test_todos_search_check_doctor_note(client, world):
     assert client.get(f"{P}/todos", params={"source": "x"}).status_code == 422
     found = ok(client, f"{P}/search", q="PLAN-900A", type="plan")
     hit = found["data"]["hits"][0]
-    assert hit["href"] == "#/p/off2on/plan/PLAN-900A" and "PLAN-900A" in hit["text"]
+    assert hit["href"] == "#/p/mockid/plan/PLAN-900A" and "PLAN-900A" in hit["text"]
     assert found["data"]["matchMode"] == "fts"
     assert ok(client, f"{P}/search", q="演")["data"]["matchMode"] == "like"
     assert client.get(f"{P}/search").status_code == 422
@@ -323,7 +323,7 @@ def test_todos_search_check_doctor_note(client, world):
     assert note["note"]["type"] == "theory" and note["note"]["outline"]
     assert note["backlinks"] == [] and note["entityHref"] is None
     plan_note = ok(client, f"{P}/note/{quote('PLAN-900A--demo')}")["data"]
-    assert plan_note["entityHref"] == "#/p/off2on/plan/PLAN-900A"
+    assert plan_note["entityHref"] == "#/p/mockid/plan/PLAN-900A"
     assert {b["stem"] for b in plan_note["backlinks"]} >= {"理论", "执行日志"}
     assert client.get(f"{P}/note/nothing-here").status_code == 404
 
@@ -400,19 +400,19 @@ def test_wikilinks_embeds_run_links_and_hub_refs(world):
     client = make_client()
     html = note_html(client, "理论")
     assert (
-        '<a class="wl plan" href="#/p/off2on/plan/PLAN-900A">PLAN-900A--demo</a>'
+        '<a class="wl plan" href="#/p/mockid/plan/PLAN-900A">PLAN-900A--demo</a>'
         in html
     )
     assert ">演示计划</a>" in html and ">表内别名</a>" in html
-    assert 'href="#/p/off2on/decision/O2O-DEC-0125"' in html
+    assert 'href="#/p/mockid/decision/O2O-DEC-0125"' in html
     assert (
         '<span class="wl missing" title="unresolved link">没有这个笔记</span>' in html
     )
-    assert 'href="#/p/off2on/decisions">决策记录</a>' in html
+    assert 'href="#/p/mockid/decisions">决策记录</a>' in html
     for number in ("2", "3", "5"):
-        assert f'href="#/p/off2on/decision/{number}">#{number}</a>' in html
+        assert f'href="#/p/mockid/decision/{number}">#{number}</a>' in html
     assert ">总表</a>" in html
-    assert 'src="/api/research/projects/off2on/image/o2o_demo.png"' in html
+    assert 'src="/api/research/projects/mockid/image/demo_plot.png"' in html
     assert (
         'width="200"' in html and 'class="wl missing" title="image not found"' in html
     )
@@ -472,14 +472,14 @@ def test_plan_and_decision_bodies_are_escaped_too(world):
 
 
 def test_image_endpoint_serves_cached_vault_images(client):
-    response = client.get(f"{P}/image/o2o_demo.png")
+    response = client.get(f"{P}/image/demo_plot.png")
     assert response.status_code == 200 and response.content == b"png"
     assert response.headers["content-type"] == "image/png"
     assert response.headers["cache-control"] == "private, max-age=60"
     assert response.headers["x-content-type-options"] == "nosniff"
     etag = response.headers["etag"]
     assert re.fullmatch(r'"[0-9a-f]{64}"', etag)
-    again = client.get(f"{P}/image/o2o_demo.png", headers={"If-None-Match": etag})
+    again = client.get(f"{P}/image/demo_plot.png", headers={"If-None-Match": etag})
     assert again.status_code == 304
 
 
@@ -545,9 +545,9 @@ def test_pages_and_assets_are_served_with_csp(client):
     assert client.get("/research/mermaid/missing.js").status_code == 404
     assert client.get("/research/nope.js").status_code == 404
     assert client.get("/research/../pyproject.toml").status_code == 404
-    deep = client.get("/research/p/off2on/plan/PLAN-900A", follow_redirects=False)
+    deep = client.get("/research/p/mockid/plan/PLAN-900A", follow_redirects=False)
     assert deep.status_code == 307
-    assert deep.headers["location"] == "/research/#/p/off2on/plan/PLAN-900A"
+    assert deep.headers["location"] == "/research/#/p/mockid/plan/PLAN-900A"
     root = client.get("/", follow_redirects=False)
     assert root.headers["location"] == "/research/"
 
@@ -601,7 +601,7 @@ def test_no_endpoint_changes_a_file_in_the_vault(world):
         f"{P}/check",
         f"{P}/doctor?refresh=true",
         f"{P}/note/{quote('理论')}",
-        f"{P}/image/o2o_demo.png",
+        f"{P}/image/demo_plot.png",
         f"{P}/home?refresh=true",
     ]
     for path in paths:

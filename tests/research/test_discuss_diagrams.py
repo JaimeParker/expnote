@@ -29,8 +29,8 @@ def result_data(result):
 
 def setup_topic(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "flow", "--title", "Flow", "--apply")
-    return open_project("off2on")
+    command("topic", "new", "20261207_flow", "--title", "Flow", "--apply")
+    return open_project("mockid")
 
 
 def test_v9_to_v10_migration_creates_diagram_table():
@@ -57,33 +57,34 @@ def test_diagram_cli_versions_sources_archives_and_exports(tmp_path):
 
     dry_run = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline",
-        "--file", source_file, "--topic", "flow", "--json",
+        "--file", source_file, "--topic", "20261207_flow", "--json",
     )
     assert dry_run.exit_code == 4, dry_run.output
     assert result_data(dry_run)["dryRun"] is True
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert discussions.diagram_list(store) == []
 
     created = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline",
         "--file", source_file, "--summary", "A tiny flow.", "--round", "1",
-        "--topic", "flow", "--apply", "--json",
+        "--topic", "20261207_flow", "--apply", "--json",
     )
     assert created.exit_code == 0, created.output
     first = result_data(created)["diagram"]
-    assert first["diagram_id"] == "flow:pipeline"
+    assert first["diagram_id"] == "20261207_flow:pipeline"
     assert first["version"] == 1
 
     update_stdin = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline updated",
-        "--stdin", "--topic", "flow", "--apply", "--json", input=FLOW + "%% stdin\n",
+        "--stdin", "--topic", "20261207_flow", "--apply", "--json",
+        input=FLOW + "%% stdin\n",
     )
     assert update_stdin.exit_code == 0, update_stdin.output
     assert result_data(update_stdin)["diagram"]["version"] == 2
 
     update_text = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline final",
-        "--mermaid", FLOW, "--topic", "flow", "--apply", "--json",
+        "--mermaid", FLOW, "--topic", "20261207_flow", "--apply", "--json",
     )
     assert update_text.exit_code == 0, update_text.output
     assert result_data(update_text)["diagram"]["version"] == 3
@@ -91,11 +92,11 @@ def test_diagram_cli_versions_sources_archives_and_exports(tmp_path):
     shown = invoke("discuss", "diagram", "show", "pipeline", "--json")
     assert shown.exit_code == 0, shown.output
     assert result_data(shown)["diagram"]["title"] == "Pipeline final"
-    listed = invoke("discuss", "diagram", "list", "--topic", "flow", "--json")
+    listed = invoke("discuss", "diagram", "list", "--topic", "20261207_flow", "--json")
     assert [row["slug"] for row in result_data(listed)["diagrams"]] == ["pipeline"]
 
     archived = invoke(
-        "discuss", "diagram", "archive", "pipeline", "--topic", "flow",
+        "discuss", "diagram", "archive", "pipeline", "--topic", "20261207_flow",
         "--apply", "--json",
     )
     assert archived.exit_code == 0, archived.output
@@ -108,13 +109,13 @@ def test_diagram_cli_versions_sources_archives_and_exports(tmp_path):
     ) == 1
 
     restored = invoke(
-        "discuss", "diagram", "restore", "pipeline", "--topic", "flow",
+        "discuss", "diagram", "restore", "pipeline", "--topic", "20261207_flow",
         "--apply", "--json",
     )
     assert restored.exit_code == 0, restored.output
     assert result_data(restored)["diagram"]["archived_at"] is None
 
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         events = [
             row for row in store.rows("annotation_events")
             if row["entity_type"] == "diagram"
@@ -133,9 +134,9 @@ def test_diagram_cli_versions_sources_archives_and_exports(tmp_path):
     assert export.is_file()
     markdown = export.read_text(encoding="utf-8")
     assert "## Pipeline final" in markdown
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert markdown == discussions.diagrams_markdown(store)
-    audit = project_state_dir("off2on") / "events.jsonl"
+    audit = project_state_dir("mockid") / "events.jsonl"
     assert audit.is_file()
     assert '"op": "store-mutation"' in audit.read_text(encoding="utf-8")
 
@@ -145,21 +146,21 @@ def test_diagram_sources_require_exactly_one_and_export_external_root(tmp_path):
     external = tmp_path / "external-discussions"
     external.mkdir()
     command("root", "--set", str(external), "--move", "--apply")
-    context = open_project("off2on")
+    context = open_project("mockid")
     invalid = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline",
-        "--topic", "flow", "--json",
+        "--topic", "20261207_flow", "--json",
     )
     assert invalid.exit_code != 0
 
     created = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline",
-        "--mermaid", FLOW, "--topic", "flow", "--apply", "--json",
+        "--mermaid", FLOW, "--topic", "20261207_flow", "--apply", "--json",
     )
     assert created.exit_code == 0, created.output
     external_export = external / "_expnote/DIAGRAMS.md"
     assert external_export.is_file()
-    assert "flow:pipeline" not in external_export.read_text(encoding="utf-8")
+    assert "20261207_flow:pipeline" not in external_export.read_text(encoding="utf-8")
     assert "Pipeline" in external_export.read_text(encoding="utf-8")
     vault_export = (
         document_dir(context.resolved, context.profile, "discuss")
@@ -172,18 +173,18 @@ def test_round_payload_and_diagram_endpoint(tmp_path):
     setup_topic(tmp_path)
     created = invoke(
         "discuss", "diagram", "set", "pipeline", "--title", "Pipeline",
-        "--mermaid", FLOW, "--topic", "flow", "--apply", "--json",
+        "--mermaid", FLOW, "--topic", "20261207_flow", "--apply", "--json",
     )
     assert created.exit_code == 0, created.output
-    context = open_project("off2on")
-    with AnnotationStore.open("off2on") as store:
-        payload = discuss_web.round_payload(store, context, "flow")
+    context = open_project("mockid")
+    with AnnotationStore.open("mockid") as store:
+        payload = discuss_web.round_payload(store, context, "20261207_flow")
         assert [row["slug"] for row in payload["diagrams"]] == ["pipeline"]
-        summary = discuss_web.round_summary_payload(store, context, "flow")
+        summary = discuss_web.round_summary_payload(store, context, "20261207_flow")
         assert "diagrams" not in summary
 
     response = TestClient(create_research_app()).get(
-        "/api/research/projects/off2on/discussions/topics/flow/diagrams"
+        "/api/research/projects/mockid/discussions/topics/20261207_flow/diagrams"
     )
     assert response.status_code == 200
     assert [row["slug"] for row in response.json()["data"]["diagrams"]] == ["pipeline"]

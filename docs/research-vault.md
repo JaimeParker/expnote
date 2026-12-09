@@ -1075,7 +1075,8 @@ An edited source produces a proposal and its current source checksum. Pass
 ## Methodology discussions before Plan
 
 Follow Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.
-Use `expnote discuss topic new TOPIC --title TITLE --apply`, then inspect with
+Use `expnote discuss topic new YYYYMMDD_<slug> --title TITLE --apply` (the id
+carries a real date, e.g. `20261207_warmup-method`), then inspect with
 `topic list` / `topic show TOPIC`. The hierarchy is Topic → Round (terminal |
 documents) → Document: at most one summary per round; none is required.
 `round open --mode documents --apply` and `round close --apply` are optional
@@ -1091,9 +1092,12 @@ Record user words verbatim through `discuss relay --quote 'USER_WORDS' --apply`
 or `respond.relayed`. Agents cannot settle/dismiss without a user-origin `basis`;
 rulings without basis remain proposed. Never invent user authorization.
 
-Publish new numbered Markdown with an author block. Never edit tracked files in
-place: use `discuss publish TRACKED-PATH --from replacement.md --apply` for
-rewrites. Direct disk edits are ingested as user feedback, including during read.
+Documents are kept in the discussion store, not in files: write the text (with
+an author block) to a scratch file, then `methodology doc new ... --from FILE
+--apply` for a new document or `methodology doc publish DOC-ID --from FILE
+--apply` for a new version. Publishing writes no file; `methodology doc export`
+writes one, and `methodology doc import-comments` reads the user's `by user:`
+comments from one. A file changed on disk is not read otherwise.
 Use `discuss find TERMS`, `discuss rulings`, and `discuss show DOC-ID --version 1
 --lines 1:20` to inspect prior answers and immutable source lines.
 

@@ -11,8 +11,8 @@ import typer
 
 from expnote.research import adopt, entities
 from expnote.research.bundle import (
+    ALL_SECTIONS,
     DEFAULT_MAX_BYTES,
-    SECTIONS,
     build_bundle,
     byte_size,
     fit_sections,
@@ -369,7 +369,7 @@ def plan_bundle(
     decision_scope: ContextScopeOption = None,
     sections: Annotated[
         str | None,
-        typer.Option("--sections", help=f"Comma list from: {', '.join(SECTIONS)}."),
+        typer.Option("--sections", help=f"Comma list from: {', '.join(ALL_SECTIONS)}."),
     ] = None,
     max_bytes: Annotated[
         int, typer.Option("--max-bytes", min=1000)

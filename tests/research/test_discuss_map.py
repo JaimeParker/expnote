@@ -16,7 +16,7 @@ from expnote.research.storage_paths import document_dir
 
 def setup_map(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     respond_fixture(
         tmp_path,
         {
@@ -33,7 +33,7 @@ def setup_map(tmp_path):
             ]
         },
     )
-    return open_project("off2on")
+    return open_project("mockid")
 
 
 def test_map_rounds_export_and_health(tmp_path):
@@ -45,14 +45,14 @@ def test_map_rounds_export_and_health(tmp_path):
     assert command("map", "--since-round", "1")["data"]["nodes"] == []
     from expnote.research.discuss_web import round_payload
 
-    with AnnotationStore.open("off2on") as store:
-        payload = round_payload(store, context, "topic")
+    with AnnotationStore.open("mockid") as store:
+        payload = round_payload(store, context, "20261207_topic")
         assert len(payload["rounds"][0]["map_diff"]) == 3
     root = document_dir(context.resolved, context.profile, "discuss")
     # The topic's map is a section of the root's ROADMAP.md; no topic-level file.
-    assert not (root / "topic/_expnote").exists()
+    assert not (root / "20261207_topic/_expnote").exists()
     text = (root / "_expnote/ROADMAP.md").read_text()
-    text = text.split("## Topic maps")[1].split("### topic\n")[1]
+    text = text.split("## Topic maps")[1].split("### 20261207_topic\n")[1]
     assert "| id | kind | status |" in text
     mermaid = text.split("```mermaid\n")[1].split("```")[0]
     assert mermaid.startswith("graph LR\n")
@@ -67,10 +67,14 @@ def test_map_rounds_export_and_health(tmp_path):
     assert any(c[0] == "DISCUSS_MAP_BROKEN_EVIDENCE" for c in health(context))
     # Files an older version generated in the topic folder are reported, then
     # removed by the next export; anything else there stays.
-    legacy = root / "topic/_expnote"
+    legacy = root / "20261207_topic/_expnote"
     legacy.mkdir()
-    (legacy / "MAINLINE.md").write_text("# Main line: topic\n\nold\n")
-    (legacy / "CONSENSUS.md").write_text("# Consensus record: topic\n\nold\n")
+    (legacy / "MAINLINE.md").write_text(
+        "# Main line: 20261207_topic\n\nold\n"
+    )
+    (legacy / "CONSENSUS.md").write_text(
+        "# Consensus record: 20261207_topic\n\nold\n"
+    )
     (legacy / "FEEDBACK.md").write_text("my own notes\n")
     leftovers = {
         c[1] for c in health(context) if c[0] == "DISCUSS_TOPIC_EXPORT_LEFTOVER"
@@ -79,7 +83,7 @@ def test_map_rounds_export_and_health(tmp_path):
     command("export-store", "--apply")
     assert sorted(p.name for p in legacy.iterdir()) == ["FEEDBACK.md"]
     (legacy / "FEEDBACK.md").unlink()
-    (legacy / "DECISIONS.md").write_text("# Decisions: topic\n\nold\n")
+    (legacy / "DECISIONS.md").write_text("# Decisions: 20261207_topic\n\nold\n")
     command("export-store", "--apply")
     assert not legacy.exists()
     assert not [c for c in health(context) if c[0] == "DISCUSS_TOPIC_EXPORT_LEFTOVER"]
@@ -87,12 +91,12 @@ def test_map_rounds_export_and_health(tmp_path):
 
 def test_derived_status_and_supersession(tmp_path):
     context = setup_map(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         with pytest.raises(ResearchError) as err, store.transaction():
             map_apply(
                 store,
                 context,
-                "topic",
+                "20261207_topic",
                 1,
                 [{"set": {"id": "N1", "own_status": "rejected"}}],
             )
@@ -112,8 +116,9 @@ def test_derived_status_and_supersession(tmp_path):
             ],
         },
     )
-    with AnnotationStore.open("off2on") as store:
-        assert map_read(store, context, "topic")["nodes"][0]["status"] == "rejected"
+    with AnnotationStore.open("mockid") as store:
+        nodes = map_read(store, context, "20261207_topic")["nodes"]
+        assert nodes[0]["status"] == "rejected"
     respond_fixture(
         tmp_path,
         {
@@ -129,8 +134,9 @@ def test_derived_status_and_supersession(tmp_path):
             ],
         },
     )
-    with AnnotationStore.open("off2on") as store:
-        assert map_read(store, context, "topic")["nodes"][0]["status"] == "open"
+    with AnnotationStore.open("mockid") as store:
+        nodes = map_read(store, context, "20261207_topic")["nodes"]
+        assert nodes[0]["status"] == "open"
         assert json.loads(store.rows("map_nodes")[1]["evidence_json"]) == [
             {"seq": 5, "section": "9"}
         ]
@@ -138,14 +144,14 @@ def test_derived_status_and_supersession(tmp_path):
 
 def test_v2_migration(tmp_path):
     registered_vault(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         for table in ("map_nodes", "map_edges", "map_rulings", "map_changes"):
             store.conn.execute(f"DROP TABLE {table}")
         store.meta_set("schema_version", "2")
         store.meta_set("preserved", "yes")
         path = store.path
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()
@@ -161,7 +167,7 @@ def test_gui_map_rule_and_comment(tmp_path):
     app = create_research_app()
     client = TestClient(app, base_url="http://127.0.0.1:8812")
     headers = {"X-Expnote-Token": app.state.research.write_token}
-    base = "/api/research/projects/off2on/discussions/topics/topic/map"
+    base = "/api/research/projects/mockid/discussions/topics/20261207_topic/map"
     for action in ("rule", "comment"):
         assert client.post(base + "/N1/" + action, json={}).status_code == 403
     response = client.post(
@@ -178,7 +184,7 @@ def test_gui_map_rule_and_comment(tmp_path):
     assert response.status_code == 200, response.text
     assert client.get(base).json()["data"]["nodes"][0]["status"] == "rejected"
     assert client.get(base + "?since_round=1").json()["data"]["changes"] == []
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         row = decisions.rows()[0]
         assert row["confirmed_by"] == "user" and row["source"] == "gui"
         assert row["layer"] in context.profile.decision_layers
@@ -193,18 +199,28 @@ def test_map_export_restore_and_edge_states(tmp_path):
     )
 
     context = setup_map(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         with store.transaction():
             map_apply(
-                store, context, "topic", 2, [{"link": ["N2", "supersedes", "N1"]}]
+                store,
+                context,
+                "20261207_topic",
+                2,
+                [{"link": ["N2", "supersedes", "N1"]}],
             )
-        assert map_read(store, context, "topic")["nodes"][0]["status"] == "superseded"
+        nodes = map_read(store, context, "20261207_topic")["nodes"]
+        assert nodes[0]["status"] == "superseded"
         with store.transaction():
             map_apply(
-                store, context, "topic", 3, [{"unlink": ["N2", "supersedes", "N1"]}]
+                store,
+                context,
+                "20261207_topic",
+                3,
+                [{"unlink": ["N2", "supersedes", "N1"]}],
             )
-        assert map_read(store, context, "topic")["nodes"][0]["status"] == "open"
-        changes = map_read(store, context, "topic", since_round=2)
+        nodes = map_read(store, context, "20261207_topic")["nodes"]
+        assert nodes[0]["status"] == "open"
+        changes = map_read(store, context, "20261207_topic", since_round=2)
         assert changes["edges"][0]["removed_round"] == 3
         with AnnotationStore.memory() as restored:
             restore_rows(restored, parse_export(export_bytes(store)))
@@ -214,18 +230,18 @@ def test_map_export_restore_and_edge_states(tmp_path):
 
 def test_respond_same_payload_alias_numbered_heading_and_bad_kind(tmp_path):
     registered_vault(tmp_path)
-    context = open_project("off2on")
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    context = open_project("mockid")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     doc_path = (
         document_dir(context.resolved, context.profile, "discuss")
-        / "topic/01_summary.md"
+        / "20261207_topic/01_summary.md"
     )
     doc_path.write_text(
         "# Summary\n\n> Model: test\n> Dispatcher: main\n> Date: 2026-12-02\n"
         "> Status: draft\n\n## 1. Key Heading\n\nBody.\n",
         encoding="utf-8",
     )
-    command("publish", str(doc_path), "--topic", "topic", "--apply")
+    command("publish", str(doc_path), "--topic", "20261207_topic", "--apply")
 
     out = respond_fixture(
         tmp_path,
@@ -253,8 +269,8 @@ def test_respond_same_payload_alias_numbered_heading_and_bad_kind(tmp_path):
         },
     )
     assert out["ok"] is True
-    with AnnotationStore.open("off2on") as store:
-        nodes = map_read(store, context, "topic")["nodes"]
+    with AnnotationStore.open("mockid") as store:
+        nodes = map_read(store, context, "20261207_topic")["nodes"]
         assert nodes[0]["status"] == "rejected"
     mainline = (
         document_dir(context.resolved, context.profile, "discuss")
@@ -276,7 +292,7 @@ def test_connectivity_diagnostics_natural_order(count):
 
     nodes = [dict(node_id=f"N{i}", main_line=1, status="open")
              for i in range(count, 0, -1)]
-    data = map_diagnostics(nodes, [], topic_id="topic")
+    data = map_diagnostics(nodes, [], topic_id="20261207_topic")
     ids = [f"N{i}" for i in range(1, count + 1)]
     assert data["components"] == [[n] for n in ids]
     assert data["unlinked"] == (ids if count > 1 else [])
@@ -298,7 +314,7 @@ def test_connectivity_uses_only_active_main_line_edges():
     edges = [dict(src="N1", dst=n, rel="contradicts", removed_round=None)
              for n in ["N1", "N4", "N5", "N6", "N7"]]
     edges.append(dict(src="N1", dst="N2", removed_round=1))
-    data = map_diagnostics(nodes, edges, topic_id="topic")
+    data = map_diagnostics(nodes, edges, topic_id="20261207_topic")
     assert data["unlinked"] == ["N1", "N2", "N8"]
     assert data["pending"] == ["N3"]
     assert data["nodeFlags"]["N5"]["component"] is None
@@ -321,11 +337,11 @@ def test_connectivity_uses_only_active_main_line_edges():
 @pytest.mark.parametrize("field", ["missing_upstream", "missing_downstream"])
 def test_missing_io_validation(tmp_path, bad, field):
     context = setup_map(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         for op in ({"set": {"id": "N1", field: bad}},
                    {"add": {"kind": "claim", "statement": "x", field: bad}}):
             with pytest.raises(ResearchError) as err, store.transaction():
-                map_apply(store, context, "topic", 1, [op])
+                map_apply(store, context, "20261207_topic", 1, [op])
             assert err.value.code == "USAGE_BAD_OPTION"
             assert err.value.exit_code == 2
 
@@ -336,15 +352,15 @@ def test_missing_io_persistence_and_full_topic_diagnostics(tmp_path):
         {"set": {"id": "N1", "missing_upstream": "  proof | x\nnext  "}},
         {"unlink": ["N1", "raises", "N2"]},
     ]})
-    with AnnotationStore.open("off2on") as store:
-        data = map_read(store, context, "topic", since_round=99)
+    with AnnotationStore.open("mockid") as store:
+        data = map_read(store, context, "20261207_topic", since_round=99)
         assert data["nodes"] == []
         assert data["diagnostics"]["unlinked"] == ["N2"]
         assert data["diagnostics"]["pending"] == ["N1"]
         assert "proof" not in data["mermaid"]
         assert "%% MAP_PENDING_LINKS: 1 N1" in data["mermaid"]
         from expnote.research.discussions import topic_map_lines
-        text = "\n".join(topic_map_lines(context, store, "topic"))
+        text = "\n".join(topic_map_lines(context, store, "20261207_topic"))
         assert "Missing upstream | Missing downstream" in text
         assert r"proof \| x next" in text
     respond_fixture(tmp_path, {"map": [{"link": ["N1", "supports", "N2"]}]})
@@ -366,29 +382,29 @@ def test_v11_migration_idempotent_and_preview(tmp_path):
     )
 
     setup_map(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         for column in ("missing_upstream", "missing_downstream"):
             store.conn.execute(f"ALTER TABLE map_nodes DROP COLUMN {column}")
         store.meta_set("schema_version", "10")
-    with AnnotationStore.open_for_preview("off2on") as source:
+    with AnnotationStore.open_for_preview("mockid") as source:
         with migrated_copy(source) as preview:
-            assert preview.meta_get("schema_version") == "12"
+            assert preview.meta_get("schema_version") == "14"
             assert preview.rows("map_nodes")[0]["missing_upstream"] == ""
         assert source.meta_get("schema_version") == "10"
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         with store.transaction():
             store.conn.execute("UPDATE map_nodes SET missing_upstream='keep'")
         _migrate_v10_to_v11(store)
         assert store.rows("map_nodes")[0]["missing_upstream"] == "keep"
-    assert store_path("off2on").with_suffix(".sqlite.v10.bak").is_file()
+    assert store_path("mockid").with_suffix(".sqlite.v10.bak").is_file()
 
 
 def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
     from writekit import invoke
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     linked = respond_fixture(tmp_path, {"map": [
         {"add": {"ref": "first", "kind": "claim", "statement": "First"}},
         {"add": {"ref": "second", "kind": "claim", "statement": "Second"}},
@@ -415,10 +431,10 @@ def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
     assert_warnings(command(
         "brief", "--body-file", str(text), "--model", "test", "--apply"
     ))
-    context = open_project("off2on")
+    context = open_project("mockid")
     expected = {"MAP_UNLINKED_NODES", "MAP_DISCONNECTED_COMPONENTS"}
     assert {c for c, w, m in health(context) if c.startswith("MAP_")} == expected
-    assert all(w == "topic:topic" for c, w, m in health(context)
+    assert all(w == "topic:20261207_topic" for c, w, m in health(context)
                if c.startswith("MAP_"))
     for cmd in ("check", "doctor"):
         result = invoke(cmd, "--json")
@@ -429,7 +445,7 @@ def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
         assert {r.get("code", r.get("id")) for r in found} == expected, payload
         assert all(r.get("level", r.get("status", "")).lower() == "warn" for r in found)
     # Existing unpublished-document findings remain blocking.
-    root = document_dir(context.resolved, context.profile, "discuss") / "topic"
+    root = document_dir(context.resolved, context.profile, "discuss") / "20261207_topic"
     report = root / "reports/01_draft.md"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("# Draft\n")
@@ -437,7 +453,12 @@ def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
     assert_warnings(blocking)
     assert "UNPUBLISHED_DOCUMENTS" in {f["code"] for f in blocking["data"]["findings"]}
     report.unlink()
-    assert_warnings(command("round", "close", "--quote", "Close this round", "--apply"))
+    assert_warnings(
+        command(
+            "round", "close", "--quote", "Close this round", "--agent", "m",
+            "--apply",
+        )  # fmt: skip
+    )
     # Combined paths emit each diagnostic only once, after all map operations.
     combined = respond_fixture(tmp_path, {
         "relayed": [{"quote": "Close the next round"}],
@@ -445,7 +466,7 @@ def test_map_warnings_propagate_without_blocking_or_persisting(tmp_path):
         "brief": {"body": "Recorded two claims.", "model": "test"},
     })
     assert_warnings(combined)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert all("MAP_" not in b["body"] for b in store.rows("discussion_briefs"))
         assert all("MAP_" not in r["close_note"]
                    for r in store.rows("discussion_rounds"))
@@ -468,8 +489,8 @@ def test_gap_html_versions_and_same_transaction_derived_status(tmp_path):
         {"set": {"id": "N1", "statement": "Updated claim"}},
     ]})
     assert response["data"]["diagnostics"]["pending"] == ["N1"]
-    with AnnotationStore.open("off2on") as store:
-        node = map_read(store, context, "topic")["nodes"][0]
+    with AnnotationStore.open("mockid") as store:
+        node = map_read(store, context, "20261207_topic")["nodes"][0]
         assert node["missing_upstream"] == "**Proof** $x$"
         assert node["version"] == 3
         changes = [c for c in store.rows("map_changes") if c["op"] == "set"]
@@ -477,7 +498,7 @@ def test_gap_html_versions_and_same_transaction_derived_status(tmp_path):
         after = json.loads(changes[0]["after_json"])
         assert after["missing_upstream"] == "**Proof** $x$"
     client, _ = web()
-    node = client.get(f"{P}/topics/topic/map").json()["data"]["nodes"][0]
+    node = client.get(f"{P}/topics/20261207_topic/map").json()["data"]["nodes"][0]
     for key, tex in [("missingUpstreamHtml", "x"),
                      ("missingDownstreamHtml", "y"), ("needsNextHtml", "z")]:
         assert f'data-tex="{tex}"' in node[key]

@@ -23,7 +23,7 @@ OPTIONS = [
     {"label": "Weekly", "description": "one wave a week"},
     {"label": "Monthly", "description": "one wave a month"},
 ]
-HOME = "/api/research/projects/off2on/home"
+HOME = "/api/research/projects/mockid/home"
 
 
 def _decision(tmp_path, question="How often should the survey run?"):
@@ -150,7 +150,7 @@ def test_reply_to_an_ask_back_id_and_under_an_answered_decision(tmp_path):
     )
     assert [e["kind"] for e in answered["thread"]][-1] == "reply"
     assert answered["thread"][-1]["body"] == "Recorded; noted the cost."
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute("UPDATE decision_thread SET body='x'")
 
@@ -176,7 +176,7 @@ def test_reopen_a_decision_answered_with_a_question(tmp_path):
     assert view["thread"][0]["body"] == "Does monthly lose late replies?"
     assert view["thread"][0]["reason"] == "the answer is a question"
     assert view["turn"] == "needs-you"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         event = [
             e
             for e in store.rows("annotation_events")
@@ -249,7 +249,7 @@ def test_briefs_record_documents_and_open_decisions(tmp_path):
     assert entry["latestBrief"]["id"] == "BR-0002"
     assert entry["needsYou"] == _topic(client)["needs_you"]["count"] == 1
     # Never edited.
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute("UPDATE discussion_briefs SET body='x'")
     # Limits: length and model.
@@ -342,16 +342,16 @@ def test_backup_round_trips_briefs_threads_and_handled_items(tmp_path):
     from expnote.research.discussions import annotations_export_path
     from expnote.research.registry import open_project
 
-    source = annotations_export_path(open_project("off2on"))
+    source = annotations_export_path(open_project("mockid"))
     shutil.copy(source, exported)
     text = exported.read_text()
     assert '"recordType": "discussion_briefs"' in text
     assert '"recordType": "decision_thread"' in text
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         before = {t: store.rows(t) for t in ("discussion_briefs", "decision_thread")}
         handled = store.get("annotations", item)["handled_at"]
     command("restore-store", "--from", str(exported), "--replace", "--apply")
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         after = {t: store.rows(t) for t in ("discussion_briefs", "decision_thread")}
         assert store.get("annotations", item)["handled_at"] == handled
     assert after == before
@@ -385,7 +385,7 @@ def test_reply_to_a_list_and_to_round_selectors(tmp_path):
         tmp_path, {"replies": [{"to": [a, "ANN-9999"], "body": "x"}]}, code=3
     )["error"]
     assert error["code"] == "ADDRESS_NOT_FOUND"
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.rows("annotation_replies") == []
     respond_fixture(tmp_path, {"replies": [{"to": [a, b], "body": "See 18."}]})
     left = respond_fixture(
@@ -436,7 +436,7 @@ def test_mark_as_handled_takes_items_out_of_every_count(tmp_path):
     )
     assert reopened.status_code == 200, reopened.text
     assert {x["id"] for x in command("read")["data"]["items"]} == {a}
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         actions = [
             (e["action"], e["actor"])
             for e in store.rows("annotation_events")
@@ -559,7 +559,7 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
     imported(tmp_path)
     _decision(tmp_path)
     respond_fixture(tmp_path, {"relayed": [{"quote": "invented words"}]})
-    path = store_path("off2on")
+    path = store_path("mockid")
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE decision_thread")
         conn.execute("DROP TABLE discussion_briefs")
@@ -571,8 +571,8 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
             t: [dict(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY rowid")]
             for t in ("annotations", "user_decisions", "annotation_replies", "meta")
         }
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         assert store.migrated
         for table in ("annotations", "user_decisions", "annotation_replies"):
             rows = [
@@ -644,7 +644,7 @@ def test_pages_show_the_turn(tmp_path):
     payload = {
         "topic": client.get(f"{P}/topics/toy").json(),
         "home": {
-            name: client.get(f"/api/research/projects/off2on/{name}").json()
+            name: client.get(f"/api/research/projects/mockid/{name}").json()
             for name in ("home", "plans", "decisions", "todos")
         },
         "expect": {"needs": [open_again["id"]], "waiting": [asked["id"]]},

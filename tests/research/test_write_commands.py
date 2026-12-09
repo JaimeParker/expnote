@@ -61,12 +61,12 @@ def new_decision(title="PLAN-900B 批准：开始", plans="PLAN-900B", *extra):
 
 
 def store_row(ident):
-    return next(r for r in read_rows("off2on")[0] if r["id"] == ident)
+    return next(r for r in read_rows("mockid")[0] if r["id"] == ident)
 
 
 def store_events(ident):
     number = store_row(ident)["number"]
-    return [e for e in read_rows("off2on")[1] if e["number"] == number]
+    return [e for e in read_rows("mockid")[1] if e["number"] == number]
 
 
 def confirm(ident, words="用户原话：可以"):
@@ -105,7 +105,7 @@ def test_dry_run_prints_the_change_and_exits_4_without_writing(world):
     assert info["confirmCommand"].endswith("--apply")
     assert sorted(p for p in proj.rglob("*") if p.is_file()) == before
     assert audit_records() == []
-    assert read_rows("off2on") is None  # a preview never creates the store
+    assert read_rows("mockid") is None  # a preview never creates the store
 
 
 def test_dry_run_human_output_shows_the_diff_and_how_to_apply(world):
@@ -210,7 +210,7 @@ def test_recording_a_chat_confirmed_decision_needs_the_users_words(world):
     )  # fmt: skip
     refused = run(*base, "--apply")
     assert refused["_exit"] == 7 and refused["error"]["code"] == "USER_ONLY"
-    assert read_rows("off2on") is None
+    assert read_rows("mockid") is None
     done = run(*base, "--authorization", "用户原话：就这么定", "--apply")
     assert done["_exit"] == 0 and done["data"]["status"] == "confirmed"
     row = store_row(done["data"]["id"])
@@ -248,7 +248,7 @@ def test_new_decision_is_the_same_command_with_text_files(world, tmp_path):
 def test_confirming_without_authorization_is_user_only_exit_7(world):
     root, proj = world
     ident = new_decision()["data"]["id"]
-    before, events = read_rows("off2on"), len(audit_records())
+    before, events = read_rows("mockid"), len(audit_records())
     for status in ("confirmed", "rejected"):
         refused = run("decision", "set", ident, "--status", status, "--apply")
         assert refused["_exit"] == 7 and refused["error"]["code"] == "USER_ONLY"
@@ -264,7 +264,7 @@ def test_confirming_without_authorization_is_user_only_exit_7(world):
         "--apply",
     )
     assert blank["_exit"] == 7
-    assert read_rows("off2on") == before and len(audit_records()) == events
+    assert read_rows("mockid") == before and len(audit_records()) == events
 
 
 def test_confirm_records_the_agent_path_and_check_stays_green(world):
@@ -387,7 +387,7 @@ def test_the_store_refuses_text_edits_and_illegal_moves_even_from_raw_sql(world)
     from expnote.research.decision_store import store_path
 
     ident = new_decision()["data"]["id"]
-    conn = sqlite3.connect(store_path("off2on"))
+    conn = sqlite3.connect(store_path("mockid"))
     for sql in (
         "UPDATE decisions SET decided='x' WHERE number=9",
         "UPDATE decisions SET title='x' WHERE number=9",
@@ -592,7 +592,7 @@ def test_commit_with_a_decision_id_needs_that_decision_confirmed(world):
 
 
 def todo_rows():
-    loaded = read_todo_rows("off2on")
+    loaded = read_todo_rows("mockid")
     return loaded[0] if loaded else []
 
 
@@ -602,12 +602,12 @@ def todo_row(ident):
 
 def todo_actions(ident):
     number = todo_row(ident)["number"]
-    return [e["action"] for e in read_todo_rows("off2on")[1] if e["number"] == number]
+    return [e["action"] for e in read_todo_rows("mockid")[1] if e["number"] == number]
 
 
 def test_todo_add_creates_the_store_and_the_export_not_a_note(world):
     root, proj = world
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
     dry = run(
         "todo", "add", "回看 [[别的笔记]]", "--plan", "PLAN-900A",
         "--due", "2026-11-01", "--owner", "agent",
@@ -616,7 +616,7 @@ def test_todo_add_creates_the_store_and_the_export_not_a_note(world):
     store, export = dry["data"]["changes"]
     assert store["op"] == "todo-add" and store["address"] == "todo:T-0001"
     assert export["path"].endswith("ops/todos.jsonl")
-    assert read_todo_rows("off2on") is None  # a preview never creates the store
+    assert read_todo_rows("mockid") is None  # a preview never creates the store
     first = run(
         "todo", "add", "回看 [[别的笔记]]", "--plan", "PLAN-900A",
         "--due", "2026-11-01", "--owner", "agent", "--apply",
@@ -650,7 +650,7 @@ def test_todo_add_creates_the_store_and_the_export_not_a_note(world):
 def test_todo_add_rejects_fields_in_text_and_bad_values(world, args):
     result = run("todo", "add", *args, "--owner", "agent", "--apply")
     assert result["_exit"] == 2
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
 
 
 def test_todo_add_requires_an_owner_for_agents(world):
@@ -659,7 +659,7 @@ def test_todo_add_requires_an_owner_for_agents(world):
     assert refused["error"]["code"] == "USAGE_MISSING_OPTION"
     assert "--owner agent" in refused["error"]["message"]
     assert "--owner user" in refused["error"]["message"]
-    assert read_todo_rows("off2on") is None
+    assert read_todo_rows("mockid") is None
     assert run("todo", "add", "x", "--owner", "robot", "--apply")["_exit"] == 2
     assert run("todo", "add", "x", "--by", "robot", "--owner", "user")["_exit"] == 2
     assert run("todo", "add", "mine", "--owner", "agent", "--apply")["_exit"] == 0
@@ -1007,6 +1007,11 @@ def test_a_plan_walks_from_draft_to_closed_through_the_commands(world):
 
     # approval: dry-run first, then apply; a second apply changes nothing
     approval = decide("PLAN-901A 批准", "PLAN-901A", "[[PLAN-901A--演示二]]")
+    recorded = run(
+        "methodology", "plan", "request", "PLAN-901A",
+        "--quote", "Please run this plan.", "--agent", "test-model", "--apply",
+    )
+    assert recorded["_exit"] == 0, recorded
     dry = invoke(
         "plan",
         "advance",
@@ -1371,10 +1376,10 @@ decision: "[[决策记录]] #2"
 
 **全窗口**
 
-![[o2o_demo.png]]
+![[demo_plot.png]]
 
 md5 校验：
-- o2o_demo.png: abc123
+- demo_plot.png: abc123
 
 ## 表 M-1：成功率
 
@@ -1473,7 +1478,7 @@ def test_ev_split_makes_the_page_and_the_appendix(world):
         "type: evidence",
         "status: labelled",
         "labelled_by: user",
-        'figures: ["o2o_demo.png"]',
+        'figures: ["demo_plot.png"]',
         'runs: ["abcd1234", "efgh5678"]',
         'appendix: "[[附表--EV--PLAN-900A 旧卡]]"',
         'exec_plan: "[[执行方案--PLAN-900A S1]]"',
@@ -1489,7 +1494,7 @@ def test_ev_split_makes_the_page_and_the_appendix(world):
         'parent: "[[EV--PLAN-900A 旧卡]]"',
         "generated_by: expnote ev split",
         "## 图 1 全窗口（文件校验；图见看图页）",
-        "- o2o_demo.png: abc123",
+        "- demo_plot.png: abc123",
         "## 表 M-1：成功率",
         "## 其它",
         "保留的内容。",

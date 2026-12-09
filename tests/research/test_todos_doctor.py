@@ -185,7 +185,7 @@ def test_confirmed_decisions_not_yet_applied_carry_the_exact_command(vault):
     assert approval["role"] == "approval" and approval["owner"] == "agent"
     assert approval["command"] == (
         "expnote plan advance PLAN-900C --to approved --decision O2O-DEC-0125 "
-        "--apply --project off2on --json"
+        "--apply --project mockid --json"
     )
     rules = found[("decision-confirmed-not-applied", "O2O-DEC-0126:PLAN-900C-S1")]
     assert rules["command"].startswith(
@@ -212,7 +212,7 @@ def test_deviation_open_gate_blocked_and_legacy_no_final_res(vault):
     blocked = found[("plan-gate-blocked", "PLAN-900C")]
     assert blocked["owner"] == "agent" and "LIFE.PLAN_NO_APPROVAL" in blocked["message"]
     assert (
-        blocked["command"] == "expnote check --plan PLAN-900C --project off2on --json"
+        blocked["command"] == "expnote check --plan PLAN-900C --project mockid --json"
     )
     assert ("legacy-no-final-res", "PLAN-900D") in found
     assert ("legacy-no-final-res", "PLAN-900A") not in found  # its result is confirmed

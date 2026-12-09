@@ -320,3 +320,12 @@ Open the workspace with `expnote web --workspace stackcube-demo`. The
 PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q
 RUFF_CACHE_DIR=/tmp/expnote-ruff-cache ruff check .
 ```
+
+Tests never touch your own config and data homes. `tests/conftest.py` points
+`EXPNOTE_CONFIG_HOME`, `EXPNOTE_DATA_HOME`, `XDG_CONFIG_HOME` and
+`XDG_DATA_HOME` at a temporary directory before collection, and every test gets
+its own homes under `tmp_path`. While pytest is loaded, or after a helper under
+`tests/research/` is imported (which sets `EXPNOTE_TEST_MODE=1`),
+`config_home()` and `data_home()` raise `RealHomeUnderTest` for a default home
+under `~` or for any home outside `tempfile.gettempdir()`. A script that reuses
+the test helpers must set both `EXPNOTE_*` homes to a temporary directory.

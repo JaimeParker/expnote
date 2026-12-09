@@ -2,7 +2,8 @@
 
 vault.py is loaded from a frozen copy of the vault (`EXPNOTE_PARITY_VAULT`) and
 run in-process. `run_checks` has no side effects; the generators in `cmd_check`
-are never called.
+are never called. The project folder inside the vault is `EXPNOTE_PARITY_PROJECT`
+(default `10 Projects/New Toy RL`).
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PROJECT_REL = "10 Projects/New Off2On RL"
+# The project folder inside the vault copy; EXPNOTE_PARITY_PROJECT names another one.
+PROJECT_REL = os.environ.get("EXPNOTE_PARITY_PROJECT", "10 Projects/New Toy RL")
 STAT = "<stat>"
 
 # (oracle area, regex on the message, expnote code or STAT). First match wins.

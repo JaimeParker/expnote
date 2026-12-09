@@ -12,6 +12,7 @@ from typing import Any
 from expnote.research.index import (
     IndexReader,
     ensure_index,
+    memory_index,
     project_rel,
     snapshot_from_index,
 )
@@ -121,11 +122,16 @@ def open_view(
     context: ProjectContext | None = None,
     refresh: bool = True,
     full: bool = False,
+    memory: bool = False,
     clock: Callable[[], datetime] | None = None,
 ) -> ProjectView:
     """Refresh the index (unless `refresh` is False) and load the snapshot from it."""
     context = context or open_project(project_id)
-    index = ensure_index(context, refresh=refresh, full=full)
+    index = (
+        memory_index(context)
+        if memory
+        else ensure_index(context, refresh=refresh, full=full)
+    )
     states = submissions = None
     proposals = {}
     try:

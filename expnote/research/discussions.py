@@ -7,13 +7,14 @@ import difflib
 import json
 import re
 import sqlite3
+from datetime import datetime
 
 from expnote.research import annotation_export
 from expnote.research.annotation_store import AnnotationStore, conflict
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.storage_paths import document_dir, file_key, file_path
-from expnote.research.workflow import digest, persist_revision, revision_text
+from expnote.research.workflow import digest, revision_text
 from expnote.research.writeback import (
     Change,
     WriteContext,
@@ -36,20 +37,71 @@ REMEDIATIONS = {
     "shows the topics",
     "USER_ONLY": "relay the user's words first (relayed: [{quote: ...}]) and cite "
     "them as basis",
-    "USER_WORDS_REQUIRED": "relay the user's words (relayed: [{quote: ...}]) and "
-    "cite basis: 'relayed[0]', or let the user act in the Web UI",
+    "USER_WORDS_REQUIRED": "pass the user's words verbatim (--quote, or the "
+    "terminal dialog with --choice; in a respond file quote: or choice:), or let "
+    "the user act in the Web UI",
+    "USAGE_MISSING_OPTION": "see `expnote discuss <command> --help` for the "
+    "options the command needs",
+    "USAGE_BAD_ID": "the id names another kind of record; see `expnote "
+    "methodology --help` for the commands on methodology records",
+    "USAGE_RETIRED_KEY": f"see the respond file reference in {GUIDE_REF}",
+    "RETIRED_COMMAND": f"this project is adopted: use the methodology command the "
+    f"error names; see {GUIDE_REF} (section (o))",
+    "RETIRED_ENDPOINT": f"this project is adopted: use the methodology command the "
+    f"error names, or the methodology page; see {GUIDE_REF} (section (o))",
+    "PLAN_EXEMPT": "use expnote plan commands for this exempt plan",
+    "PLAN_ALREADY_APPROVED": "inspect the link with expnote plan bundle <plan> "
+    "--sections methodology",
+    "LOOP.PLAN_UNLINKED": "record a methodology plan link or plan request",
+    "LOOP.PLAN_UNTESTED": "add a tests link or withdraw the plan",
+    "LOOP.NO_FINDING": "record a Finding citing the plan result analysis",
+    "LOOP.FINDING_UNRESOLVED": "link each Finding to methodology or mark it "
+    "as having no consequence",
+    "LOOP.REVIEW_MARK_MISSING": "run expnote methodology review --sync --apply",
+    "LOOP.PLAN_STORE_UNREADABLE": "make annotations.sqlite and its SQLite "
+    "sidecars readable, or checkpoint the store from a writable directory",
+    "FINDING_NEEDS_PLAN_SOURCE": "cite the plan's result note or a linked analysis",
+    "BUNDLE_INVALID": "use a fresh bundle from expnote methodology export",
+    "RESTORE_INVALID": "repair the source store and run expnote methodology "
+    "export again",
+    "CHECKSUM_MISMATCH": "restore the original bundle or export a fresh copy",
+    "EXPORT_DIR_UNSET": "pass --dest <dir> or configure methodology export-dir",
+    "ALREADY_ADOPTED": "nothing to do: `expnote methodology status` shows the "
+    "archive and the counts of the first run",
+    "ARCHIVED": "the methodology rulings of this project are archived (read-only); "
+    "record the change as a new methodology record, or restore the backup "
+    "`methodology adopt` wrote",
+    "DOC_TEXTS_MISSING": "run `expnote methodology doc write-revisions --apply` "
+    "(or repair the revisions it reads), then adopt again",
+    "RECOVERY_UNPROVEN": "a two-store commit was interrupted and its decisions "
+    "store cannot be read, so the annotations backup is kept too: restore the "
+    "decisions store from the backup `methodology adopt` wrote, then open the "
+    "project again",
+    "USAGE_NOT_A_FILE": "pass a regular file (not a directory, FIFO or device)",
+    "USAGE_NOT_UTF8": "save the file as UTF-8 text",
+    "USAGE_DUPLICATE_KEY": "give each key of a mapping once in the file",
+    "USAGE_PATH_NOT_FOUND": "check the path; input files are relative to the "
+    "shell's current directory",
     "MAP_STATUS_DERIVED": "settled/rejected come from a ruling: link it "
     "(rulings[].map or links: [<ruling id>])",
     "EXPORT_DIVERGED": "expnote discuss export-store --apply --force",
+    "LOAD_ALREADY_DONE": "record the changes with the `expnote methodology` "
+    "write commands, or pass --allow-second-load for a file of new records",
+    "EXPORT_OTHER_DOCUMENT": "export to another path, or pass --force to write "
+    "this document's text over the other document's file",
+    "USAGE_PATH_PROTECTED": "export to a folder outside expnote's own data "
+    "and config folders",
     "EXPORT_FAILED": "expnote discuss export-store --apply --force",
     "EXPORT_INVALID": "pass a JSONL file written by `expnote discuss export-store`",
     "STORE_NOT_EMPTY": "pass --replace to restore over existing rows",
+    "RESTORE_NEEDS_BUNDLE": "stop the web server and copy a store backup "
+    "(annotations.sqlite.v<N>.bak) over annotations.sqlite",
     "DRAFTS_PENDING": "ask the user to publish or discard the Web UI drafts",
-    "EXTERNAL_EDIT_PENDING": "run `expnote discuss read --json` first",
     "FEEDBACK_UNREAD": "answer (respond.replies) or acknowledge (ack) the items, "
     "then publish",
     "STORAGE_PATH": "keep document paths inside the topic folder",
     "REVISION_MISSING": "run `expnote check` and repair the revision store",
+    "REVISION_INVALID": "run `expnote check` and repair the revision store",
     "AUTHORIZATION_REQUIRED": "pass the user's words verbatim",
     "DEC.TRANSITION": "check the ruling's status with `expnote discuss rulings "
     "--all --json`",
@@ -106,8 +158,14 @@ def with_remediation(error):
     return error
 
 
-# Warnings of ingestions run by this process, drained into command output.
-INGEST_WARNINGS: list[dict] = []
+def _audit_name(command):
+    """`command` ("discuss ...") under the group invoked: discuss or
+    methodology (`discuss_cli.invoked`); unchanged outside a command."""
+    from expnote.research.discuss_cli import invoked
+
+    return invoked(command)
+
+
 
 
 def _edit_groups(opcodes, new_lines):
@@ -205,7 +263,8 @@ def _tidy(lines):
 
 
 def edit_items(old_lines, new_lines, base_loc, edit_loc, signatures=None):
-    """Feedback items for a disk edit (base text -> edited text).
+    """Feedback items for an edited copy of a document (base text -> edited
+    text); `import_comments` keeps the `marked` ones.
 
     A group is one hunk, or several hunks separated only by blank lines. In a
     group whose added text holds a `by user:` marker:
@@ -465,146 +524,104 @@ def edit_items(old_lines, new_lines, base_loc, edit_loc, signatures=None):
     return out
 
 
-def ingest_drift(context, topic_ids=None):
-    """Capture external bytes and lossless feedback without rewriting the document."""
-    from expnote.db import now_iso
-    from expnote.research.annotation_store import store_path
-    from expnote.research.writeback import _append_audit, project_state_dir
+def prepare_store(context):
+    """What every discussion command runs before it reads or writes.
+
+    The decision store gets its domain column on the first command
+    (`decision_store.ensure_domain`, once per store). The discussion store,
+    when the project has one, is opened once: a schema older than this code
+    is migrated under the project's write lock, then the `_expnote` store
+    backup is rewritten; a current store runs only the open-time steps of
+    `AnnotationStore.open`, which write only when a guard, a stored text or
+    `meta.batch_instructions_since` is missing and the store's lock is free
+    within a fraction of a second. A
+    project without a discussion store is left without one. Files on disk
+    are not read: a document's text is what the store holds.
+    """
+    from expnote.research.annotation_store import SCHEMA_VERSION, store_path
+    from expnote.research.decision_store import ensure_domain
+    from expnote.research.writeback import _append_audit
 
     project = context.entry.id
-    from expnote.research.decision_store import ensure_domain
-
-    # Every discuss command starts here: the decision store gets its domain
-    # column (and backup) on the first one, as the discussion store migrates.
     ensure_domain(project)
     if not store_path(project).is_file():
-        return []
+        return
+    with AnnotationStore.open_for_preview(project) as store:
+        current = int(store.meta_get("schema_version") or 1) >= SCHEMA_VERSION
+    if current:
+        with AnnotationStore.open(project):
+            return
     ctx = WriteContext.for_project(context)
-    items = []
-    changed = False
-    touched_topics = set()
-    with write_lock(ctx), AnnotationStore.open(project) as store, store.transaction():
-        if getattr(store, "migrated", False):
-            changed = True
-        for doc in store.rows("discussion_docs"):
-            if topic_ids is not None and doc["topic_id"] not in topic_ids:
-                continue
-            path = file_path(context.resolved, doc["file_key"])
-            if not path.is_file():
-                continue
-            try:
-                raw = path.read_bytes()
-            except OSError as error:
-                INGEST_WARNINGS.append(
-                    {
-                        "code": "FILE_UNREADABLE",
-                        "message": f"{doc['file_key']}: {error.strerror}; its "
-                        "edits were not read this time",
-                    }
-                )
-                continue
-            sha = digest(raw)
-            if sha == doc["disk_sha256"]:
-                continue
-            base_sha = doc["disk_sha256"]
-            base_path = project_state_dir(project) / "revisions" / f"{base_sha}.md"
-            if not base_path.is_file():
-                base_sha = doc["current_sha256"]
-                base_path = project_state_dir(project) / "revisions" / f"{base_sha}.md"
-            base_ver = store.conn.execute(
-                "SELECT version_seq FROM doc_versions "
-                "WHERE doc_id=? AND sha256=? ORDER BY version_seq DESC LIMIT 1",
-                (doc["doc_id"], base_sha),
-            ).fetchone()
-            base_seq = (
-                base_ver["version_seq"]
-                if base_ver
-                else doc["current_version_seq"]
+    with write_lock(ctx), AnnotationStore.open(project) as store:
+        migrated = getattr(store, "migrated", False)
+    if not migrated:
+        return
+    with contextlib.suppress(OSError):
+        _append_audit(ctx, {"command": "discuss migrate", "op": "store-mutation"})
+    with AnnotationStore.open(project) as store:
+        with contextlib.suppress(ResearchError, OSError):
+            annotation_export.sync_export(
+                store, ctx, annotations_export_path(context), command="discuss migrate"
             )
-            old_lines = base_path.read_bytes().decode("utf-8-sig").splitlines()
-            new_lines = raw.decode("utf-8-sig").splitlines()
-            persist_revision(project, raw)
-            seq = (
-                max(
-                    v["version_seq"]
-                    for v in store.rows("doc_versions")
-                    if v["doc_id"] == doc["doc_id"]
-                )
-                + 1
-            )
-            version = dict(
-                doc_id=doc["doc_id"],
-                version_seq=seq,
-                sha256=sha,
-                parent_sha256=doc["disk_sha256"],
-                source="external_edit",
-                canonical=0,
-                author_type="user",
-                round_no=store.open_round_no(doc["topic_id"]),
-                created_at=now_iso(),
-            )
-            store.insert("doc_versions", version)
-            store.event("version", doc["doc_id"], "ingest", None, version)
-            store.conn.execute(
-                "UPDATE discussion_docs SET disk_sha256=? WHERE doc_id=?",
-                (sha, doc["doc_id"]),
-            )
-            changed = True
-            touched_topics.add(doc["topic_id"])
-            base_loc = dict(path=doc["file_key"], versionSeq=base_seq, sha256=base_sha)
-            edit_loc = dict(path=doc["file_key"], versionSeq=seq, sha256=sha)
-            for spec in edit_items(
-                old_lines,
-                new_lines,
-                base_loc,
-                edit_loc,
-                signatures=mark_signatures(context, store),
-            ):
-                item = store.ingest(
-                    doc["doc_id"],
-                    base_sha=base_sha,
-                    edited_sha=sha,
-                    hunk_no=spec["key"],
-                    body=spec["body"],
-                    anchor=spec["anchor"],
-                    kind=spec["kind"],
-                    edit=spec["edit"],
-                    edited_seq=seq,
-                    base_seq=base_seq,
-                    attribution=spec["attribution"],
-                )
-                if item:
-                    items.append(item)
-                    if spec.get("warning"):
-                        INGEST_WARNINGS.append(
-                            {
-                                "code": "EMPTY_USER_COMMENT",
-                                "message": f"{doc['file_key']}:{spec['warning']}: "
-                                "a by user: marker with no comment text; recorded "
-                                "with the marker line as its body",
-                            }
-                        )
-    if changed:
-        try:
-            _append_audit(ctx, {"command": "discuss ingest", "op": "store-mutation"})
-        except OSError:
-            pass
-        with AnnotationStore.open(project) as store:
-            try:
-                annotation_export.sync_export(
-                    store,
-                    ctx,
-                    annotations_export_path(context),
-                    command="discuss ingest",
-                )
-            except (ResearchError, OSError):
-                pass
-            if touched_topics:
-                try:
-                    sync_feedback_export(context, store)
-                except (ResearchError, OSError):
-                    pass
-    return items
+
+
+def store_text(store, raw):
+    """Keep `raw` as a document text in `doc_texts` (once per sha256) and
+    return its sha256. A text already stored is left as it is."""
+    from expnote.db import now_iso
+
+    sha = digest(raw)
+    if not store.conn.execute(
+        "SELECT 1 FROM doc_texts WHERE sha256=?", (sha,)
+    ).fetchone():
+        store.conn.execute(
+            "INSERT INTO doc_texts(sha256, body, size, stored_at) VALUES(?,?,?,?)",
+            (sha, bytes(raw), len(raw), now_iso()),
+        )
+    return sha
+
+
+def _stored_body(store, sha):
+    try:
+        row = store.conn.execute(
+            "SELECT body FROM doc_texts WHERE sha256=?", (sha,)
+        ).fetchone()
+    except sqlite3.OperationalError as error:
+        # A store older than schema 13 has no doc_texts table.
+        if "no such table" not in str(error):
+            raise
+        return None
+    if row is None:
+        return None
+    raw = bytes(row[0])
+    if digest(raw) != sha:
+        raise ResearchError(
+            "REVISION_INVALID", f"stored text does not match {sha}", exit_code=6
+        )
+    return raw
+
+
+def doc_bytes(store, sha, project):
+    """The bytes of document version `sha`: from `doc_texts` in `store`, or,
+    when the store has no text for it, from the revision file (checked by
+    `workflow.revision_text`)."""
+    raw = _stored_body(store, sha)
+    if raw is not None:
+        return raw
+    from expnote.research.writeback import project_state_dir
+
+    revision_text(project, sha)
+    return (project_state_dir(project) / "revisions" / f"{sha}.md").read_bytes()
+
+
+def doc_text(store, sha, project):
+    """The text of document version `sha`: from `doc_texts` in `store`, or,
+    when the store has no text for it, `workflow.revision_text`. Every read of
+    a document's text on the discussion side goes through here."""
+    raw = _stored_body(store, sha)
+    if raw is not None:
+        return raw.decode("utf-8-sig")
+    return revision_text(project, sha)
 
 
 def _previous_block_before(lines, count):
@@ -622,6 +639,42 @@ def safe_slug(value):
     if not re.fullmatch(r"[\w-]+", value, re.UNICODE) or value in (".", ".."):
         raise ResearchError(
             "USAGE_BAD_OPTION", "expected a safe folder or file slug", exit_code=2
+        )
+    return value
+
+
+TOPIC_ID_PATTERN = re.compile(r"(\d{8})_([\w-]+)", re.UNICODE)
+
+
+def validate_topic_id(value):
+    """A new topic id is `YYYYMMDD_<slug>`, the date a real calendar day.
+
+    Only creation validates: existing and imported topic folders keep whatever
+    name they have.
+    """
+    safe_slug(value)
+    if value == "_expnote":
+        # The root's `_expnote/` holds the generated record files.
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "_expnote is reserved for the generated files; choose another topic id",
+            exit_code=2,
+        )
+    match = TOPIC_ID_PATTERN.fullmatch(value)
+    valid = match is not None and match.group(2) not in (".", "..")
+    if valid:
+        try:
+            datetime.strptime(match.group(1), "%Y%m%d")
+        except ValueError:
+            valid = False
+    if not valid:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            f"{value!r} is not a new topic id: new topic ids are YYYYMMDD_<slug> "
+            "with a real date (e.g. 20261207_warmup-method)",
+            exit_code=2,
+            remediation="create one: expnote discuss topic new "
+            "YYYYMMDD_<slug> --title <title> --apply",
         )
     return value
 
@@ -887,7 +940,11 @@ def _change(ctx, path, raw, *, before=None, before_known=False):
     )
 
 
-def _rewrite_guard(store, context, doc, reader, force_unread, *, preimage=None):
+def _rewrite_guard(store, context, doc, reader, force_unread, unread_exempt=()):
+    """Refuse a new version while the user has Web UI drafts on the document
+    or, unless `force_unread`, while the reader has unread feedback on it
+    other than the items in `unread_exempt` (the annotations of the batch the
+    version delivers)."""
     import os
 
     doc_id = doc["doc_id"]
@@ -902,20 +959,13 @@ def _rewrite_guard(store, context, doc, reader, force_unread, *, preimage=None):
             remediation="ask the user to publish or discard the drafts in the "
             "Web UI, then publish the new version",
         )
-    if preimage is None:
-        path = file_path(context.resolved, doc["file_key"])
-        preimage = path.read_bytes() if path.is_file() else None
-    if preimage is None or digest(preimage) != doc["disk_sha256"]:
-        raise ResearchError(
-            "EXTERNAL_EDIT_PENDING",
-            f"{doc['file_key']} changed on disk outside expnote",
-            exit_code=5,
-            remediation="run expnote discuss read --json to ingest the edit as "
-            "feedback, then publish the new version with --from",
-        )
     owner = store.get("discussion_topics", doc["topic_id"])["owner_reader"]
     active_reader = reader or os.environ.get("EXPNOTE_READER") or owner
-    unread = [a["id"] for a in store.inbox(active_reader) if a["doc_id"] == doc_id]
+    unread = [
+        a["id"]
+        for a in store.inbox(active_reader)
+        if a["doc_id"] == doc_id and a["id"] not in unread_exempt
+    ]
     if not force_unread and unread:
         raise ResearchError(
             "FEEDBACK_UNREAD",
@@ -926,7 +976,6 @@ def _rewrite_guard(store, context, doc, reader, force_unread, *, preimage=None):
             f"(replies: [{{to: {unread[0]}, body: ...}}]) or expnote discuss ack "
             f"{' '.join(unread)} --apply; --force-unread overrides",
         )
-    return preimage
 
 
 def publish(
@@ -948,10 +997,11 @@ def publish(
     reader=None,
     force_unread=False,
 ):
-    """Allocate a report and write bytes while holding the shared vault lock.
+    """Publish a report, or the topic's summary, from `raw`.
 
-    Old annotations stay bound to their original version. Drift is captured as
-    an intermediate immutable version before an authorized rewrite.
+    The text goes to `doc_texts` and a new version row; no file is written
+    and `disk_sha256` is not changed (a new document starts with an empty
+    one). Old annotations stay bound to their original version.
     """
     safe_slug(round_id)
     safe_slug(slug)
@@ -983,13 +1033,9 @@ def publish(
         )
         if existing:
             _rewrite_guard(preview, context, existing, reader, force_unread)
-    ingested = ingest_drift(context, [round_id])
+    prepare_store(context)
     warnings = []
-    with (
-        write_lock(ctx),
-        contextlib.ExitStack() as restores,
-        AnnotationStore.open(project) as store,
-    ):
+    with write_lock(ctx), AnnotationStore.open(project) as store:
         with store.transaction():
             store.get("discussion_topics", round_id)
             docs = store.rows("discussion_docs")
@@ -1018,28 +1064,7 @@ def publish(
                 if expected_version != old["current_sha256"]:
                     raise conflict("expected document SHA is required and must match")
                 _rewrite_guard(store, context, old, reader, force_unread)
-                path = file_path(context.resolved, old["file_key"])
-                disk = path.read_bytes()
-                restores.enter_context(_restore_preimage(path))
-                try:
-                    revision_text(project, old["current_sha256"])
-                except ResearchError as error:
-                    if (
-                        error.code != "REVISION_MISSING"
-                        or digest(disk) != old["current_sha256"]
-                    ):
-                        raise
-                    persist_revision(project, disk)
-                sha = persist_revision(project, raw)
-                change = _change(ctx, path, raw)
-                if change.before != raw:
-                    _apply_one(
-                        ctx,
-                        change,
-                        command="discuss publish",
-                        authorization=None,
-                        no_quiet=True,
-                    )
+                sha = store_text(store, raw)
                 doc = store.add_version(
                     doc_id,
                     expected_version=old["current_sha256"],
@@ -1069,17 +1094,11 @@ def publish(
                     )
                 vault_rel(ctx, path)
                 if path.exists():
-                    raise conflict("refusing to overwrite an untracked file")
+                    # Its own file would be this one: the document is not
+                    # created over a file expnote did not write.
+                    raise conflict("an untracked file is already at that path")
                 doc_id = f"DOC-{len(docs) + 1:04d}"
-                restores.enter_context(_restore_preimage(path))
-                sha = persist_revision(project, raw)
-                _apply_one(
-                    ctx,
-                    _change(ctx, path, raw),
-                    command="discuss publish",
-                    authorization=None,
-                    no_quiet=True,
-                )
+                sha = store_text(store, raw)
                 doc = store.create_doc(
                     doc_id,
                     round_id=round_id,
@@ -1089,6 +1108,7 @@ def publish(
                     file_key=file_key(context.resolved, path),
                     sha256=sha,
                     report_seq=seq if kind == "report" else None,
+                    disk_sha256="",
                     **provenance,
                 )
         # Export is deliberately after commit. Nested flock acquisition is avoided
@@ -1099,7 +1119,7 @@ def publish(
                 store,
                 ctx,
                 annotations_export_path(context),
-                command="discuss publish",
+                command=_audit_name("discuss publish"),
             )
         except (ResearchError, OSError) as error:
             warnings.append(
@@ -1108,11 +1128,7 @@ def publish(
                     "message": f"SQLite committed; export needs repair: {error}",
                 }
             )
-    return CommandResult(
-        {"document": doc, "annotationIndex": index},
-        warnings=warnings,
-        meta={"ingested": [a["id"] for a in ingested]},
-    )
+    return CommandResult({"document": doc, "annotationIndex": index}, warnings=warnings)
 
 
 def versions(store, doc_id):
@@ -1140,10 +1156,10 @@ def diff(project, store, doc_id, from_version=None, to_version=None):
     selected = {v["version_seq"]: v for v in history}
     if from_version not in selected or to_version not in selected:
         raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
-    before = revision_text(project, selected[from_version]["sha256"]).splitlines(
+    before = doc_text(store, selected[from_version]["sha256"], project).splitlines(
         keepends=True
     )
-    after = revision_text(project, selected[to_version]["sha256"]).splitlines(
+    after = doc_text(store, selected[to_version]["sha256"], project).splitlines(
         keepends=True
     )
     hunks = []
@@ -1221,16 +1237,12 @@ def export_round(
             source = file_path(context.resolved, doc["file_key"])
             root = document_dir(context.resolved, context.profile, "discuss") / round_id
             name = source.relative_to(root).as_posix()
-            payloads[name] = source.read_bytes()
+            payloads[name] = doc_bytes(store, doc["current_sha256"], project)
             history = versions(store, doc["doc_id"])
             if include_revisions:
                 for version in history:
                     sha = version["sha256"]
-                    from expnote.research.writeback import project_state_dir
-
-                    payloads[f"_revisions/{sha}.md"] = (
-                        project_state_dir(project) / "revisions" / f"{sha}.md"
-                    ).read_bytes()
+                    payloads[f"_revisions/{sha}.md"] = doc_bytes(store, sha, project)
             if include_annotations:
                 for version in history:
                     anns = [
@@ -1316,23 +1328,69 @@ def export_round(
             )
         )
     if apply:
-        apply_changes(ctx, changes, command="discuss export", no_quiet=True)
+        apply_changes(
+            ctx, changes, command=_audit_name("discuss export"), no_quiet=True
+        )
     return CommandResult(
         {"files": sorted(payloads), "dryRun": not apply},
         exit_code=4 if changes and not apply else 0,
     )
 
 
+EXTERNAL_EDIT_MESSAGE = (
+    "the file was changed outside expnote since it was exported; it is not the "
+    "document (doc export refuses with EXPORT_DIVERGED until --force)"
+)
+
+
+def disk_state(context, doc):
+    """How the file at a document's path relates to what `doc export` wrote.
+
+    Returns ("absent" | "same" | "edited" | "unreadable", detail). A file whose
+    bytes differ from the recorded `disk_sha256` was changed outside expnote (or
+    was there before the document was published); the next export is refused
+    with EXPORT_DIVERGED unless forced.
+    """
+    path = file_path(context.resolved, doc["file_key"])
+    if not path.is_file():
+        return "absent", ""
+    try:
+        disk = path.read_bytes()
+    except OSError as error:
+        return "unreadable", f"{path}: {error.strerror}"
+    if digest(disk) not in (doc["disk_sha256"], doc["current_sha256"]):
+        return "edited", EXTERNAL_EDIT_MESSAGE
+    return "same", ""
+
+
+def with_external_edit_warnings(store, context, topic, data):
+    """Add a warning per topic file changed outside expnote to command output."""
+    warnings = data.setdefault("_warnings", [])
+    for doc in sorted(store.rows("discussion_docs"), key=lambda d: d["doc_id"]):
+        if doc["topic_id"] != topic:
+            continue
+        state, detail = disk_state(context, doc)
+        if state == "edited":
+            warnings.append(
+                {
+                    "code": "DISCUSS_EXTERNAL_EDIT",
+                    "message": f"{doc['doc_id']}: {detail}",
+                    "topic": topic,
+                    "doc": doc["doc_id"],
+                }
+            )
+    return data
+
+
 def health(context):
     """Read-only checks, absent for projects that never enabled discussions."""
     from expnote.research.annotation_store import store_path
-    from expnote.research.writeback import project_state_dir
 
     root = document_dir(context.resolved, context.profile, "discuss")
     if not store_path(context.entry.id).is_file() and not root.exists():
         return []
     findings = []
-    with AnnotationStore.open_for_preview(context.entry.id) as store:
+    with AnnotationStore.read_snapshot(context.entry.id) as store:
         if int(store.meta_get("schema_version") or 1) < 6:
             return [
                 (
@@ -1361,7 +1419,7 @@ def health(context):
                 section = evidence.get("section")
                 valid = doc is not None
                 if valid and section:
-                    text = revision_text(context.entry.id, doc["current_sha256"])
+                    text = doc_text(store, doc["current_sha256"], context.entry.id)
                     valid = any(
                         re.match(
                             "^#{1,6}\\s+(?:\u00a7\\s*)?"
@@ -1424,7 +1482,7 @@ def health(context):
                 continue
             required = required or records.required_sections(context)
             result = records.check_summary(
-                revision_text(context.entry.id, doc["current_sha256"]), required
+                doc_text(store, doc["current_sha256"], context.entry.id), required
             )
             if not result["ok"]:
                 findings.append(
@@ -1455,48 +1513,36 @@ def health(context):
                 findings.append(
                     ("DISCUSS_ORPHAN_FILE", str(path), "untracked discussion file")
                 )
-        for doc in docs:
-            path = file_path(context.resolved, doc["file_key"])
-            if path.is_file():
-                try:
-                    disk = path.read_bytes()
-                except OSError as error:
-                    findings.append(
-                        (
-                            "DISCUSS_UNREADABLE",
-                            doc["doc_id"],
-                            f"{path}: {error.strerror}",
-                        )
-                    )
-                    continue
-                if digest(disk) != doc["disk_sha256"]:
-                    findings.append(
-                        (
-                            "DISCUSS_EXTERNAL_EDIT",
-                            doc["doc_id"],
-                            "un-ingested external edits",
-                        )
-                    )
-                try:
-                    annotation_index(disk.decode("utf-8", errors="replace"), store)
-                except ResearchError as error:
-                    findings.append(
-                        ("DISCUSS_BROKEN_ANN_REF", doc["doc_id"], error.message)
-                    )
+        texts = {}
         for v in store.rows("doc_versions"):
-            path = (
-                project_state_dir(context.entry.id)
-                / "revisions"
-                / (v["sha256"] + ".md")
-            )
-            if not path.is_file() or digest(path.read_bytes()) != v["sha256"]:
+            if v["sha256"] in texts:
+                continue
+            try:
+                texts[v["sha256"]] = doc_text(store, v["sha256"], context.entry.id)
+            except (ResearchError, OSError, UnicodeDecodeError):
+                texts[v["sha256"]] = None
                 findings.append(
                     (
                         "DISCUSS_MISSING_REVISION",
                         v["doc_id"],
-                        "missing or corrupt snapshot",
+                        "no stored text, and the revision file is missing or "
+                        "corrupt",
                     )
                 )
+        for doc in docs:
+            text = texts.get(doc["current_sha256"])
+            if text is not None:
+                try:
+                    annotation_index(text, store)
+                except ResearchError as error:
+                    findings.append(
+                        ("DISCUSS_BROKEN_ANN_REF", doc["doc_id"], error.message)
+                    )
+            state, detail = disk_state(context, doc)
+            if state == "unreadable":
+                findings.append(("DISCUSS_UNREADABLE", doc["doc_id"], detail))
+            elif state == "edited":
+                findings.append(("DISCUSS_EXTERNAL_EDIT", doc["doc_id"], detail))
         target = annotations_export_path(context)
         plan = annotation_export.plan_export(
             store, WriteContext.for_project(context), target
@@ -1547,14 +1593,7 @@ def inbox(
 
 
 def create_round(store, context, round_id, title):
-    safe_slug(round_id)
-    if round_id == "_expnote":
-        # The root's `_expnote/` holds the generated record files.
-        raise ResearchError(
-            "USAGE_BAD_OPTION",
-            "_expnote is reserved for the generated files; choose another topic id",
-            exit_code=2,
-        )
+    validate_topic_id(round_id)
     root = document_dir(context.resolved, context.profile, "discuss") / round_id
     if not root.resolve().is_relative_to(
         document_dir(context.resolved, context.profile, "discuss").resolve()
@@ -1811,7 +1850,7 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
     )
     if selected is None:
         raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
-    text = revision_text(context.entry.id, selected["sha256"])
+    text = doc_text(store, selected["sha256"], context.entry.id)
     start, end = 1, len(text.splitlines())
     if lines is not None:
         try:
@@ -1833,20 +1872,6 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
             if start <= n <= end
         ),
     }
-
-
-@contextlib.contextmanager
-def _restore_preimage(path):
-    """Restore document bytes if the encompassing store transaction fails."""
-    before = path.read_bytes() if path.exists() else None
-    try:
-        yield
-    except BaseException:
-        if before is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_bytes(before)
-        raise
 
 
 def annotations_export_path(context):
@@ -1934,7 +1959,8 @@ def infer_topic(store, context, topic=None, paths=(), reader=None):
             exit_code=2,
             remediation="expnote discuss topic list shows the topics"
             if candidates
-            else "create one: expnote discuss topic new <slug> --title <title> --apply",
+            else "create one: expnote discuss topic new YYYYMMDD_<slug> "
+            "--title <title> --apply",
         )
     return owners.pop()
 
@@ -2002,7 +2028,6 @@ def close_round(store, topic, note="", *, closed_by="user-ui", basis=None):
     Open decisions of the round stay open and are returned as carried forward.
     """
     from expnote.db import now_iso
-    from expnote.research.discuss_records import list_decisions
 
     store.get("discussion_topics", topic)
     if closed_by not in ("user-ui", "relayed", "user-comment"):
@@ -2054,14 +2079,21 @@ def close_round(store, topic, note="", *, closed_by="user-ui", basis=None):
             (topic, row["round_no"]),
         ).fetchone()
     )
-    carried = [
+    return {
+        "round": updated,
+        "openDecisions": carried_decisions(store, topic, row["round_no"]),
+    }
+
+
+def carried_decisions(store, topic, round_no):
+    """The open decisions raised in the topic's round, carried past its close."""
+    from expnote.research.discuss_records import list_decisions
+
+    return [
         d
-        for d in list_decisions(
-            store, topic=topic, round_no=row["round_no"], status="open"
-        )
+        for d in list_decisions(store, topic=topic, round_no=round_no, status="open")
         if d["raisedIn"] == topic
     ]
-    return {"round": updated, "openDecisions": carried}
 
 
 def round_list(store, topic):
@@ -2095,6 +2127,15 @@ def round_list(store, topic):
                 if r.get("close_basis") in delegated
                 else "relayed"
             )
+        # A round the user closed through `round close` points at the user's
+        # words (`close_words`); older rounds cite a relayed annotation.
+        words = _close_words(store, topic, r["round_no"])
+        if words is not None:
+            extra = {"closeWords": words}
+            quote = words["quote"]
+        else:
+            extra = {}
+            quote = basis["body"] if basis else None
         out.append(
             dict(
                 round=r["round_no"],
@@ -2104,7 +2145,8 @@ def round_list(store, topic):
                 closeNote=r["close_note"],
                 closedBy=r.get("closed_by"),
                 closeBasis=r.get("close_basis"),
-                closeBasisQuote=basis["body"] if basis else None,
+                closeBasisQuote=quote,
+                **extra,
                 closeReview=review,
                 openedAt=r["opened_at"],
                 closedAt=r["closed_at"],
@@ -2135,6 +2177,26 @@ def round_list(store, topic):
             )
         )
     return out
+
+
+def _close_words(store, topic, round_no):
+    """The user's words that closed a round (`close_words`), as stored; None
+    without them."""
+    row = store.conn.execute(
+        "SELECT w.* FROM discussion_rounds r JOIN user_words w "
+        "ON w.words_id = r.close_words WHERE r.topic_id=? AND r.round_no=?",
+        (topic, round_no),
+    ).fetchone()
+    if row is None:
+        return None
+    return dict(
+        wordsId=row["words_id"],
+        kind=row["kind"],
+        quote=row["quote"],
+        question=row["question"],
+        selected=json.loads(row["selected_json"]) if row["selected_json"] else None,
+        relayedBy=row["relayed_by"],
+    )
 
 
 def parse_author_block(text, path):
@@ -2217,7 +2279,7 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
                 anchor = stored_anchor
             else:
                 anchor = source_locate(
-                    revision_text(context.entry.id, ann["version_sha256"]),
+                    doc_text(store, ann["version_sha256"], context.entry.id),
                     {**stored_anchor, "path": doc["file_key"]},
                 )
         base_ver_seq = stored_anchor.get("baseVersionSeq", ann["version_seq"])
@@ -2451,7 +2513,7 @@ def resolve_ref(store, context, ref, topic=None):
             remediation="cite a published document as NN, NN-M or reports/<file>.md, "
             "optionally with ' §<heading number>'",
         )
-    text = revision_text(context.entry.id, doc["current_sha256"])
+    text = doc_text(store, doc["current_sha256"], context.entry.id)
     if section and not section_located(text, section):
         raise ResearchError("ADDRESS_NOT_FOUND", f"section missing: {ref}", exit_code=3)
     return doc
@@ -2469,7 +2531,7 @@ def _memory_image(conn):
     return bytes(data)
 
 
-def validate_response(store, context, topic, reader, payload, decisions):
+def validate_response(store, context, topic, reader, payload, decisions, agent=None):
     """Validate the complete response against disposable copies before writing."""
     from pathlib import Path
 
@@ -2484,13 +2546,15 @@ def validate_response(store, context, topic, reader, payload, decisions):
             conn.deserialize(_memory_image(decisions.conn))
             with preview.transaction(), decision_preview.transaction():
                 _respond_apply(
-                    preview, context, topic, reader, payload, decision_preview
+                    preview, context, topic, reader, payload, decision_preview, agent
                 )
 
 
-def respond(store, context, topic, reader, payload, decisions):
-    validate_response(store, context, topic, reader, payload, decisions)
-    return _respond_apply(store, context, topic, reader, payload, decisions)
+def respond(store, context, topic, reader, payload, decisions, agent=None):
+    """Apply a respond file; `agent` ('agent:<model>') relays the user's words
+    and acts in `records`, `links` and `answers` (5.5)."""
+    validate_response(store, context, topic, reader, payload, decisions, agent)
+    return _respond_apply(store, context, topic, reader, payload, decisions, agent)
 
 
 RESPOND_KEYS = {
@@ -2507,6 +2571,10 @@ RESPOND_KEYS = {
     "map",
     "roadmap",
     "glossary",
+    "records",
+    "links",
+    "answers",
+    "deliver",
 }
 RESPOND_FIELDS = {
     "replies": {"to", "body", "status", "refs", "expected_rev"},
@@ -2595,10 +2663,12 @@ def _close_basis(store, topic, ident):
     return authored_basis(store, topic, ident, "a round close")[0]
 
 
-def _respond_apply(store, context, topic, reader, payload, decisions):
+def _respond_apply(store, context, topic, reader, payload, decisions, agent=None):
     from expnote.research import discuss_records as records
     from expnote.research import discuss_turn as turn
     from expnote.research import glossary
+    from expnote.research import methodology_adopt as adopt
+    from expnote.research import respond_methodology as rm
     from expnote.research.annotation_store import annotation_awaiting
 
     start_seq = store.conn.execute(
@@ -2606,7 +2676,9 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
     ).fetchone()[0]
     if not isinstance(payload, dict) or set(payload) - RESPOND_KEYS:
         unknown = (
-            sorted(set(payload) - RESPOND_KEYS) if isinstance(payload, dict) else []
+            sorted(set(payload) - RESPOND_KEYS, key=str)
+            if isinstance(payload, dict)
+            else []
         )
         raise ResearchError(
             "USAGE_BAD_OPTION",
@@ -2615,6 +2687,8 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             remediation=f"accepted keys: {', '.join(sorted(RESPOND_KEYS))}; "
             f"see {GUIDE}",
         )
+    # 5.5: adopted, the old keys are refused before anything is written.
+    adopt.refuse_respond_keys(store, payload)
     cursor_val = payload.get("cursor")
     if cursor_val is not None and (
         isinstance(cursor_val, bool)
@@ -2630,14 +2704,21 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             raise ResearchError(
                 "USAGE_BAD_OPTION", f"{key} must be a list", exit_code=2
             )
+        # A glossary term may rest on the user's words (quote or choice).
+        words_keys = set(rm.WORDS) if key == "glossary" else set()
         for entry in entries:
-            if not isinstance(entry, dict) or set(entry) - allowed:
-                extra = sorted(set(entry) - allowed) if isinstance(entry, dict) else []
+            if not isinstance(entry, dict) or set(entry) - allowed - words_keys:
+                extra = (
+                    sorted(set(entry) - allowed - words_keys, key=str)
+                    if isinstance(entry, dict)
+                    else []
+                )
                 raise ResearchError(
                     "USAGE_BAD_OPTION",
                     f"invalid {key} entry {extra or ''}".strip(),
                     exit_code=2,
-                    remediation=f"{key} entries take: {', '.join(sorted(allowed))}",
+                    remediation=f"{key} entries take: "
+                    f"{', '.join(sorted(allowed | words_keys))}",
                 )
             for field in ("body", "quote", "title", "decided", "reason"):
                 if field in allowed and (field in entry or field != "reason"):
@@ -2650,6 +2731,9 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
                         raise ResearchError(
                             "USAGE_EMPTY_TEXT", f"{key}: {field} is empty", exit_code=2
                         )
+    rm.check_shapes(payload)
+    if rm.uses_methodology(payload):
+        rm.need_agent(agent, "a respond file with the user's words or records")
     relayed_count = len(payload.get("relayed", []))
     purposes = {"rulings": "a ruling", "settle": "a settle", "glossary": "a term"}
     for key, purpose in purposes.items():
@@ -2739,7 +2823,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             raise conflict("annotation received new user activity since read")
 
     def _question_anchor(doc, at_ref, exact):
-        text = revision_text(context.entry.id, doc["current_sha256"])
+        text = doc_text(store, doc["current_sha256"], context.entry.id)
         _, _, sec = at_ref.partition(" §")
         section_path = []
         if sec:
@@ -2803,23 +2887,48 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
         "close",
         "note",
         "basis",
+        "quote",
+        "choice",
     }:
         raise ResearchError(
             "USAGE_BAD_OPTION",
             "unknown round keys",
             exit_code=2,
-            remediation="round takes mode, note, close and basis",
+            remediation="round takes mode, note, close, and quote or choice",
         )
-    if round_options.get("close"):
+    close_words = rm._has_words(round_options)
+    adopted = rm.adopted(store)
+    if adopted and "basis" in round_options:
+        raise ResearchError(
+            "USAGE_RETIRED_KEY",
+            "round.basis is retired: a round closes on the user's words",
+            exit_code=2,
+            remediation="round: {close: true, quote: '<the user's words>'} or "
+            "round: {close: true, choice: {...}}",
+        )
+    if close_words and not round_options.get("close"):
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "round: quote and choice are the words that close a round",
+            exit_code=2,
+            remediation="add close: true, or leave the words out",
+        )
+    if close_words and "basis" in round_options:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "round: the close rests on basis or on quote/choice, not both",
+            exit_code=2,
+            remediation="round: {close: true, quote: '<the user's words>'}",
+        )
+    if round_options.get("close") and not close_words:
         basis = round_options.get("basis")
         if not basis:
             raise ResearchError(
                 "USER_WORDS_REQUIRED",
-                "only the user closes a round; cite the user's words as basis",
-                exit_code=5,
-                remediation="add relayed: [{quote: '<the user's words>'}] and "
-                "round: {close: true, basis: 'relayed[0]'}, or let the user close "
-                "the round in the Web UI",
+                "only the user closes a round; relay the user's words",
+                exit_code=7 if adopted else 5,
+                remediation="round: {close: true, quote: '<the user's words>'} (or "
+                "choice: {...}), or let the user close the round in the Web UI",
             )
         match = re.fullmatch(r"relayed\[(\d+)\]", basis)
         if match and int(match[1]) >= relayed_count:
@@ -3041,6 +3150,9 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
     terms = []
     brief_model = brief[1] if brief is not None else None
     for entry in payload.get("glossary", []):
+        if rm._has_words(entry):
+            terms.append(rm.propose_term(store, entry, agent))
+            continue
         terms.append(
             glossary.propose(
                 store,
@@ -3068,8 +3180,17 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             glossary.ack_upto(store, reader, topic, cursor_val)
         else:
             store.ack(reader, ack, upto_rev=cursor_val)
+    methodology_written = rm.apply(store, context, topic, payload, agent)
     closed = None
-    if round_options.get("close"):
+    closed_on_words = False
+    if round_options.get("close") and close_words:
+        row = rm.close_round(store, topic, round_options, agent)
+        closed_on_words = True
+        closed = {
+            "round": row,
+            "openDecisions": carried_decisions(store, topic, row["round_no"]),
+        }
+    elif round_options.get("close"):
         close_item = basis_item(round_options["basis"])
         closed = close_round(
             store,
@@ -3108,9 +3229,23 @@ def _respond_apply(store, context, topic, reader, payload, decisions):
             # Items recorded with `adds` that delegated confirmation took out of
             # the user's queue (confirmed for the user by the agent).
             "confirmedForUser": records.delegated_since(store, start_seq),
+            **methodology_written,
         },
         "carriedDecisions": (closed or {}).get("openDecisions", []),
+        # The export bundle is written after the commit by the caller (11.2),
+        # and only for a round the user closed on their own words.
+        "roundClosedOnWords": closed_on_words,
     }, decision_rows=decisions.rows())
+
+
+def _input_bytes(value):
+    """`value` itself when it is bytes, else the bytes of the regular file it
+    names (`discuss_cli._bytes`: a directory, FIFO or device is refused)."""
+    if value is None or isinstance(value, bytes):
+        return value
+    from expnote.research.discuss_cli import _bytes
+
+    return _bytes(value)
 
 
 def publish_paths(
@@ -3125,7 +3260,31 @@ def publish_paths(
     as_note=False,
     append=None,
     allow_summary_append=False,
+    *,
+    title=None,
+    round_no=None,
+    new_only=False,
+    unread_exempt=(),
 ):
+    """Publish documents of `topic`, each named by its path in the topic folder.
+
+    A tracked path takes a new version: the text of `source` (`--from`) or
+    the current text with `append` added. An untracked path is a new
+    document: the text of `source`, or of the file at that path. `source`
+    and `append` are file paths or bytes. The text goes to `doc_texts` and a
+    version row; no file is written and `disk_sha256` is not changed. A new
+    document's `disk_sha256` is the sha256 of its text when the file at its path
+    holds exactly that text (it is what the path holds), and empty otherwise,
+    also when a file with other bytes is there: that file is not something
+    `doc export` wrote, so a later `doc export` over it is refused
+    (EXPORT_DIVERGED) unless `--force` is given.
+
+    `title` replaces the title taken from the text's heading, `round_no`
+    puts a new document in that round of the topic instead of the open one,
+    and `new_only` refuses a tracked path or a path with a file at it.
+    `unread_exempt` lists feedback items that do not hold up a new version
+    as unread (`_rewrite_guard`).
+    """
     from pathlib import Path
 
     from expnote.db import now_iso
@@ -3139,11 +3298,29 @@ def publish_paths(
             remediation="--from replaces the text; --append adds a note at the end",
         )
 
-    switched = any(
-        r["topic_id"] == topic and r["status"] == "open" and r["mode"] == "terminal"
-        for r in store.rows("discussion_rounds")
-    )
-    current = open_round(store, topic, "documents")
+    if round_no is None:
+        switched = any(
+            r["topic_id"] == topic and r["status"] == "open" and r["mode"] == "terminal"
+            for r in store.rows("discussion_rounds")
+        )
+        current = open_round(store, topic, "documents")
+    else:
+        switched = False
+        current = next(
+            (
+                r
+                for r in store.rows("discussion_rounds")
+                if r["topic_id"] == topic and r["round_no"] == round_no
+            ),
+            None,
+        )
+        if current is None:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND",
+                f"topic {topic} has no round {round_no}",
+                exit_code=3,
+                remediation="expnote methodology round list shows the rounds",
+            )
     topic_root = (
         document_dir(context.resolved, context.profile, "discuss")
         / store.get("discussion_topics", topic)["folder_rel"]
@@ -3161,8 +3338,8 @@ def publish_paths(
         None,
     )
     has_summary = round_summary is not None
-    source_bytes = Path(source).read_bytes() if source else None
-    append_bytes = Path(append).read_bytes() if append else None
+    source_bytes = _input_bytes(source)
+    append_bytes = _input_bytes(append)
     if append_bytes is not None and not append_bytes.strip():
         raise ResearchError(
             "USAGE_EMPTY_TEXT", "the appended note is empty", exit_code=2
@@ -3173,7 +3350,7 @@ def publish_paths(
         )
     summary_warnings = []
 
-    # Phase 1: validate and plan every path before mutating SQLite or disk.
+    # Phase 1: validate and plan every path before writing to the store.
     planned = []
     seen_paths = set()
     for value in paths:
@@ -3189,33 +3366,47 @@ def publish_paths(
                 remediation="give the path relative to the topic folder "
                 "(reports/NN_slug.md, NN_slug.md) or as an absolute path",
             )
-        disk_bytes = path.read_bytes() if path.is_file() else None
-        if append_bytes is not None:
-            tracked = next(
-                (
-                    d
-                    for d in existing_docs
-                    if file_path(context.resolved, d["file_key"]).resolve() == path
-                ),
-                None,
+        old = next(
+            (
+                d
+                for d in existing_docs
+                if file_path(context.resolved, d["file_key"]).resolve() == path
+            ),
+            None,
+        )
+        # The file at the path is read only for a new document: a tracked
+        # document's text is the one in the store.
+        disk_bytes = (
+            Path(path).read_bytes() if old is None and path.is_file() else None
+        )
+        if new_only and (old is not None or disk_bytes is not None):
+            raise ResearchError(
+                "CONFLICT",
+                f"{file_key(context.resolved, path)} is "
+                + ("already a document" if old else "a file expnote does not track")
+                + "; a new document is not created over it",
+                exit_code=5,
+                remediation="choose another slug, or publish that file as it is "
+                "with `expnote methodology publish <path> --apply`",
             )
-            if tracked is None:
+        if append_bytes is not None:
+            if old is None:
                 raise ResearchError(
                     "ADDRESS_NOT_FOUND",
                     f"--append needs a tracked document: {value}",
                     exit_code=3,
                 )
-            if tracked["doc_kind"] == "summary" and not allow_summary_append:
+            if old["doc_kind"] == "summary" and not allow_summary_append:
                 raise ResearchError(
                     "CONFLICT",
-                    f"{tracked['file_key']} is a summary: revise it as a new "
+                    f"{old['file_key']} is a summary: revise it as a new "
                     "version instead of appending a correction note",
                     exit_code=5,
                     remediation=f"write the revised summary to a file and run "
-                    f"expnote discuss publish {value} --from <file> --apply "
-                    "(--allow-summary-append overrides this rule)",
+                    f"expnote methodology doc publish {old['doc_id']} --from "
+                    "<file> --apply (--allow-summary-append overrides this rule)",
                 )
-            current_text = revision_text(context.entry.id, tracked["current_sha256"])
+            current_text = doc_text(store, old["current_sha256"], context.entry.id)
             raw = (
                 current_text.rstrip("\n")
                 + "\n\n"
@@ -3225,6 +3416,15 @@ def publish_paths(
         elif source_bytes is not None:
             raw = source_bytes
         else:
+            if old is not None:
+                raise ResearchError(
+                    "CONFLICT",
+                    f"{old['file_key']} is already a document ({old['doc_id']}); "
+                    "its text is kept in the store, so the file is not read",
+                    exit_code=5,
+                    remediation="write the new text to a file and run expnote "
+                    f"methodology doc publish {old['doc_id']} --from <file> --apply",
+                )
             if disk_bytes is None:
                 raise ResearchError(
                     "ADDRESS_NOT_FOUND",
@@ -3233,6 +3433,8 @@ def publish_paths(
                 )
             raw = disk_bytes
         meta = parse_author_block(raw.decode("utf-8"), path)
+        if title:
+            meta["title"] = title
         if not allow_no_author_block and not all(
             meta.get(k) for k in ("model", "dispatcher", "date", "author_status")
         ):
@@ -3244,14 +3446,6 @@ def publish_paths(
             if as_note
             else "summary"
         )
-        old = next(
-            (
-                d
-                for d in existing_docs
-                if file_path(context.resolved, d["file_key"]).resolve() == path
-            ),
-            None,
-        )
         provenance = dict(
             author_model=meta.get("model"),
             dispatcher=meta.get("dispatcher"),
@@ -3260,9 +3454,7 @@ def publish_paths(
             round_no=current["round_no"],
         )
         if old:
-            _rewrite_guard(
-                store, context, old, None, force_unread, preimage=disk_bytes
-            )
+            _rewrite_guard(store, context, old, None, force_unread, unread_exempt)
             if not source and not append:
                 raise ResearchError(
                     "CONFLICT",
@@ -3270,10 +3462,10 @@ def publish_paths(
                     "version",
                     exit_code=5,
                     remediation=f"write the new text to a scratch file and run "
-                    f"expnote discuss publish {old['file_key']} --from <file> --apply "
-                    "(or --append <note-file> for a correction note)",
+                    f"expnote methodology doc publish {old['doc_id']} --from <file> "
+                    "--apply (or publish <path> --append <note-file> for a "
+                    "correction note)",
                 )
-            needs_write = True
         else:
             if seq_key(meta) in taken_seqs:
                 holder = next(
@@ -3295,14 +3487,13 @@ def publish_paths(
                     f"{holder}; a round has exactly one summary",
                     exit_code=5,
                     remediation=f"publish the revision as a new version: expnote "
-                    f"discuss publish {holder} --from <new-file> --apply; or close "
-                    "the round first (the user's word is needed) and publish the "
-                    "next summary in the next round",
+                    f"methodology publish {holder} --from <new-file> --apply; or "
+                    "close the round first (the user's word is needed) and publish "
+                    "the next summary in the next round",
                 )
             taken_seqs.add(seq_key(meta))
             if kind == "summary":
                 has_summary = True
-            needs_write = source_bytes is not None and disk_bytes != raw
         if kind == "summary" or (old and old["doc_kind"] == "summary"):
             summary_warnings += records.summary_warnings(
                 records.check_summary(
@@ -3319,111 +3510,47 @@ def publish_paths(
                 kind=kind,
                 old=old,
                 provenance=provenance,
-                needs_write=needs_write,
             )
         )
 
-    # Phase 2: apply SQLite mutations inside caller's transaction, then disk writes.
+    # Phase 2: write the store, inside the caller's transaction.
     results = []
-    written = []
-    try:
-        for item in planned:
-            path, raw, meta = item["path"], item["raw"], item["meta"]
-            old, provenance = item["old"], item["provenance"]
-            sha = (
-                digest(raw)
-                if store.path.name == ":memory:"
-                else persist_revision(context.entry.id, raw)
+    for item in planned:
+        path, raw, meta = item["path"], item["raw"], item["meta"]
+        old, provenance = item["old"], item["provenance"]
+        sha = store_text(store, raw)
+        if old:
+            doc = store.add_version(
+                old["doc_id"],
+                expected_version=old["current_sha256"],
+                sha256=sha,
+                **provenance,
             )
-            if old:
-                doc = store.add_version(
-                    old["doc_id"],
-                    expected_version=old["current_sha256"],
-                    sha256=sha,
-                    **provenance,
-                )
-            else:
-                doc = dict(
-                    doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
-                    topic_id=topic,
-                    doc_kind=item["kind"],
-                    slug=meta["slug"],
-                    title=meta["title"],
-                    file_key=file_key(context.resolved, path),
-                    seq=meta["seq"],
-                    sub_seq=meta["sub_seq"],
-                    round_no=current["round_no"],
-                    disk_sha256=sha,
-                    current_version_seq=1,
-                    current_sha256=sha,
-                    created_at=now_iso(),
-                    updated_at=now_iso(),
-                    version=1,
-                )
-                store.insert("discussion_docs", doc)
-                store._version(doc, sha, None, **provenance)
-            store.event("doc", doc["doc_id"], "publish", old, doc)
-            results.append(doc)
-        write_ctx = (
-            WriteContext.for_project(context) if store.path.name != ":memory:" else None
-        )
-        if write_ctx is not None:
-            for item in planned:
-                if not item["needs_write"]:
-                    continue
-                path, raw, before = item["path"], item["raw"], item["disk_bytes"]
-                after_sha = digest(raw)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _apply_one(
-                    write_ctx,
-                    _change(write_ctx, path, raw, before=before, before_known=True),
-                    command="discuss publish",
-                    authorization=None,
-                    no_quiet=True,
-                    on_written=lambda p=path, b=before, s=after_sha: written.append(
-                        (p, b, s)
-                    ),
-                )
-    except BaseException:
-        for path, before, after_sha in reversed(written):
-            if not path.is_file() or digest(path.read_bytes()) != after_sha:
-                continue
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(before)
-        raise
-
-    def _rollback_disk():
-        import contextlib
-
-        from expnote.research.writeback import _append_audit
-
-        for path, before, after_sha in reversed(written):
-            if not path.is_file() or digest(path.read_bytes()) != after_sha:
-                continue
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(before)
-            if write_ctx is not None:
-                with contextlib.suppress(OSError):
-                    _append_audit(
-                        write_ctx,
-                        {
-                            "command": "discuss publish",
-                            "op": "rollback",
-                            "path": file_key(context.resolved, path),
-                            "revertedSha256": after_sha,
-                            "restoredSha256": digest(before)
-                            if before is not None
-                            else None,
-                        },
-                    )
+        else:
+            doc = dict(
+                doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
+                topic_id=topic,
+                doc_kind=item["kind"],
+                slug=meta["slug"],
+                title=meta["title"],
+                file_key=file_key(context.resolved, path),
+                seq=meta["seq"],
+                sub_seq=meta["sub_seq"],
+                round_no=current["round_no"],
+                disk_sha256=digest(raw) if item["disk_bytes"] == raw else "",
+                current_version_seq=1,
+                current_sha256=sha,
+                created_at=now_iso(),
+                updated_at=now_iso(),
+                version=1,
+            )
+            store.insert("discussion_docs", doc)
+            store._version(doc, sha, None, **provenance)
+        store.event("doc", doc["doc_id"], "publish", old, doc)
+        results.append(doc)
 
     return {
         "documents": results,
-        "_rollbacks": [_rollback_disk] if written else [],
         "_warnings": (
             [
                 {
@@ -3436,6 +3563,471 @@ def publish_paths(
         )
         + summary_warnings,
     }
+
+
+DOC_KINDS = ("summary", "report", "note")
+
+
+def doc_new(
+    store, context, topic, *, kind, slug, title, raw, round_no=None, note=""
+):
+    """A new document of `topic` from `raw` (`methodology doc new`).
+
+    Its number is the topic's next free one; its path (`file_key`, where
+    `doc export` writes it) follows the naming rule: `reports/NN_slug.md`
+    for a report, `NN_slug.md` otherwise. No file is written there.
+    """
+    if kind not in DOC_KINDS:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            f"--kind is one of {', '.join(DOC_KINDS)}, not {kind!r}",
+            exit_code=2,
+        )
+    safe_slug(slug)
+    if not str(title or "").strip():
+        raise ResearchError("USAGE_EMPTY_TEXT", "--title is empty", exit_code=2)
+    store.get("discussion_topics", topic)
+    seq = (
+        max(
+            (int(d["seq"] or 0) for d in store.rows("discussion_docs")
+             if d["topic_id"] == topic),
+            default=0,
+        )
+        + 1
+    )
+    name = f"{seq:02d}_{slug}.md"
+    result = publish_paths(
+        store,
+        context,
+        topic,
+        [f"reports/{name}" if kind == "report" else name],
+        raw,
+        note=note,
+        as_note=kind == "note",
+        title=title.strip(),
+        round_no=round_no,
+        new_only=True,
+    )
+    return {"document": result["documents"][0], "_warnings": result["_warnings"]}
+
+
+def doc_publish(
+    store, context, doc_id, raw, *, note="", force_unread=False, unread_exempt=()
+):
+    """A new version of document `doc_id` from `raw` (`methodology doc
+    publish`); the same flow as `publish <tracked path> --from <file>`.
+    `unread_exempt`: feedback items that are not unread for this version."""
+    doc = store.get("discussion_docs", doc_id)
+    result = publish_paths(
+        store,
+        context,
+        doc["topic_id"],
+        [str(file_path(context.resolved, doc["file_key"]))],
+        raw,
+        note=note,
+        force_unread=force_unread,
+        unread_exempt=unread_exempt,
+    )
+    return {"document": result["documents"][0], "_warnings": result["_warnings"]}
+
+
+def import_comments(store, context, doc_id, raw, source_name):
+    """The user's `by user:` comments in `raw` as feedback items on the
+    current version of `doc_id` (`methodology doc import-comments`).
+
+    `raw` is a copy of the document's text with the user's comments added.
+    Only text that carries a `by user:` marker is imported (attribution
+    `marked`, read as "How `by user:` is read" in the agent guide describes);
+    every other difference from the current version is ignored and counted
+    in `ignoredChanges`. Each item is anchored to the current version, at the
+    block the comment follows. A comment already imported onto this version
+    (the same text after the same block) is not added again.
+    """
+    doc = store.get("discussion_docs", doc_id)
+    base_sha, base_seq = doc["current_sha256"], doc["current_version_seq"]
+    old_lines = doc_text(store, base_sha, context.entry.id).splitlines()
+    new_lines = raw.decode("utf-8-sig").splitlines()
+    sha = digest(raw)
+    base_loc = dict(path=doc["file_key"], versionSeq=base_seq, sha256=base_sha)
+    edit_loc = dict(path=source_name, versionSeq=None, sha256=sha)
+    imported, already, ignored, warnings = [], 0, 0, []
+    last = max(len(old_lines), 1)
+    for spec in edit_items(
+        old_lines,
+        new_lines,
+        base_loc,
+        edit_loc,
+        signatures=mark_signatures(context, store),
+    ):
+        if spec["attribution"] != "marked":
+            ignored += 1
+            continue
+        found = spec["anchor"].get("about") or {}
+        start = int(found.get("lineStart") or 1)
+        end = int(found.get("lineEnd") or start)
+        inside = 1 <= start <= end <= last
+        if not inside:
+            start = end = min(max(start, 1), last)
+        anchor = _source_result(
+            old_lines, base_loc, start, end, "exact" if inside else "block"
+        )
+        anchor["about"] = found
+        anchor["commentLines"] = spec["anchor"]["commentLines"]
+        anchor["importedFrom"] = {"name": source_name, "sha256": sha}
+        anchor["attribution"] = "marked"
+        if spec["anchor"].get("emptyComment"):
+            anchor["emptyComment"] = True
+        # Keyed by the comment and the block it follows, not by the file: the
+        # same comment imported again, from this file or a later copy with
+        # more comments, is not added twice.
+        item = store.ingest(
+            doc_id,
+            base_sha=base_sha,
+            edited_sha=digest(f"{start}:{end}\n{spec['body']}".encode()),
+            hunk_no=0,
+            body=spec["body"],
+            anchor=anchor,
+            kind="comment",
+            edited_seq=base_seq,
+            base_seq=base_seq,
+            attribution="marked",
+        )
+        if item is None:
+            already += 1
+            continue
+        imported.append(item["id"])
+        if spec.get("warning"):
+            warnings.append(
+                {
+                    "code": "EMPTY_USER_COMMENT",
+                    "message": f"{source_name}:{spec['warning']}: a by user: "
+                    "marker with no comment text; recorded with the marker line "
+                    "as its body",
+                }
+            )
+    if ignored:
+        warnings.append(
+            {
+                "code": "UNMARKED_CHANGES_IGNORED",
+                "message": f"{ignored} changed passage(s) of {source_name} carry "
+                "no by user: marker and were not imported",
+            }
+        )
+    return {
+        "document": doc_id,
+        "versionSeq": base_seq,
+        "sha256": base_sha,
+        "imported": imported,
+        "alreadyImported": already,
+        "ignoredChanges": ignored,
+        "_warnings": warnings,
+    }
+
+
+def _inside(root, target):
+    """Whether the destination touches `root` (a folder of expnote's own): the
+    destination as given (absolute, `..` collapsed, a leading `//` read as
+    `/`, the last symlink not followed), the directory entry an export would
+    replace (its parent resolved) or the fully resolved target lies in `root`
+    or is `root` itself."""
+    import os
+
+    def plain(path):
+        # abspath keeps a leading "//"; a "//" spelling is the same path as "/".
+        return os.path.normpath("/" + os.path.abspath(path).lstrip("/"))
+
+    protected = os.path.realpath(root)
+    given = plain(target)
+    entry = os.path.join(
+        os.path.realpath(os.path.dirname(given)), os.path.basename(given)
+    )
+    return any(
+        path == base or path.startswith(base + os.sep)
+        for base in {plain(root), protected}
+        for path in (given, entry, os.path.realpath(given))
+    )
+
+
+def _check_export_dest(store, context, doc, target, force):
+    """Refuse a `--dest` that names expnote's own files or another document.
+
+    A destination for which the path as given, the directory entry it would
+    replace or its resolved target lies in expnote's data home or config home
+    (every project's state directory with its store files, their
+    `-wal`/`-shm` and backups, `revisions/` and audit log; the research
+    index; `projects.toml`) is refused whatever `force` says, also when the
+    path is the document's own. The file of another document of the project is
+    refused unless `force`.
+    """
+    import os
+
+    from expnote.workspace import config_home, data_home
+
+    for root in (data_home(), config_home()):
+        if _inside(root, target):
+            raise ResearchError(
+                "USAGE_PATH_PROTECTED",
+                f"{target} is inside expnote's own folders ({root}: the "
+                "projects' stores, their backups and revision files, the "
+                "project registry); nothing is exported there, also with --force",
+                exit_code=2,
+                remediation="export to a folder of your own",
+            )
+    real = os.path.realpath(target)
+    if force:
+        return
+    for other in store.rows("discussion_docs"):
+        if other["doc_id"] == doc["doc_id"]:
+            continue
+        if os.path.realpath(file_path(context.resolved, other["file_key"])) == real:
+            raise ResearchError(
+                "EXPORT_OTHER_DOCUMENT",
+                f"{target} is the file of {other['doc_id']}, not of {doc['doc_id']}",
+                exit_code=5,
+                remediation="export to another path; --force writes this "
+                "document's text over that file",
+            )
+
+
+def plan_doc_export(store, context, doc_id, *, version=None, dest=None, force=False):
+    """What `methodology doc export` writes, checked against the target.
+
+    Without `dest` the target is the document's own path (`file_key`): a
+    file there whose sha256 differs from `disk_sha256` (what expnote last
+    wrote) was changed outside expnote. With `dest` (a file, or a directory
+    for the document's file name) any other file there counts as changed.
+    A changed file is EXPORT_DIVERGED unless `force`.
+    """
+    import os
+    from pathlib import Path
+
+    doc = store.get("discussion_docs", doc_id)
+    seq = version or doc["current_version_seq"]
+    selected = next(
+        (v for v in versions(store, doc_id) if v["version_seq"] == seq), None
+    )
+    if selected is None:
+        raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
+    raw = doc_bytes(store, selected["sha256"], context.entry.id)
+    own = file_path(context.resolved, doc["file_key"])
+    if dest is None:
+        target = own
+    else:
+        target = Path(os.path.abspath(Path(dest).expanduser()))
+        if target.is_dir():
+            target = target / own.name
+    if dest is not None:
+        _check_export_dest(store, context, doc, target, force)
+    tracked = os.path.realpath(target) == os.path.realpath(own)
+    if os.path.lexists(target) and not target.is_file():
+        raise ResearchError(
+            "USAGE_NOT_A_FILE",
+            f"{target} is not a regular file; nothing is written there",
+            exit_code=2,
+            remediation="export to a regular file or a directory",
+        )
+    before = target.read_bytes() if target.is_file() else None
+    expected = doc["disk_sha256"] if tracked else None
+    diverged = (
+        before is not None and before != raw and digest(before) != expected
+    )
+    if diverged and not force:
+        raise ResearchError(
+            "EXPORT_DIVERGED",
+            f"{target} was changed outside expnote since "
+            + ("it was last exported" if tracked else "it is not this document"),
+            exit_code=5,
+            remediation="if the user wrote comments into it, import them first "
+            f"(expnote methodology doc import-comments {doc_id} --from <file> "
+            "--apply); --force overwrites the file",
+        )
+    return dict(
+        doc=doc,
+        target=target,
+        raw=raw,
+        before=before,
+        tracked=tracked,
+        versionSeq=seq,
+        sha256=selected["sha256"],
+        diverged=diverged,
+    )
+
+
+def export_view(plan, applied):
+    return {
+        "document": plan["doc"]["doc_id"],
+        "versionSeq": plan["versionSeq"],
+        "sha256": plan["sha256"],
+        "path": str(plan["target"]),
+        "ownPath": plan["tracked"],
+        "changed": plan["before"] != plan["raw"],
+        "overwroteChangedFile": plan["diverged"],
+        "applied": applied,
+    }
+
+
+def apply_doc_export(
+    context, doc_id, *, version=None, dest=None, force=False, actor=None
+):
+    """Write `methodology doc export`: the file, then (for the document's own
+    path) `disk_sha256`, both under the project's write lock. `actor` is the
+    agent named in the audit line. Returns the plan; the `_expnote` store
+    backup is the caller's to refresh."""
+    import dataclasses
+
+    ctx = WriteContext.for_project(context, actor)
+    with write_lock(ctx), AnnotationStore.open(context.entry.id) as store:
+        plan = plan_doc_export(
+            store, context, doc_id, version=version, dest=dest, force=force
+        )
+        target = plan["target"]
+        if not plan["tracked"]:
+            vault = context.resolved.vault_root.resolve()
+            real = target.resolve()
+            if getattr(context.resolved, "discussions_dir", None) and (
+                real == vault or real.is_relative_to(vault)
+            ):
+                raise ResearchError(
+                    "USAGE_PATH_INSIDE_VAULT",
+                    f"{target} is inside the vault; this project keeps its "
+                    "discussions outside it",
+                    exit_code=2,
+                    remediation="export to a folder outside the vault; a closed "
+                    "round reaches the vault only through `expnote methodology "
+                    "promote` (the user)",
+                )
+            ctx = dataclasses.replace(
+                ctx, vault_root=target.parent, resolved=None, reindex=None
+            )
+        if plan["before"] != plan["raw"]:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            before = plan["before"]
+            change = (
+                _change(ctx, target, plan["raw"], before=before, before_known=True)
+                if plan["tracked"]
+                else Change(
+                    target,
+                    target.name,
+                    "export" if before is not None else "create",
+                    "discussion-export",
+                    digest(before) if before is not None else None,
+                    digest(plan["raw"]),
+                    before,
+                    plan["raw"],
+                    "",
+                    False,
+                )
+            )
+            _apply_one(
+                ctx,
+                change,
+                command=_audit_name("discuss doc export"),
+                authorization=None,
+                no_quiet=True,
+            )
+        doc = plan["doc"]
+        if plan["tracked"] and doc["disk_sha256"] != plan["sha256"]:
+            with store.transaction():
+                store.conn.execute(
+                    "UPDATE discussion_docs SET disk_sha256=?, version=version+1 "
+                    "WHERE doc_id=?",
+                    (plan["sha256"], doc_id),
+                )
+                store.event(
+                    "doc",
+                    doc_id,
+                    "export",
+                    {"disk_sha256": doc["disk_sha256"]},
+                    {"disk_sha256": plan["sha256"], "versionSeq": plan["versionSeq"]},
+                )
+    return plan
+
+
+def plan_write_revisions(store, project):
+    """The stored texts that have no file under `revisions/`: `(missing,
+    present, unusable)`; `missing` is `[(sha256, bytes)]`, `unusable` lists
+    the shas whose file there is not a regular file or does not match."""
+    import os
+    import stat
+
+    from expnote.research.writeback import project_state_dir
+
+    folder = project_state_dir(project) / "revisions"
+    try:
+        rows = store.conn.execute(
+            "SELECT sha256, body FROM doc_texts ORDER BY sha256"
+        ).fetchall()
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        rows = []
+    missing, present, unusable = [], 0, []
+    for sha, body in rows:
+        path = folder / f"{sha}.md"
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            raw = bytes(body)
+            if digest(raw) != sha:
+                unusable.append(sha)
+            else:
+                missing.append((sha, raw))
+            continue
+        present += 1
+        if not stat.S_ISREG(info.st_mode) or digest(path.read_bytes()) != sha:
+            unusable.append(sha)
+    return missing, present, unusable
+
+
+def write_revisions(context, missing, actor=None):
+    """Create `revisions/<sha256>.md` for each `(sha256, bytes)` in `missing`.
+    A file that is there when its turn comes (planned as missing, created
+    since) is kept and must hold the expected bytes, else REVISION_INVALID.
+    `actor` is the agent named in the audit line. Returns the shas written."""
+    import os
+    import stat
+
+    from expnote.research.writeback import (
+        _append_audit,
+        _create_no_clobber,
+        project_state_dir,
+    )
+
+    folder = project_state_dir(context.entry.id) / "revisions"
+    ctx = WriteContext.for_project(context, actor)
+    written, unusable = [], []
+    with write_lock(ctx):
+        for sha, raw in missing:
+            path = folder / f"{sha}.md"
+            try:
+                _create_no_clobber(path, raw)
+            except ResearchError as error:
+                if error.code != "TARGET_EXISTS":
+                    raise
+                info = os.lstat(path)
+                if not stat.S_ISREG(info.st_mode) or digest(path.read_bytes()) != sha:
+                    unusable.append(sha)
+                continue
+            written.append(sha)
+        if written:
+            with contextlib.suppress(OSError):
+                _append_audit(
+                    ctx,
+                    {
+                        "command": "discuss doc write-revisions",
+                        "op": "revisions",
+                        "written": written,
+                    },
+                )
+    if unusable:
+        raise ResearchError(
+            "REVISION_INVALID",
+            f"{len(unusable)} revision file(s) appeared while writing and do not "
+            f"hold the expected text: {', '.join(unusable)}",
+            exit_code=6,
+            details={"written": written, "unusable": unusable},
+        )
+    return written
 
 
 def rulings(context, topic, include_all=False, store=None, project=False):
@@ -3565,7 +4157,7 @@ def find(store, context, topic, terms, include_versions=False):
         for version in versions:
             headings = []
             for line_no, line in enumerate(
-                revision_text(context.entry.id, version["sha256"]).splitlines(), 1
+                doc_text(store, version["sha256"], context.entry.id).splitlines(), 1
             ):
                 heading = re.match(r"^(#{1,6})\s+(.+)", line)
                 if heading:
@@ -4026,9 +4618,11 @@ def import_plan_data(plan):
 
 
 def apply_import(store, context, plan, created):
-    """Caller holds the lock and transaction; created paths are rollback-owned."""
+    """Caller holds the lock and transaction; created paths are rollback-owned.
+    Each document's text goes to `doc_texts`; a folder from elsewhere is
+    copied into the topic folder (a folder imported in place keeps its
+    files), so the file at each document's path matches `disk_sha256`."""
     from expnote.db import now_iso
-    from expnote.research.writeback import project_state_dir
 
     topic = plan["topic"]
     if not any(t["topic_id"] == topic for t in store.rows("discussion_topics")):
@@ -4058,30 +4652,18 @@ def apply_import(store, context, plan, created):
     for entry in plan["documents"]:
         path = root / entry["path"]
         raw = entry["raw"]
-        sha = digest(raw)
+        sha = store_text(store, raw)
         if not path.exists():
             track_dirs(path)
+            ctx = WriteContext.for_project(context)
             _apply_one(
-                WriteContext.for_project(context),
-                _change(
-                    WriteContext.for_project(context),
-                    path,
-                    raw,
-                    before=None,
-                    before_known=True,
-                ),
-                command="discuss import",
+                ctx,
+                _change(ctx, path, raw, before=None, before_known=True),
+                command=_audit_name("discuss import"),
                 authorization=None,
                 no_quiet=True,
                 on_written=lambda p=path, s=sha: created.append((p, s)),
             )
-        revision = project_state_dir(context.entry.id) / "revisions" / f"{sha}.md"
-        rev_missing = not revision.exists()
-        if rev_missing:
-            track_dirs(revision)
-        persist_revision(context.entry.id, raw)
-        if rev_missing:
-            created.append((revision, sha))
         author = entry["author"]
         doc = dict(
             doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
@@ -4280,7 +4862,7 @@ def sync_feedback_export(context, store, topic_id=None, *, force=False):
             _apply_one(
                 ctx,
                 change,
-                command="discuss feedback-export",
+                command=_audit_name("discuss feedback-export"),
                 authorization=None,
                 no_quiet=True,
             )
@@ -4957,7 +5539,7 @@ def remove_legacy_topic_exports(context, store):
         return []
     ctx = WriteContext.for_project(context)
     removed = delete_paths(
-        ctx, [path for path, _ in found], command="discuss export-cleanup"
+        ctx, [path for path, _ in found], command=_audit_name("discuss export-cleanup")
     )
     with store.transaction():
         for _path, key in found:
@@ -4991,7 +5573,7 @@ def _sync_owned(context, store, target, data, key, kind, *, force=False):
             _apply_one(
                 ctx,
                 change,
-                command=f"discuss {kind}",
+                command=_audit_name(f"discuss {kind}"),
                 authorization=None,
                 no_quiet=True,
             )
@@ -5059,13 +5641,22 @@ def sync_records_export(context, store, *, force=False):
     topic folder; files older versions generated there are removed
     (`remove_legacy_topic_exports`). Returns warnings for files that could not
     be written.
+
+    Once the project is adopted, the records those files hold are the archive
+    (3.15): `ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` and
+    `main-decisions.jsonl` stop being regenerated, so a new topic or record
+    never rewrites them (5.6). The feedback, glossary and diagram exports stay
+    live.
     """
     from expnote.research import discuss_records as records
 
     root = document_dir(context.resolved, context.profile, "discuss")
     warnings = []
     outputs = []
-    if store.rows("discussion_topics") or store.rows("roadmap_subjects"):
+    adopted = methodology_adopted(store)
+    if not adopted and (
+        store.rows("discussion_topics") or store.rows("roadmap_subjects")
+    ):
         outputs += [
             (
                 root / "_expnote" / "ROADMAP.md",
@@ -5126,14 +5717,15 @@ def sync_records_export(context, store, *, force=False):
                 "rulings-export",
             )
         )
-        outputs.append(
-            (
-                root / "_expnote" / "main-decisions.jsonl",
-                lambda: _main_decisions_backup(store),
-                "main_decisions_export_sha256",
-                "main-decisions-export",
+        if not adopted:
+            outputs.append(
+                (
+                    root / "_expnote" / "main-decisions.jsonl",
+                    lambda: _main_decisions_backup(store),
+                    "main_decisions_export_sha256",
+                    "main-decisions-export",
+                )
             )
-        )
     for target, build, key, kind in outputs:
         try:
             _sync_owned(context, store, target, build(), key, kind, force=force)
@@ -5317,6 +5909,13 @@ def _vault_safe(text):
     return text.replace("@discuss/", "")
 
 
+def methodology_adopted(store):
+    """Whether the project is adopted into the new model (10.3)."""
+    from expnote.research import methodology_adopt as adopt
+
+    return adopt.adopted(store)
+
+
 def promote_plan(context, store, topic, round_no):
     """What `discuss promote` copies into the vault for a closed round."""
     from expnote.research import discuss_records as records
@@ -5397,16 +5996,39 @@ def promote_plan(context, store, topic, round_no):
                     f"{today}",
                 )
                 + _vault_safe(
-                    revision_text(context.entry.id, summary["current_sha256"])
+                    doc_text(store, summary["current_sha256"], context.entry.id)
                 )
             ).encode("utf-8"),
         )
     ]
-    record_builders = {
-        "ROADMAP.md": lambda: roadmap_bytes(context, store),
-        "CONSENSUS.md": lambda: records.consensus_markdown(context, store, None),
-        "DECISIONS.md": lambda: records.decisions_markdown(store, None),
-    }
+    record_builders = (
+        {}
+        if methodology_adopted(store)
+        else {
+            "ROADMAP.md": lambda: roadmap_bytes(context, store),
+            "CONSENSUS.md": lambda: records.consensus_markdown(context, store, None),
+            "DECISIONS.md": lambda: records.decisions_markdown(store, None),
+        }
+    )
+    if methodology_adopted(store):
+        # 11.4: from C11 the methodology store itself is promoted, rendered
+        # the same way the export bundle renders it.
+        from expnote.research import methodology_export
+
+        copies.append(
+            dict(
+                target=target_dir / "METHODOLOGY.md",
+                source="METHODOLOGY.md",
+                data=(
+                    header(
+                        "METHODOLOGY.md",
+                        "rendered from the methodology store; "
+                        f"generated {today}",
+                    )
+                    + _vault_safe(methodology_export.render_methodology(store))
+                ).encode("utf-8"),
+            )
+        )
     for name, build in record_builders.items():
         copies.append(
             dict(

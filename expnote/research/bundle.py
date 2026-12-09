@@ -47,6 +47,7 @@ SECTIONS = (
     "findings",
     "links",
 )
+ALL_SECTIONS = (*SECTIONS, "methodology")
 DEFAULT_MAX_BYTES = 65536
 ENVELOPE_OVERHEAD = 600
 # Types that are plan entities (or bookkeeping) and so never "related" material.
@@ -68,14 +69,14 @@ def parse_sections(value: str | None, flag: str = "--sections") -> list[str] | N
     if not value:
         return None
     names = [part.strip() for part in value.split(",") if part.strip()]
-    unknown = [n for n in names if n not in SECTIONS]
+    unknown = [n for n in names if n not in ALL_SECTIONS]
     if unknown:
         raise ResearchError(
             "USAGE_BAD_SECTIONS",
-            f"{flag}: unknown section(s) {unknown}; choose from {list(SECTIONS)}",
+            f"{flag}: unknown section(s) {unknown}; choose from {list(ALL_SECTIONS)}",
             exit_code=2,
         )
-    return [s for s in SECTIONS if s in names]
+    return [s for s in ALL_SECTIONS if s in names]
 
 
 def _note_entry(view: ProjectView, note: Note, via: str) -> dict:
@@ -215,7 +216,7 @@ def build_bundle(
     """(data with the requested sections in canonical order, warnings)."""
     snap = view.snapshot
     decision_scope = validate_scope(decision_scope, snap.separated_decisions)
-    wanted = set(sections or SECTIONS)
+    wanted = set(sections or ALL_SECTIONS)
     plan = find_plan(view, plan_id)
     members = plan_members(view, plan)
     earlier_stems = earlier_cycle_stems(plan)
@@ -367,7 +368,14 @@ def build_bundle(
         }
     if "links" in wanted:
         data["links"] = _links_section(view, plan, members) if depth >= 2 else None
-    return {name: data[name] for name in SECTIONS if name in data}, warnings
+    if "methodology" in wanted:
+        from expnote.research.methodology_plan import plan_methodology, read_plan_store
+
+        with read_plan_store(view.project_id) as conn:
+            methodology = plan_methodology(conn, plan_id) if conn is not None else None
+        if methodology is not None:
+            data["methodology"] = methodology
+    return {name: data[name] for name in ALL_SECTIONS if name in data}, warnings
 
 
 def _links_section(view: ProjectView, plan: Note, members: list[Note]) -> dict:

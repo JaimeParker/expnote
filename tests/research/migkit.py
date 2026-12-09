@@ -1,5 +1,5 @@
 # ruff: noqa: E501  (Chinese table rows)
-"""A synthetic legacy Off2On mini-vault with every shape the P4 migration handles."""
+"""A synthetic legacy Toy mini-vault with every shape the P4 migration handles."""
 
 from __future__ import annotations
 

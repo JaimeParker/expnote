@@ -33,3 +33,38 @@ export function writeHash(hash, { push = false } = {}) {
     window.location.hash = hash;
   }
 }
+
+// The hashes of the discussion pages before the methodology pages (spec 6.1), and the
+// new hash each one is shown at: `discussions` is the methodology page, `discuss/<topic>`
+// its topic page (`tab` dropped), `discuss-doc/<DOC>` its document page; a document link
+// that named a decision (`dq`) opens that record, and a `#ANN-n` fragment (the old link to
+// an annotation) opens the annotation's record page. Null for any other hash.
+export function redirectHash(hash) {
+  if (!hash || !hash.startsWith("#/")) return null;
+  const cut = hash.indexOf("#", 1);
+  const fragment = cut < 0 ? "" : hash.slice(cut + 1);
+  const { parts, params } = parseHash(cut < 0 ? hash : hash.slice(0, cut));
+  if (parts[0] !== "p" || !parts[1]) return null;
+  const enc = encodeURIComponent;
+  const base = `#/p/${enc(parts[1])}`;
+  const kind = parts[2];
+  const id = parts.slice(3).join("/");
+  const query = () => {
+    const text = params.toString();
+    return text ? `?${text}` : "";
+  };
+  if (kind === "discussions" || (kind === "discuss" && !id)) return `${base}/methodology`;
+  const annotation = /^[A-Za-z][A-Za-z0-9_-]*-\d+$/.test(fragment) ? fragment : null;
+  if (annotation && (kind === "discuss" || kind === "discuss-doc") && id) return `${base}/m/${enc(annotation)}`;
+  if (kind === "discuss") {
+    params.delete("tab");
+    return `${base}/methodology/topic/${enc(id)}${query()}`;
+  }
+  if (kind === "discuss-doc") {
+    if (!id) return `${base}/methodology`;
+    const dq = params.get("dq");
+    if (dq) return `${base}/m/${enc(dq)}`;
+    return `${base}/methodology/doc/${enc(id)}${query()}`;
+  }
+  return null;
+}

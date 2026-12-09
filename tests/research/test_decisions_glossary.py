@@ -43,13 +43,18 @@ def _topic(client):
     return client.get(f"{P}/topics/toy").json()["data"]
 
 
+def _card(term):
+    """What a term's card on the topic page showed (`shown`)."""
+    return {k: term[k] for k in ("version", "status", "term", "definition")}
+
+
 # ---------------------------------------------------------------- migration
 
 
 def test_v11_store_migrates_keeping_decisions(tmp_path):
     imported(tmp_path)
     dq = _decide(tmp_path, link="11 §1")
-    path = store_path("off2on")
+    path = store_path("mockid")
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE glossary_terms")
         conn.execute("DROP TABLE glossary_cursors")
@@ -60,8 +65,8 @@ def test_v11_store_migrates_keeping_decisions(tmp_path):
         conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
         conn.row_factory = sqlite3.Row
         old = [dict(r) for r in conn.execute("SELECT * FROM user_decisions")]
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         assert store.migrated
         rows = store.rows("user_decisions")
         assert [{k: r[k] for k in old[0]} for r in rows] == old
@@ -290,7 +295,7 @@ def test_uniqueness_is_per_scope_and_case_insensitive(tmp_path):
         ("project", "retry budget"),
         ("topic", "Retry Budget"),
     }
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute(
                 "INSERT INTO glossary_terms(number,id,topic_id,term,term_key,"
@@ -320,25 +325,30 @@ def test_user_agrees_edits_rejects_and_retires_in_the_web_ui(tmp_path):
         return client.post(f"{P}/glossary/{ident}/{action}", headers=headers, json=body)
 
     line, warm, cold = terms["cache line"], terms["warm cache"], terms["cold start"]
-    assert post(line["id"], "agree").status_code >= 400  # no expectedVersion
-    stale = post(line["id"], "agree", expectedVersion=line["version"] + 1)
-    assert stale.status_code >= 400 and stale.json()["error"]["code"] == "CONFLICT"
-    ok = post(line["id"], "agree", expectedVersion=line["version"])
+
+    # Every act sends what the card showed (a page click, the user's).
+    missing = post(line["id"], "agree", expectedVersion=line["version"])
+    assert missing.status_code == 422
+    assert missing.json()["error"]["code"] == "PAGE_SHOWN_REQUIRED"
+    stale = post(line["id"], "agree", shown={**_card(line), "version": 99})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "PAGE_STALE"
+    ok = post(line["id"], "agree", shown=_card(line))
     assert ok.status_code == 200, ok.text
     assert ok.json()["data"]["term"]["agreedBy"] == "user"
     edited = post(
         warm["id"],
         "agree",
-        expectedVersion=warm["version"],
+        shown=_card(warm),
         term="primed cache",
         definition="A cache filled before traffic arrives.",
         aliases=["warm cache", "hot cache"],
     ).json()["data"]["term"]
     assert edited["term"] == "primed cache"
     assert edited["aliases"] == ["warm cache", "hot cache"]
-    refused = post(cold["id"], "retire", expectedVersion=cold["version"])
+
+    refused = post(cold["id"], "retire", shown=_card(cold))
     assert refused.status_code >= 400
-    rejected = post(cold["id"], "reject", expectedVersion=cold["version"])
+    rejected = post(cold["id"], "reject", shown=_card(cold))
     assert rejected.json()["data"]["term"]["status"] == "retired"
     assert rejected.json()["data"]["term"]["retiredReason"] == "rejected by the user"
     # Agents see the user's actions through the read cursor.
@@ -351,7 +361,7 @@ def test_user_agrees_edits_rejects_and_retires_in_the_web_ui(tmp_path):
     assert command("read")["data"]["glossaryChanges"] == []
     # Retire an agreed term; a stale page is refused.
     current = _terms()[line["id"]]
-    retired = post(line["id"], "retire", expectedVersion=current["version"])
+    retired = post(line["id"], "retire", shown=_card(current))
     assert retired.json()["data"]["term"]["status"] == "retired"
     assert command("read")["data"]["glossaryChanges"][0]["id"] == line["id"]
     md = (topic_root("toy").parent / "_expnote/GLOSSARY.md").read_text()
@@ -433,7 +443,7 @@ def test_a_topic_term_refines_a_project_term(tmp_path):
         client.post(
             f"{P}/glossary/{t['id']}/agree",
             headers=headers,
-            json={"expectedVersion": t["version"]},
+            json={"shown": _card(t)},
         )
     items = {t["level"]: t for t in command("read")["data"]["glossary"]}
     assert items["topic"]["refines"] == items["project"]["id"]
@@ -496,7 +506,7 @@ def test_pages_list_decisions_and_show_them_in_the_document(tmp_path):
     client.post(
         f"{P}/glossary/{first['id']}/agree",
         headers=headers,
-        json={"expectedVersion": first["version"]},
+        json={"shown": _card(first)},
     )
     alpha = _docs(client)["11_alpha.md"]["doc_id"]
     payload = {

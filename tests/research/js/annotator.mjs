@@ -44,12 +44,12 @@ const docs=['summary','report','note'].map((doc_kind,i)=>({seq:i+1,doc_kind,doc_
 const round={title:'Review',status:'open',docs,annotations:[{id:'ANN-0001',kind:'agent_question',status:'open',doc_id:'doc-1',version_seq:1,body:'Full question?',anchor:{exact:'Quote'}}],approvals:[{approved_by:'user',created_at:'today',summary:'Approved'}],linked_decisions:[['methodology',1]]};
 const ctx={project:'test',arg:'round',kind:'round',params:new URLSearchParams(),api:async()=>({data:round})};
 const view=(await discussionsPage(ctx)).node;
-assert.equal(view.byClass('discuss-summary-card').length,1);
-assert.equal(view.byClass('discuss-reports-table').length,1);
-assert.equal(view.byClass('discuss-note-card').length,1);
-assert.equal(view.byTag('ol').length>=1,true);
-assert.match(view.textContent,/Full question\?/);
-assert.match(view.textContent,/Approved/);
+// The topic page lists every document by seq; agent questions and round approvals are
+// no longer shown (spec 15 A10).
+const listed=view.byClass('discuss-docs-table')[0];
+assert.deepEqual(docs.map(d=>listed.textContent.includes(d.title)),[true,true,true]);
+assert.doesNotMatch(view.textContent,/Full question\?/);
+assert.doesNotMatch(view.textContent,/Approved/);
 assert.doesNotMatch(toHtml(view),/\[object (?:Object|HTMLElement)\]/);
 const listing=(await discussionsPage({...ctx,kind:'list',api:async()=>({data:{rounds:[{round_id:'round',title:'Review',status:'open',doc_count:3,draft_count:1,latest_summary_version:2,open_annotation_count:1,unanswered_agent_questions:1}]}})})).node;
 assert.equal(listing.byTag('table').length,1);
@@ -112,65 +112,24 @@ for(const rendered of [directVersion,cards,document.body]){
 }
 const topicData={...round,decisions:[{id:'DQ-0001',round:1,carried:true,topic:'round',status:'open',question:'Pick one?',version:1,options:[{label:'Alpha',description:'first',recommended:true},{label:'Beta',description:'second',recommended:false}]},{id:'DQ-0002',round:1,topic:'round',status:'answered',question:'Done?',options:[],answer:{option:'Yes',text:null,review:'relayed-unreviewed'}}],map:{nodes:[{node_id:'M1',kind:'claim',statement:'Map claim',status:'open',main_line:true,evidence:[{seq:1,section:'Proof'}]}],edges:[]},roadmap:{subjects:[{id:'L1',title:'Definitions',nodes:['R1']}],nodes:[{key:'R1',date:'2026-11-20',status:'settled',statement:'Defined'}]},unconfirmed:[{id:'ANN-22',target:'ANN-22',body:'Recorded words',queueKind:'relayed-words'}],rulings:[{id:'D-002',number:2,decided:'Current',category:'constraint',level:'project',review:'relayed-unreviewed',basisQuote:'user words',predecessors:[{id:'D-001',number:1,decided:'Old'}]}],open_feedback:[{id:'ANN-23',doc_id:'doc-0',version_seq:1,status:'open',body:'Carried',carried_from_version:1}],rounds:[{round_no:1,mode:'documents',status:'closed',docs,replies:[{body:'Answer',refs:['D-002','01 §Section']}],rulings:[]}]};
 const topicView=(await discussionsPage({...ctx,api:async()=>({data:topicData})})).node;
-for(const title of ['Confirm what was recorded as your words','Current Rulings','Open Feedback','Rounds Timeline','Find Box','Comment on the topic','carried from v1','replaces D-001','Undecided','Alpha (Recommended)','Beta','carried from round 1','agent 转述 · 待你审阅','project-wide','拒绝 (Reject)','Roadmap · 按主题与时间','Definitions','2026-11-20'])assert.ok(topicView.textContent.includes(title),title);
+for(const title of ['Rulings (old model)','Rounds · 轮次','Find in topic','Undecided','Alpha (Recommended)','Beta','carried from round 1','agent 转述 · 待你审阅','project-wide'])assert.ok(topicView.textContent.includes(title),title);
+// Taken away (spec 15 A10): the confirm queue, feedback, the comment form, the map and roadmap.
+for(const title of ['Confirm what was recorded as your words','Open Feedback','Comment on the topic','carried from v1','拒绝 (Reject)','Roadmap · 按主题与时间','Map claim'])assert.ok(!topicView.textContent.includes(title),title);
 assert.ok(!topicView.textContent.includes('Beta (Recommended)'));
 const optionButtons=topicView.byTag('button').filter(b=>b.getAttribute('data-option'));
 assert.deepEqual(optionButtons.map(b=>b.getAttribute('data-option')),['Alpha','Beta']);
 assert.ok(topicView.byTag('details').length>=2);
-assert.ok(topicView.byClass('reply-refs')[0].byTag('a').length===2);
 assert.doesNotMatch(toHtml(topicView),/style=|\[object (?:Object|HTMLElement)\]/);
 const {replyRefs}=await import('/research/annotator.js');
 const refsNode=replyRefs({refs_json:'["D-002","01 §Section"]'},'test',[{doc_id:'doc-1',seq:1}]);
-assert.match(toHtml(refsNode),/discuss-doc\/doc-1\?section=Section/);
+assert.match(toHtml(refsNode),/methodology\/doc\/doc-1\?section=Section/);
 assert.match(toHtml(refsNode),/decision\/2/);
 assert.doesNotMatch(toHtml(refsNode),/style=|\[object HTMLElement\]/);
 
-// Step 2: Segmented workbench tabs, Trailing Side-Peek, and annotation filter pills.
-const tabBtns=topicView.byClass('discuss-tabs')[0].byTag('button');
-assert.equal(tabBtns.length,4);
-const panels=topicView.byClass('discuss-tab-panel');
-assert.equal(panels.find(p=>p.getAttribute('data-tab')==='overview').hidden,false);
-assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,true);
-tabBtns.find(b=>b.getAttribute('data-tab-btn')==='map').dispatch('click');
-assert.equal(panels.find(p=>p.getAttribute('data-tab')==='map').hidden,false);
-assert.equal(panels.find(p=>p.getAttribute('data-tab')==='overview').hidden,true);
-topicView.isConnected=true;
-const peek=topicView.byClass('discuss-peek')[0];
-assert.equal(peek.hidden,true);
-topicView.byClass('reply-refs')[0].byTag('a')[0].dispatch('click');
-await new Promise(resolve=>setTimeout(resolve,0));
-assert.equal(peek.hidden,false);
-peek.byTag('button').find(b=>b.getAttribute('aria-label')==='Close preview').dispatch('click');
-assert.equal(peek.hidden,true);
-
-// Fullscreen survives map writes; Escape closes Side-Peek before exiting it.
-let mapView=topicView.byClass('map-view')[0];
-mapView.byClass('map-fullscreen-btn')[0].dispatch('click');
-assert.equal(mapView.isFullscreen(),true);
-mapView.byClass('map-node')[0].dispatch('click');
-const previousFetch=globalThis.fetch;
-globalThis.fetch=async()=>({ok:true,json:async()=>({})});
-const comment=mapView.byClass('map-detail')[0].byTag('form')[0];
-comment.byTag('textarea')[0].value='Map note';
-comment.dispatch('submit');
-await new Promise(resolve=>setTimeout(resolve,0));
-globalThis.fetch=previousFetch;
-mapView=topicView.byClass('map-view')[0];
-assert.equal(mapView.isFullscreen(),true);
-assert.equal(mapView.byClass('map-fullscreen-btn')[0].getAttribute('aria-pressed'),'true');
-mapView.byClass('map-node')[0].dispatch('click');
-mapView.byClass('map-evidence-chip')[0].dispatch('click');
-await new Promise(resolve=>setTimeout(resolve,0));
-const mapPeek=topicView.byClass('discuss-peek')[0];
-assert.equal(mapPeek.hidden,false);
-dom.fireKeyDown({key:'Escape'});
-assert.equal(mapPeek.hidden,true);
-assert.equal(mapView.isFullscreen(),true);
-dom.fireKeyDown({key:'Escape'});
-assert.equal(mapView.isFullscreen(),false);
-mapView.setFullscreen(true);
-topicView.byClass('discuss-tabs')[0].byTag('button').find(b=>b.getAttribute('data-tab-btn')==='overview').dispatch('click');
-assert.equal(mapView.isFullscreen(),false);
+// The topic page is one column: no tabs, no side preview, no hand-made map (spec 6.3).
+assert.equal(topicView.byClass('discuss-tabs').length,0);
+assert.equal(topicView.byClass('discuss-peek').length,0);
+assert.equal(topicView.byClass('map-view').length,0);
 const annFilters=cards.byClass('annotation-filters')[0].byTag('button');
 assert.equal(annFilters.length,4);
 annFilters[3].dispatch('click'); // direct edits only

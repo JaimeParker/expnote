@@ -208,12 +208,8 @@ const discussionSource = await readFile(
   new URL('../../../expnote/research/static/discussions.js', import.meta.url),
   'utf8',
 );
-const tabChange = discussionSource.indexOf("if (next !== 'map')");
-assert.ok(tabChange >= 0);
-assert.ok(discussionSource.indexOf('mapFullscreenControl?.setFullscreen(false)', tabChange)
-  < discussionSource.indexOf('mermaidFullscreenControl?.setFullscreen(false)', tabChange));
-const escape = discussionSource.indexOf("if (e.key === 'Escape')");
-assert.ok(discussionSource.indexOf('if (uiState.peek)', escape)
-  < discussionSource.indexOf('mapFullscreenControl?.isFullscreen()', escape));
-assert.ok(discussionSource.indexOf('mapFullscreenControl?.isFullscreen()', escape)
-  < discussionSource.indexOf('mermaidFullscreenControl?.isFullscreen()', escape));
+// The topic page has no tabs and no map; Esc leaves the diagram's full screen.
+const escape = discussionSource.indexOf("e.key !== 'Escape'");
+assert.ok(escape >= 0);
+assert.ok(discussionSource.indexOf('mermaidControl?.isFullscreen?.()', escape) > escape);
+assert.ok(discussionSource.indexOf('mermaidControl.setFullscreen(false)', escape) > escape);

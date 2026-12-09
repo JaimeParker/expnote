@@ -18,12 +18,12 @@ from expnote.research.discuss_marks import parse_marks
 from expnote.research.registry import open_project
 from expnote.research.storage_paths import document_dir
 
-P = "/api/research/projects/off2on/discussions"
+P = "/api/research/projects/mockid/discussions"
 AUTHOR = "> - Model: m\n> - Dispatcher: main\n> - Date: 2026-12-03\n> - Status: done\n"
 
 
 def topic_root(topic):
-    context = open_project("off2on")
+    context = open_project("mockid")
     return document_dir(context.resolved, context.profile, "discuss") / topic
 
 
@@ -62,6 +62,46 @@ def imported(tmp_path, topic="toy"):
     src = make_source(tmp_path)
     command("import", str(src), "--topic", topic, "--apply")
     return src
+
+
+def doc_at(suffix):
+    with AnnotationStore.open_for_preview("mockid") as store:
+        return next(
+            d["doc_id"]
+            for d in store.rows("discussion_docs")
+            if d["file_key"].endswith(suffix)
+        )
+
+
+def import_comments(doc_id, path, code=0):
+    """The user's `by user:` comments typed into a copy of a document."""
+    return command(
+        "doc", "import-comments", doc_id, "--from", str(path), "--agent", "m",
+        "--apply", code=code,
+    )  # fmt: skip
+
+
+def assumed_item(suffix, body):
+    """An unmarked direct-edit item (`assumed`), as an older store may hold;
+    no expnote command makes one."""
+    from expnote.research.workflow import digest
+
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        doc = next(
+            d
+            for d in store.rows("discussion_docs")
+            if d["file_key"].endswith(suffix)
+        )
+        store.ingest(
+            doc["doc_id"],
+            base_sha=doc["current_sha256"],
+            edited_sha=digest(body.encode()),
+            hunk_no=0,
+            body=body,
+            anchor={},
+            base_seq=doc["current_version_seq"],
+            edited_seq=doc["current_version_seq"],
+        )
 
 
 def web(tmp_path=None):
@@ -188,7 +228,7 @@ def test_every_marker_line_becomes_one_item(tmp_path):
             for p in src.rglob("*.md")
         )
         command("import", str(src), "--topic", f"guard{index}", "--apply")
-        with AnnotationStore.open("off2on") as store:
+        with AnnotationStore.open("mockid") as store:
             got = [
                 a for a in store.rows("annotations") if a["topic_id"] == f"guard{index}"
             ]
@@ -217,27 +257,31 @@ def test_bare_marker_comment_import_and_edit(tmp_path):
     assert [(a["attribution"], a["body"]) for a in items] == [("marked", body)]
     assert items[0]["anchor"]["lineStart"] == 12
     assert items[0]["anchor"]["about"]["excerpt"] == "Para A."
-    # The same comment typed into a published document.
+    # The same comment typed into a copy of a published document.
     command("ack", "--upto", "999", "--apply")
     root = topic_root("t")
     write(root / "reports/11_b.md", base + "### Next\n\nAgent text.\n")
     command("publish", str(root / "reports/11_b.md"), "--apply")
-    path = root / "reports/11_b.md"
-    path.write_text(base + comment + "\n### Next\n\nAgent text.\n")
+    path = write(tmp_path / "b.md", base + comment + "\n### Next\n\nAgent text.\n")
+    import_comments(doc_at("11_b.md"), path)
     new = [
         a
         for a in command("read")["data"]["items"]
         if a["doc"]["path"].endswith("11_b.md")
     ]
     assert [(a["attribution"], a["body"]) for a in new] == [("marked", body)]
-    assert new[0]["anchor"]["lineStart"] == 12
-    # Variant: text after the marker, then a plain paragraph: still one item.
+    # Anchored to the current version, at the block the comment follows.
+    assert new[0]["anchor"]["lineStart"] == 10
+    assert new[0]["anchor"]["about"]["excerpt"] == "Para A."
+    # Variant: text after the marker, then a plain paragraph: still one item;
+    # the comment imported before is not imported again.
     command("ack", "--upto", "999", "--apply")
     path.write_text(
         path.read_text().replace(
             "Agent text.\n", "Agent text.\n\nby user: why:\n\nplain paragraph.\n"
         )
     )
+    import_comments(doc_at("11_b.md"), path)
     new = command("read")["data"]["items"]
     assert [(a["attribution"], a["body"]) for a in new] == [
         ("marked", "why:\n\nplain paragraph.")
@@ -247,14 +291,15 @@ def test_bare_marker_comment_import_and_edit(tmp_path):
 def test_table_row_marker_edit_has_no_spurious_edit(tmp_path):
     """D2: trailing | stripped; no assumed edit for the rest of the row."""
     registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
-    root = topic_root("t")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
+    root = topic_root("20261207_t")
     text = "# A\n\n" + AUTHOR + "\n| a | b |\n|---|---|\n| 1 | 2 |\n"
     write(root / "reports/10_a.md", text)
     command("publish", str(root / "reports/10_a.md"), "--apply")
-    (root / "reports/10_a.md").write_text(
-        text.replace("| 1 | 2 |", "| 1 | 2 by user: question |")
+    copy = write(
+        tmp_path / "a.md", text.replace("| 1 | 2 |", "| 1 | 2 by user: question |")
     )
+    import_comments(doc_at("10_a.md"), copy)
     items = command("read")["data"]["items"]
     assert [(a["kind"], a["attribution"], a["body"]) for a in items] == [
         ("comment", "marked", "question")
@@ -266,7 +311,7 @@ def test_table_row_marker_edit_has_no_spurious_edit(tmp_path):
 
 def test_subsequence_import_publish_order(tmp_path):
     imported(tmp_path)
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         docs = sorted(
             store.rows("discussion_docs"), key=lambda d: (d["seq"], d["sub_seq"])
         )
@@ -396,9 +441,12 @@ def test_find_rulings_rounds_decisions(tmp_path):
 
 def test_single_topic_inference_and_round_list(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "solo", "--title", "Solo", "--apply")
+    command("topic", "new", "20261207_solo", "--title", "Solo", "--apply")
     command("round", "open", "--note", "first question", "--apply")
-    command("round", "close", "--quote", "ok, this round is done", "--apply")
+    command(
+        "round", "close", "--quote", "ok, this round is done", "--agent", "m",
+        "--apply",
+    )  # fmt: skip
     # No open round and one topic: the topic is inferred.
     command("find", "anything")
     ann = command("relay", "--quote", "next point", "--apply")["data"]["annotation"]
@@ -445,7 +493,7 @@ def test_errors_name_items_and_remediation(tmp_path):
 
 def test_mainline_natural_sort_and_classes(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     respond_fixture(
         tmp_path,
         {
@@ -456,9 +504,9 @@ def test_mainline_natural_sort_and_classes(tmp_path):
         },
     )
     # The topic's map is a section of the root's ROADMAP.md (no MAINLINE.md).
-    assert not (topic_root("topic") / "_expnote").exists()
-    text = (topic_root("topic").parent / "_expnote/ROADMAP.md").read_text()
-    text = text.split("## Topic maps")[1].split("### topic")[1]
+    assert not (topic_root("20261207_topic") / "_expnote").exists()
+    text = (topic_root("20261207_topic").parent / "_expnote/ROADMAP.md").read_text()
+    text = text.split("## Topic maps")[1].split("### 20261207_topic")[1]
     table = re.findall(r"^\| (N\d+) \|", text, re.M)
     assert table.index("N2") < table.index("N10")
     mermaid = text.split("```mermaid\n")[1].split("```")[0]
@@ -474,7 +522,7 @@ def test_banner_count_matches_carried(tmp_path):
     imported(tmp_path)
     client, headers = web()
     root = topic_root("toy")
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         doc = next(
             d
             for d in store.rows("discussion_docs")
@@ -482,8 +530,8 @@ def test_banner_count_matches_carried(tmp_path):
         )
     path = root / "18_summary.md"
     original = path.read_text()
-    path.write_text(original + "\nby user: is this the last step?\n")
-    command("read")
+    copy = write(tmp_path / "c18.md", original + "\nby user: is this the last step?\n")
+    import_comments(doc["doc_id"], copy)
     command("ack", "--upto", "999", "--apply")
     new = write(tmp_path / "n18.md", original + "\nv2\n")
     command("publish", str(root / "18_summary.md"), "--from", str(new), "--apply")
@@ -516,7 +564,7 @@ def test_export_roundtrip_has_no_extra_files(tmp_path):
 # ---------------------------------------------------------------- A(ii), A(iii)
 
 
-def test_ingest_marked_and_assumed(tmp_path):
+def test_import_comments_takes_marked_only(tmp_path):
     imported(tmp_path)
     command("ack", "--upto", "999", "--apply")
     path = topic_root("toy") / "18_summary.md"
@@ -526,17 +574,21 @@ def test_ingest_marked_and_assumed(tmp_path):
         "# Summary two\n", "# Summary two\nAn unmarked sentence the user typed.\n"
     )
     text += "\nby user: points:\n\n- p1\n- p2\n"
+    copy = write(tmp_path / "18.md", text)
+    # A file changed on disk is not read.
     path.write_text(text)
+    assert command("read")["data"]["items"] == []
+    out = import_comments(doc_at("18_summary.md"), copy)
+    assert out["data"]["ignoredChanges"] == 1
+    assert "UNMARKED_CHANGES_IGNORED" in [w["code"] for w in out["warnings"]]
     data = command("read")["data"]
     items = {a["body"]: a for a in data["items"]}
-    assert items["why ok?"]["attribution"] == "marked"
-    assert items["why ok?"]["anchor"]["insertAt"]["line"] == 11
-    assert items["points:\n\n- p1\n- p2"]["attribution"] == "marked"
-    assumed = [a for a in data["items"] if a["attribution"] == "assumed"]
-    assert [a["body"] for a in assumed] == ["An unmarked sentence the user typed."]
-    assert not assumed[0]["body"].startswith("\n")
+    assert set(items) == {"why ok?", "points:\n\n- p1\n- p2"}
+    assert {a["attribution"] for a in items.values()} == {"marked"}
+    assert items["why ok?"]["anchor"]["about"]["excerpt"] == "Ok."
     feedback = (topic_root("toy").parent / "_expnote/FEEDBACK.md").read_text()
-    assert "attribution: assumed" in feedback and "attribution: marked" in feedback
+    assert "attribution: marked" in feedback
+    assert "attribution: assumed" not in feedback
 
 
 def test_publish_append_correction_note(tmp_path):
@@ -546,16 +598,19 @@ def test_publish_append_correction_note(tmp_path):
     before = path.read_text()
     note = write(tmp_path / "note.md", "> Correction (2026-12-03): the text means y.\n")
     command("publish", str(path), "--append", str(note), "--apply")
-    after = path.read_text()
-    assert after.startswith(before.rstrip("\n")) and after.endswith("means y.\n")
-    assert command("read")["meta"]["ingested"] == []
-    with AnnotationStore.open("off2on") as store:
+    assert path.read_text() == before  # the new version is stored, not written
+    assert "ingested" not in command("read")["meta"]
+    with AnnotationStore.open("mockid") as store:
         doc = next(
             d
             for d in store.rows("discussion_docs")
             if d["file_key"].endswith("11_alpha.md")
         )
         assert doc["current_version_seq"] == 2
+        from expnote.research.discussions import doc_text
+
+        after = doc_text(store, doc["current_sha256"], "mockid")
+    assert after.startswith(before.rstrip("\n")) and after.endswith("means y.\n")
 
 
 # ---------------------------------------------------------------- decision 1
@@ -601,7 +656,7 @@ def test_relayed_ruling_review_states(tmp_path):
         json={"target": target, "state": "confirmed"},
     )
     assert response.status_code == 200, response.text
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         row = decisions.get(ruling["number"])
         assert row["confirmed_by"] == "user"
         assert row["authorization"].endswith("never overwrite an archived response")
@@ -636,7 +691,7 @@ def test_reject_withdraws_ruling(tmp_path):
 
 def test_consensus_record(tmp_path):
     imported(tmp_path)
-    command("topic", "new", "other", "--title", "Other", "--apply")
+    command("topic", "new", "20261207_other", "--title", "Other", "--apply")
     command(
         "ruling",
         "add",
@@ -654,7 +709,7 @@ def test_consensus_record(tmp_path):
         "project",
         "--apply",
     )
-    other = command("rulings", "--topic", "other")["data"]["items"]
+    other = command("rulings", "--topic", "20261207_other")["data"]["items"]
     assert [r["title"] for r in other] == ["Archive constraint"]
     assert other[0]["level"] == "project" and other[0]["category"] == "constraint"
     project = command("rulings", "--project-wide")["data"]["items"]
@@ -665,7 +720,7 @@ def test_consensus_record(tmp_path):
     assert "## History (superseded, corrected and withdrawn)" in text
     # One set of generated files, in the root: none inside a topic folder.
     assert text.count("#### ") and text.count("Archive constraint") == 1
-    assert not (topic_root("other") / "_expnote").exists()
+    assert not (topic_root("20261207_other") / "_expnote").exists()
     assert not (topic_root("toy") / "_expnote").exists()
 
 
@@ -674,8 +729,8 @@ def test_consensus_record(tmp_path):
 
 def test_round_close_requires_user_words(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
-    error = command("round", "close", "--apply", code=5)["error"]
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
+    error = command("round", "close", "--apply", code=7)["error"]
     assert error["code"] == "USER_WORDS_REQUIRED"
     respond_fixture(
         tmp_path,
@@ -706,7 +761,9 @@ def test_round_close_requires_user_words(tmp_path):
     # The user closes a round in the Web UI without any quote.
     command("round", "open", "--apply")
     response = client.post(
-        f"{P}/topics/t/rounds/close", headers=headers, json={"note": "done"}
+        f"{P}/topics/20261207_t/rounds/close",
+        headers=headers,
+        json={"round": 2, "note": "done"},
     )
     assert response.status_code == 200, response.text
     rounds = command("round", "list")["data"]["items"]
@@ -1130,7 +1187,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     )
 
     registered_vault(tmp_path)
-    path = store_path("off2on")
+    path = store_path("mockid")
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA_SQL.removesuffix(MAP_SCHEMA_SQL))
@@ -1141,7 +1198,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 10 and "annotations.sqlite.v2.bak" in notices[0]["message"]
+    assert len(notices) == 12 and "annotations.sqlite.v2.bak" in notices[0]["message"]
     assert path.with_name("annotations.sqlite.v2.bak").is_file()
     assert path.with_name("annotations.sqlite.v3.bak").is_file()
     assert path.with_name("annotations.sqlite.v4.bak").is_file()
@@ -1152,8 +1209,10 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     assert path.with_name("annotations.sqlite.v9.bak").is_file()
     assert path.with_name("annotations.sqlite.v10.bak").is_file()
     assert path.with_name("annotations.sqlite.v11.bak").is_file()
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    assert path.with_name("annotations.sqlite.v12.bak").is_file()
+    assert path.with_name("annotations.sqlite.v13.bak").is_file()
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         doc = store.get("discussion_docs", "DOC-0001")
         assert (doc["seq"], doc["sub_seq"]) == (17, 1)
         ann = store.get("annotations", "ANN-0001")
@@ -1191,7 +1250,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
 
 def test_terminal_round_reply_to_relayed_and_bad_yaml(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
     path = tmp_path / "terminal.yaml"
     path.write_text(
         "round:\n  mode: terminal\n  close: true\n  basis: relayed[1]\n"
@@ -1211,7 +1270,7 @@ def test_terminal_round_reply_to_relayed_and_bad_yaml(tmp_path):
 
 def test_unquoted_yaml_dates_in_roadmap(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
     path = write(
         tmp_path / "r.yaml",
         "subjects:\n  - add: {ref: a, title: Lane}\n"
@@ -1256,8 +1315,7 @@ def test_close_basis_must_be_user_authored(tmp_path):
     """D3a: an assumed or agent item cannot close a round; marked/ui/relayed can."""
     imported(tmp_path)
     command("ack", "--upto", "999", "--apply")
-    path = topic_root("toy") / "18_summary.md"
-    path.write_text(path.read_text() + "\nAn unmarked line.\n")
+    assumed_item("18_summary.md", "An unmarked line.")
     assumed = command("read")["data"]["items"][0]
     assert assumed["attribution"] == "assumed"
     error = respond_fixture(
@@ -1316,7 +1374,7 @@ def test_relayed_ruling_over_user_ruling_is_flagged_and_reject_restores(tmp_path
 def test_project_decision_is_carried_on_close(tmp_path):
     """D4."""
     registered_vault(tmp_path)
-    command("topic", "new", "t", "--title", "T", "--apply")
+    command("topic", "new", "20261207_t", "--title", "T", "--apply")
     options = [
         {"label": "A", "description": "a"},
         {"label": "B", "description": "b"},
@@ -1416,7 +1474,7 @@ def test_review_queue_contract_with_node(tmp_path):
 
 
 def _relay_state(ident):
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         confirmations = {c["target"]: c for c in store.rows("user_confirmations")}
         return store.get("annotations", ident)["confirmation"], confirmations.get(ident)
 
@@ -1674,7 +1732,7 @@ def test_usage_errors_have_no_traceback(tmp_path):
     from writekit import invoke
 
     imported(tmp_path)
-    command("topic", "new", "second", "--title", "Second", "--apply")
+    command("topic", "new", "20261207_second", "--title", "Second", "--apply")
     for args in (
         ("summary", "scaffold", "--model", "m", "--dispatcher", "d"),
         ("summary", "check", "x.md"),
@@ -1688,9 +1746,8 @@ def test_usage_errors_have_no_traceback(tmp_path):
         "discuss", "summary", "scaffold", "--model", "m", "--dispatcher", "d"
     )
     assert "USAGE_TOPIC_REQUIRED" in result.output and "try:" in result.output
-    assert command("topic", "new", "third", "--title", "T", "--apply")["command"] == (
-        "discuss topic new"
-    )
+    third = command("topic", "new", "20261207_third", "--title", "T", "--apply")
+    assert third["command"] == "discuss topic new"
 
 
 DISCUSSION_MODULES = (
@@ -1703,6 +1760,9 @@ DISCUSSION_MODULES = (
     "annotation_export.py",
     "main_decisions.py",
     "discuss_review.py",
+    "methodology_plan.py",
+    "methodology_plan_cli.py",
+    "methodology_export.py",
 )
 
 
@@ -1895,8 +1955,7 @@ def test_assumed_edit_is_no_basis_until_the_user_claims_it(tmp_path):
     """R5.2 and item 6: rulings, settle and close need user-authored words."""
     imported(tmp_path)
     command("ack", "--upto", "999", "--apply")
-    path = topic_root("toy") / "18_summary.md"
-    path.write_text(path.read_text() + "\nUse 200 steps.\n")
+    assumed_item("18_summary.md", "Use 200 steps.")
     assumed = command("read")["data"]["items"][0]
     assert assumed["attribution"] == "assumed"
     marked = next(
@@ -2146,7 +2205,7 @@ def test_a_restating_ruling_is_in_force_without_review(tmp_path):
     data = client.get(f"{P}/topics/toy").json()["data"]
     # Neither the ruling nor the relayed words it rests on are queued.
     assert data["unconfirmed"] == [] and data["unconfirmed_count"] == 0
-    home = client.get("/api/research/projects/off2on/home").json()["data"]
+    home = client.get("/api/research/projects/mockid/home").json()["data"]
     assert home["methodology"]["topics"][0]["toConfirm"] == 0
     assert command("review", "list")["data"]["items"] == []
     consensus = (topic_root("toy").parent / "_expnote/CONSENSUS.md").read_text()
@@ -2252,7 +2311,7 @@ def test_review_confirm_on_the_users_instruction(tmp_path):
     assert states[flagged["id"]]["reviewedBy"] == "agent-for-user"
     assert states[flagged["id"]]["reviewAuthorization"] == "yes, confirm both"
     # The event log tells an agent's confirmation from the user's click.
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         events = [
             e
             for e in store.rows("annotation_events")
@@ -2268,7 +2327,7 @@ def test_review_confirm_on_the_users_instruction(tmp_path):
         )
     from expnote.research.decision_store import DecisionStore
 
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         last = decisions.events(flagged["number"])[-1]
         assert (last["action"], last["actor"]) == ("review", "agent-for-user")
     # Settled items are refused.
@@ -2324,12 +2383,12 @@ def test_migration_keeps_the_old_queue(tmp_path):
     client.post(
         f"{P}/confirmations", headers=headers, json={"target": reviewed["target"]}
     )
-    path = store_path("off2on")
+    path = store_path("mockid")
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE review_flags")
         conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
-    with AnnotationStore.open("off2on") as store:
-        assert store.meta_get("schema_version") == "12"
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "14"
         flags = {r["target"]: r for r in store.rows("review_flags")}
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
     assert flags[old["target"]]["needs_review"] == 1
@@ -2373,10 +2432,10 @@ def test_reword_an_unreviewed_ruling_in_place(tmp_path):
     (previous,) = now["previousWording"]
     assert previous["decided"] == "The archive never overwrites a stored response."
     assert previous["why"] == "back to the words" and previous["actor"] == "agent"
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         event = decisions.events(ruling["number"])[-1]
         assert (event["action"], event["actor"]) == ("reword", "agent")
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert any(
             e["action"] == "reword" and e["actor"] == "agent"
             for e in store.rows("annotation_events")
@@ -2417,7 +2476,7 @@ def test_reword_is_refused_on_the_users_words_and_reviewed_rulings(tmp_path):
     # The decision store refuses a direct text change of a reviewed ruling.
     from expnote.research.decision_store import DecisionStore
 
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         with pytest.raises(sqlite3.IntegrityError):
             decisions.conn.execute(
                 "UPDATE decisions SET title='X', version=version+1 WHERE number=?",

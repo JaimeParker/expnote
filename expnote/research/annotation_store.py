@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import secrets
+import shutil
 import sqlite3
+import stat
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from expnote.db import now_iso
 from expnote.research.errors import ResearchError
+from expnote.research.methodology_names import KIND_NAMES
 from expnote.research.writeback import project_state_dir
 
 BUSY_TIMEOUT_SECONDS = 15
@@ -240,7 +245,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -878,8 +883,35 @@ def _restore_from_file(backup_path: Path, dst_conn: sqlite3.Connection) -> None:
         bak.close()
 
 
+def _decisions_committed(decisions_file: Path, tx_id: str) -> bool:
+    """Whether `decisions.sqlite` holds the commit marker `tx_id`.
+
+    Fails closed: a store that cannot be read raises, and the caller keeps the
+    recovery marker and the backup, because restoring the annotations backup
+    would undo a commit that may have landed.
+    """
+    conn = sqlite3.connect(
+        f"file:{decisions_file}?mode=ro",
+        uri=True,
+        timeout=BUSY_TIMEOUT_SECONDS,
+    )
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='last_two_store_tx'"
+        ).fetchone()
+    finally:
+        conn.close()
+    return bool(row and row[0] == tx_id)
+
+
 def recover_two_store(state_dir: Path) -> None:
-    """Resolve an interrupted two-store commit left behind by a process crash."""
+    """Resolve an interrupted two-store commit left behind by a process crash.
+
+    The pre-adopt annotations backup is restored only once reading
+    `decisions.sqlite` proves its transaction did not commit. A read that
+    fails (a lock, a transient IO error) proves nothing, so both the recovery
+    marker and the backup stay where they are and the error is raised.
+    """
     marker = state_dir / TWO_STORE_MARKER
     if not marker.is_file():
         return
@@ -898,22 +930,19 @@ def recover_two_store(state_dir: Path) -> None:
         backup_file = Path(info["backup_path"])
         decisions_file = Path(info["decisions_path"])
         committed = False
-        if tx_id and decisions_file.is_file():
-            try:
-                conn = sqlite3.connect(
-                    f"file:{decisions_file}?mode=ro",
-                    uri=True,
-                    timeout=BUSY_TIMEOUT_SECONDS,
+        if tx_id:
+            if not decisions_file.is_file():
+                raise ResearchError(
+                    "RECOVERY_UNPROVEN",
+                    "a two-store commit was interrupted and its decisions store "
+                    "is gone, so whether it committed cannot be read",
+                    exit_code=5,
+                    remediation="restore the decisions store from the backup make "
+                    "adopt wrote, then open the project again; the recovery "
+                    "marker and its backup are kept",
+                    details={"decisionsPath": str(decisions_file)},
                 )
-                try:
-                    row = conn.execute(
-                        "SELECT value FROM meta WHERE key='last_two_store_tx'"
-                    ).fetchone()
-                    committed = bool(row and row[0] == tx_id)
-                finally:
-                    conn.close()
-            except sqlite3.Error:
-                committed = False
+            committed = _decisions_committed(decisions_file, tx_id)
         if not committed and backup_file.is_file() and store_file.is_file():
             dst = sqlite3.connect(
                 store_file, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None
@@ -1031,7 +1060,157 @@ def atomic_two_store(store, decisions):
         _fsync_dir(state_dir)
 
 
+def _backup_version(path: Path):
+    """The schema version recorded in a backup file, or None if unreadable."""
+    try:
+        conn = sqlite3.connect(
+            f"{Path(path).absolute().as_uri()}?mode=ro", uri=True, timeout=5
+        )
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key='schema_version'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return int(row[0]) if row else None
+
+
+def _write_backup(store, version):
+    """Copy the store to `<store>.v<version>.bak` before migrating from `version`.
+
+    Returns `(backup path, written)`, or None when the copy shows the store
+    already past `version` (another process migrated it meanwhile; the copy is
+    discarded). A backup already holding `version` is kept (`written` False),
+    so a later open never replaces it with a copy of a store another process
+    has changed since.
+    """
+    backup_path = Path(f"{store.path}.v{version}.bak")
+    tmp = Path(f"{backup_path}.{os.getpid()}-{threading.get_ident()}.tmp")
+    store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    tmp.unlink(missing_ok=True)
+    try:
+        backup = sqlite3.connect(tmp)
+        try:
+            store.conn.backup(backup)
+            # A rollback-journal backup leaves no -wal/-shm beside it.
+            backup.execute("PRAGMA journal_mode=DELETE")
+            row = backup.execute(
+                "SELECT value FROM meta WHERE key='schema_version'"
+            ).fetchone()
+        finally:
+            backup.close()
+        if int(row[0] if row else 1) != version:
+            return None
+        try:
+            os.link(tmp, backup_path)
+        except OSError:
+            if _backup_version(backup_path) == version:
+                return backup_path, False
+            os.replace(tmp, backup_path)
+        return backup_path, True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _old_columns(table, row):
+    """A row of an old table as a dict, without the columns the v13 step added.
+
+    `rows()` and `get()` feed the existing payloads and the JSONL backup; the
+    v13 columns point into `user_words`, which neither carries. Read them with
+    SQL.
+    """
+    row = dict(row)
+    for name, column, _ in V13_COLUMNS:
+        if name == table:
+            row.pop(column, None)
+    return row
+
+
+def _open_snapshot(stack, path, *, immutable=False):
+    uri = f"{path.as_uri()}?mode=ro" + ("&immutable=1" if immutable else "")
+    conn = stack.enter_context(
+        contextlib.closing(
+            sqlite3.connect(
+                uri, uri=True, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None
+            )
+        )
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("BEGIN")
+    conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+    return conn
+
+
+def _file_state(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"{path.name} is not a regular file")
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _open_readonly_snapshot(stack, path):
+    files = (path, Path(f"{path}-wal"), Path(f"{path}-shm"))
+    before = tuple(_file_state(file) for file in files)
+    wal_state = before[1]
+    if wal_state is not None and wal_state[1] > 0:
+        # Immutable opens ignore WAL frames. A private copy lets SQLite read
+        # them and rebuild the WAL index if needed.
+        directory = Path(stack.enter_context(TemporaryDirectory()))
+        for file, state in zip(files, before, strict=True):
+            if state is not None:
+                shutil.copyfile(file, directory / file.name)
+        conn = _open_snapshot(stack, directory / path.name)
+    else:
+        conn = _open_snapshot(stack, path, immutable=True)
+    if before != tuple(_file_state(file) for file in files):
+        raise OSError("the methodology store changed while opening its snapshot")
+    return conn
+
+
+def _unreadable_store_error(error):
+    return ResearchError(
+        "LOOP.PLAN_STORE_UNREADABLE",
+        f"cannot read the methodology store: {error}",
+        exit_code=5,
+        remediation="make annotations.sqlite and its SQLite sidecars readable, "
+        "or checkpoint the store from a writable directory and retry",
+    )
+
+
+@contextlib.contextmanager
+def readonly_snapshot(path):
+    """Read an existing SQLite store, including committed WAL frames."""
+    with contextlib.ExitStack() as stack:
+        try:
+            conn = None
+            if _file_state(path) is not None:
+                try:
+                    with contextlib.ExitStack() as direct:
+                        conn = _open_snapshot(direct, path)
+                        stack.enter_context(direct.pop_all())
+                except sqlite3.OperationalError as error:
+                    name = getattr(error, "sqlite_errorname", "")
+                    if not (_read_only(error) or name.startswith("SQLITE_CANTOPEN")):
+                        raise
+                    conn = _open_readonly_snapshot(stack, path)
+        except (OSError, sqlite3.Error) as error:
+            raise _unreadable_store_error(error) from error
+        try:
+            yield conn
+        except sqlite3.Error as error:
+            raise _unreadable_store_error(error) from error
+
+
 class AnnotationStore:
+    # True on an in-memory copy that `migrated_copy` moved past schema 13: its
+    # `plan_exemptions` table was created empty, not seeded.
+    exemptions_unseeded = False
+
     def __init__(self, conn, path):
         self.conn, self.path = conn, path
         self.actor = "cli"
@@ -1052,10 +1231,12 @@ class AnnotationStore:
         _migrate_v9_to_v10(store, record_event=False)
         _migrate_v10_to_v11(store, record_event=False)
         _migrate_v11_to_v12(store, record_event=False)
+        _migrate_v12_to_v13(store, record_event=False)
+        _migrate_v13_to_v14(store, record_event=False)
         return store
 
     @classmethod
-    def open(cls, project_id):
+    def open(cls, project_id, *, seed_plan_exemptions=True):
         path = store_path(project_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         recover_two_store(path.parent)
@@ -1063,7 +1244,12 @@ class AnnotationStore:
             sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None),
             path,
         )
-        store.conn.execute("PRAGMA journal_mode=WAL")
+        try:
+            store.conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError as error:
+            # A store this process may only read keeps the journal mode it has.
+            if not _read_only(error):
+                raise
         if not store.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='meta'"
         ).fetchone():
@@ -1078,29 +1264,41 @@ class AnnotationStore:
             _migrate_v9_to_v10(store, record_event=False)
             _migrate_v10_to_v11(store, record_event=False)
             _migrate_v11_to_v12(store, record_event=False)
+            _migrate_v12_to_v13(store, record_event=False)
+            _migrate_v13_to_v14(
+                store, record_event=False, seed_exemptions=seed_plan_exemptions
+            )
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
-            backup_path = Path(str(path) + f".v{version}.bak")
-            store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            backup = sqlite3.connect(backup_path)
-            try:
-                store.conn.backup(backup)
-                # A rollback-journal backup leaves no -wal/-shm beside it.
-                backup.execute("PRAGMA journal_mode=DELETE")
-            finally:
-                backup.close()
-            MIGRATION_NOTICES.append(
-                {
-                    "code": "STORE_MIGRATED",
-                    "message": (
-                        f"discussion store migrated from schema {version}; "
-                        f"backup written to {backup_path}"
-                    ),
-                }
-            )
-            MIGRATIONS[version](store)
-            store.migrated = True
+            backup = _write_backup(store, version)
+            if backup is not None:
+                backup_path, written = backup
+                at = len(MIGRATION_NOTICES)
+                # A step returns False when, under its write lock, it finds
+                # the store migrated by another process: no notice then.
+                if version == 13:
+                    migrated = _migrate_v13_to_v14(
+                        store, seed_exemptions=seed_plan_exemptions
+                    )
+                else:
+                    migrated = MIGRATIONS[version](store)
+                if migrated is not False:
+                    MIGRATION_NOTICES.insert(
+                        at,
+                        {
+                            "code": "STORE_MIGRATED",
+                            "message": (
+                                f"discussion store migrated from schema {version}; "
+                                + (
+                                    f"backup written to {backup_path}"
+                                    if written
+                                    else f"backup kept at {backup_path}"
+                                )
+                            ),
+                        },
+                    )
+                    store.migrated = True
             version = int(store.meta_get("schema_version") or version + 1)
         trig = store.conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='trigger' "
@@ -1129,7 +1327,22 @@ class AnnotationStore:
                         "annotations_insert_agent_settle_requires_basis"
                     )
                     store.conn.execute(INSERT_BASIS_TRIGGER_SQL)
+        _ensure_guards(store)
+        backfill_doc_texts(store)
+        mark_instructions_since(store)
         return store
+
+    @classmethod
+    @contextlib.contextmanager
+    def read_snapshot(cls, project_id):
+        path = store_path(project_id)
+        recover_two_store(path.parent)
+        with readonly_snapshot(path) as conn:
+            if conn is None:
+                with cls.memory() as store:
+                    yield store
+            else:
+                yield cls(conn, path)
 
     @classmethod
     def open_for_preview(cls, project_id):
@@ -1178,7 +1391,7 @@ class AnnotationStore:
         if table not in TABLES:
             raise ValueError(table)
         return [
-            dict(r)
+            _old_columns(table, r)
             for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY {KEYS[table]}")
         ]
 
@@ -1192,7 +1405,7 @@ class AnnotationStore:
             raise ResearchError(
                 "ADDRESS_NOT_FOUND", f"no {table}: {ident}", exit_code=3
             )
-        return dict(row)
+        return _old_columns(table, row)
 
     def insert(self, table, values):
         if table not in TABLES:
@@ -1261,8 +1474,12 @@ class AnnotationStore:
         file_key,
         sha256,
         report_seq=None,
+        disk_sha256="",
         **provenance,
     ):
+        """A new document whose first version is `sha256`. `disk_sha256` is
+        what expnote last wrote at `file_key` (empty: nothing yet); only an
+        export of the document changes it."""
         at = now_iso()
         row = dict(
             doc_id=doc_id,
@@ -1278,7 +1495,7 @@ class AnnotationStore:
                 (round_id,),
             ).fetchone()[0],
             round_no=1,
-            disk_sha256=sha256,
+            disk_sha256=disk_sha256,
             current_version_seq=1,
             current_sha256=sha256,
             created_at=at,
@@ -1329,6 +1546,8 @@ class AnnotationStore:
         self.event("version", doc["doc_id"], "create", None, row)
 
     def add_version(self, doc_id, *, expected_version, sha256, **provenance):
+        """The document's next version. `disk_sha256` is left as it is: it
+        changes only when the document is exported."""
         old = self.get("discussion_docs", doc_id)
         if old["current_sha256"] != expected_version:
             raise conflict("document SHA changed")
@@ -1339,15 +1558,13 @@ class AnnotationStore:
                 "SELECT MAX(version_seq)+1 FROM doc_versions WHERE doc_id=?",
                 (doc_id,),
             ).fetchone()[0],
-            "disk_sha256": sha256,
             "version": old["version"] + 1,
             "updated_at": now_iso(),
         }
         self.conn.execute(
-            "UPDATE discussion_docs SET disk_sha256=?, current_sha256=?, "
+            "UPDATE discussion_docs SET current_sha256=?, "
             "current_version_seq=?,version=?,updated_at=? WHERE doc_id=?",
             (
-                sha256,
                 sha256,
                 new["current_version_seq"],
                 new["version"],
@@ -2107,6 +2324,7 @@ def migrated_copy(store):
     )
     store.conn.backup(mem.conn)
     mem.source_path = store.path
+    mem.exemptions_unseeded = version < 14
     while version < SCHEMA_VERSION:
         MIGRATIONS[version](mem)
         version = int(mem.meta_get("schema_version") or version + 1)
@@ -2563,6 +2781,1235 @@ def _migrate_v11_to_v12(store, *, record_event=True):
             )
 
 
+# Added by the v12 -> v13 step: the methodology record model. `records` holds
+# every linkable record (one id namespace); each kind's table keys on
+# `records.rec_id` and a trigger checks the kind. Topics, documents and
+# published annotations get their `records` row from triggers on the existing
+# tables, so a process running older code adds them too. `links` are typed
+# edges allowed by `link_rules`; records, links, source references and user
+# words are never deleted, and their identifying fields are never edited.
+# `doc_texts` holds every document version's bytes, keyed by sha256. The
+# archive triggers refuse writes to archived rows; they act only once
+# `archive_marks` or `adoptions` has rows.
+_KINDS_SQL = ",".join(f"'{kind}'" for kind in KIND_NAMES)
+RECORD_PROJECTIONS = (
+    """CREATE TRIGGER IF NOT EXISTS topics_to_records
+AFTER INSERT ON discussion_topics
+BEGIN INSERT INTO records(rec_id, kind, title, created_at, created_by)
+    SELECT NEW.topic_id, 'topic', NEW.title, NEW.created_at, 'system'
+    WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.topic_id); END""",
+    """CREATE TRIGGER IF NOT EXISTS docs_to_records
+AFTER INSERT ON discussion_docs
+BEGIN INSERT INTO records(rec_id, kind, title, created_at, created_by)
+    SELECT NEW.doc_id, 'document', NEW.title, NEW.created_at, 'system'
+    WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.doc_id); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_to_records_i
+AFTER INSERT ON annotations WHEN NEW.visibility='published'
+BEGIN INSERT INTO records(rec_id, kind, title, created_at, created_by)
+    SELECT NEW.id, 'annotation', '', NEW.created_at, 'system'
+    WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.id); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_to_records_u
+AFTER UPDATE OF visibility ON annotations WHEN NEW.visibility='published'
+BEGIN INSERT INTO records(rec_id, kind, title, created_at, created_by)
+    SELECT NEW.id, 'annotation', '', NEW.created_at, 'system'
+    WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.id); END""",
+)
+
+
+V13_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS records(
+    rec_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN (""" + _KINDS_SQL + """)),
+    archive_of TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    CHECK((kind='archive') = (archive_of IS NOT NULL)))""",
+    """CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
+BEGIN SELECT RAISE(ABORT, 'records are never deleted'); END""",
+    """CREATE TRIGGER IF NOT EXISTS records_kind_fixed
+BEFORE UPDATE OF rec_id, kind ON records
+BEGIN SELECT RAISE(ABORT, 'record id and kind are fixed'); END""",
+    *RECORD_PROJECTIONS,
+    # Links.
+    """CREATE TABLE IF NOT EXISTS link_rules(
+    rel TEXT NOT NULL,
+    src_kind TEXT NOT NULL,
+    dst_kind TEXT NOT NULL,
+    PRIMARY KEY(rel, src_kind, dst_kind))""",
+    """CREATE TABLE IF NOT EXISTS links(
+    link_id INTEGER PRIMARY KEY,
+    src TEXT NOT NULL REFERENCES records(rec_id),
+    rel TEXT NOT NULL CHECK(rel IN ('supports','contradicts','tests',
+        'produced','supersedes','depends-on','raised-in')),
+    dst TEXT NOT NULL REFERENCES records(rec_id),
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    removed_at TEXT,
+    removed_by TEXT,
+    CHECK(src != dst))""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS links_live ON links(src, rel, dst)
+    WHERE removed_at IS NULL""",
+    "CREATE INDEX IF NOT EXISTS links_dst ON links(dst, rel)",
+    """CREATE TRIGGER IF NOT EXISTS links_rule BEFORE INSERT ON links
+WHEN NOT EXISTS (SELECT 1 FROM link_rules r
+    WHERE r.rel=NEW.rel
+    AND r.src_kind=(SELECT kind FROM records WHERE rec_id=NEW.src)
+    AND r.dst_kind=(SELECT kind FROM records WHERE rec_id=NEW.dst))
+BEGIN SELECT RAISE(ABORT, 'link kind rule violated'); END""",
+    """CREATE TRIGGER IF NOT EXISTS links_immutable
+BEFORE UPDATE OF src, rel, dst ON links
+BEGIN SELECT RAISE(ABORT, 'a link is removed and re-added, not edited'); END""",
+    """CREATE TRIGGER IF NOT EXISTS links_no_delete BEFORE DELETE ON links
+BEGIN SELECT RAISE(ABORT, 'links are removed by setting removed_at'); END""",
+    # The user's words.
+    """CREATE TABLE IF NOT EXISTS user_words(
+    words_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('quote','choice','page','migrated')),
+    quote TEXT,
+    question TEXT,
+    shown_json TEXT,
+    selected_json TEXT,
+    archive_ref TEXT REFERENCES records(rec_id),
+    standing TEXT,
+    said_at TEXT,
+    relayed_by TEXT NOT NULL,
+    topic_id TEXT REFERENCES discussion_topics(topic_id),
+    recorded_at TEXT NOT NULL,
+    CHECK(kind!='quote' OR length(trim(coalesce(quote,'')))>0),
+    CHECK(kind!='choice' OR (length(trim(coalesce(question,'')))>0
+        AND selected_json IS NOT NULL)),
+    CHECK(kind!='page' OR selected_json IS NOT NULL),
+    CHECK(kind!='migrated' OR archive_ref IS NOT NULL))""",
+    """CREATE TRIGGER IF NOT EXISTS user_words_immutable BEFORE UPDATE ON user_words
+BEGIN SELECT RAISE(ABORT, 'user words are never edited'); END""",
+    """CREATE TRIGGER IF NOT EXISTS user_words_no_delete BEFORE DELETE ON user_words
+BEGIN SELECT RAISE(ABORT, 'user words are never deleted'); END""",
+    # Rulings.
+    """CREATE TABLE IF NOT EXISTS rulings(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    set_key TEXT NOT NULL CHECK(set_key IN
+        ('subject','constraints','main-line','evaluation')),
+    ordinal INTEGER NOT NULL,
+    title TEXT NOT NULL CHECK(length(trim(title))>0),
+    state TEXT NOT NULL DEFAULT 'proposed'
+        CHECK(state IN ('proposed','in-force','retired','rejected')),
+    version INTEGER NOT NULL DEFAULT 1)""",
+    """CREATE TABLE IF NOT EXISTS ruling_texts(
+    text_id INTEGER PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES rulings(rec_id),
+    seq INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('create','amend','retire')),
+    body TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    proposed_by TEXT NOT NULL,
+    proposed_in TEXT REFERENCES records(rec_id),
+    status TEXT NOT NULL DEFAULT 'proposed'
+        CHECK(status IN ('proposed','approved','rejected','withdrawn')),
+    decided_words INTEGER REFERENCES user_words(words_id),
+    decided_at TEXT,
+    UNIQUE(rec_id, seq),
+    CHECK(status IN ('proposed','withdrawn') OR decided_words IS NOT NULL),
+    CHECK(action!='create' OR length(trim(body))>0))""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_pending_text ON ruling_texts(rec_id)
+    WHERE status='proposed'""",
+    """CREATE TRIGGER IF NOT EXISTS ruling_texts_frozen
+BEFORE UPDATE OF body, action, rec_id, seq ON ruling_texts
+BEGIN SELECT RAISE(ABORT, 'a ruling text is never edited; propose a new one'); END""",
+    # Decisions.
+    """CREATE TABLE IF NOT EXISTS method_decisions(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    title TEXT NOT NULL CHECK(length(trim(title))>0),
+    question TEXT NOT NULL CHECK(length(trim(question))>0),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','decided','review','superseded','withdrawn')),
+    decided_by TEXT CHECK(decided_by IS NULL OR decided_by IN
+        ('user','agent-default')),
+    chosen INTEGER REFERENCES decision_options(option_id),
+    reasons TEXT NOT NULL DEFAULT '',
+    method_ref TEXT NOT NULL DEFAULT '',
+    provenance TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1,
+    CHECK((status IN ('decided','review')) = (chosen IS NOT NULL)),
+    CHECK((status IN ('decided','review')) = (decided_by IS NOT NULL)),
+    CHECK(decided_by IS NOT 'agent-default' OR length(trim(method_ref))>0))""",
+    """CREATE TABLE IF NOT EXISTS decision_options(
+    option_id INTEGER PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES method_decisions(rec_id),
+    label TEXT NOT NULL,
+    text TEXT NOT NULL CHECK(length(trim(text))>0),
+    description TEXT NOT NULL DEFAULT '',
+    recommended INTEGER NOT NULL DEFAULT 0 CHECK(recommended IN (0,1)),
+    added_at TEXT NOT NULL,
+    UNIQUE(rec_id, label))""",
+    """CREATE TRIGGER IF NOT EXISTS decision_options_frozen
+BEFORE UPDATE OF rec_id, label, text ON decision_options
+BEGIN SELECT RAISE(ABORT, 'an option is never edited; add another'); END""",
+    """CREATE TABLE IF NOT EXISTS decision_answers(
+    answer_id INTEGER PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES method_decisions(rec_id),
+    outcome TEXT NOT NULL CHECK(outcome IN
+        ('decided','kept','changed','reopened','superseded','withdrawn')),
+    option_id INTEGER REFERENCES decision_options(option_id),
+    decided_by TEXT NOT NULL CHECK(decided_by IN ('user','agent-default','system')),
+    words_id INTEGER REFERENCES user_words(words_id),
+    reasons TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL,
+    CHECK(decided_by!='user' OR words_id IS NOT NULL),
+    CHECK(outcome NOT IN ('decided','kept','changed') OR option_id IS NOT NULL))""",
+    """CREATE TRIGGER IF NOT EXISTS decision_answers_immutable
+BEFORE UPDATE ON decision_answers
+BEGIN SELECT RAISE(ABORT, 'answers are history'); END""",
+    """CREATE TRIGGER IF NOT EXISTS method_decisions_open_first
+BEFORE INSERT ON method_decisions WHEN NEW.chosen IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'a decision is created open, without a chosen option');
+END""",
+    """CREATE TRIGGER IF NOT EXISTS method_decisions_chosen_own
+BEFORE UPDATE OF chosen ON method_decisions
+WHEN NEW.chosen IS NOT NULL AND (SELECT rec_id FROM decision_options
+    WHERE option_id=NEW.chosen) IS NOT NEW.rec_id
+BEGIN SELECT RAISE(ABORT, 'chosen option belongs to another decision'); END""",
+    """CREATE TRIGGER IF NOT EXISTS decision_answers_option_own
+BEFORE INSERT ON decision_answers
+WHEN NEW.option_id IS NOT NULL AND (SELECT rec_id FROM decision_options
+    WHERE option_id=NEW.option_id) IS NOT NEW.rec_id
+BEGIN SELECT RAISE(ABORT, 'answer option belongs to another decision'); END""",
+    # Questions, findings, risks.
+    """CREATE TABLE IF NOT EXISTS questions(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    text TEXT NOT NULL CHECK(length(trim(text))>0),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','answered','converted','dropped')),
+    answer TEXT NOT NULL DEFAULT '',
+    closed_by TEXT NOT NULL DEFAULT '',
+    closed_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    CHECK(status!='answered' OR length(trim(answer))>0))""",
+    """CREATE TABLE IF NOT EXISTS findings(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    statement TEXT NOT NULL CHECK(length(trim(statement))>0),
+    grade TEXT NOT NULL CHECK(grade IN
+        ('real-training','toy','derivation','literature')),
+    status TEXT NOT NULL DEFAULT 'recorded' CHECK(status IN ('recorded','retracted')),
+    retract_reason TEXT NOT NULL DEFAULT '',
+    no_consequence TEXT NOT NULL DEFAULT '',
+    no_consequence_by TEXT,
+    no_consequence_at TEXT,
+    recorded_by TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS findings_frozen
+BEFORE UPDATE OF statement, grade ON findings
+BEGIN SELECT RAISE(ABORT, 'a finding is retracted and superseded, not edited'); END""",
+    """CREATE TABLE IF NOT EXISTS risks(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    statement TEXT NOT NULL CHECK(length(trim(statement))>0),
+    fallback TEXT NOT NULL CHECK(length(trim(fallback))>0),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','realized','retired')),
+    status_note TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1)""",
+    # Source references: read-only pointers to material a record rests on.
+    """CREATE TABLE IF NOT EXISTS source_refs(
+    ref_id INTEGER PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    kind TEXT NOT NULL CHECK(kind IN
+        ('plan-material','document','markdown','zotero','obsidian')),
+    plan_part TEXT CHECK(plan_part IS NULL OR plan_part IN
+        ('plan','evidence','result','analysis')),
+    target TEXT NOT NULL CHECK(length(trim(target))>0),
+    version_seq INTEGER,
+    anchor TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL CHECK(length(trim(title))>0),
+    citation TEXT NOT NULL DEFAULT '',
+    library TEXT NOT NULL DEFAULT '',
+    content_sha256 TEXT,
+    location TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    check_state TEXT NOT NULL DEFAULT 'ok'
+        CHECK(check_state IN ('ok','changed','missing','unchecked')),
+    checked_at TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    removed_at TEXT,
+    removed_by TEXT,
+    CHECK((kind='plan-material') = (plan_part IS NOT NULL)),
+    CHECK(kind!='document' OR version_seq IS NOT NULL),
+    CHECK(kind NOT IN ('plan-material','markdown','obsidian')
+        OR content_sha256 IS NOT NULL),
+    CHECK(kind!='zotero' OR length(trim(citation))>0))""",
+    """CREATE INDEX IF NOT EXISTS source_refs_rec ON source_refs(rec_id)
+    WHERE removed_at IS NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS source_refs_live ON source_refs(rec_id, kind,
+    target, coalesce(version_seq, 0), anchor) WHERE removed_at IS NULL""",
+    """CREATE TRIGGER IF NOT EXISTS source_refs_owner BEFORE INSERT ON source_refs
+WHEN (SELECT kind FROM records WHERE rec_id=NEW.rec_id)
+    NOT IN ('finding','decision','question','risk')
+BEGIN SELECT RAISE(ABORT,
+    'only findings, decisions, questions and risks cite sources'); END""",
+    """CREATE TRIGGER IF NOT EXISTS source_refs_document BEFORE INSERT ON source_refs
+WHEN NEW.kind='document' AND NOT EXISTS (SELECT 1 FROM doc_versions
+    WHERE doc_id=NEW.target AND version_seq=NEW.version_seq)
+BEGIN SELECT RAISE(ABORT, 'document version does not exist'); END""",
+    """CREATE TRIGGER IF NOT EXISTS source_refs_pointer_fixed
+BEFORE UPDATE OF rec_id, kind, plan_part, target, version_seq, anchor ON source_refs
+BEGIN SELECT RAISE(ABORT,
+    'a source pointer is removed and re-added, not edited'); END""",
+    """CREATE TRIGGER IF NOT EXISTS source_refs_no_delete BEFORE DELETE ON source_refs
+BEGIN SELECT RAISE(ABORT,
+    'source references are removed by setting removed_at'); END""",
+    # Working agreements.
+    """CREATE TABLE IF NOT EXISTS working_agreements(
+    wa_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL CHECK(length(trim(text))>0),
+    status TEXT NOT NULL DEFAULT 'proposed'
+        CHECK(status IN ('proposed','agreed','retired')),
+    proposed_by TEXT NOT NULL,
+    words_id INTEGER REFERENCES user_words(words_id),
+    note TEXT NOT NULL DEFAULT '',
+    replaces_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK(status!='agreed' OR words_id IS NOT NULL))""",
+    # Annotation batches: what the user asked the agent to do on publishing.
+    """CREATE TABLE IF NOT EXISTS batch_actions(
+    action_key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    delivers TEXT NOT NULL CHECK(delivers IN ('version','document','any','none')),
+    needs_text INTEGER NOT NULL DEFAULT 0 CHECK(needs_text IN (0,1)),
+    ordinal INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)))""",
+    """CREATE TABLE IF NOT EXISTS batch_instructions(
+    batch_id TEXT PRIMARY KEY REFERENCES review_batches(batch_id),
+    action_key TEXT NOT NULL REFERENCES batch_actions(action_key),
+    instruction TEXT NOT NULL DEFAULT '',
+    words_id INTEGER NOT NULL REFERENCES user_words(words_id),
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
+    delivered_doc TEXT REFERENCES discussion_docs(doc_id),
+    delivered_seq INTEGER,
+    delivered_records_json TEXT NOT NULL DEFAULT '[]',
+    delivery_note TEXT NOT NULL DEFAULT '',
+    closed_by TEXT,
+    closed_at TEXT,
+    created_at TEXT NOT NULL,
+    CHECK(status='open' OR closed_at IS NOT NULL),
+    FOREIGN KEY(delivered_doc, delivered_seq)
+        REFERENCES doc_versions(doc_id, version_seq))""",
+    # Document text, content-addressed.
+    """CREATE TABLE IF NOT EXISTS doc_texts(
+    sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),
+    body BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    stored_at TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS doc_texts_immutable BEFORE UPDATE ON doc_texts
+BEGIN SELECT RAISE(ABORT, 'stored text is immutable'); END""",
+    # Archive and old ids.
+    """CREATE TABLE IF NOT EXISTS adoptions(
+    adoption_id INTEGER PRIMARY KEY,
+    topics_json TEXT NOT NULL,
+    backup_dir TEXT NOT NULL,
+    counts_json TEXT NOT NULL,
+    at TEXT NOT NULL,
+    by_words INTEGER REFERENCES user_words(words_id))""",
+    """CREATE TABLE IF NOT EXISTS archive_marks(
+    rec_id TEXT PRIMARY KEY REFERENCES records(rec_id),
+    source_table TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    adoption_id INTEGER NOT NULL REFERENCES adoptions(adoption_id),
+    marked_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS record_aliases(
+    alias TEXT PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES records(rec_id))""",
+    # Events and review marks.
+    """CREATE TABLE IF NOT EXISTS record_events(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    rec_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    words_id INTEGER REFERENCES user_words(words_id),
+    before TEXT,
+    after TEXT,
+    at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS review_marks(
+    mark_id INTEGER PRIMARY KEY,
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    reason TEXT NOT NULL,
+    source TEXT REFERENCES records(rec_id),
+    marked_by TEXT NOT NULL,
+    marked_at TEXT NOT NULL,
+    cleared_by_answer INTEGER REFERENCES decision_answers(answer_id),
+    cleared_at TEXT)""",
+)
+
+# Each kind table accepts only rec_ids of its own kind.
+V13_KIND_TABLES = (
+    ("rulings", ("ruling",)),
+    ("method_decisions", ("decision",)),
+    ("questions", ("question",)),
+    ("findings", ("finding",)),
+    ("risks", ("risk",)),
+    ("archive_marks", ("annotation", "archive")),
+)
+for _table, _kinds in V13_KIND_TABLES:
+    V13_STATEMENTS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_kind BEFORE INSERT ON {_table}\n"
+        f"WHEN (SELECT kind FROM records WHERE rec_id=NEW.rec_id) IS NULL OR "
+        f"(SELECT kind FROM records WHERE rec_id=NEW.rec_id) NOT IN "
+        f"({','.join(repr(k) for k in _kinds)})\n"
+        f"BEGIN SELECT RAISE(ABORT, '{_table}.rec_id must be a "
+        f"{' or '.join(_kinds)} record'); END",
+    )
+
+# Archived rows are read-only: (table, the archived record's id in OLD).
+_ARCHIVED_ID = "EXISTS (SELECT 1 FROM archive_marks WHERE rec_id={})"
+V13_ARCHIVED_ROWS = (
+    ("annotations", _ARCHIVED_ID.format("OLD.id")),
+    ("annotation_replies", _ARCHIVED_ID.format("OLD.annotation_id")),
+    ("user_decisions", _ARCHIVED_ID.format("OLD.id")),
+    (
+        "ruling_meta",
+        "EXISTS (SELECT 1 FROM record_aliases a JOIN archive_marks m "
+        "ON m.rec_id=a.rec_id WHERE a.alias=OLD.target)",
+    ),
+    ("decision_thread", _ARCHIVED_ID.format("OLD.decision_id")),
+    ("main_decisions", _ARCHIVED_ID.format("OLD.id")),
+    ("main_decision_members", _ARCHIVED_ID.format("OLD.main_id")),
+)
+# After adoption no new rows of the old decision model.
+V13_CLOSED_ON_ADOPTION = (
+    "user_decisions",
+    "ruling_meta",
+    "decision_thread",
+    "main_decisions",
+    "main_decision_members",
+)
+# After adoption the hand-kept maps are read-only as a whole.
+V13_FROZEN_ON_ADOPTION = (
+    "map_nodes",
+    "map_edges",
+    "map_rulings",
+    "map_changes",
+    "roadmap_subjects",
+    "roadmap_nodes",
+)
+_ADOPTED = "EXISTS (SELECT 1 FROM adoptions)"
+for _table, _when in V13_ARCHIVED_ROWS:
+    for _op, _suffix in (("UPDATE", "u"), ("DELETE", "d")):
+        V13_STATEMENTS += (
+            f"CREATE TRIGGER IF NOT EXISTS {_table}_archived_ro_{_suffix}\n"
+            f"BEFORE {_op} ON {_table} WHEN {_when}\n"
+            "BEGIN SELECT RAISE(ABORT, 'archived record is read-only'); END",
+        )
+for _table in V13_CLOSED_ON_ADOPTION:
+    V13_STATEMENTS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_adopted_no_insert\n"
+        f"BEFORE INSERT ON {_table} WHEN {_ADOPTED}\n"
+        "BEGIN SELECT RAISE(ABORT, 'the old decision records are archived'); END",
+    )
+for _table in V13_FROZEN_ON_ADOPTION:
+    for _op, _suffix in (("INSERT", "i"), ("UPDATE", "u"), ("DELETE", "d")):
+        V13_STATEMENTS += (
+            f"CREATE TRIGGER IF NOT EXISTS {_table}_adopted_ro_{_suffix}\n"
+            f"BEFORE {_op} ON {_table} WHEN {_ADOPTED}\n"
+            "BEGIN SELECT RAISE(ABORT, 'the hand-kept maps are archived'); END",
+        )
+
+# Guards that hold for every connection, raw sqlite3 and older code included.
+#
+# SQLite resolves the conflict of an `INSERT OR REPLACE`, `REPLACE INTO` or
+# `UPDATE OR REPLACE` by deleting the row in the way without firing its DELETE
+# triggers (recursive_triggers is off), and the INSERT fires no UPDATE trigger:
+# a row that is never deleted or edited could be swapped for another. So each
+# table below, which is every v13 table whose rows are never deleted, refuses a
+# write whose new row would collide with another row on the rowid, the primary
+# key or a UNIQUE key. A plain write that collides fails as before, with this
+# message instead of the UNIQUE one; `INSERT OR IGNORE` fails too, except on
+# `records` and `doc_texts`, where the second insert of a key is skipped (the
+# triggers on topics, documents and annotations, the migration and the text
+# backfill insert those with `INSERT OR IGNORE`). The migration inserts only
+# the link rules a store does not have yet.
+_SAME_LIVE_LINK = (
+    "EXISTS (SELECT 1 FROM links WHERE src=NEW.src AND rel=NEW.rel "
+    "AND dst=NEW.dst AND removed_at IS NULL{})"
+)
+_SAME_LIVE_SOURCE = (
+    "EXISTS (SELECT 1 FROM source_refs WHERE rec_id=NEW.rec_id AND kind=NEW.kind "
+    "AND target=NEW.target AND coalesce(version_seq, 0)=coalesce(NEW.version_seq, 0) "
+    "AND anchor=NEW.anchor AND removed_at IS NULL{})"
+)
+_OTHER_PENDING_TEXT = (
+    "EXISTS (SELECT 1 FROM ruling_texts WHERE rec_id=NEW.rec_id "
+    "AND status='proposed'{})"
+)
+_NOT_OLD = " AND rowid IS NOT OLD.rowid"
+# (table, the new row collides on INSERT, the changed row collides on UPDATE).
+# An UPDATE that changes the rowid is refused on every table listed that
+# allows an UPDATE at all; columns a table already freezes need no UPDATE
+# check here.
+V13_NO_REPLACE = (
+    (
+        "records",
+        "EXISTS (SELECT 1 FROM records WHERE rowid=NEW.rowid "
+        "AND rec_id IS NOT NEW.rec_id)",
+        None,
+    ),
+    (
+        "doc_texts",
+        "EXISTS (SELECT 1 FROM doc_texts WHERE rowid=NEW.rowid "
+        "AND sha256 IS NOT NEW.sha256)",
+        None,
+    ),
+    (
+        "links",
+        "EXISTS (SELECT 1 FROM links WHERE link_id=NEW.link_id) OR "
+        "(NEW.removed_at IS NULL AND " + _SAME_LIVE_LINK.format("") + ")",
+        "NEW.removed_at IS NULL AND " + _SAME_LIVE_LINK.format(_NOT_OLD),
+    ),
+    (
+        "source_refs",
+        "EXISTS (SELECT 1 FROM source_refs WHERE ref_id=NEW.ref_id) OR "
+        "(NEW.removed_at IS NULL AND " + _SAME_LIVE_SOURCE.format("") + ")",
+        "NEW.removed_at IS NULL AND " + _SAME_LIVE_SOURCE.format(_NOT_OLD),
+    ),
+    (
+        "user_words",
+        "EXISTS (SELECT 1 FROM user_words WHERE words_id=NEW.words_id)",
+        None,
+    ),
+    *(
+        (
+            _kind_table,
+            f"EXISTS (SELECT 1 FROM {_kind_table} WHERE rec_id=NEW.rec_id "
+            "OR rowid=NEW.rowid)",
+            None,
+        )
+        for _kind_table in (
+            "rulings",
+            "method_decisions",
+            "questions",
+            "findings",
+            "risks",
+        )
+    ),
+    (
+        "ruling_texts",
+        "EXISTS (SELECT 1 FROM ruling_texts WHERE text_id=NEW.text_id "
+        "OR (rec_id=NEW.rec_id AND seq=NEW.seq)) OR "
+        "(NEW.status='proposed' AND " + _OTHER_PENDING_TEXT.format("") + ")",
+        "NEW.status='proposed' AND " + _OTHER_PENDING_TEXT.format(_NOT_OLD),
+    ),
+    (
+        "decision_options",
+        "EXISTS (SELECT 1 FROM decision_options WHERE option_id=NEW.option_id "
+        "OR (rec_id=NEW.rec_id AND label=NEW.label))",
+        None,
+    ),
+    (
+        "decision_answers",
+        "EXISTS (SELECT 1 FROM decision_answers WHERE answer_id=NEW.answer_id)",
+        None,
+    ),
+    (
+        "record_events",
+        "EXISTS (SELECT 1 FROM record_events WHERE seq=NEW.seq)",
+        None,
+    ),
+    (
+        "link_rules",
+        "EXISTS (SELECT 1 FROM link_rules WHERE rowid=NEW.rowid OR (rel=NEW.rel "
+        "AND src_kind=NEW.src_kind AND dst_kind=NEW.dst_kind))",
+        None,
+    ),
+)
+# Tables whose UPDATE is refused outright need no rowid check.
+_UPDATE_REFUSED = (
+    "doc_texts",
+    "user_words",
+    "decision_answers",
+    "record_events",
+    "link_rules",
+)
+V13_GUARDS = (
+    # A second insert of a record id or a text's sha256 changes nothing.
+    """CREATE TRIGGER IF NOT EXISTS records_insert_once BEFORE INSERT ON records
+WHEN EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.rec_id)
+BEGIN SELECT RAISE(IGNORE); END""",
+    """CREATE TRIGGER IF NOT EXISTS doc_texts_insert_once BEFORE INSERT ON doc_texts
+WHEN EXISTS (SELECT 1 FROM doc_texts WHERE sha256=NEW.sha256)
+BEGIN SELECT RAISE(IGNORE); END""",
+)
+for _table, _insert, _update in V13_NO_REPLACE:
+    V13_GUARDS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_no_replace BEFORE INSERT ON {_table}\n"
+        f"WHEN {_insert}\n"
+        f"BEGIN SELECT RAISE(ABORT, 'a {_table} row is never replaced'); END",
+    )
+    if _table in _UPDATE_REFUSED:
+        continue
+    _when = "NEW.rowid IS NOT OLD.rowid" + (f" OR ({_update})" if _update else "")
+    V13_GUARDS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_key_fixed BEFORE UPDATE ON {_table}\n"
+        f"WHEN {_when}\n"
+        f"BEGIN SELECT RAISE(ABORT, 'a {_table} row is never replaced'); END",
+    )
+# History, and the rows of the methodology records, are never deleted.
+for _table in (
+    "doc_texts",
+    "decision_answers",
+    "ruling_texts",
+    "record_events",
+    "rulings",
+    "method_decisions",
+    "questions",
+    "findings",
+    "risks",
+    "decision_options",
+):
+    V13_GUARDS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_no_delete BEFORE DELETE ON {_table}\n"
+        f"BEGIN SELECT RAISE(ABORT, '{_table} rows are never deleted'); END",
+    )
+V13_GUARDS += (
+    """CREATE TRIGGER IF NOT EXISTS record_events_immutable
+BEFORE UPDATE ON record_events
+BEGIN SELECT RAISE(ABORT, 'record events are never edited'); END""",
+    # A ruling text changes only from `proposed` (approved, rejected or
+    # withdrawn); after that it is history.
+    """CREATE TRIGGER IF NOT EXISTS ruling_texts_decided_fixed
+BEFORE UPDATE ON ruling_texts WHEN OLD.status!='proposed'
+BEGIN SELECT RAISE(ABORT, 'a ruling text is edited only while it is proposed'); END""",
+    # Link rules are written by migrations only. INSERT of a new rule stays
+    # open, so a later migration can add one; an insert that collides with a
+    # rule on its key or its rowid is refused (link_rules_no_replace).
+    """CREATE TRIGGER IF NOT EXISTS link_rules_no_update BEFORE UPDATE ON link_rules
+BEGIN SELECT RAISE(ABORT, 'link rules are changed by a migration only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS link_rules_no_delete BEFORE DELETE ON link_rules
+BEGIN SELECT RAISE(ABORT, 'link rules are changed by a migration only'); END""",
+    # An archive record names its old table when it is created.
+    """CREATE TRIGGER IF NOT EXISTS records_archive_of_fixed
+BEFORE UPDATE OF archive_of ON records WHEN NEW.archive_of IS NOT OLD.archive_of
+BEGIN SELECT RAISE(ABORT, 'an archive record keeps its old table'); END""",
+)
+# A kind row, and a review mark, stay with the record they were written for:
+# the kind triggers check the kind on INSERT only.
+for _table in (*(t for t, _ in V13_KIND_TABLES), "review_marks"):
+    V13_GUARDS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_rec_fixed\n"
+        f"BEFORE UPDATE OF rec_id ON {_table} WHEN NEW.rec_id IS NOT OLD.rec_id\n"
+        f"BEGIN SELECT RAISE(ABORT, '{_table}.rec_id is fixed'); END",
+    )
+# A row of the old model that the archive holds keeps its place, also against
+# `INSERT OR REPLACE` and `UPDATE OR REPLACE`: that conflict would delete the
+# stored row without firing its read-only DELETE trigger and write another row
+# in its place (an UPDATE or REPLACE takes another row's keys the same way).
+# The guard names the archived row the new one would take the place of, on
+# every unique key the old table has, so the old code writes old rows as
+# before until the project is adopted.
+_V13_LEGACY_ARCHIVED = _ARCHIVED_ID.format("NEW.id")
+_ANN_ARCHIVED_TAKEN = (
+    "EXISTS (SELECT 1 FROM annotations a JOIN archive_marks m ON m.rec_id=a.id "
+    "WHERE a.rowid=NEW.rowid OR a.id=NEW.id "
+    "OR (NEW.ingest_key IS NOT NULL AND a.ingest_key=NEW.ingest_key))"
+)
+_REPLY_ARCHIVED_TAKEN = (
+    "EXISTS (SELECT 1 FROM archive_marks WHERE rec_id=NEW.annotation_id) OR "
+    "EXISTS (SELECT 1 FROM annotation_replies r JOIN archive_marks m "
+    "ON m.rec_id=r.annotation_id WHERE r.reply_id=NEW.reply_id)"
+)
+# (table, the archived row an INSERT would take the place of, and an UPDATE).
+_V13_LEGACY_NO_REPLACE = (
+    (
+        "annotations",
+        _ANN_ARCHIVED_TAKEN,
+        "NEW.rowid IS NOT OLD.rowid OR EXISTS (SELECT 1 FROM annotations a "
+        "JOIN archive_marks m ON m.rec_id=a.id WHERE a.rowid IS NOT OLD.rowid "
+        "AND (a.rowid=NEW.rowid OR a.id=NEW.id OR (NEW.ingest_key IS NOT NULL "
+        "AND a.ingest_key=NEW.ingest_key)))",
+    ),
+    (
+        "annotation_replies",
+        _REPLY_ARCHIVED_TAKEN,
+        "NEW.rowid IS NOT OLD.rowid OR EXISTS (SELECT 1 FROM archive_marks "
+        "WHERE rec_id=NEW.annotation_id) OR EXISTS (SELECT 1 FROM "
+        "annotation_replies r JOIN archive_marks m ON m.rec_id=r.annotation_id "
+        "WHERE r.reply_id IS NOT OLD.reply_id AND r.reply_id=NEW.reply_id)",
+    ),
+    ("user_decisions", _V13_LEGACY_ARCHIVED, None),
+    (
+        "ruling_meta",
+        "EXISTS (SELECT 1 FROM record_aliases a JOIN archive_marks m "
+        "ON m.rec_id=a.rec_id WHERE a.alias=NEW.target)",
+        None,
+    ),
+    ("decision_thread", _ARCHIVED_ID.format("NEW.decision_id"), None),
+    ("main_decisions", _V13_LEGACY_ARCHIVED, None),
+    ("main_decision_members", _ARCHIVED_ID.format("NEW.main_id"), None),
+)
+for _table, _replaces_archived, _replaces_archived_u in _V13_LEGACY_NO_REPLACE:
+    V13_GUARDS += (
+        f"CREATE TRIGGER IF NOT EXISTS {_table}_no_replace BEFORE INSERT ON {_table}\n"
+        f"WHEN {_replaces_archived}\n"
+        f"BEGIN SELECT RAISE(ABORT, 'an archived {_table} row is never replaced'); END",
+    )
+    if _replaces_archived_u is not None:
+        V13_GUARDS += (
+            f"CREATE TRIGGER IF NOT EXISTS {_table}_no_replace_u "
+            f"BEFORE UPDATE ON {_table}\n"
+            f"WHEN {_replaces_archived_u}\n"
+            f"BEGIN SELECT RAISE(ABORT, 'an archived {_table} row is never "
+            "replaced'); END",
+        )
+V13_GUARDS += (
+    # An archive mark records which old row was archived, in which adoption,
+    # and it is history: no edit, no delete, no replace.
+    """CREATE TRIGGER IF NOT EXISTS archive_marks_immutable
+BEFORE UPDATE ON archive_marks
+BEGIN SELECT RAISE(ABORT, 'an archive mark is never edited'); END""",
+    """CREATE TRIGGER IF NOT EXISTS archive_marks_no_delete
+BEFORE DELETE ON archive_marks
+BEGIN SELECT RAISE(ABORT, 'an archive mark is never deleted'); END""",
+    """CREATE TRIGGER IF NOT EXISTS archive_marks_replace_refused
+BEFORE INSERT ON archive_marks
+WHEN EXISTS (SELECT 1 FROM archive_marks WHERE rec_id=NEW.rec_id
+    OR rowid=NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'an archived archive_marks row is never replaced'); END""",
+    # The alias that names an archived ruling is how `ruling_meta`, `#101` and
+    # `decision:<scope>:<n>` find it: deleting or replacing it would unlock the
+    # frozen row.
+    """CREATE TRIGGER IF NOT EXISTS record_aliases_pinned_no_delete
+BEFORE DELETE ON record_aliases
+WHEN OLD.alias LIKE 'decision:%'
+    OR OLD.rec_id IN (SELECT rec_id FROM archive_marks)
+BEGIN SELECT RAISE(ABORT, 'an archived ruling keeps its alias'); END""",
+    """CREATE TRIGGER IF NOT EXISTS record_aliases_pinned_no_update
+BEFORE UPDATE ON record_aliases
+WHEN OLD.alias LIKE 'decision:%'
+    OR OLD.rec_id IN (SELECT rec_id FROM archive_marks)
+    OR EXISTS (SELECT 1 FROM record_aliases a WHERE a.rowid IS NOT OLD.rowid
+        AND (a.alias=NEW.alias OR a.rowid=NEW.rowid)
+        AND (a.alias LIKE 'decision:%'
+            OR a.rec_id IN (SELECT rec_id FROM archive_marks)))
+BEGIN SELECT RAISE(ABORT, 'an archived ruling keeps its alias'); END""",
+    """CREATE TRIGGER IF NOT EXISTS record_aliases_pinned_no_replace
+BEFORE INSERT ON record_aliases
+WHEN EXISTS (SELECT 1 FROM record_aliases a WHERE (a.alias=NEW.alias
+    OR a.rowid=NEW.rowid) AND (a.alias LIKE 'decision:%'
+    OR a.rec_id IN (SELECT rec_id FROM archive_marks)))
+BEGIN SELECT RAISE(ABORT, 'an archived ruling keeps its alias'); END""",
+)
+V13_GUARD_TRIGGERS = tuple(statement.split()[5] for statement in V13_GUARDS)
+V13_STATEMENTS += V13_GUARDS
+
+V13_COLUMNS = (
+    # The user's words a round was closed on (NULL for rounds closed before).
+    (
+        "discussion_rounds",
+        "close_words",
+        "INTEGER REFERENCES user_words(words_id)",
+    ),
+    # The user's words a glossary term was agreed on.
+    ("glossary_terms", "words_id", "INTEGER REFERENCES user_words(words_id)"),
+)
+
+# (rel, source kind, destination kind) a link may have.
+_REVIEWED = ("ruling", "decision", "question", "risk")
+LINK_RULES = tuple(
+    [
+        (rel, "finding", dst)
+        for rel in ("supports", "contradicts")
+        for dst in ("decision", "ruling", "question", "risk")
+    ]
+    + [("tests", "plan", dst) for dst in ("decision", "question")]
+    + [("produced", "plan", "finding")]
+    + [("supersedes", kind, kind) for kind in (*_REVIEWED, "finding")]
+    + [("supersedes", "decision", "question")]
+    + [("supersedes", kind, "archive") for kind in _REVIEWED]
+    + [
+        ("depends-on", "decision", "decision"),
+        ("depends-on", "decision", "ruling"),
+        ("depends-on", "risk", "decision"),
+        ("depends-on", "question", "decision"),
+    ]
+    + [
+        ("raised-in", src, dst)
+        for src in (*_REVIEWED, "finding")
+        for dst in ("topic", "document", "annotation", "finding")
+    ]
+)
+
+# The choices the user makes when publishing a batch of annotations. The
+# labels are page text, kept as data beside the code.
+BATCH_ACTIONS_FILE = Path(__file__).parent / "methodology_data" / "batch_actions.json"
+BATCH_ACTION_COLUMNS = (
+    "action_key",
+    "label",
+    "delivers",
+    "needs_text",
+    "ordinal",
+    "enabled",
+)
+
+
+def batch_actions():
+    """The initial `batch_actions` rows, in BATCH_ACTION_COLUMNS order."""
+    rows = json.loads(BATCH_ACTIONS_FILE.read_text(encoding="utf-8"))
+    return [tuple(row[c] for c in BATCH_ACTION_COLUMNS) for row in rows]
+
+
+# Tables whose rows the v13 step writes by itself: configuration and copies of
+# document text. Rows in any other v13 table were written by the new model.
+V13_SEEDED_TABLES = ("link_rules", "batch_actions", "doc_texts")
+V13_TABLES = tuple(
+    name
+    for statement in V13_STATEMENTS
+    if statement.startswith("CREATE TABLE")
+    for name in [statement.split()[5].split("(")[0]]
+)
+
+
+_TEXTLESS_VERSIONS = (
+    "FROM doc_versions v WHERE NOT EXISTS "
+    "(SELECT 1 FROM doc_texts t WHERE t.sha256=v.sha256)"
+)
+
+
+def _regular_file_bytes(path):
+    """The bytes of the regular file at `path`, or None when it is missing,
+    cannot be read or is not a regular file (a FIFO, directory or device is
+    never read, so reading never blocks)."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except (OSError, ValueError):
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        try:
+            # The path may have been swapped between stat and open.
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read()
+        except OSError:
+            return None
+
+
+# The open-time steps (`_ensure_guards`, `backfill_doc_texts`,
+# `mark_instructions_since`) wait at most this long for the write lock; a store
+# another connection is writing, or one this process may only read, is left
+# for a later open.
+OPEN_LOCK_SECONDS = 0.25
+_LOCK_REFUSED = ("SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_READONLY")
+
+
+def _read_only(error):
+    """Whether a sqlite3 error says the store (its file or its directory)
+    cannot be written by this connection."""
+    return str(getattr(error, "sqlite_errorname", "")).startswith("SQLITE_READONLY")
+
+
+def _write_if_free(conn, work):
+    """Run `work()` in a `BEGIN IMMEDIATE` transaction taken within
+    OPEN_LOCK_SECONDS. Returns `(True, its result)` once committed, or
+    `(False, None)` with nothing written when the lock is held elsewhere or a
+    statement (BEGIN, any in `work`, COMMIT) finds the store read-only;
+    another error is rolled back and raised."""
+    timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout={int(OPEN_LOCK_SECONDS * 1000)}")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as error:
+        if not str(getattr(error, "sqlite_errorname", "")).startswith(_LOCK_REFUSED):
+            raise
+        return False, None
+    finally:
+        conn.execute(f"PRAGMA busy_timeout={int(timeout)}")
+    try:
+        result = work()
+        conn.execute("COMMIT")
+    except BaseException as error:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        if isinstance(error, sqlite3.OperationalError) and _read_only(error):
+            return False, None
+        raise
+    return True, result
+
+
+def _read_revisions(store):
+    """The revision files of the versions that have no stored text.
+
+    Returns `(texts, missing)`: the bytes by sha256 of every file that matches
+    its sha256, and the versions whose file is missing or does not match.
+    """
+    revisions = Path(store.path).parent / "revisions"
+    texts, missing = {}, []
+    for row in store.conn.execute(
+        f"SELECT doc_id, version_seq, sha256 {_TEXTLESS_VERSIONS} "
+        "ORDER BY doc_id, version_seq"
+    ).fetchall():
+        doc_id, seq, sha = row[0], row[1], row[2]
+        if sha in texts:
+            continue
+        problem = None
+        raw = _regular_file_bytes(revisions / f"{sha}.md")
+        if raw is None:
+            problem = "missing"
+        elif hashlib.sha256(raw).hexdigest() != sha:
+            problem = "sha-mismatch"
+        if problem:
+            missing.append(
+                {"doc_id": doc_id, "version_seq": seq, "sha256": sha, "reason": problem}
+            )
+        else:
+            texts[sha] = raw
+    return texts, missing
+
+
+def _v13_backfill_texts(store):
+    """Copy the bytes of each version without stored text from
+    `revisions/<sha>.md` into `doc_texts`; a stored text is never rewritten.
+
+    Returns the versions whose file is missing or does not match its sha256,
+    or None for a store in memory (no state directory to read).
+    """
+    if str(store.path) == ":memory:":
+        return None
+    texts, missing = _read_revisions(store)
+    at = now_iso()
+    store.conn.executemany(
+        "INSERT INTO doc_texts(sha256, body, size, stored_at) "
+        "SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM doc_texts WHERE sha256=?)",
+        [(sha, raw, len(raw), at, sha) for sha, raw in texts.items()],
+    )
+    return missing
+
+
+def _missing_texts_value(missing):
+    """`meta.v13_missing_texts` for these versions: absent when none is."""
+    return dump(missing) if missing else None
+
+
+def _record_missing_texts(store, missing):
+    """Make `meta.v13_missing_texts` list `missing`; True if it changed."""
+    value = _missing_texts_value(missing)
+    if store.meta_get("v13_missing_texts") == value:
+        return False
+    if value is None:
+        store.conn.execute("DELETE FROM meta WHERE key='v13_missing_texts'")
+    else:
+        store.meta_set("v13_missing_texts", value)
+    return True
+
+
+def _texts_incomplete(missing):
+    MIGRATION_NOTICES.append(
+        {
+            "code": "STORE_MIGRATION_INCOMPLETE",
+            "message": (
+                f"{len(missing)} document version(s) have no stored text: the "
+                "revision file is missing or does not match its sha256; "
+                "listed in meta v13_missing_texts"
+            ),
+        }
+    )
+
+
+def backfill_doc_texts(store):
+    """Store the text of every document version that has none yet.
+
+    `AnnotationStore.open` runs this on every v13 store, so versions published
+    by code that writes only `revisions/`, versions brought in by
+    `restore-store`, and revision files repaired after
+    STORE_MIGRATION_INCOMPLETE get their text, and `meta.v13_missing_texts`
+    stays current. A normal open costs one query. Only regular files are
+    read. The write lock is taken only when there is a text to store or the
+    missing list changed, and only if it is free within OPEN_LOCK_SECONDS;
+    otherwise, or when the store is read-only to this process, nothing is
+    written and a later open does the work. Under the lock the work is done
+    again, so two processes opening at once store each text once.
+    """
+    if str(store.path) == ":memory:":
+        return
+    conn = store.conn
+    if (
+        store.meta_get("v13_missing_texts") is None
+        and not conn.execute(f"SELECT 1 {_TEXTLESS_VERSIONS} LIMIT 1").fetchone()
+    ):
+        return
+    texts, missing = _read_revisions(store)
+    if not texts and _missing_texts_value(missing) == store.meta_get(
+        "v13_missing_texts"
+    ):
+        return
+
+    def work():
+        missing = _v13_backfill_texts(store)
+        return missing, _record_missing_texts(store, missing)
+
+    done, result = _write_if_free(conn, work)
+    if not done:
+        return
+    missing, changed = result
+    if missing and changed:
+        _texts_incomplete(missing)
+
+
+def _ensure_guards(store):
+    """Create guards added after the current store was migrated.
+
+    A store that predates the guards gains them here through
+    `CREATE TRIGGER IF NOT EXISTS`, without a backup or schema version change.
+    A store that has them all costs one query. The write lock is
+    taken only if it is free within OPEN_LOCK_SECONDS; otherwise, or when
+    the store is read-only to this process, the store is left as it is for a
+    later open (returns False).
+    """
+    conn = store.conn
+    guards = (*V13_GUARDS, *V14_GUARDS)
+    triggers = (*V13_GUARD_TRIGGERS, *V14_GUARD_TRIGGERS)
+    names = ",".join("?" for _ in triggers)
+    present = conn.execute(
+        "SELECT count(*) FROM sqlite_master "
+        f"WHERE type='trigger' AND name IN ({names})",
+        triggers,
+    ).fetchone()[0]
+    if present == len(triggers):
+        return False
+
+    def work():
+        for statement in guards:
+            conn.execute(statement)
+
+    return _write_if_free(conn, work)[0]
+
+
+# When code that asks for an instruction on publishing first opened the store:
+# a batch of annotations published from then on without an instruction (by a
+# process running older code, which shows no options dialog) is listed as
+# uninstructed; one published before is history.
+INSTRUCTIONS_SINCE = "batch_instructions_since"
+
+
+def mark_instructions_since(store):
+    """Write `meta.batch_instructions_since` (the time now) when the store has
+    none. `AnnotationStore.open` runs this; the write lock is taken only if
+    it is free within OPEN_LOCK_SECONDS, otherwise, or when the store is
+    read-only to this process, a later open writes it. A store that has it
+    costs one query."""
+    if store.meta_get(INSTRUCTIONS_SINCE) is not None:
+        return
+
+    def work():
+        if store.meta_get(INSTRUCTIONS_SINCE) is None:
+            store.meta_set(INSTRUCTIONS_SINCE, now_iso())
+
+    _write_if_free(store.conn, work)
+
+
+def _migrate_v12_to_v13(store, *, record_event=True):
+    """Additive and idempotent: the methodology record model.
+
+    The schema version is read again under the write lock, so a store another
+    process migrated meanwhile is left alone (returns False). Existing rows are
+    never changed; topics, documents and published annotations get their
+    `records` rows.
+    """
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 13:
+            return False
+        for statement in V13_STATEMENTS:
+            conn.execute(statement)
+        for table, column, declaration in V13_COLUMNS:
+            if column not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        conn.executemany(
+            "INSERT INTO link_rules(rel, src_kind, dst_kind) SELECT ?,?,? "
+            "WHERE NOT EXISTS (SELECT 1 FROM link_rules WHERE rel=? AND src_kind=? "
+            "AND dst_kind=?)",
+            [rule + rule for rule in LINK_RULES],
+        )
+        conn.executemany(
+            f"INSERT OR IGNORE INTO batch_actions({','.join(BATCH_ACTION_COLUMNS)}) "
+            "VALUES(?,?,?,?,?,?)",
+            batch_actions(),
+        )
+        for sql in (
+            "SELECT topic_id, 'topic', title, created_at FROM discussion_topics "
+            "ORDER BY topic_id",
+            "SELECT doc_id, 'document', title, created_at FROM discussion_docs "
+            "ORDER BY doc_id",
+            "SELECT id, 'annotation', '', created_at FROM annotations "
+            "WHERE visibility='published' ORDER BY number",
+        ):
+            conn.executemany(
+                "INSERT INTO records(rec_id, kind, title, created_at, created_by) "
+                "SELECT ?,?,?,?,'migration' WHERE NOT EXISTS "
+                "(SELECT 1 FROM records WHERE rec_id=?)",
+                [(*r, r[0]) for r in conn.execute(sql).fetchall()],
+            )
+        missing = _v13_backfill_texts(store)
+        if missing is not None:
+            _record_missing_texts(store, missing)
+        store.meta_set("schema_version", "13")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 12},
+                {"schema_version": 13},
+            )
+    if missing:
+        _texts_incomplete(missing)
+    return True
+
+
+V14_GUARDS = (
+    """CREATE TRIGGER IF NOT EXISTS plan_links_methodology_words_insert
+BEFORE INSERT ON plan_links
+WHEN NEW.origin='methodology' AND NEW.words_id IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'methodology plan links cannot carry user words'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_methodology_words_update
+BEFORE UPDATE ON plan_links
+WHEN NEW.origin='methodology' AND NEW.words_id IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'methodology plan links cannot carry user words'); END""",
+)
+V14_GUARD_TRIGGERS = tuple(statement.split()[5] for statement in V14_GUARDS)
+
+V14_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS plan_links(
+    plan_id TEXT NOT NULL PRIMARY KEY REFERENCES records(rec_id),
+    origin TEXT NOT NULL CHECK(origin IN ('methodology','user-request')),
+    prediction TEXT NOT NULL DEFAULT '',
+    words_id INTEGER REFERENCES user_words(words_id),
+    recorded_by TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    CHECK(origin!='methodology' OR length(trim(prediction))>0),
+    CHECK(origin!='methodology' OR words_id IS NULL),
+    CHECK(origin!='user-request' OR words_id IS NOT NULL))""",
+    """CREATE TABLE IF NOT EXISTS plan_exemptions(
+    note_id TEXT NOT NULL PRIMARY KEY,
+    noted_at TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS plan_exemptions_frozen
+BEFORE UPDATE ON plan_exemptions
+BEGIN SELECT RAISE(ABORT, 'exemptions are fixed at migration'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_exemptions_no_delete
+BEFORE DELETE ON plan_exemptions
+BEGIN SELECT RAISE(ABORT, 'exemptions are fixed at migration'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_exemptions_insert_once
+BEFORE INSERT ON plan_exemptions
+WHEN EXISTS (SELECT 1 FROM plan_exemptions
+             WHERE note_id=NEW.note_id OR rowid=NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'exemptions are fixed at migration'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_frozen
+BEFORE UPDATE ON plan_links
+BEGIN SELECT RAISE(ABORT, 'plan link provenance is fixed'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_no_delete
+BEFORE DELETE ON plan_links
+BEGIN SELECT RAISE(ABORT, 'plan link provenance is fixed'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_insert_once
+BEFORE INSERT ON plan_links
+WHEN EXISTS (SELECT 1 FROM plan_links WHERE plan_id=NEW.plan_id OR rowid=NEW.rowid)
+BEGIN SELECT RAISE(ABORT, 'plan link provenance is fixed'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_plan
+BEFORE INSERT ON plan_links
+WHEN NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.plan_id AND kind='plan')
+  OR EXISTS (SELECT 1 FROM plan_exemptions WHERE note_id=NEW.plan_id)
+BEGIN SELECT RAISE(ABORT, 'plan links require a nonexempt plan record'); END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_links_user_words
+BEFORE INSERT ON plan_links
+WHEN NEW.origin='user-request' AND NOT EXISTS (
+    SELECT 1 FROM user_words WHERE words_id=NEW.words_id AND kind IN ('quote','choice'))
+BEGIN SELECT RAISE(ABORT, 'a plan request requires the user quote or choice'); END""",
+    *V14_GUARDS,
+)
+
+PLAN_EXEMPTION_WARNING = (
+    "The migration found no workflow IDs to exempt. Check the sibling decision "
+    "store. Before approving an existing plan, record its methodology link or "
+    "the user's request."
+)
+
+
+def workflow_note_ids(directory: Path) -> list[str]:
+    """Read the existing workflow identities without opening a decision writer."""
+    path = directory / "decisions.sqlite"
+    if not path.is_file():
+        return []
+    uri = f"{path.as_uri()}?mode=ro"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow'"
+        ).fetchone():
+            return []
+        return [row[0] for row in conn.execute("SELECT id FROM workflow ORDER BY id")]
+
+
+def seed_workflow_exemptions(store):
+    """Freeze the sibling decision store's current workflow IDs."""
+    note_ids = workflow_note_ids(store.path.parent)
+    at = now_iso()
+    store.conn.executemany(
+        "INSERT INTO plan_exemptions(note_id, noted_at) SELECT ?,? "
+        "WHERE NOT EXISTS (SELECT 1 FROM plan_exemptions WHERE note_id=?)",
+        [(note_id, at, note_id) for note_id in note_ids],
+    )
+    return note_ids
+
+
+def _migrate_v13_to_v14(store, *, record_event=True, seed_exemptions=True):
+    """Freeze the existing workflow identities and add plan link provenance."""
+    conn = store.conn
+    seed = seed_exemptions and store.path != Path(":memory:")
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 14:
+            return False
+        for statement in V14_STATEMENTS:
+            conn.execute(statement)
+        # Older projections try inserting records already supplied by restore
+        # or by a prior publication, which the insert guards reject.
+        for statement in RECORD_PROJECTIONS:
+            name = statement.split()[5]
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(statement)
+        note_ids = seed_workflow_exemptions(store) if seed else []
+        if record_event:
+            store.event(
+                "store", "annotations", "migrate",
+                {"schema_version": 13}, {"schema_version": 14},
+            )
+        store.meta_set("schema_version", "14")
+    if record_event and seed and not note_ids:
+        MIGRATION_NOTICES.append(
+            {"code": "LOOP.EXEMPTION_EMPTY", "message": PLAN_EXEMPTION_WARNING}
+        )
+    return True
+
+
+def methodology_rows(store):
+    """The methodology tables with rows that a legacy restore cannot carry.
+
+    The step's own rows do not count: link rules, batch actions, copies of
+    document text, and the `records` rows of topics, documents and annotations.
+    Legacy replacement preserves plan exemptions in place.
+    """
+    tables = {
+        r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")
+    }
+    found = []
+    for table in (*V13_TABLES, "plan_links"):
+        if table not in tables or table in V13_SEEDED_TABLES:
+            continue
+        where = (
+            " WHERE kind NOT IN ('topic','document','annotation')"
+            if table == "records"
+            else ""
+        )
+        if store.conn.execute(f"SELECT 1 FROM {table}{where} LIMIT 1").fetchone():
+            found.append(table)
+    return found
+
+
 def drain_migration_notices():
     notices = list(MIGRATION_NOTICES)
     MIGRATION_NOTICES.clear()
@@ -2581,4 +4028,6 @@ MIGRATIONS = {
     9: _migrate_v9_to_v10,
     10: _migrate_v10_to_v11,
     11: _migrate_v11_to_v12,
+    12: _migrate_v12_to_v13,
+    13: _migrate_v13_to_v14,
 }

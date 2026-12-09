@@ -137,11 +137,13 @@ def test_empty_cli_reply_and_numbered_show(tmp_path):
     from writekit import registered_vault
 
     registered_vault(tmp_path)
-    command("topic", "new", "round", "--title", "Round", "--apply")
+    command("topic", "new", "20261207_round", "--title", "Round", "--apply")
     source = tmp_path / "source.md"
     source.write_text("# Heading\n\nText\n")
-    doc = publish_fixture(str(source), topic="round", summary=False)["data"]["document"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    doc = publish_fixture(str(source), topic="20261207_round", summary=False)[
+        "data"
+    ]["document"]
+    with AnnotationStore.open("mockid") as store, store.transaction():
         ann = store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
@@ -166,12 +168,12 @@ def test_rewrite_drafts_and_store_failure_preserve_disk(tmp_path, monkeypatch):
     from expnote.research.storage_paths import file_path
 
     registered_vault(tmp_path)
-    command("topic", "new", "round", "--title", "Round", "--apply")
-    context = open_project("off2on")
-    args = dict(round_id="round", slug="test", title="Test", apply=True)
+    command("topic", "new", "20261207_round", "--title", "Round", "--apply")
+    context = open_project("mockid")
+    args = dict(round_id="20261207_round", slug="test", title="Test", apply=True)
     doc = publish(context, raw=b"original", **args).data["document"]
     path = file_path(context.resolved, doc["file_key"])
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         batch = store.create_batch(
             doc["doc_id"], expected_version=doc["current_sha256"], author_id="user"
         )
@@ -188,8 +190,8 @@ def test_rewrite_drafts_and_store_failure_preserve_disk(tmp_path, monkeypatch):
     with pytest.raises(ResearchError) as error:
         publish(context, **rewrite)
     assert error.value.code == "DRAFTS_PENDING"
-    assert path.read_bytes() == b"original"
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    assert not path.exists()  # publishing writes no file
+    with AnnotationStore.open("mockid") as store, store.transaction():
         store.publish_batch(
             batch["batch_id"],
             expected_version=store.get("review_batches", batch["batch_id"])["version"],
@@ -202,8 +204,8 @@ def test_rewrite_drafts_and_store_failure_preserve_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(AnnotationStore, "add_version", fail)
     with pytest.raises(RuntimeError, match="injected"):
         publish(context, **rewrite)
-    assert path.read_bytes() == b"original"
-    with AnnotationStore.open("off2on") as store:
+    assert not path.exists()
+    with AnnotationStore.open("mockid") as store:
         assert store.get("discussion_docs", doc["doc_id"])["current_version_seq"] == 1
 
 
@@ -212,31 +214,33 @@ def test_reply_cli_uses_annotation_version_and_fixed_agent_identity(tmp_path):
     from writekit import registered_vault
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
     source = tmp_path / "source.md"
     source.write_text("# Report\n")
-    doc = publish_fixture(str(source), topic="topic", summary=False)["data"]["document"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    doc = publish_fixture(str(source), topic="20261207_topic", summary=False)[
+        "data"
+    ]["document"]
+    with AnnotationStore.open("mockid") as store, store.transaction():
         ann = store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
             body="question",
             anchor={},
         )
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         from expnote.research.registry import open_project
         from expnote.research.storage_paths import file_path
         from expnote.research.workflow import persist_revision
 
-        file_path(open_project("off2on").resolved, doc["file_key"]).write_bytes(b"new")
+        file_path(open_project("mockid").resolved, doc["file_key"]).write_bytes(b"new")
         store.add_version(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
-            sha256=persist_revision("off2on", b"new"),
+            sha256=persist_revision("mockid", b"new"),
         )
     source.write_text("Answer")
     respond_fixture(tmp_path, {"replies": [{"to": ann["id"], "body": "Answer"}]})
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         reply = store.rows("annotation_replies")[0]
     assert reply["target_version_sha256"] == doc["current_sha256"]
     assert reply["author_type"] == "agent"
@@ -258,23 +262,25 @@ def test_reply_rejects_removed_options(option):
     assert "No such option" in result.output
 
 
-def test_ingest_inline_and_rewrite_guards(tmp_path):
+def test_exported_file_edit_is_reported_and_comments_are_imported(tmp_path):
     import json
 
     from test_discussions import command
     from writekit import registered_vault
 
-    from expnote.research.discussions import health, publish
+    from expnote.research.discussions import apply_doc_export, health, publish
     from expnote.research.registry import open_project
     from expnote.research.storage_paths import file_path
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
-    context = open_project("off2on")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
+    context = open_project("mockid")
     raw = (FIXTURE / "03_summary_reply_to_02.md").read_bytes()
-    args = dict(round_id="topic", slug="report", title="Report", apply=True)
+    args = dict(round_id="20261207_topic", slug="report", title="Report", apply=True)
     doc = publish(context, raw=raw, **args).data["document"]
     path = file_path(context.resolved, doc["file_key"])
+    apply_doc_export(context, doc["doc_id"])
+    assert path.read_bytes() == raw
     edited = raw.replace(
         b"First placeholder bullet.", b"First placeholder bullet. by user: X"
     )
@@ -282,83 +288,89 @@ def test_ingest_inline_and_rewrite_guards(tmp_path):
     path.write_bytes(edited)
     from expnote.research.annotation_store import store_path
 
-    before = store_path("off2on").read_bytes()
+    before = store_path("mockid").read_bytes()
     assert any(f[0] == "DISCUSS_EXTERNAL_EDIT" for f in health(context))
-    assert store_path("off2on").read_bytes() == before
-    rewrite = dict(
-        **args, doc_id=doc["doc_id"], expected_version=doc["current_sha256"], raw=b"new"
-    )
-    with pytest.raises(ResearchError) as error:
-        publish(context, force_unread=True, **rewrite)
-    assert error.value.code == "EXTERNAL_EDIT_PENDING"
-    result = command("read", "--reader", "main")
-    assert len(result["meta"]["ingested"]) == 1
-    with AnnotationStore.open("off2on") as store:
+    assert store_path("mockid").read_bytes() == before
+    # Reading creates nothing from the edited file.
+    assert command("read", "--reader", "main")["data"]["items"] == []
+    command(
+        "doc", "import-comments", doc["doc_id"], "--from", str(path),
+        "--agent", "m", "--apply",
+    )  # fmt: skip
+    with AnnotationStore.open("mockid") as store:
         ann = store.rows("annotations")[0]
         assert ann["body"] == "X"
         assert ann["attribution"] == "marked"
         assert ann["kind"] == "comment"
         anchor = json.loads(ann["anchor_json"])
         assert anchor["match"] == "exact"
-        assert anchor["insertAt"]["column"] > 1
+        assert "First placeholder bullet." in anchor["about"]["excerpt"]
         current = store.get("discussion_docs", doc["doc_id"])
         assert current["current_sha256"] == doc["current_sha256"]
         assert current["current_version_seq"] == 1
-        assert store.rows("doc_versions")[-1]["canonical"] == 0
+        assert len(store.rows("doc_versions")) == 1
     assert path.read_bytes() == edited
-    assert command("read", "--reader", "main")["meta"]["ingested"] == []
+    rewrite = dict(
+        **args, doc_id=doc["doc_id"], expected_version=doc["current_sha256"], raw=b"new"
+    )
     with pytest.raises(ResearchError) as error:
         publish(context, **rewrite)
     assert error.value.code == "FEEDBACK_UNREAD"
     new = publish(context, force_unread=True, **rewrite).data["document"]
-    assert new["disk_sha256"] == new["current_sha256"]
-    assert command("read", "--reader", "main")["meta"]["ingested"] == []
+    # disk_sha256 stays what expnote last exported.
+    assert new["disk_sha256"] == doc["current_sha256"] != new["current_sha256"]
+    assert path.read_bytes() == edited
 
 
-def test_ingest_replacement_deletion_and_idempotent_store(tmp_path):
+def test_unmarked_replacement_and_deletion_and_idempotent_store(tmp_path):
     import json
 
     from test_discussions import command
     from writekit import registered_vault
 
-    from expnote.research.discussions import ingest_drift, publish
+    from expnote.research.discussions import edit_items, publish
     from expnote.research.registry import open_project
-    from expnote.research.storage_paths import file_path
 
     registered_vault(tmp_path)
-    command("topic", "new", "topic", "--title", "Topic", "--apply")
-    context = open_project("off2on")
+    command("topic", "new", "20261207_topic", "--title", "Topic", "--apply")
+    context = open_project("mockid")
+    old = b"Old sentence.\n\nKeep\n\nRemove me\n"
     doc = publish(
-        context,
-        round_id="topic",
-        slug="r",
-        title="R",
-        raw=b"Old sentence.\n\nKeep\n\nRemove me\n",
-        apply=True,
+        context, round_id="20261207_topic", slug="r", title="R", raw=old, apply=True
     ).data["document"]
-    path = file_path(context.resolved, doc["file_key"])
-    path.write_bytes(b"New sentence.\n\nKeep\n\n")
-    items = ingest_drift(context)
-    assert len(items) == 2
-    assert all(a["kind"] == "edit_suggestion" for a in items)
-    assert json.loads(items[0]["edit_json"])["before"] == "Old sentence."
-    assert json.loads(items[0]["edit_json"])["after"] == "New sentence."
-    assert items[1]["body"] == ""
-    assert json.loads(items[1]["edit_json"])["before"] == "Remove me"
-    assert ingest_drift(context) == []
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        assert (
-            store.ingest(
-                doc["doc_id"],
-                base_sha=doc["current_sha256"],
-                edited_sha=store.get("discussion_docs", doc["doc_id"])["disk_sha256"],
-                hunk_no=1,
-                body="ignored",
-                anchor={},
-            )
-            is None
+    new = b"New sentence.\n\nKeep\n\n"
+    loc = dict(path=doc["file_key"], versionSeq=1, sha256=doc["current_sha256"])
+    specs = edit_items(
+        old.decode().splitlines(), new.decode().splitlines(), loc, dict(loc)
+    )
+    assert [(x["kind"], x["attribution"]) for x in specs] == [
+        ("edit_suggestion", "assumed")
+    ] * 2
+    assert specs[0]["edit"]["before"] == "Old sentence."
+    assert specs[0]["edit"]["after"] == "New sentence."
+    assert specs[1]["body"] == "" and specs[1]["edit"]["before"] == "Remove me"
+    # import-comments takes none of them: they carry no by user: marker.
+    copy = tmp_path / "copy.md"
+    copy.write_bytes(new)
+    out = command(
+        "doc", "import-comments", doc["doc_id"], "--from", str(copy),
+        "--agent", "m", "--apply",
+    )["data"]  # fmt: skip
+    assert out["imported"] == [] and out["ignoredChanges"] == 2
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        assert store.rows("annotations") == []
+        once = dict(
+            base_sha=doc["current_sha256"],
+            edited_sha="0" * 64,
+            hunk_no=1,
+            body="kept once",
+            anchor={},
         )
-
+        assert store.ingest(doc["doc_id"], **once)["body"] == "kept once"
+        assert store.ingest(doc["doc_id"], **once) is None
+        assert json.loads(store.rows("annotations")[0]["anchor_json"])[
+            "baseSha256"
+        ] == doc["current_sha256"]
 
 def test_block_ordinal_fallback():
     text = "# Title\n\n- One\n- Two\n\n> Quote\n\nParagraph\n"

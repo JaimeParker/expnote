@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
 import tarfile
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,9 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from expnote.cli import app
+
+# Importing this module turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 runner = CliRunner()
 
@@ -4749,9 +4753,11 @@ def test_discuss_help_describes_every_command_and_option():
     }
     assert expected <= group.commands.keys()
     assert not {
-        "publish-report", "publish-summary", "inbox", "reply", "ask", "status",
+        "publish-report", "publish-summary", "reply", "ask",
         "decide", "approve", "link-decision",
     } & group.commands.keys()
+    # `status` is the methodology status, not the removed annotation command.
+    assert not [p for p in group.commands["status"].params if p.name == "ann_id"]
     assert {"new", "list", "show"} <= group.commands["topic"].commands.keys()
     assert {"open", "close"} <= group.commands["round"].commands.keys()
     check(group, ["discuss"])
@@ -4764,7 +4770,7 @@ def test_guide_research_discussion_workflow_json_and_text():
     steps = data["workflows"]["methodology discussion before Plan"]
     recipes = " ".join(step["run"] for step in steps)
     for command in (
-        "topic new", "import", "read", "publish", "respond", "ack",
+        "topic new", "import", "read", "doc new", "doc publish", "respond", "ack",
         "relay", "find", "rulings", "show", "export",
     ):
         assert f"expnote discuss {command}" in recipes
@@ -4780,5 +4786,6 @@ def test_guide_research_discussion_workflow_json_and_text():
     ):
         assert requirement in rules
         assert requirement in text.output
-    for command in ("read", "publish", "respond", "ack", "relay", "find", "rulings"):
+    commands = ("read", "doc publish", "respond", "ack", "relay", "find", "rulings")
+    for command in commands:
         assert f"expnote discuss {command}" in text.output

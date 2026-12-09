@@ -1,6 +1,6 @@
 """Differential tests against vault.py (skipped unless EXPNOTE_PARITY_VAULT is set).
 
-EXPNOTE_PARITY_VAULT points at a frozen read-only copy of the Off2On vault that
+EXPNOTE_PARITY_VAULT points at a frozen read-only copy of the Toy vault that
 also holds the profile fixture in its project directory.
 """
 

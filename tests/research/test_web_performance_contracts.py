@@ -71,10 +71,10 @@ def test_plans_ids_only_and_snapshot_cache_invalidation(tmp_path, monkeypatch):
 
     with TestClient(app) as client:
         full = client.get(
-            "/api/research/projects/off2on/plans", params={"include_archived": "true"}
+            "/api/research/projects/mockid/plans", params={"include_archived": "true"}
         ).json()
         slim = client.get(
-            "/api/research/projects/off2on/plans",
+            "/api/research/projects/mockid/plans",
             params={"include_archived": "true", "ids_only": "true"},
         ).json()
         assert full["ok"] is True and slim["ok"] is True
@@ -84,22 +84,22 @@ def test_plans_ids_only_and_snapshot_cache_invalidation(tmp_path, monkeypatch):
         assert all(set(p.keys()) == {"id"} for p in slim["data"]["plans"])
 
         # Snapshot is reused when state has not changed.
-        with service.view("off2on") as v1:
+        with service.view("mockid") as v1:
             snap1 = v1.snapshot
             checks1 = v1.checks()
-        with service.view("off2on") as v2:
+        with service.view("mockid") as v2:
             snap2 = v2.snapshot
             checks2 = v2.checks()
         assert snap1 is snap2 and checks1 is checks2
 
         # A forced no-op refresh (0 files changed) keeps snapshot and checks warm.
-        with service.view("off2on", refresh=True) as v_noop:
+        with service.view("mockid", refresh=True) as v_noop:
             assert v_noop.snapshot is snap1
             assert v_noop.checks() is checks1
 
         # Explicit invalidation forces a fresh snapshot build.
-        service.invalidate("off2on")
-        with service.view("off2on") as v3:
+        service.invalidate("mockid")
+        with service.view("mockid") as v3:
             assert v3.snapshot is not snap1
 
 
@@ -111,18 +111,18 @@ def test_discussions_list_returns_slim_topic_summaries(tmp_path, monkeypatch):
     from expnote.research.annotation_store import AnnotationStore
     from expnote.research.registry import open_project
 
-    context = open_project("off2on")
-    with AnnotationStore.open("off2on") as store, store.transaction():
-        discussions.create_round(store, context, "topic-1", "Topic One")
-        discussions.relay_item(store, "topic-1", "main", "A note")
+    context = open_project("mockid")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        discussions.create_round(store, context, "20261207_topic-1", "Topic One")
+        discussions.relay_item(store, "20261207_topic-1", "main", "A note")
 
     app = create_research_app()
     with TestClient(app) as client:
-        listed = client.get("/api/research/projects/off2on/discussions").json()
+        listed = client.get("/api/research/projects/mockid/discussions").json()
         assert listed["ok"] is True
         row = listed["data"]["rounds"][0]
-        assert row["topic_id"] == "topic-1"
-        assert row["round_id"] == "topic-1"
+        assert row["topic_id"] == "20261207_topic-1"
+        assert row["round_id"] == "20261207_topic-1"
         assert row["title"] == "Topic One"
         for required in (
             "open_round",

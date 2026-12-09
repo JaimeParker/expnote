@@ -8,12 +8,20 @@ from writekit import registered_vault
 from expnote.research.annotation_store import AnnotationStore
 from expnote.research.web_routes import create_research_app
 
-P = "/api/research/projects/off2on/discussions"
+P = "/api/research/projects/mockid/discussions"
+
+
+def shown_actions(client, url):
+    """The options the publish dialog shows, as the page script sends them."""
+    return [
+        {"key": a["key"], "label": a["label"], "needsText": a["needsText"]}
+        for a in client.get(url).json()["data"]["batchActions"]
+    ]
 
 
 def world(tmp_path):
     registered_vault(tmp_path)
-    command("topic", "new", "round", "--title", "Round", "--apply")
+    command("topic", "new", "20261207_round", "--title", "Round", "--apply")
     path = tmp_path / "source.md"
     path.write_text(
         "# Section\n\nA **bold** quote $x$\n\n| A | B |\n|---|---|\n| C | D |\n"
@@ -22,7 +30,7 @@ def world(tmp_path):
     from expnote.research.storage_paths import file_path
 
     doc = publish_fixture(path)["data"]["documents"][0]
-    target = file_path(open_project("off2on").resolved, doc["file_key"])
+    target = file_path(open_project("mockid").resolved, doc["file_key"])
     args = ("publish", str(target), "--from", str(path), "--allow-no-author-block")
     app = create_research_app()
     return (
@@ -85,11 +93,15 @@ def test_batch_versions_decision(tmp_path):
             },
         )
     assert len(client.get(url).json()["data"]["annotations"]) == 3
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert not store.inbox("agent")
     post(
         "batches/" + result["batch"]["batch_id"] + "/publish",
-        {"expectedVersion": result["batch"]["version"]},
+        {
+            "expectedVersion": result["batch"]["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, url),
+        },
     )
     current = client.get(url).json()["data"]
     ann = current["annotations"][0]
@@ -114,7 +126,7 @@ def test_batch_versions_decision(tmp_path):
     assert decided["annotation"]["status"] == "settled"
     from expnote.research.decision_store import DecisionStore
 
-    with DecisionStore.open("off2on") as decisions:
+    with DecisionStore.open("mockid") as decisions:
         assert decisions.rows()[-1]["confirmed_by"] == "user"
         assert decisions.rows()[-1]["source"] == "gui"
     source.write_text("# Answer\n\nNew version [[" + ann["id"] + "]]\n")
@@ -132,13 +144,13 @@ def test_batch_versions_decision(tmp_path):
     diff = client.get(url + "/diff?from=1&to=2").json()["data"]
     assert diff["unified"] and diff["split"]
     source_path = None
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert len(store.inbox("agent")) == 2
         assert len(store.inbox("agent", include_all=True)) == 3
         source_path = store.get("discussion_docs", doc["doc_id"])["file_key"]
     from expnote.research.registry import open_project
 
-    context = open_project("off2on")
+    context = open_project("mockid")
     assert (context.resolved.material_dir / "ops/decisions.jsonl").exists()
     __import__("expnote.research.storage_paths", fromlist=["file_path"]).file_path(
         context.resolved, source_path
@@ -192,7 +204,7 @@ def test_draft_edit_delete_status_and_approval(tmp_path):
     assert deleted.status_code == 200
     assert client.get(path).json()["data"]["annotations"] == []
     approved = client.post(
-        P + "/rounds/round/approve",
+        P + "/rounds/20261207_round/approve",
         headers=headers,
         json={
             "summary": "approved",
@@ -223,14 +235,14 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
 
     client, headers, doc, _, _ = world(tmp_path)
     url = P + "/docs/" + doc["doc_id"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
             body="first",
             anchor={},
         )
-        sha2 = persist_revision("off2on", b"Version two")
+        sha2 = persist_revision("mockid", b"Version two")
         store.add_version(
             doc["doc_id"], expected_version=doc["current_sha256"], sha256=sha2
         )
@@ -241,9 +253,9 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
         from expnote.research.registry import open_project
         from expnote.research.storage_paths import file_path
 
-        context = open_project("off2on")
+        context = open_project("mockid")
         file_path(context.resolved, doc["file_key"]).write_bytes(b"Version three")
-        sha3 = persist_revision("off2on", b"Version three")
+        sha3 = persist_revision("mockid", b"Version three")
         store.add_version(doc["doc_id"], expected_version=sha2, sha256=sha3)
     data = client.get(url).json()["data"]
     assert data["previousVersionBanner"]["openCount"] == 2
@@ -265,10 +277,14 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
     published = client.post(
         P + "/batches/" + batch["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": batch["version"]},
+        json={
+            "expectedVersion": batch["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, url),
+        },
     )
     assert published.status_code == 200, published.text
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         ann = store.get("annotations", draft.json()["data"]["annotation"]["id"])
         import json
 
@@ -305,7 +321,11 @@ def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     response = client.post(
         P + "/batches/" + first["batch"]["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": first["batch"]["version"]},
+        json={
+            "expectedVersion": first["batch"]["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, url),
+        },
     )
     assert response.status_code == 200, response.text
     second = command(
@@ -319,7 +339,11 @@ def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     response = client.post(
         P + "/batches/" + added["batch"]["batch_id"] + "/publish",
         headers=headers,
-        json={"expectedVersion": added["batch"]["version"]},
+        json={
+            "expectedVersion": added["batch"]["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, url),
+        },
     )
     assert response.status_code == 200, response.text
     source.write_text("# Third\n")
@@ -344,46 +368,49 @@ def test_topic_comments_confirmations_and_find(tmp_path):
         return response.json()["data"]
 
     for kind in ("comment", "approval"):
-        created = post("/topics/round/comments", {"kind": kind, "body": "topic words"})
+        created = post(
+            "/topics/20261207_round/comments",
+            {"kind": kind, "body": "topic words"},
+        )
         assert created["annotation"]["origin"] == "ui"
         assert created["annotation"]["target"] == "topic"
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         first = discussions.relay_item(
-            store, "round", "main", "recorded quote", adds="an about"
+            store, "20261207_round", "main", "recorded quote", adds="an about"
         )
         second = discussions.relay_item(
-            store, "round", "main", "another quote", adds="an about"
+            store, "20261207_round", "main", "another quote", adds="an about"
         )
         # Relayed words without an adds note are in effect and not queued.
-        discussions.relay_item(store, "round", "main", "plain quote")
-    detail = client.get(P + "/topics/round").json()["data"]
+        discussions.relay_item(store, "20261207_round", "main", "plain quote")
+    detail = client.get(P + "/topics/20261207_round").json()["data"]
     assert len(detail["unconfirmed"]) == 2
     assert detail["rounds"][0]["docs"][0]["doc_id"] == doc["doc_id"]
     assert len(detail["open_feedback"]) == 5
-    assert client.get(P + "/rounds/round").json()["data"] == detail
+    assert client.get(P + "/rounds/20261207_round").json()["data"] == detail
     post("/confirmations", {"target": first["id"], "state": "confirmed"})
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert store.get("annotations", first["id"])["user_rev"] == first["user_rev"]
     corrected = post(
         "/confirmations",
         {"target": second["id"], "state": "corrected", "replacement": "actual words"},
     )
     assert corrected["annotations"][0]["corrects"] == second["id"]
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         third = discussions.relay_item(
-            store, "round", "main", "last quote", adds="an about"
+            store, "20261207_round", "main", "last quote", adds="an about"
         )
     assert post(
-        "/topics/round/confirm-all", {"expectedTargets": [third["id"]]}
+        "/topics/20261207_round/confirm-all", {"expectedTargets": [third["id"]]}
     )["targets"] == [third["id"]]
-    assert not client.get(P + "/topics/round").json()["data"]["unconfirmed"]
-    hits = client.get(P + "/topics/round/find?q=actual&versions=1").json()["data"][
-        "hits"
-    ]
+    assert not client.get(P + "/topics/20261207_round").json()["data"]["unconfirmed"]
+    hits = client.get(
+        P + "/topics/20261207_round/find?q=actual&versions=1"
+    ).json()["data"]["hits"]
     assert hits[0]["type"] == "feedback"
     for path in (
-        "/topics/round/comments",
-        "/topics/round/confirm-all",
+        "/topics/20261207_round/comments",
+        "/topics/20261207_round/confirm-all",
         "/confirmations",
     ):
         assert client.post(P + path, json={}).status_code == 403
@@ -393,7 +420,7 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
     from expnote.research.decision_store import DecisionStore
 
     client, headers, *_ = world(tmp_path)
-    with DecisionStore.open("off2on") as store, store.transaction():
+    with DecisionStore.open("mockid") as store, store.transaction():
         for n in (1, 2):
             store.insert(
                 dict(
@@ -405,7 +432,7 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
                     decided="Yes\n- First\n- Second",
                     reason="*Evidence*",
                     plans=[],
-                    targets=["topic:round", "round:round#1"],
+                    targets=["topic:20261207_round", "round:20261207_round#1"],
                     supersedes=[1] if n == 2 else [],
                     source="cli",
                     scope="research",
@@ -417,7 +444,7 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
                 ),
                 actor="agent",
             )
-    detail = client.get(P + "/topics/round").json()["data"]
+    detail = client.get(P + "/topics/20261207_round").json()["data"]
     ruling = detail["rulings"][0]
     assert ruling["title"] == "**Ruling**"
     assert ruling["titleHtml"] == "<strong>Ruling</strong>"
@@ -425,7 +452,7 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
     assert "<code>user words</code>" in ruling["authorizationHtml"]
     assert ruling["predecessors"][0]["number"] == 1
     assert "<ul>" in ruling["predecessors"][0]["decidedHtml"]
-    response = client.get("/api/research/projects/off2on/decisions/2")
+    response = client.get("/api/research/projects/mockid/decisions/2")
     assert response.status_code == 200, response.text
     fetched = response.json()["data"]["decision"]
     assert fetched["titleHtml"] == ruling["titleHtml"]
@@ -436,17 +463,17 @@ def test_agent_ruling_confirmation_and_predecessor(tmp_path):
     assert detail["rulings"][0]["review"] == "relayed"
     from expnote.research.discuss_records import flag_review
 
-    with AnnotationStore.open("off2on") as store, store.transaction():
+    with AnnotationStore.open("mockid") as store, store.transaction():
         flag_review(store, "decision:research:2", "a reading of the words")
-    detail = client.get(P + "/topics/round").json()["data"]
+    detail = client.get(P + "/topics/20261207_round").json()["data"]
     assert [u["target"] for u in detail["unconfirmed"]] == ["decision:research:2"]
     response = client.post(
-        P + "/topics/round/confirm-all",
+        P + "/topics/20261207_round/confirm-all",
         headers=headers,
         json={"expectedTargets": ["decision:research:2"]},
     )
     assert response.status_code == 200, response.text
-    with AnnotationStore.open("off2on") as store:
+    with AnnotationStore.open("mockid") as store:
         assert {r["target"] for r in store.rows("user_confirmations")} == {
             "decision:research:2",
         }
@@ -456,7 +483,7 @@ def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp
     from expnote.research.decision_store import DecisionStore
 
     client, *_ = world(tmp_path)
-    with DecisionStore.open("off2on") as store, store.transaction():
+    with DecisionStore.open("mockid") as store, store.transaction():
         store.insert(
             dict(
                 number=1,
@@ -467,7 +494,7 @@ def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp
                 decided="Use coverage split",
                 reason="Evidence",
                 plans=[],
-                targets=["[[topic:round]]", "[[round:round#1]]"],
+                targets=["[[topic:20261207_round]]", "[[round:20261207_round#1]]"],
                 supersedes=[],
                 source="chat",
                 scope="research",
@@ -479,7 +506,7 @@ def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp
             ),
             actor="agent",
         )
-    detail = client.get(P + "/topics/round").json()["data"]
+    detail = client.get(P + "/topics/20261207_round").json()["data"]
     assert [r["id"] for r in detail["rulings"]] == ["D-001"]
     assert detail["last_ruling_date"] == "2026-12-02"
     assert [r["id"] for r in detail["rounds"][0]["rulings"]] == ["D-001"]

@@ -1405,9 +1405,12 @@ def build_router(service: ResearchService) -> APIRouter:
             request, project_id, "todo drop", _todo_drop_builder(todo_id)
         )
 
-    from expnote.research.discuss_web import router_for
+    from expnote.research.discuss_web import methodology_router, router_for
 
+    # The discussions prefix keeps serving pages loaded before the
+    # methodology one; both are mounted on this router.
     router.include_router(router_for(service))
+    router.include_router(methodology_router(service))
     return router
 
 
@@ -1494,6 +1497,7 @@ def _plan_close_builder(plan_id: str, *, withdrawn: bool = False):
             authorization=_text(body, "note"),
             by_user=True,
             expected_sha256=_expected_sha(body),
+            apply=not body.get("dryRun", False),
         )
 
     return build

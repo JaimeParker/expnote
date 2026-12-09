@@ -1,5 +1,7 @@
 # Discussion workflow v2: topics, rounds, lossless feedback and a main-line map
 
+> Superseded in part by the methodology design: a document's text is kept in the discussion store (`doc_texts`), not in a file. Publishing writes no file. A document's file is written by `methodology doc export`, and a folder imported from elsewhere is copied into the topic folder by `discuss import`; `discuss export` writes the generated export files, and `promote` (the user, in a terminal) copies a closed round into the vault. A file changed on disk is read back only by `methodology doc import-comments` (`by user:` comments); see `docs/guides/discussion-agent-guide.md`.
+
 - Model: Claude Opus sub-agent (`claude-opus-5-5`)
 - Dispatcher: Claude Fable 5.2 main session of a research discussion, at the user's request
 - Date: 2026-12-02

@@ -174,7 +174,7 @@ def test_math_in_local_image_attributes_is_literal(tmp_path):
     with open_view(context=make_context(root, proj)) as view:
         result = _markdown('![$alt$](figure-$a&b$.png "$title$")', view)
     assert '<img alt="$alt$"' in result
-    assert 'src="/api/research/projects/off2on/image/figure-%24a%26b%24.png"' in result
+    assert 'src="/api/research/projects/mockid/image/figure-%24a%26b%24.png"' in result
     assert 'title="$title$"' in result
     assert 'class="math"' not in result
 

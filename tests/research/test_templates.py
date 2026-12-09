@@ -12,7 +12,7 @@ from expnote.research.newnote import BUILTIN_TEMPLATES
 from expnote.research.web_routes import create_research_app
 from expnote.workspace import config_home
 
-URL = "/api/research/projects/off2on/templates"
+URL = "/api/research/projects/mockid/templates"
 LOCAL = "http://localhost:8765"
 
 
@@ -105,7 +105,7 @@ def test_edits_are_independent_and_cli_uses_the_selected_source(world, tmp_path)
         "project", "init", "--project-dir", project, "--layout", "split", "--apply"
     )
     assert result["_exit"] == 0, result
-    url = URL.replace("off2on", "other")
+    url = URL.replace("mockid", "other")
     assert template(world, "plan", url)["files"]["global"]["text"] == global_draft
     initial = template(world, "plan", url)
     assert initial["source"] == "global" and not initial["files"]["project"]["saved"]
@@ -234,7 +234,7 @@ def test_references_are_editable_and_local_write_guard_applies(world):
 
 
 def test_migrated_template_identity_is_not_copied_to_new_evidence(world):
-    migrated = run("project", "migrate-layout", "off2on", "--apply")
+    migrated = run("project", "migrate-layout", "mockid", "--apply")
     assert migrated["_exit"] == 0, migrated
     ev = BUILTIN_TEMPLATES["ev"].replace(
         "figures: []", 'figures: []\nrecord_id: "record-ev-template"'

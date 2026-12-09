@@ -1,11 +1,12 @@
 """Mini-vault builder shared by the unit tests and the oracle parity tests.
 
-The layout mirrors the Off2On vault (images under the fixed images directory),
+The layout mirrors the Toy vault (images under the fixed images directory),
 so vault.py can read the same tree as the oracle.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -19,9 +20,13 @@ from expnote.research.registry import (
     ResolvedProject,
 )
 
+# Importing a test helper turns on the home guard, also outside pytest: the
+# helpers that register projects (readkit, writekit, migkit) import this module.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
+
 FIXTURES = Path(__file__).parent / "fixtures" / "off2on"
 PROFILE_FIXTURE = FIXTURES / "expnote 项目配置.md"
-IMAGES_REL = "40 Resources/42 Assets/Images/New Off2On RL"
+IMAGES_REL = "40 Resources/42 Assets/Images/New Toy RL"
 PROJECT_REL = "10 Projects/Demo"
 
 DECISION_HEADER = """---
@@ -138,7 +143,7 @@ type: evidence
 plan: "[[PLAN-900A--demo]]"
 exec_plan: "[[执行方案--PLAN-900A S1]]"
 status: labelled
-figures: ["o2o_demo.png"]
+figures: ["demo_plot.png"]
 runs: ["0012345", "abc12345"]
 appendix: "[[附表--EV--PLAN-900A 演示]]"
 labelled_by: user
@@ -149,7 +154,7 @@ labelled_by: user
 
 **全窗口**
 
-![[o2o_demo.png]]
+![[demo_plot.png]]
 
 ## 终点表
 
@@ -214,7 +219,7 @@ decision: "[[决策记录]] #2"
 |---|---|
 | orig | 0.0 |
 
-![[o2o_demo.png]]
+![[demo_plot.png]]
 
 ## 用户看图标签（用户填；执行员不填）
 
@@ -257,7 +262,7 @@ def build_vault(tmp_path: Path) -> tuple[Path, Path]:
     root = tmp_path / "vault"
     proj = root / PROJECT_REL
     (root / ".obsidian").mkdir(parents=True)
-    write(root / IMAGES_REL / "o2o_demo.png", "png")
+    write(root / IMAGES_REL / "demo_plot.png", "png")
     write(proj / DECISIONS_PATH, DECISIONS)
     write(proj / DEVIATIONS_PATH, DEVIATIONS)
     write(proj / PLAN_PATH, PLAN)
@@ -278,7 +283,7 @@ def make_context(root: Path, proj: Path) -> ProjectContext:
     note = read_profile_note(PROFILE_FIXTURE)
     images = root / IMAGES_REL
     entry = ProjectEntry(
-        id="off2on",
+        id="mockid",
         name="Demo",
         vault_id="test",
         vault_root=str(root),
@@ -479,8 +484,8 @@ SCENARIOS: dict[str, tuple[Callable[[Path, Path], None], set[str]]] = {
     "ev_figure_missing_and_not_embedded": (
         _replace(
             EV_PATH,
-            'figures: ["o2o_demo.png"]',
-            'figures: ["o2o_demo.png", "o2o_gone.png"]',
+            'figures: ["demo_plot.png"]',
+            'figures: ["demo_plot.png", "demo_gone.png"]',
         ),
         {"EV.FIGURE_UNRESOLVED", "EV.FIGURE_NOT_EMBEDDED"},
     ),
@@ -616,12 +621,12 @@ SCENARIOS: dict[str, tuple[Callable[[Path, Path], None], set[str]]] = {
     "casefold_duplicate_stem_and_missing_image": (
         _all(
             _put("50 Archive/ev--plan-900a 演示.md", "dup", under_root=True),
-            _put("theory/note.md", "![[o2o_missing.png]]"),
+            _put("theory/note.md", "![[demo_missing.png]]"),
         ),
         {"NAME.DUPLICATE_STEM", "LINK.IMAGE_UNRESOLVED"},
     ),
     "duplicate_attachment": (
-        _put("40 Resources/other/O2O_DEMO.png", "png", under_root=True),
+        _put("40 Resources/other/DEMO_PLOT.png", "png", under_root=True),
         {"NAME.DUPLICATE_ATTACHMENT"},
     ),
     "reserved_char_filename": (
@@ -633,8 +638,8 @@ SCENARIOS: dict[str, tuple[Callable[[Path, Path], None], set[str]]] = {
     ),
     "image_prefix_outside_dir": (
         _all(
-            _put("40 Resources/elsewhere/o2o_stray.png", "png", under_root=True),
-            _put("theory/n.md", "![[o2o_stray.png]]"),
+            _put("40 Resources/elsewhere/demo_stray.png", "png", under_root=True),
+            _put("theory/n.md", "![[demo_stray.png]]"),
         ),
         {"LINK.IMAGE_OUTSIDE_DIR"},
     ),
@@ -669,7 +674,7 @@ SCENARIOS: dict[str, tuple[Callable[[Path, Path], None], set[str]]] = {
         _put(
             "theory/p.md",
             "[[plans/PLAN-900B--other]] [[plans/nope]] "
-            "![[Images/New Off2On RL/o2o_demo.png]]",
+            "![[Images/New Toy RL/demo_plot.png]]",
         ),
         {"LINK.UNRESOLVED"},
     ),

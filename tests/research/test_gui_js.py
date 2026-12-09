@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 from minivault import EV_PAGE, EV_PATH, write
 from test_gui import FIXED_NOW, world  # noqa: F401 - fixture
-from writekit import set_mtime
+from writekit import run, set_mtime
 
 from expnote.research.web_routes import create_research_app
 
@@ -45,6 +45,18 @@ def server(world):  # noqa: F811
         "status: first-read\nevidence: []\ndeviation_impact: weak\n---\n"
         "# RES--PLAN-900C 判读\n\n正文。\n",
     )
+    write(
+        proj / "plans/PLAN-900E--unlinked.md",
+        '---\nschema: 3\ntype: plan\nid: PLAN-900E\ntitle: "PLAN-900E"\n'
+        "status: draft\n---\n# 未链接计划\n",
+    )
+    # PLAN-900C carries the user's request, so closing it meets only the result gate;
+    # PLAN-900E has none, so closing it meets the methodology link gate first.
+    requested = run(
+        "methodology", "plan", "request", "PLAN-900C",
+        "--quote", "Please run this plan.", "--agent", "test-model", "--apply",
+    )  # fmt: skip
+    assert requested["_exit"] == 0, requested
     write(proj / "plans/想法草稿.md", "# 想法草稿\n\n一段想法。\n")
     set_mtime(proj / "plans/想法草稿.md", 3600)
     long_content = "子协议 B 逐位相同：" + "窗口小于 horizon，" * 20 + "结尾"
@@ -74,7 +86,7 @@ def server(world):  # noqa: F811
 
 def test_every_page_renders_without_errors(server):
     done = subprocess.run(
-        ["node", "--import", "./register.mjs", "smoke.mjs", server.url, "off2on"],
+        ["node", "--import", "./register.mjs", "smoke.mjs", server.url, "mockid"],
         cwd=JS_DIR,
         env={**os.environ, "RESEARCH_STATIC": str(STATIC), "SEARCH_QUERY": "PLAN"},
         capture_output=True,

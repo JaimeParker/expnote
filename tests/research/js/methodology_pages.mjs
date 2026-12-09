@@ -1,125 +1,469 @@
-// Renders the project home and a topic page from API payloads (PAGES_PAYLOAD), once as
-// this server sends them and once with the new fields removed (an older server running
-// the same static files): both must render; the new sections appear only with the fields.
+// The methodology pages (spec 6.1-6.4) from API payloads (PAGES_PAYLOAD): the project
+// home's Methodology section, the methodology page, a topic page, a document page, a
+// record's page and a markdown source; the bodies every act sends; a stale card is
+// reloaded, never sent again; old hashes move to the new routes. Each page renders the
+// payload as this server sends it and with the newer keys removed (an older server).
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {installDom}=await import('./dom_shim.mjs');
+const {installDom,toHtml}=await import('./dom_shim.mjs');
 installDom();
 const {PAGES}=await import('/research/pages.js');
-const {discussionsPage}=await import('/research/discussions.js');
-const {bodies,topic}=JSON.parse(readFileSync(process.env.PAGES_PAYLOAD,'utf8'));
+const {redirectHash}=await import('/research/nav.js');
+const P=JSON.parse(readFileSync(process.env.PAGES_PAYLOAD,'utf8'));
+const {bodies,ids}=P;
 const clone=(x)=>JSON.parse(JSON.stringify(x));
+const settle=()=>new Promise((r)=>setTimeout(r,0));
+const safe=(node)=>assert.doesNotMatch(toHtml(node),/\[object (?:Object|HTMLElement)\]|>undefined<|>null</);
+const byAttr=(root,name,value)=>root.query((e)=>e.getAttribute&&e.getAttribute(name)===value);
+const button=(root,act,option)=>root.query((e)=>e.tagName==='BUTTON'&&e.getAttribute('data-act')===act&&(option===undefined||e.getAttribute('data-option')===option))[0];
 
+// ---- old hashes (6.1)
+assert.equal(redirectHash('#/p/mockid/discussions'),'#/p/mockid/methodology');
+assert.equal(redirectHash('#/p/mockid/discuss/toy?tab=map'),'#/p/mockid/methodology/topic/toy');
+assert.equal(redirectHash('#/p/mockid/discuss/toy?tab=map&ref=11'),'#/p/mockid/methodology/topic/toy?ref=11');
+assert.equal(redirectHash('#/p/mockid/discuss-doc/DOC-0001?v=2&ann=ANN-0003&diff=1'),'#/p/mockid/methodology/doc/DOC-0001?v=2&ann=ANN-0003&diff=1');
+assert.equal(redirectHash('#/p/mockid/discuss-doc/DOC-0001?v=2&dq=DQ-0004'),'#/p/mockid/m/DQ-0004');
+// An old link to an annotation lands on the annotation's record page.
+assert.equal(redirectHash('#/p/mockid/discuss/toy#ANN-0001'),'#/p/mockid/m/ANN-0001');
+assert.equal(redirectHash('#/p/mockid/discuss/toy?tab=map#ANN-0001'),'#/p/mockid/m/ANN-0001');
+assert.equal(redirectHash('#/p/mockid/discuss-doc/DOC-0001#ANN-0002'),'#/p/mockid/m/ANN-0002');
+assert.equal(redirectHash('#/p/mockid/discuss/toy#section'),'#/p/mockid/methodology/topic/toy','another fragment is dropped');
+for(const fresh of ['#/p/mockid/methodology','#/p/mockid/methodology/topic/toy','#/p/mockid/m/DSN-0001','#/p/mockid/decision/3','#/','#section'])assert.equal(redirectHash(fresh),null,fresh);
+
+// ---- the project home: three counts with links (6.4)
 async function home(payload){
   const api=async(path)=>{
     const name=path.split('?')[0].split('/').pop();
     assert.ok(payload[name],`unexpected request ${path}`);
     return payload[name];
   };
-  const ctx={project:'off2on',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'off2on',name:'Off2on'}]}};
+  const ctx={project:'mockid',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'mockid',name:'Invented Project'}]}};
   return (await PAGES.project(ctx)).node;
 }
-
-// Home, new payload: the Methodology section directly below Plans.
 let node=await home(bodies);
+safe(node);
 const center=node.byClass('col-mid')[0];
 const order=center.children.map((c)=>(c.attrs.class||'').split(/\s+/).find((k)=>k.endsWith('-panel')));
 assert.deepEqual(order.slice(0,2),['plans-panel','methodology-panel'],`center column: ${order}`);
 const section=node.byClass('methodology-panel')[0];
-const text=section.textContent;
-const entry=bodies.home.data.methodology.topics[0];
-assert.ok(text.includes(entry.title),'topic title shown');
-assert.ok(text.includes(`${entry.toConfirm} to confirm`),'to-confirm count shown');
-// The main decision is the unit counted: "n decisions · m ungrouped".
-assert.ok(entry.countLabel && text.includes(entry.countLabel),'main-decision count shown');
-assert.ok(text.includes('Objective is A'),'latest main decision shown');
-assert.ok(text.includes('Open discussion'),'link into the discussion');
-assert.ok(section.byTag('h2')[0].textContent==='Methodology');
-
-// Home, no topic yet: the section shows its empty state exactly once.
-const none=clone(bodies);
-none.home.data.methodology={count:0,topics:[]};
-node=await home(none);
-const empty=node.byClass('methodology-panel');
-assert.equal(empty.length,1);
-assert.equal(empty[0].byClass('empty').length,1);
-assert.equal(empty[0].textContent.split('No discussion yet.').length-1,1);
-assert.equal(empty[0].byClass('method-topic').length,0);
-assert.ok(empty[0].byClass('count')[0].textContent==='0 topics');
-
-// Home, older server: no `methodology` field, no section, no error.
+const queue=bodies.home.data.methodology.queue;
+assert.equal(queue.count,4);
+const counts=section.byClass('m-home-counts')[0].byTag('li').map((li)=>li.textContent);
+assert.deepEqual(counts,[`${queue.rulingTexts} Ruling 待批文字`,`${queue.openDecisions} 待你决定的 Decision`,`${queue.reviewDecisions} 待重看的 Decision`]);
+assert.ok(section.byTag('a').every((a)=>a.getAttribute('href')==='#/p/mockid/methodology'));
+assert.equal(section.byClass('method-topic').length,0,'only the counts');
+// A server older than the queue: one entry per topic, linking to the new topic page.
+const noQueue=clone(bodies);
+delete noQueue.home.data.methodology.queue;
+node=await home(noQueue);
+const topicEntry=node.byClass('methodology-panel')[0].byClass('method-topic')[0];
+assert.ok(topicEntry.byTag('a')[0].getAttribute('href').startsWith('#/p/mockid/methodology/topic/'));
+// Older still: no section.
 const old=clone(bodies);
 delete old.home.data.methodology;
 node=await home(old);
 assert.equal(node.byClass('methodology-panel').length,0);
-assert.ok(node.byClass('plans-panel').length===1);
 
-// Topic page, new payload: groups folded, the member rulings folded under the group;
-// "Confirm this group (n)" on the summary row, reachable without unfolding.
-async function page(payload){
-  const ctx={project:'off2on',arg:payload.data.topic_id,kind:'round',params:new URLSearchParams(),api:async()=>payload};
-  return (await discussionsPage(ctx)).node;
+// ---- the methodology page (6.2)
+let ctx,calls;
+async function fresh(payload=P.page,{fail}={}){
+  calls={get:0,posts:[]};
+  ctx={
+    project:'mockid',arg:'',params:new URLSearchParams(),
+    api:async(path)=>{assert.equal(path,'/projects/mockid/methodology');calls.get+=1;return clone(payload);},
+    post:async(path,body)=>{
+      calls.posts.push([path,body]);
+      if(fail){const e=new Error(fail.message);Object.assign(e,fail);throw e;}
+      return {ok:true,data:{}};
+    },
+  };
+  const view=await PAGES.methodology(ctx);
+  assert.equal(view.title,'Methodology');
+  return view.node;
 }
-node=await page(topic);
-const mainPanel=node.byClass('discuss-main-panel')[0];
-const groups=mainPanel.byClass('discuss-main-group').filter((g)=>g.attrs['data-main']);
-assert.equal(groups.length,topic.data.main_decisions.groups.length);
-const group=groups[0];
-const data=topic.data.main_decisions.groups[0];
+const page=P.page.data;
+node=await fresh();
+safe(node);
+// The queue: the merge (one item for it and its retire texts), the draft, the open and the reviewed.
+const q=node.byClass('m-queue-panel')[0];
+assert.deepEqual(q.byTag('li').map((li)=>li.getAttribute('data-id')),[ids.merge,ids.draft,ids.open,ids.review]);
+// Rulings by set; the merge's card with its buttons; the retire texts without.
+assert.deepEqual(node.byClass('m-ruling-set').map((s)=>s.getAttribute('data-set')),['subject','constraints','main-line','evaluation']);
+const card=(id)=>byAttr(node,'data-ruling',id)[0];
+const merge=card(ids.merge);
+assert.ok(merge.attrs.class.includes('is-draft'),'a new Ruling is a draft');
+assert.ok(merge.byClass('m-merges')[0].textContent.includes(ids.olds[0]));
+for(const id of ids.olds){
+  const retire=card(id);
+  assert.equal(retire.query((e)=>e.tagName==='BUTTON').length,0,'no buttons on a merged retire text');
+  assert.equal(retire.byClass('m-merged-into')[0].textContent,`随 ${ids.merge} 的合并一起批准`);
+}
+const mergeData=page.rulings.sets[0].rulings.find((r)=>r.id===ids.merge);
+button(merge,'approve').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1),[`/projects/mockid/methodology/rulings/${ids.merge}/approve`,{shown:{
+  textId:mergeData.pending.textId,action:'create',body:'Merged ruling text.',reason:'Placeholder reason.',proposedIn:mergeData.pending.proposedIn,merges:ids.olds,text:null}}]);
+assert.equal(calls.get,2,'reloaded after the act');
+node=await fresh();
+assert.ok(card(ids.draft).attrs.class.includes('is-draft'));
+button(card(ids.draft),'reject').dispatch('click');
+await settle();
+assert.ok(calls.posts.at(-1)[0].endsWith(`/rulings/${ids.draft}/reject`));
+assert.equal(calls.posts.at(-1)[1].words,undefined,'nothing typed: no words');
+// Reject with a sentence typed in the card's words field: sent as typed.
+node=await fresh();
+const rejectWords=card(ids.draft).byClass('m-words-field')[0];
+assert.ok(rejectWords,'a words field on a pending Ruling');
+rejectWords.byTag('textarea')[0].value='Invented reason for rejecting.';
+button(card(ids.draft),'reject').dispatch('click');
+await settle();
+assert.equal(calls.posts.at(-1)[1].words,'Invented reason for rejecting.');
+assert.ok(calls.posts.at(-1)[1].shown,'with what the card showed');
+
+// The open Decision: "回答后将取代", one button per option, and "写一句再选".
+const decision=(id)=>byAttr(node,'data-decision',id)[0];
+const open=decision(ids.open);
+assert.equal(open.byClass('m-will-supersede')[0].textContent,`回答后将取代 ${ids.first}`);
+const openData=page.decisions.open.find((d)=>d.id===ids.open);
+const shownOpen={version:openData.version,status:'open',question:'Open placeholder?',chosen:null,
+  options:[{label:'a',text:'Placeholder option a'},{label:'b',text:'Placeholder option b'}],willSupersede:[ids.first]};
+button(open,'answer','b').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1),[`/projects/mockid/methodology/decisions/${ids.open}/answer`,{option:'b',shown:shownOpen}]);
+node=await fresh();
+const typed=decision(ids.open).byClass('m-words-field')[0];
+assert.equal(typed.byTag('summary')[0].textContent,'写一句再选');
+typed.byTag('textarea')[0].value='Invented sentence typed.';
+button(decision(ids.open),'answer','a').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1)[1],{option:'a',shown:shownOpen,words:'Invented sentence typed.'});
+
+// Under review: keep, change, reopen, each with the card's shown.
+node=await fresh();
+const review=decision(ids.review);
+assert.ok(review.textContent.includes('Placeholder review reason.'));
+assert.ok(review.byClass('m-finding')[0].textContent.includes('Placeholder finding.'));
+const reviewData=page.decisions.review[0];
+const shownReview={version:reviewData.version,status:'review',question:'Reviewed placeholder?',chosen:'a',
+  options:shownOpen.options,willSupersede:[]};
+for(const [act,option,body] of [['keep',undefined,{shown:shownReview}],['change','b',{option:'b',shown:shownReview}],['reopen',undefined,{shown:shownReview}]]){
+  button(review,act,option).dispatch('click');
+  await settle();
+  assert.deepEqual(calls.posts.at(-1),[`/projects/mockid/methodology/decisions/${ids.review}/${act}`,body],act);
+}
+// Decided, by topic and folded; the agent's, with its method; reopen sends the card.
+node=await fresh();
+const group=node.byClass('m-decided-group')[0];
 assert.equal(group.tagName,'DETAILS');
-const summary=group.byTag('summary')[0];
-assert.ok(summary.textContent.includes('agent summary'),'statement labelled as an agent summary');
-assert.ok(data.awaitingReview>0,'fixture has members to review');
-assert.ok(summary.textContent.includes(`${data.awaitingReview} to review`),'to-review count on the row');
-assert.equal(summary.byClass('discuss-group-confirm').length,1,'group confirm on the summary row');
-assert.ok(summary.textContent.includes(`Confirm this group (${data.awaitingReview})`));
-const members=group.byClass('discuss-main-members')[0];
-assert.ok(members.byTag('summary')[0].textContent.startsWith('your words behind this'));
-// A flagged member shows its note and its own Confirm / Correct / Reject.
-const flagged=data.members.find((m)=>m.needsReview);
-const controls=members.byClass('discuss-ruling-review').find((c)=>c.getAttribute('data-review')===flagged.target);
-assert.ok(controls,'review controls on the ruling card');
-const added=controls.byClass('discuss-adds-note')[0];
-assert.ok(added.textContent.startsWith('agent added: '));
-assert.equal(added.byClass('discuss-md')[0].innerHTML,flagged.agentAddedHtml);
-assert.ok(controls.textContent.includes('确认')&&controls.textContent.includes('Reject')&&controls.textContent.includes('Correct'));
-// Counts: the panel headline is the main decisions, as on the home page.
-const counts=topic.data.main_decisions.counts;
-assert.ok(mainPanel.textContent.includes(counts.label),'panel count is the main decisions');
-assert.ok(node.textContent.includes('Ungrouped'),'ungrouped rulings listed');
-// Queue, group chips and the Confirm-all button agree.
-const queue=topic.data.unconfirmed.length;
-const awaiting=topic.data.main_decisions.groups.reduce((n,g)=>n+g.awaitingReview,0)+topic.data.main_decisions.ungrouped.filter((r)=>r.needsReview).length;
-assert.equal(awaiting,queue,'every queued ruling is counted once in the groups');
+assert.equal(group.getAttribute('data-topic'),'toy');
+assert.ok(decision(ids.first).textContent.includes('Placeholder words of the user.'),'the user\'s words');
+const agent=decision(ids.default);
+assert.ok(agent.textContent.includes('Invented Author, 2026.'));
+button(agent,'reopen').dispatch('click');
+await settle();
+assert.equal(calls.posts.at(-1)[0],`/projects/mockid/methodology/decisions/${ids.default}/reopen`);
+assert.equal(calls.posts.at(-1)[1].shown.status,'decided');
 
-// An agent-relayed ruling that is not flagged: a quiet mark and a folded Correct / Reject.
-const quiet=clone(topic);
-for(const g of quiet.data.main_decisions.groups)for(const m of g.members){m.needsReview=false;m.review='relayed';m.adds=null;}
-quiet.data.unconfirmed=[];
-node=await page(quiet);
-const fix=node.byClass('discuss-main-panel')[0].byClass('discuss-ruling-fix');
-assert.ok(fix.length>0,'folded fix on unflagged relayed rulings');
-assert.ok(fix[0].byTag('summary')[0].textContent==='Correct / Reject');
-assert.ok(node.textContent.includes('agent 转述 · 未标记审阅'),'quiet relayed mark');
+// Questions, Risks (fallback, raised in), the Finding's markdown source in the viewer.
+node=await fresh();
+assert.ok(byAttr(node,'data-question',ids.question)[0].textContent.includes('Placeholder question?'));
+const risk=byAttr(node,'data-risk',ids.risk)[0];
+assert.ok(risk.textContent.includes('fallback：Placeholder fallback.'));
+assert.ok(risk.byClass('m-raised')[0].textContent.includes('toy'));
+const source=node.byClass('m-source')[0];
+assert.equal(source.getAttribute('data-kind'),'markdown');
+assert.equal(source.byTag('a')[0].getAttribute('href'),`#/p/mockid/methodology/source/${P.source.data.ref}`);
 
-// A methodology ruling's own page: its review state, note and the same controls.
-const {decisionDetail}=await import('/research/detail.js');
-const {ruling}=JSON.parse(readFileSync(process.env.PAGES_PAYLOAD,'utf8'));
-const posts=[];
-const detail=decisionDetail({project:'off2on',params:new URLSearchParams(),post:async(path,body)=>{posts.push([path,body]);return {data:{}};}},ruling.data);
-const review=ruling.data.decision.methodology.review;
-const box=detail.byClass('methodology-review').find((c)=>c.getAttribute('data-review')===review.target);
-assert.ok(box,'review controls on the ruling page');
-assert.ok(detail.textContent.includes(`agent added: ${review.adds}`));
-const confirmButton=box.byTag('button').find((b)=>b.textContent==='Confirm');
-confirmButton.dispatch('click');
-await new Promise((r)=>setTimeout(r,0));
-assert.deepEqual(posts[0],['/projects/off2on/discussions/confirmations',{target:review.target,state:'confirmed'}]);
+// Working agreements and the glossary: the agent's proposals marked, not in force.
+const agreement=byAttr(node,'data-agreement',ids.agreement)[0];
+assert.ok(agreement.textContent.includes('agent 提出，未生效'));
+assert.ok(agreement.textContent.includes('Placeholder note.'));
+button(agreement,'approve').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1),[`/projects/mockid/methodology/agreements/${ids.agreement}/approve`,{shown:{status:'proposed',text:'Placeholder agreement.',note:'Placeholder note.'}}]);
+const termData=page.glossary.find((t)=>t.id===ids.term);
+const shownTerm={version:termData.version,status:'proposed',term:'placeholder term',definition:'An invented definition.'};
+let term=byAttr(node,'data-term',ids.term)[0];
+assert.ok(term.textContent.includes('agent 提出，未生效'));
+button(term,'agree').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1),[`/projects/mockid/methodology/glossary/${ids.term}/agree`,{shown:shownTerm}]);
+// "改写后同意" with nothing changed (or only the spaces around it) is a plain agree.
+node=await fresh();
+term=byAttr(node,'data-term',ids.term)[0];
+term.byClass('m-edit-agree')[0].byTag('textarea')[0].value='  An invented definition.  ';
+button(term,'edit-agree').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1)[1],{shown:shownTerm},'nothing edited: no definition');
+node=await fresh();
+term=byAttr(node,'data-term',ids.term)[0];
+term.byClass('m-edit-agree')[0].byTag('textarea')[0].value='A definition in my words.';
+button(term,'edit-agree').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1)[1],{shown:shownTerm,definition:'A definition in my words.'},'definition, never words');
+button(term,'reject').dispatch('click');
+await settle();
+assert.ok(calls.posts.at(-1)[0].endsWith(`/glossary/${ids.term}/retire`));
+// A definition with CRLF line ends, untouched (a text area holds it with "\n"): a plain agree.
+const crlfPage=clone(P.page);
+crlfPage.data.glossary.find((x)=>x.id===ids.term).definition='Line one.\r\nLine two.';
+node=await fresh(crlfPage);
+term=byAttr(node,'data-term',ids.term)[0];
+term.byClass('m-edit-agree')[0].byTag('textarea')[0].value='Line one.\nLine two.';
+button(term,'edit-agree').dispatch('click');
+await settle();
+assert.equal('definition' in calls.posts.at(-1)[1],false,'CRLF only: no definition');
+// A second click while the first request is pending sends nothing.
+node=await fresh();
+let release;
+ctx.post=(path,body)=>{calls.posts.push([path,body]);return new Promise((r)=>{release=r;});};
+term=byAttr(node,'data-term',ids.term)[0];
+button(term,'agree').dispatch('click');
+button(term,'agree').dispatch('click');
+button(term,'reject').dispatch('click');
+await settle();
+assert.equal(calls.posts.length,1,'one request per card while pending');
+assert.ok(calls.posts[0][0].endsWith(`/glossary/${ids.term}/agree`));
+// The pressed button shows it is waiting and the card's buttons cannot be pressed meanwhile.
+const cardButtons=term.byTag('button');
+assert.ok(cardButtons.length>=3);
+assert.ok(cardButtons.every(b=>b.hasAttribute('disabled')),'every button of the card is disabled');
+assert.match(button(term,'agree').getAttribute('class'),/is-pending/);
+assert.equal(button(term,'agree').getAttribute('aria-busy'),'true');
+assert.doesNotMatch(button(term,'reject').getAttribute('class'),/is-pending/);
+release({ok:true,data:{}});
+await settle();await settle();
+assert.ok(cardButtons.every(b=>!b.hasAttribute('disabled')),'buttons are free again');
+assert.doesNotMatch(button(term,'agree').getAttribute('class'),/is-pending/);
+assert.equal(calls.get,2,'reloaded after the response');
 
-// Topic page, older server: the panel lists linked rulings as before.
-const oldTopic=clone(topic);
-delete oldTopic.data.main_decisions;
-node=await page(oldTopic);
-assert.equal(node.byClass('discuss-main-group').length,0);
-assert.ok(node.textContent.includes('Methodology Decisions'));
+// Topics table links to the new topic page.
+assert.equal(node.byClass('m-topics-table')[0].byTag('a')[0].getAttribute('href'),'#/p/mockid/methodology/topic/toy');
+
+// A stale card: the server's message, the data loaded again, nothing sent again.
+node=await fresh(P.page,{fail:{status:409,code:'PAGE_STALE',message:'the pending text changed since the page was loaded'}});
+button(card(ids.merge),'approve').dispatch('click');
+await settle();await settle();
+assert.equal(calls.posts.length,1,'sent once');
+assert.equal(calls.get,2,'reloaded');
+assert.match(node.byClass('m-flash')[0].textContent,/PAGE_STALE: the pending text changed since the page was loaded/);
+// Any other refusal: the message as given, no reload.
+node=await fresh(P.page,{fail:{status:422,code:'USAGE_BAD_OPTION',message:'Invented refusal.'}});
+button(decision(ids.open),'answer','a').dispatch('click');
+await settle();
+assert.equal(calls.get,1);
+assert.match(node.byClass('m-flash')[0].textContent,/USAGE_BAD_OPTION: Invented refusal\./);
+
+// An older payload (before the merge and raised-in keys, the lists of agreements and
+// terms, and the queue): renders, without those pieces.
+const older=clone(P.page);
+delete older.data.queue;delete older.data.agreements;delete older.data.glossary;
+for(const s of older.data.rulings.sets)for(const r of s.rulings)if(r.pending)delete r.pending.mergedInto;
+for(const r of older.data.risks)delete r.raisedIn;
+for(const d of older.data.decisions.review)for(const f of d.findings)delete f.raisedIn;
+for(const d of older.data.decisions.open)delete d.willSupersede;
+node=await fresh(older);
+safe(node);
+assert.equal(node.byClass('m-queue-panel').length,0);
+assert.equal(node.byClass('m-agreements').length,0);
+assert.equal(node.byClass('m-will-supersede').length,0);
+button(decision(ids.open),'answer','a').dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1)[1].shown.willSupersede,[]);
+
+// ---- the topic page (6.3)
+const fetches=[];
+let reply={ok:true,status:200,body:{ok:true,data:{}}};
+globalThis.fetch=async(url,options)=>{
+  fetches.push([url,JSON.parse(options.body)]);
+  return {ok:reply.ok,status:reply.status,json:async()=>reply.body};
+};
+async function topicPage(payload){
+  let gets=0;
+  const tctx={project:'mockid',arg:`topic/${payload.data.topic_id}`,params:new URLSearchParams(),api:async()=>{gets+=1;return clone(payload);}};
+  const view=await PAGES.methodology(tctx);
+  return {node:view.node,gets:()=>gets};
+}
+const topic=P.topic.data;
+let t=await topicPage(P.topic);
+safe(t.node);
+// None of the panels taken away (15 A10).
+const gone=['discuss-confirm-panel','discuss-delegated-panel','discuss-questions','discuss-tabs','discuss-map-panel','discuss-roadmap-panel','discuss-approval-form','discuss-fb-groups','discuss-utility-grid'];
+for(const cls of gone)assert.equal(t.node.byClass(cls).length,0,cls);
+for(const text of ['Comment on the topic','Round Approvals','Agent Questions','Confirm what was recorded','Main-Line Map','Roadmap','Carried forward'])assert.ok(!t.node.textContent.includes(text),text);
+// Rounds: the closed one with the user's words; the open one with "关闭这一轮".
+const closedRound=topic.rounds.find((r)=>r.closeWords);
+const roundCard=(n)=>byAttr(t.node,'data-round',String(n))[0];
+assert.ok(roundCard(closedRound.round_no).byClass('discuss-close-words')[0].textContent.includes('Invented closing words.'));
+const openRound=topic.open_round;
+const closeForm=roundCard(openRound.round_no).byClass('discuss-close-round')[0];
+assert.equal(closeForm.byTag('summary')[0].textContent,'关闭这一轮');
+assert.equal(byAttr(t.node,'data-act','close-round').length,1,'only on the open round');
+closeForm.byTag('textarea')[0].value='Invented sentence on closing.';
+button(closeForm,'close-round').dispatch('click');
+await settle();
+assert.ok(fetches.at(-1)[0].endsWith('/discussions/topics/toy/rounds/close'));
+assert.deepEqual(fetches.at(-1)[1],{round:openRound.round_no,words:'Invented sentence on closing.'});
+// A stale round: the message, a reload, nothing sent again.
+t=await topicPage(P.topic);
+reply={ok:false,status:409,body:{ok:false,error:{code:'PAGE_STALE',message:'round #9 is not the open round'}}};
+const sent=fetches.length;
+button(t.node,'close-round').dispatch('click');
+await settle();await settle();
+assert.equal(fetches.length,sent+1);
+assert.equal(t.gets(),2);
+assert.match(t.node.byClass('discuss-inline-error')[0].textContent,/PAGE_STALE: round #9 is not the open round/);
+// A close: done, and what the export said (files and directory, or the warning).
+for(const [body,expected] of [
+  [{ok:true,data:{export:{written:true,exportDir:'/invented/export',files:['a.md','b.jsonl','c.json']}},warnings:[]},
+    [`已关闭 Round #${openRound.round_no}`,'已写出导出 bundle：3 个文件 → /invented/export']],
+  [{ok:true,data:{export:{written:false,reason:'EXPORT_DIR_UNSET'}},warnings:[{code:'EXPORT_DIR_UNSET',message:'no export directory is set'}]},
+    [`已关闭 Round #${openRound.round_no}`,'EXPORT_DIR_UNSET: no export directory is set']],
+  [{ok:true,data:{export:{written:false,error:'disk full'}},warnings:[{code:'EXPORT_FAILED',message:'the bundle was not written: disk full'}]},
+    [`已关闭 Round #${openRound.round_no}`,'EXPORT_FAILED: the bundle was not written: disk full']],
+]){
+  t=await topicPage(P.topic);
+  reply={ok:true,status:200,body};
+  button(t.node,'close-round').dispatch('click');
+  await settle();await settle();
+  const shownNotice=t.node.byClass('discuss-inline-notice')[0];
+  assert.ok(shownNotice,'the close result is shown');
+  assert.deepEqual(shownNotice.byTag('p').map((x)=>x.textContent),expected);
+  assert.equal(shownNotice.getAttribute('data-tone'),body.data.export.written?'ok':'warn');
+}
+reply={ok:true,status:200,body:{ok:true,data:{}}};
+// Documents by seq, linked at the new route.
+t=await topicPage(P.topic);
+const docLinks=t.node.byClass('discuss-docs-table')[0].query((e)=>e.tagName==='A'&&!e.getAttribute('class'));
+assert.ok(docLinks[0].getAttribute('href').startsWith('#/p/mockid/methodology/doc/'));
+// The records raised here; a Ruling text links to its card, with no buttons of its own.
+const raised=t.node.byClass('discuss-raised-panel')[0];
+for(const id of [ids.open,ids.question,ids.risk,ids.finding])assert.ok(byAttr(raised,'data-raised',id).length,id);
+const rulingText=byAttr(raised,'data-raised',ids.merge)[0];
+assert.equal(rulingText.byTag('a')[0].getAttribute('href'),`#/p/mockid/methodology?anchor=${ids.merge}`);
+assert.equal(raised.query((e)=>e.tagName==='BUTTON').length,0);
+// What a term's card showed, sent with every act on it.
+const shownOf=(t)=>({version:t.version,status:t.status,term:t.term,definition:t.definition});
+// The topic glossary's "保存并同意" with nothing edited is a plain agree.
+const proposed=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+assert.ok(proposed,'project term on the topic glossary');
+proposed.query((e)=>e.getAttribute('data-glossary')==='edit-agree')[0].dispatch('click');
+await settle();
+assert.deepEqual(fetches.at(-1)[1],{shown:shownOf(termData)},'nothing edited: no fields');
+proposed.byTag('textarea')[0].value='A definition in my words.';
+proposed.query((e)=>e.getAttribute('data-glossary')==='edit-agree')[0].dispatch('click');
+await settle();
+assert.deepEqual(fetches.at(-1)[1],{shown:shownOf(termData),definition:'A definition in my words.'},'only the changed field');
+// Untouched: a CRLF definition and an alias with a separator send neither field.
+const sepTopic=clone(P.topic);
+const sepTerm=sepTopic.data.glossary.find((x)=>x.id===ids.term);
+sepTerm.definition='Line one.\r\nLine two.';
+sepTerm.aliases=['alpha, beta'];
+t=await topicPage(sepTopic);
+const sepCard=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+sepCard.byTag('textarea')[0].value='Line one.\nLine two.';
+sepCard.query((e)=>e.getAttribute('data-glossary')==='edit-agree')[0].dispatch('click');
+await settle();
+assert.deepEqual(fetches.at(-1)[1],{shown:shownOf(sepTerm)},'untouched: no definition, no aliases');
+// Aliases retyped with another set are sent.
+t=await topicPage(sepTopic);
+const sepCard2=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+sepCard2.byTag('input')[1].value='alpha, beta, gamma';
+sepCard2.query((e)=>e.getAttribute('data-glossary')==='edit-agree')[0].dispatch('click');
+await settle();
+assert.deepEqual(fetches.at(-1)[1],{shown:shownOf(sepTerm),aliases:['alpha','beta','gamma'],aliasesText:'alpha, beta, gamma'});
+// Typed with other separators and spacing: the list is parsed, the text is sent as typed.
+t=await topicPage(sepTopic);
+const sepCard3=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+sepCard3.byTag('input')[1].value='  alias one；alias two,,  third ';
+sepCard3.query((e)=>e.getAttribute('data-glossary')==='edit-agree')[0].dispatch('click');
+await settle();
+assert.deepEqual(fetches.at(-1)[1],{shown:shownOf(sepTerm),aliases:['alias one','alias two','third'],aliasesText:'  alias one；alias two,,  third '});
+// A second click while the first request is pending sends one request.
+t=await topicPage(P.topic);
+const pendingCard=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+const pendingFetch=globalThis.fetch;
+let releaseFetch;
+globalThis.fetch=(url,options)=>{fetches.push([url,JSON.parse(options.body)]);return new Promise((r)=>{releaseFetch=()=>r({ok:true,status:200,json:async()=>({ok:true,data:{}})});});};
+const beforePending=fetches.length;
+for(const name of ['agree','agree','reject'])pendingCard.query((e)=>e.getAttribute('data-glossary')===name)[0].dispatch('click');
+await settle();
+assert.equal(fetches.length,beforePending+1,'one request while pending');
+const pendingAgree=pendingCard.query((e)=>e.getAttribute('data-glossary')==='agree')[0];
+assert.match(pendingAgree.getAttribute('class'),/is-pending/);
+assert.ok(pendingCard.byTag('button').every((b)=>b.hasAttribute('disabled')));
+releaseFetch();
+await settle();await settle();
+assert.ok(pendingCard.byTag('button').every((b)=>!b.hasAttribute('disabled')));
+// A hanging request is given up on after the time limit, with a readable message on the page.
+{
+  const hanging=globalThis.fetch;
+  const {REQUEST_TIMEOUT_MS}=await import('/research/request.js');
+  assert.equal(REQUEST_TIMEOUT_MS,30000);
+  globalThis.fetch=(url,options)=>new Promise((_resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})));});
+  const realTimeout=globalThis.setTimeout;
+  globalThis.setTimeout=(fn,ms,...rest)=>realTimeout(fn,ms===REQUEST_TIMEOUT_MS?5:ms,...rest);
+  t=await topicPage(P.topic);
+  const slow=t.node.query((e)=>e.tagName==='ARTICLE'&&e.getAttribute('data-term')===ids.term)[0];
+  slow.query((e)=>e.getAttribute('data-glossary')==='agree')[0].dispatch('click');
+  await new Promise((r)=>realTimeout(r,60));await settle();
+  globalThis.setTimeout=realTimeout;
+  assert.match(t.node.textContent,/TIMEOUT: 服务器 30 秒内没有回应/);
+  assert.ok(t.node.query((e)=>e.tagName==='BUTTON').filter((b)=>b.hasAttribute('disabled')).length===0,'nothing stays disabled');
+  globalThis.fetch=hanging;
+}
+globalThis.fetch=pendingFetch;
+// An older server: no `raised`, no close words; the page renders without them.
+const oldTopic=clone(P.topic);
+delete oldTopic.data.raised;
+for(const r of oldTopic.data.rounds)delete r.closeWords;
+t=await topicPage(oldTopic);
+safe(t.node);
+assert.equal(t.node.byClass('discuss-raised-panel').length,0);
+assert.equal(t.node.byClass('discuss-close-words').length,0);
+
+// ---- the document page: at the new route, without "Carried forward".
+const docCtx={project:'mockid',arg:`doc/${P.document.data.doc_id}`,params:new URLSearchParams(),api:async()=>clone(P.document)};
+const docView=(await PAGES.methodology(docCtx)).node;
+safe(docView);
+assert.ok(!docView.textContent.includes('Carried forward'));
+const crumbs=docView.byClass('crumbs')[0].byTag('a').map((a)=>a.getAttribute('href'));
+assert.deepEqual(crumbs,['#/p/mockid/methodology',`#/p/mockid/methodology/topic/${P.document.data.round_id}`]);
+
+// ---- a record's page with its trace, and a markdown source
+const recCtx={project:'mockid',arg:ids.review,params:new URLSearchParams(),api:async(path)=>{
+  if(path.endsWith(`/records/${ids.review}`))return clone(P.record);
+  if(path.endsWith(`/trace/${ids.review}`))return clone(P.trace);
+  throw new Error(`unexpected ${path}`);
+}};
+const rec=(await PAGES.m(recCtx)).node;
+safe(rec);
+assert.ok(rec.textContent.includes('Reviewed placeholder'));
+assert.ok(rec.byClass('m-trace-panel')[0].textContent.includes(ids.finding));
+// A plan's prediction in the trace is labelled as recorded by the agent that wrote it.
+const withPlans=clone(P.trace);
+withPlans.data.plans=[
+  {id:'PLAN-902',origin:'methodology',prediction:'The invented measure will rise.',recordedBy:'test-model',produced:[]},
+  {id:'PLAN-903',origin:'user-request',prediction:'Another invented guess.',recordedBy:null,produced:[]},
+  {id:'PLAN-904',origin:'user-request',prediction:null,recordedBy:null,produced:[]},
+];
+const tracedCtx={...recCtx,api:async(path)=>path.includes('/trace/')?clone(withPlans):clone(P.record)};
+const traced=(await PAGES.m(tracedCtx)).node;
+safe(traced);
+const planItems=traced.byClass('m-trace-panel')[0].byTag('li').filter((li)=>li.byTag('a').some((a)=>a.textContent.startsWith('PLAN-90')));
+assert.equal(planItems.length,3);
+const predictions=planItems.map((li)=>li.byClass('m-plan-prediction')[0]);
+assert.ok(predictions[0].textContent.includes('recorded by the agent (test-model)'));
+assert.ok(predictions[0].textContent.includes('The invented measure will rise.'));
+assert.ok(predictions[1].textContent.includes('recorded by the agent'));
+assert.ok(!predictions[1].textContent.includes('(null)')&&!predictions[1].textContent.includes('(undefined)'));
+assert.ok(predictions[1].textContent.includes('Another invented guess.'));
+assert.equal(predictions[2],undefined,'a plan without a prediction shows none');
+const srcCtx={project:'mockid',arg:`source/${P.source.data.ref}`,params:new URLSearchParams(),api:async(path)=>{
+  assert.ok(path.endsWith(`/methodology/sources/${P.source.data.ref}/view`));
+  return clone(P.source);
+}};
+const src=(await PAGES.methodology(srcCtx)).node;
+safe(src);
+assert.ok(src.byClass('m-source-prose')[0].innerHTML.includes('Invented.'));
 console.log('ok');
