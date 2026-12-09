@@ -7,6 +7,7 @@
   "use strict";
   if (window.__expnoteDemoShim) return;
   window.__expnoteDemoShim = true;
+  window.__EXPNOTE_DEMO__ = true;
 
   var origFetch = window.fetch.bind(window);
   var pathNow = window.location.pathname || "";
@@ -14,6 +15,41 @@
   var BASE = "/api/research/projects/ppo";
   var params0 = new URLSearchParams(window.location.search);
   var embedded = params0.get("embed") === "1";
+  function validLang(v) { return (v === "en" || v === "zh" || v === "mixed") ? v : null; }
+  function currentLang() {
+    try {
+      if (globalThis.ExpnoteI18n && typeof globalThis.ExpnoteI18n.getLang === "function") {
+        return validLang(globalThis.ExpnoteI18n.getLang()) || validLang(params0.get("lang")) || "mixed";
+      }
+    } catch (e) { /* fall through */ }
+    return validLang(params0.get("lang")) || "mixed";
+  }
+  function demoT(key, fallback) {
+    try {
+      if (globalThis.ExpnoteI18n && typeof globalThis.ExpnoteI18n.t === "function") {
+        var v = globalThis.ExpnoteI18n.t(key);
+        if (v && v !== key) return v;
+      }
+    } catch (e) { /* fall through */ }
+    return fallback;
+  }
+  function postLang() {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        { type: "expnote-demo:langchange", app: app, lang: currentLang(), hash: window.location.hash }, "*");
+    }
+  }
+  var i18nHooked = false;
+  function hookI18n() {
+    if (i18nHooked) return;
+    try {
+      if (globalThis.ExpnoteI18n && typeof globalThis.ExpnoteI18n.onLangChange === "function") {
+        globalThis.ExpnoteI18n.onLangChange(function () { postLang(); });
+        i18nHooked = true;
+      }
+    } catch (e) { /* retry on later ticks */ }
+  }
+  window.addEventListener("expnote:langchange", postLang);
 
   var RUNS_DARK_CSS = [
     'html[data-expnote-demo-theme="dark"]{color-scheme:dark;--ink:#e4e9ee;--muted:#a3adb8;--subtle:#7d8898;--line:rgba(255,255,255,.14);--line-strong:rgba(255,255,255,.22);--panel:rgba(34,40,50,.82);--panel-strong:rgba(34,40,50,.96);--accent:#8fb4f8;--accent-soft:#14243f;}',
@@ -84,13 +120,14 @@
   window.addEventListener("hashchange", function () {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
-        { type: "expnote-demo:navigate", app: app, hash: window.location.hash }, "*");
+        { type: "expnote-demo:navigate", app: app, hash: window.location.hash, lang: currentLang() }, "*");
     }
   });
   function postReady() {
+    hookI18n();
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
-        { type: "expnote-demo:ready", app: app, hash: window.location.hash }, "*");
+        { type: "expnote-demo:ready", app: app, hash: window.location.hash, lang: currentLang() }, "*");
     }
   }
 
@@ -382,18 +419,18 @@
         return jsonResponse(200, layoutBody);
       }
       await loadSnapshot();
-      toast("Read-only demo preview — run `expnote web --demo` locally for full editing.");
+      toast(demoT("demo.readonly.toast", "Read-only demo preview \u2014 run `expnote web --demo` locally for full editing."));
       if (path.indexOf("/api/research/") === 0) {
         return jsonResponse(403, {
           ok: false,
           error: {
             code: "READ_ONLY_DEMO",
-            message: "This online demo is read-only.",
-            remediation: "Run `expnote web --demo` locally for full editing.",
+            message: demoT("demo.readonly.message", "This online demo is read-only."),
+            remediation: demoT("demo.readonly.remediation", "Run `expnote web --demo` locally for full editing."),
           },
         });
       }
-      return jsonResponse(403, { detail: "Read-only demo: run `expnote web --demo` locally for full editing." });
+      return jsonResponse(403, { detail: demoT("demo.readonly.toast", "Read-only demo: run `expnote web --demo` locally for full editing.") });
     }
     await loadSnapshot();
     if (path === "/api/research/layout" && method === "GET" && layoutSettings) {
@@ -413,10 +450,10 @@
     if (path.indexOf("/api/research/") === 0) {
       return jsonResponse(404, {
         ok: false,
-        error: { code: "NOT_FOUND", message: "Not part of the demo snapshot.", remediation: null },
+        error: { code: "NOT_FOUND", message: demoT("demo.notFound.message", "Not part of the demo snapshot."), remediation: demoT("demo.notFound.remediation", "Run `expnote web --demo` locally to browse live routes.") },
       });
     }
-    return jsonResponse(404, { detail: "Not part of the demo snapshot." });
+    return jsonResponse(404, { detail: demoT("demo.notFound.message", "Not part of the demo snapshot.") });
   };
 
   var RESEARCH_IMG = /^\/api\/research\/projects\/[^\/]+\/(?:image|attachment)\/(.+)$/;
@@ -487,6 +524,7 @@
       node.querySelectorAll("img[src], a[href]").forEach(function (el) { nodes.push(el); });
     }
     nodes.forEach(function (el) {
+      if (el.tagName === "A") preserveEmbedParams(el);
       ["src", "href"].forEach(function (attr) {
         var current = el.getAttribute(attr);
         if (current) {
@@ -510,21 +548,23 @@
     });
   }
   function preserveEmbedParams(link) {
-    if (!embedded || !link) return;
+    if (!link) return;
     var href = link.getAttribute("href");
     if (!href || href.indexOf("../") !== 0) return;
     try {
       var target = new URL(href, window.location.href);
-      target.searchParams.set("embed", "1");
+      if (embedded) target.searchParams.set("embed", "1");
       if (forcedTheme) target.searchParams.set("theme", forcedTheme);
+      var lang = currentLang();
+      if (lang && target.pathname.indexOf("/api/") < 0) target.searchParams.set("lang", lang);
       link.setAttribute("href", target.toString());
     } catch (e) { /* keep original href */ }
   }
   document.addEventListener("DOMContentLoaded", function () {
+    hookI18n();
+    [0, 300, 1000, 2500].forEach(function (ms) { setTimeout(hookI18n, ms); });
     rewriteNode(document.body || document.documentElement);
-    if (embedded) {
-      document.querySelectorAll('a[href^="../runs/"], a[href^="../research/"]').forEach(preserveEmbedParams);
-    }
+    document.querySelectorAll('a[href^="../runs/"], a[href^="../research/"]').forEach(preserveEmbedParams);
   });
 
   if (document.readyState === "loading") {

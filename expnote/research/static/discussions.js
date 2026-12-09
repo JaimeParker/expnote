@@ -6,8 +6,13 @@ import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,q
 import {diffView} from '/research/diff-view.js';
 import {fetchJson} from '/research/request.js';
 import {mathNodes,renderMath} from '/research/math.js';
+import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
+const L=(key,params)=>tr(key,params); // alias: glossary callbacks shadow the name t
 
 const enc=encodeURIComponent;
+function bindText(el,key,params){ bind(el,'text',()=>typeof key==='function'?key():t(key, typeof params==='function'?params():params)); return el; }
+function locSpan(key,params,props){ const s=h('span',props||null,t(key, typeof params==='function'?params():params)); bind(s,'text',()=>t(key, typeof params==='function'?params():params)); return s; }
+function locChip(key,params,tone){ const c=chip(t(key, typeof params==='function'?params():params),tone); if(c)bind(c,'text',()=>t(key, typeof params==='function'?params():params)); return c; }
 // The pages' links (spec 6.1): the methodology page, a topic page (`discuss`) and a
 // document page (`discuss-doc`).
 export const discussionHref=(p,kind='',id='',query='')=>{
@@ -17,18 +22,17 @@ export const discussionHref=(p,kind='',id='',query='')=>{
   return `${base}${query}`;
 };
 const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
-const REVIEW_LABEL={'user':'你本人','relayed':'agent 转述 · 未标记审阅','relayed-unreviewed':'agent 转述 · 待你审阅','relayed-reviewed':'agent 转述 · 已审阅','proposed':'提议 · 未生效','corrected':'agent 转述 · 已被你更正','rejected':'agent 转述 · 已被你拒绝','comment':'agent 据你的批注拟定 · 未标记审阅','comment-unreviewed':'agent 据你的批注拟定 · 待你审阅','comment-reviewed':'agent 据你的批注拟定 · 已审阅','relayed-delegated':'agent 转述 · agent 代你确认（常设许可）','comment-delegated':'agent 据你的批注拟定 · agent 代你确认（常设许可）'};
+const reviewLabel=value=>{const key=`disc.review.${value}`;return has(key)?t(key):value;};
 // Agent-relayed and not flagged, or confirmed for you by the agent under your standing
 // permission: in force without your review, shown with a quiet mark that differs from
 // "your own" and from "reviewed".
 const RELAYED_QUIET=new Set(['relayed','comment','relayed-delegated','comment-delegated']);
-const reviewChip=value=>value?chip(REVIEW_LABEL[value]||value,String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok'):null;
+const reviewChip=value=>{if(!value)return null;const tone=String(value).endsWith('-unreviewed')?'warn':value==='proposed'?'muted':RELAYED_QUIET.has(value)?'info':'ok';const c=chip(reviewLabel(value),tone);bind(c,'text',()=>reviewLabel(value));return c;};
 const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'muted',rejected:'muted'};
 // A decision's thread: the user's ask-backs, the agent's replies, an answer kept when the
 // agent reopened the decision because it was really a question.
-const THREAD_LABEL={'ask-back':'你反问','reply':'agent 回复','previous-answer':'你之前的回答（已重新打开）'};
-const TURN_CHIP={'needs-you':['needs you · 待你决定','warn'],'waiting-for-agent':['waiting for the agent · 等待 agent 回复','info']};
-const turnChip=t=>TURN_CHIP[t]?chip(...TURN_CHIP[t]):null;
+const threadLabel=kind=>{const key=`disc.thread.${kind==='ask-back'?'askBack':kind==='reply'?'reply':kind==='previous-answer'?'previousAnswer':''}`;return kind&&has(key)?t(key):kind;};
+const turnChip=value=>value==='needs-you'?locChip('disc.turn.needsYou',null,'warn'):value==='waiting-for-agent'?locChip('disc.turn.waitingForAgent',null,'info'):null;
 let roadmapBodySequence = 0;
 
 export function renderRoadmap(roadmap) {
@@ -39,7 +43,7 @@ export function renderRoadmap(roadmap) {
       const measurable = body.clientHeight > 0 && body.scrollHeight > 0;
       const overflowing = measurable && body.scrollHeight > body.clientHeight + 1;
       button.hidden = !expanded() && measurable && !overflowing;
-      button.textContent = expanded() ? '收起' : '展开';
+      button.textContent = t(expanded() ? 'disc.roadmap.collapse' : 'disc.roadmap.expand');
       button.setAttribute('aria-expanded', String(expanded()));
       setClass(card, 'is-overflowing', !expanded() && overflowing);
     }
@@ -54,15 +58,16 @@ export function renderRoadmap(roadmap) {
         const id = `roadmap-step-body-${++roadmapBodySequence}`;
         const content = h('div', {class:'discuss-roadmap-step-content'},
           mdBlock(n.statementHtml, n.statement),
-          n.needsNext ? h('div', {class:'muted small'}, 'Needs next: ', mdBlock(n.nextStepHtml, n.needsNext)) : null,
+          n.needsNext ? h('div', {class:'muted small'}, locSpan('disc.roadmap.needsNext'), mdBlock(n.nextStepHtml, n.needsNext)) : null,
         );
         const body = h('div', {class:'discuss-roadmap-step-body', id}, content);
         const button = h('button', {type:'button', class:'btn small ghost discuss-roadmap-toggle',
           'aria-expanded':'false', 'aria-controls':id,
           onclick:() => { isExpanded = !isExpanded; setClass(card, 'is-expanded', isExpanded); measure(); },
-        }, '展开');
+        }, t('disc.roadmap.expand'));
+        bind(button, 'text', () => t(isExpanded ? 'disc.roadmap.collapse' : 'disc.roadmap.expand'));
         const card = h('li', {class:`discuss-roadmap-step is-${n.status}`},
-          h('div', {class:'chips'}, chip(n.date || 'undated'), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
+          h('div', {class:'chips'}, (n.date ? chip(n.date) : locChip('disc.roadmap.undated',null,'muted')), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
           body, button,
         );
         cards.push({card, body, content, button, expanded:() => isExpanded});
@@ -88,12 +93,12 @@ export function threadView(dq){
   if(!entries.length)return null;
   return h('ol',{class:'discuss-thread','data-thread':dq.id},entries.map(e=>h('li',{class:`discuss-thread-entry is-${e.author}`,'data-kind':e.kind},
     h('div',{class:'discuss-thread-head small muted'},
-      e.kind==='reply'&&e.author==='user'?'你的回复':(THREAD_LABEL[e.kind]||e.kind),
+      bind(h('span',null,e.kind==='reply'&&e.author==='user'?t('disc.thread.yourReply'):threadLabel(e.kind)),'text',()=>e.kind==='reply'&&e.author==='user'?t('disc.thread.yourReply'):threadLabel(e.kind)),
       e.at?` · ${String(e.at).slice(0,10)}`:'',
       e.model?` · ${e.model}`:'',
-      e.handled?' · marked handled':'',
+      e.handled?locSpan('disc.thread.handled'):null,
     ),
-    e.reason?h('p',{class:'small muted'},'reopened because: ',mdInline(e.reopenReasonHtml,e.reason)):null,
+    e.reason?h('p',{class:'small muted'},locSpan('disc.thread.reopenedBecause'),mdInline(e.reopenReasonHtml,e.reason)):null,
     mdBlock(e.bodyHtml,e.body),
   )));
 }
@@ -109,38 +114,38 @@ export function briefPanel(d,{url,docHref,counts=true}){
   const waiting=d.waiting_for_agent||{decisions:[],items:0};
   const body=b=>mdBlock(b.html,b.body,'discuss-brief-body');
   const docs=b=>(b.documents||[]).length
-    ?h('p',{class:'discuss-brief-docs small'},'New documents: ',b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} `,mdInline(doc.titleHtml,doc.title))]))
+    ?h('p',{class:'discuss-brief-docs small'},locSpan('disc.brief.newDocuments'),b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} `,mdInline(doc.titleHtml,doc.title))]))
     :null;
   const needsLine=h('p',{class:'discuss-brief-needs small','data-needs-you':String(needs.count)},
-    h('strong',null,`Needs you (${needs.count}): `),
+    bindText(h('strong',null),'disc.brief.needsYou',{count:needs.count}),
     needs.count
       ?[
           needs.decisions.map((id,i)=>[i?', ':null,h('a',{href:`#${id}`,onclick:e=>{e.preventDefault?.();document.getElementById?.(id)?.scrollIntoView?.();}},id)]),
           needs.decisions.length&&(needs.toConfirm||needs.questions)?'; ':null,
-          needs.toConfirm?`${needs.toConfirm} to confirm`:null,
+          needs.toConfirm?locSpan('disc.brief.toConfirm',{count:needs.toConfirm}):null,
           needs.toConfirm&&needs.questions?'; ':null,
-          needs.questions?`${needs.questions} agent question${needs.questions>1?'s':''}`:null,
+          needs.questions?locSpan('disc.brief.agentQuestions',{count:needs.questions}):null,
         ]
-      :'nothing',
+      :locSpan('disc.brief.nothing'),
   );
   const waitingCount=(waiting.decisions||[]).length+(waiting.items||0);
   const waitingLine=waitingCount
-    ?h('p',{class:'discuss-brief-waiting small muted','data-waiting':String(waitingCount)},`Waiting for the agent: ${[(waiting.decisions||[]).join(', '),waiting.items?`${waiting.items} feedback item${waiting.items>1?'s':''}`:''].filter(Boolean).join('; ')}`)
+    ?bindText(h('p',{class:'discuss-brief-waiting small muted','data-waiting':String(waitingCount)}),()=>t('disc.brief.waiting',{items:[(waiting.decisions||[]).join(', '),waiting.items?t('disc.brief.feedbackItems',{count:waiting.items}):''].filter(Boolean).join('; ')}))
     :null;
   const olderFold=older.length
-    ?h('details',{class:'discuss-brief-older'},h('summary',null,`Earlier briefs of this topic (${older.length})`),
+    ?h('details',{class:'discuss-brief-older'},bindText(h('summary',null),'disc.brief.earlier',{count:older.length}),
         older.map(b=>h('article',{class:'discuss-brief is-older','data-brief':b.id},
-          h('p',{class:'small muted'},`${b.id} · ${String(b.at||'').slice(0,16).replace('T',' ')}${b.model?` · ${b.model}`:''}${b.round?` · round ${b.round}`:''}`),
+          h('p',{class:'small muted'},`${b.id} · ${String(b.at||'').slice(0,16).replace('T',' ')}${b.model?` · ${b.model}`:''}`,b.round?[' · ',locSpan('disc.brief.round',{round:b.round})]:null),
           body(b),docs(b))))
     :null;
   return panel(
-    latest?`Latest from the agent · ${String(latest.at||'').slice(0,10)}`:'Latest from the agent',
+    latest?locSpan('disc.brief.latestAt',{date:String(latest.at||'').slice(0,10)}):locSpan('disc.brief.latest'),
     h('div',{class:'discuss-brief-wrap'},
       latest
         ?h('article',{class:'discuss-brief','data-brief':latest.id},
-            h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}${latest.round?` · round ${latest.round}`:''}`),
+            h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}`,latest.round?[' · ',locSpan('disc.brief.round',{round:latest.round})]:null),
             body(latest),docs(latest))
-        :h('p',{class:'muted small'},'No brief from the agent yet.'),
+        :bindText(h('p',{class:'muted small'}),'disc.brief.none'),
       counts?needsLine:null,counts?waitingLine:null,olderFold,
     ),
     {count:counts?needs.count:undefined,tone:counts&&needs.count?'warn':undefined,className:'discuss-brief-panel'},
@@ -159,13 +164,14 @@ const sectionLabel=t=>t?`${t.label}${t.section?` §${t.section}`:''}`:'';
 // decision linked to no document.
 export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
   if(dq.archived)return archivedDecisionCard(dq,{id,note,project});
-  const text=h('textarea',{'aria-label':`Answer ${dq.id}`,placeholder:'自由回答（可与选项一起提交）；要先问清楚就用“反问”…'});
-  const answer=option=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/answer`,{option,text:text.value,expectedVersion:dq.version},`已回答 ${dq.id}`);
-  const askBack=()=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/ask-back`,{text:text.value,expectedVersion:dq.version},`已反问 ${dq.id}，等待 agent 回复`);
+  const text=h('textarea');
+  bind(text,'aria-label',()=>t('disc.decision.answerAria',{id:dq.id})); bind(text,'placeholder',()=>t('disc.decision.placeholder'));
+  const answer=option=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/answer`,{option,text:text.value,expectedVersion:dq.version},t('disc.decision.answeredToast',{id:dq.id}));
+  const askBack=()=>act(`topics/${enc(topic)}/decisions/${enc(dq.id)}/ask-back`,{text:text.value,expectedVersion:dq.version},t('disc.decision.askBackToast',{id:dq.id}));
   const waitingForAgent=dq.turn==='waiting-for-agent';
   const answered=dq.status==='answered'&&dq.answer;
   return h('article',{class:`annotation-card discuss-decision${waitingForAgent?' is-waiting':''}${answered?' is-answered':''}`,id,'data-decision':dq.id,'data-turn':dq.turn||''},
-    h('div',{class:'chips'},chip(dq.id,answered?'ok':waitingForAgent?'info':'warn'),answered?chip('answered · 已回答','ok'):turnChip(dq.turn),dq.carried?chip(`carried from round ${dq.round}`,'warn'):null,dq.topic?null:chip('project-wide','info'),dq.link?chip(dq.link):null),
+    h('div',{class:'chips'},chip(dq.id,answered?'ok':waitingForAgent?'info':'warn'),answered?locChip('disc.decision.answered',null,'ok'):turnChip(dq.turn),dq.carried?locChip('disc.decision.carriedFromRound',{round:dq.round},'warn'):null,dq.topic?null:locChip('disc.common.projectWide',null,'info'),dq.link?chip(dq.link):null),
     note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,
     dq.summary?h('p',{class:'discuss-decision-summary'},h('strong',null,mdInline(dq.summaryHtml,dq.summary))):null,
     mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
@@ -175,13 +181,13 @@ export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
       :[
           h('div',{class:'discuss-decision-options'},
             (dq.options||[]).map(o=>h('button',{type:'button',class:`btn small${o.recommended?' primary':''}`,'data-option':o.label,onclick:()=>answer(o.label)},
-              h('strong',null,mdInline(o.labelHtml,o.label),o.recommended?' (Recommended)':''),
+              h('strong',null,mdInline(o.labelHtml,o.label),o.recommended?locSpan('disc.decision.recommended'):null),
               h('span',{class:'muted small'},' — ',mdInline(o.descriptionHtml,o.description)),
             )),
           ),
           h('div',{class:'discuss-decision-free'},text,
-            h('button',{type:'button',class:'btn small',onclick:()=>answer(null)},'只提交文字回答'),
-            h('button',{type:'button',class:'btn small ghost discuss-ask-back',title:'先提问：决定保持未决，问题交给 agent 回复',onclick:askBack},'反问 (Ask back)'),
+            bindText(h('button',{type:'button',class:'btn small',onclick:()=>answer(null)}),'disc.decision.textOnly'),
+            bind(bindText(h('button',{type:'button',class:'btn small ghost discuss-ask-back',onclick:askBack},t('disc.decision.askBack')),'disc.decision.askBack'),'title',()=>t('disc.decision.askBackTitle')),
           ),
         ],
   );
@@ -190,14 +196,14 @@ export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
 // the agreements and terms resting on it, or "无接替".
 export function successorLine(project,s){
   const ids=[...(s?.supersedes||[]),...(s?.agreements||[]),...(s?.terms||[])].map(x=>x.id);
-  return h('span',{class:'discuss-successors small','data-successors':ids.join(' ')},ids.length?['接替：',ids.map((x,i)=>[i?'、':null,idLink(project,x)])]:'无接替');
+  return h('span',{class:'discuss-successors small','data-successors':ids.join(' ')},ids.length?[locSpan('disc.successor.prefix'),ids.map((x,i)=>[i?'、':null,idLink(project,x)])]:locSpan('disc.successor.none'));
 }
 // An archived old-model decision question: read-only, with its answer when it had one,
 // its record and what replaced it. It offers no button.
 function archivedDecisionCard(dq,{id,note,project}){
   const answered=dq.status==='answered'&&dq.answer;
   return h('article',{class:'annotation-card discuss-decision is-archived',id,'data-decision':dq.id,'data-archived':''},
-    h('div',{class:'chips'},chip(dq.id,'muted'),chip('archived · 已归档（只读）','muted'),chip(dq.status,'muted'),dq.link?chip(dq.link):null),
+    h('div',{class:'chips'},chip(dq.id,'muted'),locChip('disc.decision.archivedChip',null,'muted'),chip(dq.status,'muted'),dq.link?chip(dq.link):null),
     note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,
     dq.summary?h('p',{class:'discuss-decision-summary'},h('strong',null,mdInline(dq.summaryHtml,dq.summary))):null,
     mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
@@ -212,25 +218,31 @@ const splitAliases=text=>String(text||'').split(/[,，;；]/).map(x=>x.trim()).f
 export function glossaryPanel(items,{act}){
   const proposed=items.filter(t=>t.status==='proposed');
   const agreed=items.filter(t=>t.status==='agreed');
-  const level=t=>t.level==='project'?chip('project-wide','info'):chip('this topic');
+  const level=t=>t.level==='project'?locChip('disc.common.projectWide',null,'info'):locChip('disc.glossary.thisTopic',null,'muted');
   // What a term's card showed, sent with every act on it (stale: PAGE_STALE).
   const shown=t=>({version:t.version,status:t.status,term:t.term,definition:t.definition});
+  const LC=(key,params,tone)=>{const c=chip(tr(key,params),tone);bind(c,'text',()=>tr(key,params));return c;};
+  const BT=(el,key,params)=>{bind(el,'text',()=>tr(key,params));return el;};
+  const locSpanG=(key,params)=>{const el=h('span',null,tr(key,params));bind(el,'text',()=>tr(key,params));return el;};
   const proposedCard=t=>{
-    const term=h('input',{type:'text','aria-label':`Term ${t.id}`,value:t.term});
-    const definition=h('textarea',{'aria-label':`Definition ${t.id}`},t.definition);
+    const term=h('input',{type:'text',value:t.term});
+    bind(term,'aria-label',()=>L('disc.glossary.termAria',{id:t.id}));
+    const definition=h('textarea',null,t.definition);
+    bind(definition,'aria-label',()=>L('disc.glossary.definitionAria',{id:t.id}));
     const aliasesText=(t.aliases||[]).join(', ');
-    const aliases=h('input',{type:'text','aria-label':`Replaces ${t.id}`,value:aliasesText,placeholder:'它替换的说法，逗号分隔'});
+    const aliases=h('input',{type:'text',value:aliasesText});
+    bind(aliases,'aria-label',()=>L('disc.glossary.replacesAria',{id:t.id})); bind(aliases,'placeholder',()=>L('disc.glossary.aliasesPlaceholder'));
     return h('article',{class:'annotation-card discuss-term is-proposed','data-term':t.id},
-      h('div',{class:'chips'},chip(t.id,'warn'),level(t),chip('proposed · agent 提出，未生效','warn'),t.proposedBy?chip(`by ${t.proposedBy}`):null,t.refines?chip(`refines ${t.refines}`,'info'):null),
+      h('div',{class:'chips'},chip(t.id,'warn'),level(t),LC('disc.glossary.proposedChip',null,'warn'),t.proposedBy?BT(chip(L('disc.glossary.by',{by:t.proposedBy})),'disc.glossary.by',{by:t.proposedBy}):null,t.refines?BT(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
       h('p',{class:'discuss-term-line'},h('strong',null,mdInline(t.termHtml,t.term)),' — ',mdInline(t.definitionHtml,t.definition)),
-      (t.aliases||[]).length?h('p',{class:'small muted'},'replaces: ',t.aliases.join(', ')):null,
+      (t.aliases||[]).length?h('p',{class:'small muted'},locSpanG('disc.glossary.replaces'),t.aliases.join(', ')):null,
       h('div',{class:'discuss-confirm-actions'},
-        h('button',{type:'button',class:'btn small primary','data-glossary':'agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{shown:shown(t)},`已同意术语 ${t.term}`)},'同意 (Agree)'),
-        h('button',{type:'button',class:'btn small ghost','data-glossary':'reject',onclick:()=>act(`glossary/${enc(t.id)}/reject`,{shown:shown(t)},`已拒绝术语 ${t.term}`)},'拒绝 (Reject)'),
+        BT(h('button',{type:'button',class:'btn small primary','data-glossary':'agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{shown:shown(t)},L('disc.glossary.agreeToast',{term:t.term}))},L('disc.glossary.agree')),'disc.glossary.agree'),
+        BT(h('button',{type:'button',class:'btn small ghost','data-glossary':'reject',onclick:()=>act(`glossary/${enc(t.id)}/reject`,{shown:shown(t)},L('disc.glossary.rejectToast',{term:t.term}))},L('disc.glossary.reject')),'disc.glossary.reject'),
       ),
-      h('details',{class:'discuss-correct-fold'},h('summary',null,'修改后同意 (Edit and agree)'),
+      h('details',{class:'discuss-correct-fold'},BT(h('summary',null),'disc.glossary.editAgreeSummary'),
         h('div',{class:'discuss-term-edit'},term,definition,aliases,
-          h('button',{type:'button',class:'btn small','data-glossary':'edit-agree',onclick:()=>{
+          BT(h('button',{type:'button',class:'btn small','data-glossary':'edit-agree',onclick:()=>{
             // Only the fields the user changed are sent; nothing changed is a plain agree (ruling 83).
             const body={shown:shown(t)};
             // Each field is compared as typed with the text it was prefilled with.
@@ -239,29 +251,29 @@ export function glossaryPanel(items,{act}){
             // The list is what the server applies; the text as typed is what is stored as the user's own.
             if(fieldValue(aliases)!==aliasesText){body.aliases=splitAliases(fieldValue(aliases));body.aliasesText=fieldValue(aliases);}
             const edited=Object.keys(body).length>1;
-            return act(`glossary/${enc(t.id)}/agree`,body,edited?`已按你的措辞同意 ${body.term??t.term}`:`已同意术语 ${t.term}`);
-          }},'保存并同意'),
+            return act(`glossary/${enc(t.id)}/agree`,body,edited?L('disc.glossary.editAgreeToast',{term:body.term??t.term}):L('disc.glossary.agreeToast',{term:t.term}));
+          }},''),'disc.glossary.saveAndAgree'),
         ),
       ),
     );
   };
   const agreedTable=agreed.length
     ?h('details',{class:'discuss-glossary-agreed'},
-        h('summary',null,`已同意 ${agreed.length} · Agreed terms`),
-        table(['Term','Definition','Replaces','Level',''],agreed.map(t=>[
+        BT(h('summary',null),'disc.glossary.agreedSummary',{count:agreed.length}),
+        table([BT(h('span',null),'disc.glossary.colTerm'),BT(h('span',null),'disc.glossary.colDefinition'),BT(h('span',null),'disc.glossary.colReplaces'),BT(h('span',null),'disc.glossary.colLevel'),BT(h('span',null),'disc.glossary.colLevel')].slice(0,4).concat(''),agreed.map(t=>[
           h('strong',{'data-term':t.id},mdInline(t.termHtml,t.term)),
           mdInline(t.definitionHtml,t.definition),
           (t.aliases||[]).join(', '),
-          h('span',{class:'chips'},level(t),t.refinedBy?chip(`refined by ${t.refinedBy}`,'muted'):null,t.refines?chip(`refines ${t.refines}`,'info'):null),
-          h('button',{type:'button',class:'btn small ghost','data-glossary':'retire',title:'不再使用这个术语（历史保留）',onclick:()=>act(`glossary/${enc(t.id)}/retire`,{shown:shown(t)},`已停用术语 ${t.term}`)},'停用 (Retire)'),
+          h('span',{class:'chips'},level(t),t.refinedBy?BT(chip(L('disc.glossary.refinedBy',{id:t.refinedBy}),'muted'),'disc.glossary.refinedBy',{id:t.refinedBy}):null,t.refines?BT(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
+          BT(bind(h('button',{type:'button',class:'btn small ghost','data-glossary':'retire',onclick:()=>act(`glossary/${enc(t.id)}/retire`,{shown:shown(t)},L('disc.glossary.retireToast',{term:t.term}))},L('disc.glossary.retire')),'title',()=>L('disc.glossary.retireTitle')),'disc.glossary.retire'),
         ]),{className:'discuss-glossary-table'}),
       )
     :null;
-  return panel('Glossary · 术语表',
+  return panel(locSpanG('disc.glossary.title'),
     h('div',{class:'discuss-glossary'},
       proposed.length?h('div',{class:'discuss-glossary-proposed'},proposed.map(proposedCard)):null,
       agreedTable,
-      !proposed.length&&!agreed.length?emptyState('尚无术语。Agent 会在讨论中提议术语，由你同意。'):null,
+      !proposed.length&&!agreed.length?emptyState(locSpanG('disc.glossary.empty')):null,
     ),
     {count:proposed.length,tone:proposed.length?'warn':undefined,className:'discuss-glossary-panel'},
   );
@@ -289,7 +301,7 @@ export function placeCards(headings,items){
 // names the replacement and jumps to its card.
 export function replacedLine(project,dq,newId,{scrollTo}={}){
   return h('p',{class:'discuss-decision-replaced small muted','data-decision':dq.id,'data-archived':'','data-replaced-by':newId},
-    `${dq.id} archived, replaced by `,
+    locSpan('disc.decision.replacedBy',{id:dq.id}),
     h('a',{class:'num m-id',href:route.methodologyRecord(project,newId),onclick:e=>{if(scrollTo&&scrollTo(newId))e.preventDefault?.();}},newId));
 }
 // A methodology record that cites this document, as the document page shows it: a live card
@@ -310,8 +322,8 @@ export function recordCard(project,rec,act){
 // Why a record's card is at the top of the document, or null when it is at its section.
 export function placementNote(rec){
   if(Number.isInteger(rec.index)&&rec.found)return null;
-  if(!rec.anchor)return '来源未指明章节，此记录显示在文档开头。';
-  return rec.found?`${rec.anchor} 位于第一个标题之前，此记录显示在文档开头。`:`${rec.anchor} 未在本文档中找到，此记录显示在文档开头。`;
+  if(!rec.anchor)return t('disc.placement.noSection');
+  return rec.found?t('disc.placement.beforeFirst',{anchor:rec.anchor}):t('disc.placement.notFound',{anchor:rec.anchor});
 }
 
 function setHidden(el, hide) {
@@ -333,7 +345,8 @@ function notify(msg, opts) {
 
 export async function discussionsPage(ctx) {
   const base=`/projects/${enc(ctx.project)}/discussions`, node=h('div',{class:'discussion-page'}), url=(kind,id,q='')=>discussionHref(ctx.project,kind,id,q);
-  const crumbs=[{label:'Methodology',href:url()}];
+  const crumbLabel=()=>t('disc.crumb.methodology');
+  const crumbs=[{label:crumbLabel(),href:url()}];
   const docLink=doc=>h('a',{href:url('discuss-doc',doc.doc_id)},mdInline(doc.titleHtml,doc.title));
   // Every write of the page, the annotator's too, has a time limit (a RequestTimeout, code TIMEOUT).
   const write=async(path,body,method='POST')=>{
@@ -346,8 +359,11 @@ export async function discussionsPage(ctx) {
       body:JSON.stringify(body),
     });
     if(!response.ok||result===null){
-      const error=new Error(result?.error?.message||(result===null?`The server answered ${response.status} without JSON.`:'Write failed'));
+      const error=new Error(result?.error?.message||(result===null?t('disc.error.serverWithoutJson',{status:response.status}):t('disc.error.writeFailed')));
       error.code=result?.error?.code||null;
+      error.ui=result?.error?.ui||null;
+      error.remediation=result?.error?.remediation||'';
+      error.details=result?.error?.details||{};
       error.status=response.status;
       throw error;
     }
@@ -381,7 +397,7 @@ export async function discussionsPage(ctx) {
       // The page says what the server said; a stale page (409) is reloaded with the
       // message kept, and nothing is sent again.
       const error = h('div', {class:'discuss-inline-error', role:'alert'},
-        flash ? [flash.code ? h('strong', null, `${flash.code}: `) : null, flash.text, flash.stale ? ' 页面已按当前数据重新载入。' : null] : null);
+        flash ? [flash.code ? h('strong', null, `${flash.code}: `) : null, flash.text, flash.remediation ? h('span', {class:'small muted'}, ` ${flash.remediation}`) : null, flash.stale ? locSpan('disc.error.staleSuffix') : null] : null);
       flash = null;
       const noticeBox = notice
         ? h('div', {class:'discuss-inline-notice', role:'status', 'data-tone':notice.tone}, notice.lines.map(line => h('p', null, line)))
@@ -403,15 +419,16 @@ export async function discussionsPage(ctx) {
           } else if (okMsg) notify(okMsg);
           await renderTopic(true);
         } catch (e) {
-          const text = e.message || String(e);
+          const formatted = formatError({code:e.code, message:e.message||String(e), remediation:e.remediation, ui:e.ui, details:e.details});
+          const text = formatted.message || e.message || String(e);
           notify(text, {tone:'bad'});
           if (e.status === 409) {
-            flash = {code:e.code, text, stale:true};
+            flash = {code:e.code, text, remediation:formatted.remediation, stale:true};
             await renderTopic(true);
             return;
           }
           error.textContent = '';
-          error.append(e.code ? h('strong', null, `${e.code}: `) : '', text);
+          error.append(e.code ? h('strong', null, `${e.code}: `) : '', text, formatted.remediation ? h('span', {class:'small muted'}, ` ${formatted.remediation}`) : null);
         } finally {
           pendingActs.delete(card);
           release();
@@ -425,22 +442,24 @@ export async function discussionsPage(ctx) {
         const exported = result?.data?.export;
         const warnings = (result?.warnings || []).filter(w => /^EXPORT_/.test(w.code || ''));
         const files = Array.isArray(exported?.files) ? exported.files.length : exported?.files;
-        const lines = [`已关闭 Round #${r.round_no}`];
-        if (exported?.written) lines.push(`已写出导出 bundle：${files ?? '?'} 个文件 → ${exported.exportDir || ''}`);
+        const lines = [t('disc.round.closedToast',{round:r.round_no})];
+        if (exported?.written) lines.push(t('disc.round.exportWritten',{count:files ?? '?',dir:exported.exportDir || ''}));
         for (const w of warnings) lines.push(`${w.code}: ${w.message || ''}`);
-        if (!exported?.written && !warnings.length && exported?.reason) lines.push(`导出未写出：${exported.reason}`);
+        if (!exported?.written && !warnings.length && exported?.reason) lines.push(t('disc.round.exportNotWritten',{reason:exported.reason}));
         return {tone: warnings.length || (exported && !exported.written) ? 'warn' : 'ok', lines};
       };
       const closeWordsView = w => {
         if (!w) return null;
         return h('div', {class:'discuss-close-words', 'data-words':String(w.wordsId ?? '')},
-          h('p', {class:'small muted'}, w.kind === 'page' ? '你在页面上关闭了这一轮' : w.kind === 'choice' ? '你在终端选择关闭这一轮' : '你关轮时的话'),
+          bindText(h('p', {class:'small muted'}), w.kind === 'page' ? 'disc.round.closedOnPage' : w.kind === 'choice' ? 'disc.round.closedInTerminal' : 'disc.round.yourWordsOnClose'),
           w.quote ? h('blockquote', {class:'discussion-verbatim'}, mathNodes(w.quote)) : null,
         );
       };
       const closeForm = r => {
-        const note = h('input', {type:'text', 'aria-label':'Close round note', placeholder:'本轮结束说明（可选）…'});
-        const said = h('textarea', {'aria-label':'Your words on closing', placeholder:'可选：写一句话，随关轮一起记下（原样保存）'});
+        const note = h('input', {type:'text'});
+        bind(note,'aria-label',()=>t('disc.round.closeNoteAria')); bind(note,'placeholder',()=>t('disc.round.closeNotePlaceholder'));
+        const said = h('textarea');
+        bind(said,'aria-label',()=>t('disc.round.saidAria')); bind(said,'placeholder',()=>t('disc.round.saidPlaceholder'));
         const carried = allDecisions.filter(x => x.round === r.round_no && x.status === 'open' && !x.archived);
         const send = () => {
           const body = {round:r.round_no};
@@ -449,11 +468,11 @@ export async function discussionsPage(ctx) {
           return act(`topics/${enc(ctx.arg)}/rounds/close`, body, result => closeNotice(r, result));
         };
         return h('details', {class:'discuss-close-round'},
-          h('summary', {class:'btn small'}, '关闭这一轮'),
+          bindText(h('summary', {class:'btn small'}),'disc.round.closeSummary'),
           h('div', {class:'discuss-close-round-pop'},
-            carried.length ? h('p', {class:'muted small'}, `仍有 ${carried.length} 项未决定：${carried.map(x => x.id).join(', ')}`) : null,
+            carried.length ? bindText(h('p', {class:'muted small'}),()=>t('disc.round.stillUndecided',{count:carried.length,ids:carried.map(x => x.id).join(', ')})) : null,
             note, said,
-            h('button', {type:'button', class:'btn primary small', 'data-act':'close-round', onclick:send}, `关闭 Round #${r.round_no}`),
+            bindText(h('button', {type:'button', class:'btn primary small', 'data-act':'close-round', onclick:send}),'disc.round.closeButton',{round:r.round_no}),
           ),
         );
       };
@@ -464,40 +483,39 @@ export async function discussionsPage(ctx) {
           status(r.status),
           h('span', {class:'meta-line small'}, [r.opened_at, r.closed_at].filter(Boolean).map(x => String(x).slice(0, 16).replace('T', ' ')).join(' → ')),
         ),
-        r.open_note ? h('div', {class:'discuss-round-note'}, 'Topic: ', mdBlock(r.openNoteHtml,r.open_note)) : null,
+        r.open_note ? h('div', {class:'discuss-round-note'}, locSpan('disc.round.topicLabel'), mdBlock(r.openNoteHtml,r.open_note)) : null,
         r.close_note ? mdBlock(r.closeNoteHtml,r.close_note,'discuss-round-note') : null,
         closeWordsView(r.closeWords),
         (r.docs || []).length
           ? h('div', {class:'discuss-round-docs'}, (r.docs || []).map(doc => h('div', {class:'discuss-round-doc-item'}, chip(doc.doc_kind), docLink(doc))))
           : null,
         r.status === 'closed' && (r.docs || []).some(doc => doc.doc_kind === 'summary')
-          ? h('button', {
+          ? bindText(bind(h('button', {
               type:'button',
               class:'btn small ghost',
-              title:'把本轮的总结与项目记录复制到 vault（只由你决定）',
               onclick: () => {
-                if (typeof window.confirm === 'function' && !window.confirm(`把 Round #${r.round_no} 的总结和项目记录复制到 vault？`)) return;
-                act(`topics/${enc(ctx.arg)}/rounds/${r.round_no}/promote`, {}, `已提升 Round #${r.round_no} 到 vault`);
+                if (typeof window.confirm === 'function' && !window.confirm(t('disc.round.promoteConfirm',{round:r.round_no}))) return;
+                act(`topics/${enc(ctx.arg)}/rounds/${r.round_no}/promote`, {}, t('disc.round.promoteToast',{round:r.round_no}));
               },
-            }, '提升到 vault (Promote)')
+            }, t('disc.round.promote')),'title',()=>t('disc.round.promoteTitle')),'disc.round.promote')
           : null,
         r.status === 'open' ? closeForm(r) : null,
       );
-      const roundsPanel = panel('Rounds · 轮次',
-        rounds.length ? h('div', {class:'discuss-timeline'}, rounds.map(roundCard)) : emptyState('尚无轮次记录。'),
+      const roundsPanel = panel(locSpan('disc.rounds.title'),
+        rounds.length ? h('div', {class:'discuss-timeline'}, rounds.map(roundCard)) : emptyState(locSpan('disc.rounds.empty')),
         {count:rounds.length, className:'discuss-rounds-panel'},
       );
 
       // ---- Documents, by seq.
-      const docsPanel = panel('Documents · 文档',
-        table(['#', 'Kind', 'Title', 'Version', 'Model / Author', ''], docs.map(doc => [
+      const docsPanel = panel(locSpan('disc.docs.title'),
+        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colModelAuthor'), ''], docs.map(doc => [
           h('span', {class:'num'}, String(doc.seq ?? '').padStart(2, '0')),
           chip(doc.doc_kind),
           docLink(doc),
           chip(`v${doc.current_version_seq}`),
           provenance(doc) || '—',
-          doc.current_version_seq > 1 ? h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}, 'Diff') : null,
-        ]), {className:'discuss-docs-table', empty:'尚无 document。'}),
+          doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,
+        ]), {className:'discuss-docs-table', empty:locSpan('disc.docs.empty')}),
         {count:docs.length, className:'discuss-docs-panel'},
       );
 
@@ -507,20 +525,20 @@ export async function discussionsPage(ctx) {
       const raisedPanel = raised
         ? (() => {
             const parts = [
-              ['Ruling 提议', raised.rulingTexts || [], t => [h('a', {class:'num', href:`${route.methodology(ctx.project)}?anchor=${enc(t.ruling)}`, title:'在 Methodology 页的卡片上批准或驳回'}, t.ruling), ' ', h('span', {class:'num muted'}, t.label || ''), ' ', mathNodes(t.title || ''), ' — ', {create:'提议', amend:'提议改为', retire:'提议停用'}[t.action] || t.action, '：', mathNodes(t.body || ''), ' ', chip(t.status, t.status === 'proposed' ? 'warn' : t.status === 'approved' ? 'ok' : 'muted'), t.mergedInto ? h('span', {class:'muted small'}, ` · 随 ${t.mergedInto} 的合并一起批准`) : null]],
-              ['Decisions', raised.decisions || [], x => [rid(x.id), ' ', mathNodes(x.title || ''), ' ', chip(x.status, x.status === 'open' || x.status === 'review' ? 'warn' : 'muted'), x.chosen ? [' → ', mathNodes(x.chosen.label)] : null]],
-              ['Questions', raised.questions || [], x => [rid(x.id), ' ', mathNodes(x.text || ''), ' ', chip(x.status)]],
-              ['Risks', raised.risks || [], x => [rid(x.id), ' ', mathNodes(x.statement || ''), ' ', chip(x.status), x.fallback ? h('span', {class:'muted small'}, ' · fallback：', mathNodes(x.fallback)) : null]],
-              ['Findings', raised.findings || [], x => [rid(x.id), ' ', chip(x.grade), ' ', mathNodes(x.statement || ''), x.noConsequence ? h('span', {class:'muted small'}, ` · 对方法无影响：${x.noConsequence}`) : null]],
+              ['disc.raised.rulingsTitle', raised.rulingTexts || [], rt => [bind(h('a', {class:'num', href:`${route.methodology(ctx.project)}?anchor=${enc(rt.ruling)}`}, rt.ruling),'title',()=>L('disc.raised.rulingLinkTitle')), ' ', h('span', {class:'num muted'}, rt.label || ''), ' ', mathNodes(rt.title || ''), ' — ', {create:locSpan('disc.raised.actionCreate'), amend:locSpan('disc.raised.actionAmend'), retire:locSpan('disc.raised.actionRetire')}[rt.action] || rt.action, '：', mathNodes(rt.body || ''), ' ', chip(rt.status, rt.status === 'proposed' ? 'warn' : rt.status === 'approved' ? 'ok' : 'muted'), rt.mergedInto ? bindText(h('span', {class:'muted small'}),'disc.raised.mergedInto',{id:rt.mergedInto}) : null]],
+              ['disc.raised.decisionsTitle', raised.decisions || [], x => [rid(x.id), ' ', mathNodes(x.title || ''), ' ', chip(x.status, x.status === 'open' || x.status === 'review' ? 'warn' : 'muted'), x.chosen ? [' → ', mathNodes(x.chosen.label)] : null]],
+              ['disc.raised.questionsTitle', raised.questions || [], x => [rid(x.id), ' ', mathNodes(x.text || ''), ' ', chip(x.status)]],
+              ['disc.raised.risksTitle', raised.risks || [], x => [rid(x.id), ' ', mathNodes(x.statement || ''), ' ', chip(x.status), x.fallback ? h('span', {class:'muted small'}, locSpan('disc.raised.fallback'), mathNodes(x.fallback)) : null]],
+              ['disc.raised.findingsTitle', raised.findings || [], x => [rid(x.id), ' ', chip(x.grade), ' ', mathNodes(x.statement || ''), x.noConsequence ? bindText(h('span', {class:'muted small'}),'disc.raised.noConsequence',{text:x.noConsequence}) : null]],
             ];
             const total = parts.reduce((n, [, items]) => n + items.length, 0);
-            return panel('Raised here · 本 topic 提出的记录',
+            return panel(locSpan('disc.raised.title'),
               total
                 ? h('div', {class:'discuss-raised'}, parts.filter(([, items]) => items.length).map(([title, items, line]) => h('section', {class:'discuss-raised-part'},
-                    h('h3', null, `${title} (${items.length})`),
+                    h('h3', null, locSpan(title), ` (${items.length})`),
                     h('ul', null, items.map(x => h('li', {'data-raised':x.id || x.ruling || ''}, line(x)))),
                   )))
-                : emptyState('本 topic 尚未提出 methodology 记录。'),
+                : emptyState(locSpan('disc.raised.empty')),
               {count:total, className:'discuss-raised-panel'},
             );
           })()
@@ -529,7 +547,7 @@ export async function discussionsPage(ctx) {
       // Batches published with the options dialog (or waiting for an instruction);
       // batches published before the dialog are history.
       const liveBatches = (d.batches || []).filter(b => b.state !== 'history');
-      const batchPanel = liveBatches.length ? panel('批注批次', batchList(liveBatches, ctx.project), {count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, className:'discuss-batches-panel'}) : null;
+      const batchPanel = liveBatches.length ? panel(locSpan('disc.batches.title'), batchList(liveBatches, ctx.project), {count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, className:'discuss-batches-panel'}) : null;
 
       // An older server sends no `glossary`: then there is no panel.
       const glossary = Array.isArray(d.glossary) ? glossaryPanel(d.glossary, {act}) : null;
@@ -549,23 +567,23 @@ export async function discussionsPage(ctx) {
             chip(dq.id, waitingForAgent ? 'info' : 'warn'),
             h('span', {class:'discuss-decision-line'}, decisionLine(dq)),
             turnChip(dq.turn),
-            dq.topic ? null : chip('project-wide', 'info'),
-            target ? h('a', {class:'btn small discuss-decision-goto', href:url('discuss-doc', target.docId, `?dq=${enc(dq.id)}`)}, `${sectionLabel(target)} · 去文档回答 →`) : null,
+            dq.topic ? null : locChip('disc.common.projectWide', null, 'info'),
+            target ? bindText(h('a', {class:'btn small discuss-decision-goto', href:url('discuss-doc', target.docId, `?dq=${enc(dq.id)}`)}),()=>t('disc.decision.goto',{label:sectionLabel(target)})) : null,
           ),
           target
             ? null
             : h('details', {class:'discuss-decision-fold'},
-                h('summary', {class:'small'}, dq.link ? `展开回答（${dq.link} 不是文档章节）` : '展开回答（未关联文档）'),
+                bindText(h('summary', {class:'small'}),()=>dq.link?t('disc.decision.expandNotSection',{link:dq.link}):t('disc.decision.expandUnlinked')),
                 decisionCard(dq, {act, topic:ctx.arg, id:null}),
               ),
         );
       };
       const undecidedPanel = needsDecisions.length || waitingDecisions.length
-        ? panel('Undecided · 待你决定（旧模型的 DQ）',
+        ? panel(locSpan('disc.undecided.title'),
             h('div', {class:'discuss-decisions-panel'},
               needsDecisions.map(decisionRow),
               waitingDecisions.length
-                ? h('section', {class:'discuss-decisions-waiting'}, h('h3', null, `Waiting for the agent · 等待 agent 回复 (${waitingDecisions.length})`), waitingDecisions.map(decisionRow))
+                ? h('section', {class:'discuss-decisions-waiting'}, bindText(h('h3', null),'disc.undecided.waitingHeading',{count:waitingDecisions.length}), waitingDecisions.map(decisionRow))
                 : null,
             ),
             {count:needsDecisions.length, tone:needsDecisions.length ? 'warn' : undefined, className:'discuss-undecided-panel'},
@@ -577,21 +595,21 @@ export async function discussionsPage(ctx) {
           h('a', {class:'discuss-ruling-link', href:r.archived ? route.methodologyRecord(ctx.project, r.archiveId) : `#/p/${enc(ctx.project)}/decision/${r.number}`}, r.id, r.title ? [' · ', mdInline(r.titleHtml,r.title)] : null),
           r.archived ? successorLine(ctx.project, r.successors) : null,
         ),
-        h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? chip('project-wide', 'info') : null, r.archived ? chip('archived · 已归档', 'muted') : reviewChip(r.review)),
+        h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? locChip('disc.common.projectWide', null, 'info') : null, r.archived ? locChip('disc.ruling.archived', null, 'muted') : reviewChip(r.review)),
         mdBlock(r.decidedHtml,r.decided),
         r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, mathNodes(r.basisQuote)) : null,
       );
       const md = d.main_decisions;
       const legacyRulings = md
         ? [...(md.groups || []).map(g => h('details', {class:'discuss-main-group', 'data-main':g.id},
-              h('summary', null, h('span', {class:'date'}, g.date), ' ', h('strong', {class:'discuss-main-statement'}, mdInline(g.statementHtml,g.statement)), ' ', chip(g.statementBy === 'user' ? 'your words' : 'agent summary', g.statementBy === 'user' ? 'ok' : 'muted')),
+              h('summary', null, h('span', {class:'date'}, g.date), ' ', h('strong', {class:'discuss-main-statement'}, mdInline(g.statementHtml,g.statement)), ' ', locChip(g.statementBy === 'user' ? 'disc.ruling.yourWords' : 'disc.ruling.agentSummary', null, g.statementBy === 'user' ? 'ok' : 'muted')),
               h('div', {class:'discuss-rulings-list'}, (g.members || []).map(legacyRuling)),
             )),
-            (md.ungrouped || []).length ? h('details', {class:'discuss-main-group discuss-main-ungrouped'}, h('summary', null, `Ungrouped · ${md.ungrouped.length} rulings`), h('div', {class:'discuss-rulings-list'}, md.ungrouped.map(legacyRuling))) : null]
+            (md.ungrouped || []).length ? h('details', {class:'discuss-main-group discuss-main-ungrouped'}, bindText(h('summary', null),'disc.ruling.ungrouped',{count:md.ungrouped.length}), h('div', {class:'discuss-rulings-list'}, md.ungrouped.map(legacyRuling))) : null]
         : (d.rulings || []).map(legacyRuling);
       const legacyCount = md ? (md.groups || []).length + (md.ungrouped || []).length : (d.rulings || []).length;
       const archivedDQs = archivedDecisions.length
-        ? panel('Decision questions (old model) · 旧模型的 DQ', h('ul', {class:'discuss-legacy-dqs'}, archivedDecisions.map(x => h('li', {'data-decision':x.id, 'data-archived':''},
+        ? panel(locSpan('disc.legacy.archivedDecisions'), h('ul', {class:'discuss-legacy-dqs'}, archivedDecisions.map(x => h('li', {'data-decision':x.id, 'data-archived':''},
             idLink(ctx.project, x.archiveId || x.id), ' ', h('span', {class:'discuss-decision-line'}, decisionLine(x)), ' ', chip(x.status, 'muted'),
             x.status === 'answered' && x.answer ? h('span', {class:'small muted'}, ' → ', [x.answer.option, x.answer.text].filter(Boolean).map((v, i) => [i ? ' — ' : null, mathNodes(String(v).length > 120 ? `${String(v).slice(0, 119)}…` : String(v))])) : null,
             ' · ', successorLine(ctx.project, x.successors),
@@ -599,8 +617,10 @@ export async function discussionsPage(ctx) {
         : null;
 
       const results = h('div', {class:'discuss-find-results', 'aria-live':'polite'});
-      const search = h('input', {type:'search', 'aria-label':'Find in topic', placeholder:'搜索文档、批注与裁定…'});
-      const versions = h('input', {type:'checkbox', 'aria-label':'Include old versions'});
+      const search = h('input', {type:'search'});
+      bind(search,'aria-label',()=>t('disc.find.searchAria')); bind(search,'placeholder',()=>t('disc.find.placeholder'));
+      const versions = h('input', {type:'checkbox'});
+      bind(versions,'aria-label',()=>t('disc.find.versionsAria'));
       let findGen = 0;
       const runFind = async () => {
         const current = ++findGen;
@@ -609,7 +629,7 @@ export async function discussionsPage(ctx) {
           if (current !== findGen) return;
           clear(results);
           if (!data.hits?.length) {
-            results.append(h('p', {class:'muted small'}, '未找到匹配内容。'));
+            results.append(bindText(h('p', {class:'muted small'}),'disc.find.noHits'));
             return;
           }
           for (const hit of data.hits) {
@@ -627,9 +647,9 @@ export async function discussionsPage(ctx) {
         }
       };
       search.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runFind(); } });
-      const findPanel = panel('Find in topic', h('div', {class:'discuss-topic-form'},
-        h('div', {class:'discuss-find-row'}, search, h('button', {type:'button', class:'btn small', onclick:runFind}, 'Find')),
-        h('label', {class:'field check small'}, versions, ' Include old versions'),
+      const findPanel = panel(locSpan('disc.find.title'), h('div', {class:'discuss-topic-form'},
+        h('div', {class:'discuss-find-row'}, search, bindText(h('button', {type:'button', class:'btn small', onclick:runFind}),'disc.find.button')),
+        h('label', {class:'field check small'}, versions, locSpan('disc.find.versionsLabel')),
         results,
       ), {className:'discuss-find-panel'});
 
@@ -638,10 +658,10 @@ export async function discussionsPage(ctx) {
         : null;
       const legacy = legacyCount || mermaidControl || archivedDQs
         ? h('details', {class:'discuss-legacy'},
-            h('summary', null, 'Before the methodology model · 旧模型的记录（只读）'),
+            bindText(h('summary', null),'disc.legacy.summary'),
             archivedDQs,
-            legacyCount ? panel('Rulings (old model)', h('div', {class:'discuss-main-decisions'}, legacyRulings), {count:legacyCount, className:'discuss-current-rulings'}) : null,
-            mermaidControl ? panel('Algorithm Flow', mermaidControl, {count:d.diagrams.length, className:'discuss-mermaid-panel'}) : null,
+            legacyCount ? panel(locSpan('disc.legacy.rulings'), h('div', {class:'discuss-main-decisions'}, legacyRulings), {count:legacyCount, className:'discuss-current-rulings'}) : null,
+            mermaidControl ? panel(locSpan('disc.legacy.mermaid'), mermaidControl, {count:d.diagrams.length, className:'discuss-mermaid-panel'}) : null,
           )
         : null;
 
@@ -649,8 +669,8 @@ export async function discussionsPage(ctx) {
         pageHead({
           crumbs: [...crumbs, {label:ctx.arg}],
           title: mdInline(d.titleHtml,d.title),
-          chips: [status(d.status), openRound ? chip(`Round #${openRound.round_no} open`, 'info') : null],
-          meta: [chip(`${docs.length} documents`), chip(`${rounds.length} rounds`)],
+          chips: [status(d.status), openRound ? locChip('disc.topic.openRoundChip',{round:openRound.round_no},'info') : null],
+          meta: [locChip('disc.topic.documentsChip',{count:docs.length},'muted'), locChip('disc.topic.roundsChip',{count:rounds.length},'muted')],
         }),
         error,
         noticeBox,
@@ -698,11 +718,15 @@ export async function discussionsPage(ctx) {
       const diffSlot=h('div',{class:'discussion-diff-slot'});
       const toggleDiff=()=>{const existing=diffSlot.querySelector?.('.discussion-diff');if(existing){existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
       const diffError=h('p',{role:'alert'});
-      const versions=h('select',{'aria-label':'Version',onchange:e=>{window.location.hash=url('discuss-doc',d.doc_id,'?v='+e.target.value);}},d.versions.map(v=>h('option',{value:v.version_seq,selected:v.version_seq===d.versionSeq},`v${v.version_seq} (${v.source==='external_edit'?`你的直接编辑 · ${v.annotation_count||0} 条`:`${v.version_seq===d.current_version_seq?'当前':'历史只读'}${v.annotation_count?` · ${v.annotation_count} 条批注`:''}`})`)));
+      const versionOptionText=v=>v.source==='external_edit'
+        ? t('disc.doc.versionExternal',{seq:v.version_seq,count:v.annotation_count||0})
+        : (v.version_seq===d.current_version_seq?t('disc.doc.versionCurrent',{seq:v.version_seq}):t('disc.doc.versionHistorical',{seq:v.version_seq}))+(v.annotation_count?t('disc.doc.versionAnnotations',{count:v.annotation_count}):'');
+      const versions=h('select',{onchange:e=>{window.location.hash=url('discuss-doc',d.doc_id,'?v='+e.target.value);}},d.versions.map(v=>{const o=h('option',{value:v.version_seq,selected:v.version_seq===d.versionSeq},versionOptionText(v));bind(o,'text',()=>versionOptionText(v));return o;}));
+      bind(versions,'aria-label',()=>t('disc.doc.versionAria'));
       // Annotations stay on the version they were made on: the other versions that hold
       // some are named, with a link to each.
       const elsewhere=(d.versions||[]).filter(v=>v.version_seq!==d.versionSeq&&v.source!=='external_edit'&&(v.annotation_count||0)>0);
-      const versionNote=elsewhere.length?h('p',{class:'discussion-version-notes small muted'},'批注留在它们所在的版本上：',elsewhere.map((v,i)=>[i?'、':null,h('a',{href:url('discuss-doc',d.doc_id,`?v=${v.version_seq}`)},`v${v.version_seq}（${v.annotation_count} 条批注）`)])):null;
+      const versionNote=elsewhere.length?h('p',{class:'discussion-version-notes small muted'},locSpan('disc.doc.annotationsStayOnVersion'),elsewhere.map((v,i)=>{const a=h('a',{href:url('discuss-doc',d.doc_id,`?v=${v.version_seq}`)},t('disc.doc.versionWithAnnotations',{seq:v.version_seq,count:v.annotation_count}));bind(a,'text',()=>t('disc.doc.versionWithAnnotations',{seq:v.version_seq,count:v.annotation_count}));return [i?'、':null,a];})):null;
 
       const content=prose(d.html,'discussion-document panel');
       if(d.anchorLayout){content.setAttribute?.('data-anchor-layout',String(d.anchorLayout));if(content.dataset)content.dataset.anchorLayout=String(d.anchorLayout);}
@@ -728,8 +752,10 @@ export async function discussionsPage(ctx) {
           if(okMsg)notify(okMsg);
           await load();
         }catch(e){
-          decisionError.textContent=e.message||String(e);
-          notify(e.message||String(e),{tone:'bad'});
+          const formatted=formatError({code:e.code,message:e.message||String(e),remediation:e.remediation,ui:e.ui,details:e.details});
+          const text=formatted.message||e.message||String(e);
+          decisionError.textContent=formatted.remediation?`${text} ${formatted.remediation}`:text;
+          notify(text,{tone:'bad'});
         }
       };
       const methodologyAct=(path,body,done)=>{focus=path.split('/')[1]||null;return recordAct(path,body,done);};
@@ -742,7 +768,7 @@ export async function discussionsPage(ctx) {
         const successor=dq.archived?(dq.successors?.supersedes||[]).map(x=>x.id).find(id=>shown.has(id)):null;
         const heading=headingAt(headings,dq.sectionIndex);
         const placed=heading&&typeof heading.after==='function';
-        const note=placed?null:dq.linkSection?`§${dq.linkSection} 未在本文档中找到，此决定显示在文档开头。`:'链接未指明章节，此决定显示在文档开头。';
+        const note=placed?null:(dq.linkSection?t('disc.doc.decisionNotFound',{section:dq.linkSection}):t('disc.doc.decisionNoSection'));
         const card=successor?replacedLine(ctx.project,dq,successor,{scrollTo:jump}):decisionCard(dq,{act:decisionAct,topic:d.round_id,note,project:ctx.project});
         decisionCards.set(dq.id,card);
         items.push({index:dq.sectionIndex,slot:h('div',{class:'discuss-doc-decision','data-annotate-skip':'','data-decision-slot':dq.id},card)});
@@ -751,16 +777,16 @@ export async function discussionsPage(ctx) {
         const note=placementNote(rec);
         const card=recordCard(ctx.project,rec,methodologyAct);
         const slot=h('div',{class:'discuss-doc-decision discuss-doc-record','data-annotate-skip':'','data-decision-slot':rec.id},
-          note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,card);
+          note?bindText(h('p',{class:'discuss-decision-note small muted',role:'note'}),()=>placementNote(rec)):null,card);
         recordSlots.set(rec.id,slot);
         items.push({index:note?null:rec.index,slot});
       }
       const topCards=placeCards(headings,items);
-      const topDecisions=topCards.length||decisionCards.size||records.length?h('section',{class:'discuss-doc-decisions-top','aria-label':'Decisions'},flash.node,decisionError,topCards):null;
+      const topDecisions=topCards.length||decisionCards.size||records.length?bind(h('section',{class:'discuss-doc-decisions-top'},flash.node,decisionError,topCards),'aria-label',()=>t('disc.doc.decisionsAria')):null;
       const here=url('discuss-doc',d.doc_id,archived?`?v=${d.versionSeq}`:'');
       const makeOutline=()=>h('ul',{class:'outline'},outlineItems.map(o=>h('li',{'data-level':o.level},h('a',{href:here,'data-target':o.id,onclick:e=>{e.preventDefault();o.el.scrollIntoView({behavior:'smooth',block:'start'});}},o.text))));
-      const sideOutline=outlineItems.length?h('nav',{class:'outline-side discuss-outline-side','aria-label':'Contents'},h('h2',null,'目录 Contents'),makeOutline()):h('div',{class:'outline-side discuss-outline-side'});
-      const foldOutline=outlineItems.length?h('details',{class:'outline-fold discuss-outline-fold'},h('summary',null,'目录 Contents ',h('span',{class:'count'},String(outlineItems.length))),makeOutline()):null;
+      const sideOutline=outlineItems.length?bind(h('nav',{class:'outline-side discuss-outline-side'},bindText(h('h2',null),'disc.doc.contents'),makeOutline()),'aria-label',()=>t('disc.doc.contentsAria')):h('div',{class:'outline-side discuss-outline-side'});
+      const foldOutline=outlineItems.length?h('details',{class:'outline-fold discuss-outline-fold'},h('summary',null,locSpan('disc.doc.contents'),' ',h('span',{class:'count'},String(outlineItems.length))),makeOutline()):null;
       const mainCol=h('article',{class:'discussion-main'},foldOutline,topDecisions,content);
       const reader=h('div',{class:`discussion-reader${outlineHidden?' is-outline-hidden':''}`},sideOutline,mainCol);
 
@@ -773,33 +799,34 @@ export async function discussionsPage(ctx) {
           store.set('discuss.doc.outlineHidden',outlineHidden);
           setClass(reader,'is-outline-hidden',outlineHidden);
           outlineToggle.setAttribute('aria-pressed',String(!outlineHidden));
-          outlineToggle.textContent=outlineHidden?'显示目录':'收起目录';
+          outlineToggle.textContent=t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents');
         },
-      },outlineHidden?'显示目录':'收起目录'):null;
+      },t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents')):null;
+      if(outlineToggle)bind(outlineToggle,'text',()=>t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents'));
 
       node.append(h('section',{class:'panel discuss-document-header'},
         pageHead({
           crumbs:[...crumbs,{label:d.round_id,href:url('discuss',d.round_id)},{label:d.title}],
           title:d.title,
-          chips:[chip({summary:'Summary',report:'Report',note:'Note'}[d.doc_kind]||d.doc_kind),chip(`v${d.versionSeq}`,'info')],
+          chips:[locChip({summary:'disc.doc.kindSummary',report:'disc.doc.kindReport',note:'disc.doc.kindNote'}[d.doc_kind]||'',null,'muted')||chip(d.doc_kind),chip(`v${d.versionSeq}`,'info')],
         }),
         h('div',{class:'discuss-document-toolbar'},
-          h('label',null,'版本 ',versions),
+          h('label',null,locSpan('disc.doc.versionLabel'),versions),
           h('span',{class:'meta-line'},provenance(d)),
           h('div',{class:'discuss-doc-toolbar-right'},
             outlineToggle,
-            h('button',{type:'button',class:'btn small',onclick:toggleDiff},'对比版本 Diff'),
-            h('a',{class:'btn small',href:url('discuss',d.round_id)},'返回议题'),
+            bindText(h('button',{type:'button',class:'btn small',onclick:toggleDiff}),'disc.doc.diffButton'),
+            bindText(h('a',{class:'btn small',href:url('discuss',d.round_id)}),'disc.doc.backToTopic'),
           ),
         ),
         diffError,
         versionNote,
       ));
-      if(archived)node.append(h('aside',{class:'discussion-banner discussion-archived'},`正在浏览历史版本 v${d.versionSeq} 的只读快照及原批注`,h('a',{class:'btn small',href:url('discuss-doc',d.doc_id)},`返回最新版 v${d.current_version_seq}`)));
+      if(archived)node.append(h('aside',{class:'discussion-banner discussion-archived'},bindText(h('span',null),'disc.doc.archivedBanner',{version:d.versionSeq}),bindText(h('a',{class:'btn small',href:url('discuss-doc',d.doc_id)}),'disc.doc.backToLatest',{version:d.current_version_seq})));
       const prev=d.previousVersionBanner;
-      if(!archived&&prev?.openCount>0)node.append(h('aside',{class:'discussion-banner'},h('a',{href:url('discuss-doc',d.doc_id,`?v=${prev.versionSeq}`)},`查看上一版 v${prev.versionSeq}（含 ${prev.openCount} 条历史未闭环批注）→`),h('button',{type:'button',class:'btn small',onclick:toggleDiff},`对比 v${prev.versionSeq} ↔ v${d.versionSeq}`)));
+      if(!archived&&prev?.openCount>0)node.append(h('aside',{class:'discussion-banner'},bindText(h('a',{href:url('discuss-doc',d.doc_id,`?v=${prev.versionSeq}`)}),()=>t('disc.doc.prevBanner',{version:prev.versionSeq,count:prev.openCount})),bindText(h('button',{type:'button',class:'btn small',onclick:toggleDiff}),'disc.doc.prevDiffButton',{from:prev.versionSeq,to:d.versionSeq})));
       node.append(diffSlot);
-      if(d.annotationIndex.length)node.append(panel('批注 → 回答章节',h('nav',{'aria-label':'批注 → 回答章节'},h('ul',null,d.annotationIndex.map(a=>h('li',null,h('a',{href:'#',onclick:e=>{e.preventDefault();const headings=[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];headings.find(x=>x.textContent===a.section.at(-1))?.scrollIntoView();}},`${a.annotation_id} → ${a.section.join(' / ')}`))))),{className:'discussion-annotation-index'}));
+      if(d.annotationIndex.length)node.append(panel(locSpan('disc.doc.annotationIndex'),bind(h('nav',null,h('ul',null,d.annotationIndex.map(a=>h('li',null,h('a',{href:'#',onclick:e=>{e.preventDefault();const headings=[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];headings.find(x=>x.textContent===a.section.at(-1))?.scrollIntoView();}},`${a.annotation_id} → ${a.section.join(' / ')}`))))),'aria-label',()=>t('disc.doc.annotationIndex')),{className:'discussion-annotation-index'}));
       node.append(reader);
 
       if(typeof IntersectionObserver==='function'&&outlineItems.length){
@@ -836,22 +863,22 @@ export async function discussionsPage(ctx) {
     const totalUnconf=topics.reduce((acc,r)=>acc+(r.unconfirmed_count||0),0);
     node.append(
       pageHead({
-        title:'Discussions',
+        title:locSpan('disc.title'),
         chips:[
-          chip(`${topics.length} topics`),
-          totalUser?chip(`${totalUser} 待你处理`,'warn'):null,
-          totalUnconf?chip(`${totalUnconf} 待确认`,'warn'):null,
-          totalAgent?chip(`${totalAgent} 待 Agent`,'info'):null,
+          locChip('disc.list.topicsChip',{count:topics.length},'muted'),
+          totalUser?locChip('disc.list.awaitingUser',{count:totalUser},'warn'):null,
+          totalUnconf?locChip('disc.list.awaitingUnconfirmed',{count:totalUnconf},'warn'):null,
+          totalAgent?locChip('disc.list.awaitingAgent',{count:totalAgent},'info'):null,
         ],
       }),
-      panel('Discussion topics',table(
-        ['Topic','Open Round','Awaiting Agent / User','Drafts','Unconfirmed records','Last ruling date'],
+      panel(locSpan('disc.list.title'),table(
+        [locSpan('disc.list.colTopic'),locSpan('disc.list.colOpenRound'),locSpan('disc.list.colAwaiting'),locSpan('disc.list.colDrafts'),locSpan('disc.list.colUnconfirmed'),locSpan('disc.list.colLastRuling')],
         topics.map(r=>[
           h('div',null,h('a',{class:'d-title',href:url('discuss',r.topic_id||r.round_id)},r.title),h('div',{class:'muted small num'},r.topic_id||r.round_id)),
           r.open_round?h('div',null,h('span',{class:'num'},`#${r.open_round.round_no}`),' ',chip(r.open_round.mode)):'—',
           h('div',{class:'chips'},
-            chip(`Agent ${r.awaiting_agent_count||0}`,r.awaiting_agent_count?'info':'muted'),
-            chip(`You ${r.awaiting_user_count||0}`,r.awaiting_user_count?'warn':'muted'),
+            locChip('disc.list.agentCount',{count:r.awaiting_agent_count||0},r.awaiting_agent_count?'info':'muted'),
+            locChip('disc.list.youCount',{count:r.awaiting_user_count||0},r.awaiting_user_count?'warn':'muted'),
           ),
           h('span',{class:'num'},String(r.draft_count||0)),
           r.unconfirmed_count?chip(String(r.unconfirmed_count),'warn'):h('span',{class:'muted num'},'0'),
@@ -860,7 +887,7 @@ export async function discussionsPage(ctx) {
         {className:'discuss-rounds-table'},
       )),
     );
-    if(!d.rounds.length)node.append(emptyState('使用 CLI 创建第一轮讨论。','expnote discuss topic new --help'));
+    if(!d.rounds.length)node.append(emptyState(locSpan('disc.list.empty'),'expnote discuss topic new --help'));
   }
-  return {node,title:ctx.kind==='round'?`${ctx.arg} · Methodology`:'Methodology'};
+  return {node,title:ctx.kind==='round'?t('disc.page.methodologyTitle',{arg:ctx.arg}):t('disc.crumb.methodology')};
 }

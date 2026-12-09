@@ -2,6 +2,7 @@
 // Text always goes through text nodes; only server-sanitised Markdown uses innerHTML.
 // Layout is positioned by classes and SVG attributes only (the CSP forbids inline styles).
 
+import { bind, formatError, getLang, has, t, tEnum } from "/research/i18n-research.js";
 import { mathNodes, renderMath } from "/research/math.js";
 
 // The element whose `onclick` handler is running, for the code that handler calls: an act
@@ -217,9 +218,33 @@ export function statusWord(tone, text, extra = {}) {
 }
 
 export function statusChip(kind, value, display) {
-  if (value === null || value === undefined || value === "") return statusWord("muted", "none");
-  const label = (display && display[value]) || (kind === "level" ? String(value).toLowerCase() : value);
-  return statusWord(toneOf(kind, value), label, { title: label === value ? null : value });
+  if (value === null || value === undefined || value === "") {
+    const none = statusWord("muted", t("common.none"));
+    bind(none, "text", (api) => api.t("common.none"));
+    return none;
+  }
+  const labelFor = (lang) => {
+    // `display` may be a plain object or a reactive resolver `(lang) => object`
+    // (detail.js labels()) evaluated here on every language switch, so EV label
+    // chips never freeze the language that was current at render time.
+    const resolved = typeof display === "function" ? display(lang) : display;
+    if (typeof resolved === "string" && resolved !== "") return resolved;
+    // zh/mixed prefer a project-supplied display word (e.g. label_cn names);
+    // en ignores it and uses the English enum catalog, falling back to raw.
+    if (lang !== "en" && resolved && typeof resolved[value] === "string" && resolved[value] !== "") {
+      return resolved[value];
+    }
+    return tEnum(kind, value, { lang });
+  };
+  const el = statusWord(toneOf(kind, value), labelFor(getLang()), {});
+  bind(el, "text", (api) => {
+    const label = labelFor(api.getLang());
+    // The raw value stays available as the title whenever the word differs.
+    if (label === value) el.removeAttribute("title");
+    else el.setAttribute("title", value);
+    return label;
+  });
+  return el;
 }
 
 // ---- plan lanes: a stable colour per plan, used wherever a plan id appears ---------------------
@@ -291,16 +316,34 @@ export function panel(title, body, { count, tone, className = "", aside } = {}) 
 }
 
 export function pageHead({ crumbs = [], title, chips = [], meta = [], actions }) {
+  const crumbLabel = (c) => {
+    const key = c.labelKey || (c.label && typeof c.label === "object" && c.label.key ? c.label.key : null);
+    const params = c.labelParams || (c.label && c.label.params) || undefined;
+    if (key) {
+      const span = h("span", null, t(key, params));
+      bind(span, "text", (api) => api.t(key, params));
+      return span;
+    }
+    if (typeof c.label === "function") {
+      const span = h("span", null, c.label({ getLang, t }));
+      bind(span, "text", (api) => c.label(api));
+      return span;
+    }
+    return c.label;
+  };
+  let crumbsNav = null;
+  if (crumbs.length) {
+    crumbsNav = h(
+      "nav",
+      { class: "crumbs" },
+      crumbs.map((c, i) => [i ? h("span", { class: "sep", "aria-hidden": "true" }, "/") : null, c.href ? link(c.href, crumbLabel(c)) : h("span", null, crumbLabel(c))]),
+    );
+    bind(crumbsNav, "aria-label", (api) => api.t("common.nav.breadcrumb"));
+  }
   return h(
     "div",
     { class: "page-head" },
-    crumbs.length
-      ? h(
-          "nav",
-          { class: "crumbs", "aria-label": "Breadcrumb" },
-          crumbs.map((c, i) => [i ? h("span", { class: "sep", "aria-hidden": "true" }, "/") : null, c.href ? link(c.href, c.label) : h("span", null, c.label)]),
-        )
-      : null,
+    crumbsNav,
     h("div", { class: "title-row" }, h("h1", null, title), h("div", { class: "chips" }, chips)),
     meta.length ? h("div", { class: "meta-line" }, meta.filter(Boolean)) : null,
     h("div", { class: "actions", "data-slot": "page-actions" }, actions || null),
@@ -316,8 +359,8 @@ export function kv(pairs) {
 }
 
 export function table(headers, rows, options = {}) {
-  const { empty = "Nothing here yet.", className = "" } = options;
-  if (!rows.length) return emptyState(empty);
+  const { empty = null, className = "" } = options;
+  if (!rows.length) return emptyState(empty === null || empty === undefined ? t("common.empty.default") : empty);
   return h(
     "div",
     { class: "table-wrap" },
@@ -337,18 +380,40 @@ export function emptyState(text, hint) {
 export function skeleton(lines = 4) {
   const rows = [];
   for (let i = 0; i < lines; i++) rows.push(h("div", { class: "skeleton-line", "data-w": String((i * 37) % 4) }));
-  return h("div", { class: "skeleton", role: "status", "aria-label": "Loading" }, rows);
+  const el = h("div", { class: "skeleton", role: "status" }, rows);
+  bind(el, "aria-label", (api) => api.t("common.loading"));
+  return el;
 }
 
 export function errorBox(error, retry) {
-  const detail = error.remediation ? h("p", { class: "remediation" }, "Try: ", h("code", null, error.remediation)) : null;
+  const err = error || {};
+  const formatted = (api) => formatError(err, { lang: api.getLang() });
+  const codeEl = h("strong", null, err.code || t("common.title.error"));
+  if (!err.code) bind(codeEl, "text", (api) => api.t("common.title.error"));
+  const messageEl = h("p", null, formatted({ getLang }).message || "");
+  bind(messageEl, "text", (api) => formatted(api).message || api.t("common.error.generic"));
+  const hasRemediation = Boolean(err.remediation) || (err.code ? has(`error.${err.code}.remediation`, { lang: "en" }) : false);
+  let detail = null;
+  if (hasRemediation) {
+    const tryEl = h("span", null, t("common.error.tryPrefix"));
+    bind(tryEl, "text", (api) => api.t("common.error.tryPrefix"));
+    const remEl = h("code", null, formatted({ getLang }).remediation || "");
+    bind(remEl, "text", (api) => formatted(api).remediation);
+    detail = h("p", { class: "remediation" }, tryEl, remEl);
+  }
+  let retryButton = null;
+  if (retry) {
+    const retryLabel = h("span", null, t("common.actions.retry"));
+    bind(retryLabel, "text", (api) => api.t("common.actions.retry"));
+    retryButton = h("button", { type: "button", class: "btn", onclick: retry }, icon("refresh"), retryLabel);
+  }
   return h(
     "div",
     { class: "error-box", role: "alert" },
-    h("div", { class: "error-title" }, icon("alert"), h("strong", null, error.code || "Error")),
-    h("p", null, error.message || "Something went wrong."),
+    h("div", { class: "error-title" }, icon("alert"), codeEl),
+    messageEl,
     detail,
-    retry ? h("button", { type: "button", class: "btn", onclick: retry }, icon("refresh"), "Retry") : null,
+    retryButton,
   );
 }
 
@@ -356,7 +421,8 @@ const NUMERIC_CELL = /^[+\-−]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?
 const SHORT_TOKEN = /^[a-z0-9_.:/()+-]{1,24}$/i;
 const MISSING_VALUE = /^(?:[—–-]|n\/a)$/i;
 
-export function readingTable(grid, title = "Table") {
+export function readingTable(grid, title = "Table", heading) {
+  const effectiveHeading = heading !== undefined ? heading : title && title !== "Table" ? title : "";
   const groups = Array.from(grid.children);
   const head = groups.find((group) => group.tagName === "THEAD")?.children[0];
   const rows = groups.filter((group) => group.tagName === "TBODY")
@@ -374,6 +440,7 @@ export function readingTable(grid, title = "Table") {
     for (const cell of [header, ...cells]) cell.setAttribute("data-column", kind);
   }
   const scroll = h("div", { class: "reading-table", tabindex: "0", role: "region", "aria-label": title });
+  bind(scroll, "aria-label", (api) => effectiveHeading ? api.t("common.table.regionHeading", { heading: effectiveHeading }) : api.t("common.table.region"));
   grid.replaceWith(scroll);
   scroll.append(grid);
   return scroll;
@@ -386,6 +453,7 @@ function formatFigure(image) {
   if (!media) {
     const name = (image.alt || "image").split("/").pop();
     media = h("a", { href: src, class: "image-trigger", target: "_blank", rel: "noopener", "aria-label": `Enlarge ${name}` });
+    bind(media, "aria-label", (api) => api.t("common.image.enlarge", { name }));
     image.replaceWith(media);
     media.append(image);
   }
@@ -406,7 +474,7 @@ export function prose(html, className = "") {
   box.innerHTML = html || "";
   let heading = "";
   for (const block of box.querySelectorAll?.("h1, h2, h3, h4, h5, h6, table") || []) {
-    if (block.tagName === "TABLE") readingTable(block, heading ? `Table · ${heading}` : "Table");
+    if (block.tagName === "TABLE") readingTable(block, heading ? `Table · ${heading}` : "Table", heading);
     else heading = block.textContent.trim();
   }
   for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
@@ -443,15 +511,37 @@ function selectContents(node) {
 }
 
 // Copies `text`. `fallback` is the node to select when the clipboard API refuses; `word` shows a visible label.
+const COPY_LABEL_KEYS = { Copy: "common.actions.copy", "Copy command": "common.copy.command" };
+
 export function copyButton(text, label = "Copy", { fallback = null, word = null } = {}) {
-  const caption = word ? h("span", { class: "copy-word" }, word) : null;
-  const button = h("button", { type: "button", class: "btn small ghost", title: label, "aria-label": label }, icon("copy"), caption);
+  const labelKey = COPY_LABEL_KEYS[label] || null;
+  const wordKey = word && COPY_LABEL_KEYS[word] ? COPY_LABEL_KEYS[word] : null;
+  let captionState = word;
+  const captionText = (api) => {
+    if (captionState === "__copied__") return api.t("common.actions.copied");
+    if (captionState === "__ctrlc__") return api.t("common.copy.pressCtrlC");
+    if (wordKey && captionState === word) return api.t(wordKey);
+    return captionState || "";
+  };
+  const caption = word ? h("span", { class: "copy-word" }, wordKey ? t(wordKey) : word) : null;
+  if (caption) bind(caption, "text", (api) => captionText(api));
+  const button = h("button", { type: "button", class: "btn small ghost" }, icon("copy"), caption);
+  if (labelKey) {
+    bind(button, "title", (api) => api.t(labelKey));
+    bind(button, "aria-label", (api) => api.t(labelKey));
+  } else {
+    button.setAttribute("title", label);
+    button.setAttribute("aria-label", label);
+  }
   const settle = (done, failed) => {
-    if (caption) caption.textContent = done ? "Copied" : failed ? "Press Ctrl+C" : word;
+    const shown = done ? "__copied__" : failed ? "__ctrlc__" : word;
+    captionState = shown;
+    if (caption) caption.textContent = captionText({ t, getLang });
     if (done) button.setAttribute("data-done", "true");
     setTimeout(() => {
       button.removeAttribute("data-done");
-      if (caption) caption.textContent = word;
+      captionState = word;
+      if (caption) caption.textContent = captionText({ t, getLang });
     }, done ? 1200 : 4000);
   };
   button.addEventListener("click", async () => {
@@ -474,18 +564,24 @@ export function commandBlock(text) {
 // ---- small formatters ---------------------------------------------------------------------
 
 export const short = (sha) => (sha ? sha.slice(0, 8) : "");
+// `plural` only appends the English plural marker; localized call sites use
+// complete catalog templates instead of passing bare English words here.
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// "2026-10-21" -> "Oct 21"; anything else is returned untouched.
+// "2026-10-21" -> "Oct 21" (en/mixed) or the localized month/day form; anything else is returned untouched.
 export function dayLabel(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
-  return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}` : iso || "";
+  if (!m) return iso || "";
+  if (getLang() === "zh") return t("common.date.day", { month: t(`common.date.month.${Number(m[2])}`), day: String(Number(m[3])) });
+  return `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}`;
 }
 
 export function monthLabel(iso) {
   const m = /^(\d{4})-(\d{2})/.exec(iso || "");
-  return m ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : "Undated";
+  if (!m) return t("common.date.undated");
+  if (getLang() === "zh") return t("common.date.monthYear", { month: t(`common.date.month.${Number(m[2])}`), year: m[1] });
+  return `${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
 }
 
 export function relTime(iso) {
@@ -493,12 +589,13 @@ export function relTime(iso) {
   const then = new Date(iso);
   if (Number.isNaN(then.getTime())) return iso;
   const seconds = Math.round((Date.now() - then.getTime()) / 1000);
-  const steps = [[60, "s"], [3600, "m"], [86400, "h"], [Infinity, "d"]];
+  const steps = [[60, "common.date.secondsAgo"], [3600, "common.date.minutesAgo"], [86400, "common.date.hoursAgo"], [Infinity, "common.date.daysAgo"]];
   const divisors = [1, 60, 3600, 86400];
   for (let i = 0; i < steps.length; i++) {
     if (Math.abs(seconds) < steps[i][0]) {
       const value = Math.max(0, Math.round(seconds / divisors[i]));
-      return seconds < 5 ? "just now" : `${value}${steps[i][1]} ago`;
+      if (seconds < 5) return t("common.date.justNow");
+      return getLang() === "zh" ? t(steps[i][1], { value }) : `${value}${["s", "m", "h", "d"][i]} ago`;
     }
   }
   return iso;

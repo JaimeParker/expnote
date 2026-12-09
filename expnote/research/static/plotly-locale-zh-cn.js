@@ -1,0 +1,88 @@
+/* Local zero-CDN Simplified Chinese locale definition for Plotly.js modebar & UI. */
+(function () {
+  "use strict";
+
+  const locale = {
+    moduleType: "locale",
+    name: "zh-CN",
+    dictionary: {
+      "Autoscale": "自动缩放",
+      "Box Select": "框选",
+      "Click to enter Colorscale title": "点击输入色标标题",
+      "Click to enter Component A title": "点击输入分量 A 标题",
+      "Click to enter Component B title": "点击输入分量 B 标题",
+      "Click to enter Component C title": "点击输入分量 C 标题",
+      "Click to enter Plot title": "点击输入图表标题",
+      "Click to enter X axis title": "点击输入 X 轴标题",
+      "Click to enter Y axis title": "点击输入 Y 轴标题",
+      "Click to enter radial axis title": "点击输入径向轴标题",
+      "Compare data on hover": "悬停时对比数据",
+      "Double-click on legend to isolate one trace": "双击图例以单独查看一条曲线",
+      "Double-click to zoom back out": "双击恢复缩放",
+      "Download plot": "下载图表",
+      "Download plot as a png": "下载为 PNG 图片",
+      "Download plot as a svg": "下载为 SVG 图片",
+      "Edit in Chart Studio": "在 Chart Studio 中编辑",
+      "Lasso Select": "套索选择",
+      "Orbital rotation": "轨道旋转",
+      "Pan": "平移",
+      "Produced with Plotly": "由 Plotly 生成",
+      "Reset": "重置",
+      "Reset axes": "重置坐标轴",
+      "Reset camera to default": "重置视角为默认",
+      "Reset camera to last save": "重置视角至上次保存",
+      "Reset view": "重置视图",
+      "Reset views": "重置所有视图",
+      "Show closest data on hover": "悬停时显示最近数据",
+      "Snapshot succeeded": "快照成功",
+      "Sorry, there was a problem downloading your snapshot!": "抱歉，下载快照时出现问题。",
+      "Taking snapshot - this may take a few seconds": "正在生成快照，请稍候",
+      "Toggle Spike Lines": "切换辅助参考线",
+      "Toggle show closest data on hover": "切换悬停最近数据显示",
+      "Turntable rotation": "转盘旋转",
+      "Zoom": "缩放",
+      "Zoom in": "放大",
+      "Zoom out": "缩小",
+      "close:": "收盘:",
+      "high:": "最高:",
+      "incoming flow count:": "流入数量:",
+      "kde:": "核密度:",
+      "lat:": "纬度:",
+      "lon:": "经度:",
+      "low:": "最低:",
+      "lower fence:": "下界:",
+      "max:": "最大值:",
+      "mean ± σ:": "均值 ± σ:",
+      "mean:": "均值:",
+      "median:": "中位数:",
+      "min:": "最小值:",
+      "new text": "新文本",
+      "open:": "开盘:",
+      "outgoing flow count:": "流出数量:",
+      "q1:": "下四分位数:",
+      "q3:": "上四分位数:",
+      "source:": "来源:",
+      "target:": "目标:",
+      "trace": "曲线",
+      "upper fence:": "上界:",
+    },
+    format: {
+      days: ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"],
+      shortDays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+      months: [
+        "一月", "二月", "三月", "四月", "五月", "六月",
+        "七月", "八月", "九月", "十月", "十一月", "十二月",
+      ],
+      shortMonths: [
+        "1月", "2月", "3月", "4月", "5月", "6月",
+        "7月", "8月", "9月", "10月", "11月", "12月",
+      ],
+      date: "%Y-%m-%d",
+    },
+  };
+
+  globalThis.ExpnotePlotlyZhCn = locale;
+  if (globalThis.Plotly && typeof globalThis.Plotly.register === "function") {
+    globalThis.Plotly.register(locale);
+  }
+})();

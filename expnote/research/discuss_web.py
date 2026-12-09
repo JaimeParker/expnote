@@ -1293,10 +1293,28 @@ def _views():
     return mc
 
 
-def _page_error(code, message, remediation, exit_code, details=None):
-    return ResearchError(
+def _page_error(code, message, remediation, exit_code, details=None, ui=None):
+    error = ResearchError(
         code, message, exit_code=exit_code, remediation=remediation, details=details
     )
+    if ui is not None:
+        # Additive, locale-neutral translation metadata for the Web UI
+        # ({message|remediation: {key, params}}); `code`, `message`,
+        # `remediation`, `details` and the HTTP status are unchanged, and
+        # the CLI envelope ignores it.
+        error.ui = ui
+    return error
+
+
+def _ui(key, params=None):
+    return {"key": key, "params": params or {}}
+
+
+def _error_ui(message_key, remediation_key, params=None):
+    return {
+        "message": _ui(message_key, params),
+        "remediation": _ui(remediation_key, params),
+    }
 
 
 def _text_field(body, key, *, required=False):
@@ -1306,7 +1324,15 @@ def _text_field(body, key, *, required=False):
     if value is None:
         if required:
             raise _page_error(
-                "USAGE_MISSING_OPTION", f"{key} is required", "reload the page", 2
+                "USAGE_MISSING_OPTION",
+                f"{key} is required",
+                "reload the page",
+                2,
+                ui=_error_ui(
+                    "meth.error.missingField.message",
+                    "meth.error.missingField.remediation",
+                    {"key": key},
+                ),
             )
         return None
     if not isinstance(value, str):
@@ -1329,6 +1355,11 @@ def _sent_shown(body, key="shown"):
             f"{key} (what the page showed) is required",
             "reload the page and act again",
             2,
+            ui=_error_ui(
+                "meth.error.pageShownRequired.message",
+                "meth.error.pageShownRequired.remediation",
+                {"key": key},
+            ),
         )
     return value
 
@@ -1343,6 +1374,11 @@ def check_shown(sent, current, what):
             "reload the page and act again",
             5,
             details={"shown": sent, "current": current},
+            ui=_error_ui(
+                "meth.error.pageStale.message",
+                "meth.error.pageStale.remediation",
+                {"what": what},
+            ),
         )
 
 
@@ -1569,6 +1605,11 @@ def page_ruling(store, rec_id, body, act):
             f"approve or reject the merge on the card of {merger}",
             5,
             details={"mergedInto": merger},
+            ui=_error_ui(
+                "meth.error.mergePending.message",
+                "meth.error.mergePending.remediation",
+                {"id": rec_id, "merger": merger},
+            ),
         )
     check_shown(sent, current, f"the pending text of {rec_id}")
     words = ms.page_words(
@@ -1616,6 +1657,11 @@ def page_decision(store, context, rec_id, body, act):
                 "answer takes out of force",
                 7,
                 details={"supersedes": missing},
+                ui=_error_ui(
+                    "meth.error.supersedeNotShown.message",
+                    "meth.error.supersedeNotShown.remediation",
+                    {"id": rec_id, "names": names},
+                ),
             )
     check_shown(sent, current, rec_id)
     statuses = {"answer": ("open",), "keep": ("review",), "change": ("review",),
@@ -1627,6 +1673,16 @@ def page_decision(store, context, rec_id, body, act):
             f"Decision that is {' or '.join(statuses[act])}",
             "reload the page",
             5,
+            ui=_error_ui(
+                "meth.error.decisionConflict.message",
+                "meth.error.decisionConflict.remediation",
+                {
+                    "id": rec_id,
+                    "status": current["status"],
+                    "act": act,
+                    "expected": " or ".join(statuses[act]),
+                },
+            ),
         )
     option = None
     if act in ("answer", "change"):
@@ -2090,6 +2146,11 @@ def _source_not_served(ref_id, why):
         f"source reference {ref_id} is not a markdown file this page serves: {why}",
         "open the source from its record; only registered markdown files are shown",
         3,
+        ui=_error_ui(
+            "meth.error.sourceNotServed.message",
+            "meth.error.sourceNotServed.remediation",
+            {"ref": ref_id, "why": why},
+        ),
     )
 
 
@@ -2106,6 +2167,11 @@ def _source_too_large(ref_id, size):
         "open the file itself, or cite a smaller file",
         2,
         {"size": size, "limit": MARKDOWN_SOURCE_LIMIT},
+        ui=_error_ui(
+            "meth.error.sourceTooLarge.message",
+            "meth.error.sourceTooLarge.remediation",
+            {"ref": ref_id, "size": size, "limit": MARKDOWN_SOURCE_LIMIT},
+        ),
     )
 
 
@@ -2153,6 +2219,11 @@ def markdown_source(store, ref_id):
             f"the markdown file of source {ref_id} is missing: {path}",
             "the agent cites the file again (source refresh) or removes it",
             3,
+            ui=_error_ui(
+                "meth.error.sourceMissing.message",
+                "meth.error.sourceMissing.remediation",
+                {"ref": ref_id, "path": str(path)},
+            ),
         )
     if len(raw) > MARKDOWN_SOURCE_LIMIT:
         raise _source_too_large(ref_id, len(raw))

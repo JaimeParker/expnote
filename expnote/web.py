@@ -47,8 +47,20 @@ _RESEARCH_NAV_MARKER = "<!--research-nav-->"
 _RESEARCH_NAV_LINK = (
     '<div class="nav-section"><a class="nav-item" href="/research/" '
     'style="text-decoration:none"><i data-lucide="flask-conical"></i>'
-    '<span class="nav-text">Research</span></a></div>'
+    '<span class="nav-text" data-i18n="common.nav.research">Research</span></a></div>'
 )
+_STATIC_I18N_DIR = Path(__file__).resolve().parent / "research" / "static"
+_I18N_ASSETS = (
+    "i18n.js",
+    "i18n-common-en.js",
+    "i18n-common-zh.js",
+    "i18n-common-mixed.js",
+    "i18n-runs-en.js",
+    "i18n-runs-zh.js",
+    "i18n-runs-mixed.js",
+    "plotly-locale-zh-cn.js",
+)
+_I18N_ASSET_SET = frozenset(_I18N_ASSETS)
 
 
 def create_app(
@@ -80,6 +92,19 @@ def create_app(
             get_plotlyjs(),
             media_type="application/javascript",
             headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/assets/{name}")
+    def i18n_asset(name: str) -> Response:
+        if name not in _I18N_ASSET_SET:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        asset_path = _STATIC_I18N_DIR / name
+        if not asset_path.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return Response(
+            asset_path.read_bytes(),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache"},
         )
 
     @app.get("/api/mocs")
@@ -1019,6 +1044,7 @@ _INDEX_HTML = """
       top: 18px;
       z-index: 2;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
       margin-bottom: 18px;
@@ -1071,7 +1097,7 @@ _INDEX_HTML = """
       resize: vertical;
     }
     textarea:focus { border-color: rgba(47, 91, 216, 0.55); box-shadow: 0 0 0 3px rgba(47, 91, 216, 0.10); }
-    #search { min-width: 260px; margin-left: auto; }
+    #search { min-width: 160px; flex: 1 1 180px; margin-left: auto; }
     .hero {
       border: 1px solid var(--line);
       border-radius: 12px;
@@ -1342,6 +1368,7 @@ _INDEX_HTML = """
     .star { color: #d97706; font-weight: 900; }
     a { color: var(--accent); font-weight: 700; text-decoration: none; text-underline-offset: 3px; }
     a:hover { color: var(--accent-strong); text-decoration: underline; }
+    .lang-switch { flex: 0 1 auto; min-width: 0; max-width: 10.5rem; }
     .empty {
       border: 1px dashed rgba(102, 112, 133, 0.35);
       border-radius: 10px;
@@ -1367,55 +1394,191 @@ _INDEX_HTML = """
     <aside>
       <div class="brand">
         <div class="logo"></div>
-        <div><strong>expnote</strong><span>SQL-backed research notes</span></div>
+        <div><strong>expnote</strong><span data-i18n="runs.brand.subtitle">SQL-backed research notes</span></div>
       </div>
       <!--research-nav-->
       <div class="nav-section">
-        <p class="label">Workspace</p>
-        <button class="nav-item" data-route="#/" onclick="navigate('#/')"><i data-lucide="layout-dashboard"></i><span class="nav-text">MOC overview</span></button>
-        <button class="nav-item" data-route="#/runs" onclick="navigate('#/runs')"><i data-lucide="activity"></i><span class="nav-text">All runs</span></button>
-        <button class="nav-item" data-route="#/docs" onclick="navigate('#/docs')"><i data-lucide="file-text"></i><span class="nav-text">All docs</span></button>
-        <button class="nav-item" data-route="#/benchmarks" onclick="navigate('#/benchmarks')"><i data-lucide="table"></i><span class="nav-text">All benchmarks</span></button>
+        <p class="label" data-i18n="runs.nav.workspace">Workspace</p>
+        <button class="nav-item" data-route="#/" onclick="navigate('#/')"><i data-lucide="layout-dashboard"></i><span class="nav-text" data-i18n="runs.nav.mocOverview">MOC overview</span></button>
+        <button class="nav-item" data-route="#/runs" onclick="navigate('#/runs')"><i data-lucide="activity"></i><span class="nav-text" data-i18n="runs.nav.allRuns">All runs</span></button>
+        <button class="nav-item" data-route="#/docs" onclick="navigate('#/docs')"><i data-lucide="file-text"></i><span class="nav-text" data-i18n="runs.nav.allDocs">All docs</span></button>
+        <button class="nav-item" data-route="#/benchmarks" onclick="navigate('#/benchmarks')"><i data-lucide="table"></i><span class="nav-text" data-i18n="runs.nav.allBenchmarks">All benchmarks</span></button>
       </div>
       <div class="nav-section">
-        <p class="label">SQL MOCs</p>
+        <p class="label" data-i18n="runs.nav.sqlMocs">SQL MOCs</p>
         <div id="mocNav"></div>
       </div>
     </aside>
     <main>
       <div class="toolbar">
         <div class="toolbar-group">
-          <button id="backBtn" class="top-button" type="button"><i data-lucide="arrow-left"></i>Back</button>
+          <button id="backBtn" class="top-button" type="button"><i data-lucide="arrow-left"></i><span data-i18n="runs.toolbar.back">Back</span></button>
         </div>
         <div class="toolbar-group">
-          <button class="top-button" data-route="#/" onclick="navigate('#/')"><i data-lucide="library"></i>MOCs</button>
-          <button class="top-button" data-route="#/runs" onclick="navigate('#/runs')"><i data-lucide="list-filter"></i>Runs</button>
-          <button class="top-button" data-route="#/docs" onclick="navigate('#/docs')"><i data-lucide="book-open"></i>Docs</button>
-          <button class="top-button" data-route="#/benchmarks" onclick="navigate('#/benchmarks')"><i data-lucide="table"></i>Benchmarks</button>
+          <button class="top-button" data-route="#/" onclick="navigate('#/')"><i data-lucide="library"></i><span data-i18n="runs.toolbar.mocs">MOCs</span></button>
+          <button class="top-button" data-route="#/runs" onclick="navigate('#/runs')"><i data-lucide="list-filter"></i><span data-i18n="runs.toolbar.runs">Runs</span></button>
+          <button class="top-button" data-route="#/docs" onclick="navigate('#/docs')"><i data-lucide="book-open"></i><span data-i18n="runs.toolbar.docs">Docs</span></button>
+          <button class="top-button" data-route="#/benchmarks" onclick="navigate('#/benchmarks')"><i data-lucide="table"></i><span data-i18n="runs.toolbar.benchmarks">Benchmarks</span></button>
         </div>
-        <input id="search" placeholder="Search runs or docs">
-        <select id="status"><option value="">Any status</option><option>running</option><option>finished</option><option>failed</option></select>
+        <input id="search" placeholder="Search runs or docs" data-i18n-ph="runs.search.placeholder">
+        <select id="status"><option value="" data-i18n="runs.status.any">Any status</option><option value="running" data-i18n="runs.status.running">running</option><option value="finished" data-i18n="runs.status.finished">finished</option><option value="failed" data-i18n="runs.status.failed">failed</option></select>
+        <select id="langSwitch" class="lang-switch" aria-label="Language" data-i18n-attr="aria-label:common.lang.label"></select>
       </div>
       <section id="view"></section>
     </main>
   </div>
+  <script src="/assets/i18n.js"></script>
+  <script src="/assets/i18n-common-en.js"></script>
+  <script src="/assets/i18n-common-zh.js"></script>
+  <script src="/assets/i18n-common-mixed.js"></script>
+  <script src="/assets/i18n-runs-en.js"></script>
+  <script src="/assets/i18n-runs-zh.js"></script>
+  <script src="/assets/i18n-runs-mixed.js"></script>
+  <script src="/assets/plotly-locale-zh-cn.js"></script>
   <script>
     const state = { mocs: [], selectedMoc: null, currentRun: null, currentDoc: null, wandbChartData: null, wandbCompareRuns: [], wandbCompareData: null, wandbCompareMode: 'intersection', tensorboardChartData: null };
     const $ = (id) => document.getElementById(id);
     const route = () => window.location.hash || '#/';
 
+    const I18nApi = window.ExpnoteI18n || null;
+    function T(key, params) { return I18nApi ? I18nApi.t(key, params || {}) : String(key); }
+    function langNow() { return I18nApi ? I18nApi.getLang() : 'mixed'; }
+    function plotLocale() { return langNow() === 'zh' ? 'zh-CN' : 'en'; }
+    const DETAIL_ERROR_KEYS = {
+      'MOC not found': 'runs.error.mocNotFound',
+      'Run not found': 'runs.error.runNotFound',
+      'Doc not found': 'runs.error.docNotFound',
+      'Benchmark not found': 'runs.error.benchmarkNotFound',
+      'Asset not found': 'runs.error.assetNotFound',
+      'asset not found': 'runs.error.assetNotFoundLower',
+      'Plotly is not installed': 'runs.error.plotlyNotInstalled',
+      'No editable fields provided': 'runs.error.noEditableFields',
+      'expected_updated_at is required': 'runs.error.expectedUpdatedAtRequired',
+      'Record changed since it was loaded. Refresh before saving.': 'runs.error.recordChanged'
+    };
+    const REASON_ERROR_KEYS = {
+      'missing_wandb_url': 'runs.error.reason.missingWandbUrl',
+      'missing_tensorboard_dir': 'runs.error.reason.missingTensorboardDir',
+      'no_cache': 'runs.error.reason.noCacheWandb',
+      'run_not_found': 'runs.error.reason.runNotFound',
+      'wandb_not_installed': 'runs.error.reason.wandbNotInstalled',
+      'tensorboard_not_installed': 'runs.error.reason.tensorboardNotInstalled',
+      'invalid_url': 'runs.error.reason.invalidUrl',
+      'wandb_api_error': 'runs.error.reason.wandbApiError',
+      'path_not_found': 'runs.error.reason.pathNotFound',
+      'tensorboard_read_error': 'runs.error.reason.tensorboardReadError',
+      'invalid_plotly_json': 'runs.error.reason.invalidPlotlyJson',
+      'invalid_manifest': 'runs.error.reason.invalidManifest',
+      'unsupported_chart_type': 'runs.error.reason.unsupportedChartType',
+      'chart_not_found': 'runs.error.reason.chartNotFound',
+      'unsupported_source': 'runs.error.reason.unsupportedSource',
+      'source_not_found': 'runs.error.reason.sourceNotFound',
+      'missing_column': 'runs.error.reason.missingColumn',
+      'numpy_not_installed': 'runs.error.reason.numpyNotInstalled',
+      'missing_array': 'runs.error.reason.missingArray',
+      'invalid_array': 'runs.error.reason.invalidArray',
+      'missing_output': 'runs.error.reason.missingOutput',
+      'script_not_found': 'runs.error.reason.scriptNotFound',
+      'python_timeout': 'runs.error.reason.pythonTimeout',
+      'python_failed': 'runs.error.reason.pythonFailed',
+      'invalid_path': 'runs.error.reason.invalidPath',
+      'non_numeric_value': 'runs.error.reason.nonNumericValue',
+      'length_mismatch': 'runs.error.reason.lengthMismatch'
+    };
+    function localizedDetail(raw) {
+      const text = String(raw || '');
+      if (langNow() === 'mixed' || !I18nApi) return text;
+      if (DETAIL_ERROR_KEYS[text]) return T(DETAIL_ERROR_KEYS[text]);
+      const unsupported = text.match(/^Unsupported fields: ([\\s\\S]*)$/);
+      if (unsupported) return T('runs.error.unsupportedFields', { fields: unsupported[1] });
+      const editable = text.match(/^Editable fields must be strings: ([\\s\\S]*)$/);
+      if (editable) return T('runs.error.editableFieldsMustBeStrings', { fields: editable[1] });
+      return text;
+    }
+    function reasonMessage(reason, message) {
+      const raw = `${reason}: ${message}`;
+      if (langNow() === 'mixed' || !I18nApi) return raw;
+      let key = REASON_ERROR_KEYS[reason];
+      if (reason === 'no_cache' && String(message || '').indexOf('TensorBoard') >= 0) key = 'runs.error.reason.noCacheTensorboard';
+      if (!key) return raw;
+      return T(key, { reason: reason, message: message });
+    }
+    function localizedError(err) {
+      const raw = String((err && err.message) || err || '');
+      if (err && err.detail) return localizedDetail(err.detail);
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.detail === 'string') return localizedDetail(parsed.detail);
+      } catch (_) {}
+      return localizedDetail(raw);
+    }
+    function makeApiError(rawText) {
+      let detail = rawText;
+      try { const parsed = JSON.parse(rawText); if (parsed && typeof parsed.detail === 'string') detail = parsed.detail; } catch (_) {}
+      const err = new Error(localizedDetail(detail));
+      err.detail = detail;
+      err.rawMessage = rawText;
+      return err;
+    }
+    const plotRegistry = new Map();
+    function renderPlot(id, data, layout, config) {
+      const safeLayout = Object.assign({}, layout || {}, { uirevision: id });
+      const safeConfig = Object.assign({ responsive: true, displaylogo: false, locale: plotLocale() }, config || {}, { locale: plotLocale() });
+      plotRegistry.set(id, { data: data || [], layout: safeLayout, config: safeConfig });
+      return Plotly.newPlot(id, data || [], safeLayout, safeConfig);
+    }
+    function refreshPlots() {
+      if (!window.Plotly || typeof Plotly.react !== 'function') return;
+      plotRegistry.forEach((rec, id) => {
+        if (!document.getElementById(id)) return;
+        try { Plotly.react(id, rec.data, rec.layout, Object.assign({}, rec.config, { locale: plotLocale() })); } catch (_) {}
+      });
+    }
+    function cachedLabel(cached) { return T(cached ? 'runs.chart.cachedLower' : 'runs.chart.liveLower'); }
+    function wandbStatusText(data) {
+      return T('runs.wandb.status', { path: data.run_path, count: data.groups.length, samples: data.samples, source: cachedLabel(data.cached) });
+    }
+    function tensorboardStatusText(data) {
+      return T('runs.tensorboard.status', { dir: data.source, count: data.groups.length, state: cachedLabel(data.cached) });
+    }
+    function refreshDynamicLabels() {
+      document.querySelectorAll('.cache-badge').forEach(el => {
+        if (el.dataset.cached !== undefined && el.dataset.cached !== '') el.textContent = T(el.dataset.cached === 'true' ? 'runs.chart.cached' : 'runs.chart.live');
+      });
+      const wandbStatus = $('wandbStatus');
+      if (wandbStatus && state.wandbChartData && wandbStatus.dataset.dynamic === 'wandb') wandbStatus.textContent = wandbStatusText(state.wandbChartData);
+      const tbStatus = $('tensorboardStatus');
+      if (tbStatus && state.tensorboardChartData && tbStatus.dataset.dynamic === 'tensorboard') tbStatus.textContent = tensorboardStatusText(state.tensorboardChartData);
+      const summary = $('wandbCompareSummary');
+      if (summary && state._compareSummary) {
+        summary.textContent = T('runs.compare.summary', { runCount: state._compareSummary.runCount, metricCount: state._compareSummary.metricCount, modeLabel: T(state._compareSummary.mode === 'intersection' ? 'runs.compare.modeCommon' : 'runs.compare.modeTotal') });
+      }
+      document.querySelectorAll('[data-run-status]').forEach(el => {
+        const raw = el.dataset.runStatus || '';
+        const key = `enum.run.${raw}`;
+        el.textContent = (I18nApi && I18nApi.has(key)) ? T(key) : raw;
+      });
+      document.querySelectorAll('[data-reason]').forEach(el => {
+        const runId = el.dataset.runId || '';
+        el.textContent = `${runId}: ${reasonMessage(el.dataset.reason || '', el.dataset.reasonMsg || '')}`;
+      });
+      document.querySelectorAll('[data-points-returned]').forEach(el => {
+        el.textContent = T('runs.chart.pointsShown', { returned: el.dataset.pointsReturned, total: el.dataset.pointsTotal });
+      });
+      ['runEditStatus', 'docEditStatus'].forEach(id => {
+        const el = $(id);
+        if (el && el.dataset.saving === 'true') el.textContent = T('runs.actions.saving');
+      });
+    }
+
     async function api(path, options = {}) {
       const res = await fetch(path, options);
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) throw makeApiError(await res.text());
       return await res.json();
     }
     async function patchJson(path, payload) {
       const res = await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) {
-        let detail = await res.text();
-        try { detail = JSON.parse(detail).detail || detail; } catch (_) {}
-        throw new Error(detail);
-      }
+      if (!res.ok) throw makeApiError(await res.text());
       return await res.json();
     }
     function esc(value) {
@@ -1423,12 +1586,14 @@ _INDEX_HTML = """
     }
     function idForRun(row) { return row.id || row.run_id; }
     function statusBadge(status) {
-      const value = esc(status || 'unknown');
-      return `<span class="badge status-${value.toLowerCase()}">${value}</span>`;
+      const raw = String(status || 'unknown');
+      const key = `enum.run.${raw}`;
+      const label = (I18nApi && I18nApi.has(key)) ? T(key) : raw;
+      return `<span class="badge status-${esc(raw.toLowerCase())}" data-run-status="${esc(raw)}">${esc(label)}</span>`;
     }
     function metadata(meta) {
       const entries = Object.entries(meta || {});
-      if (!entries.length) return '<span class="muted">No metadata</span>';
+      if (!entries.length) return `<span class="muted">${esc(T('runs.run.noMetadata'))}</span>`;
       return `<ul class="metadata-list">${entries.map(([k,v]) => `<li><code>${esc(k)}</code>: ${metadataValue(k, v)}</li>`).join('')}</ul>`;
     }
     function metadataValue(key, value) {
@@ -1449,7 +1614,8 @@ _INDEX_HTML = """
       const el = $(id);
       if (!el) return;
       el.hidden = false;
-      el.textContent = cached ? 'Cached' : 'Live';
+      el.dataset.cached = cached ? 'true' : 'false';
+      el.textContent = T(cached ? 'runs.chart.cached' : 'runs.chart.live');
       el.className = 'badge cache-badge ' + (cached ? 'cache-badge-cached' : 'cache-badge-live');
     }
     function formatBytes(bytes) {
@@ -1461,14 +1627,15 @@ _INDEX_HTML = """
     function wandbPanel(r) {
       if (!hasWandbUrl(r.metadata)) return '';
       const id = esc(r.id);
-      return `<section class="markdown" id="wandb-panel"><h2>W&B Charts</h2><div class="wandb-actions"><button id="wandbFetch" class="wandb-button" type="button" data-run-id="${id}" onclick="loadWandbCharts(this.dataset.runId)"><i data-lucide="line-chart"></i>Fetch live W&B charts</button><button id="wandbCompare" class="top-button" type="button" onclick="openWandbCompareModal()" hidden disabled>Compare runs</button><span id="wandbCacheBadge" class="badge cache-badge" hidden></span><span id="wandbStatus" class="wandb-status">Uses metadata.wandb_url and does not write to SQL.</span></div><div id="wandbCharts"></div><div id="wandbCompareResults"></div></section>`;
+      return `<section class="markdown" id="wandb-panel"><h2 data-i18n="runs.wandb.heading">${esc(T('runs.wandb.heading'))}</h2><div class="wandb-actions"><button id="wandbFetch" class="wandb-button" type="button" data-run-id="${id}" onclick="loadWandbCharts(this.dataset.runId)"><i data-lucide="line-chart"></i><span data-i18n="runs.wandb.fetch">${esc(T('runs.wandb.fetch'))}</span></button><button id="wandbCompare" class="top-button" type="button" onclick="openWandbCompareModal()" hidden disabled><span data-i18n="runs.wandb.compare">${esc(T('runs.wandb.compare'))}</span></button><span id="wandbCacheBadge" class="badge cache-badge" hidden></span><span id="wandbStatus" class="wandb-status">${esc(T('runs.wandb.hint'))}</span></div><div id="wandbCharts"></div><div id="wandbCompareResults"></div></section>`;
     }
     function reviveWandbPanel() {
       if (!state.wandbChartData || !hasWandbUrl(state.currentRun && state.currentRun.metadata)) return;
       updateWandbCompareButton();
       const data = state.wandbChartData;
       setChartCacheBadge('wandbCacheBadge', Boolean(data.cached));
-      $('wandbStatus').textContent = `${data.run_path}: ${data.groups.length} metric groups from ${data.samples} sampled history rows (${data.cached ? 'cached' : 'live'}).`;
+      $('wandbStatus').dataset.dynamic = 'wandb';
+      $('wandbStatus').textContent = wandbStatusText(data);
       if (state.wandbCompareData) {
         renderWandbComparison();
       } else {
@@ -1485,7 +1652,9 @@ _INDEX_HTML = """
         setChartCacheBadge('wandbCacheBadge', true);
         const status = $('wandbStatus');
         if (status) {
-          status.textContent = `${data.run_path}: ${data.groups.length} metric groups from ${data.samples} sampled history rows (cached).`;
+          status.dataset.dynamic = 'wandb';
+          const cachedData = Object.assign({}, data, { cached: true });
+          status.textContent = wandbStatusText(cachedData);
         }
         renderWandbCharts(data);
       } catch (err) {
@@ -1497,30 +1666,32 @@ _INDEX_HTML = """
       const status = $('wandbStatus');
       const target = $('wandbCharts');
       if (!window.Plotly) {
-        status.innerHTML = '<span class="error">Plotly is not available from the expnote server.</span>';
+        status.innerHTML = `<span class="error">${esc(T('runs.chart.plotlyUnavailable'))}</span>`;
         return;
       }
       button.disabled = true;
+      delete status.dataset.dynamic;
       state.wandbChartData = null;
       state.wandbCompareData = null;
       updateWandbCompareButton();
       $('wandbCacheBadge').hidden = true;
-      status.textContent = 'Fetching live W&B history...';
+      status.textContent = T('runs.wandb.fetching');
       target.innerHTML = '';
       $('wandbCompareResults').innerHTML = '';
       try {
         const data = await api('/api/runs/' + encodeURIComponent(runId) + '/wandb?refresh=true');
         if (!data.available) {
-          status.innerHTML = `<span class="error">${esc(data.reason)}: ${esc(data.message)}</span>`;
+          status.innerHTML = `<span class="error">${esc(reasonMessage(data.reason, data.message))}</span>`;
           return;
         }
         state.wandbChartData = data;
         renderWandbCharts(data);
         updateWandbCompareButton();
         setChartCacheBadge('wandbCacheBadge', Boolean(data.cached));
-        status.textContent = `${data.run_path}: ${data.groups.length} metric groups from ${data.samples} sampled history rows (${data.cached ? 'cached' : 'live'}).`;
+        status.dataset.dynamic = 'wandb';
+        status.textContent = wandbStatusText(data);
       } catch (err) {
-        status.innerHTML = `<span class="error">${esc(err.message || err)}</span>`;
+        status.innerHTML = `<span class="error">${esc(localizedError(err))}</span>`;
       } finally {
         button.disabled = false;
       }
@@ -1536,7 +1707,7 @@ _INDEX_HTML = """
       const target = $('wandbCharts');
       const groups = data.groups || [];
       if (!groups.length) {
-        target.innerHTML = empty('No numeric non-system W&B metrics were found.');
+        target.innerHTML = emptyKey('runs.wandb.noMetrics');
         return;
       }
       renderSplitMetricCharts(target, groups, 'wandb');
@@ -1544,13 +1715,14 @@ _INDEX_HTML = """
     function tensorboardPanel(r) {
       if (!hasTensorboardDir(r.metadata)) return '';
       const id = esc(r.id);
-      return `<section class="markdown" id="tensorboard-panel"><h2>TensorBoard Charts</h2><div class="wandb-actions"><button id="tensorboardFetch" class="wandb-button" type="button" data-run-id="${id}" onclick="loadTensorboardCharts(this.dataset.runId)"><i data-lucide="line-chart"></i>Fetch TensorBoard charts</button><span id="tensorboardCacheBadge" class="badge cache-badge" hidden></span><span id="tensorboardStatus" class="wandb-status">Uses metadata.tensorboard_dir and reads local event files; does not write to SQL.</span></div><div id="tensorboardCharts"></div></section>`;
+      return `<section class="markdown" id="tensorboard-panel"><h2 data-i18n="runs.tensorboard.heading">${esc(T('runs.tensorboard.heading'))}</h2><div class="wandb-actions"><button id="tensorboardFetch" class="wandb-button" type="button" data-run-id="${id}" onclick="loadTensorboardCharts(this.dataset.runId)"><i data-lucide="line-chart"></i><span data-i18n="runs.tensorboard.fetch">${esc(T('runs.tensorboard.fetch'))}</span></button><span id="tensorboardCacheBadge" class="badge cache-badge" hidden></span><span id="tensorboardStatus" class="wandb-status">${esc(T('runs.tensorboard.hint'))}</span></div><div id="tensorboardCharts"></div></section>`;
     }
     function reviveTensorboardPanel() {
       if (!state.tensorboardChartData || !hasTensorboardDir(state.currentRun && state.currentRun.metadata)) return;
       const data = state.tensorboardChartData;
       setChartCacheBadge('tensorboardCacheBadge', Boolean(data.cached));
-      $('tensorboardStatus').textContent = `${data.source}: ${data.groups.length} metric groups (local TensorBoard log, ${data.cached ? 'cached' : 'live'}).`;
+      $('tensorboardStatus').dataset.dynamic = 'tensorboard';
+      $('tensorboardStatus').textContent = tensorboardStatusText(data);
       renderTensorboardCharts(data);
     }
     async function loadCachedTensorboardCharts(r) {
@@ -1562,7 +1734,8 @@ _INDEX_HTML = """
         setChartCacheBadge('tensorboardCacheBadge', true);
         const status = $('tensorboardStatus');
         if (status) {
-          status.textContent = `${data.source}: ${data.groups.length} metric groups (local TensorBoard log, cached).`;
+          status.dataset.dynamic = 'tensorboard';
+          status.textContent = tensorboardStatusText(Object.assign({}, data, { cached: true }));
         }
         renderTensorboardCharts(data);
       } catch (err) {
@@ -1574,26 +1747,28 @@ _INDEX_HTML = """
       const status = $('tensorboardStatus');
       const target = $('tensorboardCharts');
       if (!window.Plotly) {
-        status.innerHTML = '<span class="error">Plotly is not available from the expnote server.</span>';
+        status.innerHTML = `<span class="error">${esc(T('runs.chart.plotlyUnavailable'))}</span>`;
         return;
       }
       button.disabled = true;
+      delete status.dataset.dynamic;
       state.tensorboardChartData = null;
       $('tensorboardCacheBadge').hidden = true;
-      status.textContent = 'Reading local TensorBoard logs...';
+      status.textContent = T('runs.tensorboard.reading');
       target.innerHTML = '';
       try {
         const data = await api('/api/runs/' + encodeURIComponent(runId) + '/tensorboard?samples=0&refresh=true');
         if (!data.available) {
-          status.innerHTML = `<span class="error">${esc(data.reason)}: ${esc(data.message)}</span>`;
+          status.innerHTML = `<span class="error">${esc(reasonMessage(data.reason, data.message))}</span>`;
           return;
         }
         state.tensorboardChartData = data;
         renderTensorboardCharts(data);
         setChartCacheBadge('tensorboardCacheBadge', Boolean(data.cached));
-        status.textContent = `${data.source}: ${data.groups.length} metric groups (local TensorBoard log, ${data.cached ? 'cached' : 'live'}).`;
+        status.dataset.dynamic = 'tensorboard';
+        status.textContent = tensorboardStatusText(data);
       } catch (err) {
-        status.innerHTML = `<span class="error">${esc(err.message || err)}</span>`;
+        status.innerHTML = `<span class="error">${esc(localizedError(err))}</span>`;
       } finally {
         button.disabled = false;
       }
@@ -1602,7 +1777,7 @@ _INDEX_HTML = """
       const target = $('tensorboardCharts');
       const groups = data.groups || [];
       if (!groups.length) {
-        target.innerHTML = empty('No numeric metrics were found in this TensorBoard log.');
+        target.innerHTML = emptyKey('runs.tensorboard.noMetrics');
         return;
       }
       renderSplitMetricCharts(target, groups, 'tensorboard');
@@ -1617,8 +1792,9 @@ _INDEX_HTML = """
           hovertemplate: '%{x}<br>%{y}<extra>%{fullData.name}</extra>'
       };
     }
-    function metricLayout(title, showLegend) {
+    function metricLayout(title, showLegend, uirevision) {
       return {
+          uirevision: uirevision || 'runs-metrics',
           margin: { l: 54, r: 18, t: 12, b: 42 },
           title: title ? { text: title, font: { size: 13 } } : undefined,
           xaxis: { title: '_step', gridcolor: 'rgba(31,41,55,0.10)', zeroline: false },
@@ -1632,14 +1808,15 @@ _INDEX_HTML = """
     function metricPlotOptions() {
       return {
           responsive: true,
-          displaylogo: false
+          displaylogo: false,
+          locale: plotLocale()
       };
     }
     function renderSplitMetricCharts(target, groups, idPrefix) {
       target.innerHTML = groups.map((group, groupIndex) => `<div class="wandb-group"><h3>${esc(group.name)}</h3><div class="wandb-chart-grid">${(group.charts || []).map((chart, chartIndex) => `<div class="wandb-chart-card"><div class="wandb-chart-title">${esc(chart.metric)}</div><div class="wandb-chart" id="${idPrefix}-chart-split-${groupIndex}-${chartIndex}"></div></div>`).join('')}</div></div>`).join('');
       groups.forEach((group, groupIndex) => {
         (group.charts || []).forEach((chart, chartIndex) => {
-          Plotly.newPlot(`${idPrefix}-chart-split-${groupIndex}-${chartIndex}`, [metricTrace(chart)], metricLayout('', false), metricPlotOptions());
+          renderPlot(`${idPrefix}-chart-split-${groupIndex}-${chartIndex}`, [metricTrace(chart)], metricLayout('', false, `${idPrefix}-split-${groupIndex}-${chartIndex}`), metricPlotOptions());
         });
       });
     }
@@ -1667,11 +1844,12 @@ _INDEX_HTML = """
       const rows = state.wandbCompareRuns.map(run => {
         const id = idForRun(run);
         const checked = id === state.currentRun.id ? 'checked' : '';
-        const current = id === state.currentRun.id ? '<span class="pill">Current</span>' : '';
-        const star = recommended.has(id) ? '<span class="star" title="relation recommended">*</span>' : '';
-        return `<label class="compare-row"><input type="checkbox" value="${esc(id)}" ${checked}><div class="compare-run"><code>${esc(id)}</code>${current}${star}</div><div class="compare-purpose">${esc(run.purpose || 'No purpose recorded.')}</div></label>`;
+        const current = id === state.currentRun.id ? `<span class="pill" data-i18n="runs.compare.current">${esc(T('runs.compare.current'))}</span>` : '';
+        const star = recommended.has(id) ? `<span class="star" title="${esc(T('runs.compare.recommendedTitle'))}">*</span>` : '';
+        const purpose = run.purpose ? esc(run.purpose) : `<span data-i18n="runs.common.noPurpose">${esc(T('runs.common.noPurpose'))}</span>`;
+        return `<label class="compare-row"><input type="checkbox" value="${esc(id)}" ${checked}><div class="compare-run"><code>${esc(id)}</code>${current}${star}</div><div class="compare-purpose">${purpose}</div></label>`;
       }).join('');
-      document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="wandbCompareModal"><div class="modal"><div class="modal-header"><div class="modal-title"><h3>Compare runs</h3><button class="top-button" type="button" onclick="closeWandbCompareModal()">Close</button></div></div><div class="modal-body">${rows || empty('No runs in this MOC.')}</div><div class="modal-footer"><p class="subtle">* 星标为relation中记录的推荐对比实验</p><div class="wandb-actions"><button class="wandb-button" type="button" onclick="loadWandbComparison()">Show comparison</button></div></div></div></div>`);
+      document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="wandbCompareModal"><div class="modal"><div class="modal-header"><div class="modal-title"><h3 data-i18n="runs.wandb.compare">${esc(T('runs.wandb.compare'))}</h3><button class="top-button" type="button" onclick="closeWandbCompareModal()"><span data-i18n="runs.common.close">${esc(T('runs.common.close'))}</span></button></div></div><div class="modal-body">${rows || emptyKey('runs.compare.noRuns')}</div><div class="modal-footer"><p class="subtle" data-i18n="runs.chart.compareFootnote">${esc(T('runs.chart.compareFootnote'))}</p><div class="wandb-actions"><button class="wandb-button" type="button" onclick="loadWandbComparison()"><span data-i18n="runs.compare.show">${esc(T('runs.compare.show'))}</span></button></div></div></div></div>`);
     }
     function closeWandbCompareModal() {
       const modal = $('wandbCompareModal');
@@ -1684,10 +1862,10 @@ _INDEX_HTML = """
       closeWandbCompareModal();
       const target = $('wandbCompareResults');
       if (!selected.length) {
-        target.innerHTML = `<div class="compare-panel">${empty('No comparison runs selected.')}</div>`;
+        target.innerHTML = `<div class="compare-panel">${emptyKey('runs.compare.noSelected')}</div>`;
         return;
       }
-      target.innerHTML = '<div class="compare-panel"><p class="compare-summary">Fetching comparison W&B histories...</p></div>';
+      target.innerHTML = `<div class="compare-panel"><p class="compare-summary">${esc(T('runs.compare.fetching'))}</p></div>`;
       $('wandbCharts').innerHTML = '';
       const query = selected.map(id => 'run_id=' + encodeURIComponent(id)).join('&');
       const data = await api('/api/wandb/compare?' + query);
@@ -1722,13 +1900,14 @@ _INDEX_HTML = """
       const data = state.wandbCompareData || { runs: [], skipped: [], errors: [] };
       const runs = data.runs || [];
       if (!runs.length) {
-        target.innerHTML = `<div class="compare-panel">${empty('No selected runs with usable W&B charts.')}${compareMessages(data)}</div>`;
+        target.innerHTML = `<div class="compare-panel">${emptyKey('runs.compare.noUsable')}${compareMessages(data)}</div>`;
         return;
       }
       const metrics = comparisonMetrics(runs, state.wandbCompareMode);
       const metricGroups = groupComparisonMetrics(metrics);
-      const toggleLabel = state.wandbCompareMode === 'intersection' ? 'Show all metrics' : 'Show common metrics';
-      target.innerHTML = `<div class="compare-panel"><div class="wandb-actions"><button class="top-button" type="button" onclick="closeWandbComparison()">Close comparison</button><button class="top-button" type="button" onclick="toggleWandbCompareMetricMode()">${toggleLabel}</button><span class="compare-summary">${runs.length} runs, ${metrics.length} ${state.wandbCompareMode === 'intersection' ? 'common' : 'total'} metrics.</span></div>${compareMessages(data)}${metricGroups.map(group => `<div class="wandb-group"><h3>${esc(group.name)}</h3><div class="wandb-chart-grid">${group.items.map(metric => `<div class="wandb-chart-card"><div class="wandb-chart-title">${esc(metric.name)}</div><div class="wandb-chart" id="wandb-compare-chart-${metric.index}"></div></div>`).join('')}</div></div>`).join('') || empty('No metrics match the current comparison mode.')}</div>`;
+      const toggleLabel = T(state.wandbCompareMode === 'intersection' ? 'runs.compare.showAll' : 'runs.compare.showCommon');
+      state._compareSummary = { runCount: runs.length, metricCount: metrics.length, mode: state.wandbCompareMode };
+      target.innerHTML = `<div class="compare-panel"><div class="wandb-actions"><button class="top-button" type="button" onclick="closeWandbComparison()"><span>${esc(T('runs.compare.closeComparison'))}</span></button><button class="top-button" type="button" onclick="toggleWandbCompareMetricMode()"><span>${esc(toggleLabel)}</span></button><span class="compare-summary" id="wandbCompareSummary">${esc(T('runs.compare.summary', { runCount: runs.length, metricCount: metrics.length, modeLabel: T(state.wandbCompareMode === 'intersection' ? 'runs.compare.modeCommon' : 'runs.compare.modeTotal') }))}</span></div>${compareMessages(data)}${metricGroups.map(group => `<div class="wandb-group"><h3>${esc(group.name)}</h3><div class="wandb-chart-grid">${group.items.map(metric => `<div class="wandb-chart-card"><div class="wandb-chart-title">${esc(metric.name)}</div><div class="wandb-chart" id="wandb-compare-chart-${metric.index}"></div></div>`).join('')}</div></div>`).join('') || emptyKey('runs.compare.noMetricsMatch')}</div>`;
       metrics.forEach((metric, index) => {
         const traces = runs.flatMap(run => {
           const chart = findRunChart(run, metric.name);
@@ -1738,12 +1917,12 @@ _INDEX_HTML = """
           trace.line = { color: colorForRun(run.id), width: 2 };
           return [trace];
         });
-        Plotly.newPlot(`wandb-compare-chart-${index}`, traces, metricLayout('', true), metricPlotOptions());
+        renderPlot(`wandb-compare-chart-${index}`, traces, metricLayout('', true, `wandb-compare-${index}`), metricPlotOptions());
       });
     }
     function compareMessages(data) {
-      const skipped = (data.skipped || []).map(item => `<span class="pill">${esc(item.run_id)}: ${esc(item.reason)}</span>`).join('');
-      const errors = (data.errors || []).map(item => `<span class="pill error">${esc(item.run_id)}: ${esc(item.reason)}</span>`).join('');
+      const skipped = (data.skipped || []).map(item => `<span class="pill" data-reason="${esc(item.reason || '')}" data-reason-msg="${esc(item.message || '')}" data-run-id="${esc(item.run_id || '')}">${esc(item.run_id)}: ${esc(reasonMessage(item.reason, item.message || ''))}</span>`).join('');
+      const errors = (data.errors || []).map(item => `<span class="pill error" data-reason="${esc(item.reason || '')}" data-reason-msg="${esc(item.message || '')}" data-run-id="${esc(item.run_id || '')}">${esc(item.run_id)}: ${esc(reasonMessage(item.reason, item.message || ''))}</span>`).join('');
       if (!skipped && !errors) return '';
       return `<p class="compare-summary">${skipped}${errors}</p>`;
     }
@@ -1777,6 +1956,9 @@ _INDEX_HTML = """
     function empty(label) {
       return `<div class="empty">${esc(label)}</div>`;
     }
+    function emptyKey(key) {
+      return `<div class="empty" data-i18n="${key}">${esc(T(key))}</div>`;
+    }
     function navigate(hash) {
       if (route() === hash) {
         renderRoute();
@@ -1795,7 +1977,7 @@ _INDEX_HTML = """
       });
     }
     function renderNav() {
-      $('mocNav').innerHTML = state.mocs.map(m => `<button class="nav-item" data-route="#/moc/${encodeURIComponent(m.id)}" onclick="navigate('#/moc/${encodeURIComponent(m.id)}')"><i data-lucide="database"></i><span class="nav-text">${esc(m.title)}<code>${esc(m.id)}</code></span></button>`).join('') || empty('No MOCs yet');
+      $('mocNav').innerHTML = state.mocs.map(m => `<button class="nav-item" data-route="#/moc/${encodeURIComponent(m.id)}" onclick="navigate('#/moc/${encodeURIComponent(m.id)}')"><i data-lucide="database"></i><span class="nav-text">${esc(m.title)}<code>${esc(m.id)}</code></span></button>`).join('') || emptyKey('runs.nav.noMocs');
       setActive();
       refreshIcons();
     }
@@ -1807,16 +1989,16 @@ _INDEX_HTML = """
       const cache = await api('/api/wandb/cache');
       const runStats = await api('/api/stats');
       const benchmarks = await api('/api/benchmarks');
-      const statusStats = runStats.by_status.map(s => `<div class="stat"><span class="muted">${esc(s.status || 'unknown')}</span><strong>${s.count}</strong></div>`).join('');
-      const stats = `<div class="stats"><div class="stat"><span class="muted">MOCs</span><strong>${state.mocs.length}</strong></div><div class="stat"><span class="muted">Benchmarks</span><strong>${benchmarks.length}</strong></div>${statusStats}<div class="stat"><span class="muted">W&B cache</span><strong id="wandbCacheSize">${formatBytes(cache.bytes)}</strong><button class="top-button" type="button" onclick="clearWandbCache()">Clear W&B cache</button></div></div>`;
-      const benchmarksSection = benchmarks.length ? `<h2>Benchmarks</h2><div class="grid">${benchmarks.map(b => `<button class="card card-button" onclick="navigate('#/benchmark/${encodeURIComponent(b.id)}')"><h3>${esc(b.title)}</h3><code>${esc(b.id)}</code><p class="muted">${esc(b.summary || 'No summary recorded.')}</p></button>`).join('')}</div>` : '';
-      $('view').innerHTML = `${hero('Experiment knowledge base', 'Browse SQL MOCs, topics, runs, and analysis documents.', stats)}${weeklyRunBars(runStats.by_week)}<h2>MOCs</h2><div class="grid">${state.mocs.map(m => `<button class="card card-button" onclick="navigate('#/moc/${encodeURIComponent(m.id)}')"><h3>${esc(m.title)}</h3><code>${esc(m.id)}</code><p class="muted">${esc(m.summary || 'No summary recorded.')}</p></button>`).join('')}</div>${benchmarksSection}`;
+      const statusStats = runStats.by_status.map(s => `<div class="stat"><span class="muted">${esc(s.status || T('runs.common.unknown'))}</span><strong>${s.count}</strong></div>`).join('');
+      const stats = `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.home.mocs">${esc(T('runs.home.mocs'))}</span><strong>${state.mocs.length}</strong></div><div class="stat"><span class="muted" data-i18n="runs.home.benchmarks">${esc(T('runs.home.benchmarks'))}</span><strong>${benchmarks.length}</strong></div>${statusStats}<div class="stat"><span class="muted" data-i18n="runs.home.wandbCache">${esc(T('runs.home.wandbCache'))}</span><strong id="wandbCacheSize">${formatBytes(cache.bytes)}</strong><button class="top-button" type="button" onclick="clearWandbCache()"><span data-i18n="runs.home.clearCache">${esc(T('runs.home.clearCache'))}</span></button></div></div>`;
+      const benchmarksSection = benchmarks.length ? `<h2 data-i18n="runs.home.benchmarks">${esc(T('runs.home.benchmarks'))}</h2><div class="grid">${benchmarks.map(b => `<button class="card card-button" onclick="navigate('#/benchmark/${encodeURIComponent(b.id)}')"><h3>${esc(b.title)}</h3><code>${esc(b.id)}</code><p class="muted">${esc(b.summary || T('runs.common.noSummary'))}</p></button>`).join('')}</div>` : '';
+      $('view').innerHTML = `${hero(`<span data-i18n="runs.home.title">${esc(T('runs.home.title'))}</span>`, `<span data-i18n="runs.home.subtitle">${esc(T('runs.home.subtitle'))}</span>`, stats)}${weeklyRunBars(runStats.by_week)}<h2 data-i18n="runs.home.mocs">${esc(T('runs.home.mocs'))}</h2><div class="grid">${state.mocs.map(m => `<button class="card card-button" onclick="navigate('#/moc/${encodeURIComponent(m.id)}')"><h3>${esc(m.title)}</h3><code>${esc(m.id)}</code><p class="muted">${esc(m.summary || T('runs.common.noSummary'))}</p></button>`).join('')}</div>${benchmarksSection}`;
     }
     function weeklyRunBars(byWeek) {
       if (!byWeek || !byWeek.length) return '';
       const maxCount = Math.max(...byWeek.map(w => w.count));
       const rows = byWeek.map(w => `<div class="stat-bar"><span>${esc(w.week)}</span><span class="stat-bar-track"><span class="stat-bar-fill" style="width:${maxCount ? Math.round((w.count / maxCount) * 100) : 0}%"></span></span><span>${w.count}</span></div>`).join('');
-      return `<h2>New runs per week</h2><div class="stat-bars">${rows}</div>`;
+      return `<h2 data-i18n="runs.home.newRunsPerWeek">${esc(T('runs.home.newRunsPerWeek'))}</h2><div class="stat-bars">${rows}</div>`;
     }
     async function clearWandbCache() {
       const cache = await api('/api/wandb/cache', { method: 'DELETE' });
@@ -1827,15 +2009,15 @@ _INDEX_HTML = """
       await ensureMocs();
       state.selectedMoc = id;
       const moc = await api('/api/mocs/' + encodeURIComponent(id));
-      const stats = `<div class="stats"><div class="stat"><span class="muted">Topics</span><strong>${moc.topics.length}</strong></div><div class="stat"><span class="muted">Docs</span><strong>${moc.docs.length}</strong></div></div>`;
-      $('view').innerHTML = `${hero(esc(moc.title), `<code>${esc(moc.id)}</code> ${esc(moc.summary || '')}`, stats)}<h2>Topics</h2><div class="grid grid-stack">${moc.topics.map(t => `<button class="card card-button" onclick="navigate('#/topic/${encodeURIComponent(t.id)}')"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.summary || 'No summary recorded.')}</p></button>`).join('') || empty('No topics in this MOC.')}</div><h2>Docs</h2>${docTable(moc.docs)}`;
+      const stats = `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.moc.topics">${esc(T('runs.moc.topics'))}</span><strong>${moc.topics.length}</strong></div><div class="stat"><span class="muted" data-i18n="runs.moc.docs">${esc(T('runs.moc.docs'))}</span><strong>${moc.docs.length}</strong></div></div>`;
+      $('view').innerHTML = `${hero(esc(moc.title), `<code>${esc(moc.id)}</code> ${esc(moc.summary || '')}`, stats)}<h2 data-i18n="runs.moc.topics">${esc(T('runs.moc.topics'))}</h2><div class="grid grid-stack">${moc.topics.map(t => `<button class="card card-button" onclick="navigate('#/topic/${encodeURIComponent(t.id)}')"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.summary || T('runs.common.noSummary'))}</p></button>`).join('') || emptyKey('runs.moc.noTopics')}</div><h2 data-i18n="runs.moc.docs">${esc(T('runs.moc.docs'))}</h2>${docTable(moc.docs)}`;
     }
     async function loadTopic(id) {
       await ensureMocs();
       const runs = await api('/api/topics/' + encodeURIComponent(id) + '/runs');
-      const title = runs[0] ? esc(runs[0].topic_title) : 'Topic';
-      const subtitle = runs[0] ? `${esc(runs[0].moc_title)} / <code>${esc(runs[0].moc_id)}</code>` : 'No runs registered for this topic yet.';
-      $('view').innerHTML = `${hero(title, subtitle, `<div class="stats"><div class="stat"><span class="muted">Runs</span><strong>${runs.length}</strong></div></div>`)}<h2>Runs</h2>${topicRunTable(runs)}`;
+      const title = runs[0] ? esc(runs[0].topic_title) : esc(T('runs.topic.titleDefault'));
+      const subtitle = runs[0] ? `${esc(runs[0].moc_title)} / <code>${esc(runs[0].moc_id)}</code>` : `<span data-i18n="runs.topic.noRunsYet">${esc(T('runs.topic.noRunsYet'))}</span>`;
+      $('view').innerHTML = `${hero(title, subtitle, `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.topic.runs">${esc(T('runs.topic.runs'))}</span><strong>${runs.length}</strong></div></div>`)}<h2 data-i18n="runs.topic.runs">${esc(T('runs.topic.runs'))}</h2>${topicRunTable(runs)}`;
     }
     async function loadRuns() {
       await ensureMocs();
@@ -1843,34 +2025,34 @@ _INDEX_HTML = """
       if ($('search').value) p.set('q', $('search').value);
       if ($('status').value) p.set('status', $('status').value);
       const runs = await api('/api/runs?' + p.toString());
-      $('view').innerHTML = `${hero('All runs', 'Search and filter every active SQL-backed training record.', `<div class="stats"><div class="stat"><span class="muted">Rows</span><strong>${runs.length}</strong></div></div>`)}${topicRunTable(runs)}`;
+      $('view').innerHTML = `${hero(`<span data-i18n="runs.list.title">${esc(T('runs.list.title'))}</span>`, `<span data-i18n="runs.list.subtitle">${esc(T('runs.list.subtitle'))}</span>`, `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.list.rows">${esc(T('runs.list.rows'))}</span><strong>${runs.length}</strong></div></div>`)}${topicRunTable(runs)}`;
     }
     async function loadDocs() {
       await ensureMocs();
       const p = new URLSearchParams();
       if ($('search').value) p.set('q', $('search').value);
       const docs = await api('/api/docs?' + p.toString());
-      $('view').innerHTML = `${hero('All docs', 'Read MOC-level analysis documents and jump to related runs.', `<div class="stats"><div class="stat"><span class="muted">Docs</span><strong>${docs.length}</strong></div></div>`)}${docTable(docs)}`;
+      $('view').innerHTML = `${hero(`<span data-i18n="runs.docs.title">${esc(T('runs.docs.title'))}</span>`, `<span data-i18n="runs.docs.subtitle">${esc(T('runs.docs.subtitle'))}</span>`, `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.docs.count">${esc(T('runs.docs.count'))}</span><strong>${docs.length}</strong></div></div>`)}${docTable(docs)}`;
     }
     function topicRunTable(rows) {
-      if (!rows.length) return empty('No runs to display.');
+      if (!rows.length) return emptyKey('runs.table.noRuns');
       const cols = '<colgroup><col class="col-run"><col class="col-status"><col class="col-purpose"><col class="col-relation"><col class="col-result"></colgroup>';
-      return `<div class="table-wrap"><table data-table="topic-runs">${cols}<thead><tr><th>run</th><th>status</th><th>purpose</th><th>relation</th><th>result</th></tr></thead><tbody>${rows.map(r => `<tr><td data-cell="run"><button class="link-button" title="${esc(idForRun(r))}" onclick="navigate('#/run/${encodeURIComponent(idForRun(r))}')"><code>${esc(idForRun(r))}</code></button></td><td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose">${r.purpose_html || esc(r.purpose)}</td><td data-cell="relation">${r.relation_html || esc(r.relation)}</td><td data-cell="result">${r.result_html || esc(r.result)}</td></tr>`).join('')}</tbody></table></div>`;
+      return `<div class="table-wrap"><table data-table="topic-runs">${cols}<thead><tr><th data-i18n="runs.table.run">${esc(T('runs.table.run'))}</th><th data-i18n="runs.table.status">${esc(T('runs.table.status'))}</th><th data-i18n="runs.table.purpose">${esc(T('runs.table.purpose'))}</th><th data-i18n="runs.table.relation">${esc(T('runs.table.relation'))}</th><th data-i18n="runs.table.result">${esc(T('runs.table.result'))}</th></tr></thead><tbody>${rows.map(r => `<tr><td data-cell="run"><button class="link-button" title="${esc(idForRun(r))}" onclick="navigate('#/run/${encodeURIComponent(idForRun(r))}')"><code>${esc(idForRun(r))}</code></button></td><td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose">${r.purpose_html || esc(r.purpose)}</td><td data-cell="relation">${r.relation_html || esc(r.relation)}</td><td data-cell="result">${r.result_html || esc(r.result)}</td></tr>`).join('')}</tbody></table></div>`;
     }
     function docRunTable(rows) {
-      if (!rows.length) return empty('No related runs linked to this document.');
+      if (!rows.length) return emptyKey('runs.table.noRelatedRuns');
       const showRole = rows.some(r => String(r.role || '').trim());
       const showNote = rows.some(r => String(r.note || '').trim());
-      const headers = ['<th>run</th>', showRole ? '<th>role</th>' : '', showNote ? '<th>note</th>' : '', '<th>status</th>', '<th>purpose</th>', '<th>result</th>'].join('');
+      const headers = [`<th data-i18n="runs.table.run">${esc(T('runs.table.run'))}</th>`, showRole ? `<th data-i18n="runs.table.role">${esc(T('runs.table.role'))}</th>` : '', showNote ? `<th data-i18n="runs.table.note">${esc(T('runs.table.note'))}</th>` : '', `<th data-i18n="runs.table.status">${esc(T('runs.table.status'))}</th>`, `<th data-i18n="runs.table.purpose">${esc(T('runs.table.purpose'))}</th>`, `<th data-i18n="runs.table.result">${esc(T('runs.table.result'))}</th>`].join('');
       const body = rows.map(r => `<tr><td data-cell="run"><button class="link-button" title="${esc(r.run_id)}" onclick="navigate('#/run/${encodeURIComponent(r.run_id)}')"><code>${esc(r.run_id)}</code></button></td>${showRole ? `<td data-cell="role">${r.role_html || esc(r.role || '')}</td>` : ''}${showNote ? `<td data-cell="note">${r.note_html || esc(r.note || '')}</td>` : ''}<td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose">${r.purpose_html || esc(r.purpose)}</td><td data-cell="result">${r.result_html || esc(r.result)}</td></tr>`).join('');
       return `<div class="table-wrap"><table data-table="doc-runs"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>`;
     }
     function docTable(rows) {
-      if (!rows.length) return empty('No analysis documents yet.');
-      return `<div class="table-wrap"><table data-table="docs"><colgroup><col class="col-doc"><col class="col-moc"><col class="col-updated"></colgroup><thead><tr><th>doc</th><th>MOC</th><th>updated</th></tr></thead><tbody>${rows.map(d => `<tr><td data-cell="doc"><button class="link-button" onclick="navigate('#/doc/${encodeURIComponent(d.id)}')"><code>${esc(d.id)}</code></button><br>${esc(d.title)}</td><td data-cell="moc">${esc(d.moc_title || '')}</td><td data-cell="updated">${esc(d.updated_at || '')}</td></tr>`).join('')}</tbody></table></div>`;
+      if (!rows.length) return emptyKey('runs.table.noDocs');
+      return `<div class="table-wrap"><table data-table="docs"><colgroup><col class="col-doc"><col class="col-moc"><col class="col-updated"></colgroup><thead><tr><th data-i18n="runs.table.doc">${esc(T('runs.table.doc'))}</th><th data-i18n="runs.table.moc">${esc(T('runs.table.moc'))}</th><th data-i18n="runs.table.updated">${esc(T('runs.table.updated'))}</th></tr></thead><tbody>${rows.map(d => `<tr><td data-cell="doc"><button class="link-button" onclick="navigate('#/doc/${encodeURIComponent(d.id)}')"><code>${esc(d.id)}</code></button><br>${esc(d.title)}</td><td data-cell="moc">${esc(d.moc_title || '')}</td><td data-cell="updated">${esc(d.updated_at || '')}</td></tr>`).join('')}</tbody></table></div>`;
     }
     function runReadOnly(r) {
-      return `<div class="record-actions"><button class="top-button" type="button" onclick="renderRunEditForm()"><i data-lucide="edit-3"></i>Edit</button><span class="edit-status" id="runEditStatus"></span></div><div class="run-sections"><section class="markdown"><h2>Purpose</h2><p>${r.purpose_html || esc(r.purpose || 'TBD')}</p></section><section class="markdown"><h2>Relation</h2><p>${r.relation_html || esc(r.relation || 'TBD')}</p></section><section class="markdown"><h2>Result</h2><p>${r.result_html || esc(r.result || 'TBD')}</p></section><section class="markdown"><h2>Metadata</h2>${metadata(r.metadata)}</section>${wandbPanel(r)}${tensorboardPanel(r)}<section class="markdown"><h2>Analysis</h2>${r.analysis_html || '<p class="muted">No analysis recorded.</p>'}</section></div><h2>Related Docs</h2>${docTable(r.docs)}`;
+      return `<div class="record-actions"><button class="top-button" type="button" onclick="renderRunEditForm()"><i data-lucide="edit-3"></i><span data-i18n="runs.actions.edit">${esc(T('runs.actions.edit'))}</span></button><span class="edit-status" id="runEditStatus"></span></div><div class="run-sections"><section class="markdown"><h2 data-i18n="runs.run.purpose">${esc(T('runs.run.purpose'))}</h2><p>${r.purpose_html || esc(r.purpose || T('runs.common.tbd'))}</p></section><section class="markdown"><h2 data-i18n="runs.run.relation">${esc(T('runs.run.relation'))}</h2><p>${r.relation_html || esc(r.relation || T('runs.common.tbd'))}</p></section><section class="markdown"><h2 data-i18n="runs.run.result">${esc(T('runs.run.result'))}</h2><p>${r.result_html || esc(r.result || T('runs.common.tbd'))}</p></section><section class="markdown"><h2 data-i18n="runs.run.metadata">${esc(T('runs.run.metadata'))}</h2>${metadata(r.metadata)}</section>${wandbPanel(r)}${tensorboardPanel(r)}<section class="markdown"><h2 data-i18n="runs.run.analysis">${esc(T('runs.run.analysis'))}</h2>${r.analysis_html || `<p class="muted" data-i18n="runs.run.noAnalysis">${esc(T('runs.run.noAnalysis'))}</p>`}</section></div><h2 data-i18n="runs.run.relatedDocs">${esc(T('runs.run.relatedDocs'))}</h2>${docTable(r.docs)}`;
     }
     function renderRun(r, preserveCharts = false) {
       $('view').innerHTML = `${hero(`<code>${esc(r.id)}</code>`, `${statusBadge(r.status)} ${esc(r.moc_title)} / ${esc(r.topic_title)}`)}${runReadOnly(r)}`;
@@ -1886,14 +2068,15 @@ _INDEX_HTML = """
     function renderRunEditForm() {
       const r = state.currentRun;
       if (!r) return;
-      $('view').innerHTML = `${hero(`<code>${esc(r.id)}</code>`, `${statusBadge(r.status)} ${esc(r.moc_title)} / ${esc(r.topic_title)}`)}<form class="edit-form" onsubmit="saveRunEdit(event)"><input type="hidden" id="runExpectedUpdatedAt" value="${esc(r.updated_at || '')}"><div class="edit-field"><label for="runPurpose">Purpose</label><textarea id="runPurpose" rows="4">${esc(r.purpose || '')}</textarea></div><div class="edit-field"><label for="runRelation">Relation</label><textarea id="runRelation" rows="4">${esc(r.relation || '')}</textarea></div><div class="edit-field"><label for="runResult">Result</label><textarea id="runResult" rows="3">${esc(r.result || '')}</textarea></div><div class="edit-field"><label for="runAnalysis">Analysis</label><textarea id="runAnalysis" rows="12">${esc(r.analysis || '')}</textarea></div><div class="record-actions"><button class="wandb-button" type="submit"><i data-lucide="save"></i>Save</button><button class="top-button" type="button" onclick="renderRun(state.currentRun)"><i data-lucide="x"></i>Cancel</button><span class="edit-status" id="runEditStatus"></span></div></form>`;
+      $('view').innerHTML = `${hero(`<code>${esc(r.id)}</code>`, `${statusBadge(r.status)} ${esc(r.moc_title)} / ${esc(r.topic_title)}`)}<form class="edit-form" onsubmit="saveRunEdit(event)"><input type="hidden" id="runExpectedUpdatedAt" value="${esc(r.updated_at || '')}"><div class="edit-field"><label for="runPurpose" data-i18n="runs.run.purpose">${esc(T('runs.run.purpose'))}</label><textarea id="runPurpose" rows="4">${esc(r.purpose || '')}</textarea></div><div class="edit-field"><label for="runRelation" data-i18n="runs.run.relation">${esc(T('runs.run.relation'))}</label><textarea id="runRelation" rows="4">${esc(r.relation || '')}</textarea></div><div class="edit-field"><label for="runResult" data-i18n="runs.run.result">${esc(T('runs.run.result'))}</label><textarea id="runResult" rows="3">${esc(r.result || '')}</textarea></div><div class="edit-field"><label for="runAnalysis" data-i18n="runs.run.analysis">${esc(T('runs.run.analysis'))}</label><textarea id="runAnalysis" rows="12">${esc(r.analysis || '')}</textarea></div><div class="record-actions"><button class="wandb-button" type="submit"><i data-lucide="save"></i><span data-i18n="runs.actions.save">${esc(T('runs.actions.save'))}</span></button><button class="top-button" type="button" onclick="renderRun(state.currentRun)"><i data-lucide="x"></i><span data-i18n="runs.actions.cancel">${esc(T('runs.actions.cancel'))}</span></button><span class="edit-status" id="runEditStatus"></span></div></form>`;
       if (window.lucide) window.lucide.createIcons();
     }
     async function saveRunEdit(event) {
       event.preventDefault();
       const status = $('runEditStatus');
       status.className = 'edit-status';
-      status.textContent = 'Saving...';
+      status.dataset.saving = 'true';
+      status.textContent = T('runs.actions.saving');
       try {
         const payload = {
           expected_updated_at: $('runExpectedUpdatedAt').value,
@@ -1910,12 +2093,13 @@ _INDEX_HTML = """
         renderRun(data);
       } catch (err) {
         status.className = 'edit-status error';
-        status.textContent = err.message || String(err);
+        delete status.dataset.saving;
+        status.textContent = localizedError(err);
       }
     }
     function docReadOnly(d) {
-      const body = d.body_html && d.body_html.trim() ? d.body_html : '<p class="muted">No document body recorded.</p>';
-      return `<div class="record-actions"><button class="top-button" type="button" onclick="renderDocEditForm()"><i data-lucide="edit-3"></i>Edit</button><span class="edit-status" id="docEditStatus"></span></div><h2>Related Runs</h2>${docRunTable(d.runs || [])}<h2>Body</h2><div class="markdown">${body}</div>`;
+      const body = d.body_html && d.body_html.trim() ? d.body_html : `<p class="muted" data-i18n="runs.doc.noBody">${esc(T('runs.doc.noBody'))}</p>`;
+      return `<div class="record-actions"><button class="top-button" type="button" onclick="renderDocEditForm()"><i data-lucide="edit-3"></i><span data-i18n="runs.actions.edit">${esc(T('runs.actions.edit'))}</span></button><span class="edit-status" id="docEditStatus"></span></div><h2 data-i18n="runs.doc.relatedRuns">${esc(T('runs.doc.relatedRuns'))}</h2>${docRunTable(d.runs || [])}<h2 data-i18n="runs.doc.body">${esc(T('runs.doc.body'))}</h2><div class="markdown">${body}</div>`;
     }
     function renderDoc(d) {
       $('view').innerHTML = `${hero(esc(d.title), `<code>${esc(d.id)}</code> ${esc(d.moc_title || '')}`)}${docReadOnly(d)}`;
@@ -1925,14 +2109,15 @@ _INDEX_HTML = """
     function renderDocEditForm() {
       const d = state.currentDoc;
       if (!d) return;
-      $('view').innerHTML = `${hero(esc(d.title), `<code>${esc(d.id)}</code> ${esc(d.moc_title || '')}`)}<form class="edit-form" onsubmit="saveDocEdit(event)"><input type="hidden" id="docExpectedUpdatedAt" value="${esc(d.updated_at || '')}"><div class="edit-field"><label for="docTitle">Title</label><input class="edit-title" id="docTitle" value="${esc(d.title || '')}"></div><div class="edit-field"><label for="docBody">Body</label><textarea id="docBody" rows="18">${esc(d.body || '')}</textarea></div><div class="record-actions"><button class="wandb-button" type="submit"><i data-lucide="save"></i>Save</button><button class="top-button" type="button" onclick="renderDoc(state.currentDoc)"><i data-lucide="x"></i>Cancel</button><span class="edit-status" id="docEditStatus"></span></div></form>`;
+      $('view').innerHTML = `${hero(esc(d.title), `<code>${esc(d.id)}</code> ${esc(d.moc_title || '')}`)}<form class="edit-form" onsubmit="saveDocEdit(event)"><input type="hidden" id="docExpectedUpdatedAt" value="${esc(d.updated_at || '')}"><div class="edit-field"><label for="docTitle" data-i18n="runs.doc.titleLabel">${esc(T('runs.doc.titleLabel'))}</label><input class="edit-title" id="docTitle" value="${esc(d.title || '')}"></div><div class="edit-field"><label for="docBody" data-i18n="runs.doc.body">${esc(T('runs.doc.body'))}</label><textarea id="docBody" rows="18">${esc(d.body || '')}</textarea></div><div class="record-actions"><button class="wandb-button" type="submit"><i data-lucide="save"></i><span data-i18n="runs.actions.save">${esc(T('runs.actions.save'))}</span></button><button class="top-button" type="button" onclick="renderDoc(state.currentDoc)"><i data-lucide="x"></i><span data-i18n="runs.actions.cancel">${esc(T('runs.actions.cancel'))}</span></button><span class="edit-status" id="docEditStatus"></span></div></form>`;
       if (window.lucide) window.lucide.createIcons();
     }
     async function saveDocEdit(event) {
       event.preventDefault();
       const status = $('docEditStatus');
       status.className = 'edit-status';
-      status.textContent = 'Saving...';
+      status.dataset.saving = 'true';
+      status.textContent = T('runs.actions.saving');
       try {
         const payload = {
           expected_updated_at: $('docExpectedUpdatedAt').value,
@@ -1944,7 +2129,8 @@ _INDEX_HTML = """
         renderDoc(data);
       } catch (err) {
         status.className = 'edit-status error';
-        status.textContent = err.message || String(err);
+        delete status.dataset.saving;
+        status.textContent = localizedError(err);
       }
     }
     async function loadRun(id) {
@@ -1979,23 +2165,23 @@ _INDEX_HTML = """
       const body = chart.querySelector('.doc-chart-body') || chart;
       const method = refresh ? 'POST' : 'GET';
       const suffix = refresh ? '/refresh' : '';
-      body.innerHTML = '<span class="muted">Loading chart...</span>';
+      body.innerHTML = `<span class="muted">${esc(T('runs.chart.loading'))}</span>`;
       try {
         const data = await api('/api/docs/' + encodeURIComponent(docId) + '/charts/' + encodeURIComponent(chartId) + suffix, { method });
         renderDocChartPayload(docId, chart, data);
       } catch (err) {
-        body.innerHTML = `<div class="doc-chart-error">${esc(err.message || err)}</div>`;
+        body.innerHTML = `<div class="doc-chart-error">${esc(localizedError(err))}</div>`;
       }
     }
     function renderDocChartPayload(docId, chart, data) {
       const chartId = chart.dataset.chartId;
       const title = esc(data.title || chartId);
-      const refresh = data.type === 'python' ? `<button class="top-button" type="button" data-doc-id="${esc(docId)}" onclick="renderDocChart(this.dataset.docId, this.closest('.doc-chart'), true)">Refresh</button>` : '';
+      const refresh = data.type === 'python' ? `<button class="top-button" type="button" data-doc-id="${esc(docId)}" onclick="renderDocChart(this.dataset.docId, this.closest('.doc-chart'), true)"><span data-i18n="runs.chart.refresh">${esc(T('runs.chart.refresh'))}</span></button>` : '';
       chart.innerHTML = `<div class="doc-chart-header"><div class="doc-chart-title">${title}</div><div>${refresh}</div></div><div class="doc-chart-body"></div>`;
       const body = chart.querySelector('.doc-chart-body');
       if (!data.available) {
         const details = data.details ? `\n${data.details}` : '';
-        body.innerHTML = `<div class="doc-chart-error">${esc(data.reason)}: ${esc(data.message)}${esc(details)}</div>`;
+        body.innerHTML = `<div class="doc-chart-error">${esc(reasonMessage(data.reason, data.message))}${esc(details)}</div>`;
         return;
       }
       if (data.plotly && window.Plotly) {
@@ -2003,27 +2189,27 @@ _INDEX_HTML = """
         body.innerHTML = `<div class="doc-chart-plot" id="${targetId}"></div>${docChartMeta(data)}`;
         const layout = Object.assign({}, data.plotly.layout || {});
         const config = Object.assign({ responsive: true, displaylogo: false }, data.plotly.config || {});
-        Plotly.newPlot(targetId, data.plotly.data || [], layout, config);
+        renderPlot(targetId, data.plotly.data || [], layout, config);
         return;
       }
       if (data.png_url) {
-        const plotlyError = data.plotly_error ? `<p class="doc-chart-error">${esc(data.plotly_error.reason)}: ${esc(data.plotly_error.message)}</p>` : '';
+        const plotlyError = data.plotly_error ? `<p class="doc-chart-error">${esc(reasonMessage(data.plotly_error.reason, data.plotly_error.message))}</p>` : '';
         body.innerHTML = `${plotlyError}<img class="doc-chart-image" src="${esc(data.png_url)}" alt="${title}">${docChartMeta(data)}`;
         return;
       }
-      body.innerHTML = '<div class="doc-chart-error">No renderable chart output.</div>';
+      body.innerHTML = `<div class="doc-chart-error">${esc(T('runs.chart.noOutput'))}</div>`;
     }
     function docChartMeta(data) {
       if (data.original_points === undefined) return '';
-      return `<p class="muted">${esc(data.returned_points)} of ${esc(data.original_points)} points shown.</p>`;
+      return `<p class="muted" data-points-returned="${esc(data.returned_points)}" data-points-total="${esc(data.original_points)}">${esc(T('runs.chart.pointsShown', { returned: data.returned_points, total: data.original_points }))}</p>`;
     }
     async function loadBenchmarks() {
       const benchmarks = await api('/api/benchmarks');
-      $('view').innerHTML = `${hero('All benchmarks', 'Task x algo reproduction matrices with linked, conclusive runs.', `<div class="stats"><div class="stat"><span class="muted">Benchmarks</span><strong>${benchmarks.length}</strong></div></div>`)}${benchmarkTable(benchmarks)}`;
+      $('view').innerHTML = `${hero(`<span data-i18n="runs.benchmarks.title">${esc(T('runs.benchmarks.title'))}</span>`, `<span data-i18n="runs.benchmarks.subtitle">${esc(T('runs.benchmarks.subtitle'))}</span>`, `<div class="stats"><div class="stat"><span class="muted" data-i18n="runs.home.benchmarks">${esc(T('runs.home.benchmarks'))}</span><strong>${benchmarks.length}</strong></div></div>`)}${benchmarkTable(benchmarks)}`;
     }
     function benchmarkTable(rows) {
-      if (!rows.length) return empty('No benchmarks yet.');
-      return `<div class="table-wrap"><table data-table="benchmarks"><colgroup><col class="col-doc"><col class="col-updated"></colgroup><thead><tr><th>benchmark</th><th>updated</th></tr></thead><tbody>${rows.map(b => `<tr><td data-cell="doc"><button class="link-button" onclick="navigate('#/benchmark/${encodeURIComponent(b.id)}')"><code>${esc(b.id)}</code></button><br>${esc(b.title)}</td><td data-cell="updated">${esc(b.updated_at || '')}</td></tr>`).join('')}</tbody></table></div>`;
+      if (!rows.length) return emptyKey('runs.benchmarks.empty');
+      return `<div class="table-wrap"><table data-table="benchmarks"><colgroup><col class="col-doc"><col class="col-updated"></colgroup><thead><tr><th data-i18n="runs.table.benchmark">${esc(T('runs.table.benchmark'))}</th><th data-i18n="runs.table.updated">${esc(T('runs.table.updated'))}</th></tr></thead><tbody>${rows.map(b => `<tr><td data-cell="doc"><button class="link-button" onclick="navigate('#/benchmark/${encodeURIComponent(b.id)}')"><code>${esc(b.id)}</code></button><br>${esc(b.title)}</td><td data-cell="updated">${esc(b.updated_at || '')}</td></tr>`).join('')}</tbody></table></div>`;
     }
     async function loadBenchmark(id) {
       const b = await api('/api/benchmarks/' + encodeURIComponent(id));
@@ -2063,7 +2249,7 @@ _INDEX_HTML = """
     }
     function renderBenchmarkMatrix(b) {
       const tasks = b.tasks || [], algos = b.algos || [];
-      if (!tasks.length || !algos.length) return empty('No tasks/algos recorded yet.');
+      if (!tasks.length || !algos.length) return emptyKey('runs.benchmark.noTasksAlgos');
       const cellMap = {};
       (b.cells || []).forEach(c => { cellMap[c.task_id + '::' + c.algo_id] = c; });
       const widths = loadBenchmarkColWidths(b.id);
@@ -2135,7 +2321,7 @@ _INDEX_HTML = """
     }
     async function renderRoute() {
       setActive();
-      $('view').innerHTML = empty('Loading...');
+      $('view').innerHTML = emptyKey('runs.route.loading');
       try {
         const parts = route().replace(/^#\\/?/, '').split('/').filter(Boolean);
         if (!parts.length) return await loadHome();
@@ -2147,9 +2333,9 @@ _INDEX_HTML = """
         if (parts[0] === 'docs') return await loadDocs();
         if (parts[0] === 'benchmark' && parts[1]) return await loadBenchmark(decodeURIComponent(parts[1]));
         if (parts[0] === 'benchmarks') return await loadBenchmarks();
-        $('view').innerHTML = empty('Unknown route.');
+        $('view').innerHTML = emptyKey('runs.route.unknown');
       } catch (err) {
-        $('view').innerHTML = `<div class="empty error">${esc(err.message || err)}</div>`;
+        $('view').innerHTML = `<div class="empty error">${esc(localizedError(err))}</div>`;
       } finally {
         refreshIcons();
       }
@@ -2165,6 +2351,36 @@ _INDEX_HTML = """
       return loadRuns();
     };
     $('status').onchange = loadRuns;
+    function updateResearchNavLink() {
+      if (!I18nApi) return;
+      const link = document.querySelector('.nav-section a[href*="/research"]');
+      if (link) link.href = I18nApi.withLangHref(link.getAttribute('href') || '/research/');
+    }
+    function initLangSwitch() {
+      const sel = $('langSwitch');
+      if (!sel || !I18nApi) return;
+      sel.innerHTML = '';
+      I18nApi.LANGUAGES.forEach(lang => {
+        const opt = document.createElement('option');
+        opt.value = lang.id;
+        opt.textContent = lang.label;
+        sel.appendChild(opt);
+      });
+      sel.value = I18nApi.getLang();
+      sel.onchange = () => { I18nApi.setLang(sel.value); };
+      I18nApi.onLangChange(({ lang }) => {
+        if (sel.value !== lang) sel.value = lang;
+        updateResearchNavLink();
+        refreshPlots();
+        refreshDynamicLabels();
+      });
+    }
+    if (I18nApi) {
+      I18nApi.init({ useStorage: !window.__EXPNOTE_DEMO__ });
+      initLangSwitch();
+      I18nApi.applyDom(document);
+      updateResearchNavLink();
+    }
     window.addEventListener('hashchange', renderRoute);
     if (!window.location.hash) window.location.hash = '#/';
     renderRoute();

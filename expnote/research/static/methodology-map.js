@@ -3,11 +3,21 @@
 // Nothing is stored or edited. Edges run in the gaps between rows and columns, never behind a
 // node. The older hand-made topic maps and the roadmap are listed read only in an archive area.
 import {h, s, chip, clear, emptyState, pageHead, panel, table} from '/research/ui.js';
+import {t, bind} from '/research/i18n-research.js';
+
+// Live-localized label helpers (presentation only; geometry and authored statements
+// on the map never change with the language).
+const lab = (key, params) => { const sp = h('span', null); bind(sp, 'text', api => api.t(key, params)); return sp; };
+const tx = (key, params) => t(key, params);
+const chipLab = (key, tone, params) => { const c = chip(tx(key, params), tone); if (c) bind(c, 'text', api => api.t(key, params)); return c; };
+const slab = (key, params, attrs) => { const el = s('text', attrs || {}); bind(el, 'text', api => api.t(key, params)); return el; };
+const composeLab = read => { const sp = h('span', null); bind(sp, 'text', api => read(api)); return sp; };
 
 const enc = encodeURIComponent;
 export const NODE_W = 264, NODE_H = 104;
 export const LAYERS = ['ruling', 'decision', 'question', 'risk', 'plan', 'finding'];
 const LAYER_TITLES = {ruling: 'Rulings', decision: 'Decisions', question: 'Questions', risk: 'Risks', plan: 'Plans', finding: 'Findings'};
+const layerTitleKey = kind => ({ruling: 'meth.map.layer.ruling', decision: 'meth.map.layer.decision', question: 'meth.map.layer.question', risk: 'meth.map.layer.risk', plan: 'meth.map.layer.plan', finding: 'meth.map.layer.finding'})[kind];
 export const COLUMNS = 4, GAP_X = 72, GAP_Y = 64, MARGIN = 32, TOP = 30, BAND_HEAD = 22, GROUP_HEAD = 20, LEAF_H = 15, LEAVES = 3;
 const LANE_STEP = 6, PORT_STEP = 16, CORNER = 7;
 const recordHref = (project, id) => `#/p/${enc(project)}/m/${enc(id)}`;
@@ -184,18 +194,19 @@ function nodeDetail(project, n) {
   return [
     h('p', null, h('a', {href: recordHref(project, n.id)}, h('strong', null, n.id)), ' ', chip(n.kind, 'muted'), ' ', chip(n.state)),
     h('p', null, n.title),
-    n.group ? h('p', {class: 'small muted', 'data-detail': 'group'}, `${n.kind === 'ruling' ? 'Set' : 'Topic'}: ${n.group}`) : null,
-    h('p', {class: 'small', 'data-detail': 'sources'}, `来源 ${n.sourceCount ?? (n.sources || []).length} 条`),
-    h('p', {class: 'small', 'data-detail': 'raised'}, '提出于 ', raised.length ? raised.map((id, i) => [i ? ', ' : null, h('a', {href: recordHref(project, id)}, id)]) : h('span', {class: 'muted'}, '—')),
+    n.group ? h('p', {class: 'small muted', 'data-detail': 'group'}, lab(n.kind === 'ruling' ? 'meth.map.detail.groupRuling' : 'meth.map.detail.groupTopic', {group: n.group})) : null,
+    h('p', {class: 'small', 'data-detail': 'sources'}, lab('meth.map.detail.sourcesCount', {count: n.sourceCount ?? (n.sources || []).length})),
+    h('p', {class: 'small', 'data-detail': 'raised'}, lab('meth.raised.prefix'), raised.length ? raised.map((id, i) => [i ? ', ' : null, h('a', {href: recordHref(project, id)}, id)]) : h('span', {class: 'muted'}, '—')),
   ];
 }
 
 export function mapSvg(project, data, {sources = false, onFocus = null} = {}) {
   const layout = layoutBands(data.nodes, {sources, hidden: new Set(data.hidden || [])});
-  const svg = s('svg', {class: 'gmap-svg', viewBox: `0 0 ${layout.width} ${Math.max(layout.height, 60)}`, width: layout.width, height: Math.max(layout.height, 60), role: 'img', 'aria-label': 'Methodology mind map'});
+  const svg = s('svg', {class: 'gmap-svg', viewBox: `0 0 ${layout.width} ${Math.max(layout.height, 60)}`, width: layout.width, height: Math.max(layout.height, 60), role: 'img', 'aria-label': tx('meth.map.ariaLabel')});
+  bind(svg, 'aria-label', api => api.t('meth.map.ariaLabel'));
   svg.append(s('defs', null, s('marker', {id: 'gmap-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse'}, s('path', {d: 'M0 0 L10 5 L0 10 z', class: 'gmap-arrow'}))));
   for (const band of layout.bands) {
-    svg.append(s('text', {class: 'gmap-band', x: MARGIN, y: band.head + 14}, LAYER_TITLES[band.kind] || band.kind));
+    svg.append(layerTitleKey(band.kind) ? slab(layerTitleKey(band.kind), null, {class: 'gmap-band', x: MARGIN, y: band.head + 14}) : s('text', {class: 'gmap-band', x: MARGIN, y: band.head + 14}, LAYER_TITLES[band.kind] || band.kind));
     for (const group of band.groups || []) svg.append(s('text', {class: 'gmap-group', x: MARGIN + 6, y: group.y + 13}, group.name || '—'));
   }
   const nodeLayer = s('g', {class: 'gmap-nodes'});
@@ -238,7 +249,7 @@ export function mapSvg(project, data, {sources = false, onFocus = null} = {}) {
       s('text', {class: 'gmap-state', x: n.x + n.width - 10, y: n.y + 18, 'text-anchor': 'end'}, n.state),
       ...lines.map((line, i) => s('text', {class: 'gmap-title', x: n.x + 10, y: n.y + 40 + i * 17}, line)),
     );
-    if (n.folded) link.append(s('text', {class: 'gmap-fold', x: n.x + 10, y: n.y + n.height - 8}, `${n.folded} findings folded`));
+    if (n.folded) link.append(slab('meth.map.folded', {count: n.folded}, {class: 'gmap-fold', x: n.x + 10, y: n.y + n.height - 8}));
     link.addEventListener('mouseenter', () => mark(n.id));
     link.addEventListener('mouseleave', () => mark(null));
     link.addEventListener('focus', () => mark(n.id));
@@ -249,7 +260,7 @@ export function mapSvg(project, data, {sources = false, onFocus = null} = {}) {
       (n.sources || []).slice(0, LEAVES).forEach((src, i) => nodeLayer.append(
         s('text', {class: 'gmap-leaf', 'data-source': src.ref, x: n.x + 14, y: n.y + n.height + 13 + i * LEAF_H}, `◦ ${src.kind}: ${src.title}`.slice(0, 44)),
       ));
-      if ((n.sources || []).length > LEAVES) nodeLayer.append(s('text', {class: 'gmap-leaf', x: n.x + 14, y: n.y + n.height + 13 + LEAVES * LEAF_H}, `+${n.sources.length - LEAVES} more`));
+      if ((n.sources || []).length > LEAVES) nodeLayer.append(slab('meth.map.leafMore', {count: n.sources.length - LEAVES}, {class: 'gmap-leaf', x: n.x + 14, y: n.y + n.height + 13 + LEAVES * LEAF_H}));
     }
   }
   return svg;
@@ -275,9 +286,9 @@ export function foldFindings(data) {
 function orphanPanel(project, data) {
   const byId = new Map(data.nodes.map(n => [n.id, n]));
   const items = data.orphans.map(id => byId.get(id)).filter(Boolean);
-  return panel('Orphans', items.length
+  return panel(lab('meth.map.orphans.heading'), items.length
     ? h('ul', {class: 'gmap-orphans'}, items.map(n => h('li', {'data-orphan': n.id}, h('a', {href: recordHref(project, n.id)}, n.id), ' ', chip(n.kind, 'muted'), ' ', n.title)))
-    : h('p', {class: 'muted small'}, 'Every record on the map has an edge.'),
+    : h('p', {class: 'muted small'}, lab('meth.map.orphans.empty')),
   {count: items.length, tone: items.length ? 'bad' : 'ok', className: 'gmap-orphan-panel'});
 }
 
@@ -285,21 +296,21 @@ function orphanPanel(project, data) {
 function archivePanel(archive) {
   const topics = (archive && archive.topics) || [];
   const roadmap = (archive && archive.roadmap) || {subjects: [], nodes: []};
-  const body = [h('p', {class: 'muted small'}, 'Read only: the maps and the roadmap that were kept by hand before the generated map.')];
+  const body = [h('p', {class: 'muted small'}, lab('meth.map.archive.intro'))];
   for (const t of topics) {
     body.push(h('details', {class: 'gmap-archive-topic', 'data-topic': t.topic},
-      h('summary', null, `Topic map: ${t.title || t.topic} (${t.nodes.length} nodes, ${t.edges.length} edges)`),
-      table(['Node', 'Kind', 'State', 'Statement'], t.nodes.map(n => [n.id, n.kind, n.state, n.statement])),
-      t.edges.length ? table(['From', 'Relation', 'To'], t.edges.map(e => [e.src, e.rel, e.dst])) : null));
+      h('summary', null, composeLab(api => `${api.t('meth.map.archive.topicOpen', {title: t.title || t.topic})}${api.t('meth.map.archive.nodesCount', {count: t.nodes.length})}${api.t('meth.map.archive.summarySep')}${api.t('meth.map.archive.edgesCount', {count: t.edges.length})})${api.t('meth.map.archive.close')}`)),
+      table([lab('meth.map.archive.colNode'), lab('meth.map.archive.colKind'), lab('meth.map.archive.colState'), lab('meth.map.archive.colStatement')], t.nodes.map(n => [n.id, n.kind, n.state, n.statement])),
+      t.edges.length ? table([lab('meth.map.archive.colFrom'), lab('meth.map.archive.colRelation'), lab('meth.map.archive.colTo')], t.edges.map(e => [e.src, e.rel, e.dst])) : null));
   }
   if (roadmap.nodes.length) {
     const subjects = new Map(roadmap.subjects.map(x => [x.id, x.title]));
     body.push(h('details', {class: 'gmap-archive-roadmap'},
-      h('summary', null, `Roadmap (${roadmap.nodes.length} nodes in ${roadmap.subjects.length} subjects)`),
-      table(['Node', 'Subject', 'Kind', 'State', 'Date', 'Statement', 'Depends on'], roadmap.nodes.map(n => [n.id, subjects.get(n.subject) || n.subject || '', n.kind, n.state, n.date || '', n.statement, (n.deps || []).join(', ')]))));
+      h('summary', null, composeLab(api => `${api.t('meth.map.archive.roadmapOpen')}${api.t('meth.map.archive.nodesCount', {count: roadmap.nodes.length})}${api.t('meth.map.archive.roadmapIn')}${api.t('meth.map.archive.subjectsCount', {count: roadmap.subjects.length})})${api.t('meth.map.archive.close')}`)),
+      table([lab('meth.map.archive.colNode'), lab('meth.map.archive.colSubject'), lab('meth.map.archive.colKind'), lab('meth.map.archive.colState'), lab('meth.map.archive.colDate'), lab('meth.map.archive.colStatement'), lab('meth.map.archive.colDependsOn')], roadmap.nodes.map(n => [n.id, subjects.get(n.subject) || n.subject || '', n.kind, n.state, n.date || '', n.statement, (n.deps || []).join(', ')]))));
   }
-  if (body.length === 1) body.push(emptyState('No older map or roadmap.'));
-  return panel('Archive', body, {className: 'gmap-archive'});
+  if (body.length === 1) body.push(emptyState(lab('meth.map.archive.empty')));
+  return panel(lab('meth.map.archive.heading'), body, {className: 'gmap-archive'});
 }
 
 export async function mapPage(ctx) {
@@ -309,21 +320,21 @@ export async function mapPage(ctx) {
   const node = h('div', {class: 'methodology-page gmap-page'});
   let data = null;
   const fetchMap = async () => (await ctx.api(base, {with_sources: options.sources ? 'true' : 'false', include_all: options.all ? 'true' : 'false'})).data;
-  function toggle(label, key, refetch) {
+  function toggle(labelKey, key, refetch) {
     const input = h('input', {type: 'checkbox', 'data-option': key, checked: options[key] ? true : null});
     input.addEventListener('change', async () => {
       options[key] = Boolean(input.checked);
       if (refetch) data = await fetchMap();
       build();
     });
-    return h('label', {class: 'gmap-option'}, input, ' ', label);
+    return h('label', {class: 'gmap-option'}, input, ' ', lab(labelKey));
   }
   function build() {
     clear(node);
     const shown = options.findings ? data : foldFindings(data);
     const canvas = h('div', {class: 'gmap-canvas'});
     const detail = h('div', {class: 'gmap-detail', 'aria-live': 'polite'});
-    const idle = () => detail.append(h('p', {class: 'muted small'}, 'Hover or focus a node to see its edges and details.'));
+    const idle = () => detail.append(h('p', {class: 'muted small'}, lab('meth.map.idleDetail')));
     idle();
     const onFocus = n => {
       clear(detail);
@@ -331,19 +342,19 @@ export async function mapPage(ctx) {
       else idle();
     };
     if (data.nodes.length) canvas.append(mapSvg(project, shown, {sources: options.sources, onFocus}));
-    else canvas.append(emptyState('No records yet.'));
+    else canvas.append(emptyState(lab('meth.map.emptyRecords')));
     node.append(
       pageHead({
-        crumbs: [{label: 'Methodology', href: `#/p/${enc(project)}/methodology`}, {label: 'Map'}],
-        title: 'Methodology map',
-        chips: [chip(`${data.nodes.length} nodes`, 'muted'), chip(`${data.edges.length} edges`, 'muted'), chip(`${data.orphans.length} orphans`, data.orphans.length ? 'bad' : 'ok')],
+        crumbs: [{label: lab('meth.page.title'), href: `#/p/${enc(project)}/methodology`}, {label: lab('meth.map.crumbMap')}],
+        title: lab('meth.map.title'),
+        chips: [chipLab('meth.map.chipNodes', 'muted', {count: data.nodes.length}), chipLab('meth.map.chipEdges', 'muted', {count: data.edges.length}), chipLab('meth.map.chipOrphans', data.orphans.length ? 'bad' : 'ok', {count: data.orphans.length})],
       }),
-      h('div', {class: 'gmap-controls'}, toggle('Show findings', 'findings', false), toggle('Show sources', 'sources', true), toggle('Include superseded and retired', 'all', true)),
-      h('div', {class: 'gmap-layout'}, canvas, h('div', {class: 'gmap-side'}, panel('Node', detail, {className: 'gmap-detail-panel'}), orphanPanel(project, data))),
+      h('div', {class: 'gmap-controls'}, toggle('meth.map.controls.showFindings', 'findings', false), toggle('meth.map.controls.showSources', 'sources', true), toggle('meth.map.controls.includeAll', 'all', true)),
+      h('div', {class: 'gmap-layout'}, canvas, h('div', {class: 'gmap-side'}, panel(lab('meth.map.nodePanelHeading'), detail, {className: 'gmap-detail-panel'}), orphanPanel(project, data))),
       data.adopted ? archivePanel(data.archive) : null,
     );
   }
   data = await fetchMap();
   build();
-  return {node, title: 'Methodology map'};
+  return {node, title: tx('meth.map.title'), titleFn: () => tx('meth.map.title')};
 }

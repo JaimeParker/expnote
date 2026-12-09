@@ -213,3 +213,42 @@ const escape = discussionSource.indexOf("e.key !== 'Escape'");
 assert.ok(escape >= 0);
 assert.ok(discussionSource.indexOf('mermaidControl?.isFullscreen?.()', escape) > escape);
 assert.ok(discussionSource.indexOf('mermaidControl.setFullscreen(false)', escape) > escape);
+
+// ---- i18n: switching language relocalizes the viewer chrome in place — the authored
+// SVG node, its pan/zoom viewBox and fullscreen state are untouched ------------------
+{
+  const i18n = await import('/research/i18n-research.js');
+  const view2 = renderMermaidPanel({
+    diagrams: [diagrams[0]],
+    state: {},
+    loadMermaid: async () => mermaid,
+  });
+  document.body.append(view2);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const host2 = view2.byClass('mermaid-stage')[0];
+  const svgBefore = host2.shadowRoot.byTag('svg')[0];
+  assert.ok(svgBefore);
+  const canvas2 = view2.byClass('mermaid-canvas')[0];
+  canvas2.clientWidth = 1000; canvas2.clientHeight = 500;
+  dom.resize(canvas2);
+  const btn2 = text => view2.byTag('button').find(item => item.textContent === text);
+  btn2('+').dispatch('click');
+  const boxBefore = svgBefore.getAttribute('viewBox');
+  assert.ok(boxBefore);
+  i18n.setLang('zh');
+  assert.equal(host2.shadowRoot.byTag('svg')[0], svgBefore, 'authored SVG not rebuilt');
+  assert.equal(svgBefore.getAttribute('viewBox'), boxBefore, 'pan/zoom not reset');
+  assert.ok(btn2('适中'), 'zh Fit label');
+  assert.ok(btn2('全屏'), 'zh fullscreen label');
+  assert.ok(btn2('复制 Mermaid 源码'), 'zh copy label');
+  assert.equal(btn2('Fit'), undefined);
+  btn2('全屏').dispatch('click');
+  assert.equal(view2.isFullscreen(), true);
+  i18n.setLang('en');
+  assert.equal(svgBefore.getAttribute('viewBox'), boxBefore);
+  assert.ok(btn2('Exit fullscreen'), 'en exit-fullscreen label follows state');
+  i18n.setLang('mixed');
+  assert.ok(btn2('退出全屏') === undefined && btn2('Exit fullscreen'), 'mixed falls back to en chrome');
+  view2.destroy();
+  console.log('mermaid live language switching preserves SVG and pan/zoom passed');
+}

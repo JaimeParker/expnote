@@ -9,6 +9,18 @@ export class Node_ {
   }
   get firstChild() { return this.childNodes[0] || null; }
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get isConnected() {
+    const doc = globalThis.document;
+    if (!doc) return true;
+    const root = doc.documentElement;
+    const body = doc.body;
+    let cur = this;
+    while (cur) {
+      if (cur === root || cur === body) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
   contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   appendChild(child) { return this._add(child); }
   _add(child) {
@@ -34,6 +46,10 @@ export class Node_ {
   querySelectorAll(selector) {
     const matches = (element) => {
       if (selector === '*') return true;
+      if (selector.startsWith('[') && selector.endsWith(']')) {
+        const attr = selector.slice(1, -1);
+        return element.hasAttribute(attr);
+      }
       if (selector.startsWith('.')) {
         return (element.getAttribute('class') || '').split(/\s+/).includes(selector.slice(1));
       }
@@ -91,6 +107,28 @@ export class Element_ extends Node_ {
     this.clientWidth = 0;
     this.clientHeight = 0;
     this.pointerCaptures = new Set();
+    const attrsRef = this.attrs;
+    this.dataset = new Proxy({}, {
+      get: (_t, prop) => {
+        if (typeof prop !== "string") return undefined;
+        const attr = "data-" + prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+        return attr in attrsRef ? attrsRef[attr] : undefined;
+      },
+      set: (_t, prop, val) => {
+        if (typeof prop === "string") {
+          const attr = "data-" + prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+          attrsRef[attr] = String(val);
+        }
+        return true;
+      },
+      deleteProperty: (_t, prop) => {
+        if (typeof prop === "string") {
+          const attr = "data-" + prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+          delete attrsRef[attr];
+        }
+        return true;
+      },
+    });
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
@@ -143,8 +181,8 @@ export class Element_ extends Node_ {
 
 export function installDom() {
   const ids = {};
-  for (const id of ["main", "topnav", "projectSwitch", "searchInput", "searchForm", "runsLink", "topbar", "helpButton", "settingsButton", "settingsControls"]) {
-    ids[id] = new Element_(id === "searchInput" ? "input" : "div");
+  for (const id of ["main", "topnav", "projectSwitch", "searchInput", "searchForm", "runsLink", "topbar", "helpButton", "settingsButton", "settingsControls", "langSwitch"]) {
+    ids[id] = new Element_(id === "searchInput" ? "input" : id === "langSwitch" ? "select" : "div");
   }
   const windowListeners = {};
   const documentListeners = {};
@@ -154,8 +192,40 @@ export function installDom() {
     setProperty: (key, value) => values.set(key, value),
     getPropertyValue: (key) => values.get(key) || "",
   };
-  const location = { hash: "" };
+  const location = { pathname: "/research/", search: "", hash: "" };
   const body = new Element_("body");
+  root.appendChild(body);
+  for (const el of Object.values(ids)) body.appendChild(el);
+  const storageMap = new Map();
+  const localStorage = {
+    getItem: (k) => (storageMap.has(String(k)) ? storageMap.get(String(k)) : null),
+    setItem: (k, v) => { storageMap.set(String(k), String(v)); },
+    removeItem: (k) => { storageMap.delete(String(k)); },
+    clear: () => { storageMap.clear(); },
+  };
+  const history = {
+    state: null,
+    replaceState(nextState, _title, url) {
+      this.state = nextState ?? null;
+      if (typeof url === "string") {
+        if (url.startsWith("#")) {
+          location.hash = url;
+        } else {
+          const hashIdx = url.indexOf("#");
+          const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+          location.hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+          const qIdx = base.indexOf("?");
+          if (qIdx >= 0) {
+            if (qIdx > 0) location.pathname = base.slice(0, qIdx);
+            location.search = base.slice(qIdx);
+          } else {
+            if (base) location.pathname = base;
+            location.search = "";
+          }
+        }
+      }
+    },
+  };
   const resizeObservers = [];
   globalThis.ResizeObserver = class {
     constructor(callback) { this.callback = callback; this.targets = new Set(); this.disconnected = false; resizeObservers.push(this); }
@@ -182,8 +252,11 @@ export function installDom() {
     body,
     title: "",
   };
+  globalThis.localStorage = localStorage;
   globalThis.window = {
     location,
+    history,
+    localStorage,
     addEventListener: (type, fn) => { (windowListeners[type] ||= []).push(fn); },
     getSelection: () => selection.value,
     scrollTo() {},
@@ -196,7 +269,10 @@ export function installDom() {
   return {
     ids,
     location,
+    history,
+    localStorage,
     body,
+    root,
     resizeObservers,
     resize: target => resizeObservers.forEach(observer => observer.trigger(target)),
     setToken: (value) => { token.value = value; },

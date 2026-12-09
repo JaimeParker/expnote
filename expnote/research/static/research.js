@@ -1,10 +1,11 @@
 import { wireSettings } from "/research/settings.js";
 import { wireImageViewer } from "/research/image-viewer.js";
+import { LANGUAGES, applyDom, bind, getLang, init, onLangChange, setLang, t, withLangHref } from "/research/i18n-research.js";
 // expnote research GUI: shell, hash router and API client. Pages live in pages.js.
 import { baseOf, nav, parseHash, redirectHash } from "/research/nav.js";
 import { PAGES } from "/research/pages.js";
 import { RequestTimeout, fetchJson } from "/research/request.js";
-import { createRevisitRefresh } from "/research/revisit.js";
+import { createRevisitRefresh, hasWorkInProgress } from "/research/revisit.js";
 import { clear, errorBox, h, icon, route, setLaneOrder, skeleton } from "/research/ui.js";
 
 const API = "/api/research";
@@ -25,7 +26,7 @@ async function request(url, options = {}) {
   try {
     ({ response, body } = await fetchJson(url, { ...options, headers: { Accept: "application/json", ...(options.headers || {}) } }));
   } catch (cause) {
-    if (cause instanceof RequestTimeout) throw new ApiError({ code: cause.code, message: cause.message, remediation: cause.remediation, retryable: true }, 0);
+    if (cause instanceof RequestTimeout) throw new ApiError({ code: cause.code, message: cause.message, remediation: cause.remediation, details: cause.seconds !== undefined ? { seconds: cause.seconds } : {}, retryable: true }, 0);
     if (cause?.name === "AbortError") throw cause;
     throw new ApiError({ code: "NETWORK", message: "The server did not answer.", remediation: "Is `expnote web` still running?" }, 0);
   }
@@ -65,6 +66,71 @@ const switchBox = document.getElementById("projectSwitch");
 const searchInput = document.getElementById("searchInput");
 let navigation = 0;
 let activeAbort = null;
+
+// Language: presentation-only. Switching updates mounted nodes in place via
+// bindings/data-i18n; drafts, dialogs, selection and scroll are untouched.
+init({ useStorage: !window.__EXPNOTE_DEMO__ });
+
+let titleState = { kind: "raw", title: "expnote research" };
+function applyTitle() {
+  if (titleState.kind === "notFound") document.title = t("common.title.page", { title: t("common.title.notFound") });
+  else if (titleState.kind === "error") document.title = t("common.title.page", { title: t("common.title.error") });
+  else if (titleState.kind === "raw") document.title = titleState.title;
+  else if (typeof titleState.title === "function") {
+    const pageTitle = titleState.title();
+    if (pageTitle) document.title = t("common.title.page", { title: pageTitle });
+  }
+  else if (titleState.title) document.title = t("common.title.page", { title: titleState.title });
+}
+function setTitle(kind, title) {
+  titleState = { kind, title };
+  applyTitle();
+}
+
+let runsLinkBase = null;
+function updateRunsLink() {
+  const runs = typeof document.getElementById === "function" ? document.getElementById("runsLink") : null;
+  if (!runs) return;
+  // Capture the templated href once (the static demo rewrites it to
+  // "../runs/index.html") and always derive the language URL from that base.
+  if (runsLinkBase === null) runsLinkBase = runs.getAttribute("href") || "/";
+  runs.setAttribute("href", withLangHref(runsLinkBase));
+}
+
+function wireLanguageSwitch() {
+  const select = typeof document.getElementById === "function" ? document.getElementById("langSwitch") : null;
+  if (select) {
+    for (const lang of LANGUAGES) select.append(h("option", { value: lang.id }, lang.label));
+    select.value = getLang();
+    select.addEventListener("change", (event) => setLang(event.target.value, { source: "user" }));
+  }
+  // Static chrome that the shim/demo DOM may not carry data-i18n attributes for.
+  const settingsButton = document.getElementById("settingsButton");
+  if (settingsButton) bind(settingsButton, "text", (api) => api.t("common.settings.label"));
+  const helpButton = document.getElementById("helpButton");
+  if (helpButton) {
+    bind(helpButton, "title", (api) => api.t("common.help.title"));
+    bind(helpButton, "aria-label", (api) => api.t("common.help.label"));
+  }
+  if (searchInput) bind(searchInput, "placeholder", (api) => api.t("common.search.placeholder"));
+  const runsLink = document.getElementById("runsLink");
+  if (runsLink) bind(runsLink, "text", (api) => api.t("common.nav.runs"));
+  updateRunsLink();
+  onLangChange(() => {
+    applyTitle();
+    updateRunsLink();
+    // Live-switch the whole page body when nothing is in flight: a silent
+    // refresh re-renders every view in the new language while preserving
+    // scroll position and the `?sel=` selection. With work in progress
+    // (drafts, dialogs, composers, a typed reason) `main` is left alone and
+    // bound nodes update in place via bind()/applyDom instead.
+    if (!hasWorkInProgress(main, document) && nav.refresh) {
+      const refreshed = nav.refresh({ silent: true });
+      if (refreshed && typeof refreshed.catch === "function") refreshed.catch(() => {});
+    }
+  });
+  applyDom(document);
+}
 
 // ---- routing ------------------------------------------------------------------------------
 
@@ -156,7 +222,7 @@ async function show({ silent = false } = {}) {
   updateChrome(parsed);
   if (!match) {
     clear(main).append(errorBox({ code: "NOT_FOUND", message: "There is no such page.", remediation: "Use the navigation above." }));
-    document.title = "Not found · expnote research";
+    setTitle("notFound");
     return;
   }
   // A refresh after a write keeps what is on screen until the fresh page is ready.
@@ -172,7 +238,7 @@ async function show({ silent = false } = {}) {
     clear(main).append(view.node);
     nav.view = view;
     nav.baseKey = baseOf(hash);
-    document.title = `${view.title} · expnote research`;
+    setTitle("page", view.titleFn || view.title);
     if (silent) window.scrollTo(0, scrolledTo);
     else if (!view.keepScroll) window.scrollTo(0, 0);
     const anchor = parsed.params.get("anchor");
@@ -184,7 +250,7 @@ async function show({ silent = false } = {}) {
   } catch (error) {
     if (error?.name === "AbortError" || token !== navigation) return;
     clear(main).append(errorBox(error, () => show()));
-    document.title = "Error · expnote research";
+    setTitle("error");
   } finally {
     if (token === navigation) main.removeAttribute("aria-busy");
   }
@@ -193,29 +259,37 @@ async function show({ silent = false } = {}) {
 // ---- chrome: project switcher, section links, search ----------------------------------------
 
 function renderSwitcher() {
-  clear(switchBox).append(h("span", { class: "sr-only" }, "Project"));
+  const label = h("span", { class: "sr-only" }, t("common.project.label"));
+  bind(label, "text", (api) => api.t("common.project.label"));
+  clear(switchBox).append(label);
   if (!state.projects.length) return;
   if (state.projects.length === 1) {
     const only = state.projects[0];
-    switchBox.append(h("a", { class: "project-name", href: route.project(only.id) }, only.name));
+    const name = h("a", { class: "project-name", href: route.project(only.id) }, only.name);
+    switchBox.append(name);
     return;
   }
   const select = h(
     "select",
-    { "aria-label": "Project", onchange: (e) => (window.location.hash = route.project(e.target.value)) },
-    state.projects.map((p) => h("option", { value: p.id, selected: p.id === state.project ? true : null }, p.vaultOk ? p.name : `${p.name} (offline)`)),
+    { "aria-label": t("common.project.label"), onchange: (e) => (window.location.hash = route.project(e.target.value)) },
+    state.projects.map((p) => {
+      const opt = h("option", { value: p.id, selected: p.id === state.project ? true : null }, p.vaultOk ? p.name : t("common.project.offline", { name: p.name }));
+      if (!p.vaultOk) bind(opt, "text", (api) => api.t("common.project.offline", { name: p.name }));
+      return opt;
+    }),
   );
+  bind(select, "aria-label", (api) => api.t("common.project.label"));
   switchBox.append(select);
 }
 
 const SECTIONS = [
-  ["Overview", (p) => route.project(p), []],
-  ["Methodology", (p) => route.methodology(p), ["methodology", "m"]],
-  ["Decisions", (p) => route.decisions(p), ["decisions", "engineering-decisions", "decision"]],
-  ["Evidence", (p) => route.evList(p), ["ev"]],
-  ["TODOs", (p) => route.todos(p), ["todos", "todo"]],
-  ["Search", (p) => route.search(p), ["search"]],
-  ["Health", (p) => route.health(p), ["health"]],
+  ["common.nav.overview", (p) => route.project(p), []],
+  ["common.nav.methodology", (p) => route.methodology(p), ["methodology", "m"]],
+  ["common.nav.decisions", (p) => route.decisions(p), ["decisions", "engineering-decisions", "decision"]],
+  ["common.nav.evidence", (p) => route.evList(p), ["ev"]],
+  ["common.nav.todos", (p) => route.todos(p), ["todos", "todo"]],
+  ["common.nav.search", (p) => route.search(p), ["search"]],
+  ["common.nav.health", (p) => route.health(p), ["health"]],
 ];
 
 function updateChrome({ parts }) {
@@ -229,9 +303,10 @@ function updateChrome({ parts }) {
   topnav.removeAttribute("hidden");
   const current = parts[2] || "";
   let activeLink = null;
-  for (const [label, href, kinds] of SECTIONS) {
+  for (const [labelKey, href, kinds] of SECTIONS) {
     const active = kinds.length ? kinds.includes(current) : current === "" || current === "plan";
-    const anchor = h("a", { href: href(project), "aria-current": active ? "page" : null }, label);
+    const anchor = h("a", { href: href(project), "aria-current": active ? "page" : null }, t(labelKey));
+    bind(anchor, "text", (api) => api.t(labelKey));
     if (active) activeLink = anchor;
     topnav.append(anchor);
   }
@@ -251,24 +326,35 @@ function markTabOverflow() {
 }
 
 const KEYS = [
-  ["/", "Search notes"],
-  ["j  k", "Next and previous item in a list"],
-  ["Enter", "Open the selected item as a page"],
-  ["Esc", "Close the preview, or leave the search box"],
-  ["[  ]", "Previous and next tab on a plan"],
-  ["a  r", "Approve or reject the selected proposed decision (a preview comes first)"],
-  ["?", "Show or hide this help"],
+  ["/", "common.help.search"],
+  ["j  k", "common.help.nextPrev"],
+  ["Enter", "common.help.openSelected"],
+  ["Esc", "common.help.closePreview"],
+  ["[  ]", "common.help.prevNextTab"],
+  ["a  r", "common.help.approveReject"],
+  ["?", "common.help.toggle"],
 ];
 
 function buildHelp() {
-  const close = h("button", { type: "button", class: "btn small ghost", "aria-label": "Close help", onclick: () => toggleHelp(false) }, icon("close"));
+  const close = h("button", { type: "button", class: "btn small ghost", onclick: () => toggleHelp(false) }, icon("close"));
+  bind(close, "aria-label", (api) => api.t("common.help.closeLabel"));
+  const heading = h("h2", null, t("common.help.heading"));
+  bind(heading, "text", (api) => api.t("common.help.heading"));
+  const entries = KEYS.map(([keys, whatKey]) => {
+    const dd = h("dd", null, t(whatKey));
+    bind(dd, "text", (api) => api.t(whatKey));
+    return [h("dt", null, keys.split("  ").map((k) => h("kbd", null, k))), dd];
+  });
+  const note = h("p", { class: "muted small" }, t("common.help.note"));
+  bind(note, "text", (api) => api.t("common.help.note"));
   const box = h(
     "div",
-    { class: "help", role: "dialog", "aria-label": "Keyboard shortcuts", hidden: true },
-    h("div", { class: "help-head" }, h("h2", null, "Keyboard"), close),
-    h("dl", null, KEYS.map(([keys, what]) => [h("dt", null, keys.split("  ").map((k) => h("kbd", null, k))), h("dd", null, what)])),
-    h("p", { class: "muted small" }, "Keys do nothing while you type in a field. Every change is previewed and needs your click on Apply."),
+    { class: "help", role: "dialog", hidden: true },
+    h("div", { class: "help-head" }, heading, close),
+    h("dl", null, entries),
+    note,
   );
+  bind(box, "aria-label", (api) => api.t("common.help.label"));
   document.body.append(box);
   return { box, close };
 }
@@ -334,6 +420,7 @@ function wireKeys(settings, closeImage) {
 }
 
 async function start() {
+  wireLanguageSwitch();
   const settings = wireSettings({
     api, post, currentProject: () => state.project,
     onApply(homeLayout) {
@@ -351,6 +438,7 @@ async function start() {
     state.features = body.data.features || {};
     const runs = document.getElementById("runsLink");
     if (state.features.runApp) runs.removeAttribute("hidden");
+    updateRunsLink();
     const active = state.projects.find((p) => p.active) || state.projects[0];
     state.project = state.project || (active && active.id) || null;
   } catch (error) {

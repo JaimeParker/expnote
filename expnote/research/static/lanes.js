@@ -1,9 +1,10 @@
 // Plan lanes: one horizontal lane per plan, one dot per decision on a date axis.
 // Everything is positioned with SVG attributes (x, y, cx, width); colour comes from CSS via data-lane.
+import { t, tEnum } from "/research/i18n-research.js";
 import { clear, h, isMaster, laneOf, route, s, toneOf } from "/research/ui.js";
 
 const DAY = 86_400_000;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS = Array.from({ length: 12 }, (_, i) => `core.lanes.month${i + 1}`);
 const LABEL_W = 132;
 const STATUS_W = 128;
 const PAD = 14;
@@ -50,7 +51,7 @@ export function planLanes({ project, plans, decisions, today }) {
   const lanes = buildLanes(plans, decisions);
   const dated = decisions.map((d) => parse(d.date)).filter((t) => t !== null);
   const holder = h("div", { class: "lanes-scroll" });
-  if (!lanes.length || !dated.length) return h("div", { class: "empty" }, h("p", null, "No decision is linked to a plan yet."));
+  if (!lanes.length || !dated.length) return h("div", { class: "empty" }, h("p", null, t("core.lanes.empty")));
   const t0 = Math.min(...dated) - 2 * DAY;
   const t1 = Math.max(parse(today) || 0, ...dated) + 3 * DAY;
 
@@ -67,15 +68,15 @@ export function planLanes({ project, plans, decisions, today }) {
     const grid = [];
     for (const t of weekStarts(t0, t1)) grid.push(s("line", { class: "tick-week", x1: x(t), x2: x(t), y1: AXIS_H - 4, y2: H }));
     const months = monthStarts(t0, t1);
-    months.forEach((t, i) => {
-      const d = new Date(t);
-      const label = d.getUTCMonth() === 0 || i === 0 ? `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : MONTHS[d.getUTCMonth()];
-      grid.push(s("line", { class: "tick-month", x1: x(t), x2: x(t), y1: 2, y2: H }), s("text", { class: "axis-label", x: x(t) + 5, y: 14 }, label));
+    months.forEach((mt, i) => {
+      const d = new Date(mt);
+      const label = d.getUTCMonth() === 0 || i === 0 ? `${t(MONTHS[d.getUTCMonth()])} ${d.getUTCFullYear()}` : t(MONTHS[d.getUTCMonth()]);
+      grid.push(s("line", { class: "tick-month", x1: x(mt), x2: x(mt), y1: 2, y2: H }), s("text", { class: "axis-label", x: x(mt) + 5, y: 14 }, label));
     });
     const startDay = new Date(t0 + 2 * DAY);
-    if (!months.length || x(months[0]) - x0 > 70) grid.push(s("text", { class: "axis-label", x: x0 + 2, y: 14 }, `${MONTHS[startDay.getUTCMonth()]} ${startDay.getUTCDate()}`));
+    if (!months.length || x(months[0]) - x0 > 70) grid.push(s("text", { class: "axis-label", x: x0 + 2, y: 14 }, `${t(MONTHS[startDay.getUTCMonth()])} ${startDay.getUTCDate()}`));
     const todayT = parse(today);
-    if (todayT !== null) grid.push(s("line", { class: "today", x1: x(todayT), x2: x(todayT), y1: AXIS_H - 4, y2: H }), s("text", { class: "axis-label today-label", x: x(todayT), y: AXIS_H - 8, "text-anchor": "end" }, "today"));
+    if (todayT !== null) grid.push(s("line", { class: "today", x1: x(todayT), x2: x(todayT), y1: AXIS_H - 4, y2: H }), s("text", { class: "axis-label today-label", x: x(todayT), y: AXIS_H - 8, "text-anchor": "end" }, t("core.lanes.today")));
 
     const rows = lanes.map(({ plan, items }, index) => {
       const y0 = AXIS_H + index * LANE_H;
@@ -93,7 +94,7 @@ export function planLanes({ project, plans, decisions, today }) {
           const py = cy + (row ? DOT_R + 0.5 : -DOT_R - 0.5);
           const awaiting = d.status === "proposed";
           const faded = d.status === "superseded" || d.status === "rejected";
-          const note = `#${d.number} ${d.title || d.id} (${d.date}${d.status && d.status !== "confirmed" ? `, ${d.status}` : ""})`;
+          const note = t("core.lanes.dotNote", { number: d.number, title: d.title || d.id, date: d.date, suffix: d.status && d.status !== "confirmed" ? t("core.lanes.dotStatusSuffix", { status: tEnum("decision", d.status) }) : "" });
           return s(
             "a",
             { class: "dot-link", href: wide ? route.decisions(project, { sel: d.id }) : route.decision(project, d.id), "data-state": awaiting ? "awaiting" : faded ? "faded" : "done" },
@@ -110,11 +111,11 @@ export function planLanes({ project, plans, decisions, today }) {
         s("a", { href: route.plan(project, plan.id) }, s("text", { class: "lane-label", x: PAD, y: cy + 5 }, plan.id), s("title", null, plan.title || plan.id)),
         xs.length ? s("line", { class: "lane-bar", x1: Math.min(...xs), x2: Math.max(...xs), y1: cy, y2: cy }) : null,
         dots,
-        s("text", { class: "lane-status", "data-tone": toneOf("plan", plan.status), x: W - PAD, y: cy + 5, "text-anchor": "end" }, plan.status),
+        s("text", { class: "lane-status", "data-tone": toneOf("plan", plan.status), x: W - PAD, y: cy + 5, "text-anchor": "end" }, tEnum("plan", plan.status)),
       );
     });
 
-    clear(holder).append(s("svg", { class: "lanes", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": "Decisions by plan, by date" }, grid, rows));
+    clear(holder).append(s("svg", { class: "lanes", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": t("core.lanes.aria") }, grid, rows));
   }
 
   let drawn = 0;
@@ -140,8 +141,8 @@ export function lanesLegend() {
   return h(
     "div",
     { class: "lanes-legend" },
-    h("span", null, mark("done"), "decision"),
-    h("span", null, mark("awaiting"), "waits for your approval"),
-    h("span", null, mark("faded"), "superseded"),
+    h("span", null, mark("done"), t("core.lanes.legendDecision")),
+    h("span", null, mark("awaiting"), t("core.lanes.legendAwaiting")),
+    h("span", null, mark("faded"), t("core.lanes.legendSuperseded")),
   );
 }

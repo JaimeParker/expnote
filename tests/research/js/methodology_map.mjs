@@ -149,4 +149,65 @@ assert.deepEqual(detailText.query(e=>e.getAttribute&&e.getAttribute('data-detail
 assert.equal(detailPage.byClass('gmap-edge').length,1);
 assert.equal(wrapStatement('a b c',24,3).length,1);
 walk(root,n=>{if(n.nodeType===1)assert.equal(n.getAttribute('style'),null);});
+
+// ---- i18n: localized map labels, plural fold counts, live switching keeps controls
+const i18n = await import('/research/i18n-research.js');
+assert.equal(i18n.getLang(), 'mixed');
+const freshMap = async () => (await mapPage({project: 'mockid', params: new URLSearchParams(), api})).node;
+let mapNode = await freshMap();
+i18n.setLang('en');
+mapNode = await freshMap();
+assert.deepEqual(mapNode.byClass('gmap-band').map((t) => t.textContent).slice(0, 2), ['Rulings', 'Decisions']);
+assert.match(mapNode.byClass('gmap-nodes')[0].textContent, /1 finding folded/);
+assert.equal(mapNode.byClass('gmap-controls')[0].textContent.includes('Show findings'), true);
+assert.match(mapNode.byClass('gmap-detail')[0].textContent, /Hover or focus a node/);
+assert.equal(mapNode.getAttribute('aria-label'), null);
+assert.equal(mapNode.byClass('gmap-svg')[0].getAttribute('aria-label'), 'Methodology mind map');
+i18n.setLang('zh');
+mapNode = await freshMap();
+assert.deepEqual(mapNode.byClass('gmap-band').map((t) => t.textContent).slice(0, 2), ['裁定', '决策']);
+assert.match(mapNode.byClass('gmap-nodes')[0].textContent, /已折叠 1 条发现/);
+assert.match(mapNode.byClass('gmap-detail')[0].textContent, /悬停或聚焦节点/);
+assert.equal(mapNode.byClass('gmap-svg')[0].getAttribute('aria-label'), '方法论导图');
+// Plural handling: en distinguishes 1 finding / 3 findings, mixed keeps the legacy form.
+const foldSvg = (count) => mapSvg('mockid', {nodes: [{id: 'DSN-1', kind: 'decision', title: 'T', state: 'open', folded: count}], edges: [], orphans: []});
+i18n.setLang('en');
+assert.equal(foldSvg(1).byClass('gmap-fold')[0].textContent, '1 finding folded');
+assert.equal(foldSvg(3).byClass('gmap-fold')[0].textContent, '3 findings folded');
+i18n.setLang('mixed');
+assert.equal(foldSvg(1).byClass('gmap-fold')[0].textContent, '1 findings folded', 'mixed keeps the legacy plural');
+i18n.setLang('zh');
+assert.equal(foldSvg(3).byClass('gmap-fold')[0].textContent, '已折叠 3 条发现');
+// Node detail in zh: localized group and source-count labels over the raw group name.
+const zhDetail = await mapPage({project: 'mockid', params: new URLSearchParams(), api: detailApi});
+document.body.appendChild(zhDetail.node);
+zhDetail.node.byClass('gmap-node').find((a) => a.getAttribute('data-id') === 'QST-1').dispatch('mouseenter');
+assert.match(zhDetail.node.byClass('gmap-detail')[0].textContent, /主题：toy/);
+assert.match(zhDetail.node.byClass('gmap-detail')[0].textContent, /2 条来源/);
+// Live switching in place: the findings checkbox state and hover detail survive.
+const findingsToggle = zhDetail.node.query((e) => e.tagName === 'INPUT' && e.getAttribute('data-option') === 'findings')[0];
+findingsToggle.checked = true;
+i18n.setLang('en');
+assert.equal(findingsToggle.checked, true, 'checkbox state survives zh -> en');
+assert.equal(zhDetail.node.byClass('gmap-band')[0].textContent, 'Decisions', 'band label updates in place');
+assert.match(zhDetail.node.byClass('gmap-detail')[0].textContent, /Topic: toy/, 'open detail relabels in place');
+i18n.setLang('mixed');
+assert.equal(zhDetail.node.byClass('gmap-band')[0].textContent, 'Decisions');
+zhDetail.node.remove();
+// Archive summaries balance their parentheses in every mode: en/mixed close
+// with ")" (mixed falls back to en), zh with "）". The payload's own archive
+// may be empty, so drive the panel with a synthetic adopted archive.
+const archiveApi = async () => ({...payloads.default, data: {...data, adopted: true, archive: {
+  topics: [{topic: 'toy', title: 'Toy', nodes: [{id: 'DSN-1', kind: 'decision', state: 'open', statement: 'x'}], edges: [{src: 'DSN-1', rel: 'depends-on', dst: 'DSN-1'}]}],
+  roadmap: {subjects: [{id: 's1', title: 'S1'}], nodes: [{id: 'DSN-1', subject: 's1', kind: 'decision', state: 'open', date: '', statement: 'x', deps: []}]},
+}}});
+for (const [lang, close] of [['en', ')'], ['mixed', ')'], ['zh', '）']]) {
+  i18n.setLang(lang);
+  const arch = (await mapPage({project:'mockid',params:new URLSearchParams(),api:archiveApi})).node;
+  const summaries = [...arch.byClass('gmap-archive-topic'), ...arch.byClass('gmap-archive-roadmap')]
+    .flatMap((d) => d.byTag('summary').map((s) => s.textContent));
+  assert.ok(summaries.length, `${lang}: archive summaries present`);
+  assert.ok(summaries.every((s) => s.endsWith(close)), `${lang}: archive summaries end with ${close}: ${summaries.join(' | ')}`);
+}
+i18n.setLang('mixed');
 console.log('map page ok');

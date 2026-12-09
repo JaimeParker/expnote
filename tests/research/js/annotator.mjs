@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import {Element_,Text_} from './dom_shim.mjs';
+import {Element_,Text_,Node_} from './dom_shim.mjs';
 import {readDocumentText,captureSelection,composerKey} from '/research/annotator.js';
+// The shim's isConnected is getter-only; give this test's nodes a settable override
+// (same parent walk, with an explicit value winning when assigned).
+const connectedOverride=new WeakMap();
+Object.defineProperty(Node_.prototype,'isConnected',{configurable:true,get(){if(connectedOverride.has(this))return connectedOverride.get(this);const doc=globalThis.document;if(!doc)return true;let cur=this;while(cur){if(cur===doc.documentElement||cur===doc.body)return true;cur=cur.parent;}return false;},set(v){connectedOverride.set(this,Boolean(v));}});
 const el=(tag,...children)=>{const n=new Element_(tag);n.append(...children);return n;};
 const a=new Text_('甲 '), b=new Text_('bold'), c=new Text_(' 尾');
 const math=el('span',new Text_('duplicated KaTeX output'));math.setAttribute('class','math');math.setAttribute('data-display','0');math.setAttribute('data-tex','x^2');
@@ -335,3 +339,156 @@ editButton.dispatch('click');
 const quotePreviews=triggerDom.body.byClass('annotation-quote-preview');
 assert.equal(quotePreviews.at(-1).textContent,'- first item');
 console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and legacy-preserving edit passed');
+
+// ---- i18n: stock batch labels localize only for exact stock tuples; payloads identical;
+// live language switch with an open composer/dialog preserves state -------------------
+{
+  const {readFileSync} = await import('node:fs');
+  const i18n = await import('/research/i18n-research.js');
+  const {setLang, getLang, t} = i18n;
+  const seed = JSON.parse(readFileSync(new URL('../../../expnote/research/methodology_data/batch_actions.json', import.meta.url), 'utf8'));
+  const stock = seed.map(r => ({key:r.action_key, label:r.label, delivers:r.delivers, needsText:Boolean(r.needs_text)}));
+  const {publishDialog: pub2} = await import('/research/annotator.js');
+  const radiosOf = d => d.byTag('input').filter(n => n.getAttribute('type') === 'radio');
+  const chooseKey = (d, key) => { for (const r of radiosOf(d)) r.checked = r.getAttribute('data-action') === key; radiosOf(d).find(r => r.getAttribute('data-action') === key).dispatch('change'); };
+  const submitBtn = d => d.byTag('button').find(b => /Publish|发布/.test(b.textContent));
+  const settle2 = () => new Promise(r => setTimeout(r, 0));
+
+  // Stock labels localize in en/zh; the posted choice is byte-identical in all 3 modes.
+  const posted = {};
+  for (const lang of ['en', 'zh', 'mixed']) {
+    setLang(lang);
+    const sent = [];
+    const d = pub2(stock, 2, c => sent.push(c));
+    document.body.append(d);
+    if (lang === 'en') assert.match(d.textContent, /Rewrite the current document/);
+    if (lang === 'zh') assert.ok(d.textContent.includes(stock[0].label), 'zh stock label shown');
+    if (lang === 'mixed') assert.ok(d.textContent.includes(stock[0].label), 'mixed stock label shown');
+    chooseKey(d, 'free');
+    const box = d.byTag('textarea')[0];
+    assert.equal(box.getAttribute('aria-label'), lang === 'en' ? 'Write an instruction freely in one sentence' : stock[2].label);
+    box.value = '  Keep as typed.  '; box.dispatch('input');
+    submitBtn(d).dispatch('click'); await settle2();
+    assert.equal(sent.length, 1, lang);
+    posted[lang] = JSON.stringify(sent[0]);
+    d.dispatch('close');
+  }
+  assert.equal(posted.en, posted.zh);
+  assert.equal(posted.zh, posted.mixed);
+  assert.deepEqual(JSON.parse(posted.en).shownActions, stock.map(a => ({key:a.key, label:a.label, needsText:a.needsText})));
+
+  // A customized label (or a changed delivers) stays verbatim in every mode.
+  const custom = stock.map(a => a.key === 'rewrite' ? {...a, label:'My own rewrite label'} : a);
+  const changedTuple = stock.map(a => a.key === 'research' ? {...a, delivers:'version'} : a);
+  for (const lang of ['en', 'zh']) {
+    setLang(lang);
+    const d = pub2(custom, 1, () => {});
+    document.body.append(d);
+    assert.ok(d.textContent.includes('My own rewrite label'), lang);
+    d.dispatch('close');
+    const d2 = pub2(changedTuple, 1, () => {});
+    document.body.append(d2);
+    assert.ok(d2.textContent.includes(stock[1].label), `${lang}: non-stock tuple stays verbatim`);
+    d2.dispatch('close');
+  }
+
+  // Live switch with the dialog open: radio + typed instruction survive, labels relocalize.
+  setLang('mixed');
+  const live = pub2(stock, 3, () => {});
+  document.body.append(live);
+  chooseKey(live, 'free');
+  const liveBox = live.byTag('textarea')[0];
+  liveBox.value = 'instruction in progress'; liveBox.dispatch('input');
+  assert.deepEqual(radiosOf(live).filter(r => r.checked).map(r => r.getAttribute('data-action')), ['free']);
+  setLang('en');
+  assert.equal(live.parent, document.body, 'dialog not closed by language switch');
+  assert.equal(liveBox.value, 'instruction in progress');
+  assert.deepEqual(radiosOf(live).filter(r => r.checked).map(r => r.getAttribute('data-action')), ['free']);
+  assert.match(live.textContent, /What should the agent do/);
+  assert.match(submitBtn(live).textContent, /Publish 3 annotations/);
+  setLang('zh');
+  assert.equal(liveBox.value, 'instruction in progress');
+  assert.match(live.textContent, /这一批批注要 agent 做什么/);
+  live.dispatch('close');
+
+  // Live switch with the annotation composer open: typed text survives.
+  globalThis.getComputedStyle = globalThis.getComputedStyle || (() => ({display:'block',visibility:'visible',userSelect:'auto',overflow:'visible',overflowX:'visible',overflowY:'visible'}));
+  setLang('mixed');
+  const cRoot = el('article', el('p', new Text_('composer body')));
+  cRoot.isConnected = true;
+  const cHost = new Element_('div'); document.body.append(cHost, cRoot);
+  const cAnn = {id:'ANN-9100', kind:'comment', status:'open', version:2, visibility:'draft', origin:'ui', body:'draft body', anchor:{exact:'composer body'}, replies:[]};
+  const cPanel = annotate(cRoot, {doc_id:'DOC-9100', sha256:'x', annotations:[cAnn], activeDraftBatch:null, batchActions:stock}, async () => {}, async () => {}, false, cHost);
+  const editBtn = cPanel.byTag('button').find(n => n.textContent === '编辑');
+  assert.ok(editBtn, 'draft edit button in mixed');
+  editBtn.dispatch('click');
+  const composers = document.body.byClass('annotation-composer');
+  const composer = composers.at(-1);
+  assert.ok(composer && !composer.hidden, 'composer open');
+  const cInput = composer.byTag('textarea')[0];
+  cInput.value = 'keep this draft text';
+  setLang('en');
+  assert.equal(composer.hidden, false, 'composer stays open');
+  assert.equal(cInput.value, 'keep this draft text');
+  assert.match(composer.textContent, /Add an annotation draft/);
+  assert.equal(cInput.getAttribute('placeholder'), 'Enter the annotation…');
+  setLang('mixed');
+  assert.equal(cInput.value, 'keep this draft text');
+  console.log('stock localization, byte-identical publish payloads, live composer/dialog switching passed');
+}
+
+// ---- Queue header never renders a reader function; chips/options localize live -------
+{
+  const i18n = await import('/research/i18n-research.js');
+  const {setLang} = i18n;
+  setLang('mixed');
+  const qRoot = el('article', el('p', new Text_('queue body')));
+  qRoot.isConnected = true;
+  const qHost = new Element_('div'); document.body.append(qHost, qRoot);
+  const qAnns = [
+    {id:'ANN-Q1', kind:'comment', status:'open', version:1, visibility:'published', origin:'ui', body:'first', anchor:{exact:'queue body'}, replies:[]},
+    {id:'ANN-Q2', kind:'edit_suggestion', status:'needs_research', version:1, visibility:'draft', origin:'ui', body:'second', anchor:{exact:'queue body'}, replies:[]},
+    {id:'ANN-Q3', kind:'agent_question', status:'answered', version:1, visibility:'published', origin:'ui', body:'third', anchor:{exact:'queue body'}, replies:[], archived:true},
+  ];
+  const qPanel = annotate(qRoot, {doc_id:'DOC-Q', sha256:'x', annotations:qAnns, activeDraftBatch:null, batchActions:[]}, async () => {}, async () => {}, false, qHost);
+  const qHead = qPanel.byClass('annotation-queue-head')[0];
+  assert.ok(qHead, 'queue head rendered');
+  const openSpan = qHead.byTag('span').find(n => /\d+\/\d+/.test(n.textContent));
+  assert.ok(openSpan, 'openLine span rendered');
+  const expectedLine = {
+    mixed: '2/3 open · 1 条已归档（只读）',
+    en: '2/3 open · 1 archived (read-only)',
+    zh: '2/3 未闭环 · 1 条已归档（只读）',
+  };
+  const expectedOptions = {
+    mixed: ['open', 'needs_research', 'answered', 'settled', 'dismissed'],
+    en: ['open', 'needs research', 'answered', 'settled', 'dismissed'],
+    zh: ['未闭环', '待调研', '已回答', '已解决', '已忽略'],
+  };
+  const rawValues = ['open', 'needs_research', 'answered', 'settled', 'dismissed'];
+  for (const lang of ['mixed', 'en', 'zh']) {
+    setLang(lang);
+    assert.doesNotMatch(qPanel.textContent, /=>/, `${lang}: queue/chips must not render function source`);
+    assert.doesNotMatch(openSpan.textContent, /=>/, lang);
+    assert.equal(openSpan.textContent, expectedLine[lang], `${lang} openLine`);
+    const sel = qPanel.byTag('select')[0];
+    assert.ok(sel, `${lang} status select rendered`);
+    const opts = sel.byTag('option');
+    assert.deepEqual(opts.map(n => n.getAttribute('value')), rawValues, `${lang} option values stay raw`);
+    assert.deepEqual(opts.map(n => n.textContent), expectedOptions[lang], `${lang} option labels localize`);
+  }
+  // Chips localize in zh/mixed/en while the underlying tokens stay raw in mixed.
+  setLang('zh');
+  assert.ok(qPanel.textContent.includes('编辑建议'), 'zh kind chip');
+  assert.ok(qPanel.textContent.includes('待调研'), 'zh status chip');
+  assert.ok(qPanel.textContent.includes('草稿'), 'zh visibility chip');
+  setLang('mixed');
+  assert.ok(qPanel.textContent.includes('edit_suggestion'), 'mixed kind chip keeps raw token');
+  assert.ok(qPanel.textContent.includes('needs_research'), 'mixed status chip keeps raw token');
+  assert.ok(qPanel.textContent.includes('agent_question'), 'mixed agent_question chip keeps raw token');
+  setLang('en');
+  assert.ok(qPanel.textContent.includes('edit suggestion'), 'en kind chip');
+  assert.ok(qPanel.textContent.includes('needs research'), 'en status chip');
+  setLang('mixed');
+  console.log('queue header openLine, chips and status select localization passed');
+}

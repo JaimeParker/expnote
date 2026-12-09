@@ -150,7 +150,11 @@ def _failure(command: str, error: ResearchError) -> JSONResponse:
     if status is None:
         status = 409 if error.code.startswith("AMBIGUOUS") else None
     status = status or STATUS_BY_EXIT.get(error.exit_code, 400)
-    return _json(failure_envelope(command, error), status)
+    payload = failure_envelope(command, error)
+    ui = getattr(error, "ui", None)
+    if ui:
+        payload["error"]["ui"] = ui
+    return _json(payload, status)
 
 
 def _forbidden(
@@ -1740,14 +1744,24 @@ def _serve_image(path, filename, indexed_sha, request):
     return Response(payload, media_type=IMAGE_TYPES[extension], headers=headers)
 
 
+_VALID_LANGS = frozenset({"en", "zh", "mixed"})
+
+
+def _lang_query(request: Request | None) -> str:
+    if request is None:
+        return ""
+    lang = (request.query_params.get("lang") or "").strip().lower()
+    return f"?lang={lang}" if lang in _VALID_LANGS else ""
+
+
 def build_pages_router(service: ResearchService) -> APIRouter:
     """Static GUI assets under `/research/` and the deep-link redirect."""
     router = APIRouter()
     assets = {p.name: p for p in STATIC_DIR.glob("*") if p.suffix in ASSET_TYPES}
 
     @router.get("/research")
-    def research_redirect() -> RedirectResponse:
-        return RedirectResponse("/research/")
+    def research_redirect(request: Request) -> RedirectResponse:
+        return RedirectResponse(f"/research/{_lang_query(request)}")
 
     @router.get("/research/")
     def research_index() -> HTMLResponse:
@@ -1760,9 +1774,9 @@ def build_pages_router(service: ResearchService) -> APIRouter:
         )
 
     @router.get("/research/p/{rest:path}")
-    def research_deep_link(rest: str) -> RedirectResponse:
+    def research_deep_link(rest: str, request: Request) -> RedirectResponse:
         tail = "/".join(quote(part, safe="") for part in rest.split("/"))
-        return RedirectResponse(f"/research/#/p/{tail}")
+        return RedirectResponse(f"/research/{_lang_query(request)}#/p/{tail}")
 
     katex_dir = STATIC_DIR / "katex"
     katex = {
@@ -1834,8 +1848,8 @@ def create_research_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.get("/")
-    def root() -> RedirectResponse:
-        return RedirectResponse("/research/")
+    def root(request: Request) -> RedirectResponse:
+        return RedirectResponse(f"/research/{_lang_query(request)}")
 
     mount_research(app, run_app=False, clock=clock)
     return app

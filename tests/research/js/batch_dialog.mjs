@@ -187,3 +187,56 @@ choose(opened,'record-only');
 submitOf(opened).dispatch('click');await settle();
 assert.deepEqual(writes,[['batches/BAT-0009/publish',{expectedVersion:4,action:'record-only',shownActions:shownOf(actions)}]]);
 console.log('batch publish dialog passed');
+
+// ---- i18n: golden locks the mixed catalog; stock display labels localize while the
+// raw shownActions stay byte-identical; an open dialog survives a language switch -----
+{
+  const i18n = await import('/research/i18n-research.js');
+  const {setLang, t, _inspect} = i18n;
+  const golden = JSON.parse(readFileSync(new URL('./i18n-discussions.golden.json', import.meta.url), 'utf8'));
+  const mixedKeys = Object.keys(_inspect().domainKeys.discussions.mixed).sort();
+  assert.deepEqual(Object.keys(golden).sort(), mixedKeys, 'golden locks exactly the mixed keys');
+  for (const [key, value] of Object.entries(golden)) {
+    if (!value.includes('{')) assert.equal(t(key, {}, {lang:'mixed'}), value, key);
+  }
+  assert.equal(t('ann.batchAction.rewrite', {}, {lang:'en'}), 'Rewrite the current document from the annotations (a new version of the same document)');
+  assert.equal(t('ann.batchAction.rewrite', {}, {lang:'zh'}), actions[0].label);
+  assert.equal(t('ann.batchAction.rewrite', {}, {lang:'mixed'}), actions[0].label);
+
+  // The same publish posts byte-identical JSON in en, zh and mixed.
+  const posted = {};
+  for (const lang of ['en', 'zh', 'mixed']) {
+    setLang(lang);
+    let sent = null;
+    const d = publishDialog(actions, 2, c => { sent = c; });
+    document.body.append(d);
+    choose(d, 'free');
+    const box = d.byTag('textarea')[0];
+    box.value = 'byte identical'; box.dispatch('input');
+    d.byTag('button').find(b => /Publish|发布/.test(b.textContent)).dispatch('click');
+    await settle();
+    posted[lang] = JSON.stringify(sent);
+    d.dispatch('close');
+  }
+  assert.equal(posted.en, posted.zh);
+  assert.equal(posted.zh, posted.mixed);
+  assert.deepEqual(JSON.parse(posted.en).shownActions, shownOf(actions));
+
+  // Live switch: selected radio and typed instruction are kept, chrome relocalizes.
+  setLang('mixed');
+  const live = publishDialog(actions, 1, () => {});
+  document.body.append(live);
+  choose(live, 'free');
+  const liveBox = live.byTag('textarea')[0];
+  liveBox.value = 'still typing'; liveBox.dispatch('input');
+  setLang('en');
+  assert.equal(live.parent, document.body);
+  assert.equal(liveBox.value, 'still typing');
+  assert.deepEqual(checkedOf(live), ['free']);
+  assert.match(live.textContent, /What should the agent do/);
+  assert.match(live.textContent, /Write an instruction freely/);
+  setLang('mixed');
+  assert.equal(liveBox.value, 'still typing');
+  live.dispatch('close');
+  console.log('i18n golden, stock payload identity and live dialog switching passed');
+}

@@ -943,3 +943,52 @@ def test_dialog_dom(world, tmp_path):
         timeout=60,
     )
     assert done.returncode == 0, done.stderr + done.stdout
+
+
+def _catalog_entries(locale):
+    """The discussions catalog for one locale as {key: value} (classic-script file)."""
+    import re
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "expnote/research/static"
+        / f"i18n-discussions-{locale}.js"
+    )
+    text = path.read_text(encoding="utf-8")
+    entries = {}
+    for key, raw in re.findall(r'"((?:disc|ann)\.[^"]+)":\s*("(?:[^"\\]|\\.)*")', text):
+        entries[key] = json.loads(raw)
+    return entries
+
+
+def test_stock_batch_action_display_localization_catalog():
+    """Stock display labels localize in en/zh; zh/mixed keep the seed label verbatim.
+
+    Only the display label is localized, and only for the exact stock tuples in
+    `batch_actions.json`; the stored label (in `shownActions`) stays the seed text,
+    so a customized action can never be silently relabelled.
+    """
+    seed = [
+        {**row, "key": row.pop("action_key"), "needsText": bool(row.pop("needs_text"))}
+        for row in json.loads(
+            (
+                Path(__file__).resolve().parents[2]
+                / "expnote/research/methodology_data/batch_actions.json"
+            ).read_text(encoding="utf-8")
+        )
+    ]
+    en, zh, mixed = (_catalog_entries(loc) for loc in ("en", "zh", "mixed"))
+    golden = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "tests/research/js/i18n-discussions.golden.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert set(golden) == set(mixed), "golden locks exactly the mixed catalog"
+    for row in seed:
+        key = f"ann.batchAction.{row['key']}"
+        assert zh[key] == row["label"], key
+        assert mixed[key] == row["label"], key
+        assert golden[key] == row["label"], key
+        assert en[key] and not any("\u3400" <= ch <= "\u9fff" for ch in en[key]), key
+        assert en[key] != row["label"], f"en display label differs for {key}"

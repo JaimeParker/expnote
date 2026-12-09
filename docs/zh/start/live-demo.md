@@ -11,7 +11,7 @@ Finding、四次 run、一份分析文档，以及方法记录库里等着你处
 弹出简短提示，而不是真的改动任何东西。
 
 ```{raw} html
-<div class="expnote-demo-stage expnote-demo-stage--large" data-base="../../_static/demo-app" data-height="740">
+<div class="expnote-demo-stage expnote-demo-stage--large" data-base="../../_static/demo-app" data-height="740" data-lang="zh">
   <div class="expnote-demo-toolbar">
     <div class="expnote-demo-pills" role="group" aria-label="演示场景">
       <button type="button" data-app="research" data-hash="#/p/ppo">研究总览</button>
@@ -24,10 +24,10 @@ Finding、四次 run、一份分析文档，以及方法记录库里等着你处
     </div>
     <div class="expnote-demo-actions">
       <span class="expnote-demo-badge">只读预览 · <code>expnote web --demo</code></span>
-      <a class="expnote-demo-open" href="../../_static/demo-app/research/index.html#/p/ppo" target="_blank" rel="noopener">全屏打开 ↗</a>
+      <a class="expnote-demo-open" href="../../_static/demo-app/research/index.html?lang=zh#/p/ppo" target="_blank" rel="noopener">全屏打开 ↗</a>
     </div>
   </div>
-  <iframe class="expnote-demo-frame" title="在线 expnote Web UI 演示：TRPO 到 PPO 示例" loading="lazy" src="../../_static/demo-app/research/index.html#/p/ppo"></iframe>
+  <iframe class="expnote-demo-frame" title="在线 expnote Web UI 演示：TRPO 到 PPO 示例" loading="lazy" src="../../_static/demo-app/research/index.html?lang=zh#/p/ppo"></iframe>
 </div>
 ```
 

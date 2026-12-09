@@ -21,6 +21,7 @@ from expnote.research.checks import (
     _check_exec_plan,
     _check_plan,
     _check_result,
+    finding_ui,
     label_state,
     rules_sha256,
 )
@@ -421,7 +422,13 @@ def _gate(code: str, message: str) -> dict:
 
 def _gate_rows(findings) -> list[dict]:
     return [
-        {"code": f.code, "ok": False, "message": f.message}
+        {
+            "code": f.code,
+            "ok": False,
+            "message": f.message,
+            # Additive Web UI metadata; existing keys are unchanged.
+            **({"ui": ui} if (ui := finding_ui(f)) is not None else {}),
+        }
         for f in findings
         if f.level == "FAIL"
     ]

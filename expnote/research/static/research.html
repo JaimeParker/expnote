@@ -10,30 +10,31 @@
   <link rel="stylesheet" href="/research/research.css">
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to content</a>
   <header class="topbar" id="topbar">
-    <a class="brand" href="#/" aria-label="Research home">
+    <a class="brand" href="#/" aria-label="Research home" data-i18n-attr="aria-label:common.brand.home">
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-text">expnote <b>research</b></span>
     </a>
     <label class="project-switch" id="projectSwitch">
-      <span class="sr-only">Project</span>
+      <span class="sr-only" data-i18n="common.project.label">Project</span>
     </label>
-    <nav class="topnav" id="topnav" aria-label="Project sections"></nav>
+    <nav class="topnav" id="topnav" aria-label="Project sections" data-i18n-attr="aria-label:common.nav.label"></nav>
     <form class="search" id="searchForm" role="search">
-      <label class="sr-only" for="searchInput">Search notes</label>
-      <input id="searchInput" type="search" autocomplete="off" spellcheck="false"
+      <label class="sr-only" for="searchInput" data-i18n="common.search.label">Search notes</label>
+      <input id="searchInput" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="common.search.placeholder"
              placeholder="Search notes  ( / )">
     </form>
-    <a class="runs-link" id="runsLink" href="/" hidden>Runs</a>
-    <button class="help-button" id="helpButton" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts ( ? )">?</button>
+    <a class="runs-link" id="runsLink" href="/" hidden data-i18n="common.nav.runs">Runs</a>
+    <button class="help-button" id="helpButton" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts ( ? )" data-i18n-attr="title:common.help.title,aria-label:common.help.label">?</button>
     <div class="settings-controls" id="settingsControls">
-      <button class="btn small" id="settingsButton" type="button" aria-expanded="false"
+      <select id="langSwitch" class="lang-switch" aria-label="Language" data-i18n-attr="aria-label:common.lang.label"></select>
+      <button class="btn small" id="settingsButton" type="button" aria-expanded="false" data-i18n="common.settings.label"
               aria-controls="settingsPanel" aria-haspopup="dialog" disabled>Settings</button>
     </div>
   </header>
   <main id="main" tabindex="-1">
-    <noscript><p class="notice">This page needs JavaScript.</p></noscript>
+    <noscript><p class="notice" data-i18n="common.noscript">This page needs JavaScript.</p></noscript>
   </main>
   <script type="module" src="/research/research.js"></script>
 </body>

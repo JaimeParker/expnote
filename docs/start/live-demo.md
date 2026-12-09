@@ -13,7 +13,7 @@ is read-only: buttons that would write show a short message instead of
 changing anything.
 
 ```{raw} html
-<div class="expnote-demo-stage expnote-demo-stage--large" data-base="../_static/demo-app" data-height="740">
+<div class="expnote-demo-stage expnote-demo-stage--large" data-base="../_static/demo-app" data-height="740" data-lang="en">
   <div class="expnote-demo-toolbar">
     <div class="expnote-demo-pills" role="group" aria-label="Demo scenes">
       <button type="button" data-app="research" data-hash="#/p/ppo">Research Overview</button>
@@ -26,10 +26,10 @@ changing anything.
     </div>
     <div class="expnote-demo-actions">
       <span class="expnote-demo-badge">Read-only · <code>expnote web --demo</code></span>
-      <a class="expnote-demo-open" href="../_static/demo-app/research/index.html#/p/ppo" target="_blank" rel="noopener">Open fullscreen ↗</a>
+      <a class="expnote-demo-open" href="../_static/demo-app/research/index.html?lang=en#/p/ppo" target="_blank" rel="noopener">Open fullscreen ↗</a>
     </div>
   </div>
-  <iframe class="expnote-demo-frame" title="Live expnote Web UI demo: the TRPO to PPO sample" loading="lazy" src="../_static/demo-app/research/index.html#/p/ppo"></iframe>
+  <iframe class="expnote-demo-frame" title="Live expnote Web UI demo: the TRPO to PPO sample" loading="lazy" src="../_static/demo-app/research/index.html?lang=en#/p/ppo"></iframe>
 </div>
 ```
 

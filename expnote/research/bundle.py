@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 
+from expnote.research.checks import finding_ui
 from expnote.research.decision_store import validate_scope
 from expnote.research.entities import (
     decision_item,
@@ -362,6 +363,8 @@ def build_bundle(
                     "code": f.code,
                     "where": f.where,
                     "message": f.message,
+                    # Additive Web UI metadata; existing keys are unchanged.
+                    **({"ui": ui} if (ui := finding_ui(f)) is not None else {}),
                 }
                 for f in shown
             ],

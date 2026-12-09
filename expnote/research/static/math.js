@@ -67,6 +67,19 @@ export function mathNodes(text) {
 }
 
 let katexPromise = null;
+let translatePromise = null;
+
+// Lazy like KaTeX: a statically imported i18n manifest would break renderMath's
+// degrade-gracefully contract when the catalogs are absent (bare test static
+// dir), so fall back to the raw KaTeX error text there.
+function loadTranslate() {
+  if (!translatePromise) {
+    translatePromise = import("/research/i18n-research.js")
+      .then((mod) => mod.t || ((key, params) => (params && params.message) || key))
+      .catch(() => (key, params) => (params && params.message) || key);
+  }
+  return translatePromise;
+}
 
 function loadKatex() {
   if (!katexPromise) {
@@ -98,6 +111,7 @@ export async function renderMath(root) {
     if (!pending.length) return;
     for (const el of pending) set(el, "mathDone", "math-done", "pending");
     const katex = await loadKatex();
+    const t = await loadTranslate();
     for (const el of pending) {
       if (read(el, "mathDone", "math-done") !== "pending") continue;
       const source = el.textContent;
@@ -120,7 +134,7 @@ export async function renderMath(root) {
         el.textContent = source === tex ? mark + tex + mark : source;
         if (el.classList) el.classList.add("math-error");
         else el.setAttribute?.("class", (el.getAttribute?.("class") || "math") + " math-error");
-        el.title = String((err && err.message) || err);
+        el.title = t("core.math.error", { message: String((err && err.message) || err) });
       }
     }
   } catch {

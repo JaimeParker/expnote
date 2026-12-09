@@ -120,3 +120,17 @@ def test_mermaid_panel_interaction_and_sanitization():
         timeout=30,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_i18n_runtime_and_catalogs():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "i18n.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    report = json.loads(done.stdout)
+    assert report["ok"] is True

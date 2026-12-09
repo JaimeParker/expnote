@@ -386,8 +386,22 @@ def _rewrite_research_tree(source: Path, dest: Path) -> None:
     (dest / "index.html").write_text(index, encoding="utf-8")
 
 
+_RUNS_SHARED_ASSETS = (
+    "i18n.js",
+    "i18n-common-en.js",
+    "i18n-common-zh.js",
+    "i18n-common-mixed.js",
+    "i18n-runs-en.js",
+    "i18n-runs-zh.js",
+    "i18n-runs-mixed.js",
+    "plotly-locale-zh-cn.js",
+)
+
+
 def _rewrite_runs_page(html: str) -> str:
     html = html.replace("/assets/plotly.min.js", "../assets/plotly.min.js")
+    for name in _RUNS_SHARED_ASSETS:
+        html = html.replace(f"/assets/{name}", f"../research/{name}")
     html = html.replace('href="/research/"', 'href="../research/index.html"')
     html = re.sub(r'<script src="https://unpkg\.com[^"]*"></script>\s*', "", html)
     shim = '<script src="../demo-shim.js"></script>'

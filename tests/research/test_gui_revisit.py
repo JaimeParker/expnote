@@ -20,5 +20,5 @@ def test_revisit_refresh_rules():
     )
     assert done.stdout, done.stderr
     checks = json.loads(done.stdout)["checks"]
-    assert len(checks) >= 10
+    assert len(checks) >= 15
     assert [c["name"] for c in checks if not c["ok"]] == []

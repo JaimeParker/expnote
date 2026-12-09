@@ -1,0 +1,15 @@
+{
+  "runs.brand.subtitle": {
+    "en": "SQL-backed research notes",
+    "mixed": "SQL-backed research notes"
+  },
+  "runs.chart.compareFootnote": {
+    "en": "* Starred runs are recommended comparisons recorded in relation.",
+    "mixed": "* 星标为relation中记录的推荐对比实验",
+    "zh": "* 星标为 relation 中记录的推荐对比实验"
+  },
+  "runs.nav.mocOverview": {
+    "en": "MOC overview",
+    "mixed": "MOC overview"
+  }
+}

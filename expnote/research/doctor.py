@@ -49,6 +49,10 @@ class Check:
     message: str
     remediation: str | None = None
     items: list[str] = dataclasses.field(default_factory=list)
+    # Additive, locale-neutral Web UI metadata (see `as_dict`): an optional
+    # catalog key + params so the GUI can render this check in en/zh without
+    # reparsing `message`. CLI output and the existing fields never change.
+    ui: dict | None = None
 
     def as_dict(self, full: bool) -> dict:
         shown = self.items if full else self.items[:LIST_LIMIT]
@@ -60,13 +64,29 @@ class Check:
             "count": len(self.items),
             "items": shown,
         }
+        if self.ui is not None:
+            out["ui"] = self.ui
         if len(shown) < len(self.items):
             out["truncated"] = True
         return out
 
 
-def _ok(check_id: str, message: str) -> Check:
-    return Check(check_id, "ok", message)
+def _ok(
+    check_id: str,
+    message: str,
+    ui_params: dict | None = None,
+    ui_key: str | None = None,
+) -> Check:
+    # Additive Web UI metadata only: `message`/`remediation` (and therefore
+    # every CLI rendering) stay byte-identical; the GUI localizes from `ui`.
+    check = Check(check_id, "ok", message)
+    check.ui = {
+        "message": {
+            "key": ui_key or f"core.diag.doctor.{check_id}.ok",
+            "params": dict(ui_params or {}),
+        }
+    }
+    return check
 
 
 def _list_check(
@@ -76,10 +96,30 @@ def _list_check(
     warn_message: str,
     remediation: str,
     status: str = "warn",
+    ui_params: dict | None = None,
 ) -> Check:
     if not items:
-        return _ok(check_id, ok_message)
-    return Check(check_id, status, f"{len(items)} {warn_message}", remediation, items)
+        check = _ok(check_id, ok_message)
+        check.ui = {
+            "message": {
+                "key": f"core.diag.doctor.{check_id}.ok",
+                "params": dict(ui_params or {}),
+            }
+        }
+        return check
+    return Check(
+        check_id,
+        status,
+        f"{len(items)} {warn_message}",
+        remediation,
+        items,
+        ui={
+            "message": {
+                "key": f"core.diag.doctor.{check_id}",
+                "params": {"count": len(items), **(ui_params or {})},
+            }
+        },
+    )
 
 
 def doctor_data(checks: list[Check], full: bool = False) -> dict:
@@ -131,7 +171,13 @@ def run_doctor(
         )
         return checks, meta
     meta["pathNote"] = resolved.path_note
-    checks.append(_ok("vault-reachable", f"vault root {resolved.vault_root}"))
+    checks.append(
+        _ok(
+            "vault-reachable",
+            f"vault root {resolved.vault_root}",
+            {"path": str(resolved.vault_root)},
+        )
+    )
     context = _profile_checks(entry, resolved, checks)
     checks += _environment_checks()
     if context is None:
@@ -175,7 +221,11 @@ def _profile_checks(
         checks.append(Check("profile-note", "fail", error.message, None, note.problems))
         return None
     checks.append(
-        _ok("profile-note", f"profile parsed (project_id {profile.project_id!r})")
+        _ok(
+            "profile-note",
+            f"profile parsed (project_id {profile.project_id!r})",
+            {"projectId": profile.project_id},
+        )
     )
     if profile.unknown_keys:
         checks.append(
@@ -198,7 +248,9 @@ def _environment_checks() -> list[Check]:
     except MissingDependency as error:
         checks.append(Check("pyyaml", "fail", error.message, error.remediation))
     if trigram_supported():
-        checks.append(_ok("fts-trigram", "SQLite FTS5 trigram tokenizer available"))
+        checks.append(
+            _ok("fts-trigram", "SQLite FTS5 trigram tokenizer available")
+        )
     else:
         checks.append(
             Check(
@@ -228,6 +280,7 @@ def _workspace_checks(context: ProjectContext) -> list[Check]:
             f"{len(names)} linked workspace database(s) readable",
             "linked workspace(s) not readable",
             "expnote workspace list; fix the path or re-run import",
+            ui_params={"count": len(names)},
         )
     ]
 
@@ -267,7 +320,13 @@ def _index_checks(
         built_at = _meta_get(reader.conn, "built_at")
     finally:
         reader.conn.close()
-    checks.append(_ok("index", f"index schema {INDEX_SCHEMA}, built {built_at}"))
+    checks.append(
+        _ok(
+            "index",
+            f"index schema {INDEX_SCHEMA}, built {built_at}",
+            {"schema": INDEX_SCHEMA, "builtAt": built_at},
+        )
+    )
     if recorded != context.profile_sha256:
         checks.append(
             Check(
@@ -285,6 +344,8 @@ def _index_checks(
                 "index-fresh",
                 f"refreshed now: {stats.files_changed} file(s) changed, "
                 f"{stats.elapsed_ms} ms",
+                {"changed": stats.files_changed, "elapsed": stats.elapsed_ms},
+                ui_key="core.diag.doctor.index-fresh.refreshed",
             )
         )
     return True, stats
@@ -313,7 +374,17 @@ def _decision_store_checks(context: ProjectContext) -> list[Check]:
         ]
     where = f"{state['rows']} decision(s) in {state['store']}"
     if state["status"] == "in-sync":
-        return [_ok("decision-store", f"{where}; export {target.name} is current")]
+        return [
+            _ok(
+                "decision-store",
+                f"{where}; export {target.name} is current",
+                {
+                    "count": state["rows"],
+                    "store": state["store"],
+                    "export": target.name,
+                },
+            )
+        ]
     message = {
         "diverged": f"{where}; {target.name} was changed outside expnote",
         "missing": f"{where}; {target.name} does not exist yet",
@@ -365,7 +436,17 @@ def _todo_store_checks(context: ProjectContext) -> list[Check]:
         ]
     where = f"{state['rows']} TODO(s) in {state['store']}"
     if state["status"] == "in-sync":
-        return [_ok("todo-store", f"{where}; export {target.name} is current")]
+        return [
+            _ok(
+                "todo-store",
+                f"{where}; export {target.name} is current",
+                {
+                    "count": state["rows"],
+                    "store": state["store"],
+                    "export": target.name,
+                },
+            )
+        ]
     message = {
         "diverged": f"{where}; {target.name} was changed outside expnote",
         "missing": f"{where}; {target.name} does not exist yet",
@@ -530,6 +611,7 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
             f"note(s) modified within the {window} s quiet window (writes would wait)",
             "wait and retry",
             status="info",
+            ui_params={"window": window},
         )
     )
     return checks

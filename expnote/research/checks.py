@@ -77,6 +77,43 @@ NEW_CODES = frozenset(
 )
 
 LEVEL_RANK = {"FAIL": 0, "WARN": 1, "INFO": 2}
+
+# Findings whose message templates cleanly from stable fields, so the Web UI can
+# render them in en/zh from `core.diag.finding.*` catalog entries. Every other
+# finding keeps its raw English message (the GUI falls back to it unchanged).
+_FINDING_UI: dict[str, tuple[str, object]] = {
+    "SCHEMA.MISSING_FIELD": (
+        "core.diag.finding.schema.missing_field",
+        lambda f: {"field": str(f.data.get("field", ""))},
+    ),
+    "SCHEMA.UNKNOWN_KEYS": (
+        "core.diag.finding.schema.unknown_keys",
+        lambda f: {"keys": ", ".join(str(k) for k in f.data.get("keys") or [])},
+    ),
+    "SCHEMA.OLD": ("core.diag.finding.schema.old", lambda f: {}),
+    "LIFE.PLAN_FORCED_CLOSE": (
+        "core.diag.finding.life.plan_forced_close",
+        lambda f: {},
+    ),
+    "GEN.STATUS_TAIL_PRESENT": (
+        "core.diag.finding.gen.status_tail_present",
+        lambda f: {},
+    ),
+    "EV.NO_APPENDIX": ("core.diag.finding.ev.no_appendix", lambda f: {}),
+}
+
+
+def finding_ui(finding: Finding) -> dict | None:
+    """Additive locale-neutral `ui` metadata for a finding, or None.
+
+    The key names a `core.diag.finding.*` entry in the Web UI catalogs; params
+    carry only stable fields (never free text), so `message` stays untouched.
+    """
+    spec = _FINDING_UI.get(finding.code)
+    if spec is None:
+        return None
+    key, params_of = spec
+    return {"message": {"key": key, "params": params_of(finding)}}
 RULING_SOFT_LIMIT = 15
 QUESTION_STALE_DAYS = 30
 REVIEW_OPEN_DAYS = 14

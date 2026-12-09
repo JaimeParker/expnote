@@ -1771,3 +1771,38 @@ def test_a_questions_payload_lists_where_it_was_raised(world):
                               raised_in=[TOPIC, doc["doc_id"]])  # fmt: skip
     shown = world.client.get(f"{M}/records/{qst}").json()["data"]["record"]
     assert shown["raisedIn"] == [TOPIC, doc["doc_id"]]
+
+
+def test_page_errors_carry_additive_ui_metadata():
+    # The Web UI localizes a shown error from `ui` metadata; the code, message,
+    # remediation, details and exit code are exactly as before (additive only).
+    from expnote.research.discuss_web import _sent_shown, _text_field, check_shown
+
+    with pytest.raises(Exception) as stale:
+        check_shown({"a": 1}, {"a": 2}, "the card")
+    error = stale.value
+    assert error.code == "PAGE_STALE"
+    assert error.message == "the card changed since the page was loaded"
+    assert error.remediation == "reload the page and act again"
+    assert error.details == {"shown": {"a": 1}, "current": {"a": 2}}
+    assert error.ui == {
+        "message": {
+            "key": "meth.error.pageStale.message",
+            "params": {"what": "the card"},
+        },
+        "remediation": {
+            "key": "meth.error.pageStale.remediation",
+            "params": {"what": "the card"},
+        },
+    }
+    with pytest.raises(Exception) as missing_shown:
+        _sent_shown({})
+    assert missing_shown.value.code == "PAGE_SHOWN_REQUIRED"
+    assert missing_shown.value.ui["message"] == {
+        "key": "meth.error.pageShownRequired.message",
+        "params": {"key": "shown"},
+    }
+    with pytest.raises(Exception) as missing_field:
+        _text_field({}, "option", required=True)
+    assert missing_field.value.code == "USAGE_MISSING_OPTION"
+    assert missing_field.value.ui["message"]["params"] == {"key": "option"}

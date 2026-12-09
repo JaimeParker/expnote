@@ -1,5 +1,53 @@
 import { h, chip, emptyState, mdBlock } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
+import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
+
+const L = (key, params) => t(key, params);
+function bindText(el, key, params) {
+  bind(el, 'text', () => typeof key === 'function' ? key() : t(key, typeof params === 'function' ? params() : params));
+  return el;
+}
+function enumLabel(prefix, value) {
+  const raw = String(value ?? '');
+  const key = `${prefix}.${raw}`;
+  return raw && has(key) ? t(key) : raw;
+}
+function boundChip(prefix, value, tone) {
+  const c = chip(enumLabel(prefix, value), tone);
+  if (c) bind(c, 'text', () => enumLabel(prefix, value));
+  return c;
+}
+function locSpan(key, params, props) {
+  const s = h('span', props || null, t(key, typeof params === 'function' ? params() : params));
+  bind(s, 'text', () => t(key, typeof params === 'function' ? params() : params));
+  return s;
+}
+function locChip(key, params, tone) {
+  const c = chip(t(key, typeof params === 'function' ? params() : params), tone);
+  if (c) bind(c, 'text', () => t(key, typeof params === 'function' ? params() : params));
+  return c;
+}
+// Stock batch actions (methodology_data/batch_actions.json): the visible label is
+// localized only when all four stock fields match; a customized action stays verbatim.
+const STOCK_BATCH_ACTIONS = {
+  rewrite: {key:'rewrite', label:'按批注改写当前 document（同一 document 的新版本）', delivers:'version', needsText:false},
+  research: {key:'research', label:'深入调研后写下一份 document', delivers:'document', needsText:false},
+  free: {key:'free', label:'自由写一句指示', delivers:'any', needsText:true},
+  'record-only': {key:'record-only', label:'只记录，不要 agent 做事', delivers:'none', needsText:false},
+};
+function actionKeyOf(a) { return a?.key || a?.action_key || ''; }
+export function isStockBatchAction(a) {
+  if (!a) return false;
+  const stock = STOCK_BATCH_ACTIONS[actionKeyOf(a)];
+  if (!stock) return false;
+  const needsText = a.needsText !== undefined ? a.needsText : a.needs_text;
+  return a.label === stock.label && a.delivers === stock.delivers && Boolean(needsText) === stock.needsText;
+}
+export function batchActionLabel(a) {
+  if (!a) return '';
+  if (isStockBatchAction(a)) return t(`ann.batchAction.${actionKeyOf(a)}`);
+  return a.label || actionKeyOf(a) || '';
+}
 
 function setHidden(el, hide) {
   if (!el) return;
@@ -112,15 +160,15 @@ export function composerKey(e, save, cancel) {
   if (e.key === 'Escape') { e.preventDefault(); cancel(); }
 }
 export function authorLabel(author) {
-  if(author.author_type==='agent')return `agent · ${author.author_model||'agent'}`;
+  if(author.author_type==='agent')return t('ann.author.agent',{model:author.author_model||'agent'});
   if(author.origin==='external_edit'){
-    if(author.attribution==='marked')return '你·直接编辑 (by user 标记)';
-    if(author.attribution==='assumed'&&author.user_attributed==='mine')return '你·直接编辑 (你已确认是你的)';
-    if(author.attribution==='assumed')return '你·直接编辑 (未标记，推定为你)';
-    return '你·直接编辑';
+    if(author.attribution==='marked')return t('ann.author.youDirectMarked');
+    if(author.attribution==='assumed'&&author.user_attributed==='mine')return t('ann.author.youDirectMine');
+    if(author.attribution==='assumed')return t('ann.author.youDirectAssumed');
+    return t('ann.author.youDirect');
   }
-  if(author.origin==='relayed')return `你·由 agent 转述${author.confirmation==='unconfirmed'?' (未确认)':''}`;
-  return '你';
+  if(author.origin==='relayed')return author.confirmation==='unconfirmed'?t('ann.author.youRelayedUnconfirmed'):t('ann.author.youRelayed');
+  return t('ann.author.you');
 }
 function highlight(name,ranges) { if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set(name,new Highlight(...ranges.filter(Boolean))); }
 function statusTone(st) {
@@ -137,37 +185,43 @@ function statusTone(st) {
 export function publishRefusal(error) {
   const code=error?.code?`${error.code}: `:'';
   const text=error?.message||String(error);
-  const lead=error?.code==='TIMEOUT'?'发布没有得到回应，无法知道这一批是否已经发布。请关闭对话框，重新载入页面查看当前状态。'
-    :error?.status===409?'这一批批注在你打开页面之后已被改动，没有发布。请关闭对话框、重新载入页面后再发布。'
-    :'发布没有成功。请核对下面服务器的说明，必要时关闭对话框、重新载入页面后再试。';
+  const lead=t(error?.code==='TIMEOUT'?'ann.publish.refusalTimeout':error?.status===409?'ann.publish.refusalStale':'ann.publish.refusalGeneric');
   return {lead,detail:`${code}${text}`};
 }
 export function publishDialog(actions, count, onPublish, onCancel) {
-  const dialog=h('dialog',{class:'panel batch-publish-dialog','aria-label':'发布批注'});
+  const dialog=h('dialog',{class:'panel batch-publish-dialog'});
+  bind(dialog,'aria-label',()=>t('ann.publish.dialogAria'));
   const error=h('p',{class:'annotation-error',role:'alert'});
   const texts=new Map();
   const radios=new Map();
+  const labelSpans=new Map();
+  const byKey=new Map(actions.map(a=>[a.key,a]));
   let busy=false;
+  let lastError=null; // {key} for a dialog-own message, or {refusal:error}
+  const renderError=()=>{
+    error.textContent='';
+    if(!lastError)return;
+    if(lastError.key)error.textContent=t(lastError.key);
+    else{const {lead,detail}=publishRefusal(lastError.refusal);error.append(lead,h('br'),h('span',{class:'small muted'},detail));}
+  };
   // The picked option is the checked radio; nothing else holds the choice.
   const picked=()=>actions.find(a=>radios.get(a.key)?.checked);
   const submit=h('button',{type:'button',class:'btn primary small',disabled:true,onclick:async()=>{
     if(busy)return;
     const action=picked();
-    if(!action){error.textContent='请选择一项：这一批批注要 agent 做什么。';return;}
+    if(!action){lastError={key:'ann.publish.chooseOne'};renderError();return;}
     const instruction=action.needsText?(texts.get(action.key).value||''):'';
-    if(action.needsText&&!instruction.trim()){error.textContent='这一项需要写一句指示。';return;}
-    error.textContent='';
+    if(action.needsText&&!instruction.trim()){lastError={key:'ann.publish.needsInstruction'};renderError();return;}
+    lastError=null;renderError();
     busy=true;refresh();
     try{
       await onPublish({action:action.key,...(action.needsText?{instruction}:{}),shownActions:actions.map(a=>({key:a.key,label:a.label,needsText:Boolean(a.needsText)}))});
     }catch(e){
-      const {lead,detail}=publishRefusal(e);
-      error.textContent='';
-      error.append(lead,h('br'),h('span',{class:'small muted'},detail));
+      lastError={refusal:e};renderError();
     }finally{
       busy=false;refresh();
     }
-  }},`发布 ${count} 条批注`);
+  }},t('ann.publish.submit',{count}));
   // The text box works only while its option is the checked one; its text
   // stays in the box when another option is checked.
   const refresh=()=>{
@@ -183,66 +237,99 @@ export function publishDialog(actions, count, onPublish, onCancel) {
     for(const [k,r] of radios)r.checked=k===key;
     refresh();
   };
+  const heading=h('h2',null,t('ann.publish.heading'));
+  const cancelBtn=h('button',{type:'button',class:'btn small',onclick:()=>onCancel?.()},t('ann.publish.cancel'));
+  let noOptionsNode=null;
+  let optionsNode=null;
   const options=actions.map(a=>{
     const radio=h('input',{type:'radio',name:'batch-action',value:a.key,'data-action':a.key,onchange:()=>check(a.key),onclick:()=>check(a.key)});
     radios.set(a.key,radio);
-    const row=h('label',{class:'field check batch-action-option'},radio,a.label);
+    const labelSpan=h('span',null,batchActionLabel(a));
+    labelSpans.set(a.key,labelSpan);
+    const row=h('label',{class:'field check batch-action-option'},radio,labelSpan);
     if(!a.needsText)return row;
-    const text=h('textarea',{'aria-label':a.label,'data-instruction':a.key,placeholder:'写下你的指示…',onfocus:()=>check(a.key),oninput:()=>check(a.key)});
+    const text=h('textarea',{'aria-label':batchActionLabel(a),'data-instruction':a.key,placeholder:t('ann.publish.instructionPlaceholder'),onfocus:()=>check(a.key),oninput:()=>check(a.key)});
     texts.set(a.key,text);
     return h('div',{class:'batch-action-text'},row,text);
   });
+  // Live language switch: rewrite only the dialog's own chrome/labels. Radio
+  // checkedness, textarea text and caret, the submit enablement and any shown
+  // refusal are all preserved (the refusal detail stays the server's words).
+  const refreshTexts=()=>{
+    dialog.setAttribute('aria-label',t('ann.publish.dialogAria'));
+    heading.textContent=t('ann.publish.heading');
+    cancelBtn.textContent=t('ann.publish.cancel');
+    submit.textContent=t('ann.publish.submit',{count});
+    if(noOptionsNode)noOptionsNode.textContent=t('ann.publish.noOptions');
+    if(optionsNode)optionsNode.setAttribute('aria-label',t('ann.publish.optionsAria'));
+    for(const [key,span] of labelSpans)span.textContent=batchActionLabel(byKey.get(key));
+    for(const [key,box] of texts){box.setAttribute('aria-label',batchActionLabel(byKey.get(key)));box.setAttribute('placeholder',t('ann.publish.instructionPlaceholder'));}
+    renderError();
+  };
+  const unsubscribe=onLangChange(refreshTexts);
   refresh();
+  if(!actions.length)noOptionsNode=h('p',{class:'muted'},t('ann.publish.noOptions'));
   dialog.append(
-    h('h2',null,'这一批批注要 agent 做什么？'),
-    actions.length?h('div',{class:'batch-action-options',role:'radiogroup'},options):h('p',{class:'muted'},'没有可选的选项，暂时不能发布。'),
+    heading,
+    actions.length?(optionsNode=h('div',{class:'batch-action-options',role:'radiogroup','aria-label':t('ann.publish.optionsAria')},options)):noOptionsNode,
     error,
     // The button that publishes comes first in the tab order; the style puts it on the right.
     h('div',{class:'actions'},
       submit,
-      h('button',{type:'button',class:'btn small',onclick:()=>onCancel?.()},'取消'),
+      cancelBtn,
     ),
   );
-  dialog.addEventListener('close',()=>{dialog.remove();onCancel?.();});
+  dialog.addEventListener('close',()=>{unsubscribe();dialog.remove();onCancel?.();});
   return dialog;
 }
 
 // What a published batch asks of the agent, as the page says it.
 export function batchState(batch) {
-  const action=batch.action?.label||batch.action?.key||'';
-  if(batch.state==='history')return '发布于选项对话框之前';
-  if(batch.state==='uninstructed')return '已发布，尚无指示：agent 会在终端问你要做什么';
-  if(batch.state==='notes')return '你的笔记';
-  if(batch.state==='open')return `已交给 agent：${action}${batch.instruction?`（${batch.instruction}）`:''}`;
+  const action=batchActionLabel(batch.action);
+  if(batch.state==='history')return t('ann.batchState.history');
+  if(batch.state==='uninstructed')return t('ann.batchState.uninstructed');
+  if(batch.state==='notes')return t('ann.batchState.notes');
+  if(batch.state==='open')return batch.instruction?t('ann.batchState.openWithInstruction',{action,instruction:batch.instruction}):t('ann.batchState.open',{action});
   if(batch.state==='delivered'){
-    if(batch.delivered)return `已交付：${batch.delivered.doc} v${batch.delivered.versionSeq}`;
-    return `已交付：${(batch.deliveredRecords||[]).join('、')}`;
+    if(batch.delivered)return t('ann.batchState.deliveredDoc',{doc:batch.delivered.doc,version:batch.delivered.versionSeq});
+    return t('ann.batchState.deliveredRecords',{records:(batch.deliveredRecords||[]).join(getLang()==='en'?', ':'、')});
   }
   return '';
 }
 
 export function batchList(batches, project) {
   const href=batch=>batch.delivered?`#/p/${encodeURIComponent(project||'')}/methodology/doc/${encodeURIComponent(batch.delivered.doc)}?v=${batch.delivered.versionSeq}`:null;
-  return h('ul',{class:'batch-list'},batches.map(batch=>h('li',{'data-batch':batch.batchId,'data-state':batch.state},
-    h('span',{class:'num'},batch.batchId),' ',
-    href(batch)?h('a',{href:href(batch)},batchState(batch)):h('span',null,batchState(batch)),
-    batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
-  )));
+  return h('ul',{class:'batch-list'},batches.map(batch=>{
+    const stateEl = href(batch) ? h('a',{href:href(batch)},batchState(batch)) : h('span',null,batchState(batch));
+    bind(stateEl,'text',()=>batchState(batch));
+    return h('li',{'data-batch':batch.batchId,'data-state':batch.state},
+      h('span',{class:'num'},batch.batchId),' ',
+      stateEl,
+      batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
+    );
+  }));
 }
 
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null) {
-  const panel=h('aside',{class:'annotation-panel','aria-label':'Annotations'}), composer=h('div',{class:'annotation-composer'}), floating=h('button',{type:'button',class:'btn annotation-trigger',onpointerdown:e=>e.preventDefault()},'批注');
+  const panel=h('aside',{class:'annotation-panel'}), composer=h('div',{class:'annotation-composer'}), floating=h('button',{type:'button',class:'btn annotation-trigger',onpointerdown:e=>e.preventDefault()});
+  bind(panel,'aria-label',()=>t('ann.composer.panelAria'));
+  let floatingKind='text';
+  const floatingKey=()=>floatingKind==='formula'?'ann.composer.triggerFormula':floatingKind==='table_cell'?'ann.composer.triggerCell':'ann.composer.trigger';
+  floating.textContent=t(floatingKey());
+  bind(floating,'text',()=>t(floatingKey()));
   setHidden(composer,true); setHidden(floating,true);
   let anchor=null, editing=null, dragging=false;
-  const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea',{'aria-label':'批注内容',placeholder:'输入批注内容…'});
+  const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea');
+  bind(input,'aria-label',()=>t('ann.composer.inputAria')); bind(input,'placeholder',()=>t('ann.composer.placeholder'));
   async function act(fn, okMsg=null) {
     try {
       error.textContent='';
       await fn();
       if (okMsg) onToast?.(okMsg);
     } catch(e) {
-      error.textContent=e.message || String(e);
-      onToast?.(e.message || String(e), {tone:'bad'});
+      const msg = formatError(e).message || e.message || String(e);
+      error.textContent=msg;
+      onToast?.(msg, {tone:'bad'});
       if (!composer.hidden) setHidden(composer,false);
     }
   }
@@ -253,9 +340,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     await write(editing?`annotations/${editing.id}`:`docs/${data.doc_id}/drafts`,{body:input.value,anchor,expectedSha256:data.sha256,...(editing?{expectedVersion:editing.version}:{})},editing?'PATCH':'POST');
     close();
     await reload();
-  }, editing?'批注草稿已更新':'已保存批注草稿');
+  }, editing?t('ann.composer.savedEdit'):t('ann.composer.savedNew'));
   input.addEventListener('keydown',e=>composerKey(e,save,close));
-  composer.append(h('h3',null,'添加批注草稿'),quotePreview,input,h('p',{class:'muted small'},'Enter 保存草稿 · Shift+Enter 换行 · Esc 取消'),h('div',{class:'actions'},h('button',{type:'button',class:'btn primary small',onclick:save},'保存草稿'),h('button',{type:'button',class:'btn small',onclick:close},'取消')),error);
+  composer.append(bindText(h('h3',null),'ann.composer.heading'),quotePreview,input,bindText(h('p',{class:'muted small'}),'ann.composer.hint'),h('div',{class:'actions'},bindText(h('button',{type:'button',class:'btn primary small',onclick:save}),'ann.composer.saveDraft'),bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),error);
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
@@ -283,7 +370,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   function locate(ann, feedbackEl=null) {
     const r=resolveAnchorRange(root,targetAnchor(ann));
     if(!r) {
-      if(feedbackEl) feedbackEl.textContent='未在当前渲染正文中找到原引文位置。';
+      if(feedbackEl) feedbackEl.textContent=t('ann.composer.locateNotFound');
       return false;
     }
     if(feedbackEl) feedbackEl.textContent='';
@@ -313,7 +400,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     if(!captured?.exact.trim()) { if(!editing) anchor=null; return; }
     let rect=[...r.getClientRects()].find(r=>r.width&&r.height); if(!rect) return;
     anchor=captured;
-    floating.textContent=captured.targetKind==='formula'?'批注公式':captured.targetKind==='table_cell'?'批注单元格':'批注';
+    floatingKind=captured.targetKind; floating.textContent=t(floatingKey());
     let left=Math.max(8,rect.left),right=Math.min(innerWidth-8,rect.right),top=Math.max(8,rect.top),bottom=Math.min(innerHeight-8,rect.bottom);
     for(let el=r.startContainer.parentElement;el&&el!==document.body;el=el.parentElement) { const style=getComputedStyle(el); if(/auto|scroll|hidden/.test(style.overflow+style.overflowX+style.overflowY)) { const b=el.getBoundingClientRect(); left=Math.max(left,b.left);right=Math.min(right,b.right);top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom); } }
     if(right<=left||bottom<=top)return;
@@ -365,11 +452,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   if (!readonly) {
     panel.append(h('div', {class: drafts.length ? 'annotation-queue has-drafts' : 'annotation-queue'},
       h('div', {class:'annotation-queue-head'},
-        h('h3', null, `草稿中：${drafts.length} 条批注`),
-        h('span', {class:'muted small num'}, `${openCount}/${annotations.length} 未闭环${archivedCount ? ` · ${archivedCount} 条已归档（只读）` : ''}`),
+        bindText(h('h3', null),'ann.queue.draftsHeading',{count:drafts.length}),
+        bindText(h('span', {class:'muted small num'}),()=>t('ann.queue.openLine',{open:openCount,total:annotations.length})+(archivedCount?t('ann.queue.archivedSuffix',{count:archivedCount}):'')),
       ),
       drafts.length
-        ? h('button', {
+        ? bindText(h('button', {
             type:'button',
             class:'btn primary small',
             onclick: () => {
@@ -377,19 +464,19 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
               const dialog=publishDialog(data.batchActions||[], drafts.length, async choice => {
                 await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version, ...choice});
                 shut();
-                onToast?.(`已发布 ${drafts.length} 条批注`);
+                onToast?.(t('ann.queue.publishedToast',{count:drafts.length}));
                 await reload();
               }, shut);
               document.body.append(dialog);
               dialog.showModal?.();
             },
-          }, `文档批注完成（发布 ${drafts.length} 条批注）`)
-        : h('p', {class:'muted small'}, '划选正文或公式，或双击公式、单元格添加草稿。'),
+          }, ''),'ann.queue.publishButton',{count:drafts.length})
+        : bindText(h('p', {class:'muted small'}),'ann.queue.hint'),
     ));
   }
   if ((data.batches || []).length) {
     panel.append(h('div', {class:'batch-states'},
-      h('h3', null, '已发布的批注批次'),
+      bindText(h('h3', null),'ann.queue.publishedHeading'),
       batchList(data.batches, data.project_id),
     ));
   }
@@ -397,10 +484,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   let activeFilter = 'all';
   const cardEntries = [];
   const filterDefs = [
-    ['all', `全部 ${annotations.length}`],
-    ['open', `未闭环 ${openCount}`],
-    ['draft', `草稿 ${drafts.length}`],
-    ['direct', `直接编辑 ${directCount}`],
+    ['all', () => t('ann.filter.all',{count:annotations.length})],
+    ['open', () => t('ann.filter.open',{count:openCount})],
+    ['draft', () => t('ann.filter.draft',{count:drafts.length})],
+    ['direct', () => t('ann.filter.direct',{count:directCount})],
   ];
   const filterButtons = new Map();
   const applyFilter = next => {
@@ -415,24 +502,26 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
   };
   if (annotations.length) {
-    const seg = h('div', {class:'segmented annotation-filters', role:'group', 'aria-label':'Filter annotations'},
+    const seg = h('div', {class:'segmented annotation-filters', role:'group'},
       filterDefs.map(([key, label]) => {
         const btn = h('button', {
           type:'button',
           'aria-pressed': String(key === activeFilter),
           onclick: () => applyFilter(key),
-        }, label);
+        }, label());
+        bind(btn,'text',label);
         filterButtons.set(key, btn);
         return btn;
       }),
     );
+    bind(seg,'aria-label',()=>t('ann.filter.groupAria'));
     panel.append(seg);
   }
 
   if (!annotations.length) {
     panel.append(emptyState(
-      readonly ? '此版本没有批注。' : '划选正文或公式，或双击公式、单元格添加批注草稿。',
-      readonly ? '历史版本为只读快照。' : '完成后点击「文档批注完成」统一发布。',
+      locSpan(readonly ? 'ann.empty.readonly' : 'ann.empty.editable'),
+      locSpan(readonly ? 'ann.empty.readonlyHint' : 'ann.empty.editableHint'),
     ));
   }
 
@@ -455,13 +544,15 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     card.addEventListener('pointerleave', () => highlight('expnote-ann-pulse', []));
 
+    const authorChip = chip(authorLabel(ann));
+    if (authorChip) bind(authorChip,'text',()=>authorLabel(ann));
     const head = h('div', {class:'annotation-card-head'},
       h('h3', {class:'num'}, `${i+1}. ${ann.id}`),
-      chip(authorLabel(ann)),
-      chip(ann.kind),
-      chip(ann.status, statusTone(ann.status)),
-      chip(ann.visibility, ann.visibility==='draft'?'info':'muted'),
-      ann.archived ? chip('archived · 已归档（只读）', 'muted') : null,
+      authorChip,
+      boundChip('ann.kind', ann.kind),
+      boundChip('ann.status', ann.status, statusTone(ann.status)),
+      boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
+      ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null,
     );
     card.append(head);
     if (ann.anchor?.exact) card.append(h('blockquote', null, ann.anchor.exact));
@@ -469,45 +560,47 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
     if (ann.kind === 'edit_suggestion' && (ann.edit || ann.edit_json)) {
       const edit = ann.edit || (typeof ann.edit_json === 'string' ? JSON.parse(ann.edit_json) : ann.edit_json);
-      card.append(h('div', {class:'annotation-edit-diff', 'aria-label':'编辑建议：修改前后'},
-        h('div', {class:'annotation-edit-side'}, h('strong', null, '修改前'), h('del', {class:'annotation-edit-before'}, edit.before || '')),
-        h('div', {class:'annotation-edit-side'}, h('strong', null, '修改后'), h('ins', {class:'annotation-edit-after'}, edit.after || ''))));
+      const editDiff = h('div', {class:'annotation-edit-diff'},
+        h('div', {class:'annotation-edit-side'}, bindText(h('strong', null),'ann.editDiff.before'), h('del', {class:'annotation-edit-before'}, edit.before || '')),
+        h('div', {class:'annotation-edit-side'}, bindText(h('strong', null),'ann.editDiff.after'), h('ins', {class:'annotation-edit-after'}, edit.after || '')));
+      bind(editDiff,'aria-label',()=>t('ann.editDiff.aria'));
+      card.append(editDiff);
     }
 
     const actions = h('div', {class:'annotation-card-actions'},
-      h('button', {type:'button', class:'btn small', onclick: () => locate(ann, locateNote)}, '定位'),
+      bindText(h('button', {type:'button', class:'btn small', onclick: () => locate(ann, locateNote)}),'ann.card.locate'),
     );
     if (ann.origin === 'external_edit' && ann.status !== 'dismissed' && !ann.archived) {
-      actions.append(h('button', {
+      actions.append(bindText(h('button', {
         type:'button',
         class:'btn small',
         onclick: () => act(async () => {
           await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:'dismissed'});
           await reload();
-        }, '已标记为非本人编辑'),
-      }, '不是我的'));
+        }, t('ann.card.notMineToast')),
+      }, ''),'ann.card.notMine'));
       if (ann.attribution === 'assumed' && ann.user_attributed !== 'mine') {
-        actions.append(h('button', {
+        actions.append(bindText(h('button', {
           type:'button',
           class:'btn small',
           onclick: () => act(async () => {
             await write(`annotations/${ann.id}/attribute`, {mine:true});
             await reload();
-          }, '已标记为本人编辑'),
-        }, '是我的'));
+          }, t('ann.card.mineToast')),
+        }, ''),'ann.card.mine'));
       }
     }
     if (!readonly && ann.visibility === 'draft') {
       actions.append(
-        h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}, '编辑'),
-        h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
+        bindText(h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}),'ann.card.edit'),
+        bindText(h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
           await write(`annotations/${ann.id}`, {expectedVersion:ann.version}, 'DELETE');
           await reload();
-        }, '已删除批注草稿')}, '删除'),
+        }, t('ann.card.deleteToast'))}),'ann.card.delete'),
       );
     }
     if (ann.decision_number) {
-      actions.append(h('a', {class:'chip', href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`}, `Decision #${ann.decision_number}`));
+      actions.append(bindText(h('a', {class:'chip', href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`}),'ann.card.decisionLink',{number:ann.decision_number}));
     }
 
     if (ann.visibility === 'published' && ann.archived) {
@@ -516,38 +609,45 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       if (replies.length) {
         const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
         const docs = data.topic_docs || [data];
-        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, h('strong', null, authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs)))));
+        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs)))));
       }
     } else if (ann.visibility === 'published') {
       const statusSel = h('select', {
         class:'annotation-status-select',
-        'aria-label':'Status',
         onchange: e => act(async () => {
           await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:e.target.value});
           await reload();
-        }, `状态已更新为 ${e.target.value}`),
-      }, ['open','needs_research','answered','settled','dismissed'].map(s => h('option', {value:s, selected:ann.status===s}, s)));
+        }, t('ann.status.updatedToast',{status:enumLabel('ann.status', e.target.value)})),
+      }, ['open','needs_research','answered','settled','dismissed'].map(s => {
+        const opt = h('option', {value:s, selected:ann.status===s}, enumLabel('ann.status', s));
+        bind(opt,'text',()=>enumLabel('ann.status', s));
+        return opt;
+      }));
+      bind(statusSel,'aria-label',()=>t('ann.status.aria'));
 
       const decideBtn = h('button', {
         type:'button',
         class:'btn small ghost',
         onclick: () => {
-          const dialog=h('dialog',{class:'panel annotation-decision-dialog'}),title=h('input',{'aria-label':'Decision title',placeholder:'裁定标题…'}),decided=h('textarea',{'aria-label':'Decided'}),confirm=h('input',{type:'checkbox'});
+          const dialog=h('dialog',{class:'panel annotation-decision-dialog'}),title=h('input'),decided=h('textarea'),confirm=h('input',{type:'checkbox'});
+          bind(title,'aria-label',()=>t('ann.decide.titleAria')); bind(title,'placeholder',()=>t('ann.decide.titlePlaceholder'));
+          bind(decided,'aria-label',()=>t('ann.decide.decidedAria'));
           decided.value=ann.body;
           dialog.append(
-            h('h2',null,'转为 Decision'),
-            h('label',{class:'field'},h('span',null,'标题'),title),
-            h('label',{class:'field'},h('span',null,'裁定内容'),decided),
-            h('label',{class:'field check'},confirm,'确认 Decision'),
+            bindText(h('h2',null),'ann.decide.heading'),
+            h('label',{class:'field'},bindText(h('span',null),'ann.decide.titleLabel'),title),
+            h('label',{class:'field'},bindText(h('span',null),'ann.decide.decidedLabel'),decided),
+            h('label',{class:'field check'},confirm,bindText(h('span',null),'ann.decide.confirmLabel')),
             h('div',{class:'actions'},
-              h('button',{type:'button',class:'btn primary small',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/decide`,{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();},'已转为 Decision')},'保存'),
-              h('button',{type:'button',class:'btn small',onclick:()=>{dialog.close();dialog.remove();}},'取消'),
+              bindText(h('button',{type:'button',class:'btn primary small',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/decide`,{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();},t('ann.decide.toast'))}),'ann.decide.save'),
+              bindText(h('button',{type:'button',class:'btn small',onclick:()=>{dialog.close();dialog.remove();}}),'ann.decide.cancel'),
             ),
           );
           document.body.append(dialog);
           dialog.showModal();
         },
-      }, '转为 Decision');
+      }, '');
+      bind(decideBtn,'text',()=>t('ann.decide.button'));
 
       actions.append(statusSel, decideBtn);
       card.append(actions, locateNote);
@@ -556,13 +656,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       if (replies.length) {
         const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
         const docs = data.topic_docs || [data];
-        const renderReply = r => h('li', null, h('strong', null, authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs));
+        const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs));
         if (replies.length > 2) {
           const earlier = replies.slice(0, -2);
           const recent = replies.slice(-2);
           card.append(
             h('details', {class:'annotation-replies-earlier'},
-              h('summary', {class:'muted small'}, `展开更早的 ${earlier.length} 条回复`),
+              bindText(h('summary', {class:'muted small'}),'ann.reply.earlier',{count:earlier.length}),
               h('ul', {class:'annotation-replies'}, earlier.map(renderReply)),
             ),
             h('ul', {class:'annotation-replies'}, recent.map(renderReply)),
@@ -572,18 +672,17 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         }
       }
 
-      const reply = h('textarea', {
-        'aria-label': ann.kind === 'agent_question' ? '回答 Agent 问题' : 'Reply',
-        placeholder: ann.kind === 'agent_question' ? '输入回答内容…' : '添加回复…',
-      });
+      const reply = h('textarea');
+      bind(reply,'aria-label',()=>t(ann.kind === 'agent_question' ? 'ann.reply.questionAria' : 'ann.reply.generalAria'));
+      bind(reply,'placeholder',()=>t(ann.kind === 'agent_question' ? 'ann.reply.questionPlaceholder' : 'ann.reply.generalPlaceholder'));
       const replyFold = h('details', {
         class:'annotation-reply-fold',
         open: ann.kind === 'agent_question' && ann.status === 'open' ? true : null,
       },
-      h('summary', null, ann.kind === 'agent_question' ? '回答 Agent 问题' : '回复'),
+      bindText(h('summary', null), ann.kind === 'agent_question' ? 'ann.reply.questionSummary' : 'ann.reply.generalSummary'),
       h('div', {class:'annotation-reply-box'},
         reply,
-        h('button', {
+        bindText(h('button', {
           type:'button',
           class:'btn primary small',
           onclick: () => act(async () => {
@@ -593,8 +692,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
               ...(ann.kind === 'agent_question' ? {status:'answered'} : {}),
             });
             await reload();
-          }, '已发送回复'),
-        }, 'Reply'),
+          }, t('ann.reply.toast')),
+        }, ''),'ann.reply.button'),
       ));
       card.append(replyFold);
     } else {

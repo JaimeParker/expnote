@@ -38,6 +38,9 @@ const routes = [
   ["bad-route", "#/nonsense"],
 ];
 
+// Simulate the static demo export, which rewrites the Runs link href; the
+// shell must preserve that base (only appending ?lang=) instead of "/".
+if (dom.ids.runsLink) dom.ids.runsLink.setAttribute("href", "../runs/index.html");
 await import("/research/research.js");
 const main = dom.ids.main;
 const settle = async () => {
@@ -603,6 +606,59 @@ if (appearance) {
   check("restoring defaults is a preview", layout() === "default" && (await current()).home_layout === "single-column");
   buttonLike(appearance, "Cancel").dispatch("click");
   check("Cancel returns to the saved layout", layout() === "single-column");
+}
+
+// ---- live language switching: presentation-only, updated in place ---------------------------------
+{
+  await go(`#/p/${enc(project)}`);
+  await afterFetch();
+  const langSwitch = dom.ids.langSwitch;
+  const navLabels = () => dom.ids.topnav.byTag("a").map((a) => a.textContent);
+  const switchTo = (value) => {
+    langSwitch.value = value;
+    langSwitch.dispatch("change");
+  };
+  check("lang switcher offers the three fixed labels",
+    langSwitch.byTag("option").map((o) => `${o.getAttribute("value")}=${o.textContent}`).join(",") === "en=English,zh=简体中文,mixed=中英混杂 · Mixed",
+    langSwitch.byTag("option").map((o) => o.textContent).join(","));
+  const problemsBefore = problems.length;
+  switchTo("en");
+  check("live switch to en updates html lang, switcher and nav in place",
+    dom.root.getAttribute("lang") === "en" && langSwitch.value === "en" && navLabels()[0] === "Overview" && navLabels().includes("Decisions"),
+    `${dom.root.getAttribute("lang")} ${langSwitch.value} ${navLabels().join(",")}`);
+  check("the Runs link carries the explicit lang", (dom.ids.runsLink.getAttribute("href") || "").includes("lang=en"), dom.ids.runsLink.getAttribute("href"));
+  switchTo("zh");
+  check("live switch to zh updates html lang, nav and settings in place",
+    dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh" && navLabels()[0] === "总览" && navLabels().includes("决策") && dom.ids.settingsButton.textContent === "设置",
+    `${dom.root.getAttribute("lang")} ${navLabels().join(",")} ${dom.ids.settingsButton.textContent}`);
+  switchTo("mixed");
+  check("live switch back to mixed restores the overlay labels",
+    dom.root.getAttribute("lang") === "en" && langSwitch.value === "mixed" && navLabels()[0] === "Overview" && dom.ids.settingsButton.textContent === "Settings",
+    `${dom.root.getAttribute("lang")} ${navLabels().join(",")}`);
+  // Full live switch: the page body (and document.title) re-render in the new
+  // language without losing the templated Runs-link base.
+  await go(`#/p/${enc(project)}/decisions`);
+  await afterFetch();
+  switchTo("en");
+  await afterFetch();
+  check("live switch updates the page body and title in en",
+    main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("Decision") && document.title.includes("Decision"),
+    `${main.byTag("h1")[0] && main.byTag("h1")[0].textContent} :: ${document.title}`);
+  switchTo("zh");
+  await afterFetch();
+  for (let i = 0; i < 200 && !(main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策")); i++) await new Promise((r) => setTimeout(r, 10));
+  check("live switch updates the page body and title in zh",
+    main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策") && document.title.includes("决策"),
+    `${main.byTag("h1")[0] && main.byTag("h1")[0].textContent} :: ${document.title}`);
+  check("live switch preserves the Runs link base across languages",
+    (dom.ids.runsLink.getAttribute("href") || "").startsWith("../runs/index.html?"),
+    dom.ids.runsLink.getAttribute("href"));
+  switchTo("mixed");
+  await afterFetch();
+  check("live switch preserves the Runs link base back in mixed",
+    (dom.ids.runsLink.getAttribute("href") || "").startsWith("../runs/index.html?"),
+    dom.ids.runsLink.getAttribute("href"));
+  check("live switching raised no uncaught errors", problems.length === problemsBefore, problems.slice(problemsBefore).join(" | "));
 }
 
 for (const c of checks.filter((c) => !c.ok)) problems.push(`check failed: ${c.name} ${c.detail}`);

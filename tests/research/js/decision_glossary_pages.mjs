@@ -147,3 +147,33 @@ const skipped=new Element_('div');skipped.setAttribute('data-annotate-skip','');
 prose.append(para,skipped);
 assert.equal(readDocumentText(prose).text,'Body text\n');
 console.log('decision rows, document cards and glossary panel passed');
+
+// ---- i18n: a mounted topic page relocalizes in place; typed answers/terms survive ----
+{
+  const i18n = await import('/research/i18n-research.js');
+  const liveNode = await page(topic);
+  document.body.append(liveNode);
+  const liveUndecided = liveNode.byClass('discuss-undecided-panel')[0];
+  assert.ok(liveUndecided);
+  assert.match(liveUndecided.textContent, /Undecided · 待你决定/);
+  const liveCard = liveUndecided.query(e => e.getAttribute('data-decision') === expect.unlinked)[0]
+    .byClass('discuss-decision')[0];
+  const answer = liveCard.byTag('textarea')[0];
+  answer.value = 'typed answer in progress';
+  const liveGlossary = liveNode.byClass('discuss-glossary-panel')[0];
+  const termInput = liveGlossary.query(e => e.getAttribute('data-term') === expect.proposed && e.tagName === 'ARTICLE')[0].byTag('input')[0];
+  termInput.value = 'edited term in progress';
+  i18n.setLang('en');
+  assert.ok(liveNode.isConnected);
+  assert.match(liveUndecided.textContent, /^Undecided/);
+  assert.equal(answer.value, 'typed answer in progress', 'decision textarea survives switch');
+  assert.equal(answer.getAttribute('placeholder'), 'Answer freely (may be sent with an option); ask back first if you need clarity…');
+  assert.equal(termInput.value, 'edited term in progress', 'glossary edit survives switch');
+  i18n.setLang('zh');
+  assert.equal(answer.value, 'typed answer in progress');
+  assert.equal(termInput.value, 'edited term in progress');
+  assert.match(liveGlossary.textContent, /术语表/);
+  i18n.setLang('mixed');
+  assert.equal(answer.value, 'typed answer in progress');
+  console.log('decision/glossary live language switching preserves drafts passed');
+}

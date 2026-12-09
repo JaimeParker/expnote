@@ -10,7 +10,15 @@ expnote web                      # http://127.0.0.1:8765/research/
 expnote web --demo               # the built-in synthetic sample
 ```
 
-All page text is Chinese with English terms in parentheses. Writes are previewed
+The Web UI offers three selectable language modes — **English**, **简体中文** and
+**中英混杂 · Mixed** — in the language switcher in the toolbar, on both the Run
+Registry (`/`) and the Research Web UI (`/research/`). The mode follows the
+`?lang=en|zh|mixed` URL parameter when present, is otherwise remembered across
+the two apps, and defaults to **中英混杂 · Mixed**, which preserves the original
+mixed English/Chinese copy. Switching language updates the mounted page in
+place without reloading or losing open forms and drafts; standard terms and
+ids (for example `PLAN`, `EV`, `RES`, `MOC`, `SQLite`, `Plotly`) stay
+untranslated in every mode. Writes are previewed
 by the page and settle when you click; the CLI equivalents live in
 {doc}`agent-protocol`.
 

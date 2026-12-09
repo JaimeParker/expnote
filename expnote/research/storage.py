@@ -491,6 +491,14 @@ def _plan(context, targets, *, include_assets: bool):
         "missingImages": sorted(inv.images.missing),
         "conflicts": sorted(set(inv.conflicts)),
     }
+    if manifest["conflicts"]:
+        # Additive Web UI metadata; the string list itself is unchanged.
+        manifest["ui"] = {
+            "message": {
+                "key": "core.diag.storage.conflicts",
+                "params": {"count": len(manifest["conflicts"])},
+            }
+        }
     tracked = {
         "createdImages": created,
         "archivedImages": archived,

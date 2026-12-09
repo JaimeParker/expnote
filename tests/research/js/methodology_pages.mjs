@@ -78,7 +78,7 @@ async function fresh(payload=P.page,{fail}={}){
     },
   };
   const view=await PAGES.methodology(ctx);
-  assert.equal(view.title,'Methodology');
+  assert.ok(['Methodology','方法论'].includes(view.title),`page title ${view.title}`);
   return view.node;
 }
 const page=P.page.data;
@@ -466,4 +466,88 @@ const srcCtx={project:'mockid',arg:`source/${P.source.data.ref}`,params:new URLS
 const src=(await PAGES.methodology(srcCtx)).node;
 safe(src);
 assert.ok(src.byClass('m-source-prose')[0].innerHTML.includes('Invented.'));
+
+// ---- i18n: golden mixed catalog, localized rendering, byte-identical acts, live switching
+const i18n = await import('/research/i18n-research.js');
+const golden = JSON.parse(readFileSync(new URL('./i18n-methodology.golden.json', import.meta.url), 'utf8'));
+const methMixed = i18n._inspect().domainKeys.methodology.mixed;
+const sortedMixed = {};
+for (const k of Object.keys(methMixed).sort()) sortedMixed[k] = methMixed[k];
+assert.deepEqual(sortedMixed, golden, 'mixed catalog locks the exact pre-i18n literals');
+assert.equal(i18n.getLang(), 'mixed', 'default mode is mixed');
+
+async function actBodiesIn(lang) {
+  i18n.setLang(lang);
+  const posts = [];
+  node = await fresh();
+  button(card(ids.merge), 'approve').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
+  button(decision(ids.open), 'answer', 'b').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
+  // A typed sentence rides along verbatim in every language.
+  decision(ids.open).byClass('m-words-field')[0].byTag('textarea')[0].value = 'Typed in this language.';
+  button(decision(ids.open), 'answer', 'a').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
+  button(byAttr(node, 'data-agreement', ids.agreement)[0], 'approve').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
+  button(byAttr(node, 'data-term', ids.term)[0], 'agree').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
+  const review2 = decision(ids.review);
+  button(review2, 'keep').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  return {posts, node};
+}
+const mixedActs = await actBodiesIn('mixed');
+const english = await actBodiesIn('en');
+node = english.node;
+// English rendering: pure English headings, buttons and chips.
+assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, 'Rulings');
+assert.equal(node.byClass('m-decisions-panel')[0].byTag('h2')[0].textContent, 'Decisions');
+assert.equal(node.byClass('m-queue-panel')[0].byTag('h2')[0].textContent, 'Your queue');
+assert.deepEqual(node.byClass('m-ruling-set').map((s) => s.byTag('h3')[0].textContent), ['a · Subject', 'b · Constraints', 'c · Main line', 'd · Evaluation']);
+assert.equal(button(card(ids.merge), 'approve').textContent, 'Approve');
+assert.equal(button(card(ids.merge), 'reject').textContent, 'Reject');
+assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, 'Write a sentence before choosing');
+assert.equal(node.byClass('m-map-link')[0].textContent, 'Methodology map · generated mind map');
+const zhActs = await actBodiesIn('zh');
+node = zhActs.node;
+assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, '裁定');
+assert.equal(node.byClass('m-decisions-panel')[0].byTag('h2')[0].textContent, '决策');
+assert.equal(node.byClass('m-queue-panel')[0].byTag('h2')[0].textContent, '待你处理');
+assert.equal(button(card(ids.merge), 'approve').textContent, '批准');
+assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, '写一句再选');
+assert.deepEqual(english.posts, mixedActs.posts, 'en acts send exactly what mixed sends');
+assert.deepEqual(zhActs.posts, mixedActs.posts, 'zh acts send exactly what mixed sends');
+assert.equal(JSON.stringify(english.posts), JSON.stringify(zhActs.posts), 'POST bodies are byte-identical across en/zh/mixed');
+
+// Live switching in place: typed text and the mounted page survive a language change.
+i18n.setLang('en');
+node = await fresh();
+document.body.appendChild(node);
+const typedArea = decision(ids.open).byClass('m-words-field')[0].byTag('textarea')[0];
+typedArea.value = 'Keep this sentence.';
+const rulingArea = card(ids.draft).byClass('m-words-field')[0].byTag('textarea')[0];
+rulingArea.value = 'And this one.';
+assert.equal(typedArea.getAttribute('placeholder'), 'Optional: write a sentence to record with this action (saved verbatim)');
+i18n.setLang('zh');
+assert.equal(typedArea.value, 'Keep this sentence.', 'typed words field survives en -> zh');
+assert.equal(rulingArea.value, 'And this one.', 'ruling words field survives en -> zh');
+assert.equal(typedArea.getAttribute('placeholder'), '可选：写一句话，与这次操作一起记下（原样保存）');
+assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, '裁定', 'heading updates in place');
+assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, '写一句再选');
+i18n.setLang('mixed');
+assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, 'Rulings · 裁定');
+assert.equal(typedArea.value, 'Keep this sentence.');
+node.remove();
 console.log('ok');

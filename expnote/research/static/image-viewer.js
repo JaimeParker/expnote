@@ -1,3 +1,4 @@
+import { bind, t } from "/research/i18n-research.js";
 import { h, icon } from "/research/ui.js";
 
 const localImage = (image) => image?.getAttribute("src")?.startsWith("/api/research/");
@@ -54,21 +55,29 @@ const lastName = (value) => value.split("/").pop();
 function figureOf(image) {
   return {
     src: image.getAttribute("src"),
-    alt: image.alt || "Research figure",
+    alt: image.alt || t("core.image.researchFigure"),
     name: image.closest("figure")?.querySelector("figcaption")?.textContent.trim()
-      || lastName(image.alt || "Research figure"),
+      || lastName(image.alt || t("core.image.researchFigure")),
   };
 }
 
-function button(label, text, action, glyph = null) {
-  return h("button", { type: "button", class: "btn small", "aria-label": label, title: label, onclick: action },
+function button(label, text, action, glyph = null, key = null) {
+  const btn = h("button", { type: "button", class: "btn small", "aria-label": label, title: label, onclick: action },
     glyph ? icon(glyph) : text);
+  if (key) {
+    bind(btn, "aria-label", (api) => api.t(key));
+    bind(btn, "title", (api) => api.t(key));
+  }
+  return btn;
 }
 
 // A shared canvas for the inline reader and the standalone image dialog.
 function imageCanvas() {
   const message = h("p", { class: "image-status", role: "status" });
-  const node = h("div", { class: "image-canvas", tabindex: "0", role: "group", "aria-label": "Image canvas" }, message);
+  let messageKey = null;
+  bind(message, "text", (api) => messageKey ? api.t(messageKey) : "");
+  const node = h("div", { class: "image-canvas", tabindex: "0", role: "group", "aria-label": t("core.image.canvasAria") }, message);
+  bind(node, "aria-label", (api) => api.t("core.image.canvasAria"));
   let image, drag;
   let scale = 1;
   let width = 0, height = 0;
@@ -140,22 +149,27 @@ function imageCanvas() {
   observer?.observe(node);
   return {
     node,
-    controls: [
-      button("Zoom out (−)", "−", () => zoom(0.8)),
-      button("Fit image (0)", "Fit", fit),
-      button("Zoom in (+)", "+", () => zoom(1.25)),
-    ],
+    controls: (() => {
+      const fitButton = button(t("core.image.fitAria"), t("core.image.fit"), fit, null, "core.image.fitAria");
+      bind(fitButton, "text", (api) => api.t("core.image.fit"));
+      return [
+        button(t("core.image.zoomOut"), "−", () => zoom(0.8), null, "core.image.zoomOut"),
+        fitButton,
+        button(t("core.image.zoomIn"), "+", () => zoom(1.25), null, "core.image.zoomIn"),
+      ];
+    })(),
     show(figure) {
       image?.remove();
       const next = h("img", { alt: figure.alt, draggable: "false", hidden: true });
       image = next;
       width = height = 0;
-      message.textContent = "Loading image…";
+      messageKey = "core.image.loading";
+      message.textContent = t(messageKey);
       message.hidden = false;
       fit();
       next.addEventListener("load", () => { if (image === next) draw(); }, { once: true });
       next.addEventListener("error", () => {
-        if (image === next) message.textContent = "Image unavailable";
+        if (image === next) { messageKey = "core.image.unavailable"; message.textContent = t(messageKey); }
       }, { once: true });
       node.append(next);
       next.src = figure.src;
@@ -167,9 +181,10 @@ function imageCanvas() {
 function splitter(layout) {
   const node = h("div", {
     class: "review-divider", role: "separator", tabindex: "0",
-    "aria-label": "Image pane width", "aria-orientation": "vertical",
+    "aria-label": t("core.image.paneWidth"), "aria-orientation": "vertical",
     "aria-valuemin": "35", "aria-valuemax": "65", "aria-valuenow": "50",
   });
+  bind(node, "aria-label", (api) => api.t("core.image.paneWidth"));
   let share = 50;
   function setShare(next) {
     share = clamp(Math.round(next), 35, 65);
@@ -227,24 +242,26 @@ function openReview(root, original, dismiss) {
   const figures = [...entries.values()];
   const canvas = imageCanvas();
   let current = -1;
-  const previous = button("Previous figure", "‹", () => select(current - 1));
-  const next = button("Next figure", "›", () => select(current + 1));
+  const previous = button(t("core.image.prevFigure"), "‹", () => select(current - 1), null, "core.image.prevFigure");
+  const next = button(t("core.image.nextFigure"), "›", () => select(current + 1), null, "core.image.nextFigure");
   const options = figures.map((figure, i) => h("option", { value: String(i) }, `${i + 1} / ${figures.length} · ${figure.name}`));
   const picker = h("select", {
-    "aria-label": "Figures on this page", onchange: () => select(Number(picker.value)),
+    "aria-label": t("core.image.figuresOnPage"), onchange: () => select(Number(picker.value)),
   }, options);
-  const close = button("Close image (Esc)", null, () => dismiss(), "close");
+  bind(picker, "aria-label", (api) => api.t("core.image.figuresOnPage"));
+  const close = button(t("core.image.closeEsc"), null, () => dismiss(), "close", "core.image.closeEsc");
   const divider = splitter(layout);
   const shortcut = shortcuts.get(root);
   const action = shortcut?.target
     ? button(shortcut.label, shortcut.label, () => jumpTo(reading, shortcut.target))
     : shortcut?.href ? h("a", { class: "btn small", href: shortcut.href }, shortcut.label) : null;
   action?.classList.add("review-shortcut");
-  const dock = h("aside", { class: "review-dock", "aria-label": "Figure viewer" },
+  const dock = h("aside", { class: "review-dock", "aria-label": t("core.image.figureViewer") },
     h("div", { class: "review-toolbar" },
       h("div", { class: "review-figure-nav" }, figures.length > 1 ? previous : null, picker, figures.length > 1 ? next : null, close),
       h("div", { class: "review-zoom" }, canvas.controls, action)),
     canvas.node);
+  bind(dock, "aria-label", (api) => api.t("core.image.figureViewer"));
   let trigger = null;
 
   function select(index) {
@@ -267,7 +284,8 @@ function openReview(root, original, dismiss) {
   layout.setAttribute("data-open", "");
   reading.setAttribute("tabindex", "0");
   reading.setAttribute("role", "region");
-  reading.setAttribute("aria-label", "Document");
+  reading.setAttribute("aria-label", t("core.image.document"));
+  bind(reading, "aria-label", (api) => api.t("core.image.document"));
   layout.scrollIntoView({ block: "start", inline: "nearest" });
   reading.scrollTop += original.getBoundingClientRect().top - reading.getBoundingClientRect().top - 12;
   show(original);
@@ -294,8 +312,9 @@ function openImage(original) {
   const figure = figureOf(original);
   const canvas = imageCanvas();
   const dialog = h("dialog", { class: "image-viewer", "aria-label": figure.alt });
-  dialog.append(h("div", { class: "image-viewer-tools" },
-    canvas.controls, button("Close image (Esc)", "Close", () => dialog.close())), canvas.node);
+  const closeButton = button(t("core.image.closeEsc"), t("core.image.close"), () => dialog.close(), null, "core.image.closeEsc");
+  bind(closeButton, "text", (api) => api.t("core.image.close"));
+  dialog.append(h("div", { class: "image-viewer-tools" }, canvas.controls, closeButton), canvas.node);
   dialog.addEventListener("close", () => {
     canvas.close();
     dialog.remove();

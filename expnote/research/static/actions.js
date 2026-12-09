@@ -1,6 +1,7 @@
 // The GUI write actions: approve/reject a proposed decision, close a plan, adopt a draft as a plan, close a deviation, save EV labels, review a result, add, tick and drop TODOs.
 // Every change is previewed first (the server's dry-run diff) and applied only from an explicit click.
 // Text from the vault or the user only ever goes through text nodes here.
+import { bind, formatError, formatUiText, parts, t as tt } from "/research/i18n-research.js";
 import { nav } from "/research/nav.js";
 import { append, clear, copyButton, h, icon, readingTable, skeleton } from "/research/ui.js";
 
@@ -33,12 +34,13 @@ function dismiss(node) {
 
 // A short confirmation. `journal` is the pre-image path the audit trail points at.
 export function toast(message, { journal = null, tone = "ok", action = null } = {}) {
-  const close = h("button", { type: "button", class: "btn small ghost", "aria-label": "Dismiss", onclick: () => dismiss(node) }, icon("close"));
+  const close = h("button", { type: "button", class: "btn small ghost", "aria-label": tt("core.actions.dismiss"), onclick: () => dismiss(node) }, icon("close"));
+  bind(close, "aria-label", (api) => api.t("core.actions.dismiss"));
   const node = h(
     "div",
     { class: "toast", "data-tone": tone, role: tone === "bad" ? "alert" : null },
     h("div", { class: "toast-msg" }, icon(tone === "bad" ? "alert" : "check"), h("span", null, message), close),
-    journal ? h("div", { class: "toast-audit" }, h("span", { class: "muted small" }, "Audit trail "), h("code", null, journal), copyButton(journal, "Copy path")) : null,
+    journal ? h("div", { class: "toast-audit" }, h("span", { class: "muted small" }, tt("core.actions.auditTrail")), h("code", null, journal), copyButton(journal, tt("core.actions.copyPath"))) : null,
     action ? h("button", { type: "button", class: "btn small", onclick: action.run }, action.label) : null,
   );
   host().append(node);
@@ -50,37 +52,38 @@ export function toast(message, { journal = null, tone = "ok", action = null } = 
 
 export function describeError(error) {
   const details = error.details || {};
+  const formatted = formatError(error);
   switch (error.code) {
     case "CAS_MISMATCH":
-      return { message: "This note changed since you opened it. Reload to see the new version.", reload: true };
+      return { message: tt("core.actions.errCas"), reload: true };
     case "CONFLICT":
-      return { message: "This item changed since you opened it. Reload to see the new version.", reload: true };
+      return { message: tt("core.actions.errConflict"), reload: true };
     case "FORBIDDEN_TOKEN":
-      return { message: "The page is out of date. Reload it and try again.", reload: true };
+      return { message: tt("core.actions.errForbidden"), reload: true };
     case "RECENTLY_MODIFIED":
-      return { message: "The note was saved a moment ago and may still be open in an editor.", retryAfterMs: Number(details.retryAfterMs) || 2000, retry: true };
+      return { message: tt("core.actions.errRecent"), retryAfterMs: Number(details.retryAfterMs) || 2000, retry: true };
     case "FILE_BUSY":
-      return { message: "The file is open in another program (sync client?). Try again in a moment.", retry: true };
+      return { message: tt("core.actions.errBusy"), retry: true };
     case "USER_ONLY":
     case "GATE_FAILED":
-      return { message: error.message, remediation: error.remediation, gates: details.gates || [] };
+      return { message: formatted.message || error.message, remediation: formatted.remediation || error.remediation, gates: details.gates || [] };
     case "NETWORK":
-      return { message: error.message, remediation: error.remediation, retry: true };
+      return { message: formatted.message || error.message, remediation: formatted.remediation || error.remediation, retry: true };
     default:
-      return { message: error.message || "The change was not made.", remediation: error.remediation, gates: details.gates || [] };
+      return { message: formatted.message || error.message || tt("core.actions.errNotMade"), remediation: formatted.remediation || error.remediation, gates: details.gates || [] };
   }
 }
 
 // An error block with the right way out: Retry (after a countdown when the server says so) or Reload.
 export function errorPanel(error, { retry } = {}) {
   const info = describeError(error);
-  const box = h("div", { class: "write-error", role: "alert" }, h("div", { class: "error-title" }, icon("alert"), h("strong", null, error.code || "Error")), h("p", null, info.message));
-  if (info.remediation) box.append(h("p", { class: "remediation" }, "Try: ", h("code", null, info.remediation)));
-  if (info.gates && info.gates.length) box.append(h("ul", { class: "gate-list" }, info.gates.map((g) => h("li", null, h("code", null, g.code || ""), " ", g.message || ""))));
+  const box = h("div", { class: "write-error", role: "alert" }, h("div", { class: "error-title" }, icon("alert"), h("strong", null, error.code || tt("core.actions.errorTitle"))), h("p", null, info.message));
+  if (info.remediation) box.append(h("p", { class: "remediation" }, ...parts("core.common.tryLabel", { value: h("code", null, info.remediation) })));
+  if (info.gates && info.gates.length) box.append(h("ul", { class: "gate-list" }, info.gates.map((g) => h("li", null, h("code", null, g.code || ""), " ", formatUiText(g, "message")))));
   if (info.reload) {
-    box.append(h("button", { type: "button", class: "btn", onclick: () => window.location.reload() }, icon("refresh"), "Reload"));
+    box.append(h("button", { type: "button", class: "btn", onclick: () => window.location.reload() }, icon("refresh"), tt("core.actions.reload")));
   } else if (info.retry && retry) {
-    const button = h("button", { type: "button", class: "btn", onclick: retry }, icon("refresh"), "Retry");
+    const button = h("button", { type: "button", class: "btn", onclick: retry }, icon("refresh"), tt("core.actions.retry"));
     box.append(button);
     if (info.retryAfterMs) countdown(box, button, info.retryAfterMs);
   }
@@ -96,11 +99,11 @@ function countdown(box, button, ms) {
   const tick = () => {
     const left = end - Date.now();
     if (left <= 0) {
-      clear(label).append("You can retry now.");
+      clear(label).append(tt("core.actions.retryNow"));
       button.removeAttribute("disabled");
       return true;
     }
-    clear(label).append(`Retry in ${Math.ceil(left / 1000)} s`);
+    clear(label).append(tt("core.actions.retryIn", { seconds: Math.ceil(left / 1000) }));
     return false;
   };
   if (tick()) return;
@@ -113,16 +116,16 @@ function countdown(box, button, ms) {
 
 function diffBlock(change) {
   if (change.op === "rename") {
-    return h("div", { class: "diff-file" }, h("p", { class: "small" }, "Moves ", h("code", null, String(change.address || "").replace(/^from:/, "")), " to ", h("code", { class: "diff-path" }, change.path)));
+    return h("div", { class: "diff-file" }, h("p", { class: "small" }, ...parts("core.actions.movesTo", { from: h("code", null, String(change.address || "").replace(/^from:/, "")), to: h("code", { class: "diff-path" }, change.path) })));
   }
   const lines = String(change.unifiedDiff || "").split("\n");
   const shown = lines.filter((line) => !line.startsWith("--- ") && !line.startsWith("+++ "));
   const pre = h(
     "pre",
-    { class: "diff", tabindex: "0", "aria-label": `Changes to ${change.path}` },
+    { class: "diff", tabindex: "0", "aria-label": tt("core.actions.diffAria", { path: change.path }) },
     shown.map((line) => h("span", { class: line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx" }, `${line}\n`)),
   );
-  return h("div", { class: "diff-file" }, h("code", { class: "diff-path" }, change.path), pre, change.diffTruncated ? h("p", { class: "muted small" }, "The diff is cut short here; the whole change is applied.") : null);
+  return h("div", { class: "diff-file" }, h("code", { class: "diff-path" }, change.path), pre, change.diffTruncated ? h("p", { class: "muted small" }, tt("core.actions.diffTruncated")) : null);
 }
 
 // ---- confirm panel: dry-run diff, then Apply / Cancel ----------------------------------------------
@@ -130,9 +133,11 @@ function diffBlock(change) {
 // `send(dryRun)` posts the action. `success(data)` names the result for the toast. `details(data)` may add nodes under the diffs.
 export function openConfirm(slot, { title, send, success, details = null, onApplied = refresh, onClose = () => {} }) {
   const body = h("div", { class: "confirm-body" });
-  const applyButton = h("button", { type: "button", class: "btn primary", disabled: true }, "Apply");
-  const cancelButton = h("button", { type: "button", class: "btn" }, "Cancel");
+  const applyButton = h("button", { type: "button", class: "btn primary", disabled: true }, tt("core.actions.apply"));
+  const cancelButton = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
   const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": title }, h("h3", null, title), body, h("div", { class: "confirm-buttons" }, applyButton, cancelButton));
+  bind(applyButton, "text", (api) => api.t("core.actions.apply"));
+  bind(cancelButton, "text", (api) => (cancelButton.dataset.closeLabel ? api.t("core.actions.close") : api.t("core.actions.cancel")));
   let busy = false;
 
   function close() {
@@ -153,8 +158,9 @@ export function openConfirm(slot, { title, send, success, details = null, onAppl
       const changes = envelope.data.changes || [];
       clear(body);
       if (!changes.length) {
-        body.append(h("p", { class: "muted" }, "Nothing would change: the note already says this."));
-        cancelButton.textContent = "Close";
+        body.append(h("p", { class: "muted" }, tt("core.actions.nothingWouldChange")));
+        cancelButton.dataset.closeLabel = "1";
+        cancelButton.textContent = tt("core.actions.close");
       } else {
         append(body, changes.map(diffBlock));
         if (details) append(body, [details(envelope.data)]);
@@ -206,28 +212,28 @@ export function openConfirm(slot, { title, send, success, details = null, onAppl
 const controllers = new Map();
 
 const VERBS = {
-  approve: { label: "Approve", past: "approved" },
-  reject: { label: "Reject", past: "rejected" },
+  approve: { label: () => tt("core.actions.approve"), pastKey: "core.actions.decisionApproved" },
+  reject: { label: () => tt("core.actions.reject"), pastKey: "core.actions.decisionRejected" },
 };
 
 // Approve / Reject for a proposed decision of the store. Returns null when there is nothing to do.
 export function decisionActions(ctx, d) {
   if (d.status !== "proposed" || !d.version || d.source !== "db") return null;
   const P = ctx.project;
-  const note = h("input", { type: "text", class: "note-input", placeholder: "Note (optional)", "aria-label": "Note, optional", maxlength: "300", autocomplete: "off" });
+  const note = h("input", { type: "text", class: "note-input", placeholder: tt("core.actions.notePh"), "aria-label": tt("core.actions.noteAria"), maxlength: "300", autocomplete: "off" });
   const confirmSlot = h("div", { class: "confirm-slot" });
   const buttons = {};
   const open = (verb) => {
     const text = (note.value ?? note.getAttribute("value") ?? "").trim();
-    const { label, past } = VERBS[verb];
+    const { label, pastKey } = VERBS[verb];
     openConfirm(confirmSlot, {
-      title: `${label} decision #${d.number}`,
+      title: tt("core.actions.decisionTitle", { verb: label(), number: d.number }),
       send: (dryRun) => ctx.post(`${projectPath(P)}/decisions/${enc(d.id)}/${verb}`, { version: d.version, note: text || undefined, dryRun }),
-      success: () => `Decision #${d.number} ${past}`,
+      success: () => tt(pastKey, { number: d.number }),
     });
   };
-  buttons.approve = h("button", { type: "button", class: "btn primary", onclick: () => open("approve") }, icon("check"), "Approve");
-  buttons.reject = h("button", { type: "button", class: "btn", onclick: () => open("reject") }, icon("cross"), "Reject");
+  buttons.approve = h("button", { type: "button", class: "btn primary", onclick: () => open("approve") }, icon("check"), tt("core.actions.approve"));
+  buttons.reject = h("button", { type: "button", class: "btn", onclick: () => open("reject") }, icon("cross"), tt("core.actions.reject"));
   const node = h("div", { class: "decision-actions" }, h("div", { class: "act-bar" }, note, buttons.approve, buttons.reject), confirmSlot);
   controllers.set(d.id, { node, open });
   return node;
@@ -244,6 +250,7 @@ export function openDecisionAction(verb, id) {
 // ---- close a plan -----------------------------------------------------------------------------------
 
 const OPEN_PLAN_STATES = new Set(["draft", "approved", "running", "read-out", "confirmed"]);
+// Recorded verbatim in the audit history: a payload, not presentation text, so it stays byte-identical in every language.
 const DEFAULT_CLOSE_REASON = "Closed in the GUI.";
 
 // The "Close plan" button and its dialog. The dialog first asks the server what closing would do (a dry run):
@@ -254,19 +261,19 @@ export function planCloseAction(ctx, plan) {
   const slot = h("div", { class: "confirm-slot" });
   const url = `${projectPath(ctx.project)}/plans/${enc(plan.id)}/close`;
   const button = !plan.strictWorkflow || plan.workflow?.closeReady
-    ? h("button", { type: "button", class: "btn", onclick: () => openPlanClose(slot, ctx, plan, url) }, icon("check"), "Close plan")
+    ? h("button", { type: "button", class: "btn", onclick: () => openPlanClose(slot, ctx, plan, url) }, icon("check"), tt("core.actions.closePlan"))
     : null;
-  const withdraw = plan.strictWorkflow ? h("button", { type: "button", class: "btn", onclick: () => openPlanClose(slot, ctx, plan, `${projectPath(ctx.project)}/plans/${enc(plan.id)}/withdraw`, true) }, "Withdraw plan") : null;
+  const withdraw = plan.strictWorkflow ? h("button", { type: "button", class: "btn", onclick: () => openPlanClose(slot, ctx, plan, `${projectPath(ctx.project)}/plans/${enc(plan.id)}/withdraw`, true) }, tt("core.actions.withdrawPlan")) : null;
   return h("div", { class: "plan-close" }, button, withdraw, slot);
 }
 
 function openPlanClose(slot, ctx, plan, url, withdraw = false) {
-  const verb = withdraw ? "Withdraw" : "Close";
-  const reason = h("textarea", { class: "reason-input", rows: "3", "aria-label": `Reason to ${verb.toLowerCase()}`, placeholder: "Reason recorded with your decision", maxlength: "1000" });
+  const verbKey = withdraw ? "core.actions.withdrawPanelTitle" : "core.actions.closePanelTitle";
+  const reason = h("textarea", { class: "reason-input", rows: "3", "aria-label": tt(withdraw ? "core.actions.reasonToWithdraw" : "core.actions.reasonToClose"), placeholder: tt("core.actions.reasonPh"), maxlength: "1000" });
   const body = h("div", { class: "confirm-body" });
-  const applyButton = h("button", { type: "button", class: "btn primary", disabled: true }, `${verb} plan`);
-  const cancelButton = h("button", { type: "button", class: "btn" }, "Cancel");
-  const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": `${verb} ${plan.id}` }, h("h3", null, `${verb} ${plan.id}`), body, h("label", { class: "reason-label" }, "Reason", reason), h("div", { class: "confirm-buttons" }, applyButton, cancelButton));
+  const applyButton = h("button", { type: "button", class: "btn primary", disabled: true }, tt(withdraw ? "core.actions.withdrawPlan" : "core.actions.closePlan"));
+  const cancelButton = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
+  const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": tt(verbKey, { id: plan.id }) }, h("h3", null, tt(verbKey, { id: plan.id })), body, h("label", { class: "reason-label" }, tt("core.actions.reasonLabel"), reason), h("div", { class: "confirm-buttons" }, applyButton, cancelButton));
   let forced = false;
   let busy = false;
   let canApply = false;
@@ -297,9 +304,9 @@ function openPlanClose(slot, ctx, plan, url, withdraw = false) {
     clear(body).append(skeleton(2));
     try {
       const envelope = await ctx.post(url, payload(true));
-      clear(body).append(h("p", { class: "ok-line" }, icon("check"), withdraw ? " Record the decision to stop this PLAN." : " Every gate for closing passes."));
+      clear(body).append(h("p", { class: "ok-line" }, icon("check"), withdraw ? ` ${tt("core.actions.recordWithdrawDecision")}` : ` ${tt("core.actions.everyGatePasses")}`));
       append(body, (envelope.data.changes || []).map(diffBlock));
-      applyButton.textContent = `${verb} plan`;
+      applyButton.textContent = tt(withdraw ? "core.actions.withdrawPlan" : "core.actions.closePlan");
       canApply = true;
     } catch (error) {
       if (error.code !== "GATE_FAILED" || plan.strictWorkflow || withdraw) {
@@ -309,10 +316,10 @@ function openPlanClose(slot, ctx, plan, url, withdraw = false) {
       }
       forced = true;
       clear(body).append(
-        h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("strong", null, "Closing now skips these gates:"), h("ul", { class: "gate-list" }, (error.details.gates || []).map((g) => h("li", null, h("code", null, g.code || ""), " ", g.message || ""))))),
-        h("p", { class: "muted small" }, "Write why you are closing it anyway. It is recorded as your decision and check keeps showing the missing pieces as warnings."),
+        h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("strong", null, tt("core.actions.closingSkipsGates")), h("ul", { class: "gate-list" }, (error.details.gates || []).map((g) => h("li", null, h("code", null, g.code || ""), " ", formatUiText(g, "message")))))),
+        h("p", { class: "muted small" }, tt("core.actions.whyClosingAnyway")),
       );
-      applyButton.textContent = "Close without final RES";
+      applyButton.textContent = tt("core.actions.closeWithoutRes");
       try {
         const envelope = await ctx.post(url, payload(true));
         append(body, (envelope.data.changes || []).map(diffBlock));
@@ -330,7 +337,7 @@ function openPlanClose(slot, ctx, plan, url, withdraw = false) {
     try {
       const envelope = await ctx.post(url, payload(false));
       close();
-      toast(`${plan.id} ${withdraw ? "withdrawn" : "closed"}${forced ? " (gates skipped)" : ""}`, { journal: ((envelope.data.changes || [])[0] || {}).path });
+      toast(tt(withdraw ? "core.actions.planWithdrawn" : "core.actions.planClosed", { id: plan.id, suffix: forced ? tt("core.actions.gatesSkippedSuffix") : "" }), { journal: ((envelope.data.changes || [])[0] || {}).path });
       await refresh();
     } catch (error) {
       body.append(errorPanel(error, { retry: apply }));
@@ -373,19 +380,19 @@ export function evLabelEditor(ctx, data) {
         cells.push(h("td", { align }, text));
         return;
       }
-      const input = h("textarea", { class: "cell-input", rows: "2", "aria-label": `${table.header[column]} for ${row.key}`, autocomplete: "off", maxlength: "300" });
+      const input = h("textarea", { class: "cell-input", rows: "2", "aria-label": tt("core.actions.cellAria", { column: table.header[column], row: row.key }), autocomplete: "off", maxlength: "300" });
       input.defaultValue = text;
       inputs.push({ input, key: row.key, columnIndex: column, column: table.header[column], original: text.trim() });
       cells.push(h("td", { align }, input));
     });
     return h("tr", null, cells);
   });
-  const remarkInput = data.write && data.write.remark ? h("input", { type: "text", class: "note-input", placeholder: "Remark (optional)", "aria-label": "Remark, optional", maxlength: "300", autocomplete: "off" }) : null;
+  const remarkInput = data.write && data.write.remark ? h("input", { type: "text", class: "note-input", placeholder: tt("core.actions.remarkPh"), "aria-label": tt("core.actions.remarkAria"), maxlength: "300", autocomplete: "off" }) : null;
   const confirmSlot = h("div", { class: "confirm-slot" });
   const hint = h("p", { class: "muted small", "aria-live": "polite" });
   const allFilled = () => inputs.filter((c) => c.columnIndex === (table.filledColumn ?? table.valueColumns[0])).every((c) => cellValue(c.input));
-  const commitButton = h("button", { type: "button", class: "btn", onclick: () => save(true) }, icon("check"), "Save and mark labelled");
-  const saveButton = h("button", { type: "button", class: "btn primary", onclick: () => save(false) }, "Save labels");
+  const commitButton = h("button", { type: "button", class: "btn", onclick: () => save(true) }, icon("check"), tt("core.actions.saveMarkLabelled"));
+  const saveButton = h("button", { type: "button", class: "btn primary", onclick: () => save(false) }, tt("core.actions.saveLabels"));
 
   function syncCommit() {
     if (allFilled()) commitButton.removeAttribute("disabled");
@@ -425,14 +432,14 @@ export function evLabelEditor(ctx, data) {
     const remark = remarkInput ? (remarkInput.value ?? remarkInput.getAttribute("value") ?? "").trim() : "";
     const sendRows = payloadRows(remark);
     if (!sendRows.length && !commit) {
-      clear(hint).append("No label changed.");
+      clear(hint).append(tt("core.actions.noLabelChanged"));
       return;
     }
     clear(hint);
     openConfirm(confirmSlot, {
-      title: commit ? `Save labels and mark ${e.stem} labelled` : `Save labels of ${e.stem}`,
+      title: commit ? tt("core.actions.saveMarkTitle", { stem: e.stem }) : tt("core.actions.saveLabelsTitle", { stem: e.stem }),
       send: (dryRun) => ctx.post(`${projectPath(P)}/ev/${enc(e.stem)}/labels`, { expectedSha256: e.sha256, rows: sendRows, remark: remark || undefined, commit, dryRun }),
-      success: (result) => (result.committed ? "Labels saved, page marked labelled" : "Labels saved"),
+      success: (result) => (result.committed ? tt("core.actions.labelsSavedMarked") : tt("core.actions.labelsSaved")),
     });
   }
 
@@ -441,7 +448,7 @@ export function evLabelEditor(ctx, data) {
   return h(
     "div",
     { class: "label-editor" },
-    readingTable(h("table", { class: "label-table" }, head, h("tbody", null, rows)), "Evidence labels"),
+    readingTable(h("table", { class: "label-table" }, head, h("tbody", null, rows)), tt("core.detail.evidenceLabelsTitle")),
     remarkInput,
     h("div", { class: "act-bar" }, buttons),
     hint,
@@ -460,8 +467,8 @@ export function resReviewPanel(ctx, n) {
   const P = ctx.project;
   const ident = fm.id || n.stem;
   const proposed = IMPACTS.includes(fm.deviation_impact) ? fm.deviation_impact : "";
-  const select = h("select", { class: "impact-select", "aria-label": "Deviation impact" }, [proposed ? null : h("option", { value: "", selected: true }, "Choose..."), IMPACTS.map((v) => h("option", { value: v, selected: v === proposed ? true : null }, v))]);
-  const remarks = h("textarea", { class: "note-input remarks-input", rows: "4", placeholder: "Remarks (required to return the result)", "aria-label": "Review remarks", maxlength: "2000" });
+  const select = h("select", { class: "impact-select", "aria-label": tt("core.actions.deviationImpactAria") }, [proposed ? null : h("option", { value: "", selected: true }, tt("core.actions.chooseDots")), IMPACTS.map((v) => h("option", { value: v, selected: v === proposed ? true : null }, tt(`core.actions.impact.${v}`)))]);
+  const remarks = h("textarea", { class: "note-input remarks-input", rows: "4", placeholder: tt("core.actions.remarksPh"), "aria-label": tt("core.actions.remarksAria"), maxlength: "2000" });
   const confirmSlot = h("div", { class: "confirm-slot" });
   const hint = h("p", { class: "muted small", "aria-live": "polite" });
 
@@ -469,29 +476,29 @@ export function resReviewPanel(ctx, n) {
     const impact = select.value ?? proposed;
     const text = (remarks.value ?? "").trim();
     if (verdict === "return" && !text) {
-      clear(hint).append("Say what to revise before returning the result.");
+      clear(hint).append(tt("core.actions.needRemarksReturn"));
       return;
     }
     if (verdict === "pass" && !impact) {
-      clear(hint).append("Choose the deviation impact before passing the result.");
+      clear(hint).append(tt("core.actions.needImpactPass"));
       return;
     }
     clear(hint);
     openConfirm(confirmSlot, {
-      title: verdict === "pass" ? `Pass the review of ${ident}` : `Return ${ident} for revision`,
+      title: verdict === "pass" ? tt("core.actions.passReviewTitle", { id: ident }) : tt("core.actions.returnRevisionTitle", { id: ident }),
       send: (dryRun) => ctx.post(`${projectPath(P)}/res/${enc(ident)}/review`, { expectedSha256: n.sha256, verdict, deviationImpact: impact || undefined, remarks: text || undefined, dryRun }),
-      success: () => (verdict === "pass" ? "Result confirmed" : "Result returned to the agent"),
+      success: () => (verdict === "pass" ? tt("core.actions.resultConfirmed") : tt("core.actions.resultReturned")),
     });
   }
 
   return h(
     "section",
-    { class: "res-review", "aria-label": "Review this result" },
-    h("h2", null, "Review this result"),
-    h("p", { class: "muted small" }, "Read the result, check the deviation impact the agent proposed, then pass it or return it with remarks."),
-    h("label", { class: "reason-label" }, "Deviation impact", select),
-    h("label", { class: "reason-label" }, "Remarks", remarks),
-    h("div", { class: "act-bar" }, h("button", { type: "button", class: "btn primary", onclick: () => review("pass") }, icon("check"), "Pass review"), h("button", { type: "button", class: "btn", onclick: () => review("return") }, "Return for revision")),
+    { class: "res-review", "aria-label": tt("core.actions.reviewThisResult") },
+    h("h2", null, tt("core.actions.reviewThisResult")),
+    h("p", { class: "muted small" }, tt("core.actions.reviewInstructions")),
+    h("label", { class: "reason-label" }, tt("core.actions.deviationImpactLabel"), select),
+    h("label", { class: "reason-label" }, tt("core.actions.remarksLabel"), remarks),
+    h("div", { class: "act-bar" }, h("button", { type: "button", class: "btn primary", onclick: () => review("pass") }, icon("check"), tt("core.actions.passReview")), h("button", { type: "button", class: "btn", onclick: () => review("return") }, tt("core.actions.returnForRevision"))),
     hint,
     confirmSlot,
   );
@@ -502,15 +509,15 @@ export function resReviewPanel(ctx, n) {
 // A button that opens the add form. `manual` is the TODO payload's `{backend, writable, migrateCommand}`.
 export function todoAddForm(ctx, manual) {
   if (!manual) return null;
-  if (!manual.writable) return h("p", { class: "muted small" }, "Manual TODOs are still in the old TODO file. Run ", h("code", null, manual.migrateCommand || "expnote todo migrate --apply"), " to add and tick them here.");
+  if (!manual.writable) return h("p", { class: "muted small" }, tt("core.actions.manualTodoHintPrefix"), h("code", null, manual.migrateCommand || "expnote todo migrate --apply"), tt("core.actions.manualTodoHintSuffix"));
   const P = ctx.project;
-  const text = h("input", { type: "text", name: "text", class: "todo-text", placeholder: "What needs doing?", "aria-label": "TODO text", maxlength: "300", autocomplete: "off", required: true });
-  const plan = h("select", { name: "plan", "aria-label": "Plan, optional" }, h("option", { value: "" }, "No plan"));
-  const owner = h("select", { name: "owner", "aria-label": "Owner" }, h("option", { value: "user" }, "Mine"), h("option", { value: "agent" }, "Agent"));
+  const text = h("input", { type: "text", name: "text", class: "todo-text", placeholder: tt("core.actions.todoTextPh"), "aria-label": tt("core.actions.todoTextAria"), maxlength: "300", autocomplete: "off", required: true });
+  const plan = h("select", { name: "plan", "aria-label": tt("core.actions.planOptionalAria") }, h("option", { value: "" }, tt("core.actions.noPlanOption")));
+  const owner = h("select", { name: "owner", "aria-label": tt("core.actions.ownerAria") }, h("option", { value: "user" }, tt("core.actions.mineOption")), h("option", { value: "agent" }, tt("core.actions.agentOption")));
   const feedback = h("div", { class: "form-feedback" });
-  const form = h("form", { class: "todo-add-form", hidden: true }, h("label", { class: "field" }, h("span", null, "TODO"), text), h("label", { class: "field" }, h("span", null, "Plan"), plan), h("label", { class: "field" }, h("span", null, "Owner"), owner));
-  const submit = h("button", { type: "submit", class: "btn primary" }, "Add");
-  const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+  const form = h("form", { class: "todo-add-form", hidden: true }, h("label", { class: "field" }, h("span", null, tt("core.actions.todoLabel")), text), h("label", { class: "field" }, h("span", null, tt("core.actions.planLabel")), plan), h("label", { class: "field" }, h("span", null, tt("core.actions.ownerLabel")), owner));
+  const submit = h("button", { type: "submit", class: "btn primary" }, tt("core.actions.add"));
+  const cancel = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
   form.append(h("div", { class: "act-bar" }, submit, cancel), feedback);
   let loaded = false;
 
@@ -534,14 +541,14 @@ export function todoAddForm(ctx, manual) {
       clear(feedback);
     }
   };
-  const openButton = h("button", { type: "button", class: "btn small", onclick: () => toggle(true) }, icon("list"), "Add TODO");
+  const openButton = h("button", { type: "button", class: "btn small", onclick: () => toggle(true) }, icon("list"), tt("core.actions.addTodo"));
   cancel.addEventListener("click", () => toggle(false));
 
   async function add(event) {
     event.preventDefault();
     const value = (text.value ?? "").trim();
     if (!value) {
-      clear(feedback).append(h("p", { class: "muted small" }, "Write what needs doing first."));
+      clear(feedback).append(h("p", { class: "muted small" }, tt("core.actions.writeFirst")));
       return;
     }
     submit.setAttribute("disabled", "");
@@ -551,7 +558,7 @@ export function todoAddForm(ctx, manual) {
       const first = (envelope.data.changes || [])[0];
       toggle(false);
       text.value = "";
-      toast(`TODO ${envelope.data.id || ""} added`.replace("  ", " "), { journal: first ? first.journal || first.path : null });
+      toast(tt("core.actions.todoAdded", { id: envelope.data.id || "" }).replace("  ", " "), { journal: first ? first.journal || first.path : null });
       await refresh();
     } catch (error) {
       clear(feedback).append(errorPanel(error, { retry: () => add(event) }));
@@ -566,13 +573,13 @@ export function todoAddForm(ctx, manual) {
 async function setTodoDone(ctx, t, done) {
   const envelope = await ctx.post(`${projectPath(ctx.project)}/todos/${enc(t.id)}/done`, { done, expectedVersion: t.version });
   const first = (envelope.data.changes || [])[0];
-  toast(done ? "TODO ticked" : "TODO re-opened", { journal: first ? first.journal || first.path : null });
+  toast(done ? tt("core.actions.todoTicked") : tt("core.actions.todoReopened"), { journal: first ? first.journal || first.path : null });
   await refresh();
 }
 
 function toastWriteError(error) {
   const info = describeError(error);
-  toast(info.message, { tone: "bad", action: info.reload ? { label: "Reload", run: () => window.location.reload() } : null });
+  toast(info.message, { tone: "bad", action: info.reload ? { label: tt("core.actions.reload"), run: () => window.location.reload() } : null });
 }
 
 // Only a manual TODO in the store (it has a version) can be changed; a dropped one is final.
@@ -581,7 +588,7 @@ const changeable = (t) => t.source === "manual" && t.version != null && t.state 
 // A checkbox for a manual TODO. A failed write puts the box back and says why.
 export function todoTick(ctx, t) {
   if (!changeable(t)) return null;
-  const box = h("input", { type: "checkbox", class: "todo-tick", "aria-label": `Mark done: ${t.message}`, checked: t.state === "done" ? true : null });
+  const box = h("input", { type: "checkbox", class: "todo-tick", "aria-label": tt("core.actions.markDoneAria", { message: formatUiText(t, "message") }), checked: t.state === "done" ? true : null });
   box.addEventListener("click", (event) => event.stopPropagation());
   box.addEventListener("change", async () => {
     const done = Boolean(box.checked);
@@ -601,7 +608,7 @@ export function todoTick(ctx, t) {
 export function todoDoneButton(ctx, t) {
   if (!changeable(t)) return null;
   const done = t.state !== "done";
-  const button = h("button", { type: "button", class: done ? "btn primary" : "btn" }, icon("check"), done ? "Mark done" : "Open again");
+  const button = h("button", { type: "button", class: done ? "btn primary" : "btn" }, icon("check"), done ? tt("core.actions.markDone") : tt("core.actions.openAgain"));
   button.addEventListener("click", async () => {
     button.setAttribute("disabled", "");
     try {
@@ -625,10 +632,10 @@ export function deviationCloseAction(ctx, deviation) {
   const slot = h("div", { class: "confirm-slot" });
   const url = `${projectPath(ctx.project)}/deviations/${enc(deviation.id)}/close`;
   const open = () => {
-    const disposition = h("textarea", { class: "reason-input", rows: "3", "aria-label": "Disposition", maxlength: "1000" }, deviation.disposition || "");
+    const disposition = h("textarea", { class: "reason-input", rows: "3", "aria-label": tt("core.actions.dispositionAria"), maxlength: "1000" }, deviation.disposition || "");
     disposition.value = deviation.disposition || "";
-    const review = h("button", { type: "button", class: "btn primary" }, "Review change");
-    const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+    const review = h("button", { type: "button", class: "btn primary" }, tt("core.actions.reviewChange"));
+    const cancel = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
     const confirmSlot = h("div", { class: "confirm-slot" });
     const typed = () => oneLine(disposition.value ?? disposition.textContent ?? "");
     const lock = (locked) => {
@@ -637,9 +644,9 @@ export function deviationCloseAction(ctx, deviation) {
     review.addEventListener("click", () => {
       lock(true);
       openConfirm(confirmSlot, {
-        title: `Close deviation ${deviation.id}`,
+        title: tt("core.actions.closeDeviationTitle", { id: deviation.id }),
         send: (dryRun) => ctx.post(url, { expectedSha256: deviation.registerSha256, disposition: typed(), dryRun }),
-        success: () => `Deviation ${deviation.id} closed`,
+        success: () => tt("core.actions.deviationClosed", { id: deviation.id }),
         onClose: () => {
           lock(false);
           if (disposition.focus) disposition.focus();
@@ -647,7 +654,7 @@ export function deviationCloseAction(ctx, deviation) {
       });
     });
     cancel.addEventListener("click", () => clear(slot));
-    const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": `Close deviation ${deviation.id}` }, h("h3", null, `Close deviation ${deviation.id}`), h("label", { class: "reason-label" }, "Disposition (how it was settled)", disposition), h("div", { class: "confirm-buttons" }, review, cancel), confirmSlot);
+    const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": tt("core.actions.closeDeviationTitle", { id: deviation.id }) }, h("h3", null, tt("core.actions.closeDeviationTitle", { id: deviation.id })), h("label", { class: "reason-label" }, tt("core.actions.dispositionLabel"), disposition), h("div", { class: "confirm-buttons" }, review, cancel), confirmSlot);
     panel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -657,7 +664,7 @@ export function deviationCloseAction(ctx, deviation) {
     clear(slot).append(panel);
     if (disposition.focus) disposition.focus();
   };
-  return h("div", { class: "deviation-close" }, h("button", { type: "button", class: "btn primary", onclick: open }, icon("check"), "Close deviation"), slot);
+  return h("div", { class: "deviation-close" }, h("button", { type: "button", class: "btn primary", onclick: open }, icon("check"), tt("core.actions.closeDeviation")), slot);
 }
 
 // "Drop" for a manual TODO nobody will do: a reason, then the server's dry run and Apply. Dropping is final.
@@ -666,25 +673,25 @@ export function todoDropAction(ctx, t) {
   const slot = h("div", { class: "confirm-slot" });
   const url = `${projectPath(ctx.project)}/todos/${enc(t.id)}/drop`;
   const open = () => {
-    const reason = h("textarea", { class: "reason-input", rows: "2", "aria-label": "Why it is dropped", maxlength: "300" });
-    const review = h("button", { type: "button", class: "btn primary" }, "Review change");
-    const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+    const reason = h("textarea", { class: "reason-input", rows: "2", "aria-label": tt("core.actions.dropReasonAria"), maxlength: "300" });
+    const review = h("button", { type: "button", class: "btn primary" }, tt("core.actions.reviewChange"));
+    const cancel = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
     const confirmSlot = h("div", { class: "confirm-slot" });
-    const hint = h("p", { class: "muted small" }, "Dropping is final: the TODO stays listed with this reason.");
+    const hint = h("p", { class: "muted small" }, tt("core.actions.dropHint"));
     const typed = () => oneLine(reason.value ?? reason.textContent ?? "");
     const lock = (locked) => {
       for (const control of [reason, review]) (locked ? control.setAttribute("disabled", "") : control.removeAttribute("disabled"));
     };
     review.addEventListener("click", () => {
       if (!typed()) {
-        clear(hint).append("Say why it is dropped first.");
+        clear(hint).append(tt("core.actions.sayWhyDropped"));
         return;
       }
       lock(true);
       openConfirm(confirmSlot, {
-        title: `Drop TODO ${t.id}`,
+        title: tt("core.actions.dropTitle", { id: t.id }),
         send: (dryRun) => ctx.post(url, { reason: typed(), expectedVersion: t.version, dryRun }),
-        success: () => `TODO ${t.id} dropped`,
+        success: () => tt("core.actions.todoDropped", { id: t.id }),
         onClose: () => {
           lock(false);
           if (reason.focus) reason.focus();
@@ -692,7 +699,7 @@ export function todoDropAction(ctx, t) {
       });
     });
     cancel.addEventListener("click", () => clear(slot));
-    const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": `Drop TODO ${t.id}` }, h("h3", null, `Drop TODO ${t.id}`), h("label", { class: "reason-label" }, "Why it is dropped", reason), hint, h("div", { class: "confirm-buttons" }, review, cancel), confirmSlot);
+    const panel = h("section", { class: "confirm-panel", role: "group", "aria-label": tt("core.actions.dropTitle", { id: t.id }) }, h("h3", null, tt("core.actions.dropTitle", { id: t.id })), h("label", { class: "reason-label" }, tt("core.actions.dropWhyLabel"), reason), hint, h("div", { class: "confirm-buttons" }, review, cancel), confirmSlot);
     panel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -702,21 +709,21 @@ export function todoDropAction(ctx, t) {
     clear(slot).append(panel);
     if (reason.focus) reason.focus();
   };
-  return h("div", { class: "todo-drop" }, h("button", { type: "button", class: "btn", onclick: open }, icon("close"), "Drop"), slot);
+  return h("div", { class: "todo-drop" }, h("button", { type: "button", class: "btn", onclick: open }, icon("close"), tt("core.actions.drop")), slot);
 }
 
 // ---- adopt a draft as a plan -------------------------------------------------------------------------------------
 
 // What the server says an adoption would do besides the diffs: the move, the links that follow, the template sections the draft lacks.
 function adoptSummary(data) {
-  if (data.alreadyStandard && !data.moved) return h("p", { class: "muted" }, `${data.path} already is the plan ${data.id}.`);
+  if (data.alreadyStandard && !data.moved) return h("p", { class: "muted" }, tt("core.actions.adoptAlready", { path: data.path, id: data.id }));
   const missing = data.missingSections || [];
   return h(
     "div",
     { class: "adopt-summary" },
-    data.linkEdits ? h("p", { class: "small" }, `${data.linkEdits} link${data.linkEdits === 1 ? "" : "s"} in ${data.linkFiles} note${data.linkFiles === 1 ? "" : "s"} will follow the new name.`) : null,
-    h("p", { class: "small" }, "The text of the note is not changed."),
-    missing.length ? h("div", { class: "block" }, h("h3", null, "Sections the plan template has and your draft lacks"), h("ul", { class: "gate-list" }, missing.map((name) => h("li", null, name)))) : h("p", { class: "ok-line" }, icon("check"), " The draft has every section of the plan template."),
+    data.linkEdits ? h("p", { class: "small" }, tt(`core.actions.adoptLinks${data.linkEdits === 1 ? "1" : "n"}${data.linkFiles === 1 ? "1" : "n"}`, { links: data.linkEdits, files: data.linkFiles })) : null,
+    h("p", { class: "small" }, tt("core.actions.adoptTextUnchanged")),
+    missing.length ? h("div", { class: "block" }, h("h3", null, tt("core.actions.adoptMissingSections")), h("ul", { class: "gate-list" }, missing.map((name) => h("li", null, name)))) : h("p", { class: "ok-line" }, icon("check"), ` ${tt("core.actions.adoptHasAll")}`),
   );
 }
 
@@ -726,10 +733,10 @@ export function planAdoptAction(ctx, t) {
   const slot = h("div", { class: "confirm-slot" });
   const url = `${projectPath(ctx.project)}/plans/adopt`;
   const open = () => {
-    const planId = h("input", { type: "text", name: "id", value: t.suggestedId || "", "aria-label": "Plan id", placeholder: "Plan id", maxlength: "80", autocomplete: "off" });
-    const title = h("input", { type: "text", name: "title", value: t.suggestedTitle || "", "aria-label": "Plan title", maxlength: "200", autocomplete: "off" });
-    const review = h("button", { type: "button", class: "btn primary" }, "Review change");
-    const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+    const planId = h("input", { type: "text", name: "id", value: t.suggestedId || "", "aria-label": tt("core.actions.planIdLabel"), placeholder: tt("core.actions.planIdLabel"), maxlength: "80", autocomplete: "off" });
+    const title = h("input", { type: "text", name: "title", value: t.suggestedTitle || "", "aria-label": tt("core.actions.planTitleAria"), maxlength: "200", autocomplete: "off" });
+    const review = h("button", { type: "button", class: "btn primary" }, tt("core.actions.reviewChange"));
+    const cancel = h("button", { type: "button", class: "btn" }, tt("core.actions.cancel"));
     const confirmSlot = h("div", { class: "confirm-slot" });
     const typed = (input) => (input.value ?? input.getAttribute("value") ?? "").trim();
     const lock = (locked) => {
@@ -738,9 +745,9 @@ export function planAdoptAction(ctx, t) {
     review.addEventListener("click", () => {
       lock(true);
       openConfirm(confirmSlot, {
-        title: `Adopt ${t.stem} as a plan`,
+        title: tt("core.actions.adoptTitle", { stem: t.stem }),
         send: (dryRun) => ctx.post(url, { note: t.path, id: typed(planId), title: typed(title) || undefined, expectedSha256: t.sha256, dryRun }),
-        success: (result) => `${result.id} adopted`,
+        success: (result) => tt("core.actions.adoptedToast", { id: result.id }),
         details: adoptSummary,
         onClose: () => {
           lock(false);
@@ -751,10 +758,10 @@ export function planAdoptAction(ctx, t) {
     cancel.addEventListener("click", () => clear(slot));
     const panel = h(
       "section",
-      { class: "confirm-panel", role: "group", "aria-label": `Adopt ${t.stem} as a plan` },
-      h("h3", null, `Adopt ${t.stem} as a plan`),
-      h("label", { class: "field" }, h("span", null, "Plan id"), planId),
-      h("label", { class: "field" }, h("span", null, "Title"), title),
+      { class: "confirm-panel", role: "group", "aria-label": tt("core.actions.adoptTitle", { stem: t.stem }) },
+      h("h3", null, tt("core.actions.adoptTitle", { stem: t.stem })),
+      h("label", { class: "field" }, h("span", null, tt("core.actions.planIdLabel")), planId),
+      h("label", { class: "field" }, h("span", null, tt("core.actions.planTitleLabel")), title),
       h("div", { class: "confirm-buttons" }, review, cancel),
       confirmSlot,
     );
@@ -767,5 +774,5 @@ export function planAdoptAction(ctx, t) {
     clear(slot).append(panel);
     if (planId.focus) planId.focus();
   };
-  return h("div", { class: "plan-adopt" }, h("button", { type: "button", class: "btn primary", onclick: open }, icon("check"), "Adopt as plan"), slot);
+  return h("div", { class: "plan-adopt" }, h("button", { type: "button", class: "btn primary", onclick: open }, icon("check"), tt("core.actions.adoptAsPlan")), slot);
 }

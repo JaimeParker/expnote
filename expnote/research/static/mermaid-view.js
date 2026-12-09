@@ -1,4 +1,6 @@
 import {h, chip} from '/research/ui.js';
+import {t, bind, onLangChange} from '/research/i18n-research.js';
+function bindText(el,key,params){ bind(el,'text',()=>t(key, typeof params==='function'?params():params)); return el; }
 
 const MERMAID_URL = '/research/mermaid/mermaid.min.js';
 const SAFE_PRESENTATION = new Set([
@@ -167,7 +169,8 @@ export function renderMermaidPanel({
   const mem = state || {};
   const root = h('div', {class:'mermaid-view'});
   const status = h('p', {class:'mermaid-status-note muted small', role:'status'});
-  const canvas = h('div', {class:'mermaid-canvas', 'aria-label':'Algorithm flow diagram'});
+  const canvas = h('div', {class:'mermaid-canvas'});
+  bind(canvas,'aria-label',()=>t('disc.mermaid.canvasAria'));
   const host = h('div', {class:'mermaid-stage'});
   const sourcePanel = h('details', {class:'mermaid-source-panel'});
   const sourceCode = h('code');
@@ -176,7 +179,8 @@ export function renderMermaidPanel({
     type:'button',
     class:'btn small ghost',
     'aria-pressed': String(Boolean(mem.sourceOpen)),
-  }, 'Source');
+  }, t('disc.mermaid.source'));
+  bind(sourceToggle,'text',()=>t('disc.mermaid.source'));
   const zoomLabel = h('span', {class:'map-zoom-label num'}, '100%');
   const source = h('p', {class:'mermaid-empty muted small'});
   const toolbar = h('div', {class:'mermaid-toolbar'});
@@ -184,11 +188,11 @@ export function renderMermaidPanel({
   const tools = h('div', {class:'map-control-group mermaid-tools'});
   const selector = rows.length > 1 ? h('select', {
     class:'mermaid-selector',
-    'aria-label':'Select algorithm flow diagram',
   }, rows.map((row, index) => h('option', {
     value:row.diagram_id,
     selected:row.diagram_id === mem.selectedId || (!mem.selectedId && index === 0),
   }, row.title))) : null;
+  if (selector) bind(selector,'aria-label',()=>t('disc.mermaid.selectAria'));
   let selectedId = rows.some((row) => row.diagram_id === mem.selectedId)
     ? mem.selectedId
     : rows[0]?.diagram_id;
@@ -207,6 +211,7 @@ export function renderMermaidPanel({
   let renderId = 0;
   let pan = null;
   let fullscreenButton;
+  let unsubscribeLang = null;
 
   function viewportSize() {
     const rect = canvas.getBoundingClientRect?.();
@@ -283,13 +288,14 @@ export function renderMermaidPanel({
     setClass(root, 'is-fullscreen', fullscreen);
     if (fullscreenButton) {
       fullscreenButton.setAttribute('aria-pressed', String(fullscreen));
-      fullscreenButton.textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
+      fullscreenButton.textContent = t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen');
     }
   }
 
   root.setFullscreen = setFullscreen;
   root.isFullscreen = () => fullscreen;
   root.destroy = () => {
+    unsubscribeLang?.();
     observer?.disconnect();
     disconnectObserver?.disconnect();
   };
@@ -338,10 +344,12 @@ export function renderMermaidPanel({
     current = rows.find((row) => row.diagram_id === selectedId);
     mem.selectedId = selectedId;
     sourceCode.textContent = selectedSource();
+    const roundChip = current ? chip(t('disc.mermaid.roundChip',{round:current.round_no ?? '—'})) : null;
+    if (roundChip) bind(roundChip,'text',()=>t('disc.mermaid.roundChip',{round:current.round_no ?? '—'}));
     header.replaceChildren(
       ...[
         current ? h('h3', {class:'mermaid-title'}, current.title) : null,
-        current ? chip(`Round ${current.round_no ?? '—'}`) : null,
+        roundChip,
         current ? chip(`v${current.version}`) : null,
       ].filter(Boolean),
     );
@@ -374,7 +382,7 @@ export function renderMermaidPanel({
     } catch (error) {
       activeSvg = null;
       ensureShadow().replaceChildren();
-      status.textContent = `Unable to render this diagram: ${error.message || error}`;
+      status.textContent = t('disc.mermaid.unable',{error:error.message || error});
     }
   }
 
@@ -437,27 +445,30 @@ export function renderMermaidPanel({
 
   if (rows.length === 0) {
     setFullscreen(false);
-    source.textContent = 'No algorithm flow diagrams are stored for this topic. Add one with `expnote discuss diagram set <slug> --title "..." --file flow.mmd --apply`.';
+    source.textContent = t('disc.mermaid.empty');
+    bind(source,'text',()=>t('disc.mermaid.empty'));
     root.append(source, status);
     return root;
   }
 
   const minus = h('button', {
-    type:'button', class:'btn small', 'aria-label':'Zoom out', title:'Zoom out',
+    type:'button', class:'btn small',
     onclick:() => zoomBy(1.2),
   }, '−');
+  bind(minus,'aria-label',()=>t('disc.mermaid.zoomOut')); bind(minus,'title',()=>t('disc.mermaid.zoomOut'));
   const plus = h('button', {
-    type:'button', class:'btn small', 'aria-label':'Zoom in', title:'Zoom in',
+    type:'button', class:'btn small',
     onclick:() => zoomBy(0.83),
   }, '+');
-  const fitButton = h('button', {type:'button', class:'btn small', onclick:fit}, 'Fit');
+  bind(plus,'aria-label',()=>t('disc.mermaid.zoomIn')); bind(plus,'title',()=>t('disc.mermaid.zoomIn'));
+  const fitButton = bindText(h('button', {type:'button', class:'btn small', onclick:fit}),'disc.mermaid.fit');
   const actualButton = h('button', {type:'button', class:'btn small', onclick:actualSize}, '100%');
   fullscreenButton = h('button', {
     type:'button',
     class:'btn small',
     'aria-pressed':String(fullscreen),
     onclick:() => setFullscreen(!fullscreen),
-  }, fullscreen ? 'Exit fullscreen' : 'Fullscreen');
+  }, t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen'));
   sourceToggle.addEventListener('click', () => setSourcePanel(!mem.sourceOpen));
   const copyButton = h('button', {
     type:'button',
@@ -466,13 +477,14 @@ export function renderMermaidPanel({
       try {
         if (onCopyMermaid) await onCopyMermaid(selectedSource());
         else await navigator.clipboard.writeText(selectedSource());
-        status.textContent = 'Mermaid source copied.';
-        onToast?.('Mermaid 已复制');
+        status.textContent = t('disc.mermaid.copiedStatus');
+        onToast?.(t('disc.mermaid.copiedToast'));
       } catch {
-        status.textContent = 'Clipboard unavailable. Open Source to copy the Mermaid text.';
+        status.textContent = t('disc.mermaid.clipboardUnavailable');
       }
     },
-  }, 'Copy Mermaid');
+  }, t('disc.mermaid.copy'));
+  bind(copyButton,'text',()=>t('disc.mermaid.copy'));
   tools.append(minus, zoomLabel, plus, fitButton, actualButton, fullscreenButton, sourceToggle, copyButton);
   toolbar.append(...[selector, header, tools].filter(Boolean));
   if (current?.summary) {
@@ -480,7 +492,7 @@ export function renderMermaidPanel({
     toolbar.append(summary);
   }
   canvas.append(host);
-  sourcePanel.append(h('summary', null, 'Mermaid source'), sourcePre);
+  sourcePanel.append(bindText(h('summary', null),'disc.mermaid.sourceSummary'), sourcePre);
   root.append(toolbar, canvas, status, sourcePanel);
   if (selector) {
     selector.value = selectedId;
@@ -512,6 +524,10 @@ export function renderMermaidPanel({
   }
   setClass(root, 'is-fullscreen', fullscreen);
   setSourcePanel(Boolean(mem.sourceOpen));
+  // Live switch: chrome labels only — never rebuild the authored SVG or reset pan/zoom.
+  unsubscribeLang = onLangChange(() => {
+    if (fullscreenButton) fullscreenButton.textContent = t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen');
+  });
   renderDiagram();
   return root;
 }

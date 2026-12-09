@@ -19,12 +19,21 @@
     if (script && script.src) return new URL("../demo-app/", script.src);
     return new URL("_static/demo-app/", document.baseURI);
   }
-  function appUrl(base, appName, hash, embed) {
+  function validLang(v) { return (v === "en" || v === "zh" || v === "mixed") ? v : null; }
+  function stageLang(stage) {
+    var declared = stage ? validLang(stage.getAttribute("data-lang")) : null;
+    if (declared) return declared;
+    var docLang = document.documentElement && document.documentElement.lang;
+    return docLang && String(docLang).toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+  }
+  function appUrl(base, appName, hash, embed, lang) {
     var url = new URL(appName + "/index.html", base);
     if (embed) {
       url.searchParams.set("embed", "1");
       url.searchParams.set("theme", currentTheme());
     }
+    var useLang = validLang(lang);
+    if (useLang) url.searchParams.set("lang", useLang);
     if (hash) url.hash = hash;
     return url.toString();
   }
@@ -37,6 +46,7 @@
     var base = resolveBase(stage);
     var height = stage.getAttribute("data-height");
     if (height) iframe.style.height = height + "px";
+    var currentLang = stageLang(stage);
     var currentApp = stage.getAttribute("data-initial-app") || "research";
     var currentHash = stage.getAttribute("data-initial-hash") || "#/p/ppo";
     if (pills.length) {
@@ -55,7 +65,7 @@
       });
     }
     function refreshOpenLink() {
-      if (openLink) openLink.href = appUrl(base, currentApp, currentHash, false);
+      if (openLink) openLink.href = appUrl(base, currentApp, currentHash, false, currentLang);
     }
     function sendTheme() {
       try {
@@ -78,7 +88,7 @@
         } catch (e) { /* cross-origin during a switch; src path below covers it */ }
       } else {
         iframe.setAttribute("data-app", appName);
-        iframe.src = appUrl(base, appName, hash, true);
+        iframe.src = appUrl(base, appName, hash, true, currentLang);
       }
     }
 
@@ -94,7 +104,14 @@
     stage.__expnoteDemo = {
       onMessage: function (data) {
         if (!data || typeof data !== "object") return;
-        if (data.type === "expnote-demo:ready") {
+        var reported = validLang(data.lang);
+        if (reported) {
+          currentLang = reported;
+          stage.setAttribute("data-lang", reported);
+        }
+        if (data.type === "expnote-demo:langchange") {
+          refreshOpenLink();
+        } else if (data.type === "expnote-demo:ready") {
           if (data.app) currentApp = data.app;
           if (typeof data.hash === "string" && data.hash) currentHash = data.hash;
           iframe.setAttribute("data-app", currentApp);
@@ -113,7 +130,7 @@
 
     iframe.setAttribute("data-app", currentApp);
     iframe.setAttribute("loading", iframe.getAttribute("loading") || "lazy");
-    iframe.src = appUrl(base, currentApp, currentHash, true);
+    iframe.src = appUrl(base, currentApp, currentHash, true, currentLang);
     markActive();
     refreshOpenLink();
   }
@@ -131,6 +148,9 @@
     }
   }
   window.addEventListener("message", function (event) {
+    if (event.origin && event.origin !== "null" &&
+        window.location.origin && window.location.origin !== "null" &&
+        event.origin !== window.location.origin) return;
     var data = event.data;
     if (!data || typeof data !== "object") return;
     if (typeof data.type !== "string" || data.type.indexOf("expnote-demo:") !== 0) return;

@@ -139,7 +139,7 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 
 /* ---- top bar -------------------------------------------------------------------------------- */
 .topbar {
-  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 20px;
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: clamp(8px, 1.1vw, 18px);
   height: var(--bar-h); padding: 0 max(var(--gut), calc((100% - 2400px) / 2 + var(--gut))); background: var(--panel); border-bottom: 1px solid var(--rule);
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-family: var(--font-display); font-size: 1.2rem; white-space: nowrap; }
@@ -151,7 +151,7 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
   border-radius: var(--r-sm); padding: 4px 10px; max-width: 19.2rem;
 }
 .project-switch .project-name { display: inline-block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--muted); }
-.topnav { display: flex; align-self: stretch; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.topnav { display: flex; align-self: stretch; gap: 2px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .topnav[hidden] { display: none; }
 .topnav a { display: flex; align-items: center; padding: 0 12px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; font-size: 1rem; }
 .topnav a:hover { color: var(--ink); text-decoration: none; }
@@ -176,7 +176,14 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 .help dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 8px; }
 .help dt { white-space: nowrap; }
 .help dd { margin: 0; }
-.settings-controls { position: relative; flex: none; }
+.settings-controls { position: relative; flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+#settingsButton { white-space: nowrap; flex: none; }
+.lang-switch {
+  flex: 0 1 auto; min-width: 0;
+  font: inherit; color: var(--ink); background: var(--ground); border: 1px solid var(--rule);
+  border-radius: var(--r-sm); padding: 4px 8px; min-height: 32px; max-width: 9.5rem; cursor: pointer;
+}
+.lang-switch:hover { border-color: var(--muted); }
 .settings-panel {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 45;
   width: min(24rem, calc(100vw - 2 * var(--gut)));
@@ -418,6 +425,7 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 .reading-table [data-column="compact"], .reading-table [data-column="numeric"] {
   width: 1px; min-inline-size: 0; overflow-wrap: normal;
 }
+.reading-table thead :is([data-column="compact"], [data-column="numeric"]) { white-space: nowrap; }
 .reading-table tbody :is([data-column="numeric"], [data-column="compact"]) { white-space: nowrap; }
 .reading-table [data-column="numeric"] { font-variant-numeric: tabular-nums; text-align: end; }
 .reading-table [align="left"] { text-align: left; }
@@ -830,6 +838,7 @@ a.hit-title:hover { color: var(--accent); }
   .runs-link { margin-left: auto; }
   .help-button { order: 2; }
   .settings-controls { order: 3; margin-left: auto; }
+  .lang-switch { max-width: 8.5rem; }
   .topbar .project-switch :is(select, .project-name) { max-width: min(19.2rem, 43vw); }
   .topnav { order: 5; flex-basis: 100%; align-self: auto; margin: 0 -8px; }
   .topnav a { min-height: 40px; }

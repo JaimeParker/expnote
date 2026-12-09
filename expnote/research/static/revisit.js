@@ -4,6 +4,17 @@ export const REVISIT_MIN_INTERVAL_MS = 5000;
 
 const FIELDS = "input, textarea, select";
 const ACTIVE_REVIEW = ".confirm-panel, .confirm-slot > *, .review-layout[data-open]";
+// Work that can live outside the page `scope` (the main content element): an open
+// native dialog (batch publish, image viewer, ...), the annotation composer anchored
+// to the body, a write still in flight (aria-busy), and the open Settings panel.
+// Language switching is presentation-only (bound via bind()), so it never needs
+// this guard and never discards a draft, dry-run panel, or typed reason.
+const OUTSIDE_WORK = {
+  dialog: "dialog[open]",
+  composer: ".annotation-composer",
+  pending: "[aria-busy='true']",
+  settingsPanel: "#settingsPanel",
+};
 
 function isDirty(field) {
   const tag = String(field.tagName || "").toUpperCase();
@@ -13,9 +24,65 @@ function isDirty(field) {
   return (field.value || "") !== (field.defaultValue || "");
 }
 
-export function hasWorkInProgress(scope) {
-  if (scope.querySelector(ACTIVE_REVIEW)) return true;
-  return Array.from(scope.querySelectorAll(FIELDS)).some(isDirty);
+function safeQuery(root, selector) {
+  try {
+    return root && typeof root.querySelector === "function" ? root.querySelector(selector) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeQueryAll(root, selector) {
+  try {
+    return typeof root?.querySelectorAll === "function" ? Array.from(root.querySelectorAll(selector) || []) : [];
+  } catch {
+    return [];
+  }
+}
+
+function anyDirty(root) {
+  return safeQueryAll(root, FIELDS).some(isDirty);
+}
+
+function composerVisible(el) {
+  if (!el) return false;
+  if (typeof el.hidden === "boolean") return !el.hidden;
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return false;
+  return !(el.offsetWidth === 0 && el.offsetHeight === 0);
+}
+
+function settingsOpen(el) {
+  if (!el) return false;
+  if (typeof el.hidden === "boolean") return !el.hidden;
+  if (typeof el.hasAttribute === "function") return !el.hasAttribute("hidden");
+  return true;
+}
+
+function selectionText(doc) {
+  try {
+    const view = doc?.defaultView || globalThis;
+    const sel = (typeof view?.getSelection === "function" && view.getSelection()) || doc?.getSelection?.() || null;
+    return sel ? String(sel.toString() || "") : "";
+  } catch {
+    return "";
+  }
+}
+
+export function hasWorkInProgress(scope, doc) {
+  if (!scope) return false;
+  const root = doc || scope.ownerDocument || globalThis.document;
+  if (safeQuery(scope, ACTIVE_REVIEW)) return true;
+  if (anyDirty(scope)) return true;
+  if (root && root !== scope) {
+    if (safeQuery(root, OUTSIDE_WORK.dialog)) return true;
+    if (composerVisible(safeQuery(root, OUTSIDE_WORK.composer))) return true;
+    if (safeQuery(root, OUTSIDE_WORK.pending)) return true;
+    const settings = safeQuery(root, OUTSIDE_WORK.settingsPanel);
+    if (settingsOpen(settings)) return true;
+    if (settings && anyDirty(settings)) return true;
+  }
+  if (selectionText(root).trim()) return true;
+  return false;
 }
 
 // Returns the visibilitychange handler. `scope` is the page content element (not the top bar's search box).
@@ -24,7 +91,7 @@ export function createRevisitRefresh({ doc, scope, refresh, now = () => Date.now
   return function onVisibilityChange() {
     if (doc.visibilityState !== "visible") return false;
     if (now() - last < REVISIT_MIN_INTERVAL_MS) return false;
-    if (hasWorkInProgress(scope)) return false;
+    if (hasWorkInProgress(scope, doc)) return false;
     last = now();
     refresh();
     return true;

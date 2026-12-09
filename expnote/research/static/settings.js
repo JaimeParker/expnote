@@ -1,6 +1,9 @@
 import { wireAppearance } from "/research/appearance.js";
+import { bind, t } from "/research/i18n-research.js";
 import { wireTemplates } from "/research/templates.js";
 import { h, icon } from "/research/ui.js";
+
+const TAB_KEYS = { Templates: "common.settings.tab.templates", Appearance: "common.settings.tab.appearance" };
 
 export function wireSettings({ api, post, onApply, currentProject }) {
   const toggle = document.getElementById("settingsButton");
@@ -11,7 +14,8 @@ export function wireSettings({ api, post, onApply, currentProject }) {
   let category = "Templates";
   let project = null;
 
-  const tablist = h("div", { class: "settings-tabs", role: "tablist", "aria-label": "Settings categories" });
+  const tablist = h("div", { class: "settings-tabs", role: "tablist" });
+  bind(tablist, "aria-label", (api) => api.t("common.settings.categories"));
   for (const name of names) {
     const key = name.toLowerCase();
     panes[name] = h("section", {
@@ -26,18 +30,20 @@ export function wireSettings({ api, post, onApply, currentProject }) {
         event.preventDefault();
         select(shortcuts[event.key]);
       },
-    }, name);
+    }, t(TAB_KEYS[name]));
+    bind(tabs[name], "text", (api) => api.t(TAB_KEYS[name]));
     tablist.append(tabs[name]);
   }
 
+  const settingsTitle = h("h2", { id: "settingsTitle" }, t("common.settings.label"));
+  bind(settingsTitle, "text", (api) => api.t("common.settings.label"));
+  const closeButton = h("button", { type: "button", class: "btn small ghost", onclick: close }, icon("close"));
+  bind(closeButton, "aria-label", (api) => api.t("common.settings.closeLabel"));
   const panel = h("section", {
     id: "settingsPanel", class: "settings-panel", role: "dialog",
     "aria-labelledby": "settingsTitle", hidden: true,
   },
-    h("div", { class: "settings-head" },
-      h("h2", { id: "settingsTitle" }, "Settings"),
-      h("button", { class: "btn small ghost", type: "button", "aria-label": "Close settings", onclick: close }, icon("close")),
-    ),
+    h("div", { class: "settings-head" }, settingsTitle, closeButton),
     tablist, Object.values(panes),
   );
 

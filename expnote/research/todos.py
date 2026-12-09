@@ -817,6 +817,34 @@ def sort_todos(items: list[dict]) -> list[dict]:
     )
 
 
+# Generated (derived) kinds whose message templates cleanly from `ref` (+ the
+# item's own stable fields), so the Web UI can render them from
+# `core.diag.todo.*` catalog entries. Manual items are user-authored text and
+# NEVER get `ui` metadata; all other derived kinds keep their raw message.
+_GENERATED_TODO_UI: dict[str, object] = {
+    "decision-proposed": lambda i: {"ref": i["ref"]},
+    "ev-unlabelled": lambda i: {"ref": i["ref"]},
+    "plan-awaiting-approval": lambda i: {
+        "ref": i["ref"],
+        "decisions": ", ".join(str(d) for d in i.get("decisions") or []),
+    },
+}
+
+
+def _generated_todo_ui(item: dict) -> dict | None:
+    if item.get("source") != "derived":
+        return None
+    params_of = _GENERATED_TODO_UI.get(str(item.get("kind")))
+    if params_of is None:
+        return None
+    return {
+        "message": {
+            "key": f"core.diag.todo.{item['kind']}",
+            "params": params_of(item),
+        }
+    }
+
+
 def all_todos(
     view: ProjectView,
     *,
@@ -829,6 +857,10 @@ def all_todos(
     warnings: list[dict] = []
     if source in ("derived", "all"):
         derived, warnings = derived_todos(view, include_runs=include_runs)
+        for item in derived:
+            ui = _generated_todo_ui(item)
+            if ui is not None:
+                item["ui"] = ui
         items += derived
     if source in ("manual", "all"):
         items += manual_todos(view, include_done, include_dropped)

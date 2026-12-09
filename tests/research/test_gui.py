@@ -552,6 +552,47 @@ def test_pages_and_assets_are_served_with_csp(client):
     assert root.headers["location"] == "/research/"
 
 
+def test_lang_query_is_preserved_across_research_redirects(client):
+    bare = client.get("/research", params={"lang": "zh"}, follow_redirects=False)
+    assert bare.status_code == 307
+    assert bare.headers["location"] == "/research/?lang=zh"
+    deep = client.get(
+        "/research/p/mockid/plan/PLAN-900A",
+        params={"lang": "zh"},
+        follow_redirects=False,
+    )
+    assert deep.status_code == 307
+    assert deep.headers["location"] == "/research/?lang=zh#/p/mockid/plan/PLAN-900A"
+    root = client.get("/", params={"lang": "zh"}, follow_redirects=False)
+    assert root.headers["location"] == "/research/?lang=zh"
+    # An unknown language never reaches the redirect target.
+    invalid = client.get("/research", params={"lang": "xx"}, follow_redirects=False)
+    assert invalid.headers["location"] == "/research/"
+
+
+def test_i18n_assets_are_served_with_csp(client):
+    names = [
+        "i18n.js",
+        "i18n-research.js",
+        "i18n-common-en.js",
+        "i18n-common-zh.js",
+        "i18n-common-mixed.js",
+        "i18n-core-en.js",
+        "i18n-methodology-en.js",
+        "i18n-discussions-en.js",
+        "i18n-runs-en.js",
+    ]
+    for name in names:
+        response = client.get(f"/research/{name}")
+        assert response.status_code == 200, name
+        assert "javascript" in response.headers["content-type"], name
+        assert "default-src" in response.headers["content-security-policy"], name
+        # Classic catalog scripts register on the shared global; they are not modules.
+        if name.startswith("i18n-") and name != "i18n-research.js":
+            assert "globalThis.ExpnoteI18n.register" in response.text, name
+            assert not re.search(r"(?m)^export\\s", response.text), name
+
+
 def test_static_assets_have_no_external_or_inline_code():
     static = Path(__file__).parents[2] / "expnote/research/static"
     for path in static.iterdir():
@@ -574,6 +615,26 @@ def test_static_assets_have_no_external_or_inline_code():
         if path.suffix in (".mjs", ".js", ".css"):
             text = path.read_text(encoding="utf-8")
             assert "@import" not in text and "url(http" not in text, path.name
+
+
+def test_compact_table_headers_and_topbar_do_not_clip():
+    css = (
+        Path(__file__).parents[2] / "expnote/research/static/research.css"
+    ).read_text(encoding="utf-8")
+    # Short-token (compact/numeric) column headers stay on one line instead
+    # of collapsing to one character per line under the 1px column rule.
+    assert re.search(
+        r'\.reading-table thead :is\(\[data-column="compact"\], '
+        r'\[data-column="numeric"\]\) \{\s*white-space: nowrap;',
+        css,
+    ), "compact/numeric thead nowrap rule missing"
+    # The topbar shrinks its nav/controls cleanly instead of clipping the
+    # settings button at desktop widths.
+    assert "gap: clamp(8px, 1.1vw, 18px)" in css
+    assert ".topnav {" in css and "min-width: 0" in css
+    assert ".settings-controls" in css and "flex: 0 1 auto" in css
+    assert "max-width: 9.5rem" in css
+    assert "#settingsButton { white-space: nowrap; flex: none; }" in css
 
 
 # ---- read-only guarantee -----------------------------------------------------

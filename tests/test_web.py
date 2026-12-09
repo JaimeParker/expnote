@@ -559,8 +559,16 @@ def test_web_index_has_routes_and_topic_table_without_metadata():
     assert 'data-cell="purpose"' in _INDEX_HTML
     assert 'data-cell="relation"' in _INDEX_HTML
     assert "table-layout: auto" in _INDEX_HTML
+    assert '<option value="running"' in _INDEX_HTML
+    assert '<option value="finished"' in _INDEX_HTML
+    assert '<option value="failed"' in _INDEX_HTML
+    assert "enum.run.${raw}" in _INDEX_HTML
+    assert 'data-run-status="${esc(raw)}"' in _INDEX_HTML
+    assert "[data-run-status]" in _INDEX_HTML
+    assert "reasonMessage(item.reason, item.message || '')" in _INDEX_HTML
+    assert "data-reason" in _INDEX_HTML
     assert "nth-child" not in _INDEX_HTML
-    assert "<th>relation</th>" in _INDEX_HTML
+    assert '<th data-i18n="runs.table.relation">' in _INDEX_HTML
     topic_table_start = _INDEX_HTML.index('table data-table="topic-runs"')
     topic_table_end = _INDEX_HTML.index("</table>", topic_table_start)
     assert "metadata" not in _INDEX_HTML[topic_table_start:topic_table_end]
@@ -1141,18 +1149,29 @@ def test_web_wandb_cache_stats_and_clear(tmp_path):
 
 def test_web_index_has_wandb_live_chart_controls():
     assert '<script src="/assets/plotly.min.js"></script>' in _INDEX_HTML
-    assert "Fetch live W&B charts" in _INDEX_HTML
+    assert 'data-i18n="runs.wandb.fetch"' in _INDEX_HTML
     assert "Split metrics" not in _INDEX_HTML
     assert "Combine group" not in _INDEX_HTML
-    assert "Compare runs" in _INDEX_HTML
-    assert "Show comparison" in _INDEX_HTML
-    assert "* 星标为relation中记录的推荐对比实验" in _INDEX_HTML
+    assert 'data-i18n="runs.wandb.compare"' in _INDEX_HTML
+    assert 'data-i18n="runs.compare.show"' in _INDEX_HTML
+    # Legacy mixed footnote moved to the runs catalog (exact 16e06d4 literal).
+    _runs_mixed = (
+        Path(__file__).parent.parent
+        / "expnote/research/static/i18n-runs-mixed.js"
+    ).read_text(encoding="utf-8")
+    _runs_en = (
+        Path(__file__).parent.parent / "expnote/research/static/i18n-runs-en.js"
+    ).read_text(encoding="utf-8")
+    assert "* 星标为relation中记录的推荐对比实验" in _runs_mixed
+    assert "* 星标为relation中记录的推荐对比实验" not in _runs_en
     assert "[hidden] { display: none !important; }" in _INDEX_HTML
-    assert "hidden disabled>Compare runs" in _INDEX_HTML
+    assert "hidden disabled>" in _INDEX_HTML
     assert "$('wandbCharts').innerHTML = ''" in _INDEX_HTML
-    assert "data.cached ? 'cached' : 'live'" in _INDEX_HTML
-    assert "W&B cache" in _INDEX_HTML
-    assert "Clear W&B cache" in _INDEX_HTML
+    assert "cachedLabel(data.cached)" in _INDEX_HTML or "cachedLabel(" in _INDEX_HTML
+    assert 'data-i18n="runs.home.wandbCache"' in _INDEX_HTML
+    assert 'data-i18n="runs.home.clearCache"' in _INDEX_HTML
+    assert "Plotly.react" in _INDEX_HTML
+    assert "Plotly.newPlot" not in _INDEX_HTML or "function renderPlot" in _INDEX_HTML
     assert "/api/wandb/cache" in _INDEX_HTML
     assert "method: 'DELETE'" in _INDEX_HTML
     assert "/api/runs/" in _INDEX_HTML
@@ -1175,7 +1194,7 @@ def test_web_index_has_wandb_live_chart_controls():
     assert "wandb-chart-grid" in _INDEX_HTML
     assert "modal-backdrop" in _INDEX_HTML
     assert "checkbox" in _INDEX_HTML
-    assert "Current" in _INDEX_HTML
+    assert 'data-i18n="runs.compare.current"' in _INDEX_HTML
     assert "wandb-chart-card" in _INDEX_HTML
     assert "wandb-chart-title" in _INDEX_HTML
     assert "repeat(auto-fit, minmax(320px, 1fr))" in _INDEX_HTML
@@ -1198,9 +1217,11 @@ def test_web_index_has_run_and_doc_edit_controls():
     assert "runAnalysis" in _INDEX_HTML
     assert "docTitle" in _INDEX_HTML
     assert "docBody" in _INDEX_HTML
-    assert ">Edit</button>" in _INDEX_HTML
-    assert ">Save</button>" in _INDEX_HTML
-    assert ">Cancel</button>" in _INDEX_HTML
+    assert 'data-i18n="runs.actions.edit"' in _INDEX_HTML
+    assert 'data-i18n="runs.actions.save"' in _INDEX_HTML
+    assert 'data-i18n="runs.actions.cancel"' in _INDEX_HTML
+    assert 'id="langSwitch"' in _INDEX_HTML
+    assert "ExpnoteI18n" in _INDEX_HTML
 
 
 def test_web_benchmark_endpoints_expose_matrix_data(tmp_path):
@@ -1319,7 +1340,7 @@ def test_web_index_has_benchmark_route_and_matrix_table():
     assert 'table data-table="benchmark-matrix"' in _INDEX_HTML
     assert "All benchmarks" in _INDEX_HTML
     assert "api('/api/benchmarks')" in _INDEX_HTML
-    assert "<h2>Benchmarks</h2>" in _INDEX_HTML
+    assert 'data-i18n="runs.home.benchmarks"' in _INDEX_HTML
 
 
 def test_web_index_has_tensorboard_panel():

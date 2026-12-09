@@ -10,8 +10,14 @@ expnote web                      # http://127.0.0.1:8765/research/
 expnote web --demo               # 内置的合成示例
 ```
 
-页面文字是中文加英文术语。写操作由页面先做预览，点下去才落地；对应的 CLI 命令见
-{doc}`agent-protocol`。
+Web UI 提供三种可选语言模式——**English**（英文）、**简体中文**和
+**中英混杂 · Mixed**——可通过工具栏中的语言切换器选择，Run Registry（`/`）与
+Research Web UI（`/research/`）通用。当前模式优先由 URL 参数
+`?lang=en|zh|mixed` 决定；没有该参数时在两个应用间共享记忆，默认是
+**中英混杂 · Mixed**，保留最初的中英混杂文案。切换语言会原地更新已打开的页面，
+不会重新加载，也不会丢失打开的表单与草稿；标准术语与标识（如 `PLAN`、`EV`、
+`RES`、`MOC`、`SQLite`、`Plotly`）在每种模式下都不翻译。写操作由页面先做预览，
+点下去才落地；对应的 CLI 命令见 {doc}`agent-protocol`。
 
 ## `#/` —— 项目索引
 

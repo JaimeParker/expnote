@@ -1,13 +1,19 @@
+import { bind, formatError, getLang, onLangChange, t } from "/research/i18n-research.js";
 import { clear, errorBox, h, prose } from "/research/ui.js";
 
 const TITLES = {
-  plan: "PLAN",
-  exec: "Execution PLAN",
-  ev: "EV · Evidence",
-  appendix: "Evidence appendix",
-  res: "RES · Result",
+  plan: () => t("core.templates.title.plan"),
+  exec: () => t("core.templates.title.exec"),
+  ev: () => t("core.templates.title.ev"),
+  appendix: () => t("core.templates.title.appendix"),
+  res: () => t("core.templates.title.res"),
 };
-const SCOPES = { project: "Project", global: "Global" };
+const TITLE_KEYS = { plan: "core.templates.title.plan", exec: "core.templates.title.exec", ev: "core.templates.title.ev", appendix: "core.templates.title.appendix", res: "core.templates.title.res" };
+const SCOPE_KEYS = { project: "core.templates.scope.project", global: "core.templates.scope.global" };
+const SCOPES = {
+  project: () => t("core.templates.scope.project"),
+  global: () => t("core.templates.scope.global"),
+};
 
 export function wireTemplates({ panel, api, post }) {
   let path = null;
@@ -17,6 +23,10 @@ export function wireTemplates({ panel, api, post }) {
   let editor = null;
   let saving = false;
   let loadId = 0;
+  let optgroups = [];
+  onLangChange(({ lang }) => {
+    for (const group of optgroups) group.setAttribute("label", t(group.dataset.i18nKey, undefined, { lang }));
+  });
 
   function entries() {
     return [...catalog.templates, ...catalog.references];
@@ -31,7 +41,7 @@ export function wireTemplates({ panel, api, post }) {
   }
 
   function canDiscard() {
-    return !dirty() || window.confirm("Discard your unsaved template changes?");
+    return !dirty() || window.confirm(t("core.templates.discardConfirm"));
   }
 
   function reset() {
@@ -44,7 +54,7 @@ export function wireTemplates({ panel, api, post }) {
     path = requestPath;
     const request = ++loadId;
     editor = null;
-    clear(panel).append(h("p", { role: "status", class: "muted" }, "Loading templates…"));
+    clear(panel).append(h("p", { role: "status", class: "muted" }, t("core.templates.loading")));
     try {
       const { data } = await api(requestPath);
       if (request !== loadId) return;
@@ -61,10 +71,12 @@ export function wireTemplates({ panel, api, post }) {
   function open(project) {
     if (path) return;
     if (project) load(`/projects/${encodeURIComponent(project)}/templates`);
-    else clear(panel).append(h("p", { class: "muted" }, "Select a project to manage templates."));
+    else clear(panel).append(h("p", { class: "muted" }, t("core.templates.selectProject")));
   }
 
-  function picker(id, label, options, value, change) {
+  function picker(id, labelKey, options, value, change) {
+    const label = h("span", null, t(labelKey));
+    bind(label, "text", (api) => api.t(labelKey));
     const select = h("select", {
       id, onchange() {
         if (!saving) change(select.value);
@@ -78,9 +90,11 @@ export function wireTemplates({ panel, api, post }) {
   }
 
   function scopeOptions(projectDisabled = false) {
-    return Object.entries(SCOPES).map(([value, label]) => h("option", {
-      value, disabled: value === "project" && projectDisabled,
-    }, label));
+    return Object.entries(SCOPES).map(([value, label]) => {
+      const option = h("option", { value, disabled: value === "project" && projectDisabled }, label());
+      bind(option, "text", (api) => api.t(SCOPE_KEYS[value]));
+      return option;
+    });
   }
 
   function render({ draft, status } = {}) {
@@ -89,17 +103,26 @@ export function wireTemplates({ panel, api, post }) {
     const generated = Boolean(row.source);
     const message = h("p", { class: "template-message small", role: "status", hidden: !status }, status);
     const failure = h("p", { class: "appearance-warning small", role: "alert", hidden: true });
-    const preview = h("section", { class: "template-preview", "aria-label": "Rendered example", hidden: true });
+    const preview = h("section", { class: "template-preview", "aria-label": t("core.templates.renderedExample"), hidden: true });
+    bind(preview, "aria-label", (api) => api.t("core.templates.renderedExample"));
     const reload = h("button", {
       class: "btn small", type: "button", hidden: true,
       onclick: () => { if (canDiscard()) load(path); },
-    }, "Reload saved");
-    const documentPicker = picker("template-document", "Document", [
-      h("optgroup", { label: "Document templates" },
-        catalog.templates.map((item) => h("option", { value: item.id }, TITLES[item.id]))),
-      catalog.references.length ? h("optgroup", { label: "Project references" },
-        catalog.references.map((item) => h("option", { value: item.id }, item.id))) : null,
-    ], selected, (value) => {
+    }, t("core.templates.reloadSaved"));
+    bind(reload, "text", (api) => api.t("core.templates.reloadSaved"));
+    optgroups = [];
+    const docGroup = h("optgroup", { label: t("core.templates.docTemplates") },
+      catalog.templates.map((item) => {
+        const option = h("option", { value: item.id }, TITLES[item.id] ? TITLES[item.id]() : item.id);
+        if (TITLE_KEYS[item.id]) bind(option, "text", (api) => api.t(TITLE_KEYS[item.id]));
+        return option;
+      }));
+    docGroup.dataset.i18nKey = "core.templates.docTemplates";
+    optgroups.push(docGroup);
+    const refGroup = catalog.references.length ? h("optgroup", { label: t("core.templates.projectRefs") },
+      catalog.references.map((item) => h("option", { value: item.id }, item.id))) : null;
+    if (refGroup) { refGroup.dataset.i18nKey = "core.templates.projectRefs"; optgroups.push(refGroup); }
+    const documentPicker = picker("template-document", "core.templates.document", [docGroup, refGroup], selected, (value) => {
       if (!canDiscard()) {
         documentPicker.control.value = selected;
         return;
@@ -110,7 +133,7 @@ export function wireTemplates({ panel, api, post }) {
       panel.querySelector?.("#template-document")?.focus();
     });
     const scopePicker = generated && picker(
-      "template-edit-scope", "Edit template", scopeOptions(), scope, (value) => {
+      "template-edit-scope", "core.templates.editTemplate", scopeOptions(), scope, (value) => {
         if (!canDiscard()) {
           scopePicker.control.value = scope;
           return;
@@ -121,37 +144,42 @@ export function wireTemplates({ panel, api, post }) {
       },
     );
     const used = generated && picker(
-      "template-source", "Use for new documents", scopeOptions(!row.files.project.saved), row.source,
+      "template-source", "core.templates.useForNew", scopeOptions(!row.files.project.saved), row.source,
       (value) => operate("select", value),
     );
 
     editor = h("textarea", { id: "template-markdown", rows: 15, spellcheck: "false", oninput: changed });
     editor.value = draft ?? file.text;
-    const save = h("button", { class: "btn small primary", type: "submit" }, "Save template");
+    const save = h("button", { class: "btn small primary", type: "submit" }, t("core.templates.save"));
+    bind(save, "text", (api) => api.t("core.templates.save"));
     const restore = h("button", {
       class: "btn small", type: "button", disabled: !file.canRestore,
       onclick: () => { if (canDiscard()) operate("restore"); },
-    }, "Restore previous");
+    }, t("core.templates.restore"));
+    bind(restore, "text", (api) => api.t("core.templates.restore"));
     const previewButton = h("button", {
       class: "btn small", type: "button", onclick: () => operate("preview"),
-    }, "Preview example");
+    }, t("core.templates.previewExample"));
+    bind(previewButton, "text", (api) => api.t("core.templates.previewExample"));
 
-    const editorLabel = generated ? `${SCOPES[scope]} Markdown` : "Reference Markdown";
+    const editorLabel = generated ? t("core.templates.scopeMd", { scope: SCOPES[scope]() }) : t("core.templates.refMd");
+    const editorLabelEl = h("span", null, editorLabel);
+    bind(editorLabelEl, "text", (api) => generated ? api.t("core.templates.scopeMd", { scope: api.t(SCOPE_KEYS[scope]) }) : api.t("core.templates.refMd"));
     const fields = h("fieldset", null,
       h("div", { class: "template-fields" }, documentPicker.field, scopePicker && scopePicker.field, used && used.field),
       generated && row.effectiveSource !== row.source
-        ? h("p", { class: "appearance-warning small", role: "status" }, "Project template missing. Using Global.")
+        ? h("p", { class: "appearance-warning small", role: "status" }, t("core.templates.projectMissingGlobal"))
         : null,
       h("p", { class: "template-path small muted" },
-        !file.saved && generated ? (scope === "global" ? "Built-in starting text · " : "Start from global · ") : null,
+        !file.saved && generated ? (scope === "global" ? t("core.templates.builtinStart") : t("core.templates.startFromGlobal")) : null,
         file.path,
       ),
       generated ? h("details", { class: "template-variables small" },
-        h("summary", null, "Template variables"),
+        h("summary", null, (() => { const s = h("span", null, t("core.templates.variables")); bind(s, "text", (api) => api.t("core.templates.variables")); return s; })()),
         row.variables.map((name) => h("code", null, `{{${name}}}`)),
       ) : null,
       h("div", { class: "template-workspace" },
-        h("div", { class: "template-field template-editor" }, h("label", { for: "template-markdown" }, editorLabel), editor),
+        h("div", { class: "template-field template-editor" }, h("label", { for: "template-markdown" }, editorLabelEl), editor),
         preview,
       ),
       h("div", { class: "template-actions" }, previewButton, restore, reload, save),
@@ -188,9 +216,13 @@ export function wireTemplates({ panel, api, post }) {
           text: ["save", "preview"].includes(action) ? editor.value : undefined,
         });
         if (action === "preview") {
+          const previewHeading = h("h3", null, t("core.templates.renderedExample"));
+          bind(previewHeading, "text", (api) => api.t("core.templates.renderedExample"));
+          const generatedSummary = h("span", null, t("core.templates.generatedMd"));
+          bind(generatedSummary, "text", (api) => api.t("core.templates.generatedMd"));
           clear(preview).append(
-            h("h3", null, "Rendered example"), prose(data.html),
-            h("details", null, h("summary", null, "Generated Markdown"), h("pre", null, data.text)),
+            previewHeading, prose(data.html),
+            h("details", null, h("summary", null, generatedSummary), h("pre", null, data.text)),
           );
           preview.removeAttribute("hidden");
         } else {
@@ -198,14 +230,14 @@ export function wireTemplates({ panel, api, post }) {
           catalog = data;
           render({
             draft: input,
-            status: action === "select" ? `Using the ${SCOPES[targetScope].toLowerCase()} template.`
-              : action === "restore" ? "Previous version restored." : "Template saved.",
+            status: action === "select" ? t("core.templates.usingScope", { scope: getLang() === "zh" ? SCOPES[targetScope]() : SCOPES[targetScope]().toLowerCase() })
+              : action === "restore" ? t("core.templates.previousRestored") : t("core.templates.saved"),
           });
           panel.querySelector?.("#template-markdown")?.focus();
         }
       } catch (error) {
         if (used) used.control.value = row.source;
-        failure.textContent = error.message;
+        failure.textContent = formatError(error).message || error.message;
         failure.removeAttribute("hidden");
         if (error.code === "CAS_MISMATCH") reload.removeAttribute("hidden");
       } finally {
