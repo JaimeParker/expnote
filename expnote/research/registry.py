@@ -297,11 +297,7 @@ def revalidate(entry: ProjectEntry) -> ResolvedProject:
             profile_note = Path(rebase(entry.profile_note, entry.vault_root, root))
             images_dir = Path(rebase(entry.images_dir, entry.vault_root, root))
         tried.append(root)
-        if (
-            (Path(root) / ".obsidian").is_dir()
-            and project_dir.is_dir()
-            and profile_note.is_file()
-        ):
+        if Path(root).is_dir() and project_dir.is_dir() and profile_note.is_file():
             note = (
                 None
                 if index == 0

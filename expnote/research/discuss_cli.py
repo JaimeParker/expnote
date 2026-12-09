@@ -26,7 +26,7 @@ discuss_app = typer.Typer(
     "-> respond <file> --apply (with brief:) -> turn check. Terminal round: read "
     "--json -> "
     "respond <file> --apply -> turn check. "
-    "Guide: docs/guides/discussion-agent-guide.md. Writes preview by default "
+    "Guide: expnote guide methodology [--json]. Writes preview by default "
     "(exit 4); add --apply.",
 )
 topic_app = typer.Typer(help="Create, list and show discussion topics (folders).")
@@ -34,17 +34,18 @@ round_app = typer.Typer(
     help="List rounds; open one with a note; close one on the user's words."
 )
 decision_app = typer.Typer(
-    help="Questions for the user (2-4 options + free text): add, list, answer, "
-    "withdraw, rule, reopen. Methodology Decisions (DSN-): new, default, flag, "
-    "keep, change, option-add, withdraw."
+    help="Legacy DQ- questions for the user (2-4 options + free text): add, "
+    "list, answer, withdraw, rule, reopen. Current Methodology Decisions "
+    "(DSN-): new, default, flag, keep, change, option-add, withdraw."
 )
 ruling_app = typer.Typer(
-    help="Record a topic- or project-level ruling from user words (add, "
-    "supersede, reword). Methodology Rulings (RUL-): list, propose, amend, "
-    "retire, withdraw."
+    help="Legacy topic/project rulings from user words (add, supersede, "
+    "reword). Current Methodology Rulings (RUL-): list, propose, amend, "
+    "retire, withdraw, approve, reject."
 )
 roadmap_app = typer.Typer(
-    help="The project roadmap (subject lanes, dated steps): show, apply.",
+    help="Read the roadmap with bare `roadmap [--format markdown|mermaid|json]` "
+    "(no `show` child); edit it with `roadmap apply <file>`.",
     invoke_without_command=True,
 )
 summary_app = typer.Typer(
@@ -67,6 +68,79 @@ main_app = typer.Typer(
     "(an agent summary), by roadmap subject."
 )
 discuss_app.add_typer(main_app, name="main")
+
+# The five help panels of `expnote methodology --help` (and of its hidden
+# `discuss` alias, which is the same app). Every top-level name is listed
+# in exactly one panel; anything not listed falls into the last one.
+HELP_PANELS = {
+    "Start & review a turn": (
+        "status", "inbox", "queue", "review", "turn", "check", "find",
+    ),
+    "Topics & documents": (
+        "topic", "doc", "show", "versions", "diff", "publish", "batch",
+        "batch-actions", "brief", "summary", "diagram",
+    ),
+    "Methodology records": (
+        "decisions", "decision", "questions", "question", "rulings",
+        "ruling", "risks", "risk", "finding", "agreements", "agreement",
+        "glossary", "link", "source", "trace", "map", "respond", "load",
+    ),
+    "Plan handoff": ("plan", "promote"),
+    "Store, export & legacy": (
+        "adopt", "export", "export-dir", "restore-export", "export-store",
+        "restore-store", "root", "import", "round", "read", "ack", "relay",
+        "consensus", "roadmap", "main", "signatures",
+    ),
+}
+_PANEL_OF = {
+    name: panel for panel, names in HELP_PANELS.items() for name in names
+}
+
+
+def _legacy_prefix(info, doctext):
+    """Prefix a command's help with `[legacy]` exactly once."""
+    text = (info.help or doctext or "").strip()
+    if not text or text.startswith(r"\[legacy]") or text.startswith("[legacy]"):
+        return
+    # Escaped for rich markup, so the listing renders a literal [legacy].
+    info.help = f"\\[legacy] {text}"
+    first = text.splitlines()[0].strip()
+    info.short_help = f"\\[legacy] {first}"
+
+
+def apply_help_panels(app=None):
+    """Assign the five help panels to the top level of `app` and mark every
+    retired command (see `methodology_adopt.RETIRED_COMMANDS`) `[legacy]`
+    in its help. Idempotent; call after all commands are registered."""
+    app = app if app is not None else discuss_app
+    from expnote.research.methodology_adopt import RETIRED_COMMANDS
+
+    def panel_for(name):
+        return _PANEL_OF.get(name, "Store, export & legacy")
+
+    for info in getattr(app, "registered_groups", ()):
+        if info.name:
+            info.rich_help_panel = panel_for(info.name)
+    for info in getattr(app, "registered_commands", ()):
+        name = info.name or (
+            info.callback.__name__.replace("_", "-") if info.callback else ""
+        )
+        info.rich_help_panel = panel_for(name)
+
+    def walk(current, prefix=""):
+        for info in getattr(current, "registered_commands", ()):
+            name = info.name or (
+                info.callback.__name__.replace("_", "-") if info.callback else ""
+            )
+            if f"{prefix}{name}" in RETIRED_COMMANDS:
+                doctext = getattr(info.callback, "__doc__", None) or ""
+                _legacy_prefix(info, doctext.strip().split("\n\n")[0])
+        for group in getattr(current, "registered_groups", ()):
+            inner = getattr(group, "typer_instance", None)
+            if inner is not None:
+                walk(inner, f"{prefix}{group.name} " if group.name else prefix)
+
+    walk(app)
 
 
 def _notices():
@@ -479,6 +553,15 @@ def _diagram_archive_command(action_name, action):
             lambda: _write(project, apply, mutate, actor="cli", topic=topic),
         )
 
+    if action_name == "archive":
+        detail = (
+            "an archived diagram is hidden from `diagram list` unless "
+            "--include-archived is given"
+        )
+    else:
+        detail = "an archived diagram becomes listed again"
+    verb = "Archive" if action_name == "archive" else "Restore (unarchive)"
+    command.__doc__ = f"{verb} a stored diagram: {detail}."
     diagram_app.command(action_name)(command)
 
 
@@ -514,12 +597,14 @@ def round_list(
     project: ProjectOption = None,
     as_json: JsonOption = False,
     status: str | None = typer.Option(
-        None, help="Filter annotation statuses (comma-separated) or round status."
+        None,
+        help="Topic status filter: open, settled or archived (a topic, "
+        "not a round).",
     ),
 ):
-    """List discussion rounds and their review state."""
+    """List discussion topics and their review state."""
     run_command(
-        "discuss round list",
+        "discuss topic list",
         as_json,
         lambda: _read(
             project,
@@ -544,6 +629,8 @@ def round_show(
     from expnote.research.discuss_records import list_decisions
 
     def action(s, c):
+        from expnote.research import methodology_views as mv
+
         topic = discussions.infer_topic(s, c, round_id)
         return {
             "topic": discussions.round_details(s, c, topic),
@@ -553,6 +640,7 @@ def round_show(
             ),
             "rounds": discussions.round_list(s, topic),
             "openDecisions": list_decisions(s, topic=topic, status="open"),
+            "raised": mv.raised_in_topic(s, c, topic),
         }
 
     run_command("discuss topic show", as_json, lambda: _read(project, action))
@@ -771,28 +859,6 @@ def version_diff(
                 c.entry.id, s, doc_id, from_version, to_version
             ),
         ),
-    )
-
-
-@discuss_app.command("ack")
-def ack(
-    reader: str = typer.Option(
-        ...,
-        help="Persistent reader identity; inbox is read-only, ack advances its cursor.",
-    ),
-    ids: str = typer.Option(..., help="Comma-separated annotation IDs to acknowledge."),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-    apply: bool = typer.Option(
-        False,
-        help="Write changes; default is dry-run, exit code 4 when changes are pending.",
-    ),
-):
-    """Advance the per-reader cursor for processed annotations."""
-    run_command(
-        "discuss ack",
-        as_json,
-        lambda: _write(project, apply, lambda s, c: s.ack(reader, ids.split(","))),
     )
 
 
@@ -1042,7 +1108,8 @@ def restore_store(
     source: str | None = typer.Option(
         None,
         "--from",
-        help="External Markdown file/folder (import) or JSONL backup path (restore).",
+        help="Annotation-export JSONL backup file to restore (default: the "
+        "store's own annotations.jsonl export; not Markdown).",
     ),
     replace: bool = typer.Option(
         False, help="Replace existing annotation store rows during restore."
@@ -1072,14 +1139,37 @@ def restore_store(
 
 @discuss_app.command("import")
 def import_docs(
-    source_path: str | None = typer.Argument(None),
-    source: str | None = typer.Option(None, "--source"),
-    topic: str | None = typer.Option(None, "--topic", "--round"),
-    title: str | None = typer.Option(None),
-    map_file: str | None = typer.Option(None, "--map"),
+    source_path: str | None = typer.Argument(
+        None,
+        help="Source folder or file to import (lossless; planned first, "
+        "then applied atomically with --apply).",
+    ),
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        help="Same as the positional source path (alternative spelling).",
+    ),
+    topic: str | None = typer.Option(
+        None,
+        "--topic",
+        "--round",
+        help="Topic id for the imported folder (default: the source "
+        "folder's name).",
+    ),
+    title: str | None = typer.Option(
+        None, help="Title for the new topic (default: derived from the source)."
+    ),
+    map_file: str | None = typer.Option(
+        None,
+        "--map",
+        help="YAML mapping file describing the import (optional).",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    apply: bool = typer.Option(False),
+    apply: bool = typer.Option(
+        False,
+        help="Write the import; default is a dry-run plan (exit 4).",
+    ),
 ):
     """Plan a lossless folder import, then apply it atomically."""
 
@@ -1131,7 +1221,7 @@ def import_docs(
 
 
 # `discuss export` is one command with two forms, told apart by --topic: a
-# round exported as files (the old form) and the export bundle (11.3). It is
+# round exported as files (the old form) and the export bundle. It is
 # registered in methodology_export.py.
 
 
@@ -1320,20 +1410,43 @@ def show(
         help="A document's record view (fields, links, sources, history) "
         "instead of its text.",
     ),
+    annotations: bool = typer.Option(
+        False,
+        "--annotations",
+        help="Rich one-command payload for a document: raw markdown, "
+        "parsed anchors with resolved line bounds, replies, carried-open, "
+        "pending-draft metadata (no draft bodies), batches and records. "
+        "Without it the plain numbered-text output is unchanged.",
+    ),
+    all_versions: bool = typer.Option(
+        False,
+        "--all-versions",
+        help="With --annotations: published annotations of every version "
+        "(including settled ones), not only the shown version.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """A document: an immutable version with 1-based source line numbers (with
-    --record: its record view). Any other id (record, brief, batch, term,
+    --record: its record view; with --annotations: the annotated-document
+    payload). Any other id (record, brief, batch, term,
     agreement, alias): its fields, links, sources, history and the user's
     words."""
 
     def action(s, c):
-        if record and (version is not None or lines is not None):
+        if all_versions and not annotations:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
-                "--version and --lines show a document's text; --record shows "
-                "its record",
+                "--all-versions needs --annotations",
+                exit_code=2,
+                remediation="pass --annotations --all-versions, or drop "
+                "--all-versions",
+            )
+        if record and (version is not None or lines is not None or annotations):
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "--version, --lines and --annotations show a document's "
+                "text; --record shows its record",
                 exit_code=2,
             )
         if not record and (
@@ -1342,7 +1455,20 @@ def show(
                 "SELECT 1 FROM discussion_docs WHERE doc_id=?", (doc,)
             ).fetchone()
         ):
+            if annotations:
+                from expnote.research import methodology_views as mv
+
+                return mv.annotated_document(
+                    s, c, doc, version=version, lines=lines,
+                    all_versions=all_versions,
+                )  # fmt: skip
             return discussions.show_document(s, c, doc, version=version, lines=lines)
+        if annotations or all_versions:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "--annotations and --all-versions apply to a document",
+                exit_code=2,
+            )
         if version is not None or lines is not None:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
@@ -1353,7 +1479,14 @@ def show(
 
         return methodology_cli.show_record(s, c, doc)
 
-    run_command("discuss show", as_json, lambda: _read(project, action))
+    def render(data):
+        if annotations and isinstance(data, dict) and "annotations" in data:
+            from expnote.research.methodology_cli import _annotations_text
+
+            return _annotations_text(data)
+        return None
+
+    run_command("discuss show", as_json, lambda: _read(project, action), render=render)
 
 
 @round_app.command("open")
@@ -1420,10 +1553,18 @@ def light_round_close(
 
 @discuss_app.command("read")
 def light_read(
-    topic: str | None = typer.Option(None, help="Topic."),
-    reader: str | None = typer.Option(None, help="Reader."),
-    all_items: bool = typer.Option(False, "--all", help="All items."),
-    since_round: int | None = typer.Option(None, help="Since round."),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    reader: str | None = typer.Option(
+        None,
+        help="Reader identity (default: the topic's owner, or "
+        "$EXPNOTE_READER).",
+    ),
+    all_items: bool = typer.Option(
+        False, "--all", help="Include every item, not only unread ones."
+    ),
+    since_round: int | None = typer.Option(
+        None, help="Only items of rounds from this round number on."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
@@ -1449,13 +1590,28 @@ def light_read(
 
 @discuss_app.command("ack")
 def light_ack(
-    ids: list[str] = typer.Argument(None, help="Ids."),  # noqa: B008
-    upto: int | None = typer.Option(None, help="Upto."),
-    topic: str | None = typer.Option(None, help="Topic."),
-    reader: str | None = typer.Option(None, help="Reader."),
+    ids: list[str] = typer.Argument(  # noqa: B008
+        None,
+        help="Annotation IDs to acknowledge (positional; repeatable).",
+    ),
+    upto: int | None = typer.Option(
+        None,
+        help="Acknowledge every unread item up to this topic-activity "
+        "cursor (the cursor `read` returned).",
+    ),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    reader: str | None = typer.Option(
+        None,
+        help="Reader identity (default: the topic's owner, or "
+        "$EXPNOTE_READER).",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    apply: bool = typer.Option(False, help="Apply."),
+    apply: bool = typer.Option(
+        False,
+        help="Write changes; default is dry-run, exit code 4 when "
+        "changes are pending.",
+    ),
 ):
     """Acknowledge items (and answered decisions with --upto) without replying."""
     def action(s, c):
@@ -1501,12 +1657,24 @@ def light_ack(
 
 @discuss_app.command("relay")
 def light_relay(
-    quote: str = typer.Option(..., help="Quote."),
-    about: str | None = typer.Option(None, help="About."),
-    kind: str = typer.Option("comment", help="Kind."),
-    topic: str | None = typer.Option(None, help="Topic."),
-    model: str | None = typer.Option(None, help="Model."),
-    reader: str | None = typer.Option(None, help="Reader."),
+    quote: str = typer.Option(
+        ..., help="The user's words, verbatim (required)."
+    ),
+    about: str | None = typer.Option(
+        None, help="What the words are about (stored with the relay)."
+    ),
+    kind: str = typer.Option(
+        "comment", help="Relay kind: comment or approval."
+    ),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    model: str | None = typer.Option(
+        None, help="Your model name (recorded as the relaying author)."
+    ),
+    reader: str | None = typer.Option(
+        None,
+        help="Reader identity (default: the topic's owner, or "
+        "$EXPNOTE_READER).",
+    ),
     adds: str | None = typer.Option(
         None,
         help="What your wording adds beyond the user's quoted words; puts it in "
@@ -1516,7 +1684,11 @@ def light_relay(
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    apply: bool = typer.Option(False, help="Apply."),
+    apply: bool = typer.Option(
+        False,
+        help="Write changes; default is dry-run, exit code 4 when "
+        "changes are pending.",
+    ),
 ):
     """Record the user's terminal words verbatim (marked relayed)."""
     from expnote.research.discuss_records import delegated_flags
@@ -1554,12 +1726,24 @@ def light_relay(
 
 @discuss_app.command("respond")
 def light_respond(
-    file: str = typer.Argument(..., help="File."),
-    topic: str | None = typer.Option(None, help="Topic."),
-    reader: str | None = typer.Option(None, help="Reader."),
+    file: str = typer.Argument(
+        ...,
+        help="YAML response file, or - for stdin (UTF-8). See "
+        "`expnote guide methodology` for the schema.",
+    ),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    reader: str | None = typer.Option(
+        None,
+        help="Reader identity (default: the topic's owner, or "
+        "$EXPNOTE_READER).",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    apply: bool = typer.Option(False, help="Apply."),
+    apply: bool = typer.Option(
+        False,
+        help="Write changes; default is dry-run, exit code 4 when "
+        "changes are pending.",
+    ),
     agent: str | None = typer.Option(
         None,
         "--agent",
@@ -1568,9 +1752,11 @@ def light_respond(
         "agent:<model>).",
     ),
 ):
-    """Apply one YAML file: replies, relayed, rulings, decisions, map, round;
-    records, links and answers (the methodology records and the user's acts);
-    deliver (the agent's deliveries of batch instructions)."""
+    """Apply one YAML file (stdin `-` or a UTF-8 file).
+    Adopted schema: records, links, answers and deliver (see
+    `expnote guide methodology`); brief, cursor and round carry the turn.
+    Legacy keys (replies, relayed, rulings, decisions, map) remain for
+    unadopted projects."""
     def action():
 
         from expnote.research import methodology_cli
@@ -1753,13 +1939,28 @@ discuss_app.registered_commands[:] = [
 
 @discuss_app.command("publish")
 def light_publish(
-    paths: list[str] = typer.Argument(..., help="Paths."),  # noqa: B008
-    topic: str | None = typer.Option(None, help="Topic."),
-    source: str | None = typer.Option(None, "--from", help="Source."),
-    note: str = typer.Option("", help="Note."),
-    allow_no_author_block: bool = typer.Option(False, help="Allow no author block."),
-    force_unread: bool = typer.Option(False, help="Force unread."),
-    as_note: bool = typer.Option(False, help="As note."),
+    paths: list[str] = typer.Argument(  # noqa: B008
+        ...,
+        help="Document paths in the topic folder (path-based legacy form; "
+        "the canonical ID-first form is `doc new` / `doc publish`).",
+    ),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    source: str | None = typer.Option(
+        None,
+        "--from",
+        help="File with the full new text for a tracked document "
+        "(or - for stdin).",
+    ),
+    note: str = typer.Option("", help="One line for the change record."),
+    allow_no_author_block: bool = typer.Option(
+        False, help="Publish without the required author block."
+    ),
+    force_unread: bool = typer.Option(
+        False, help="Publish although feedback on it is unread."
+    ),
+    as_note: bool = typer.Option(
+        False, help="Publish as a note document (not a summary or report)."
+    ),
     append: str | None = typer.Option(
         None,
         "--append",
@@ -1771,11 +1972,16 @@ def light_publish(
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
-    apply: bool = typer.Option(False, help="Apply."),
+    apply: bool = typer.Option(
+        False,
+        help="Write changes; default is dry-run, exit code 4 when "
+        "changes are pending.",
+    ),
 ):
     """Publish new documents, or a new version of a tracked one (--from/--append),
-    named by their paths in the topic folder. The text is stored; no file is
-    written (`doc new`, `doc publish` do the same by id)."""
+    named by their paths in the topic folder. This path-based form is the
+    legacy spelling; the canonical ID-first form is `doc new` / `doc publish`
+    / `doc show`. The text is stored; no file is written."""
     run_command(
         "discuss publish",
         as_json,
@@ -1835,9 +2041,11 @@ def light_rulings(
 
 @discuss_app.command("find")
 def light_find(
-    terms: str = typer.Argument(..., help="Terms."),
-    topic: str | None = typer.Option(None, help="Topic."),
-    versions: bool = typer.Option(False, help="Versions."),
+    terms: str = typer.Argument(..., help="Search terms."),
+    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    versions: bool = typer.Option(
+        False, help="Include document versions in the results."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
@@ -1989,8 +2197,7 @@ def decision_add(
                     "the file holds decisions: [{question, summary, options, link, "
                     "project}] (the respond format, without answer)",
                     exit_code=2,
-                    remediation="see section (d) of "
-                    "docs/guides/discussion-agent-guide.md",
+                    remediation="see `expnote guide methodology` " "(--json)",
                 )
             out.append(
                 records.add_decision(
@@ -2372,11 +2579,18 @@ def consensus(
 @roadmap_app.callback()
 def roadmap_show(
     ctx: typer.Context,
-    format: str = typer.Option("markdown", help="markdown, mermaid or json."),
+    format: str = typer.Option(
+        "markdown",
+        help="Output format: markdown (default), mermaid or json.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """Show the roadmap: subject lanes, dated steps, status, needs next."""
+    """Read the roadmap: subject lanes, dated steps, status, needs next.
+
+    Bare `expnote methodology roadmap` (also `expnote discuss roadmap`) with
+    --format markdown|mermaid|json reads the current roadmap; --json prints
+    the envelope. Use `roadmap apply <file>` to edit it."""
     from expnote.research import discuss_records as records
 
     if ctx.invoked_subcommand:
@@ -3383,7 +3597,10 @@ def turn_check(
 @discuss_app.command("brief")
 def brief_cmd(
     body_file: str = typer.Option(
-        ..., "--body-file", help="Markdown file with the brief (short; see the guide)."
+        ...,
+        "--body-file",
+        help="Markdown file with the brief (at most 2000 characters; see "
+        "`expnote guide methodology`).",
     ),
     model: str = typer.Option(..., help="Your model (recorded as the author)."),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),

@@ -42,6 +42,50 @@ expnote
 
          Read this page in `简体中文 <zh/index.html>`_
 
+Why expnote
+-----------
+
+.. container:: expnote-section-lead
+
+   Built for human–agent empirical research: a bash-light CLI with no MCP
+   overhead, standardized records from experiment runs to methodology, and a
+   visual local Web UI that keeps the whole workflow clear.
+
+.. grid:: 1 1 3 3
+   :gutter: 3
+   :class-container: expnote-advantage-grid
+
+   .. grid-item-card:: :bdg-primary:`No MCP` Lightweight CLI like bash — saves tokens
+      :link: guides/agent-protocol
+      :link-type: doc
+      :shadow: none
+
+      No MCP server, no remote service, and no bloated tool-schema payload in
+      every turn. Agents call ``expnote ... --json`` straight from the shell
+      like ``bash`` or ``git`` and read the exact same decisions, documents,
+      plans and runs as the user — local, fast and token-light.
+
+   .. grid-item-card:: :bdg-primary:`Standardized` End-to-end research, run & analysis workflow
+      :link: concepts/index
+      :link-type: doc
+      :shadow: none
+
+      Standardizes both layers of empirical work: experiment recording and
+      analysis (``Purpose``, ``Relation``, ``Result``, ``Metadata``,
+      ``Analysis``, versioned CSV charts and benchmark matrices) plus the
+      research loop (``RUL`` / ``DSN`` / ``QST`` / ``FND`` / ``RSK`` and gated
+      ``PLAN → EXEC → EV → RES → Finding``).
+
+   .. grid-item-card:: :bdg-primary:`Visual UI` Clearer to operate than terminal or chat GUIs
+      :link: start/live-demo
+      :link-type: doc
+      :shadow: none
+
+      Stop hunting through long terminal logs or linear chat threads to piece
+      together what was decided and what comes next. The local Web UI lays out
+      pending decisions, section-anchored comments, linked plans, curves and
+      benchmark gaps in one structured workspace.
+
 What expnote can do
 -------------------
 

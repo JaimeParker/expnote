@@ -75,26 +75,66 @@ def test_detection_shows_in_the_dry_run(tmp_path):
     assert data["name"] == "My Demo Project"
 
 
-def test_no_vault_above_the_folder_is_exit_2_with_a_remedy(tmp_path):
+def test_no_vault_above_the_folder_uses_the_plain_folder_as_root(tmp_path):
     folder = tmp_path / "plain" / "folder"
     folder.mkdir(parents=True)
-    body = init(folder, "--images-dir", tmp_path)
-    assert body["_exit"] == 2 and body["error"]["code"] == "VAULT_ROOT_NOT_FOUND"
-    assert "--vault-root" in body["error"]["remediation"]
+    images = folder / "images"
+    images.mkdir()
+    body = init(folder, "--images-dir", images)
+    assert body["_exit"] == 4, body
+    assert body["data"]["absVaultRoot"] == str(folder)
+    assert not (folder / ".obsidian").exists()
     assert not registry_path().exists()
 
 
-def test_an_explicit_vault_root_overrides_detection_but_needs_obsidian(tmp_path):
+def test_an_explicit_vault_root_overrides_detection_without_obsidian(tmp_path):
     root, project, images = make_vault(tmp_path)
     other = tmp_path / "not a vault"
     other.mkdir()
-    bad = init(project, "--images-dir", images, "--vault-root", other)
-    assert bad["_exit"] == 2 and bad["error"]["code"] == "VAULT_ROOT_NOT_FOUND"
-    (other / ".obsidian").mkdir()
     outside = init(project, "--images-dir", images, "--vault-root", other)
+    assert outside["_exit"] == 2
     assert outside["error"]["code"] == "USAGE_PATH_OUTSIDE_VAULT"
+    missing = init(project, "--images-dir", images, "--vault-root", tmp_path / "nope")
+    assert missing["_exit"] == 2
+    assert missing["error"]["code"] == "VAULT_ROOT_NOT_FOUND"
     ok = init(project, "--images-dir", images, "--vault-root", root)
     assert ok["_exit"] == 4 and ok["data"]["absVaultRoot"] == str(root)
+
+
+def test_plain_folder_init_split_and_explicit_root_need_no_obsidian(tmp_path):
+    from expnote.research.registry import open_project
+
+    plain = tmp_path / "plain"
+    (plain / "proj").mkdir(parents=True)
+    (plain / "images").mkdir()
+    # split layout with no .obsidian/ ancestor anywhere
+    body = init(plain / "proj", "--layout", "split", "--id", "plain-split", apply=True)
+    assert body["_exit"] == 0, body
+    assert not (plain / ".obsidian").exists()
+    assert not (plain / "proj" / ".obsidian").exists()
+    resolved = open_project(body["data"]["project"]).resolved
+    assert resolved.project_dir == plain / "proj"
+
+    # explicit plain --vault-root for the vault layout
+    plain2 = tmp_path / "plain2"
+    (plain2 / "proj").mkdir(parents=True)
+    (plain2 / "images").mkdir()
+    body2 = init(
+        plain2 / "proj",
+        "--id",
+        "plain-vault",
+        "--images-dir",
+        plain2 / "images",
+        "--vault-root",
+        plain2,
+        apply=True,
+    )
+    assert body2["_exit"] == 0, body2
+    assert body2["data"]["absVaultRoot"] == str(plain2)
+    assert not (plain2 / ".obsidian").exists()
+    resolved2 = open_project(body2["data"]["project"]).resolved
+    assert resolved2.vault_root == plain2
+    assert resolved2.profile_note.is_file()
 
 
 def test_the_project_folder_must_exist(tmp_path):

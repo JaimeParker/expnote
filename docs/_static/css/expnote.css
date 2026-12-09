@@ -685,6 +685,26 @@ html[data-theme="dark"] .expnote-lang-toggle__item[aria-current="page"] {
   color: var(--expnote-text-soft);
 }
 
+/* ---------- core advantages spotlight strip ---------- */
+.bd-article .expnote-advantage-grid {
+  margin-bottom: var(--expnote-space-6);
+}
+
+.bd-article .expnote-advantage-grid .sd-card {
+  border-top: 3px solid var(--pst-color-primary);
+  background-color: var(--expnote-surface-2);
+}
+
+.bd-article .expnote-advantage-grid .sd-card .sd-card-header,
+.bd-article .expnote-advantage-grid .sd-card .sd-card-body {
+  background-color: transparent;
+}
+
+.bd-article .expnote-advantage-grid .sd-card .sd-card-header {
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
 /* ---------- capability cards & path cards ---------- */
 .bd-article .sd-card {
   border: var(--expnote-border-width) solid var(--expnote-border);

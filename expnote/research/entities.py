@@ -566,10 +566,13 @@ def ev_label_state(view: ProjectView, note: Note) -> str:
 
 
 def ev_item(view: ProjectView, note: Note) -> dict:
+    from expnote.research.workflow import identity
+
     appendix = _linked_note(view, note, "appendix")
     exec_note = _linked_note(view, note, "exec_plan")
     return {
         "stem": note.stem,
+        "recordId": identity(view.project_id, note),
         "status": _str(note.get("status")),
         "labelState": ev_label_state(view, note),
         "labelledBy": _str(note.get("labelled_by")),
@@ -650,6 +653,17 @@ def ev_tables(view: ProjectView, note: Note) -> dict:
     }
 
 
+def _publication_base_sha256(view: ProjectView, note: Note) -> str | None:
+    """Raw file-bytes SHA-256: the `--expected-sha256` base for publish."""
+    try:
+        raw = note.path.read_bytes()
+    except OSError:
+        return view.file_sha256(note.rel)
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
+
+
 def ev_detail(view: ProjectView, ident: str) -> dict:
     from expnote.research.lifecycle import evidence_review_required, state_of
 
@@ -657,6 +671,7 @@ def ev_detail(view: ProjectView, ident: str) -> dict:
     item = ev_item(view, note)
     item.update(
         sha256=view.write_token(note.rel),
+        publicationBaseSha256=_publication_base_sha256(view, note),
         frontmatter=note.fm,
         **ev_tables(view, note),
     )

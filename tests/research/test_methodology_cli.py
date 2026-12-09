@@ -209,6 +209,7 @@ def test_read_commands_have_their_json_shape(project, tmp_path):
         "risks": {"open": 1},
         "batches": {"open": 0, "uninstructed": 0},
         "warnings": [],
+        "requestedPlans": [],
     }
     sets = m("ruling", "list")["data"]["sets"]
     assert [s["key"] for s in sets] == [
@@ -231,6 +232,8 @@ def test_read_commands_have_their_json_shape(project, tmp_path):
     assert set(decisions[0]) == {
         "id", "title", "question", "status", "decidedBy", "chosen", "options",
         "reasons", "methodRef", "version", "standing", "reviewMarks",
+        "willSupersede", "words", "sources", "findings", "plans", "raisedIn",
+        "dependsOn", "supersedes", "topic",
     }  # fmt: skip
     assert decisions[0]["options"][0] == {
         "label": "a", "text": "Placeholder option a", "description": "First",
@@ -240,6 +243,7 @@ def test_read_commands_have_their_json_shape(project, tmp_path):
     (question,) = m("questions")["data"]["questions"]
     assert question["raisedIn"] == ["toy"] and set(question) == {
         "id", "text", "status", "answer", "closedBy", "closedAt", "version", "raisedIn",
+        "findings", "sources",
     }  # fmt: skip
     (risk,) = m("risks")["data"]["risks"]
     assert (
@@ -284,7 +288,7 @@ def test_agreements_list_and_show_by_object_id(project):
         "proposedBy": f"agent:{AGENT}", "inForce": False, "note": "N", "replaces": [],
         "createdAt": wa["createdAt"], "updatedAt": wa["updatedAt"],
     }  # fmt: skip
-    assert m("agreements")["data"]["agreements"] == [wa]
+    assert m("agreements")["data"]["agreements"] == [{**wa, "words": []}]
     shown = m("show", "WA-0001")["data"]
     assert shown["record"]["kind"] == "agreement" and shown["record"]["via"] == "table"
     assert [e["action"] for e in shown["history"]] == ["propose"]

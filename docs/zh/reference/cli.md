@@ -66,15 +66,19 @@
 
 | 命令 | 输出 |
 |---|---|
-| `methodology status` | 采用新模式的细节与各类条目计数 |
+| `methodology status` | 采用新模式的细节与各类条目计数，以及 `requestedPlans`（用户请求但尚无条目链接的计划） |
+| `methodology queue` | 用户的 methodology 队列：待批 Ruling 文本、开放 Decision、审阅中的 Decision（`{count, rulingTexts, openDecisions, reviewDecisions, items}`）；也出现在 `next --owner user` 中 |
 | `methodology inbox [--since N]` | 一轮工作开始时等待你处理的事项：开放的批注批指示、`uninstructed` 批注批、游标之后的用户回答、审阅项 |
-| `methodology decisions [--status --decided-by]` | Decision 的状态、决定者、选定项、选项、迁移原话的效力、审阅标记 |
-| `methodology questions [--status]`、`risks [--status]`、`agreements [--all]` | 其余条目类别 |
+| `methodology decisions [--status --decided-by --doc --section --fields]` | Decision 的富卡片：状态、决定者、选定项、选项、迁移原话的效力、审阅标记、`willSupersede`、原话、来源、Finding、计划、raisedIn、dependsOn、supersedes、主题；`--doc`/`--section` 按引用的文档/章节筛选 |
+| `methodology questions [--status --doc --section --fields]`、`risks [--status --fields]`、`agreements [--all --fields]` | 其余条目类别的富卡片（Finding 与来源、raisedIn、用户原话） |
+| `revision <sha>` | 按哈希读取已发布版本的 `{sha, title, text, files}` |
+| `template list`、`template show <kind>` | 模板目录（即 Web 界面的模板） |
+| `note show <stem> [--include-body]` | 笔记的提纲、反向链接、历史、`sourceChanged` 与 `pendingPublication` |
 | `methodology ruling list [--all]` | 生效中的 Ruling 及其待批文本 |
 | `methodology glossary list [--topic --project-wide --all --format]` | 术语 |
 | `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态 |
 | `methodology batch-actions list [--all]` | 发布对话框的选项 |
-| `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开 |
+| `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开；文档的条目视图增加 `records`（在章节处引用它的 Decision/Question），主题/文档/批注增加 `raised`，批注增加 `replies` |
 | `methodology trace <DSN> [--depth N]` | Decision 的原话、来源、支持与反对的 Finding、检验它的计划、依赖它的条目 |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | 由有效链接生成的思维导图；带 `--topic`/`--since-round` 时为归档的主题地图 |
 | `methodology check [--apply]` | 结构与来源检查，出现 `FAIL` 时退出码 `1` |
@@ -164,6 +168,9 @@ expnote methodology glossary retire TERM-0001 --quote "<用户原话>" --apply -
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
 expnote methodology doc publish DOC-0001 --from draft-v2.md --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
+expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
+expnote methodology doc versions DOC-0001
+expnote methodology doc diff DOC-0001 --from 1 --to 2
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -313,7 +320,7 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 | `expnote check [--project --plan --level --code --compat vault-py --fields --no-refresh --json]` | 只读的结构、来源与循环检查；出现 `FAIL` 时退出码 `1`，`--compat vault-py` 隐藏旧工具从未打印的码 |
 | `expnote doctor [--fix-list --probe-sync --cleanup --apply --no-refresh]` | 环境与卫生检查；`--apply` 删除过期的 `.expnote.*.tmp` 文件 |
 | `expnote next [--owner agent\|user]` | 有序的下一步，并给出要执行的确切命令 |
-| `expnote guide [agent\|research]` | 内置指南文本；运行登记的配方是 `agent` |
+| `expnote guide [agent\|research\|methodology]` | 内置指南文本；运行登记的配方是 `agent`；`methodology` 是方法论/讨论代理指南（采用边界、`respond`/`load` 模式、用户措辞契约、链接与来源规则） |
 | `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --fields --limit --cursor]` | 对笔记索引做 trigram 全文搜索 |
 | `expnote reindex [--full]` | 更新笔记索引，绝不改动 vault |
 

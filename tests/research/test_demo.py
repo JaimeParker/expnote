@@ -128,6 +128,24 @@ def test_init_writes_the_sample_and_registers_it():
     assert "materialize" in audit.read_text(encoding="utf-8")
 
 
+def test_first_methodology_write_after_init_has_no_export_warning():
+    ok("demo", "init")
+    body = run(
+        "methodology",
+        "topic",
+        "new",
+        "20260201_bootstrap-check",
+        "--title",
+        "Bootstrap check",
+        "--project",
+        "ppo",
+        "--apply",
+    )
+    assert body["_exit"] == 0, body
+    codes = [w["code"] for w in body.get("warnings", [])]
+    assert "EXPORT_FAILED" not in codes
+
+
 def test_init_is_idempotent_and_keeps_every_file():
     first = ok("demo", "init")
     before = {

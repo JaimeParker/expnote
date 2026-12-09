@@ -48,9 +48,16 @@ profile 笔记检查结构，并建立索引。它不需要 Obsidian、不需要
 特定应用：
 
 - 任何编辑器都行。一个普通的 `.md` 文件夹就行。
-- 找 vault 根目录时，Obsidian 的 `.obsidian/` 目录会被当作标记；用
-  `--vault-root` 指定之后，连这个标记也不需要。
+- 不需要 `.obsidian/` 目录：`project init` 接受任何普通本地目录，加不加
+  `--vault-root` 都可以。
 - expnote 从不修改 `.obsidian/`，除了项目 profile 之外也不要求特定的目录结构。
+
+反馈可以从任何渠道进来——Obsidian、Notion、普通 Markdown 或终端——并导入
+expnote；导出到 Obsidian 或 Markdown 是可选的。方法记录讨论和文档直接存在
+SQLite（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`、`exec--*`、
+`EV--*`、`RES--*`）可以放在磁盘外部、按路径读取——对 Obsidian 或 Obsidian MCP
+用户很方便，也没有脆弱的双向同步：唯一事实来源要么是 SQLite，要么是外部路径，
+二者只居其一。
 
 喜欢 Obsidian 的记笔记体验（双链、关系图、移动端随手记）就用它。expnote 的
 保证不依赖它。

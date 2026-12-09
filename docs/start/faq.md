@@ -5,9 +5,10 @@
 ## Do I need Obsidian?
 
 No. The research vault is a folder of Markdown files with YAML front matter; any
-editor works. Obsidian's `.obsidian/` directory is used as a marker when expnote
-looks for the vault root, and `expnote project init --vault-root PATH` removes
-even that dependency. See {doc}`mental-model`.
+editor works. expnote requires no Obsidian and no `.obsidian/` folder: any
+plain local directory works for `expnote project init`, with or without
+`--vault-root PATH`, and exporting to Obsidian or Markdown is optional. See
+{doc}`mental-model`.
 
 ## Can I use expnote for runs only, with no research project?
 
@@ -97,6 +98,16 @@ No. A methodology document's text is stored in SQLite, every version of it.
 file, and a file you edit on disk does not become a new version or feedback.
 Exported files and `METHODOLOGY.md` live in the export directory, outside the
 vault.
+
+## Where do feedback and the research-loop notes live?
+
+Methodology discussions and documents live directly in SQLite
+(`annotations.sqlite`). Feedback from any external channel — Obsidian,
+Notion, plain Markdown or a terminal — can be imported into expnote. The
+authored research-loop notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) can
+instead be kept externally on disk and read by path, which suits Obsidian or
+Obsidian MCP users: there is no fragile two-way sync, because the single
+source of truth is either SQLite or the external path.
 
 ## Is `expnote discuss` still supported?
 

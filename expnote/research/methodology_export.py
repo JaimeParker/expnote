@@ -1,7 +1,7 @@
-"""The export bundle of the methodology store (section 11).
+"""The export bundle of the methodology store.
 
 `methodology export-dir` stores the bundle's directory in the store's
-`meta.export_dir` (never in `projects.toml`, 11.1); the directory must lie
+`meta.export_dir` (never in `projects.toml`); the directory must lie
 outside the vault, the project and expnote's own folders, the check
 `discuss root` makes. `methodology export` writes the bundle:
 
@@ -264,7 +264,7 @@ def _outside(context, directory) -> Path:
 
 
 def export_dir(store) -> str | None:
-    """The configured export directory, or None (11.1, D5)."""
+    """The configured export directory, or None."""
     return store.meta_get(EXPORT_DIR_META)
 
 
@@ -310,7 +310,7 @@ def _versions(store, doc_id) -> list[dict]:
 
 
 def _doc_stem(doc) -> str:
-    """`NN_slug` (`17-1_slug` for a sub-sequence), as spec `11.3` names it."""
+    """`NN_slug` (`17-1_slug` for a sub-sequence), as the bundle names it."""
     from expnote.research.discussions import seq_label
 
     return f"{seq_label(doc)}_{_safe_name(doc['slug'], 'a document slug')}"
@@ -1972,8 +1972,9 @@ def export_dir_cmd(
         ),
     ] = False,
 ):
-    """Show or set where the export bundle is written (11.1): a directory
-    outside the vault, kept in the store (not in projects.toml)."""
+    """Show or set where the export bundle is written: a directory
+    outside the vault, kept in the store (not in projects.toml). See
+    `expnote guide methodology` for the bundle round-trip."""
     if set_path is not None and clear:
         raise typer.BadParameter("--set and --clear exclude each other")
     if set_path is None and not clear:
@@ -2052,9 +2053,10 @@ def export_cmd(
         ),
     ] = False,
 ):
-    """Write the export bundle (section 11): the manifest, METHODOLOGY.md, the
+    """Write the export bundle: the manifest, METHODOLOGY.md, the
     records, every topic's documents and annotations, and the archive. With
-    --topic it exports that round's documents as files (the old form)."""
+    --topic it exports that round's documents as files (the old form). See
+    `expnote guide methodology`."""
     from expnote.research import discussions
 
     if round_id is not None:

@@ -65,7 +65,11 @@ def _resolved_paths(resolved: ResolvedProject) -> dict:
 def project_init_command(
     project_dir: Annotated[
         Path,
-        typer.Option("--project-dir", help="The project's folder inside the vault."),
+        typer.Option(
+            "--project-dir",
+            help="The project's folder (inside the vault root, or a "
+                "plain local folder for split layout).",
+        ),
     ],
     project_id: Annotated[
         str | None,
@@ -76,7 +80,11 @@ def project_init_command(
     ] = None,
     vault_root: Annotated[
         Path | None,
-        typer.Option("--vault-root", help="Default: nearest folder with .obsidian/."),
+        typer.Option(
+            "--vault-root",
+            help="Vault root folder. Default: nearest ancestor with .obsidian/, else a "
+                "plain local folder works (no .obsidian/ required).",
+        ),
     ] = None,
     images_dir: Annotated[
         Path | None,
@@ -92,7 +100,15 @@ def project_init_command(
         list[str] | None,
         typer.Option("--workspace", help="Linked workspace (repeatable)."),
     ] = None,
-    layout: Annotated[str, typer.Option("--layout")] = "vault",
+    layout: Annotated[
+        str,
+        typer.Option(
+            "--layout",
+            help="Layout: 'vault' (notes in the vault) or "
+                "'split' (Research/material state "
+                "outside the vault); a plain local folder works without .obsidian/.",
+        ),
+    ] = "vault",
     apply: Annotated[
         bool, typer.Option("--apply", help="Create the profile note and register.")
     ] = False,
@@ -119,13 +135,43 @@ def project_init_command(
 
 @project_app.command("migrate-layout")
 def migrate_layout(
-    project_id: str,
-    manifest: Annotated[Path | None, typer.Option("--manifest")] = None,
-    expect: Annotated[str | None, typer.Option("--expect")] = None,
-    apply: Annotated[bool, typer.Option("--apply")] = False,
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            help="JSON options file for the split migration "
+                "(e.g. {}); omit for defaults.",
+        ),
+    ] = None,
+    expect: Annotated[
+        str | None,
+        typer.Option(
+            "--expect",
+            help="Optional expected plan hash from a preview "
+                "(data.planHash); refused on "
+                "mismatch (exit 5). Not required for layout migration.",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Move the project to the split layout "
+                "(default: dry-run preview, exit 4).",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Move an existing project to the split Research layout."""
+    """Move an existing project to the split Research layout.
+
+    Preview first (exit 4): without --apply nothing moves. --manifest is a
+    JSON options file; --expect is the optional data.planHash from that
+    preview (unlike `project storage`, it is not required to apply).
+    """
     from expnote.research.layout import migration
 
     run_command(
@@ -137,8 +183,18 @@ def migrate_layout(
 
 @project_app.command("restore-layout")
 def restore_project_layout(
-    project_id: str,
-    apply: Annotated[bool, typer.Option("--apply")] = False,
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Restore the verified split-migration backup "
+                "(default: dry-run preview).",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
     """Restore the verified backup from a layout migration."""
@@ -151,11 +207,21 @@ def restore_project_layout(
 
 @project_app.command("results-in-vault")
 def results_in_vault(
-    project_id: str,
-    apply: Annotated[bool, typer.Option("--apply")] = False,
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Move editable results into the vault layout (default: "
+                "dry-run preview; no --expect needed).",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Move the editable results to the Obsidian project."""
+    """Move editable results into the vault layout (no --expect needed)."""
     from expnote.research.storage import migrate_storage
 
     run_command(
@@ -169,14 +235,37 @@ def results_in_vault(
 
 @project_app.command("storage")
 def project_storage(
-    project_id: str,
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
     ev: Annotated[str | None, typer.Option("--ev", help="vault or research")] = None,
     res: Annotated[str | None, typer.Option("--res", help="vault or research")] = None,
-    expect: Annotated[str | None, typer.Option("--expect")] = None,
-    apply: Annotated[bool, typer.Option("--apply")] = False,
+    expect: Annotated[
+        str | None,
+        typer.Option(
+            "--expect",
+            help="Plan hash from a preview: run without --apply, copy "
+                "data.planHash, then pass --expect "
+                "<hash> --apply; required for storage apply, "
+                    "refused on mismatch (exit 5).",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Change EV/RES placement via --ev/--res "
+                "(default: preview only, exit 4).",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Show, preview or change the placement of EV and RES independently."""
+    """Show, preview or change EV/RES placement independently.
+
+    Preview (exit 4) prints data.planHash; pass it back as --expect with
+    --apply (required for storage apply; optional for layout migration).
+    """
     from expnote.research.storage import migrate_storage
 
     run_command(
@@ -188,8 +277,18 @@ def project_storage(
 
 @project_app.command("restore-storage")
 def project_restore_storage(
-    project_id: str,
-    apply: Annotated[bool, typer.Option("--apply")] = False,
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Recover from an interrupted storage migration "
+                "(default: dry-run preview).",
+        ),
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
     """Recover a project from an interrupted storage migration."""
@@ -203,15 +302,39 @@ def project_restore_storage(
 @project_app.command("register")
 def project_register(
     vault_root: Annotated[
-        Path, typer.Option("--vault-root", help="Obsidian vault root.")
+        Path,
+        typer.Option(
+            "--vault-root",
+            help="Vault/project root folder (plain local folder "
+                "works; .obsidian/ not required).",
+        ),
     ],
-    project_dir: Annotated[Path, typer.Option("--project-dir")],
-    images_dir: Annotated[Path, typer.Option("--images-dir")],
-    profile_note: Annotated[Path, typer.Option("--profile-note")],
+    project_dir: Annotated[
+        Path,
+        typer.Option("--project-dir", help="Project folder inside the vault root."),
+    ],
+    images_dir: Annotated[
+        Path,
+        typer.Option(
+            "--images-dir",
+            help="Figures/images folder inside the vault root "
+                "(recorded in the registry).",
+        ),
+    ],
+    profile_note: Annotated[
+        Path,
+        typer.Option(
+            "--profile-note",
+            help="Existing profile note to bind (must exist; see `new profile`).",
+        ),
+    ],
     project_id: Annotated[
         str | None, typer.Option("--id", help="Defaults to the profile's project_id.")
     ] = None,
-    name: Annotated[str | None, typer.Option("--name")] = None,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Display name (default: from the profile note)."),
+    ] = None,
     workspace: Annotated[
         list[str] | None,
         typer.Option("--workspace", help="Linked workspace (repeatable)."),
@@ -220,7 +343,13 @@ def project_register(
         list[str] | None,
         typer.Option("--alternate", help="Alternate vault root (repeatable)."),
     ] = None,
-    quiet_window_seconds: Annotated[int, typer.Option("--quiet-window-seconds")] = 10,
+    quiet_window_seconds: Annotated[
+        int,
+        typer.Option(
+            "--quiet-window-seconds",
+            help="Seconds of quiet before writes are allowed (default: 10).",
+        ),
+    ] = 10,
     as_json: JsonOption = False,
 ) -> None:
     """Bind a project to its vault and profile note (the note must exist)."""
@@ -282,7 +411,10 @@ def project_list(as_json: JsonOption = False) -> None:
 
 @project_app.command("show")
 def project_show(
-    project_id: Annotated[str, typer.Argument(metavar="ID")],
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
     as_json: JsonOption = False,
 ) -> None:
     """Show a project's registry entry, resolved paths and profile status."""
@@ -311,7 +443,10 @@ def project_show(
 
 @project_app.command("use")
 def project_use(
-    project_id: Annotated[str, typer.Argument(metavar="ID")],
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
     as_json: JsonOption = False,
 ) -> None:
     """Make a project the default for `--project`."""
@@ -330,8 +465,18 @@ def project_use(
 
 @project_app.command("rebind")
 def project_rebind(
-    project_id: Annotated[str, typer.Argument(metavar="ID")],
-    vault_root: Annotated[Path, typer.Option("--vault-root")],
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    vault_root: Annotated[
+        Path,
+        typer.Option(
+            "--vault-root",
+            help="New vault/project root folder (plain local folder "
+                "works; .obsidian/ not required).",
+        ),
+    ],
     as_json: JsonOption = False,
 ) -> None:
     """Move a project to a new vault root (drive letter or mount change)."""
@@ -433,11 +578,19 @@ def check_command(
     ] = None,
     level: Annotated[
         str | None,
-        typer.Option("--level", help="Show only these levels: fail,warn,info."),
+        typer.Option(
+            "--level",
+            help="Show only these levels: fail,warn,info (filter only; exit stays 1 "
+                "while any FAIL remains, even if filtered out).",
+        ),
     ] = None,
     code: Annotated[
         list[str] | None,
-        typer.Option("--code", help="Show only this code (repeatable)."),
+        typer.Option(
+            "--code",
+            help="Show only findings with this code (repeatable; "
+                "filter only, FAIL still exits 1).",
+        ),
     ] = None,
     compat: Annotated[
         str | None,
@@ -445,14 +598,22 @@ def check_command(
     ] = None,
     fields: Annotated[
         str | None,
-        typer.Option("--fields", help="Comma list of finding keys to print."),
+        typer.Option(
+            "--fields",
+            help="Comma list of finding keys to print (e.g. level,code,where,message).",
+        ),
     ] = None,
     no_refresh: Annotated[
         bool, typer.Option("--no-refresh", help="Read the index as it is.")
     ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Check the research notes of a project (read-only; never writes)."""
+    """Check the research notes of a project (read-only; never writes).
+
+    --level/--code only filter what is printed: exit is 1 whenever any
+    FAIL remains in the full result, 0 otherwise. See `doctor` for
+    environment checks, `reindex` to refresh the index first.
+    """
 
     def action() -> CommandResult:
         from expnote.research.checks import run_checks

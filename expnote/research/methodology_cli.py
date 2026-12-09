@@ -57,7 +57,7 @@ from expnote.research.discuss_cli import (
     ruling_app,
     run_command,
 )
-from expnote.research.envelope import CommandResult
+from expnote.research.envelope import CommandResult, select_fields
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import BY_KIND
 from expnote.research.registry import open_project
@@ -661,6 +661,9 @@ def decision_view(store, rec_id):
         "version": d["version"],
         "standing": _standing(store, d),
         "reviewMarks": [_mark_view(m) for m in d["review_marks"]],
+        "willSupersede": ms.will_supersede(store, rec_id)
+        if d["status"] in ("open", "review")
+        else [],
     }
 
 
@@ -808,6 +811,9 @@ def status_data(store):
             }
         )
     data["warnings"] = warnings
+    from expnote.research import methodology_views as mv
+
+    data["requestedPlans"] = mv.requested_plans(store)
     return data
 
 
@@ -824,6 +830,9 @@ def _status_text(data):
     for group in ("rulings", "decisions", "questions", "risks", "batches"):
         counts = ", ".join(f"{key}={value}" for key, value in data[group].items())
         lines.append(f"{group.capitalize()}: {counts}")
+    if data.get("requestedPlans"):
+        ids = ", ".join(p["id"] for p in data["requestedPlans"])
+        lines.append(f"Requested plans: {len(data['requestedPlans'])} ({ids})")
     lines.extend(f"{w['code']}: {w['message']}" for w in data["warnings"])
     return "\n".join(lines)
 
@@ -876,6 +885,36 @@ def _check_choice(value, allowed, what):
     return value
 
 
+def _doc_placements(store, context, doc, section):
+    """The section placements of the records citing `doc` (when `doc` is
+    given): {rec_id: placement}, narrowed to `section` when given. Each
+    placement carries `doc` and `section` beside the source placement."""
+    if doc is None:
+        if section is not None:
+            raise _usage("--section needs --doc")
+        return None
+    from expnote.research import methodology_views as mv
+
+    placements = mv.document_placements(store, context, doc)
+    wanted = section.lstrip("\u00a7") if section else None
+    out = {}
+    for rec_id, place in placements.items():
+        if wanted is not None and not (
+            place["section"] == wanted or wanted in (place["anchor"] or "")
+        ):
+            continue
+        out[rec_id] = {**place, "doc": doc}
+    return out
+
+
+def _placed(rows, placements):
+    """Attach each row's document placement; keep only placed rows when a
+    placement map is given."""
+    if placements is None:
+        return rows
+    return [{**row, **placements[row["id"]]} for row in rows if row["id"] in placements]
+
+
 @discuss_app.command("decisions")
 def decisions_list(
     status: str | None = typer.Option(
@@ -886,13 +925,31 @@ def decisions_list(
     decided_by: str | None = typer.Option(
         None, "--decided-by", help="user or agent-default (who decided it now)."
     ),
+    doc: str | None = typer.Option(
+        None,
+        "--doc",
+        help="Only Decisions citing this document (DOC-n); rows gain doc, "
+        "section, ref, anchor, citedVersion, found and index.",
+    ),
+    section: str | None = typer.Option(
+        None,
+        "--section",
+        help="Only Decisions citing --doc at this section (heading text).",
+    ),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Comma list of row keys to print."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """Methodology Decisions: status, who decided, chosen option, options,
-    standing of migrated words, open review marks."""
+    standing of migrated words, open review marks, willSupersede, the user's
+    words, sources, findings, plans, raisedIn, dependsOn, supersedes and
+    topic. --doc/--section: only the Decisions citing that document/section."""
 
     def action(store, context):
+        from expnote.research import methodology_views as mv
+
         where, params = [], []
         if status is None:
             where.append("status IN ('open','decided','review')")
@@ -912,12 +969,14 @@ def decisions_list(
         if where:
             sql += " WHERE " + " AND ".join(where)
         ids = [r[0] for r in store.conn.execute(sql + " ORDER BY rec_id", params)]
-        return {"decisions": [decision_view(store, i) for i in ids]}
+        rows = [mv.decision_card(store, context, i) for i in ids]
+        rows = _placed(rows, _doc_placements(store, context, doc, section))
+        return {"decisions": select_fields(rows, fields)}
 
     _read_cmd("decisions", as_json, project, action)
 
 
-def _listing(store, table, status, allowed, view):
+def _listing(store, table, status, allowed, view, context=None):
     if status != "all":
         _check_choice(status, allowed, "--status")
     sql = f"SELECT rec_id FROM {table}"
@@ -925,8 +984,10 @@ def _listing(store, table, status, allowed, view):
     if status != "all":
         sql += " WHERE status=?"
         params = (status,)
+    ids = [r[0] for r in store.conn.execute(sql + " ORDER BY rec_id", params)]
     return [
-        view(store, r[0]) for r in store.conn.execute(sql + " ORDER BY rec_id", params)
+        view(store, context, i) if context is not None else view(store, i)
+        for i in ids
     ]
 
 
@@ -935,63 +996,124 @@ def questions_list(
     status: str = typer.Option(
         "open", help="open, answered, converted, dropped or all."
     ),
+    doc: str | None = typer.Option(
+        None,
+        "--doc",
+        help="Only Questions citing this document (DOC-n); rows gain doc, "
+        "section, ref, anchor, citedVersion, found and index.",
+    ),
+    section: str | None = typer.Option(
+        None,
+        "--section",
+        help="Only Questions citing --doc at this section (heading text).",
+    ),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Comma list of row keys to print."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """Questions with their answers and where they were raised."""
-    _read_cmd(
-        "questions",
-        as_json,
-        project,
-        lambda s, c: {
-            "questions": _listing(
-                s,
-                "questions",
-                status,
-                ("open", "answered", "converted", "dropped", "all"),
-                question_view,
-            )
-        },
-    )
+    """Questions with their answers, where they were raised, their findings
+    and sources. --doc/--section: only the Questions citing that document."""
+
+    def action(store, context):
+        from expnote.research import methodology_views as mv
+
+        rows = _listing(
+            store,
+            "questions",
+            status,
+            ("open", "answered", "converted", "dropped", "all"),
+            lambda s, c, i: mv.question_card(s, i, c.entry.id),
+            context,
+        )
+        rows = _placed(rows, _doc_placements(store, context, doc, section))
+        return {"questions": select_fields(rows, fields)}
+
+    _read_cmd("questions", as_json, project, action)
 
 
 @discuss_app.command("risks")
 def risks_list(
     status: str = typer.Option("open", help="open, realized, retired or all."),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Comma list of row keys to print."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """Risks with their fallbacks and the Decisions they hang on."""
-    _read_cmd(
-        "risks",
-        as_json,
-        project,
-        lambda s, c: {
-            "risks": _listing(
-                s, "risks", status, ("open", "realized", "retired", "all"), risk_view
-            )
-        },
-    )
+    """Risks with their fallbacks, the Decisions they hang on, where they
+    were raised and their sources."""
+
+    def action(store, context):
+        from expnote.research import methodology_views as mv
+
+        rows = _listing(
+            store,
+            "risks",
+            status,
+            ("open", "realized", "retired", "all"),
+            lambda s, c, i: mv.risk_item(s, i, c.entry.id),
+            context,
+        )
+        return {"risks": select_fields(rows, fields)}
+
+    _read_cmd("risks", as_json, project, action)
 
 
 @discuss_app.command("agreements")
 def agreements_list(
     all_items: bool = typer.Option(False, "--all", help="Include retired ones."),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Comma list of row keys to print."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """Working agreements: agreed ones are in force; proposed ones are an
-    agent's proposal (inForce false) and wait for the user."""
-    _read_cmd(
-        "agreements",
-        as_json,
-        project,
-        lambda s, c: {
-            "agreements": [
-                agreement_view(r) for r in ms.agreements(s, include_retired=all_items)
-            ]
-        },
-    )
+    agent's proposal (inForce false) and wait for the user. Rows carry the
+    user's words behind each agreement."""
+
+    def action(store, context):
+        from expnote.research import methodology_views as mv
+
+        rows = [
+            mv.agreement_item(store, r)
+            for r in ms.agreements(store, include_retired=all_items)
+        ]
+        return {"agreements": select_fields(rows, fields)}
+
+    _read_cmd("agreements", as_json, project, action)
+
+
+@discuss_app.command("queue")
+def queue(
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """The user's methodology queue: Rulings' pending texts, open Decisions
+    and Decisions under review, with counts {count, rulingTexts,
+    openDecisions, reviewDecisions} and the items themselves."""
+
+    def action(store, context):
+        from expnote.research import methodology_views as mv
+
+        items = mv.queue_items(store)
+        return {**mv.queue_counts(store), "items": items}
+
+    def render(data):
+        lines = [
+            f"{i['queueKind']} {i['id']} {i.get('title') or ''}".rstrip()
+            for i in data["items"]
+        ]
+        lines.append(
+            f"count={data['count']} rulingTexts={data['rulingTexts']} "
+            f"openDecisions={data['openDecisions']} "
+            f"reviewDecisions={data['reviewDecisions']}"
+        )
+        return "\n".join(lines)
+
+    _read_cmd("queue", as_json, project, action, render)
 
 
 def review_data(store):
@@ -1238,7 +1360,7 @@ def show_record(store, context, ident):
     record.update(createdAt=meta[0], createdBy=meta[1])
     record = {**_record_fields(store, kind, rec_id, project), **record}
     links = ms.links(store, rec_id)
-    return {
+    data = {
         "record": record,
         "links": {
             side: [_link_view(r, store, side) for r in rows]
@@ -1257,6 +1379,39 @@ def show_record(store, context, ident):
         if _status_of(store, rec_id, kind) in REPLACED.get(kind, ())
         else [],
     }
+    _show_record_extras(store, context, kind, rec_id, record, data)
+    return data
+
+
+def _show_record_extras(store, context, kind, rec_id, record, data):
+    """The Web UI's extra reads on a shown record, added in place: the
+    section-anchored methodology records citing a document (`records`),
+    the records raised in its topic (`raised`, for a topic, document or
+    annotation) and an annotation's reply thread (`replies`)."""
+    from expnote.research import methodology_views as mv
+
+    if kind == "document":
+        seq = record.get("current_version_seq")
+        if seq is not None:
+            text = mv._doc_version_text(store, context, rec_id, seq) or ""
+            data["records"] = mv.document_records(store, context, rec_id, seq, text)
+    topic = None
+    if kind == "topic":
+        topic = rec_id
+    elif kind == "document":
+        topic = record.get("topic_id")
+    elif kind == "annotation":
+        topic = record.get("topic_id")
+        data["replies"] = [
+            dict(r)
+            for r in store.conn.execute(
+                "SELECT * FROM annotation_replies WHERE annotation_id=? "
+                "ORDER BY created_at, reply_id",
+                (rec_id,),
+            )
+        ]
+    if topic:
+        data["raised"] = mv.raised_in_topic(store, context, topic)
 
 
 @source_app.command("list")
@@ -2942,23 +3097,124 @@ def doc_publish(
     _write_cmd("doc publish", as_json, project, apply, agent, action)
 
 
+def _annotations_text(data):
+    """Render the `--annotations` payload as readable text: the numbered
+    document, then each annotation with its resolved line bounds."""
+    if "annotations" not in data:
+        return data.get("text", "")
+    lines = [data.get("text", "")]
+    lines.append("")
+    lines.append(
+        f"Annotations: {len(data['annotations'])} on version "
+        f"{data.get('versionSeq')}; carried open: {len(data['carriedOpen'])}; "
+        f"pending drafts: {len(data['pendingDrafts'])}; "
+        f"batches: {len(data['batches'])}; records: {len(data['records'])}"
+    )
+    for item in data["annotations"]:
+        source = item.get("anchor", {}).get("source", {})
+        lines.append(
+            f"- {item.get('id')} [{item.get('status')}] "
+            f"lines {source.get('lineStart')}-{source.get('lineEnd')}: "
+            f"{item.get('body', '')}"
+        )
+    return "\n".join(lines)
+
+
 @doc_app.command("show")
 def doc_show(
     doc: str = typer.Argument(..., help="The document (DOC-...)."),
     version: int | None = typer.Option(None, help="Version number (default: current)."),
     lines: str | None = typer.Option(None, help="Inclusive line slice a:b."),
+    annotations: bool = typer.Option(
+        False,
+        "--annotations",
+        help="Rich one-command payload: raw markdown, parsed anchors with "
+        "resolved line bounds, replies, carried-open, pending-draft "
+        "metadata (no draft bodies), batches and records. Without it the "
+        "plain numbered-text output is unchanged.",
+    ),
+    all_versions: bool = typer.Option(
+        False,
+        "--all-versions",
+        help="With --annotations: published annotations of every version "
+        "(including settled ones), not only the shown version.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """A version of a document with 1-based line numbers (the same as
-    `show DOC`)."""
+    `show DOC`). With --annotations: the document, its published
+    annotations with parsed anchors and replies, carried-open items,
+    batches and citing records in one payload."""
+    from expnote.research import discussions
+
+    def action(s, c):
+        if all_versions and not annotations:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "--all-versions needs --annotations",
+                exit_code=2,
+                remediation="pass --annotations --all-versions, or drop "
+                "--all-versions",
+            )
+        if annotations:
+            from expnote.research import methodology_views as mv
+
+            return mv.annotated_document(
+                s, c, doc, version=version, lines=lines,
+                all_versions=all_versions,
+            )  # fmt: skip
+        return discussions.show_document(s, c, doc, version=version, lines=lines)
+
+    _read_cmd(
+        "doc show", as_json, project, action,
+        render=_annotations_text if annotations else None,
+    )
+
+
+@doc_app.command("versions")
+def doc_versions(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """List a document's immutable versions and provenance (alias of
+    `methodology versions DOC`)."""
     from expnote.research import discussions
 
     _read_cmd(
-        "doc show",
+        "doc versions",
         as_json,
         project,
-        lambda s, c: discussions.show_document(s, c, doc, version=version, lines=lines),
+        lambda s, c: {"items": discussions.versions(s, doc)},
+    )
+
+
+@doc_app.command("diff")
+def doc_diff(
+    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    from_version: int | None = typer.Option(
+        None,
+        "--from",
+        help="Source version sequence; defaults to the preceding version.",
+    ),
+    to_version: int | None = typer.Option(
+        None, "--to", help="Target version sequence; defaults to the current version."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Unified diff of two versions of a document (alias of
+    `methodology diff DOC`)."""
+    from expnote.research import discussions
+
+    _read_cmd(
+        "doc diff",
+        as_json,
+        project,
+        lambda s, c: discussions.diff(
+            c.entry.id, s, doc, from_version, to_version
+        ),
     )
 
 
@@ -3220,6 +3476,7 @@ def inbox_data(store, since=0):
         "instructionsSince": ms.instructions_since(store),
         "answers": answers,
         "cursor": _last_words_id(store),
+        "cursorKind": "user-words",
         "review": review_data(store)["items"],
     }
 
@@ -3398,12 +3655,17 @@ def batch_actions_set(
     )
 
 
-# ---- loading an adopted project's records (10.4) ------------------------------------
+# ---- loading an adopted project's records -------------------------------------------
 
 
 @discuss_app.command("load")
 def load(
-    file: str = typer.Argument(..., help="YAML file of records to load (10.4)."),
+    file: str = typer.Argument(
+        ...,
+        help="YAML file of records to load: rulings, decisions, "
+        "questions, risks, agreements, glossary, links (see "
+        "`expnote guide methodology`).",
+    ),
     agent: AgentOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -3683,3 +3945,4 @@ from expnote.research import methodology_adopt as _methodology_adopt  # noqa: E4
 
 methodology_plan_cli.register(discuss_app)
 _methodology_adopt.retire_commands(discuss_app)
+discuss_cli.apply_help_panels(discuss_app)

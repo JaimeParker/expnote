@@ -4770,10 +4770,11 @@ def test_guide_research_discussion_workflow_json_and_text():
     steps = data["workflows"]["methodology discussion before Plan"]
     recipes = " ".join(step["run"] for step in steps)
     for command in (
-        "topic new", "import", "read", "doc new", "doc publish", "respond", "ack",
+        "topic new", "import", "read", "doc new", "doc publish", "respond",
         "relay", "find", "rulings", "show", "export",
     ):
         assert f"expnote discuss {command}" in recipes
+    assert "expnote methodology inbox" in recipes
     text = runner.invoke(app, ["guide", "research"])
     assert text.exit_code == 0, text.output
     for rule in data["discussionRules"]:
@@ -4783,9 +4784,11 @@ def test_guide_research_discussion_workflow_json_and_text():
     for requirement in (
         "a documents round has exactly one summary",
         "Sub-agents", "never ack", "publish --from", "user-origin basis",
+        "expnote guide methodology --json",
     ):
         assert requirement in rules
         assert requirement in text.output
-    commands = ("read", "doc publish", "respond", "ack", "relay", "find", "rulings")
+    commands = ("read", "doc publish", "respond", "relay", "find", "rulings")
     for command in commands:
         assert f"expnote discuss {command}" in text.output
+    assert "expnote methodology inbox" in text.output

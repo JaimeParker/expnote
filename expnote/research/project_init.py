@@ -1,8 +1,11 @@
-"""`project init`: the first step for a vault project (design section 3, onboarding).
+"""`project init`: the first step for a project (design section 3, onboarding).
 
-Given only the project's folder inside an Obsidian vault, find the vault root, read
-or scaffold the profile note, resolve the images directory and register the
-project. Dry-run by default; re-running on a registered project changes nothing.
+Given only the project's folder, find the vault root when one exists (a folder
+with `.obsidian/`), fall back to the project folder itself for a plain local
+Markdown folder, read or scaffold the profile note, resolve the images
+directory and register the project. Obsidian is optional: no `.obsidian/`
+folder is required. Dry-run by default; re-running on a registered project
+changes nothing.
 """
 
 from __future__ import annotations
@@ -74,35 +77,33 @@ def _absolute(path: Path) -> Path:
     return path.expanduser().absolute()
 
 
-def resolve_vault_root(project_dir: Path, vault_root: Path | None) -> Path:
+def resolve_vault_root(
+    project_dir: Path, vault_root: Path | None, layout: str = "vault"
+) -> Path:
     if not project_dir.is_dir():
         raise ResearchError(
             "USAGE_PATH_NOT_FOUND",
             f"--project-dir {project_dir} is not a folder",
             exit_code=2,
-            remediation="create the project folder in Obsidian first",
+            remediation="create the project folder first",
         )
     if vault_root is not None:
         root = _absolute(vault_root)
-        if not (root / ".obsidian").is_dir():
+        if not root.is_dir():
             raise ResearchError(
                 "VAULT_ROOT_NOT_FOUND",
-                f"{root} has no .obsidian/ folder, so it is not an Obsidian vault",
-                exit_code=2,
-                remediation="pass the folder you open in Obsidian as --vault-root",
-            )
-    else:
-        root = find_vault_root(project_dir)
-        if root is None:
-            raise ResearchError(
-                "VAULT_ROOT_NOT_FOUND",
-                f"no folder above {project_dir} contains .obsidian/",
+                f"--vault-root {root} is not an existing folder",
                 exit_code=2,
                 remediation=(
-                    "pass --vault-root PATH: the folder you open as a vault in "
-                    "Obsidian (it contains .obsidian/)"
+                    "pass an existing plain local folder as --vault-root "
+                    "(no .obsidian/ folder is required)"
                 ),
             )
+    else:
+        detected = find_vault_root(project_dir)
+        # Plain local Markdown folder: with no `.obsidian/` ancestor the
+        # project folder itself is the root, for both layouts.
+        root = detected if detected is not None else _absolute(project_dir)
     if not is_inside(str(project_dir), str(root)):
         raise ResearchError(
             "USAGE_PATH_OUTSIDE_VAULT",
@@ -145,7 +146,7 @@ def _read_valid_profile(path: Path) -> ProfileNote:
             "PROFILE_INVALID",
             f"profile note {path.name} is invalid: " + "; ".join(note.problems),
             exit_code=6,
-            remediation="fix the profile note in Obsidian, then run project init again",
+            remediation="fix the profile note, then run project init again",
             details={"problems": note.problems},
         )
     return note
@@ -228,7 +229,7 @@ def project_init(
             )
         return CommandResult(_binding(bound, registry), meta={"project": bound.id})
 
-    root = resolve_vault_root(project_dir, vault_root)
+    root = resolve_vault_root(project_dir, vault_root, layout)
     existing = choose_profile_note(project_dir, profile_note)
     note = _read_valid_profile(existing) if existing is not None else None
     if project_id is not None and not ID_RE.fullmatch(project_id):
@@ -282,8 +283,8 @@ def project_init(
             "this project's images folder is unknown",
             exit_code=2,
             remediation=(
-                "pass --images-dir PATH: the vault folder that holds the figures "
-                "(inside the vault)"
+                "pass --images-dir PATH: the folder that holds the figures "
+                "(inside the project root)"
             ),
         )
     _check_inside("--images-dir", images, root)

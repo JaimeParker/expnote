@@ -487,6 +487,128 @@ def _project_summary(entry) -> dict:
     return row
 
 
+def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
+    """A note page's data (the `GET .../note/{stem}` payload without HTML):
+    {note (with outline), backlinks, entityHref, sourceChanged?,
+    history?, pendingPublication?} plus the private `_current` text,
+    `_effective` note, `_state` workflow state and `_revision` (the
+    revision body/images to render, or None) the HTML rendering needs.
+    Shared with the `note show` CLI command."""
+    resolver = LinkResolver(view, run_app)
+    row = resolver.row(stem)
+    if row is None:
+        raise ResearchError(
+            "NOTE_NOT_FOUND",
+            f"no note named {stem!r}",
+            exit_code=3,
+            remediation="search for it from the project page",
+        )
+    stored = view.conn.execute(
+        "SELECT fm_json, body FROM notes WHERE file_id = ?", (row["file_id"],)
+    ).fetchone()
+    effective = next(
+        (n for n in view.snapshot.notes if view.vault_rel(n) == row["rel"]),
+        None,
+    )
+    state = {}
+    if effective and view.context.entry.layout == "split":
+        from expnote.research.workflow import identity
+
+        key = identity(project_id, effective)
+        state = view.cache["workflow"].get(key, {})
+    vault_owned = effective and effective.path.is_relative_to(
+        view.context.resolved.vault_root
+    )
+    show_current = vault_owned or row["type"] == "result"
+    current = stored["body"] if show_current or not effective else effective.body
+    if (
+        row["type"] == "engineering-decision-log"
+        and view.snapshot.separated_decisions
+    ):
+        with read_store(project_id) as store:
+            historical = (
+                sorted({number for key in SCOPES for number in store.archives(key)})
+                if store
+                else []
+            )
+        prefix = f"#/p/{quote(project_id, safe='')}/decision"
+        links = []
+        for number in historical:
+            decision = view.snapshot.decisions.get(number)
+            if decision is not None:
+                ident = entities.decision_id(view, decision)
+                href = f"{prefix}/{quote(ident, safe='')}"
+                links.append(f"### {number}\n\n[{ident}]({href})")
+        current = "\n\n".join(links)
+    revision = None
+    if show_current and state.get("revision"):
+        revision = {
+            "body": effective.body,
+            "archived": state.get("revisionImages", {}).get(state["revision"]),
+        }
+    outline = view.conn.execute(
+        "SELECT level, text FROM headings WHERE file_id = ? AND level <= 3 "
+        "ORDER BY line",
+        (row["file_id"],),
+    ).fetchall()
+    inbound = view.conn.execute(
+        "SELECT DISTINCT n.stem, n.type FROM links l "
+        "JOIN notes n ON n.file_id = l.src_file_id "
+        "WHERE l.resolved_file_id = ? ORDER BY n.stem LIMIT ?",
+        (row["file_id"], BACKLINK_LIMIT),
+    ).fetchall()
+    target = resolver.note(row["stem"])
+    data = {
+        "note": {
+            "stem": row["stem"],
+            "path": row["rel"],
+            "type": row["type"],
+            "entityId": row["entity_id"],
+            "status": effective.get("status") if effective else row["status"],
+            "title": row["title"],
+            **{
+                key: state[key]
+                for key in ("revision", "planRevision")
+                if key in state
+            },
+            "sha256": view.write_token(effective.rel)
+            if effective
+            else row["sha256"],
+            "frontmatter": effective.fm
+            if effective
+            else json.loads(stored["fm_json"]),
+            "outline": [
+                {"level": r["level"], "text": r["text"]} for r in outline
+            ],
+        },
+        "entityHref": target.href if target.kind != "note" else None,
+        "backlinks": [
+            {
+                "stem": r["stem"],
+                "type": r["type"],
+                "href": resolver.note(r["stem"]).href,
+            }
+            for r in inbound
+        ],
+        "_current": current,
+        "_effective": effective,
+        "_state": state,
+        "_revision": revision,
+    }
+    if revision is not None:
+        if row["type"] == "result":
+            from expnote.research.results import reviewed_source_changed
+
+            data["sourceChanged"] = reviewed_source_changed(view, effective, state)
+        else:
+            data["sourceChanged"] = current.strip() != effective.body.strip()
+    if state.get("history"):
+        data["history"] = list(dict.fromkeys(state["history"]))
+    if state.get("publication", {}).get("pending"):
+        data["pendingPublication"] = state["publication"]["pending"]
+    return data
+
+
 def build_router(service: ResearchService) -> APIRouter:
     router = APIRouter()
     api = "/api/research"
@@ -1163,132 +1285,22 @@ def build_router(service: ResearchService) -> APIRouter:
     @_guarded("note")
     def note(project_id: str, stem: str, refresh: bool = False) -> JSONResponse:
         with service.view(project_id, refresh) as view:
-            resolver = LinkResolver(view, service.run_app)
-            row = resolver.row(stem)
-            if row is None:
-                raise ResearchError(
-                    "NOTE_NOT_FOUND",
-                    f"no note named {stem!r}",
-                    exit_code=3,
-                    remediation="search for it from the project page",
-                )
-            stored = view.conn.execute(
-                "SELECT fm_json, body FROM notes WHERE file_id = ?", (row["file_id"],)
-            ).fetchone()
-            effective = next(
-                (n for n in view.snapshot.notes if view.vault_rel(n) == row["rel"]),
-                None,
+            page = note_page(view, service.run_app, project_id, stem)
+            data = {k: v for k, v in page.items() if not k.startswith("_")}
+            data["html"] = render_markdown(
+                page["_current"],
+                view,
+                run_app=service.run_app,
+                source=page["_effective"].path if page["_effective"] else None,
             )
-            state = {}
-            if effective and view.context.entry.layout == "split":
-                from expnote.research.workflow import identity
-
-                key = identity(project_id, effective)
-                state = view.cache["workflow"].get(key, {})
-            vault_owned = effective and effective.path.is_relative_to(
-                view.context.resolved.vault_root
-            )
-            show_current = vault_owned or row["type"] == "result"
-            current = (
-                stored["body"] if show_current or not effective else effective.body
-            )
-            if (
-                row["type"] == "engineering-decision-log"
-                and view.snapshot.separated_decisions
-            ):
-                from urllib.parse import quote
-
-                with read_store(project_id) as store:
-                    historical = (
-                        sorted(
-                            {number for key in SCOPES for number in store.archives(key)}
-                        )
-                        if store
-                        else []
-                    )
-                prefix = f"#/p/{quote(project_id, safe='')}/decision"
-                links = []
-                for number in historical:
-                    decision = view.snapshot.decisions.get(number)
-                    if decision is not None:
-                        ident = entities.decision_id(view, decision)
-                        href = f"{prefix}/{quote(ident, safe='')}"
-                        links.append(f"### {number}\n\n[{ident}]({href})")
-                current = "\n\n".join(links)
-            revision_html = None
-            if show_current and state.get("revision"):
-                revision_html = render_markdown(
-                    effective.body,
+            if page["_revision"] is not None:
+                data["revisionHtml"] = render_markdown(
+                    page["_revision"]["body"],
                     view,
                     run_app=service.run_app,
-                    source=effective.path,
-                    archived=state.get("revisionImages", {}).get(state["revision"]),
+                    source=page["_effective"].path,
+                    archived=page["_revision"]["archived"],
                 )
-            outline = view.conn.execute(
-                "SELECT level, text FROM headings WHERE file_id = ? AND level <= 3 "
-                "ORDER BY line",
-                (row["file_id"],),
-            ).fetchall()
-            inbound = view.conn.execute(
-                "SELECT DISTINCT n.stem, n.type FROM links l "
-                "JOIN notes n ON n.file_id = l.src_file_id "
-                "WHERE l.resolved_file_id = ? ORDER BY n.stem LIMIT ?",
-                (row["file_id"], BACKLINK_LIMIT),
-            ).fetchall()
-            target = resolver.note(row["stem"])
-            data = {
-                "note": {
-                    "stem": row["stem"],
-                    "path": row["rel"],
-                    "type": row["type"],
-                    "entityId": row["entity_id"],
-                    "status": effective.get("status") if effective else row["status"],
-                    "title": row["title"],
-                    **{
-                        key: state[key]
-                        for key in ("revision", "planRevision")
-                        if key in state
-                    },
-                    "sha256": view.write_token(effective.rel)
-                    if effective
-                    else row["sha256"],
-                    "frontmatter": effective.fm
-                    if effective
-                    else json.loads(stored["fm_json"]),
-                    "outline": [
-                        {"level": r["level"], "text": r["text"]} for r in outline
-                    ],
-                },
-                "html": render_markdown(
-                    current,
-                    view,
-                    run_app=service.run_app,
-                    source=effective.path if effective else None,
-                ),
-                "entityHref": target.href if target.kind != "note" else None,
-                "backlinks": [
-                    {
-                        "stem": r["stem"],
-                        "type": r["type"],
-                        "href": resolver.note(r["stem"]).href,
-                    }
-                    for r in inbound
-                ],
-            }
-            if revision_html is not None:
-                data["revisionHtml"] = revision_html
-                if row["type"] == "result":
-                    from expnote.research.results import reviewed_source_changed
-
-                    data["sourceChanged"] = reviewed_source_changed(
-                        view, effective, state
-                    )
-                else:
-                    data["sourceChanged"] = current.strip() != effective.body.strip()
-            if state.get("history"):
-                data["history"] = list(dict.fromkeys(state["history"]))
-            if state.get("publication", {}).get("pending"):
-                data["pendingPublication"] = state["publication"]["pending"]
             return _ok("note", data, view)
 
     @router.get(f"{api}/projects/{{project_id}}/image/{{name:path}}")

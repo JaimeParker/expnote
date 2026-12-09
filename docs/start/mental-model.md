@@ -53,10 +53,19 @@ matter, checks their structure against the project's profile note, and builds an
 index of them. It does not need Obsidian, a plugin, or a specific app:
 
 - Any editor works. A plain folder of `.md` files works.
-- Obsidian's `.obsidian/` folder is used as a marker when expnote looks for the
-  vault root; pass `--vault-root` and even that is unnecessary.
+- No `.obsidian/` folder is required: `project init` accepts any plain local
+  directory, with or without `--vault-root`.
 - expnote never touches `.obsidian/` and never requires a specific folder
   layout beyond the project profile.
+
+Feedback can arrive through any channel — Obsidian, Notion, plain Markdown,
+or the terminal — and be imported into expnote; exporting to Obsidian or
+Markdown is optional. Methodology discussions and documents live directly in
+SQLite (`annotations.sqlite`), while the authored research-loop notes
+(`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) can be kept externally on disk and
+read by path — convenient for Obsidian or Obsidian MCP users, with no fragile
+two-way sync: the single source of truth is either SQLite or the external
+path, never both.
 
 Use Obsidian if you like the note-taking side (links, graph, mobile capture).
 expnote's guarantees do not depend on it.

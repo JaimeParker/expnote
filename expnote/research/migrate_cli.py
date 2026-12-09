@@ -1,8 +1,10 @@
 """`expnote migrate ...`: the P4 vault migration, one subcommand per stage.
 
-Every command is a dry run unless `--apply` is passed; `plan`, `verify` and the
-dry runs write nothing into the vault (plan writes its review files under the
-research state directory).
+Every command is a dry run unless `--apply` is passed. Step sequence:
+`backup` -> `profile` -> `plan` -> `apply` -> `verify` -> `cleanup`.
+`plan` writes review artifacts under the research state directory (no
+vault writes, no --apply); `verify` likewise writes only verify.json;
+`backup`/`profile`/`apply`/`cleanup` write the vault only with --apply.
 """
 
 from __future__ import annotations
@@ -52,8 +54,12 @@ from expnote.research.writeback import (
 
 DRY_RUN_EXIT = 4
 migrate_app = typer.Typer(
-    help="One-shot vault migration to schema 3 (design section 11). Dry-run unless "
-    "--apply. Order: backup, profile, plan, apply --step 1..10, verify, cleanup."
+    help="One-shot vault migration to schema 3. Dry-run unless --apply. "
+    "Step sequence: backup -> profile -> plan -> apply -> verify -> cleanup. "
+    "--step for apply takes 1-10, a step name, a comma-separated list like "
+    "'1,3'/'decisions,notes', or 'all'. plan (and dry-run verify) write only "
+    "review artifacts under research state, never the vault; backup/profile/"
+    "apply/cleanup write the vault only with --apply."
 )
 JsonOption = Annotated[bool, typer.Option("--json", help="Print the JSON envelope.")]
 ProjectOption = Annotated[
@@ -317,7 +323,12 @@ def profile_command(
 
 @migrate_app.command("plan")
 def plan_command(project: ProjectOption = None, as_json: JsonOption = False) -> None:
-    """Plan every mechanical step and write the review tables (no vault writes)."""
+    """Plan every mechanical step and write the review tables (no vault writes).
+
+    Writes review artifacts (plan file, diff, tables) under the research
+    state directory even without --apply (plan has no --apply); the vault
+    is untouched until `apply --apply`.
+    """
 
     def action() -> CommandResult:
         m = Migration.open(project)
@@ -363,7 +374,9 @@ def apply_command(
         str,
         typer.Option(
             "--step",
-            help="1-10, a name (" + ", ".join(STEP_NAMES.values()) + ") or all.",
+            help="Step(s) to apply: 1-10, a step name ("
+            + ", ".join(STEP_NAMES.values())
+            + "), a comma-separated list (e.g. '1,3' or 'decisions,notes'), or 'all'.",
         ),
     ],
     project: ProjectOption = None,
@@ -376,15 +389,18 @@ def apply_command(
     def action() -> CommandResult:
         m = Migration.open(project, no_quiet=no_quiet)
         _require_backup(m)
-        steps = parse_step(step)
+        steps = [
+            number
+            for part in step.split(",")
+            for number in parse_step(part.strip())
+            if part.strip()
+        ]
         results, warnings, any_change = [], [], False
         for number in steps:
             plan, applied = run_step(m, number, apply=apply)
             entry = {**plan, "applied": applied is not None}
             if applied is not None:
-                entry["result"] = {
-                    k: v for k, v in applied.items() if k != "warnings"
-                }
+                entry["result"] = {k: v for k, v in applied.items() if k != "warnings"}
                 warnings += applied["warnings"]
                 any_change |= bool(
                     applied["applied"]
@@ -453,7 +469,11 @@ def verify_command(
     ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """M4: the machine-checkable gates of design 11.3, as a pass/fail table."""
+    """M4: the machine-checkable migration gates, as a pass/fail table.
+
+    Read-only on the vault: writes only its verify.json review artifact
+    under research state (also without --apply; verify has no --apply).
+    """
 
     def action() -> CommandResult:
         m = Migration.open(project)
@@ -511,4 +531,3 @@ def cleanup_command(
         return "\n".join(lines)
 
     run_command("migrate cleanup", as_json, action, render)
-

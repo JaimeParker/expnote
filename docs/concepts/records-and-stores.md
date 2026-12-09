@@ -22,7 +22,7 @@ stay readable with no expnote installed.
 | a topic, a MOC, artifacts, run relations | run registry | SQLite | `expnote topic`, `expnote moc`, `expnote artifact` |
 | an analysis document over several runs | run registry | SQLite (body + chart definitions) | `expnote doc add/update`, the document page |
 | a benchmark's tasks, algorithms and cells | run registry | SQLite | `expnote benchmark` |
-| a plan, exec plan, evidence page, result, deviation | research vault | the Markdown file | your editor, then `expnote check` |
+| a plan, exec plan, evidence page, result, deviation | research vault (any plain local folder; no `.obsidian/` required) | the Markdown file where it lives on disk | your editor, then `expnote check` |
 | an approval, a rules freeze, a close | decision store (`decisions.sqlite`, exported to `ops/decisions.jsonl`) | SQLite, exported on write | `expnote plan`, `expnote exec`, `expnote decision` |
 | a Ruling, Decision, Question, Finding, Risk, agreement, term | methodology store (`annotations.sqlite`) | SQLite | `expnote methodology`, the methodology page |
 | a methodology document and its versions | methodology store | SQLite | `methodology doc new/publish` |
@@ -35,6 +35,13 @@ Two rules follow, and they answer most "why did that happen?" questions:
    change a plan, because the vault is where plans live.
 2. **A methodology document is not a file either.** Its text, and every version
    of it, is in `annotations.sqlite`. Files appear only when you export.
+3. **One source of truth per fact, never two-way sync.** Methodology
+   discussions and documents live directly in SQLite (`annotations.sqlite`),
+   while the authored research-loop notes (`PLAN-*`, `exec--*`, `EV--*`,
+   `RES--*`) can be kept externally on disk and read by path — handy for
+   Obsidian or Obsidian MCP users. Feedback from any external channel
+   (Obsidian, Notion, plain Markdown, terminal) can be imported; exporting
+   to Obsidian/Markdown is optional, and no `.obsidian/` folder is required.
 
 ## The two ID spaces
 

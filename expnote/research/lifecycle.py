@@ -913,7 +913,7 @@ def register_evidence(view, ident, exec_id, outputs, apply):
         _runs(view, sorted(runs))
     current = flow["evidence"].get(ident)
     if current == receipt:
-        return WritePlan([], {"id": ident, "evidence": receipt})
+        return WritePlan([], {"id": ident, "evidence": receipt, "evidenceId": ident})
     require(
         current is None or current["exec"] == exec_id,
         "EV_STAGE",
@@ -935,6 +935,7 @@ def register_evidence(view, ident, exec_id, outputs, apply):
         if ident not in row["evidence"]
     }
     plan = _plan_update(view, page, updated, evidence=receipt)
+    plan.data["evidenceId"] = ident
     plan.workflow_updates[ident] = state
     plan.workflow_reads.add(exec_id)
     plan.workflow_files = _file_checks(view, receipt)
@@ -1085,7 +1086,18 @@ def readout_issues(view, page, flow):
                 )
             )
         elif not evidence_ready(view, flow, ident, receipt):
-            issues.append(_gate("FLOW.EVIDENCE_REVIEW", f"Review {ident}."))
+            issues.append(
+                {
+                    "code": "FLOW.EVIDENCE_REVIEW",
+                    "ok": False,
+                    "message": f"Review {ident}.",
+                    "remediation": (
+                        f"run `expnote ev label show {ident} --json`, have the user "
+                        "review the evidence, then commit the review so the "
+                        "deliverable clears FLOW.EVIDENCE_REVIEW"
+                    ),
+                }
+            )
         for name, outputs in receipt["outputs"].items():
             covered[name].update(outputs)
     for name, item in flow["deliverables"].items():

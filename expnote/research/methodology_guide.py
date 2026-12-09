@@ -1,0 +1,479 @@
+"""`expnote guide methodology`: the built-in agent guide for the methodology
+and discussion commands (the same command surface as `expnote discuss`).
+
+The guide is data plus a plain rendering, in the style of `guide.py`
+(`expnote guide research`). It is deliberately self-contained: an agent
+that can run only `expnote guide methodology [--json]` can learn the
+adoption boundary, the `respond` and `load` file schemas, the user-words
+contract, the link and source rules, and the one-command annotated
+document workflow from it alone.
+"""
+
+from __future__ import annotations
+
+from expnote.research.annotation_store import LINK_RULES
+from expnote.research.envelope import CommandResult, run_command
+from expnote.research.methodology_adopt import (
+    RETIRED_COMMANDS,
+    RETIRED_RESPOND_KEYS,
+)
+
+RESPOND_EXAMPLE_ADOPTED = """\
+records:
+  - decision:
+      title: "Calibration cadence"
+      question: "How often are the widgets calibrated?"
+      options:
+        - {label: a, text: "Calibrate daily"}
+        - {label: b, text: "Calibrate weekly"}
+      recommend: a
+      doc: DOC-0001
+      section: "1. Setup"
+      doc_version: 1
+    key: cadence
+  - finding:
+      statement: "Daily calibration drifts least on the bench."
+      grade: toy
+      sources:
+        - {kind: document, target: DOC-0001, version: 1}
+      supports: "@cadence"
+links:
+  - {src: "@cadence", rel: depends-on, dst: RUL-0001}
+answers:
+  - decision: DSN-0001
+    option: a
+    quote: "Daily."
+deliver:
+  - batch: BAT-0001
+    records: ["@cadence"]
+    note: "Done."
+brief:
+  model: model-x
+  body: "One short paragraph on what this turn found."
+cursor: 3
+"""
+
+RESPOND_EXAMPLE_LEGACY = """\
+# Legacy (unadopted projects only): these top-level keys are retired once
+# a project is adopted (exit 2, USAGE_RETIRED_KEY). Use records, links,
+# answers and deliver instead -- see expnote guide methodology.
+replies:
+  - {to: ANN-0001, body: "Placeholder reply."}
+relayed:
+  - {quote: "The user's words, verbatim."}
+rulings:
+  - {title: "Placeholder ruling", decided: "Placeholder text."}
+decisions:
+  - {question: "Placeholder question?"}
+round: {close: true, quote: "Close it."}
+"""
+
+LOAD_EXAMPLE = """\
+rulings:
+  - key: r1
+    set: subject
+    title: "Placeholder ruling"
+    text: "Placeholder ruling text."
+decisions:
+  - key: d1
+    title: "Placeholder decision"
+    question: "Which cadence?"
+    options:
+      - {label: a, text: "Calibrate daily"}
+      - {label: b, text: "Calibrate weekly"}
+questions:
+  - key: q1
+    text: "Is the bench level?"
+risks:
+  - key: k1
+    statement: "Placeholder risk."
+    fallback: "Placeholder fallback."
+agreements:
+  - text: "Placeholder working agreement."
+glossary:
+  - term: "widget"
+    definition: "The unit under calibration."
+links:
+  - {src: "@d1", rel: depends-on, dst: "@r1"}
+"""
+
+SOURCE_KINDS = [
+    {
+        "kind": "plan-material",
+        "target": "a plan, evidence, result or analysis page id",
+        "required": ["kind", "target", "plan_part"],
+        "forbidden": ["version", "version_seq", "title", "citation", "library"],
+        "notes": "plan_part is one of plan, evidence, result, analysis; "
+        "expnote reads the target itself.",
+    },
+    {
+        "kind": "document",
+        "target": "a document id (DOC-...)",
+        "required": ["kind", "target", "version_seq"],
+        "forbidden": ["plan_part", "planPart", "title", "citation", "library"],
+        "notes": "version (or version_seq) cites one version; anchor is an "
+        "optional section anchor.",
+    },
+    {
+        "kind": "markdown",
+        "target": "an absolute path to a .md file",
+        "required": ["kind", "target"],
+        "forbidden": [
+            "plan_part",
+            "planPart",
+            "version",
+            "version_seq",
+            "title",
+            "citation",
+            "library",
+        ],
+        "notes": "expnote reads the file for its title and sha256.",
+    },
+    {
+        "kind": "zotero",
+        "target": "an 8-character Zotero item key (capitals or digits)",
+        "required": ["kind", "target", "title", "citation"],
+        "optional": ["library"],
+        "forbidden": ["plan_part", "planPart", "version", "version_seq"],
+        "notes": "library is '' (personal) or group:<id>; Zotero is never contacted.",
+    },
+    {
+        "kind": "obsidian",
+        "target": "a vault-relative path to a .md note",
+        "required": ["kind", "target"],
+        "forbidden": [
+            "plan_part",
+            "planPart",
+            "version",
+            "version_seq",
+            "title",
+            "citation",
+            "library",
+        ],
+        "notes": "vault_root (alias vaultRoot) overrides the project's "
+        "vault; the note must lie inside it.",
+    },
+]
+
+LINK_RULE_MATRIX = [
+    {"rel": rel, "src": src, "dst": dst} for rel, src, dst in LINK_RULES
+]
+
+EXIT_CODES = {
+    "0": "ok",
+    "2": "usage error (including RETIRED_COMMAND and USAGE_RETIRED_KEY)",
+    "3": "not found",
+    "4": "dry run, nothing written (add --apply)",
+    "5": "conflict (including PROMOTE_USER_ONLY: promote is the user's act)",
+    "7": "refused as user-only (USER_WORDS_REQUIRED, SUPERSEDE_NOT_SHOWN, "
+    "CHOICE_MISMATCH, CHOICE_TEXT_MISMATCH)",
+}
+
+METHODOLOGY_GUIDE = {
+    "topic": "methodology",
+    "adoption": {
+        "check": "expnote methodology status [--json] shows whether the "
+        "project is adopted and what the archive holds; "
+        "`expnote methodology adopt` performs the adoption itself, on the "
+        "user's words only (see userAuthorization).",
+        "boundary": "An adopted project has retired the old model: the "
+        "commands in retiredCommands and the respond keys in "
+        "retiredRespondKeys answer RETIRED_COMMAND / USAGE_RETIRED_KEY "
+        "(exit 2). The same commands keep working on a project that is "
+        "not adopted. The guide's adopted examples use only the current "
+        "surface; the legacy example shows the retired one.",
+        "retiredCommands": dict(sorted(RETIRED_COMMANDS.items())),
+        "retiredRespondKeys": dict(sorted(RETIRED_RESPOND_KEYS.items())),
+        "promote": "`methodology promote --apply` is the user's act "
+        "(interactive terminal or Web UI only, exit 5 "
+        "PROMOTE_USER_ONLY otherwise); agents never run it or work "
+        "around that check.",
+    },
+    "respondSchema": {
+        "input": "One YAML file: pass `-` for stdin or a UTF-8 file path. "
+        "Writes preview by default (exit 4); add --apply.",
+        "topLevelKeys": [
+            "records",
+            "links",
+            "answers",
+            "deliver",
+            "brief",
+            "cursor",
+            "round",
+            "glossary",
+        ],
+        "records": "A list of {<kind>: {...}, key?: <name>} items, applied "
+        "in file order. Kinds and fields (required, then optional): "
+        "decision {title, question, options} + {recommend, depends_on, "
+        "raised_in, supersedes, allow_single, doc, section, "
+        "doc_version}; question {text} + {raised_in, doc, section, "
+        "doc_version}; finding {statement, grade, sources} + {supports, "
+        "contradicts, raised_in}; source {rec, kind, target} + the "
+        "source fields of sourceKinds; risk {statement, fallback} + "
+        "{depends_on}; ruling {propose: {set, title, text} (+ reason, "
+        "supersedes)} or {amend: {id, text, reason}} or {retire: {id, "
+        "reason}}; flag {id, reason} + {source}; default {id, option, "
+        "method_ref, reasons}; no_consequence {id, reason}.",
+        "recordOptions": "A decision's options are [{label, text}] with "
+        "an optional description per option; at least two options "
+        "unless allow_single is true.",
+        "docCitation": "doc (a DOC- id), section (a heading anchor such "
+        "as '1. Setup') and doc_version (an integer) cite a document "
+        "version as a decision's or question's source.",
+        "refs": "Give a records item `key: <name>` and refer to the "
+        "record it makes later in the same file as `@<name>` (letters, "
+        "digits, _ and -; each name once).",
+        "links": "[{src, rel, dst}] (+ optional note), or [SRC, REL, "
+        "DST] triples; src and dst are record ids or @names and the "
+        "link must satisfy the linkRules matrix.",
+        "answers": "The user's acts, each with exactly one of quote or "
+        "choice: {decision: <id>, option, reasons?, quote|choice}, "
+        "{ruling: <id>, text_id, approve: true|reject: true, "
+        "quote|choice}, {agreement: <id>, approve: true, "
+        "expected_text, quote|choice}, {glossary: <id>, agree: true, "
+        "expected_version, quote|choice}.",
+        "deliver": "[{batch, doc, version, note?}] delivers a document "
+        "version for a batch instruction; [{batch, records, note}] "
+        "delivers records (ids or @names) for a free instruction. "
+        "Equivalent commands: `doc publish --for-batch`, `doc new "
+        "--for-batch`, `batch deliver`.",
+        "briefCursorRoundGlossary": "brief: {model, body} stores the "
+        "turn's brief (body at most 2000 characters) and ends the turn; "
+        "cursor: <n> is the topic-activity cursor acked with the turn "
+        "(copy it from `read`); round: {close: true, quote|choice} "
+        "closes the round on the user's words; glossary entries are "
+        "proposed terms (see `methodology glossary list`).",
+        "exampleAdopted": "respondExampleAdopted",
+        "exampleLegacy": "respondExampleLegacy",
+    },
+    "loadSchema": {
+        "input": "`methodology load <file> [--apply] [--agent <model>]`: "
+        "one YAML file (UTF-8), adopted projects only; dry run by "
+        "default (exit 4).",
+        "sections": "Seven sections, each a list (omitted means empty): "
+        "rulings {key, set, title, text} (+ reason, supersedes, "
+        "sources); decisions {key, title, question, options} (+ "
+        "recommend, chosen, decided_by, words, method_ref, reasons, "
+        "provenance, supersedes, depends_on, sources); questions {key, "
+        "text} (+ supersedes, depends_on, sources); risks {key, "
+        "statement, fallback} (+ supersedes, depends_on, sources); "
+        "agreements {text} (+ key, status, note, words, replaces); "
+        "glossary {term, definition} (+ key, aliases, basis, words); "
+        "links {src, rel, dst} (+ note). Rulings, decisions, questions "
+        "and risks must carry a key.",
+        "refs": "Inside one file, a reference is a section key "
+        "(`@d1` or bare `d1`) or an existing record id. All sections "
+        "share one key namespace; a key used twice is refused.",
+        "semantics": "Rulings load as proposals; a decided decision "
+        "carries its standing (decided_by user with words, or "
+        "agent-default with method_ref); sources are the sourceKinds "
+        "matrix.",
+        "replayFingerprint": "The file's full sha256 is its replay "
+        "fingerprint: loading the same file again creates nothing and "
+        "returns the same ids. A different file on a store that "
+        "already holds a load is refused (LOAD_ALREADY_DONE) unless "
+        "--allow-second-load is given, which creates its records again.",
+        "example": "loadExample",
+    },
+    "annotatedWorkflow": {
+        "steps": [
+            "1. `expnote methodology inbox --json` -- what waits: open "
+            "batch instructions, uninstructed batches, the user's "
+            "answers since the cursor (cursorKind user-words).",
+            "2. `expnote methodology doc show DOC --annotations --json` "
+            "-- the one-command annotated document: numbered text, raw "
+            "markdown, parsed anchors with resolved line bounds and "
+            "replies, carriedOpen, pendingDrafts metadata (never draft "
+            "bodies), every referenced batch, and citing records. "
+            "--all-versions also returns settled annotations of older "
+            "versions. `methodology show DOC --annotations` is the "
+            "same; `doc versions` and `doc diff` mirror the root "
+            "commands.",
+            "3. Answer on the user's instructions: `doc publish DOC "
+            "--for-batch BAT --from <file> --apply` (or `doc new "
+            "--for-batch`), `batch deliver BAT --records ... --apply`, "
+            "or a `deliver:` entry in respond.",
+            "4. `expnote methodology read --json` (cursorKind "
+            "topic-activity) carries the remaining per-topic items; "
+            "ack only what you processed.",
+        ],
+    },
+    "userAuthorization": {
+        "principle": "Only the user performs the user's acts. The agent "
+        "transcribes the user's own words; it never invents them.",
+        "quote": "--quote '<sentence>' stores the user's sentence "
+        "verbatim.",
+        "choice": "--choice '<dialog JSON>' (or --choice-file <UTF-8 "
+        "file>) stores a terminal dialog: {question, selected, "
+        "description?, shown?, said_at?}; selected and shown options "
+        "are a label or {label, description?, act?} (or a list). Each "
+        "shown option of a dialog the user acts on carries act, the "
+        "act it stands for; the picked option must stand for the act "
+        "performed.",
+        "exactlyOne": "A user act takes exactly one of --quote, "
+        "--choice or --choice-file.",
+        "agent": "Writes name the acting agent with --agent <model> "
+        "or agent:<model>, else $EXPNOTE_ACTOR when it is "
+        "agent:<model>. $EXPNOTE_READER names the default reader for "
+        "read/ack.",
+        "reservedIdentities": "user, web and system are reserved: as "
+        "an agent name, bare or behind agent: prefixes (any case, "
+        "zero-width characters or edge punctuation ignored), they are "
+        "refused (USAGE_BAD_ACTOR).",
+        "refusals": {
+            "SUPERSEDE_NOT_SHOWN": "exit 7: a choice answering a "
+            "Decision did not show the record it supersedes.",
+            "CHOICE_MISMATCH": "exit 7: the picked option is not a "
+            "shown option carrying the act performed.",
+            "CHOICE_TEXT_MISMATCH": "exit 7: the dialog does not show "
+            "whole the text the act approves, or does not name the "
+            "record it acts on.",
+            "PROMOTE_USER_ONLY": "exit 5: promote --apply needs the "
+            "user's interactive terminal (or the Web UI).",
+            "RETIRED_COMMAND": "exit 2: the command is retired on an "
+            "adopted project; the error names its replacement.",
+            "USAGE_RETIRED_KEY": "exit 2: a retired respond key on an "
+            "adopted project; the error names its replacement.",
+        },
+    },
+    "linkRules": {
+        "matrix": LINK_RULE_MATRIX,
+        "notes": "A link outside the matrix is LINK_RULE_VIOLATED "
+        "(exit 2); the error lists the allowed pairs for that rel. "
+        "Rels: supports, contradicts, tests, produced, supersedes, "
+        "depends-on, raised-in.",
+    },
+    "sourceKinds": {
+        "kinds": SOURCE_KINDS,
+        "owners": "Only findings, decisions, questions and risks "
+        "cite sources.",
+        "jsonAliases": "In JSON source specs (for example "
+        "`finding add --source '<json>'`, repeatable, at least one "
+        "required) both spellings work: version_seq or version, "
+        "plan_part or planPart, vault_root or vaultRoot. The aliases "
+        "are the same fields, not additional fields.",
+        "findingAdd": "`finding add --source '<json>'` takes the same "
+        "kind/target/field matrix; a finding needs at least one "
+        "source.",
+        "decisionFlag": "`decision flag --source <id>` prompts the "
+        "review with a Finding (or a plan); for a Decision the user "
+        "decided, only a non-retracted Finding counts "
+        "(REVIEW_NEEDS_FINDING otherwise) -- stricter than the "
+        "plan-material prompt an agent-default decision accepts.",
+    },
+    "documentAuthoring": {
+        "authorBlock": "A document's text starts with an author "
+        "block; model, dispatcher, date and status are required "
+        "(publish refuses without them unless --allow-no-author-block):",
+        "authorBlockExample": "> - Model: model-x\n"
+        "> - Dispatcher: main\n> - Date: 2026-12-09\n> - Status: draft",
+        "briefLimit": "A brief body is at most 2000 characters.",
+        "storage": "Documents live in the store, not in files: write "
+        "the text to a scratch file, then `doc new` or `doc publish "
+        "DOC --from <file>`. `doc export` writes one version to a "
+        "file; `doc import-comments` reads the user's `by user:` "
+        "comments back.",
+        "exportRoundTrip": "`methodology export --dest <dir> --apply` "
+        "writes the bundle (MANIFEST.json, METHODOLOGY.md, records, "
+        "documents and annotations, archive) outside the vault; "
+        "`methodology restore-export <dir> --apply` verifies the "
+        "manifest and every checksum, builds the store beside the "
+        "target and swaps it in (the target store must be empty). "
+        "`export-dir` shows or sets the bundle's default directory.",
+    },
+    "respondExampleAdopted": RESPOND_EXAMPLE_ADOPTED,
+    "respondExampleLegacy": RESPOND_EXAMPLE_LEGACY,
+    "loadExample": LOAD_EXAMPLE,
+    "exitCodes": EXIT_CODES,
+}
+
+
+def render_methodology_guide() -> str:
+    """The guide as plain text (the `--json` form is the data itself)."""
+    guide = METHODOLOGY_GUIDE
+    lines = ["expnote methodology guide", ""]
+    lines.append("Adoption:")
+    lines.append(f"- Check: {guide['adoption']['check']}")
+    lines.append(f"- Boundary: {guide['adoption']['boundary']}")
+    lines.append(f"- {guide['adoption']['promote']}")
+    lines.append("")
+    lines.append("respond schema (stdin `-` or a UTF-8 file):")
+    schema = guide["respondSchema"]
+    for key in (
+        "topLevelKeys",
+        "records",
+        "recordOptions",
+        "docCitation",
+        "refs",
+        "links",
+        "answers",
+        "deliver",
+        "briefCursorRoundGlossary",
+    ):
+        lines.append(f"- {key}: {schema[key]}")
+    lines.append("")
+    lines.append("Adopted respond example:")
+    lines.append(guide["respondExampleAdopted"].rstrip())
+    lines.append("Legacy respond example (retired once adopted):")
+    lines.append(guide["respondExampleLegacy"].rstrip())
+    lines.append("")
+    lines.append("load schema:")
+    load = guide["loadSchema"]
+    for key in ("input", "sections", "refs", "semantics", "replayFingerprint"):
+        lines.append(f"- {key}: {load[key]}")
+    lines.append("")
+    lines.append("Load example:")
+    lines.append(guide["loadExample"].rstrip())
+    lines.append("")
+    lines.append("Annotated document workflow:")
+    lines += [f"- {step}" for step in guide["annotatedWorkflow"]["steps"]]
+    lines.append("")
+    lines.append("User authorization:")
+    auth = guide["userAuthorization"]
+    for key in ("principle", "quote", "choice", "exactlyOne", "agent",
+                "reservedIdentities"):
+        lines.append(f"- {key}: {auth[key]}")
+    for code, meaning in auth["refusals"].items():
+        lines.append(f"- {code}: {meaning}")
+    lines.append("")
+    lines.append("Link rules (rel: src -> dst):")
+    for rule in guide["linkRules"]["matrix"]:
+        lines.append(f"- {rule['rel']}: {rule['src']} -> {rule['dst']}")
+    lines.append("")
+    lines.append("Source kinds:")
+    for entry in guide["sourceKinds"]["kinds"]:
+        lines.append(
+            f"- {entry['kind']}: target {entry['target']}; required "
+            f"{entry['required']}; forbidden {entry['forbidden']}; "
+            f"{entry['notes']}"
+        )
+    lines.append(f"- JSON aliases: {guide['sourceKinds']['jsonAliases']}")
+    lines.append(f"- finding add: {guide['sourceKinds']['findingAdd']}")
+    lines.append(f"- decision flag: {guide['sourceKinds']['decisionFlag']}")
+    lines.append("")
+    lines.append("Document authoring:")
+    doc = guide["documentAuthoring"]
+    lines.append(f"- {doc['authorBlock']}")
+    lines.append(doc["authorBlockExample"])
+    lines.append(f"- Brief limit: {doc['briefLimit']}")
+    lines.append(f"- Storage: {doc['storage']}")
+    lines.append(f"- Export round-trip: {doc['exportRoundTrip']}")
+    lines.append("")
+    lines.append("Exit codes:")
+    lines += [f"- {code}: {meaning}" for code, meaning in EXIT_CODES.items()]
+    return "\n".join(lines)
+
+
+def methodology_guide_data() -> dict:
+    """The guide data, with the retired tables read live."""
+    return METHODOLOGY_GUIDE
+
+
+def guide_methodology(json_output: bool = False) -> None:
+    """Print the methodology guide (text, or the JSON envelope)."""
+    run_command(
+        "guide methodology",
+        json_output,
+        lambda: CommandResult(METHODOLOGY_GUIDE),
+        lambda data: render_methodology_guide(),
+    )

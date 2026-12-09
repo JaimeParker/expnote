@@ -69,15 +69,19 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 
 | Command | Output |
 |---|---|
-| `methodology status` | adoption details and counts per record kind |
+| `methodology status` | adoption details and counts per record kind, plus `requestedPlans` (user-requested plans no record links yet) |
+| `methodology queue` | the user's queue: pending ruling texts, open Decisions, Decisions under review (`{count, rulingTexts, openDecisions, reviewDecisions, items}`); also in `next --owner user` |
 | `methodology inbox [--since N]` | what waits at the start of a turn: open batch instructions, `uninstructed` batches, user answers since the cursor, review items |
-| `methodology decisions [--status --decided-by]` | Decisions with status, decider, chosen option, options, standing of migrated words, review marks |
-| `methodology questions [--status]`, `risks [--status]`, `agreements [--all]` | the remaining record kinds |
+| `methodology decisions [--status --decided-by --doc --section --fields]` | rich Decision cards: status, decider, chosen option, options, standing, review marks, `willSupersede`, words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic; `--doc`/`--section` filter by citing document/section |
+| `methodology questions [--status --doc --section --fields]`, `risks [--status --fields]`, `agreements [--all --fields]` | the remaining record kinds as rich cards (findings/sources, raisedIn, the user's words) |
+| `revision <sha>` | a published revision's `{sha, title, text, files}` by hash |
+| `template list`, `template show <kind>` | the template catalog (the Web UI's templates) |
+| `note show <stem> [--include-body]` | a note's outline, backlinks, history, `sourceChanged` and `pendingPublication` |
 | `methodology ruling list [--all]` | Rulings in force and their pending texts |
 | `methodology glossary list [--topic --project-wide --all --format]` | glossary terms |
 | `methodology source list <id> [--all]` | a record's sources with their last check state |
 | `methodology batch-actions list [--all]` | the publish dialog's options |
-| `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project |
+| `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project; a document's record view adds `records` (section-anchored Decisions/Questions citing it), topic/document/annotation adds `raised`, an annotation adds `replies` |
 | `methodology trace <DSN> [--depth N]` | a Decision's words, sources, Findings for and against, plans that test it, dependents |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | the mind map from live links; `--topic`/`--since-round` gives the archived topic map |
 | `methodology check [--apply]` | structure and source checks, exit `1` on a `FAIL` |
@@ -169,6 +173,9 @@ A document's text lives in the store; publishing writes no file. Only `doc expor
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
 expnote methodology doc publish DOC-0001 --from draft-v2.md --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
+expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
+expnote methodology doc versions DOC-0001
+expnote methodology doc diff DOC-0001 --from 1 --to 2
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -327,7 +334,7 @@ Page routes, hashes and the user's cards are described in
 | `expnote check [--project --plan --level --code --compat vault-py --fields --no-refresh --json]` | read-only structure, source and loop checks; exit `1` on a `FAIL`, and `--compat vault-py` hides codes older tooling never printed |
 | `expnote doctor [--fix-list --probe-sync --cleanup --apply --no-refresh]` | environment and hygiene checks; `--apply` deletes stale `.expnote.*.tmp` files |
 | `expnote next [--owner agent\|user]` | ordered next steps with the exact command to run |
-| `expnote guide [agent\|research]` | the built-in guide text; the run-registry recipe is `agent` |
+| `expnote guide [agent\|research\|methodology]` | the built-in guide text; the run-registry recipe is `agent`; `methodology` is the methodology/discussion agent guide (adoption boundary, `respond`/`load` schemas, user-words contract, link/source rules) |
 | `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --fields --limit --cursor]` | trigram full-text search of the note index |
 | `expnote reindex [--full]` | bring the note index up to date; it never touches the vault |
 

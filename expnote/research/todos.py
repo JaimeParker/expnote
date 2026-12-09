@@ -49,6 +49,10 @@ NEXT_PRIORITY = (
     "deviation-open",
     "ev-unmapped",
     "stale-running-runs",
+    "methodology-ruling-text",
+    "methodology-decision-open",
+    "methodology-decision-review",
+    "methodology-batch",
 )
 
 
@@ -874,14 +878,19 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
             assignees = []
             if ann["confirmation"] == "unconfirmed" and waits(ann["id"]):
                 assignees.append("user")
-            if (
-                ann["status"] in ("open", "needs_research", "answered")
-                and ann["awaiting"] in ("agent", "user")
-            ):
+            if ann["status"] in ("open", "needs_research", "answered") and ann[
+                "awaiting"
+            ] in ("agent", "user"):
                 assignee = ann["awaiting"]
                 if assignee not in assignees:
                     assignees.append(assignee)
             for assignee in assignees:
+                topic_id = ann.get("topic_id")
+                if not topic_id and isinstance(ann.get("anchor"), dict):
+                    topic_id = ann["anchor"].get("topic_id") or ann["anchor"].get(
+                        "topic"
+                    )
+                topic_arg = f" --topic {topic_id}" if topic_id else ""
                 items.append(
                     _item(
                         "discussion",
@@ -894,7 +903,10 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                         and ann["confirmation"] == "unconfirmed"
                         and waits(ann["id"])
                         else "reply to discussion feedback",
-                        command=f"expnote discuss read --reader {owner} --json",
+                        command=(
+                            f"expnote discuss read --project {view.project_id}"
+                            f"{topic_arg} --reader {owner} --json"
+                        ),
                     )
                 )
         has_decisions = store.conn.execute(
@@ -905,8 +917,7 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
         threads = thread_index(store) if has_decisions else {}
         for row in store.rows("user_decisions") if has_decisions else []:
             if row["status"] == "open" and (
-                decision_turn("open", threads.get(row["id"], []))
-                == "waiting-for-agent"
+                decision_turn("open", threads.get(row["id"], [])) == "waiting-for-agent"
             ):
                 # The user asked back: the decision waits for the agent's
                 # reply (its ask-back is listed as discussion feedback).
@@ -969,6 +980,87 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                             "confirm the recorded ruling",
                         )
                     )
+        tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")}
+        from expnote.research import methodology_views as mv
+
+        if {"rulings", "ruling_texts", "method_decisions"} <= tables:
+            queue_cmd = f"expnote methodology queue --project {view.project_id} --json"
+            for q in mv.queue_items(store):
+                kind = "methodology-" + q["queueKind"]
+                message = q.get("title") or q["id"]
+                action = {
+                    "ruling-text": "approve or reject the pending ruling text "
+                    "in the Web UI (Methodology)",
+                    "decision-open": "answer the open methodology decision "
+                    "in the Web UI (Methodology)",
+                    "decision-review": "review the decided methodology "
+                    "decision in the Web UI (Methodology)",
+                }[q["queueKind"]]
+                items.append(
+                    _item(
+                        kind,
+                        "user",
+                        "WARN",
+                        q["id"],
+                        message,
+                        action,
+                        command=queue_cmd,
+                    )
+                )
+        for batch in mv.pending_batches(store):
+            batch_owner = "agent" if batch["state"] == "open" else "user"
+            if batch["state"] == "open":
+                delivers = (batch.get("action") or {}).get("delivers")
+                if delivers == "document":
+                    delivery = (
+                        "`expnote methodology doc new --from <file> "
+                        f"--for-batch {batch['batchId']}`"
+                    )
+                elif delivers == "version":
+                    delivery = (
+                        "`expnote methodology doc publish <DOC_ID> "
+                        f"--from <file> --for-batch {batch['batchId']}`"
+                    )
+                elif delivers == "any":
+                    delivery = (
+                        "`expnote methodology doc publish/doc new "
+                        f"--for-batch {batch['batchId']}` or "
+                        f"`expnote methodology batch deliver {batch['batchId']}`"
+                    )
+                else:
+                    delivery = f"`expnote methodology batch deliver {batch['batchId']}`"
+                items.append(
+                    _item(
+                        "methodology-batch",
+                        batch_owner,
+                        "WARN",
+                        batch["batchId"],
+                        f"annotation batch on {batch['docId']}",
+                        f"deliver the instructed batch: {delivery} "
+                        "(read it first with methodology inbox)",
+                        command=(
+                            f"expnote methodology inbox "
+                            f"--project {view.project_id} --json"
+                        ),
+                    )
+                )
+            else:
+                items.append(
+                    _item(
+                        "methodology-batch",
+                        batch_owner,
+                        "WARN",
+                        batch["batchId"],
+                        f"annotation batch on {batch['docId']}",
+                        "choose what the batch asks of the agent "
+                        "in the Web UI (the batch is uninstructed, then "
+                        "`methodology batch instruct`)",
+                        command=(
+                            f"expnote methodology batch instruct "
+                            f"{batch['batchId']} --project {view.project_id} ..."
+                        ),
+                    )
+                )
     mine = [i for i in items if i["owner"] == owner]
     other = [i for i in items if i["owner"] != owner]
 

@@ -29,8 +29,12 @@ sample_app = typer.Typer(
     help="Built-in sample project (TRPO to PPO): init, reset, remove, open.",
     epilog=(
         "`expnote demo init` materializes the sample under the data home; "
-        "`expnote demo open` starts the Web UI on it; `expnote demo reset` "
-        "rebuilds it and `expnote demo remove` deletes it."
+        "`expnote demo open` materializes and registers the sample if needed, "
+        "then starts the Web UI on it; `expnote demo reset` rebuilds it and "
+        "`expnote demo remove` deletes it. The research commands need the "
+        "research extra: pip install 'expnote[research]'. Set "
+        "EXPNOTE_NO_BROWSER=1 to keep `demo open` / `web --demo` from "
+        "opening a browser."
     ),
 )
 
@@ -301,6 +305,29 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
     return {"workspaceDir": str(workspace_dir)}
 
 
+def _sync_annotations_export(meta: dict) -> None:
+    """Regenerate the bundled annotations backup from the restored store.
+
+    Bootstrap only: the file was just copied from the sample bundle and no
+    user edit can have happened yet, so forcing the sync cannot mask a
+    genuine external edit. It records the export hash that the first
+    applied methodology write checks against, instead of leaving the
+    bundled bytes looking diverged.
+    """
+    from expnote.research import annotation_export, discussions
+    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.registry import open_project
+    from expnote.research.writeback import WriteContext
+
+    context = open_project(meta["id"])
+    ctx = WriteContext.for_project(context)
+    target = discussions.annotations_export_path(context)
+    with AnnotationStore.open(meta["id"]) as store:
+        annotation_export.sync_export(
+            store, ctx, target, command="demo init", force=True
+        )
+
+
 def _restore_decisions(paths: dict, meta: dict) -> int:
     from expnote.research.decision_export import (
         parse_export,
@@ -493,6 +520,7 @@ def materialize(root: Path | None = None) -> dict:
     # decision restore adds its review flags to that same store: order matters.
     counts = _restore_methodology(paths, meta)
     decisions = _restore_decisions(paths, meta)
+    _sync_annotations_export(meta)
 
     from expnote.research.index import refresh_index
     from expnote.research.registry import open_project
@@ -697,7 +725,11 @@ def command_open(
         bool, typer.Option("--open/--no-open", help="Open the UI in a browser.")
     ] = True,
 ) -> None:
-    """Initialize the sample if needed, then serve the Web UI on it."""
+    """Initialize the sample if needed, register it, then serve the Web UI.
+
+    Set EXPNOTE_NO_BROWSER=1 to skip opening a browser. Needs the research
+    extra: pip install 'expnote[research]'.
+    """
     import uvicorn
 
     from expnote.web import create_app

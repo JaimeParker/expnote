@@ -30,7 +30,10 @@ def register(app):
     def link(
         plan: str = typer.Argument(..., help="The plan ID."),
         tests: ManyOption = typer.Option(  # noqa: B008
-            None, "--tests", help="A live Decision or Question the plan tests (repeat)."
+            None,
+            "--tests",
+            help="Required: a live Decision or Question the plan tests "
+            "(repeat for several).",
         ),
         prediction: str = typer.Option(..., help="The agent's testable prediction."),
         project: ProjectOption = None,

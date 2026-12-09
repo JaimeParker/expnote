@@ -2368,6 +2368,7 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
         glossary=glossary.terms(store, topic),
         # The user's glossary actions (agree, reject, retire) not yet acknowledged.
         glossaryChanges=term_changes,
+        cursorKind="topic-activity",
         cursor=None
         if omitted_unread
         else max(
@@ -5818,11 +5819,37 @@ def discussions_root_plan(context, store, new_root):
         new_context = dataclasses.replace(context, resolved=new_resolved)
         new_export = annotations_export_path(new_context)
         if old_export.exists() and old_export != new_export:
-            # First, before a folder that may contain it moves.
-            moves.insert(
-                0,
-                dict(topic=None, source=str(old_export), destination=str(new_export)),
-            )
+            # After the folder moves, never before them: moving the export
+            # first creates the destination `_expnote/` directory, and the
+            # later `_expnote` folder move would then nest inside it
+            # (`_expnote/_expnote/`). When the export already rides along
+            # inside a moved folder, move it only from where it lands to
+            # where the new root wants it (or not at all, when that is the
+            # same path).
+            carried = None
+            for move in moves:
+                source = Path(move["source"])
+                if old_export.is_relative_to(source):
+                    carried = Path(move["destination"]) / old_export.relative_to(
+                        source
+                    )
+                    break
+            if carried is None:
+                moves.append(
+                    dict(
+                        topic=None,
+                        source=str(old_export),
+                        destination=str(new_export),
+                    )
+                )
+            elif carried != new_export:
+                moves.append(
+                    dict(
+                        topic=None,
+                        source=str(carried),
+                        destination=str(new_export),
+                    )
+                )
     for move in moves:
         if Path(move["destination"]).exists():
             raise ResearchError(
@@ -5857,6 +5884,30 @@ def apply_discussions_root(context, store, plan):
     try:
         for move in plan["moves"]:
             Path(move["destination"]).parent.mkdir(parents=True, exist_ok=True)
+            source, destination = Path(move["source"]), Path(move["destination"])
+            if source.is_dir() and destination.is_dir() and destination != source:
+                # A directory destination already created (for example
+                # `_expnote/` by an annotations export that landed there
+                # first) must be merged into, never nested into:
+                # `shutil.move` onto an existing directory would create
+                # `_expnote/_expnote/`.
+                for child in sorted(source.iterdir(), key=lambda p: p.name):
+                    target = destination / child.name
+                    if target.exists():
+                        raise ResearchError(
+                            "CONFLICT",
+                            f"{target} already exists; nothing is overwritten",
+                            exit_code=5,
+                        )
+                    sub = dict(
+                        topic=move.get("topic"),
+                        source=str(child),
+                        destination=str(target),
+                    )
+                    shutil.move(str(child), str(target))
+                    done.append(sub)
+                source.rmdir()
+                continue
             shutil.move(move["source"], move["destination"])
             done.append(move)
         for doc in store.rows("discussion_docs"):
@@ -5887,6 +5938,7 @@ def apply_discussions_root(context, store, plan):
         save_registry(registry)
     except BaseException:
         for move in reversed(done):
+            Path(move["source"]).parent.mkdir(parents=True, exist_ok=True)
             shutil.move(move["destination"], move["source"])
         raise
     return {k: v for k, v in plan.items() if k not in ("entry", "resolved")}

@@ -1,4 +1,4 @@
-"""`guide research`: the agent workflow of the research layer (design section 6.6)."""
+"""`guide research`: the agent workflow of the research layer."""
 
 from __future__ import annotations
 
@@ -22,13 +22,15 @@ RESEARCH_GUIDE = {
     "topic": "research",
     "discussionRules": [
         "Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.",
-        "Full agent guide: docs/guides/discussion-agent-guide.md.",
+        "Full adopted methodology guide: `expnote guide methodology --json` "
+            "(post-adoption: methodology inbox/read, no discuss ack / round.basis).",
         "Topic → Round (terminal | documents) → Document; a documents round has "
         "exactly one summary (revise it with doc publish --from: a new version); "
         "a terminal round has none.",
-        "Documents loop: discuss read --json → discuss doc new|publish --from "
-        "<scratch file> --apply → discuss respond <file> --apply (with cursor and "
-        "ack: upto).",
+        "Documents loop (adopted): methodology inbox/read --json → methodology "
+        "doc new|publish --from <scratch file> --apply → methodology respond "
+        "<file> --apply; reading never acknowledges (no ack/round.basis; see "
+        "`expnote guide methodology --json`).",
         "Terminal loop: discuss read --json → discuss respond <file> --apply.",
         "A turn ends on the page: publish, respond with a brief (brief: {model, "
         "body}) and the decisions, then discuss turn check (exit 1 lists "
@@ -39,7 +41,7 @@ RESEARCH_GUIDE = {
         "to: [ids] or round:N-M.",
         "Only the user closes a round: in the Web UI, or relay the user's words: "
         "discuss round close --quote '<their words>' (or --choice '<dialog JSON>') "
-        "--agent <model> --apply, or respond round: {close: true, quote: ...}.",
+        "--apply, or respond round: {close: true, quote: ...}.",
         "Questions the user must decide: ask in the terminal when the user can "
         "answer now (then record it: respond.decisions with answer.quote); register "
         "them (respond.decisions) when the answer needs material not read yet.",
@@ -58,7 +60,8 @@ RESEARCH_GUIDE = {
         "Pass adds exactly as with it off.",
         "Fix your own wording in place with discuss ruling reword (unreviewed "
         "rulings only, --why required); retire a ruling a later one restates with "
-        "discuss ruling supersede OLD --by NEW --authorized-by '<their words>'.",
+        "discuss ruling supersede OLD --by NEW --reason '<WHY>' --authorized-by "
+        "'<their words>'.",
         "Rulings are methodology decisions: discussion pages only, never in "
         "decision list or the project pages. Group them into main decisions "
         "(discuss main create|apply, one statement per matter, in a roadmap "
@@ -91,7 +94,14 @@ RESEARCH_GUIDE = {
         "manual TODOs likewise (todos.sqlite, export ops/todos.jsonl); the "
         "index is rebuildable and lives outside the vault",
         "Every command takes --project ID (default: the active project) and --json",
-        "--json prints one envelope: ok, schemaVersion, command, data, warnings, meta",
+        "--json prints one envelope: success {ok: true, schemaVersion, "
+            "command, data, warnings, meta}; error {ok: false, "
+            "schemaVersion, command, error: {code, message, "
+                "remediation, retryable, details}, warnings: []}. "
+            "Exit codes: see exitCodes (dry-run/preview 4, no-op 0, Click "
+                "parse errors exit 2 outside the envelope). "
+                "Immediate setup commands project register/use/rebind "
+                    "take effect at once (no --apply).",
         "Reads refresh the index first (--no-refresh skips it); they never write "
         "the vault",
         "Agents edit prose bodies and agent-owned frontmatter keys with their own "
@@ -103,6 +113,9 @@ RESEARCH_GUIDE = {
         "plan bundle / search --decision-scope engineering.",
         "Never invent a user decision: confirmations need the user's own words "
         "(--authorization) or a click in the GUI",
+        "Methodology promotion is user-only (PROMOTE_USER_ONLY, exit 7) and a "
+        "supersede whose successor is not shown is refused "
+        "(SUPERSEDE_NOT_SHOWN, exit 7); see `expnote guide methodology --json`.",
         "The GUI supports discussion draft annotations and batch publishing, "
         "thread replies, Decision promotion and round approvals; "
         "also approve/reject a decision, close a plan, adopt a "
@@ -114,23 +127,104 @@ RESEARCH_GUIDE = {
         _step(
             "expnote discuss --help",
             "methodology rounds, immutable versions, "
-            "external import/export and published feedback; read never acknowledges, "
-            "ack is explicit; mutations require --apply",
+            "external import/export and published feedback; read never acknowledges; "
+            "adopted post-adoption flow is `expnote guide methodology --json` "
+            "(no ack/round.basis); mutations require --apply",
         ),
-        _step("expnote next --json", "what is actionable now, with exact commands"),
+        _step(
+            "expnote next --json",
+            "what is actionable now, with exact commands; data: {owner, "
+                "steps: [{order, kind, ref, plan, message, "
+                "action, command}], waiting: {owner, count, items}} "
+                    "(switch sides with --owner user)",
+        ),
         _step(
             "expnote plan bundle <PLAN_ID> --json",
             "one call: plan, gates, decisions, exec-plans, evidence, results, "
             "related notes, runs, open items, findings; --max-bytes spills big "
             "bundles to a file and returns meta.spillFile and meta.nextCursor",
         ),
-        _step("expnote check --json", "FAIL must be 0 before handing work over"),
+        _step(
+            "expnote check --json",
+            "FAIL must be 0 before handing work over; --level/--code/--fields "
+                "only filter output (exit stays 1 while any FAIL "
+                "remains); reindex first with `expnote reindex --json`, "
+                    "environment problems via `expnote doctor --json`",
+        ),
         _step(
             "expnote search <QUERY> --json",
             "full-text (3+ characters) or substring (shorter) search with "
             "--type/--plan/--status/--linked-to/--backlinks-of/--images",
         ),
-        _step("expnote todo list --json", "derived and manual TODOs, user items first"),
+        _step(
+            "expnote todo list --json",
+            "derived and manual TODOs, user items first; filter with --kind (incl. "
+                "plan-needs-checklist), --plan, --owner, --source derived|manual|all",
+        ),
+        _step(
+            "expnote methodology status --json",
+            "methodology counts, adoption, warnings and requestedPlans "
+            "(user-requested plans no record links yet)",
+        ),
+        _step(
+            "expnote methodology queue --json",
+            "the user's methodology queue: pending ruling texts, open decisions "
+            "and decisions under review (also in `expnote next --owner user`)",
+        ),
+        _step(
+            "expnote methodology decisions --json",
+            "rich decision cards (willSupersede, words, sources, findings, "
+            "plans, raisedIn, dependsOn, supersedes, topic); --doc <DOC_ID> "
+            "and --section <TEXT> filter by citing document/section",
+        ),
+        _step(
+            "expnote methodology questions --json",
+            "question cards with findings and sources; --doc/--section filter "
+            "by citing document/section",
+        ),
+        _step(
+            "expnote methodology risks --json",
+            "risk items with raisedIn and sources",
+        ),
+        _step(
+            "expnote methodology agreements --json",
+            "working agreements with the user's words behind each",
+        ),
+        _step(
+            "expnote methodology inbox --json",
+            "methodology inbox: pending discussion items for the agent",
+        ),
+        _step(
+            "expnote methodology trace <DSN-ID> --json",
+            "a decision's chain: words, sources, findings, plans, dependents",
+        ),
+        _step(
+            "expnote methodology map --json",
+            "the generated mind map of records and links",
+        ),
+        _step(
+            "expnote methodology topic show --json",
+            "a topic with its documents, rounds, open decisions and raised "
+            "(the records raised in it)",
+        ),
+        _step(
+            "expnote methodology show <DOC-ID> --record --json",
+            "a document's record view including records (the section-anchored "
+            "decisions/questions citing it); show <ANN-ID> adds replies",
+        ),
+        _step(
+            "expnote revision <SHA> --json",
+            "a published revision's {sha, title, text, files} by hash",
+        ),
+        _step(
+            "expnote note show <STEM> --json",
+            "a note's outline, backlinks, history, sourceChanged and "
+            "pendingPublication; --include-body adds the body",
+        ),
+        _step(
+            "expnote template list --json",
+            "the template catalog; template show <kind> shows one template",
+        ),
         _step(
             "expnote todo edit <ID> --owner user --apply",
             "a TODO that waits on the user must be owned by the user, and its "
@@ -148,6 +242,40 @@ RESEARCH_GUIDE = {
             "still keeps TODOs in the old file refuses writes (TODO_NOT_MIGRATED) "
             "until `expnote todo migrate --apply`",
         ),
+        _step(
+            "expnote ev label show <EV> --json",
+            "read-only label loop start (sha256 + publicationBaseSha256 CAS bases): "
+            "user authorizes > `ev label set --expected-sha256 <sha256>` > re-read "
+            "show > `ev label commit --expected-sha256 <sha256>` (user-only)",
+        ),
+        _step(
+            "expnote ev publish <EV> --from-file <UTF-8 Markdown> --apply",
+            "split-layout publish of type evidence/evidence-appendix (res publish: "
+            "type result); pass --expected-sha256 <publicationBaseSha256>; a "
+            "concurrent edit returns pending: true + nextAction (note show, merge, "
+            "re-read currentSha256, re-publish) -- never overwrites",
+        ),
+        _step(
+            "expnote decision migrate-scopes --from-file <JSON> --apply",
+            "manifest JSON: {decisions: {<DECISION_ID>: {scope: research|engineering, "
+            "version: <int>}}, archive?: {path, sha256}}; every current decision "
+            "id must be accounted for",
+        ),
+        _step(
+            "expnote plan condition <PLAN> --deliverable <ID> --reason <WHY> "
+            "--evidence <EV> --triggered --apply",
+            "record a conditional deliverable outcome (--not-triggered is the "
+            "default); --evidence cites reviewed EV separately from its deliverables",
+        ),
+        _step(
+            "expnote reindex --json",
+            "refresh the research index (never touches the vault); --full rebuilds",
+        ),
+        _step(
+            "expnote doctor --json",
+            "environment/hygiene checks only (never content); exit 1 on FAIL; "
+            "--fix-list lists affected paths, --apply removes stale temp files",
+        ),
     ],
     "lifecycle": {
         "plan": "draft > approved > running > read-out > confirmed > closed "
@@ -157,7 +285,22 @@ RESEARCH_GUIDE = {
         "result": "draft > first-read > confirmed | superseded | withdrawn "
         "(the user returns a first-read result to draft)",
         "decision": "proposed > confirmed > superseded, or proposed > rejected",
-        "gates": "plan bundle shows, per next transition, the unmet gate codes",
+        "gates": "plan bundle shows, per next transition, the unmet gate "
+            "codes; approval needs the methodology link + "
+            "prediction and a confirmed decision, running needs "
+                "the frozen checklist, read-out needs "
+            "completed stages and evidence reviews (an unreviewed "
+                "user-review deliverable blocks with "
+                "FLOW.EVIDENCE_REVIEW; remediate via `ev label show` + "
+                    "user review), confirmed needs a first-read "
+            "RES, close needs a confirmed RES plus a resolved "
+                "Finding (a refused applied close reports "
+                "error.details.reviewMarksWritten). Strict split "
+                    "sequence: plan submit (with --workflow) > user "
+                "approves > plan checklist > plan running > exec "
+                    "freeze/run > ev register (+ ev label review) > "
+                    "exec done > res submit > user review "
+                        "(pass|return) > plan confirmed > plan close.",
     },
     "idSchemes": {
         "plan": "from the profile (ids.plan_regex)",
@@ -187,8 +330,10 @@ RESEARCH_GUIDE = {
                 "replied items are acknowledged together.",
             ),
             _step(
-                "expnote discuss ack --upto <cursor> --apply",
-                "Acknowledge processed items that needed no reply.",
+                "expnote methodology inbox --project <ID> --json",
+                "Adopted workflow (post-adoption): inbox/read never acknowledges "
+                "processed items -- there is no ack/round.basis step; follow "
+                "`expnote guide methodology --json`.",
             ),
             _step(
                 "expnote discuss turn check",
@@ -198,8 +343,9 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote discuss respond - --apply",
                 "Terminal alternative after read (and optional find): stdin YAML "
-                "with replies, relayed words and ack: upto; close only with "
-                "round: {close: true, basis: 'relayed[0]'}.",
+                "with replies and relayed words; close only with round: "
+                "{close: true, quote: '<USER_WORDS>'} (adopted workflow has no "
+                "round.basis/ack; see `expnote guide methodology --json`).",
             ),
             _step(
                 'expnote discuss relay --quote "<USER_WORDS>" --apply',
@@ -270,8 +416,9 @@ RESEARCH_GUIDE = {
                 "--images-dir <FIGURES_FOLDER_IN_VAULT>",
                 "dry-run: shows the profile note it would create (or reuses the "
                 "one in the folder), the registry entry and the next commands; the "
-                "vault root is the nearest folder with .obsidian/ (--vault-root "
-                "overrides); --id/--name default to the folder",
+                "vault root is the nearest folder with .obsidian/, else a plain local "
+                "folder works without .obsidian/ (--vault-root overrides); --layout is "
+                "'vault' or 'split'; --id/--name default to the folder",
             ),
             _step(
                 "expnote project init --project-dir <PROJECT_FOLDER_IN_VAULT> "
@@ -288,11 +435,15 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote plan submit <PLAN> --decision <DECISION> "
                 "--workflow <JSON> --apply",
-                "submit questions, files, review criteria and any impact with the PLAN",
+                "submit with the PLAN; --workflow JSON: {deliverables: [{id, question, "
+                "files: [...], criteria, review: user|agent, "
+                    "condition?}], impact?, reopen?} "
+                "(at least one unconditional deliverable)",
             ),
             _step(
                 "expnote plan checklist <PLAN> --from-file <JSON> --apply",
-                "after the user's approval, freeze and map the execution stages",
+                "after the user's approval, freeze/map stages; --from-file JSON: "
+                "{<EXEC_ID>: {stage: <name>, deliverables: [<deliverable id>...]}}",
             ),
             _step(
                 "expnote plan advance <PLAN> --to running --apply",
@@ -304,7 +455,10 @@ RESEARCH_GUIDE = {
             ),
             _step(
                 "expnote ev register <EV> --exec <EXEC> --from-file <JSON> --apply",
-                "record EV, appendices and delivered files under the frozen execution",
+                "record EV/appendices/files under the frozen "
+                    "execution; --from-file JSON: "
+                "{<deliverable_id>: [<output file>...]} (result id stays the plan id; "
+                "additive evidenceId is the EV record id)",
             ),
             _step(
                 "expnote exec advance <EXEC> --to done --apply",
@@ -444,12 +598,15 @@ RESEARCH_GUIDE = {
             _step(
                 "the user reviews the result in the GUI",
                 "pass (confirmed) or return with remarks (back to draft: revise per "
-                "the Review remarks section, then `res submit` again); never "
-                "confirm it through a decision",
+                "the Review remarks section, then `res submit` again); CLI path "
+                "`res review --verdict pass|return --authorization <USER_WORDS>` is "
+                "the same verdicts, user-only -- never confirm via a decision",
             ),
             _step(
                 "expnote plan advance <PLAN_ID> --to confirmed --apply",
-                "after the review passed; then --to closed --decision <DECISION_ID>",
+                "after the review passed (confirmed RES + resolved Finding gate the "
+                "close; refused applied close: error.details.reviewMarksWritten); "
+                "then --to closed --decision <DECISION_ID>",
                 available=True,
             ),
             _step(
@@ -484,13 +641,36 @@ RESEARCH_GUIDE = {
         "exec-awaiting-freeze",
         "plan-prep-while-rules-pending",
         "plan-ready-to-run",
+        "plan-needs-checklist",
         "plan-reopen-unmarked",
+        "methodology-ruling-text",
+        "methodology-decision-open",
+        "methodology-decision-review",
+        "methodology-batch",
+        "discussion",
+        "discussion-decision",
+        "discussion-ruling-proposed",
+        "discussion-ruling-confirmation",
     ],
+    "jsonEnvelope": {
+        "success": "{ok: true, schemaVersion, command, data, warnings, meta}",
+        "error": "{ok: false, schemaVersion, command, error: {code, message, "
+            "remediation, retryable, details}, warnings: []}",
+        "notes": "preview/dry-run exit 4; no-op exit 0; Click "
+            "parse errors exit 2 outside the "
+            "envelope; project register/use/rebind are immediate (no --apply)",
+    },
     "exitCodes": EXIT_CODES,
     "availability": "every writing command is a dry-run until --apply (exit 4 "
-    "means nothing was written); confirmations by CLI need --authorization with "
-    "the user's own words (exit 7 without it); exit 5 means the note changed, was "
-    "edited a moment ago or is held open: re-read and retry",
+    "means nothing was written; a no-op preview/applied change exits 0); "
+    "confirmations by CLI need --authorization with the user's own words "
+    "(exit 7 without it); exit 5 means the note changed, was edited a moment "
+    "ago or is held open: re-read and retry. JSON envelope: success "
+    "{ok: true, schemaVersion, command, data, warnings, meta}; error "
+    "{ok: false, schemaVersion, command, error: {code, message, remediation, "
+    "retryable, details}, warnings: []}; Click parse errors exit 2 outside "
+    "the envelope. Immediate setup commands (project register/use/rebind) "
+    "take effect at once, without --apply.",
 }
 
 
@@ -516,6 +696,8 @@ def render_research_guide() -> str:
         "",
         "Derived TODO kinds: " + ", ".join(RESEARCH_GUIDE["derivedTodoKinds"]),
     ]
+    lines += ["", "JSON envelope:"]
+    lines += [f"- {k}: {v}" for k, v in RESEARCH_GUIDE["jsonEnvelope"].items()]
     lines += ["", "Exit codes:"]
     lines += [f"- {code}: {meaning}" for code, meaning in EXIT_CODES.items()]
     lines += ["", RESEARCH_GUIDE["availability"]]

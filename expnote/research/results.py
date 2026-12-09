@@ -146,6 +146,11 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     if pending:
         path = resolved.research_dir / "proposals" / f"{generated}.md"
         data["proposal"] = str(path)
+        data["nextAction"] = (
+            f"Pending publication staged: run `expnote note show {source.stem} "
+            "--json`, merge the proposal into the note, re-read its "
+            "currentSha256, then re-publish with --expected-sha256 <currentSha256>."
+        )
         edits = (
             []
             if path.is_file()

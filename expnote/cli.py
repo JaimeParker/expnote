@@ -66,17 +66,24 @@ from expnote.workspace import (
 app = typer.Typer(
     help="Local-first experiment notes in two parts: a run registry (SQLite: "
     "topics, runs, artifacts, analysis docs, MOCs, benchmarks) and a research "
-    "layer over an Obsidian vault (plans, exec-plans, decisions, evidence, "
-    "results, deviations, TODOs).",
-    epilog="Research agents start here: `expnote guide research --json`, then "
-    "`expnote next --project <id> --json`. Every research write is a dry run "
-    "(exit 4) unless --apply is given. Run-registry agents: `expnote guide agent`.",
+    "layer over a plain local Markdown folder (plans, exec-plans, decisions, "
+    "evidence, results, deviations, TODOs). Obsidian is optional: no "
+    ".obsidian/ folder is required.",
+    epilog="Research agents start here: `expnote guide research --json`, "
+    "`expnote guide methodology --json`, then `expnote next --project <id> "
+    "--json`. Research writes preview by default (exit 4) unless --apply is "
+    "given; read-only commands and immediate setup exceptions are documented "
+    "in `expnote guide research`. Run-registry agents: "
+    "`expnote guide agent --json`.",
 )
 topic_app = typer.Typer(help="Manage experiment topics.")
 run_app = typer.Typer(help="Manage experiment runs.")
 relation_app = typer.Typer(help="Manage run relations.")
 artifact_app = typer.Typer(help="Manage run artifacts.")
-doc_app = typer.Typer(help="Manage analysis documents and Web-only doc charts.")
+doc_app = typer.Typer(
+    help="Manage analysis documents and Web-only doc charts. "
+    "See `expnote guide agent` for the charts.json schemas."
+)
 moc_app = typer.Typer(help="Manage SQL MOC records.")
 moc_topic_app = typer.Typer(help="Manage topics inside a SQL MOC.")
 benchmark_app = typer.Typer(help="Manage benchmark tasks x algos matrices.")
@@ -155,7 +162,10 @@ app.add_typer(
     name="methodology",
     help="Methodology: Rulings, Decisions, Questions, Findings, Risks, sources and "
     "links; discussion topics, rounds and documents. Writes preview by default "
-    "(exit 4); add --apply. Guide: docs/guides/discussion-agent-guide.md.",
+    "(exit 4); add --apply. Guide: `expnote guide methodology` "
+    "(`expnote guide methodology --json` for agents); research writes preview "
+    "by default, with read-only and immediate-setup exceptions documented in "
+    "`expnote guide research`.",
     rich_help_panel="Research layer (vault)",
 )
 # The same app as `discuss` (hidden): every `expnote discuss ...` runs it.
@@ -166,6 +176,19 @@ app.add_typer(
 app.add_typer(
     research_write_commands.new_app,
     name="new",
+    rich_help_panel="Research layer (vault)",
+)
+app.command("revision", rich_help_panel="Research layer (vault)")(
+    research_commands.revision_command
+)
+app.add_typer(
+    research_commands.template_app,
+    name="template",
+    rich_help_panel="Research layer (vault)",
+)
+app.add_typer(
+    research_commands.note_app,
+    name="note",
     rich_help_panel="Research layer (vault)",
 )
 
@@ -245,7 +268,8 @@ _AGENT_GUIDE = {
         "run.refresh": "Refresh W&B status and summary into a run",
         "run.query": "Query runs with restricted SQL-like filters and metadata keys",
         "run.status": "List runs with a specific manual status",
-        "topic.set_schema": "Declare required metadata keys for a topic",
+        "topic.set-schema": "Declare required metadata keys for a topic",
+        "topic.delete": "Soft-delete a topic",
         "topic.schema": "Read required metadata schema for a topic",
         "topic.history": "Read topic title/summary changelog",
         "doc.add": "Create a SQL-backed cross-run analysis document",
@@ -261,6 +285,45 @@ _AGENT_GUIDE = {
         "benchmark.add": "Create a task-by-algorithm benchmark",
         "benchmark.link": "Link a finished or failed run to a benchmark cell",
         "benchmark.matrix": "Display the benchmark matrix",
+        "run.rename": "Rename a run id everywhere (foreign keys, id mentions, notes)",
+        "run.delete": "Soft-delete a run",
+        "run.diff": "Compare two runs field by field",
+        "run.stats": "Count runs grouped by a field or metadata key",
+        "artifact.add": "Attach an artifact URI/kind to a run",
+        "artifact.list": "List a run's artifacts",
+        "artifact.delete": "Delete an artifact record",
+        "relation.add": "Add a typed relation between two runs",
+        "relation.delete": "Delete a relation",
+        "moc.list": "List SQL MOC records",
+        "moc.update": "Update a SQL MOC title or summary",
+        "moc.delete": "Soft-delete a SQL MOC",
+        "moc.topic.list": "List topics inside a SQL MOC",
+        "benchmark.list": "List benchmarks",
+        "benchmark.show": "Show one benchmark with its tasks, algos and cells",
+        "benchmark.update": "Update a benchmark title or summary",
+        "benchmark.delete": "Soft-delete a benchmark",
+        "benchmark.task.add": "Add a task row to a benchmark",
+        "benchmark.task.list": "List a benchmark's tasks",
+        "benchmark.task.delete": "Soft-delete a task and its cells",
+        "benchmark.algo.add": "Add an algorithm column to a benchmark",
+        "benchmark.algo.list": "List a benchmark's algorithms",
+        "benchmark.algo.delete": "Soft-delete an algorithm and its cells",
+        "benchmark.unlink": "Clear one benchmark cell",
+        "workspace.use": "Set the active workspace",
+        "workspace.list": "List registered workspaces",
+        "workspace.pack": "Pack a workspace state directory into an archive",
+        "workspace.unpack": "Unpack a workspace archive and rewrite local paths",
+        "demo.init": "Materialize and register the built-in sample project",
+        "demo.open": "Materialize/register the sample if needed, then serve it",
+        "demo.reset": "Delete and rebuild the built-in sample",
+        "demo.remove": "Delete the built-in sample and its registrations",
+        "sync.wandb_status": (
+            "Preview (or --apply) W&B status suggestions for runs with wandb_url"
+        ),
+        "legacy.markdown": (
+            "Legacy Markdown projection commands for workspaces with an "
+            "Obsidian projection; SQLite stays the source of truth"
+        ),
         "web": "Start the SQL-backed web UI",
         "import.rlgarden": "Import run metadata from an rl-garden resolved config.json",
         "validate": "Check active record counts before handoff",
@@ -397,9 +460,11 @@ _AGENT_GUIDE = {
             ],
             "notes": [
                 "source is relative to the doc asset directory",
-                "CSV uses column names; NPZ uses array keys",
+                "CSV uses column names; NPZ uses array keys "
+                "(needs the optional NumPy package)",
                 "x and y values must be numeric",
-                "large series are downsampled; max_points defaults to 2000",
+                "large series are downsampled; max_points defaults to 2000 "
+                "and is capped at 20000 (at least 1)",
             ],
         },
         "python_chart": {
@@ -417,7 +482,10 @@ _AGENT_GUIDE = {
             "notes": [
                 "Use only when declarative CSV/NPZ charts are not enough",
                 "The Web UI runs script from the doc asset directory on demand",
-                "The script must write both png and plotly JSON outputs",
+                "timeout_seconds defaults to 30, is capped at 300, "
+                "and must be at least 1",
+                "The script must write both png and plotly JSON outputs "
+                "(its declared png and plotly paths)",
                 "Existing outputs are reused until the Web refresh button is used",
             ],
         },
@@ -445,12 +513,131 @@ _AGENT_GUIDE = {
             ],
         },
     },
+    "workspace_resolution": {
+        "order": [
+            "--workspace-dir <dir>: use this state directory directly",
+            "--workspace <name>: the registered dir for <name>, else "
+            "the default dir for <name>",
+            "neither flag: the active workspace (set by "
+            "`expnote workspace use` or `expnote init`)",
+        ],
+        "init_naming": (
+            "`expnote init` without --workspace names the workspace after "
+            "--project, else the current folder name"
+        ),
+    },
+    "workspace_transfer": {
+        "pack": (
+            "The archive holds exactly expnote-pack.json (format "
+            "expnote.workspace.v1) plus the whole state directory under "
+            "state/; the archive path cannot be inside that state directory"
+        ),
+        "unpack": (
+            "Members outside expnote-pack.json and state/ are refused. "
+            "--replace deletes the whole target workspace-dir before "
+            "unpacking; without it an existing non-empty dir is refused. "
+            "Local path config is rewritten; --no-obsidian strips the "
+            "legacy projection keys and conflicts with the projection "
+            "path options"
+        ),
+    },
+    "run_query": {
+        "where": (
+            "--where joins clauses with AND only; each clause is "
+            "<field> <op> <literal> with op one of =, !=, <, <=, >, >=; "
+            "literals are single-quoted strings, numbers, true/false, or "
+            "null (= and != become IS [NOT] NULL); fields are the built-in "
+            "run/topic/moc fields or metadata.<key>"
+        ),
+        "order_by": (
+            "--order-by takes one built-in field (id, purpose, relation, "
+            "result, analysis, status, started_at, updated_at, topic, "
+            "topic_title, moc_id, moc_title) plus optional ASC/DESC; "
+            "metadata keys are not orderable"
+        ),
+        "stats": "run stats --group-by takes a built-in field or "
+        "metadata.<key> (default status)",
+        "show_field": "run show --field prints one field (purpose, "
+        "relation, result, analysis, status, metadata, ids, timestamps) "
+        "instead of the whole record",
+    },
+    "metadata": {
+        "precedence": (
+            "--meta, then --meta-json, then --metadata-json: later sources "
+            "win per key when creating or updating runs/docs"
+        ),
+        "unset": "--unset-meta removes keys; a key cannot be set and "
+        "unset in the same command",
+        "topic_schema": (
+            "topic set-schema replaces the required-key list for the topic "
+            "(and --algorithm variant) outright: repeat --required-meta "
+            "per key, and omit it entirely to clear the list"
+        ),
+    },
+    "status_and_ids": {
+        "status": (
+            "Run status is free text set manually (default running); there "
+            "is no enum. Only benchmark link requires a terminal state: "
+            "finished or failed"
+        ),
+        "generated_ids": (
+            "Topics, schemas, doc-runs, moc entries and benchmark "
+            "tasks/algos/cells get generated ids of the form "
+            "<prefix>_<12 hex chars>; runs use the id you pass "
+            "(--run-id/--id), moc/doc/benchmark ids are the ones you pass"
+        ),
+    },
+    "benchmark_selectors": (
+        "link/unlink/delete take exactly one of --task/--task-id and "
+        "exactly one of --algo/--algo-id (title or id, never both, never "
+        "neither); link upserts the cell, replacing any run already in it"
+    ),
+    "imports_and_refresh": {
+        "rlgarden": (
+            "import rlgarden needs an rl-garden resolved config with "
+            "schema_version 3 and a run name (derived.run_name or "
+            "inputs.exp_name); it creates the run from that config"
+        ),
+        "refresh_preview": (
+            "run refresh and the wandb status sync preview by default and "
+            "exit 0; add --apply to write the suggested status/result"
+        ),
+        "optional_deps": (
+            "NumPy is only needed for .npz doc-chart sources; TensorBoard "
+            "charts need a readable local logdir (metadata.tensorboard_dir) "
+            "and the tensorboard package"
+        ),
+    },
+    "validate_contract": (
+        "validate is read-only and exits 0 even when unhealthy: read the "
+        "JSON ok field (false when stale running runs, missing required "
+        "metadata, or projection conflicts exist); the research registry "
+        "commands return an envelope with ok/error instead"
+    ),
+    "environment": {
+        "homes": (
+            "EXPNOTE_CONFIG_HOME else XDG_CONFIG_HOME else ~/.config/expnote; "
+            "EXPNOTE_DATA_HOME else XDG_DATA_HOME else the user data home "
+            "(workspaces live under the data home)"
+        ),
+        "browser": "EXPNOTE_NO_BROWSER=1 stops web/demo open from launching a browser",
+        "research_extra": "pip install 'expnote[research]' adds the "
+        "research layer dependencies",
+        "web_demo": (
+            "web --demo serves the built-in sample and cannot be combined "
+            "with --workspace/--workspace-dir; it is not a run-registry workspace"
+        ),
+        "legacy_projections": (
+            "The sync family refreshes W&B status and the legacy Markdown "
+            "projections; the older markdown family does the same legacy "
+            "projection work only. --pull-docs is error-only (document "
+            "bodies are never imported); use --pull-analysis or doc update"
+        ),
+    },
     "run_record_template": {
         "description": (
             "One finished run record showing good Purpose, Relation, "
-            "Result, Analysis, and Metadata content; use this shape, not "
-            "the in-progress placeholders shown in README or "
-            "agent-quickstart"
+            "Result, Analysis, and Metadata content; use this shape"
         ),
         "example": {
             "run_id": "a7zf90k7",
@@ -791,7 +978,9 @@ def _render_agent_guide() -> str:
             '"source":"metrics.csv","x":"step",'
             '"y":["eval/return"],"max_points":2000}]',
             "Advanced Python charts use type=python and must write both png "
-            "and plotly JSON outputs.",
+            "and plotly JSON outputs; timeout_seconds defaults to 30 "
+            "(capped at 300). Series max_points defaults to 2000 "
+            "(capped at 20000); .npz sources need NumPy.",
             "",
             "Run chart workflow:",
             "Set metadata.wandb_url or metadata.tensorboard_dir on a run.",
@@ -808,6 +997,46 @@ def _render_agent_guide() -> str:
             "expnote workspace pack <archive.tar.gz> --workspace <name>",
             "expnote workspace unpack <archive.tar.gz> --workspace <name> "
             "--workspace-dir <dir> --no-obsidian",
+            "A pack archive holds exactly expnote-pack.json plus the whole "
+            "state directory under state/; unpack refuses other members. "
+            "--replace deletes the whole target workspace-dir first.",
+            "",
+            "Workspace resolution: --workspace-dir wins, then --workspace "
+            "<name>, then the active workspace (workspace use / init). "
+            "init without --workspace uses --project or the folder name.",
+            "Query grammar: run query/stats --where joins <field> <op> "
+            "<literal> clauses with AND (ops =, !=, <, <=, >, >=; literals "
+            "single-quoted strings, numbers, true/false, null; fields are "
+            "built-ins or metadata.<key>). --order-by takes one built-in "
+            "field plus ASC/DESC; stats --group-by takes a built-in field "
+            "or metadata.<key>. run show --field prints one field.",
+            "Metadata: --meta, then --meta-json, then --metadata-json "
+            "(later wins per key); --unset-meta conflicts with setting the "
+            "same key. topic set-schema replaces the required list "
+            "(repeat --required-meta; omit it to clear).",
+            "Status is free text set manually; only benchmark link needs a "
+            "terminal finished/failed run. Generated ids look like "
+            "topic_<12 hex chars>; run/moc/doc/benchmark ids are yours.",
+            "Benchmark selectors: exactly one of --task/--task-id and one "
+            "of --algo/--algo-id; link upserts the cell.",
+            "Imports and refresh: import rlgarden needs schema_version 3 "
+            "configs; run refresh and wandb status sync preview by default "
+            "(exit 0), --apply writes. TensorBoard charts need a readable "
+            "logdir and the tensorboard package.",
+            "Validate exits 0 even when unhealthy: read JSON ok (false for "
+            "stale runs, missing required metadata, projection conflicts).",
+            "Environment: EXPNOTE_CONFIG_HOME / EXPNOTE_DATA_HOME else "
+            "XDG_CONFIG_HOME / XDG_DATA_HOME; EXPNOTE_NO_BROWSER=1 stops "
+            "browser launches; pip install 'expnote[research]' adds the "
+            "research layer; web --demo serves the sample and cannot take "
+            "--workspace/--workspace-dir.",
+            "Artifacts and relations: artifact add/list/delete attach files "
+            "or URIs to runs; relation add/delete link runs. Demo: "
+            "expnote demo init|open|reset|remove manages the sample.",
+            "Legacy projections: the sync family and the older markdown "
+            "family both maintain legacy Markdown projections (SQLite "
+            "stays the truth); --pull-docs always errors, use "
+            "--pull-analysis or doc update.",
             "",
             "Record updates:",
             "- status is manual; update completed runs with "
@@ -914,20 +1143,37 @@ def _resolve_topic_id(
     return _topic_id(conn, topic, moc_id=moc_id)
 
 
-@app.command("guide", rich_help_panel="Setup and maintenance")
+GUIDE_TOPICS = ("agent", "research", "methodology")
+
+
+@app.command(
+    "guide",
+    help=(
+        "Show a built-in guide: "
+        + ", ".join(f"`{name}`" for name in GUIDE_TOPICS)
+        + ". Example: expnote guide research --json"
+    ),
+    rich_help_panel="Setup and maintenance",
+)
 def guide(
-    topic: Annotated[str, typer.Argument(help="Guide topic.")] = "agent",
+    topic: Annotated[
+        str,
+        typer.Argument(help="Guide topic: " + ", ".join(GUIDE_TOPICS) + "."),
+    ] = "agent",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    """Show a built-in guide: `agent` (run registry) or `research` (vault workflow).
-
-    Example: expnote guide research --json
-    """
+    if topic not in GUIDE_TOPICS:
+        raise typer.BadParameter(
+            "supported guide topics: " + ", ".join(GUIDE_TOPICS)
+        )
     if topic == "research":
         research_commands.guide_research(json_output)
         return
-    if topic != "agent":
-        raise typer.BadParameter("supported guide topic: agent")
+    if topic == "methodology":
+        from expnote.research import methodology_guide as research_methodology_guide
+
+        research_methodology_guide.guide_methodology(json_output)
+        return
     _emit(_AGENT_GUIDE if json_output else _render_agent_guide(), json_output)
 
 
@@ -1017,7 +1263,7 @@ def init(
     )
 
 
-@workspace_app.command("use")
+@workspace_app.command("use", help="Set the active workspace for later commands.")
 def workspace_use(
     workspace: Annotated[str, typer.Argument(help="Registered workspace name.")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -1025,7 +1271,7 @@ def workspace_use(
     _emit(set_active_workspace(workspace), json_output)
 
 
-@workspace_app.command("list")
+@workspace_app.command("list", help="List registered workspaces and the active one.")
 def workspace_list(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1039,7 +1285,12 @@ def workspace_pack(
     workspace_dir: WorkspaceDirOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    """Pack a workspace state directory for transfer to another device."""
+    """Pack a workspace state directory for transfer to another device.
+
+    The archive holds exactly `expnote-pack.json` plus the whole state
+    directory under `state/`; nothing else is included, and the archive
+    path cannot be inside the state directory.
+    """
     ctx = _workspace_context(workspace, workspace_dir)
     state_dir = ctx.workspace_dir
     archive_path = archive_path.expanduser().resolve()
@@ -1107,7 +1358,13 @@ def workspace_unpack(
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    """Unpack a workspace archive and rewrite local path config."""
+    """Unpack a workspace archive and rewrite local path config.
+
+    Only `expnote-pack.json` and `state/` members are accepted. With
+    --replace the whole target workspace-dir is deleted first; without
+    it an existing non-empty target is refused. --no-obsidian strips the
+    legacy projection keys from the unpacked config.
+    """
     if workspace is None and workspace_dir is None:
         raise typer.BadParameter("--workspace or --workspace-dir is required")
     if no_obsidian and obsidian_root is not None:
@@ -1271,7 +1528,7 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
     return True
 
 
-@topic_app.command("add")
+@topic_app.command("add", help="Create a topic under a MOC and print its generated id.")
 def topic_add(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
@@ -1301,7 +1558,7 @@ def topic_add(
     _emit(payload, json_output)
 
 
-@topic_app.command("list")
+@topic_app.command("list", help="List topics, optionally filtered by MOC.")
 def topic_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -1340,7 +1597,7 @@ def topic_list(
     _emit(rows, json_output)
 
 
-@topic_app.command("update")
+@topic_app.command("update", help="Update a topic's title or summary.")
 def topic_update(
     title: Annotated[str, typer.Argument(help="Existing topic title.")],
     workspace: WorkspaceOption = None,
@@ -1408,7 +1665,11 @@ def topic_update(
     _emit(data, json_output)
 
 
-@topic_app.command("set-schema")
+@topic_app.command(
+    "set-schema",
+    help="Replace a topic's required metadata keys "
+    "(repeat --required-meta; omit to clear).",
+)
 def topic_set_schema(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
@@ -1472,7 +1733,7 @@ def topic_set_schema(
     _emit(data, json_output)
 
 
-@topic_app.command("schema")
+@topic_app.command("schema", help="Show a topic's required metadata schema.")
 def topic_schema(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
@@ -1493,7 +1754,7 @@ def topic_schema(
     _emit([_schema_payload(row) for row in rows], json_output)
 
 
-@topic_app.command("history")
+@topic_app.command("history", help="Show a topic's title/summary changelog.")
 def topic_history(
     topic: Annotated[str, typer.Argument(help="Topic title or id.")],
     workspace: WorkspaceOption = None,
@@ -1525,7 +1786,7 @@ def topic_history(
     _emit(data, json_output)
 
 
-@topic_app.command("delete")
+@topic_app.command("delete", help="Soft-delete a topic.")
 def topic_delete(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
@@ -1550,8 +1811,12 @@ def topic_delete(
     _emit(payload, json_output)
 
 
-@run_app.command("add")
-@run_app.command("create")
+@run_app.command(
+    "add", help="Create a run record (purpose, relation, result, metadata)."
+)
+@run_app.command(
+    "create", help="Alias of `run add`: create a run record."
+)
 def run_add(
     run_id: Annotated[str, typer.Option("--run-id", "--id", help="Stable run id.")],
     topic: Annotated[
@@ -1702,7 +1967,7 @@ def _insert_run(
     return data
 
 
-@run_app.command("list")
+@run_app.command("list", help="List runs, optionally filtered by topic, MOC or status.")
 def run_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -1771,7 +2036,7 @@ def _list_runs(
         ]
 
 
-@run_app.command("status")
+@run_app.command("status", help="List runs with one (free-text, manual) status.")
 def run_status(
     status: Annotated[str, typer.Argument(help="Run status to list.")],
     workspace: WorkspaceOption = None,
@@ -1796,7 +2061,7 @@ def run_status(
     _emit(rows, json_output)
 
 
-@run_app.command("show")
+@run_app.command("show", help="Show one run; --field prints a single field.")
 def run_show(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -1830,7 +2095,10 @@ def run_show(
         _emit(data, json_output)
 
 
-@run_app.command("update")
+@run_app.command(
+    "update",
+    help="Update a run's fields or metadata (--unset-meta removes keys).",
+)
 def run_update(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -1942,7 +2210,10 @@ def run_update(
     _emit_with_warnings(data, warnings, json_output)
 
 
-@run_app.command("refresh")
+@run_app.command(
+    "refresh",
+    help="Preview W&B status/result for a run (exit 0); --apply writes them.",
+)
 def run_refresh(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -2026,7 +2297,7 @@ def run_refresh(
     _emit(data, json_output)
 
 
-@run_app.command("delete")
+@run_app.command("delete", help="Soft-delete a run.")
 def run_delete(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -2298,7 +2569,10 @@ def run_rename(
     )
 
 
-@run_app.command("query")
+@run_app.command(
+    "query",
+    help="Query runs with --where/--order-by (see `expnote guide agent`).",
+)
 def run_query(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -2340,7 +2614,9 @@ def run_query(
     _emit(rows, json_output)
 
 
-@run_app.command("stats")
+@run_app.command(
+    "stats", help="Count runs grouped by a field or metadata.<key>."
+)
 def run_stats(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -2387,7 +2663,7 @@ def run_stats(
 _RUN_DIFF_FIELDS = ["purpose", "relation", "result", "analysis", "status"]
 
 
-@run_app.command("diff")
+@run_app.command("diff", help="Compare two runs field by field.")
 def run_diff_command(
     run_id_a: Annotated[str, typer.Argument(help="First run id.")],
     run_id_b: Annotated[str, typer.Argument(help="Second run id.")],
@@ -2482,7 +2758,10 @@ def _format_run_diff(result: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-@doc_app.command("add")
+@doc_app.command(
+    "add",
+    help="Create an analysis document (body may carry {{ chart:id }} placeholders).",
+)
 def doc_add(
     doc_id: Annotated[str, typer.Option("--doc-id", help="Stable document id.")],
     moc_id: Annotated[str, typer.Option("--moc-id", help="Parent SQL MOC id.")],
@@ -2553,7 +2832,7 @@ def doc_add(
     _emit(data, json_output)
 
 
-@doc_app.command("show")
+@doc_app.command("show", help="Show an analysis document and its linked runs.")
 def doc_show(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
     workspace: WorkspaceOption = None,
@@ -2568,7 +2847,7 @@ def doc_show(
     _emit(data, json_output)
 
 
-@doc_app.command("list")
+@doc_app.command("list", help="List analysis documents, optionally by MOC.")
 def doc_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -2599,7 +2878,7 @@ def doc_list(
     _emit(data, json_output)
 
 
-@doc_app.command("update")
+@doc_app.command("update", help="Update a document's title, body or metadata.")
 def doc_update(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
     workspace: WorkspaceOption = None,
@@ -2710,7 +2989,7 @@ def doc_update(
     _emit(data, json_output)
 
 
-@doc_app.command("link")
+@doc_app.command("link", help="Attach a run to a document at a position.")
 def doc_link(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
     run_id: Annotated[str, typer.Argument(help="Run id.")],
@@ -2760,7 +3039,7 @@ def doc_link(
     _emit(data, json_output)
 
 
-@doc_app.command("unlink")
+@doc_app.command("unlink", help="Detach a run from a document.")
 def doc_unlink(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
     run_id: Annotated[str, typer.Argument(help="Run id.")],
@@ -2793,7 +3072,7 @@ def doc_unlink(
     _emit(data, json_output)
 
 
-@doc_app.command("delete")
+@doc_app.command("delete", help="Soft-delete an analysis document.")
 def doc_delete(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
     workspace: WorkspaceOption = None,
@@ -2823,7 +3102,7 @@ def doc_delete(
     _emit(payload, json_output)
 
 
-@relation_app.command("add")
+@relation_app.command("add", help="Add a typed relation from one run to another.")
 def relation_add(
     src_run_id: Annotated[str, typer.Argument(help="Source run id.")],
     dst_run_id: Annotated[str, typer.Argument(help="Destination run id.")],
@@ -2856,7 +3135,7 @@ def relation_add(
     _emit(payload, json_output)
 
 
-@relation_app.command("delete")
+@relation_app.command("delete", help="Delete a run relation by id.")
 def relation_delete(
     relation_id: Annotated[str, typer.Argument(help="Relation id.")],
     workspace: WorkspaceOption = None,
@@ -2877,7 +3156,7 @@ def relation_delete(
     _emit(payload, json_output)
 
 
-@artifact_app.command("add")
+@artifact_app.command("add", help="Attach an artifact (URI and kind) to a run.")
 def artifact_add(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     uri: Annotated[str, typer.Argument(help="Artifact URI or path.")],
@@ -2905,7 +3184,7 @@ def artifact_add(
     _emit(payload, json_output)
 
 
-@artifact_app.command("list")
+@artifact_app.command("list", help="List a run's artifacts.")
 def artifact_list(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -2930,7 +3209,7 @@ def artifact_list(
     _emit(rows, json_output)
 
 
-@artifact_app.command("delete")
+@artifact_app.command("delete", help="Delete an artifact by id.")
 def artifact_delete(
     artifact_id: Annotated[str, typer.Argument(help="Artifact id.")],
     workspace: WorkspaceOption = None,
@@ -2951,7 +3230,7 @@ def artifact_delete(
     _emit(payload, json_output)
 
 
-@moc_app.command("add")
+@moc_app.command("add", help="Create a SQL MOC record.")
 def sql_moc_add(
     moc_id: Annotated[str, typer.Option("--moc-id", help="Stable SQL MOC id.")],
     title: Annotated[str, typer.Option("--title", help="MOC title.")],
@@ -2978,7 +3257,7 @@ def sql_moc_add(
     _emit(data, json_output)
 
 
-@moc_app.command("list")
+@moc_app.command("list", help="List SQL MOC records.")
 def sql_moc_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3001,7 +3280,7 @@ def sql_moc_list(
     _emit(rows, json_output)
 
 
-@moc_app.command("show")
+@moc_app.command("show", help="Show a SQL MOC with its topics and docs.")
 def sql_moc_show(
     moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
     workspace: WorkspaceOption = None,
@@ -3016,7 +3295,7 @@ def sql_moc_show(
     _emit(data, json_output)
 
 
-@moc_app.command("update")
+@moc_app.command("update", help="Update a SQL MOC's title or summary.")
 def sql_moc_update(
     moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
     workspace: WorkspaceOption = None,
@@ -3047,7 +3326,7 @@ def sql_moc_update(
     _emit(data, json_output)
 
 
-@moc_app.command("delete")
+@moc_app.command("delete", help="Soft-delete a SQL MOC.")
 def sql_moc_delete(
     moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
     workspace: WorkspaceOption = None,
@@ -3069,7 +3348,7 @@ def sql_moc_delete(
     _emit(payload, json_output)
 
 
-@moc_topic_app.command("add")
+@moc_topic_app.command("add", help="Create a topic inside a SQL MOC.")
 def moc_topic_add(
     moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
     title: Annotated[str, typer.Option("--title", help="Topic title.")],
@@ -3088,7 +3367,7 @@ def moc_topic_add(
     )
 
 
-@moc_topic_app.command("list")
+@moc_topic_app.command("list", help="List topics inside a SQL MOC.")
 def moc_topic_list(
     moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
     workspace: WorkspaceOption = None,
@@ -3104,7 +3383,7 @@ def moc_topic_list(
     )
 
 
-@benchmark_app.command("add")
+@benchmark_app.command("add", help="Create a benchmark (task x algorithm matrix).")
 def benchmark_add(
     benchmark_id: Annotated[
         str, typer.Option("--benchmark-id", help="Stable benchmark id.")
@@ -3135,7 +3414,7 @@ def benchmark_add(
     _emit(data, json_output)
 
 
-@benchmark_app.command("list")
+@benchmark_app.command("list", help="List benchmarks.")
 def benchmark_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3158,7 +3437,7 @@ def benchmark_list(
     _emit(rows, json_output)
 
 
-@benchmark_app.command("show")
+@benchmark_app.command("show", help="Show a benchmark with tasks, algos and cells.")
 def benchmark_show(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3173,7 +3452,7 @@ def benchmark_show(
     _emit(data, json_output)
 
 
-@benchmark_app.command("update")
+@benchmark_app.command("update", help="Update a benchmark's title or summary.")
 def benchmark_update(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3206,7 +3485,7 @@ def benchmark_update(
     _emit(data, json_output)
 
 
-@benchmark_app.command("delete")
+@benchmark_app.command("delete", help="Soft-delete a benchmark.")
 def benchmark_delete(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3249,7 +3528,7 @@ def benchmark_delete(
     _emit(payload, json_output)
 
 
-@benchmark_task_app.command("add")
+@benchmark_task_app.command("add", help="Add a task row to a benchmark.")
 def benchmark_task_add(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     title: Annotated[str, typer.Option("--title", help="Task title.")],
@@ -3284,7 +3563,7 @@ def benchmark_task_add(
     _emit(payload, json_output)
 
 
-@benchmark_task_app.command("list")
+@benchmark_task_app.command("list", help="List a benchmark's tasks.")
 def benchmark_task_list(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3310,13 +3589,25 @@ def benchmark_task_list(
     _emit(rows, json_output)
 
 
-@benchmark_task_app.command("delete")
+@benchmark_task_app.command(
+    "delete", help="Soft-delete a benchmark task and its cells."
+)
 def benchmark_task_delete(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    title: Annotated[str | None, typer.Option("--title")] = None,
-    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    title: Annotated[
+        str | None,
+        typer.Option(
+            "--title", help="Task title (exactly one of --title/--task-id)."
+        ),
+    ] = None,
+    task_id: Annotated[
+        str | None,
+        typer.Option(
+            "--task-id", help="Task id (exactly one of --title/--task-id)."
+        ),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3342,7 +3633,7 @@ def benchmark_task_delete(
     _emit(payload, json_output)
 
 
-@benchmark_algo_app.command("add")
+@benchmark_algo_app.command("add", help="Add an algorithm column to a benchmark.")
 def benchmark_algo_add(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     title: Annotated[str, typer.Option("--title", help="Algo title.")],
@@ -3377,7 +3668,7 @@ def benchmark_algo_add(
     _emit(payload, json_output)
 
 
-@benchmark_algo_app.command("list")
+@benchmark_algo_app.command("list", help="List a benchmark's algorithms.")
 def benchmark_algo_list(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3403,13 +3694,25 @@ def benchmark_algo_list(
     _emit(rows, json_output)
 
 
-@benchmark_algo_app.command("delete")
+@benchmark_algo_app.command(
+    "delete", help="Soft-delete a benchmark algorithm and its cells."
+)
 def benchmark_algo_delete(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    title: Annotated[str | None, typer.Option("--title")] = None,
-    algo_id: Annotated[str | None, typer.Option("--algo-id")] = None,
+    title: Annotated[
+        str | None,
+        typer.Option(
+            "--title", help="Algo title (exactly one of --title/--algo-id)."
+        ),
+    ] = None,
+    algo_id: Annotated[
+        str | None,
+        typer.Option(
+            "--algo-id", help="Algo id (exactly one of --title/--algo-id)."
+        ),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3435,16 +3738,25 @@ def benchmark_algo_delete(
     _emit(payload, json_output)
 
 
-@benchmark_app.command("link")
+@benchmark_app.command(
+    "link",
+    help="Link a finished/failed run into a benchmark cell (upserts).",
+)
 def benchmark_link(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     task: Annotated[str | None, typer.Option("--task", help="Task title.")] = None,
-    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    task_id: Annotated[
+        str | None,
+        typer.Option("--task-id", help="Task id (exactly one of --task/--task-id)."),
+    ] = None,
     algo: Annotated[str | None, typer.Option("--algo", help="Algo title.")] = None,
-    algo_id: Annotated[str | None, typer.Option("--algo-id")] = None,
+    algo_id: Annotated[
+        str | None,
+        typer.Option("--algo-id", help="Algo id (exactly one of --algo/--algo-id)."),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3463,15 +3775,21 @@ def benchmark_link(
     _emit(data, json_output)
 
 
-@benchmark_app.command("unlink")
+@benchmark_app.command("unlink", help="Clear one benchmark cell.")
 def benchmark_unlink(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     task: Annotated[str | None, typer.Option("--task", help="Task title.")] = None,
-    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    task_id: Annotated[
+        str | None,
+        typer.Option("--task-id", help="Task id (exactly one of --task/--task-id)."),
+    ] = None,
     algo: Annotated[str | None, typer.Option("--algo", help="Algo title.")] = None,
-    algo_id: Annotated[str | None, typer.Option("--algo-id")] = None,
+    algo_id: Annotated[
+        str | None,
+        typer.Option("--algo-id", help="Algo id (exactly one of --algo/--algo-id)."),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3499,7 +3817,7 @@ def benchmark_unlink(
     _emit(data, json_output)
 
 
-@benchmark_app.command("matrix")
+@benchmark_app.command("matrix", help="Print a benchmark as a task x algorithm matrix.")
 def benchmark_matrix_command(
     benchmark_id: Annotated[str, typer.Argument(help="Benchmark id.")],
     workspace: WorkspaceOption = None,
@@ -3517,7 +3835,9 @@ def benchmark_matrix_command(
         _emit(_format_benchmark_matrix(data), False)
 
 
-@markdown_table_app.command("add")
+@markdown_table_app.command(
+    "add", help="Add a run entry to a Markdown MOC section table."
+)
 def moc_add(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -3565,7 +3885,9 @@ def moc_add(
     _emit({**payload, "sync": sync_result}, json_output)
 
 
-@markdown_table_app.command("remove")
+@markdown_table_app.command(
+    "remove", help="Remove a run entry from a Markdown MOC section table."
+)
 def moc_remove(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -3599,7 +3921,9 @@ def moc_remove(
     _emit({**payload, "sync": sync_result}, json_output)
 
 
-@markdown_table_app.command("update")
+@markdown_table_app.command(
+    "update", help="Move a run entry within a Markdown MOC section table."
+)
 def moc_update(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
@@ -3631,7 +3955,9 @@ def moc_update(
     _emit({**payload, "sync": sync_result}, json_output)
 
 
-@markdown_table_app.command("list")
+@markdown_table_app.command(
+    "list", help="List entries of a Markdown MOC section table."
+)
 def moc_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3680,7 +4006,9 @@ def moc_list(
     _emit(rows, json_output)
 
 
-@markdown_table_app.command("sections")
+@markdown_table_app.command(
+    "sections", help="List registered Markdown MOC section tables."
+)
 def moc_sections(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3697,7 +4025,9 @@ def moc_sections(
     _emit(_registered_moc_sections(root, state_dir, moc_path=moc_path), json_output)
 
 
-@markdown_table_app.command("add-topic")
+@markdown_table_app.command(
+    "add-topic", help="Add a topic entry to a Markdown MOC section table."
+)
 def moc_add_topic(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3776,7 +4106,9 @@ def moc_add_topic(
     _emit({**payload, "sync": sync_result}, json_output)
 
 
-@markdown_table_app.command("diff")
+@markdown_table_app.command(
+    "diff", help="Show pending changes to a Markdown MOC section table."
+)
 def moc_diff(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3798,7 +4130,9 @@ def moc_diff(
         _emit(_format_moc_diff(result), False)
 
 
-@markdown_table_app.command("sync")
+@markdown_table_app.command(
+    "sync", help="Write a Markdown MOC section table from SQLite."
+)
 def moc_sync(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3833,7 +4167,11 @@ def moc_sync(
     _emit(result, json_output)
 
 
-@sync_app.command("markdown")
+@sync_app.command(
+    "markdown",
+    help="Legacy: sync Markdown projections "
+    "(--pull-docs errors; see `expnote guide agent`).",
+)
 def sync_markdown_command(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3880,7 +4218,10 @@ def sync_markdown_command(
     _emit(result, json_output)
 
 
-@sync_app.command("all")
+@sync_app.command(
+    "all",
+    help="Legacy: sync projections and registered MOC sections (--pull-docs errors).",
+)
 def sync_all_command(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3929,7 +4270,10 @@ def sync_all_command(
     _emit(result, json_output)
 
 
-@sync_app.command("wandb-status")
+@sync_app.command(
+    "wandb-status",
+    help="Preview W&B status mismatches (exit 0); --apply writes suggestions.",
+)
 def sync_wandb_status_command(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -4028,7 +4372,10 @@ def _reject_pull_docs(pull_docs: bool) -> None:
         )
 
 
-@markdown_app.command("sync")
+@markdown_app.command(
+    "sync",
+    help="Legacy alias of the projection sync (--pull-docs errors).",
+)
 def markdown_sync_command(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -4232,7 +4579,10 @@ def _spawn_detached_web(
     return int(process.pid)
 
 
-@import_app.command("rlgarden")
+@import_app.command(
+    "rlgarden",
+    help="Create a run from an rl-garden resolved config (schema_version 3).",
+)
 def import_rlgarden(
     config_path: Annotated[
         Path, typer.Argument(help="rl-garden resolved config.json.")

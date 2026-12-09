@@ -44,6 +44,47 @@ expnote 中文文档
 
          Read this page in `English <../index.html>`_
 
+为什么选择 expnote
+------------------
+
+.. container:: expnote-section-lead
+
+   为人机协作的实证科研而设计：无需 MCP 的轻量命令行、覆盖实验记录分析与科研
+   方法的全流程标准化，以及比终端和纯聊天界面更清晰直观的本地 Web UI。
+
+.. grid:: 1 1 3 3
+   :gutter: 3
+   :class-container: expnote-advantage-grid
+
+   .. grid-item-card:: :bdg-primary:`无 MCP` 像 bash 一样轻量，极省 token
+      :link: guides/agent-protocol
+      :link-type: doc
+      :shadow: none
+
+      无需部署 MCP 服务，也没有远端通信开销，更不会在每轮上下文里塞进庞大的
+      工具 schema。Agent 像用 ``bash`` 或 ``git`` 一样直接调用
+      ``expnote ... --json``，就能读全与用户一致的决策、讨论文档、计划和实验
+      记录，本地直连、极省 token。
+
+   .. grid-item-card:: :bdg-primary:`标准化` 科研与实验记录分析全流程规范
+      :link: concepts/index
+      :link-type: doc
+      :shadow: none
+
+      同时把两层实证工作沉淀为统一规范：实验记录与分析层固定 ``Purpose``、
+      ``Relation``、``Result``、``Metadata``、``Analysis``、版本化 CSV 曲线与
+      benchmark 矩阵；科研方法层以 ``RUL`` / ``DSN`` / ``QST`` / ``FND`` /
+      ``RSK`` 与带闸门的 ``PLAN → EXEC → EV → RES → Finding`` 闭环推进每一步。
+
+   .. grid-item-card:: :bdg-primary:`更清晰` 比终端或聊天式 GUI 更好操作
+      :link: start/live-demo
+      :link-type: doc
+      :shadow: none
+
+      不再在长终端输出或线性聊天记录里翻找“定过什么、还缺什么”。本地 Web UI
+      把待决事项、按小节锚定的讨论批注、计划证据链、实验曲线与 benchmark 缺口
+      清晰呈现，人类审阅、批注和拍板一眼明了。
+
 expnote 能做什么
 ----------------
 

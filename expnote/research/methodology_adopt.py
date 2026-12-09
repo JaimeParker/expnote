@@ -79,10 +79,13 @@ RETIRED_COMMANDS = {
     "ruling add": "methodology ruling propose",
     "ruling supersede": "methodology ruling propose --supersedes",
     "ruling reword": "methodology ruling amend",
-    "relay": "methodology answers, with the user's quote or choice",
+    "relay": "methodology respond (answers: [...], each with the user's "
+    "quote or choice)",
     "review list": "methodology review",
     "review delegate": "methodology review",
-    "review confirm": "methodology answer or agree",
+    "review confirm": "the user's own act on the record (methodology "
+    "decision answer, ruling approve, agreement approve or glossary "
+    "agree)",
     "review flag": "methodology decision flag",
     "main create": "methodology decisions (main decisions are archived)",
     "main edit": "methodology decisions (main decisions are archived)",

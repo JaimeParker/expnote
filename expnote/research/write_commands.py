@@ -209,7 +209,14 @@ def _decision_new(
 TitleOption = Annotated[
     str, typer.Option("--title", help="One sentence, readable on its own.")
 ]
-LayerOption = Annotated[str, typer.Option("--layer", help="Layer from the profile.")]
+LayerOption = Annotated[
+    str,
+    typer.Option(
+        "--layer",
+        help="Profile-defined layer (decisions.layers; free text only if profile "
+            "defines none) vs free-text --stage/--disposition elsewhere.",
+    ),
+]
 DecidedOption = Annotated[
     str, typer.Option("--decided", help="The decision (text, or @file).")
 ]
@@ -223,7 +230,10 @@ LandsOption = Annotated[
     str | None, typer.Option("--lands", help="What it changes (text, or @file).")
 ]
 PlansOption = Annotated[
-    str | None, typer.Option("--plans", help="Comma list of plan ids.")
+    str | None,
+    typer.Option(
+        "--plans", help="Comma list of PLAN frontmatter ids (from `plan list`)."
+    ),
 ]
 TargetsOption = Annotated[
     str | None, typer.Option("--targets", help="Comma list of notes affected.")
@@ -301,7 +311,12 @@ def new_decision(
 
 @decision_app.command("set")
 def decision_set(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID", help="Decision id (from `decision list`) or #N legacy number."
+        ),
+    ],
     status: Annotated[
         str, typer.Option("--status", help="confirmed, rejected or superseded.")
     ],
@@ -517,7 +532,14 @@ def decision_restore(
 @decision_app.command("migrate-scopes")
 def decision_migrate_scopes(
     source: Annotated[
-        Path, typer.Option("--from-file", help="Decision scope manifest.")
+        Path,
+        typer.Option(
+            "--from-file",
+            help='UTF-8 JSON manifest: {"decisions": {<DECISION_ID>: '
+            '{"scope": "research"|"engineering", "version": <int>}}, '
+            '"archive": {"path": <material-relative path>, "sha256": <hex>}}; '
+            "every current decision id must be accounted for.",
+        ),
     ],
     project: ProjectOption = None,
     apply: ApplyOption = False,
@@ -540,11 +562,27 @@ def decision_migrate_scopes(
 
 @plan_app.command("submit")
 def plan_submit(
-    plan_id: str,
-    decision: Annotated[str, typer.Option("--decision")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
+    decision: Annotated[
+        str,
+        typer.Option(
+            "--decision",
+            help="Proposed research decision id targeting this "
+                "plan (from `decision list`).",
+        ),
+    ],
     workflow: Annotated[
         Path | None,
-        typer.Option("--workflow", help="JSON deliverables and revision impact."),
+        typer.Option(
+            "--workflow",
+            help='UTF-8 JSON: {"deliverables": [{"id", "question", '
+            '"files":[...], "criteria", "review": "user"|"agent", '
+            'optional "condition"}...], optional "impact", '
+            'optional "reopen": true}; at least one unconditional deliverable.',
+        ),
     ] = None,
     replace: Annotated[
         bool,
@@ -554,7 +592,12 @@ def plan_submit(
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Bind the current user-authored PLAN to a proposed decision."""
+    """Bind the current user-authored PLAN to a proposed decision.
+
+    --workflow JSON schema: {deliverables: [{id, question, files[],
+    criteria, review: user|agent, condition?}], impact?, reopen?}.
+    Split layout only; the decision must target this PLAN.
+    """
     from expnote.research.lifecycle import read_json
     from expnote.research.workflow import plan_submission
 
@@ -577,15 +620,28 @@ def plan_submit(
 
 @plan_app.command("checklist")
 def plan_checklist(
-    plan_id: str,
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
     source: Annotated[
-        Path, typer.Option("--from-file", help="JSON map of execution IDs to stages.")
+        Path,
+        typer.Option(
+            "--from-file",
+            help='UTF-8 JSON map: {<EXEC_ID>: {"stage": <name>, '
+            '"deliverables": [<deliverable id>...]}} freezing execution steps '
+            "against approved deliverables.",
+        ),
     ],
     project: ProjectOption = None,
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Freeze execution steps against the approved deliverables."""
+    """Freeze execution steps against the approved deliverables.
+
+    --from-file JSON: {"<EXEC_ID>": {"stage": ..., "deliverables":
+    [...]}}; run after the user approved the submitted PLAN version.
+    """
     from expnote.research.lifecycle import plan_checklist, read_json
 
     run_write(
@@ -600,18 +656,48 @@ def plan_checklist(
 
 @plan_app.command("condition")
 def plan_condition(
-    plan_id: str,
-    deliverable: Annotated[str, typer.Option("--deliverable")],
-    reason: Annotated[str, typer.Option("--reason")],
-    evidence: Annotated[
-        list[str], typer.Option("--evidence", help="Supporting EV ID (repeatable).")
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
     ],
-    triggered: Annotated[bool, typer.Option("--triggered/--not-triggered")] = False,
+    deliverable: Annotated[
+        str,
+        typer.Option(
+            "--deliverable",
+            help="Conditional deliverable id from the approved --workflow JSON.",
+        ),
+    ],
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason", help="Why it did/did not trigger (kept with the outcome)."
+        ),
+    ],
+    evidence: Annotated[
+        list[str],
+        typer.Option(
+            "--evidence",
+            help="Supporting EV id from `ev list` (repeatable; "
+                "reviewed evidence of the trigger outcome).",
+        ),
+    ],
+    triggered: Annotated[
+        bool,
+        typer.Option(
+            "--triggered/--not-triggered",
+            help="--triggered if the condition fired, "
+                "--not-triggered (default) if it did not.",
+        ),
+    ] = False,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Record whether an approved conditional deliverable triggered."""
+    """Record whether an approved conditional deliverable triggered.
+
+    The plan must be running; --evidence cites reviewed EV that shows
+    the trigger outcome separately from its own deliverables.
+    """
     from expnote.research.lifecycle import record_condition
 
     run_write(
@@ -628,8 +714,19 @@ def plan_condition(
 
 @plan_app.command("advance")
 def plan_advance(
-    plan_id: Annotated[str, typer.Argument(metavar="ID")],
-    to: Annotated[str, typer.Option("--to", help="The next plan status.")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
+    to: Annotated[
+        str,
+        typer.Option(
+            "--to",
+            help="Next status, one step: approved, running, "
+                "read-out, confirmed, closed, superseded "
+                "or withdrawn (draft>approved>running>read-out>confirmed>closed).",
+        ),
+    ],
     decision: Annotated[
         str | None, typer.Option("--decision", help="Approving/closing decision id.")
     ] = None,
@@ -642,7 +739,18 @@ def plan_advance(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Move a plan one step forward; exit 1 GATE_FAILED lists what is unmet."""
+    """Move a plan one step forward; exit 1 GATE_FAILED lists what is unmet.
+
+    Cross-layer gates: approval needs the methodology link + prediction
+    and a confirmed decision (--decision); running needs the frozen
+    checklist; read-out needs completed stages/evidence reviews;
+    confirmed needs a first-read RES; close needs a confirmed RES + a
+    resolved Finding (see `plan show` gates and `guide research`).
+    A refused applied close still records review marks -- check
+    error.details.reviewMarksWritten. Strict split sequence: submit >
+    approve > checklist > running > exec/evidence > res submit > review
+    > confirmed > close.
+    """
     run_write(
         "plan advance",
         lambda view: writes.plan_plan_advance(
@@ -663,7 +771,10 @@ def plan_advance(
 
 @plan_app.command("close")
 def plan_close(
-    plan_id: Annotated[str, typer.Argument(metavar="ID")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
     reason: Annotated[
         str, typer.Option("--reason", help="Why (kept as the decision's reason).")
     ],
@@ -678,7 +789,13 @@ def plan_close(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Close a plan on the user's word: records a confirmed decision (user-only)."""
+    """Close a plan on the user's word: records a confirmed decision (user-only).
+
+    Close gates: a confirmed final RES and a resolved Finding are
+    required unless --force (then check keeps a WARN); --authorization
+    carries the user's own words. If an applied close is refused,
+    error.details.reviewMarksWritten reports marks already written.
+    """
     run_write(
         "plan close",
         lambda view: writes.plan_plan_close(
@@ -699,8 +816,16 @@ def plan_close(
 
 @plan_app.command("withdraw")
 def plan_withdraw(
-    plan_id: str,
-    reason: Annotated[str, typer.Option("--reason")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason", help="Why the plan is withdrawn (kept as the decision reason)."
+        ),
+    ],
     authorization: AuthorizationOption = None,
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -727,7 +852,10 @@ def plan_withdraw(
 
 @plan_app.command("reopen")
 def plan_reopen(
-    plan_id: Annotated[str, typer.Argument(metavar="ID")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
     decision: Annotated[
         str, typer.Option("--decision", help="Confirmed decision that reopens it.")
     ],
@@ -815,7 +943,10 @@ def plan_adopt(
 
 @exec_app.command("freeze")
 def exec_freeze(
-    ident: Annotated[str, typer.Argument(metavar="EXEC")],
+    ident: Annotated[
+        str,
+        typer.Argument(metavar="EXEC", help="Exec id or file stem (from `exec list`)."),
+    ],
     rules_decision: Annotated[
         str | None, typer.Option("--rules-decision", help="Confirmed rules decision.")
     ] = None,
@@ -868,7 +999,10 @@ def exec_freeze(
 
 @exec_app.command("advance")
 def exec_advance(
-    ident: Annotated[str, typer.Argument(metavar="EXEC")],
+    ident: Annotated[
+        str,
+        typer.Argument(metavar="EXEC", help="Exec id or file stem (from `exec list`)."),
+    ],
     to: Annotated[str, typer.Option("--to", help="running, done or aborted.")],
     runs: Annotated[
         list[str] | None,
@@ -897,9 +1031,24 @@ def exec_advance(
 
 @ev_app.command("publish")
 def ev_publish(
-    ident: str,
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="EV",
+            help="Evidence id/stem (from `ev list`) or its appendix id/stem.",
+        ),
+    ],
     candidate: Annotated[
-        Path, typer.Option("--from-file", exists=True, dir_okay=False)
+        Path,
+        typer.Option(
+            "--from-file",
+            exists=True,
+            dir_okay=False,
+            help="UTF-8 Markdown candidate file (type evidence or evidence-appendix "
+                "in split layout); pair with --expected-sha256 "
+                "<publicationBaseSha256 from `ev show`>. Without it a changed note "
+                    "stages a pending publication instead of overwriting.",
+        ),
     ],
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -907,7 +1056,12 @@ def ev_publish(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Publish an EV page or its appendix, preserving concurrent author edits."""
+    """Publish an EV page or its appendix, preserving concurrent author edits.
+
+    Split layout only. The candidate keeps the note's identity/plan;
+    a stale --expected-sha256 is refused (exit 5). A concurrent edit
+    stages a pending publication (see `note show`, result nextAction).
+    """
     from expnote.research.results import publish_document
 
     run_write(
@@ -922,9 +1076,20 @@ def ev_publish(
 
 @res_app.command("publish")
 def res_publish(
-    ident: str,
+    ident: Annotated[
+        str, typer.Argument(metavar="RES", help="Result id/stem (from `res list`).")
+    ],
     candidate: Annotated[
-        Path, typer.Option("--from-file", exists=True, dir_okay=False)
+        Path,
+        typer.Option(
+            "--from-file",
+            exists=True,
+            dir_okay=False,
+            help="UTF-8 Markdown candidate file (type result in split "
+                "layout); pair with --expected-sha256 "
+                "<publicationBaseSha256>. Without it a changed note stages a "
+                    "pending publication instead of overwriting.",
+        ),
     ],
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -947,7 +1112,9 @@ def res_publish(
 
 @res_app.command("submit")
 def res_submit(
-    ident: Annotated[str, typer.Argument(metavar="RES")],
+    ident: Annotated[
+        str, typer.Argument(metavar="RES", help="Result id/stem (from `res list`).")
+    ],
     deviation_impact: Annotated[
         str,
         typer.Option(
@@ -983,7 +1150,9 @@ def res_submit(
 
 @res_app.command("review")
 def res_review(
-    ident: Annotated[str, typer.Argument(metavar="RES")],
+    ident: Annotated[
+        str, typer.Argument(metavar="RES", help="Result id/stem (from `res list`).")
+    ],
     verdict: Annotated[
         str, typer.Option("--verdict", help="pass (confirm) or return (to draft).")
     ],
@@ -1007,8 +1176,11 @@ def res_review(
 ) -> None:
     """Review a first-read result for the user: pass or return it (user-only).
 
-    The user normally does this in the GUI. From the CLI it needs --authorization
-    with the user's own words (exit 7 without it).
+    Two paths, same verdicts: the user normally passes/returns in the
+    GUI; this CLI path needs --authorization with the user's own words
+    (exit 7 without). --verdict pass confirms; --verdict return sends
+    it to draft and needs --remarks. This is result review, not a
+    prior decision authorization: never confirm via `decision set`.
     """
     run_write(
         "res review",
@@ -1033,17 +1205,32 @@ def res_review(
 
 @ev_app.command("register")
 def ev_register(
-    ident: str,
-    exec_id: Annotated[str, typer.Option("--exec")],
+    ident: Annotated[
+        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+    ],
+    exec_id: Annotated[
+        str,
+        typer.Option(
+            "--exec", help="Frozen exec id/stem that produced it (from `exec list`)."
+        ),
+    ],
     source: Annotated[
         Path,
-        typer.Option("--from-file", help="JSON outputs by deliverable and file name."),
+        typer.Option(
+            "--from-file",
+            help="UTF-8 JSON: {<deliverable_id>: [<output file name>...]} "
+                "mapping outputs by deliverable and file name.",
+        ),
     ],
     project: ProjectOption = None,
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Register an EV, its appendix and delivered files for a frozen execution."""
+    """Register an EV, its appendix and delivered files for a frozen execution.
+
+    --from-file JSON schema: {"<deliverable_id>": ["<file>", ...]}.
+    Result keeps id = plan id (additive: evidenceId = this EV's record id).
+    """
     from expnote.research.lifecycle import read_json, register_evidence
 
     run_write(
@@ -1058,12 +1245,20 @@ def ev_register(
 
 @ev_label_app.command("show")
 def ev_label_show(
-    ident: Annotated[str, typer.Argument(metavar="EV")],
+    ident: Annotated[
+        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+    ],
     project: ProjectOption = None,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Show the label table, the remark and the sha256 to pass as the CAS base."""
+    """Show the label table (read-only) and the sha256 CAS base.
+
+    Read-only half of the label loop: `ev label show --json` > user
+    authorizes > `ev label set ... --expected-sha256 <sha256>` >
+    re-read with show (new sha256/publicationBaseSha256) > `ev label
+    commit --expected-sha256 <sha256>`.
+    """
 
     def action() -> CommandResult:
         with open_view(project, refresh=not no_refresh) as view:
@@ -1074,13 +1269,20 @@ def ev_label_show(
 
 @ev_label_app.command("set")
 def ev_label_set(
-    ident: Annotated[str, typer.Argument(metavar="EV")],
+    ident: Annotated[
+        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+    ],
     row: Annotated[str, typer.Option("--row", help="Label row key (first cell).")],
     value: Annotated[
         list[str] | None,
         typer.Option("--value", help="COLUMN=TEXT (repeatable)."),
     ] = None,
-    remark: Annotated[str | None, typer.Option("--remark")] = None,
+    remark: Annotated[
+        str | None,
+        typer.Option(
+            "--remark", help="Remark text stored under the labels heading (user words)."
+        ),
+    ] = None,
     authorization: AuthorizationOption = None,
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -1088,7 +1290,11 @@ def ev_label_set(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Fill label cells for the user (user-only: needs --authorization)."""
+    """Fill label cells for the user (user-only: needs --authorization).
+
+    Loop: `ev label show --json` (read sha256) > user authorizes >
+    `ev label set --expected-sha256 <sha256>` > re-read show > commit.
+    """
     run_write(
         "ev label set",
         lambda view: writes.plan_ev_label_set(
@@ -1109,7 +1315,9 @@ def ev_label_set(
 
 @ev_label_app.command("commit")
 def ev_label_commit(
-    ident: Annotated[str, typer.Argument(metavar="EV")],
+    ident: Annotated[
+        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+    ],
     authorization: AuthorizationOption = None,
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -1117,7 +1325,11 @@ def ev_label_commit(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Mark a fully filled label table labelled (user-only: needs --authorization)."""
+    """Mark a fully filled label table labelled (user-only: needs --authorization).
+
+    Final step of show > set > re-read > commit; pass the sha256 from
+    the latest `ev label show` as --expected-sha256.
+    """
     run_write(
         "ev label commit",
         lambda view: writes.plan_ev_label_commit(
@@ -1132,22 +1344,44 @@ def ev_label_commit(
 
 @ev_app.command("split")
 def ev_split(
-    ident: Annotated[str, typer.Argument(metavar="EV")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="EV", help="Legacy evidence card id/stem (from `ev list`)."
+        ),
+    ],
     endpoint: Annotated[
         str, typer.Option("--endpoint", help="Table copied to the page.")
     ] = "M-1",
     exec_plan: Annotated[
         str | None, typer.Option("--exec", help="Exec-plan id for exec_plan.")
     ] = None,
-    labelled_by: Annotated[str | None, typer.Option("--labelled-by")] = None,
-    label_authorization: Annotated[str, typer.Option("--label-authorization")] = "",
+    labelled_by: Annotated[
+        str | None,
+        typer.Option(
+            "--labelled-by",
+            help="Who labels it: user or agent-for-user (see schemas LABELLED_BY).",
+        ),
+    ] = None,
+    label_authorization: Annotated[
+        str,
+        typer.Option(
+            "--label-authorization",
+            help="User authorization words/reference required to label on "
+                "split (exit 7 without when labelling).",
+        ),
+    ] = "",
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Split a legacy evidence card into a figure page and an appendix."""
+    """Split a legacy evidence card into a figure page and an appendix.
+
+    --labelled-by/--label-authorization record who labelled it and the
+    user's authorization for that labelling (user or agent-for-user).
+    """
     run_write(
         "ev split",
         lambda view: split.plan_ev_split(
@@ -1218,15 +1452,32 @@ def todo_add(
 
 @todo_app.command("edit")
 def todo_edit(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID",
+            help="Manual TODO id from `todo list --source manual` (e.g. T-0001).",
+        ),
+    ],
     text: Annotated[str | None, typer.Option("--text", help="New task text.")] = None,
     owner: Annotated[
         str | None, typer.Option("--owner", help="Hand the task to user or agent.")
     ] = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    clear_plan: Annotated[bool, typer.Option("--clear-plan")] = False,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="New linked PLAN id (from `plan list`)."),
+    ] = None,
+    clear_plan: Annotated[
+        bool,
+        typer.Option(
+            "--clear-plan", help="Clear the linked plan (use instead of --plan)."
+        ),
+    ] = False,
     due: Annotated[str | None, typer.Option("--due", help="YYYY-MM-DD")] = None,
-    clear_due: Annotated[bool, typer.Option("--clear-due")] = False,
+    clear_due: Annotated[
+        bool,
+        typer.Option("--clear-due", help="Clear the due date (use instead of --due)."),
+    ] = False,
     expected_version: ExpectedVersionOption = None,
     project: ProjectOption = None,
     apply: ApplyOption = False,
@@ -1258,7 +1509,13 @@ def todo_edit(
 
 @todo_app.command("done")
 def todo_done(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID",
+            help="Manual TODO id from `todo list --source manual` (e.g. T-0001).",
+        ),
+    ],
     undo: Annotated[bool, typer.Option("--undo", help="Reopen the task.")] = False,
     expected_version: ExpectedVersionOption = None,
     project: ProjectOption = None,
@@ -1283,7 +1540,13 @@ def todo_done(
 
 @todo_app.command("drop")
 def todo_drop(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID",
+            help="Manual TODO id from `todo list --source manual` (e.g. T-0001).",
+        ),
+    ],
     reason: Annotated[str, typer.Option("--reason", help="Why it is dropped.")],
     expected_version: ExpectedVersionOption = None,
     project: ProjectOption = None,
@@ -1455,10 +1718,24 @@ def todo_restore(
 
 @deviation_app.command("add")
 def deviation_add(
-    experiment: Annotated[str, typer.Option("--experiment")],
+    experiment: Annotated[
+        str,
+        typer.Option(
+            "--experiment",
+            help="Experiment/stage/run the deviation is about (free "
+                "text, e.g. an exec or run id).",
+        ),
+    ],
     content: Annotated[str, typer.Option("--content", help="What deviated.")],
     impact: Annotated[str, typer.Option("--impact", help="Effect on validity.")],
-    disposition: Annotated[str, typer.Option("--disposition")] = "",
+    disposition: Annotated[
+        str,
+        typer.Option(
+            "--disposition",
+            help="Free-text disposition (what was done about it); distinct "
+                "from profile-defined decision --layer.",
+        ),
+    ] = "",
     cards: Annotated[str, typer.Option("--cards", help="Related notes.")] = "",
     found: Annotated[str | None, typer.Option("--found", help="When found.")] = None,
     date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD")] = None,
@@ -1491,7 +1768,12 @@ def deviation_add(
 
 @deviation_app.command("close")
 def deviation_close(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID", help="Deviation id (from `deviation list`, e.g. D-001)."
+        ),
+    ],
     disposition: Annotated[
         str | None, typer.Option("--disposition", help="Replace the disposition text.")
     ] = None,
@@ -1520,7 +1802,7 @@ def deviation_close(
 @new_app.command("plan")
 def new_plan(
     plan_id: Annotated[str, typer.Option("--id", help="Plan id.")],
-    title: Annotated[str, typer.Option("--title")],
+    title: Annotated[str, typer.Option("--title", help="Plan title (one sentence).")],
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
@@ -1540,8 +1822,15 @@ def new_plan(
 @new_app.command("exec")
 def new_exec(
     plan_id: Annotated[str, typer.Option("--plan", help="Plan id.")],
-    stage: Annotated[str, typer.Option("--stage")],
-    title: Annotated[str, typer.Option("--title")],
+    stage: Annotated[
+        str,
+        typer.Option(
+            "--stage",
+            help="Free-text stage name (e.g. baseline); distinct from "
+                "profile-defined decision --layer.",
+        ),
+    ],
+    title: Annotated[str, typer.Option("--title", help="Note title (one sentence).")],
     exec_id: Annotated[
         str | None, typer.Option("--id", help="Default: <plan id>-<stage>.")
     ] = None,
@@ -1566,7 +1855,7 @@ def new_exec(
 @new_app.command("ev")
 def new_ev(
     plan_id: Annotated[str, typer.Option("--plan", help="Plan id.")],
-    title: Annotated[str, typer.Option("--title")],
+    title: Annotated[str, typer.Option("--title", help="Note title (one sentence).")],
     exec_plan: Annotated[
         str | None, typer.Option("--exec", help="Exec-plan id that produced it.")
     ] = None,
@@ -1591,7 +1880,7 @@ def new_ev(
 @new_app.command("res")
 def new_res(
     plan_id: Annotated[str, typer.Option("--plan", help="Plan id.")],
-    title: Annotated[str, typer.Option("--title")],
+    title: Annotated[str, typer.Option("--title", help="Note title (one sentence).")],
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
@@ -1621,14 +1910,26 @@ def new_profile(
     name: Annotated[
         str | None, typer.Option("--name", help="Default: the folder name.")
     ] = None,
-    vault_root: Annotated[Path | None, typer.Option("--vault-root")] = None,
+    vault_root: Annotated[
+        Path | None,
+        typer.Option(
+            "--vault-root",
+            help="Vault/project root folder (plain local folder works; "
+                ".obsidian/ not required; default: detected ancestor).",
+        ),
+    ] = None,
     images_dir: Annotated[
         Path | None, typer.Option("--images-dir", help="Recorded in the profile.")
     ] = None,
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Scaffold the profile note (never overwrites; `project init` does more)."""
+    """Scaffold the profile note (never overwrites; `project init` does more).
+
+    Profile keys written: project id/name, images dir, headings,
+    decisions prefix/layers/strict_from, paths, deviation -- see
+    `project register`/`new profile` options and PROFILE_KEYS.
+    """
 
     def action() -> CommandResult:
         folder = project_dir.expanduser().absolute()

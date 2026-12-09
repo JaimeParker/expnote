@@ -21,7 +21,7 @@ expnote 把实验的**记录**放在 SQLite，把关于实验的**笔记**放在
 | topic、MOC、artifact、run 之间的关系 | run 登记库 | SQLite | `expnote topic`、`expnote moc`、`expnote artifact` |
 | 覆盖多个 run 的分析文档 | run 登记库 | SQLite（正文 + 图表定义） | `expnote doc add/update`、文档页 |
 | benchmark 的任务、算法与格子 | run 登记库 | SQLite | `expnote benchmark` |
-| 计划、执行计划、证据页、结论、偏差 | 科研 vault | 那个 Markdown 文件 | 你的编辑器，然后 `expnote check` |
+| 计划、执行计划、证据页、结论、偏差 | 科研 vault（任何普通本地目录；不需要 `.obsidian/`） | 它在磁盘上的那个 Markdown 文件 | 你的编辑器，然后 `expnote check` |
 | 审批、规则冻结、结题 | 决策库（`decisions.sqlite`，写入时导出到 `ops/decisions.jsonl`） | SQLite，写入即导出 | `expnote plan`、`expnote exec`、`expnote decision` |
 | Ruling、Decision、Question、Finding、Risk、协作约定、术语 | 方法记录库（`annotations.sqlite`） | SQLite | `expnote methodology`、方法记录页 |
 | 方法文档及其版本 | 方法记录库 | SQLite | `methodology doc new/publish` |
@@ -33,6 +33,11 @@ expnote 把实验的**记录**放在 SQLite，把关于实验的**笔记**放在
    的 front matter 是修改计划的唯一办法，因为计划本来就住在 vault 里。
 2. **方法文档也不是文件。** 它的正文和每一个版本都在 `annotations.sqlite` 里。
    只有导出时才会出现文件。
+3. **每项事实只有一个事实来源，从不双向同步。** 方法记录讨论和文档直接存在
+   SQLite（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`、`exec--*`、
+   `EV--*`、`RES--*`）可以放在磁盘外部、按路径读取——对 Obsidian 或 Obsidian MCP
+   用户很方便。任何外部渠道的反馈（Obsidian、Notion、普通 Markdown、终端）都
+   可以导入；导出到 Obsidian/Markdown 是可选的，也不需要 `.obsidian/` 目录。
 
 ## 两套 id 空间
 

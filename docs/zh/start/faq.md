@@ -5,9 +5,9 @@
 ## 必须用 Obsidian 吗？
 
 不需要。科研 vault 就是一个带 YAML front matter 的 Markdown 文件夹，任何编辑器
-都行。expnote 找 vault 根目录时会用 `.obsidian/` 作为标记，
-`expnote project init --vault-root PATH` 可以连这个依赖也去掉。见
-{doc}`mental-model`。
+都行。expnote 不需要 Obsidian，也不需要 `.obsidian/` 目录：任何普通本地目录都
+可以用来 `expnote project init`，加不加 `--vault-root PATH` 都行，导出到 Obsidian
+或 Markdown 也是可选的。见 {doc}`mental-model`。
 
 ## 我只想记录 run，不建科研项目，可以吗？
 
@@ -87,6 +87,14 @@ Ruling 文本、同意术语、放弃 Question、结束一轮、切换到新模�
 不会。方法文档的正文存在 SQLite 里，每个版本都在。唯一会写文档文件的命令是
 `methodology doc export DOC --dest DIR`；你在磁盘上改文件，不会变成新版本，也不会
 变成反馈。导出的文件和 `METHODOLOGY.md` 都在导出目录里，不在 vault 内。
+
+## 反馈和科研循环笔记存在哪里？
+
+方法记录讨论和文档直接存在 SQLite（`annotations.sqlite`）里。任何外部渠道的
+反馈——Obsidian、Notion、普通 Markdown 或终端——都可以导入 expnote。手写的科研
+循环笔记（`PLAN-*`、`exec--*`、`EV--*`、`RES--*`）也可以放在磁盘外部、按路径
+读取，这对 Obsidian 或 Obsidian MCP 用户很方便：不存在脆弱的双向同步，因为唯一
+事实来源要么是 SQLite，要么是外部路径。
 
 ## `expnote discuss` 还能用吗？
 

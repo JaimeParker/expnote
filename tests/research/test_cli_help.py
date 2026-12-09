@@ -70,3 +70,109 @@ def test_the_guide_names_the_review_flow_and_its_todo_kinds():
     assert "res-awaiting-confirmation" not in kinds
     steps = " ".join(s["run"] for s in RESEARCH_GUIDE["workflows"]["close a plan"])
     assert "res submit" in steps and "res confirm" not in steps
+
+
+def _visible_walk(command, path="expnote"):
+    """Yield (path, command) for every visible node, skipping hidden subtrees."""
+    if command.hidden:
+        return
+    yield path, command
+    for name, sub in (getattr(command, "commands", {}) or {}).items():
+        yield from _visible_walk(sub, f"{path} {name}")
+
+
+def test_every_visible_help_is_filled_without_placeholders():
+    for path, command in _visible_walk(ROOT):
+        assert (command.help or "").strip(), f"blank help: {path}"
+        for param in getattr(command, "params", []) or []:
+            if param.hidden or param.name == "help":
+                continue
+            assert (param.help or "").strip(), f"blank param help: {path} {param.name}"
+            assert "File." not in param.help and "Upto." not in param.help
+            assert "Reader." not in param.help, f"placeholder help: {path} {param.name}"
+        assert "File." not in command.help and "Upto." not in command.help
+        assert "Reader." not in command.help, f"placeholder help: {path}"
+
+
+def test_discuss_is_the_sole_hidden_alias():
+    hidden = []
+
+    def collect(command, path):
+        for name, sub in (getattr(command, "commands", {}) or {}).items():
+            if sub.hidden:
+                hidden.append(f"{path} {name}")
+            else:
+                collect(sub, f"{path} {name}")
+
+    collect(ROOT, "expnote")
+    assert hidden == ["expnote discuss"]
+
+
+def test_methodology_has_a_single_live_ack():
+    paths = [
+        path
+        for path, _ in _visible_walk(ROOT.commands["methodology"], "methodology")
+        if path.rsplit(" ", 1)[-1] == "ack"
+    ]
+    assert paths == ["methodology ack"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("guide",), ("guide", "agent"), ("guide", "research"), ("guide", "methodology")],
+)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_guides_exit_zero_text_and_json(args, as_json):
+    result = invoke(*args, "--json") if as_json else invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip()
+
+
+def test_guide_default_is_agent_and_invalid_topic_lists_all():
+    assert invoke("guide").output == invoke("guide", "agent").output
+    assert invoke("guide", "--json").output == invoke("guide", "agent", "--json").output
+    bad = invoke("guide", "bogus")
+    assert bad.exit_code == 2
+    for topic in ("agent", "research", "methodology"):
+        assert topic in bad.output
+
+
+def test_no_repo_only_or_unresolved_design_pointers_in_help_or_guides():
+    corpus = "\n".join(
+        [
+            invoke("--help").output,
+            invoke("methodology", "--help").output,
+            invoke("migrate", "--help").output,
+            invoke("guide", "agent").output,
+            invoke("guide", "research").output,
+            invoke("guide", "methodology").output,
+        ]
+    )
+    assert "docs/" not in corpus
+    assert "design section 11" not in corpus
+    assert "design 11.3" not in corpus
+
+
+def test_semantic_contracts_appear_in_help_or_guides():
+    parts = []
+    for path, command in _visible_walk(ROOT):
+        parts.append(path.replace(" ", ".") + " " + (command.help or ""))
+        parts += [param.help or "" for param in getattr(command, "params", []) or []]
+    parts += [
+        invoke("guide", "agent").output,
+        invoke("guide", "research").output,
+        invoke("guide", "methodology").output,
+    ]
+    corpus = "\n".join(parts)
+    for needle in (
+        "topic.set-schema",
+        "plan-needs-checklist",
+        "SUPERSEDE_NOT_SHOWN",
+        "PROMOTE_USER_ONLY",
+        "FLOW.EVIDENCE_REVIEW",
+        "EXPNOTE_CONFIG_HOME",
+        "EXPNOTE_DATA_HOME",
+        "methodology inbox",
+    ):
+        assert needle in corpus, needle
+    assert "ev label show" in corpus  # FLOW.EVIDENCE_REVIEW remediation

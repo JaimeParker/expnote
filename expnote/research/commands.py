@@ -103,6 +103,14 @@ deviation_app = typer.Typer(
     help="Deviation register: list, show, add, close.",
     epilog="Example: `expnote deviation list --json`.",
 )
+template_app = typer.Typer(
+    help="Templates: list, show (the Web UI template catalog).",
+    epilog="Examples: `expnote template list --json`; "
+    "`expnote template show plan --json`.",
+)
+note_app = typer.Typer(
+    help="Notes: show (the note page data: outline, backlinks, history).",
+)
 todo_app = typer.Typer(
     help="TODOs, derived and manual: list, add, edit, done, drop, migrate, export, "
     "restore.",
@@ -219,9 +227,27 @@ def search_command(
         str, typer.Argument(help="Words to find (3+ characters: full text).")
     ] = "",
     project: ProjectOption = None,
-    note_type: Annotated[str | None, typer.Option("--type")] = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    note_type: Annotated[
+        str | None,
+        typer.Option(
+            "--type",
+            help="Note type: plan, exec-plan, evidence, evidence-appendix, "
+                "result, decision, or a plain note type.",
+        ),
+    ] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Status filter (per --type domain; e.g. plan: "
+                "draft,approved,running,read-out,confirmed,closed; decision: "
+                    "proposed,confirmed,superseded,rejected).",
+        ),
+    ] = None,
     linked_to: Annotated[
         str | None, typer.Option("--linked-to", help="Only notes that link to STEM.")
     ] = None,
@@ -237,12 +263,19 @@ def search_command(
     ] = False,
     decision_scope: ContextScopeOption = None,
     fields: FieldsOption = None,
-    limit: Annotated[int, typer.Option("--limit", min=1)] = 50,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, help="Max hits per page (default: 50).")
+    ] = 50,
     cursor: CursorOption = None,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Search notes (trigram full text; LIKE for terms shorter than 3 characters)."""
+    """Search notes (trigram full text; LIKE for terms shorter than 3 characters).
+
+    --type/--plan/--status narrow by type, PLAN id and that type's status
+    domain (see `plan list --status`); --linked-to/--backlinks-of take a
+    note STEM; --images searches image file names.
+    """
 
     def action() -> CommandResult:
         filters = SearchFilters(
@@ -278,7 +311,14 @@ def search_command(
 @plan_app.command("list")
 def plan_list(
     project: ProjectOption = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Plan status: draft, approved, running, read-out, "
+                "confirmed, closed, superseded or withdrawn.",
+        ),
+    ] = None,
     legacy: Annotated[
         bool | None, typer.Option("--legacy/--no-legacy", help="Filter by legacy flag.")
     ] = None,
@@ -339,9 +379,14 @@ def plan_next_id(
 
 @plan_app.command("show")
 def plan_show(
-    plan_id: Annotated[str, typer.Argument(metavar="ID")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
     project: ProjectOption = None,
-    include_body: Annotated[bool, typer.Option("--include-body")] = False,
+    include_body: Annotated[
+        bool, typer.Option("--include-body", help="Include the plan note body text.")
+    ] = False,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
@@ -349,11 +394,16 @@ def plan_show(
 
     def build(view: ProjectView) -> dict:
         page = entities.find_plan(view, plan_id)
-        return {
+        data = {
             "plan": entities.plan_core(view, page, include_body),
             "frontmatter": page.fm,
             "gates": entities.plan_gates(view, page),
         }
+        if view.context.entry.layout == "split":
+            current = view.cache.get("workflow", {}).get(plan_id, {})
+            data["approvedRevision"] = current.get("revision")
+            data["revisionOrigin"] = current.get("origin")
+        return data
 
     _show_command(
         "plan show", build, project=project, as_json=as_json, no_refresh=no_refresh
@@ -362,23 +412,58 @@ def plan_show(
 
 @plan_app.command("bundle")
 def plan_bundle(
-    plan_id: Annotated[str, typer.Argument(metavar="ID")],
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
     project: ProjectOption = None,
-    depth: Annotated[int, typer.Option("--depth", min=1, max=2)] = 1,
-    include_body: Annotated[bool, typer.Option("--include-body")] = False,
+    depth: Annotated[
+        int,
+        typer.Option(
+            "--depth",
+            min=1,
+            max=2,
+            help="Link depth: 1 = direct members, 2 = one more hop "
+                "(with --include-body off by default).",
+        ),
+    ] = 1,
+    include_body: Annotated[
+        bool,
+        typer.Option(
+            "--include-body",
+            help="Include note body texts (large; --max-bytes may spill).",
+        ),
+    ] = False,
     decision_scope: ContextScopeOption = None,
     sections: Annotated[
         str | None,
         typer.Option("--sections", help=f"Comma list from: {', '.join(ALL_SECTIONS)}."),
     ] = None,
     max_bytes: Annotated[
-        int, typer.Option("--max-bytes", min=1000)
+        int,
+        typer.Option(
+            "--max-bytes",
+            min=1000,
+            help="Byte budget for inline output; overflow spills "
+                "automatically to a file named "
+                "in meta.spillFile, continue with --cursor meta.nextCursor.",
+        ),
     ] = DEFAULT_MAX_BYTES,
     out: Annotated[
-        Path | None, typer.Option("--out", help="Write the full bundle to FILE.")
+        Path | None,
+        typer.Option(
+            "--out",
+            help="Write the full bundle JSON envelope to FILE instead of "
+                "truncating (meta.spillFile); no automatic spill then.",
+        ),
     ] = None,
     fields: Annotated[
-        str | None, typer.Option("--fields", help="Comma list of sections to print.")
+        str | None,
+        typer.Option(
+            "--fields",
+            help="Comma list of bundle sections/keys to print "
+                "(same names as --sections).",
+        ),
     ] = None,
     cursor: Annotated[
         str | None, typer.Option("--cursor", help="Continue from meta.nextCursor.")
@@ -386,7 +471,12 @@ def plan_bundle(
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """One call with all materials of a plan, bounded by --max-bytes."""
+    """One call with all materials of a plan, bounded by --max-bytes.
+
+    Auto-spill: when the bundle exceeds --max-bytes the full envelope is
+    written to a spill file (meta.spillFile) and meta.nextCursor resumes
+    the next section; --out writes the full bundle to FILE directly.
+    """
 
     def action() -> CommandResult:
         chosen = parse_sections(sections)
@@ -449,9 +539,25 @@ def plan_bundle(
 @decision_app.command("list")
 def decision_list(
     project: ProjectOption = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
-    layer: Annotated[str | None, typer.Option("--layer")] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Decision status: proposed, confirmed, superseded or rejected.",
+        ),
+    ] = None,
+    layer: Annotated[
+        str | None,
+        typer.Option(
+            "--layer",
+            help="Profile-defined layer (decisions.layers in the profile note; "
+                "free text only if the profile defines none).",
+        ),
+    ] = None,
     scope: DecisionScopeOption = None,
     since: Annotated[str | None, typer.Option("--since", help="YYYY-MM-DD")] = None,
     fields: FieldsOption = None,
@@ -479,9 +585,17 @@ def decision_list(
 
 @decision_app.command("show")
 def decision_show(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID",
+            help="Decision id (e.g. from `decision list`) or #N legacy number.",
+        ),
+    ],
     project: ProjectOption = None,
-    include_body: Annotated[bool, typer.Option("--include-body")] = False,
+    include_body: Annotated[
+        bool, typer.Option("--include-body", help="Include the decision text body.")
+    ] = False,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
@@ -498,8 +612,18 @@ def decision_show(
 @exec_app.command("list")
 def exec_list(
     project: ProjectOption = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Exec status: draft, frozen, running, done, "
+                "aborted or closed (legacy).",
+        ),
+    ] = None,
     fields: FieldsOption = None,
     limit: LimitOption = 200,
     cursor: CursorOption = None,
@@ -537,9 +661,14 @@ def exec_list(
 
 @exec_app.command("show")
 def exec_show(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Exec id or file stem (from `exec list`)."),
+    ],
     project: ProjectOption = None,
-    include_body: Annotated[bool, typer.Option("--include-body")] = False,
+    include_body: Annotated[
+        bool, typer.Option("--include-body", help="Include the exec-plan body text.")
+    ] = False,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
@@ -556,8 +685,16 @@ def exec_show(
 @ev_app.command("list")
 def ev_list(
     project: ProjectOption = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status", help="Evidence status: rendered, labelled or label-na."
+        ),
+    ] = None,
     label_state: Annotated[
         str | None,
         typer.Option("--label-state", help="filled, partial, empty, missing or na."),
@@ -600,8 +737,18 @@ def ev_list(
 @res_app.command("list")
 def res_list(
     project: ProjectOption = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Result status: draft, first-read, "
+                "confirmed, superseded or withdrawn.",
+        ),
+    ] = None,
     fields: FieldsOption = None,
     limit: LimitOption = 200,
     cursor: CursorOption = None,
@@ -640,8 +787,13 @@ def res_list(
 @deviation_app.command("list")
 def deviation_list(
     project: ProjectOption = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
-    status: Annotated[str | None, typer.Option("--status")] = None,
+    plan: Annotated[
+        str | None,
+        typer.Option("--plan", help="PLAN frontmatter id (from `plan list`)."),
+    ] = None,
+    status: Annotated[
+        str | None, typer.Option("--status", help="Deviation status: open or closed.")
+    ] = None,
     fields: FieldsOption = None,
     limit: LimitOption = 200,
     cursor: CursorOption = None,
@@ -665,7 +817,12 @@ def deviation_list(
 
 @deviation_app.command("show")
 def deviation_show(
-    ident: Annotated[str, typer.Argument(metavar="ID")],
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ID", help="Deviation id (from `deviation list`, e.g. D-001)."
+        ),
+    ],
     project: ProjectOption = None,
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
@@ -687,8 +844,19 @@ def deviation_show(
 def todo_list(
     project: ProjectOption = None,
     owner: Annotated[str | None, typer.Option("--owner", help="user or agent.")] = None,
-    kind: Annotated[str | None, typer.Option("--kind")] = None,
-    plan: Annotated[str | None, typer.Option("--plan")] = None,
+    kind: Annotated[
+        str | None,
+        typer.Option(
+            "--kind",
+            help="TODO kind (e.g. plan-needs-checklist, "
+                "plan-awaiting-approval, ev-unlabelled, "
+                "res-awaiting-review, methodology-batch, manual; "
+                    "full list in `guide research`).",
+        ),
+    ] = None,
+    plan: Annotated[
+        str | None, typer.Option("--plan", help="Plan id (PLAN frontmatter id).")
+    ] = None,
     source: Annotated[
         str, typer.Option("--source", help="derived, manual or all.")
     ] = "all",
@@ -744,7 +912,11 @@ def next_command(
 ) -> None:
     """Ordered next steps with the exact command to run.
 
-    Example: expnote next --project <ID> --json (add --owner user for the user's list).
+    JSON data is {owner, steps, waiting}: steps are ordered items
+    {order, kind, ref, plan, message, action, command} for --owner;
+    waiting is {owner, count, items:[{id, kind, ref, message, action}]}
+    for the other owner. Example: expnote next --project <ID> --json
+    (add --owner user for the user's list).
     """
 
     def action() -> CommandResult:
@@ -792,7 +964,11 @@ def doctor_command(
     no_refresh: NoRefreshOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Environment and hygiene checks (never content; see `check`)."""
+    """Environment and hygiene checks (never content; see `check`).
+
+    Exit 1 when any check FAILs, else 0 (dry-run writes exit 4 with
+    --apply/--probe-sync). --fix-list lists every affected path.
+    """
 
     def action() -> CommandResult:
         if cleanup and not probe_sync:
@@ -833,6 +1009,190 @@ def doctor_command(
         return "\n".join(lines)
 
     run_command("doctor", as_json, action, render)
+
+
+def _revision_files(view: ProjectView, sha: str) -> dict:
+    """The archived files the Web UI revision page serves with `sha`."""
+    files = {}
+    for state in view.cache.get("workflow", {}).values():
+        reviewed = state.get("reviewedEvidenceRevision")
+        evidence = state.get("archivedEvidence", {})
+        files.update(
+            evidence.get(
+                sha,
+                evidence.get(state.get("revision"), {}) if sha == reviewed else {},
+            )
+        )
+        files.update(state.get("revisionImages", {}).get(sha, {}))
+    return files
+
+
+def revision_command(
+    sha: Annotated[
+        str,
+        typer.Argument(
+            metavar="SHA",
+            help="SHA: 64-char lowercase hex sha256 of a published revision (from "
+                "publication history in `note show`/`ev show`; exit 6 if missing).",
+        ),
+    ],
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Show a published revision's text by its sha256 hash.
+
+    Example: expnote revision <SHA> --json  (data: {sha, title, text, files}).
+    In text mode the text prints with 1-based line numbers, like a document."""
+
+    def action() -> CommandResult:
+        from expnote.research.model import parse_note
+        from expnote.research.workflow import revision_text
+
+        context = open_project(project)
+        project_id = context.entry.id
+        text = revision_text(project_id, sha)
+        research_dir = context.resolved.research_dir
+        path = (
+            research_dir / "revisions" / (sha + ".md")
+            if research_dir is not None
+            else Path(sha + ".md")
+        )
+        parsed = parse_note(path, path.name, text)
+        with open_view(context=context) as view:
+            files = _revision_files(view, sha)
+            meta = view.meta()
+        data = {
+            "sha": sha,
+            "title": parsed.get("title") or "Research revision",
+            "text": text,
+            "files": files,
+        }
+        return CommandResult(data, meta=meta)
+
+    def render(data: dict) -> str:
+        return "\n".join(
+            f"{n}: {line}" for n, line in enumerate(data["text"].splitlines(), 1)
+        )
+
+    run_command("revision", as_json, action, render)
+
+
+@template_app.command("list")
+def template_list(
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """List the project's templates (the Web UI template catalog)."""
+    from expnote.research import templates as templates_mod
+
+    def action() -> CommandResult:
+        return CommandResult(templates_mod.catalog(project))
+
+    def render(data: dict) -> str:
+        lines = [f"{t['id']} ({t['source']})" for t in data.get("templates", [])]
+        lines += [f"{r['id']} (reference)" for r in data.get("references", [])]
+        return "\n".join(lines)
+
+    run_command("template list", as_json, action, render)
+
+
+@template_app.command("show")
+def template_show(
+    kind: Annotated[
+        str,
+        typer.Argument(
+            metavar="KIND",
+            help="KIND: template kind from `template list` (plan, exec, "
+                "ev, appendix, res) or a reference id.",
+        ),
+    ],
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Show one template by kind (plan, exec, ev, appendix, res) or reference id."""
+    from expnote.research import templates as templates_mod
+
+    def action() -> CommandResult:
+        catalog = templates_mod.catalog(project)
+        for entry in catalog.get("templates", []):
+            if entry["id"] == kind:
+                return CommandResult({"template": entry})
+        for entry in catalog.get("references", []):
+            if entry["id"] == kind:
+                return CommandResult({"template": entry})
+        raise ResearchError("TEMPLATE_NOT_FOUND", f"no template {kind!r}", exit_code=3)
+
+    def render(data: dict) -> str:
+        entry = data["template"]
+        text = entry.get("files", {}).get("project", {}).get("text", "")
+        return text
+
+    run_command("template show", as_json, action, render)
+
+
+@note_app.command("show")
+def note_show(
+    stem: Annotated[
+        str,
+        typer.Argument(
+            metavar="STEM",
+            help="STEM: note file stem (file name without .md, "
+                "e.g. from `search`/`plan bundle`).",
+        ),
+    ],
+    project: ProjectOption = None,
+    include_body: Annotated[
+        bool,
+        typer.Option("--include-body", help="Include the note's body text."),
+    ] = False,
+    no_refresh: NoRefreshOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Show a note page's metadata: outline, backlinks, publication history,
+    whether its source changed since review, and any pending publication
+    (a draft awaiting merge). --include-body adds the body text."""
+
+    def action() -> CommandResult:
+        from expnote.research.web_routes import note_page
+
+        with open_view(project, refresh=not no_refresh) as view:
+            page = note_page(view, False, view.project_id, stem)
+            meta = view.meta()
+        note = page["note"]
+        data = {
+            "note": note,
+            "outline": note.get("outline", []),
+            "backlinks": page.get("backlinks", []),
+            "history": page.get("history", []),
+            "sourceChanged": page.get("sourceChanged", False),
+            "pendingPublication": page.get("pendingPublication"),
+        }
+        if include_body:
+            data["body"] = page["_current"]
+        return CommandResult(data, meta=meta)
+
+    def render(data: dict) -> str:
+        note = data["note"]
+        lines = [
+            f"{note.get('title') or note['stem']} ({note['stem']})",
+            f"path: {note.get('path')}",
+            f"type: {note.get('type')} status: {note.get('status')}",
+            "outline:",
+        ]
+        lines += [
+            f"{'  ' * (o.get('level', 1) - 1)}- {o.get('text')}"
+            for o in data["outline"]
+        ]
+        lines.append(f"backlinks: {len(data['backlinks'])}")
+        lines.append(f"history: {len(data['history'])}")
+        lines.append(f"sourceChanged: {data['sourceChanged']}")
+        if data.get("pendingPublication"):
+            lines.append("pendingPublication: yes")
+        if "body" in data:
+            lines += ["", data["body"]]
+        return "\n".join(lines)
+
+    run_command("note show", as_json, action, render)
 
 
 def guide_research(as_json: bool) -> None:
