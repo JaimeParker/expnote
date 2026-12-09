@@ -21,6 +21,16 @@ myst_heading_anchors = 3
 exclude_patterns = ["_build", "README.md", "design"]
 nitpicky = True
 
+# Syntax highlighting: the theme embeds a light and a dark Pygments sheet and
+# switches with the theme, so both styles are declared here.
+pygments_style = "friendly"
+pygments_dark_style = "github-dark"
+
+# Copy button: keep shell prompts out of the clipboard, copy every line.
+copybutton_prompt_text = r"\$ |>>> "
+copybutton_only_copy_prompt_lines = False
+copybutton_remove_prompts = True
+
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
 html_css_files = ["css/expnote.css"]
@@ -36,10 +46,10 @@ html_theme_options = {
     "navbar_center": [],
     "navbar_end": [],
     "navbar_persistent": [],
-    "article_header_start": [],
+    "article_header_start": ["breadcrumbs.html"],
     "secondary_sidebar_items": {"**": ["page-toc"], "index": [], "zh/index": []},
     "github_url": "https://github.com/JaimeParker/expnote",
-    "primary_sidebar_end": [],
+    "primary_sidebar_end": ["expnote-sidebar-footer.html"],
     "show_nav_level": 2,
     "navigation_depth": 3,
     "collapse_navigation": False,

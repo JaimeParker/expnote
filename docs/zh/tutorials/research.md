@@ -18,6 +18,13 @@ Obsidian vault 是**可选的**。Research 层在普通文件夹上就能工作�
 
 ## 一眼看清循环
 
+```{figure} /_static/img/plan-loop.svg
+:alt: 从计划到结论的闭环：方法记录、“检验什么”闸门、PLAN、EXEC 冻结、run 与证据、RES、Finding，以及回到方法记录的结题闸门。
+:width: 100%
+
+每一步都引用它之前的那条记录，而两道闸门正是 expnote 不允许跳过的步骤。
+```
+
 ```text
 方法论 → 计划 → 冻结执行 → Run + 证据 → 结论 → Finding → 方法论
    ↑                                                       |

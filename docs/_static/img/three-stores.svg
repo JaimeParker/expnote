@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 540" width="900" height="540" role="img" font-family="Lato, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title>Where expnote data lives: a run workspace SQLite store, a research state SQLite store, a plain Markdown vault, and an external export bundle</title>
+
+  <rect x="0.5" y="0.5" width="899" height="539" rx="14" fill="#fbfcfd" stroke="#e1e7ed"/>
+  <text x="28" y="36" font-size="10.5" font-weight="700" letter-spacing="1.1" fill="#5b6b7a">THREE STORES &#183; NO SQLITE EVER INSIDE THE VAULT</text>
+
+  <!-- ============ store 1 ============ -->
+  <rect x="28" y="54" width="268" height="300" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <rect x="28" y="54" width="268" height="6" rx="3" fill="#0e6b66"/>
+  <text x="48" y="88" font-size="16" font-weight="700" fill="#16202a">Run Workspace</text>
+  <text x="48" y="108" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#0e6b66">workspaces/&lt;name&gt;/</text>
+  <line x1="28" y1="122" x2="296" y2="122" stroke="#e6ebf0"/>
+
+  <g font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#2c3a47">
+    <rect x="48" y="136" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="60" y="155">expnote.sqlite</text>
+    <rect x="48" y="172" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="60" y="191">events.jsonl</text>
+    <rect x="48" y="208" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="60" y="227">analyses/</text>
+    <rect x="48" y="244" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="60" y="263">doc-assets/</text>
+  </g>
+  <text x="48" y="300" font-size="12.5" fill="#5b6b7a">Runs, topics, MOCs, documents</text>
+  <text x="48" y="319" font-size="12.5" fill="#5b6b7a">and benchmark cells.</text>
+  <text x="48" y="341" font-size="11.5" font-weight="700" fill="#0e6b66">authoritative &#183; SQLite</text>
+
+  <!-- ============ store 2 ============ -->
+  <rect x="316" y="54" width="268" height="300" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <rect x="316" y="54" width="268" height="6" rx="3" fill="#0e6b66"/>
+  <text x="336" y="88" font-size="16" font-weight="700" fill="#16202a">Research State</text>
+  <text x="336" y="108" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#0e6b66">projects/&lt;project&gt;/</text>
+  <line x1="316" y1="122" x2="584" y2="122" stroke="#e6ebf0"/>
+
+  <g font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#2c3a47">
+    <rect x="336" y="136" width="228" height="28" rx="6" fill="#e6f2f1" stroke="#bfdcd9"/>
+    <text x="348" y="155">annotations.sqlite</text>
+    <rect x="336" y="172" width="228" height="28" rx="6" fill="#e6f2f1" stroke="#bfdcd9"/>
+    <text x="348" y="191">decisions.sqlite</text>
+    <rect x="336" y="208" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="348" y="227">events.jsonl</text>
+    <rect x="336" y="244" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="348" y="263">revisions/</text>
+  </g>
+  <text x="336" y="300" font-size="12.5" fill="#5b6b7a">Methodology records, document</text>
+  <text x="336" y="319" font-size="12.5" fill="#5b6b7a">versions, approvals and freezes.</text>
+  <text x="336" y="341" font-size="11.5" font-weight="700" fill="#0e6b66">authoritative &#183; SQLite</text>
+
+  <!-- ============ store 3 ============ -->
+  <rect x="604" y="54" width="268" height="300" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <rect x="604" y="54" width="268" height="6" rx="3" fill="#64727f"/>
+  <text x="624" y="88" font-size="16" font-weight="700" fill="#16202a">Markdown Vault</text>
+  <text x="624" y="108" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#5b6b7a">&lt;your vault&gt;/Research/</text>
+  <line x1="604" y1="122" x2="872" y2="122" stroke="#e6ebf0"/>
+
+  <g font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#2c3a47">
+    <rect x="624" y="136" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="636" y="155">plans/</text>
+    <rect x="624" y="172" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="636" y="191">evidence/</text>
+    <rect x="624" y="208" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="636" y="227">results/</text>
+    <rect x="624" y="244" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="636" y="263">ops/decisions.jsonl</text>
+  </g>
+  <text x="624" y="300" font-size="12.5" fill="#5b6b7a">Plain notes you edit by hand and</text>
+  <text x="624" y="319" font-size="12.5" fill="#5b6b7a">can read with no expnote installed.</text>
+  <text x="624" y="341" font-size="11.5" font-weight="700" fill="#5b6b7a">authoritative &#183; the file itself</text>
+
+  <!-- ============ export band ============ -->
+  <line x1="162" y1="354" x2="162" y2="386" stroke="#c3cdd6"/>
+  <line x1="450" y1="354" x2="450" y2="386" stroke="#c3cdd6"/>
+  <line x1="738" y1="354" x2="738" y2="386" stroke="#c3cdd6"/>
+  <line x1="162" y1="386" x2="738" y2="386" stroke="#c3cdd6"/>
+  <line x1="450" y1="386" x2="450" y2="406" stroke="#c3cdd6"/>
+
+  <rect x="28" y="406" width="844" height="106" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="48" y="434" font-size="16" font-weight="700" fill="#16202a">Export bundle</text>
+  <text x="48" y="455" font-size="12.5" fill="#5b6b7a">Everything above leaves as ordinary files, with checksums, so a project moves between machines.</text>
+
+  <g font-family="SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#2c3a47">
+    <rect x="48" y="468" width="176" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="136" y="487" text-anchor="middle">workspace pack</text>
+    <rect x="236" y="468" width="176" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="324" y="487" text-anchor="middle">methodology export</text>
+    <rect x="424" y="468" width="176" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="512" y="487" text-anchor="middle">doc export</text>
+  </g>
+  <text x="624" y="487" font-size="12.5" fill="#5b6b7a">Obsidian stays optional.</text>
+</svg>

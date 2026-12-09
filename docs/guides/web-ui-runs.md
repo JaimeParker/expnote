@@ -33,6 +33,14 @@ and a status filter. The search box filters the run list and the document list;
 the status filter (`running`, `finished`, `failed`) applies to the run list. Both
 re-run when you press Enter or leave the field.
 
+```{figure} ../_static/img/ui-runs.svg
+:alt: Schematic of the Run Registry page at /: the sidebar with the four workspace views, the MOC overview counts, the all-runs table with t2p-trpo-s1 and t2p-ppo-s1, the trpo-vs-ppo benchmark matrix with TRPO and PPO-clip filled and an empty Adaptive-KL cell, and the t2p-analysis chart card.
+:width: 100%
+
+The sample workspace `ppo-runs` as the page draws it: overview counts, the run
+table, a benchmark matrix with one column still empty, and a document chart.
+```
+
 ## `#/` — MOC overview
 
 The landing page answers "what is in this workspace":

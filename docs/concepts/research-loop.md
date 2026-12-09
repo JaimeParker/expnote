@@ -6,6 +6,14 @@ A research plan is a pre-registration: it says what will be measured, how the
 result will be read, and what would count as a failure — *before* the data
 exists. expnote makes that loop explicit and refuses to skip its gates.
 
+```{figure} ../_static/img/plan-loop.svg
+:alt: The plan-to-finding loop: methodology, the "what it tests" gate, PLAN moving from draft to approved to running, EXEC freeze, runs and evidence, RES, Finding, and the close gate that returns to the methodology.
+:width: 100%
+
+The loop with its two gates: a plan must say what it tests before it is
+approved, and a plan cannot close while a Finding it produced is unresolved.
+```
+
 ```text
 PLAN ──► EXEC (freeze rules) ──► EV (label) ──► RES (review) ──► Finding ──► close
   ▲                                                              │

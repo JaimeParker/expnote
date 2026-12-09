@@ -30,6 +30,14 @@ expnote web --workspace ppo-runs --detach --no-open
 搜索框过滤 run 列表和文档列表；状态筛选（`running`、`finished`、`failed`）
 作用于 run 列表。两者在回车或离开输入框时重新查询。
 
+```{figure} /_static/img/ui-runs.svg
+:alt: `/` 上 Run Registry 页面的示意：侧边栏的四个工作区视图、MOC 总览计数、包含 t2p-trpo-s1 与 t2p-ppo-s1 的 run 表、TRPO 与 PPO-clip 已填而 Adaptive-KL 仍为空的 trpo-vs-ppo benchmark 矩阵，以及 t2p-analysis 的图表卡片。
+:width: 100%
+
+示例工作区 `ppo-runs` 在页面上的样子：总览计数、run 表、还有一个空列的
+benchmark 矩阵，以及一篇文档的图表。
+```
+
 ## `#/` —— MOC 总览
 
 落地页回答“这个工作区里有什么”：

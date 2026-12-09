@@ -20,6 +20,14 @@ the notes you already write by hand.
 
 ## The loop at a glance
 
+```{figure} ../_static/img/plan-loop.svg
+:alt: The plan-to-finding loop: methodology, the "what it tests" gate, PLAN, EXEC freeze, runs and evidence, RES, Finding, and the close gate that returns to the methodology.
+:width: 100%
+
+Each step cites the record before it, and the two gates are the steps expnote
+refuses to let you skip.
+```
+
 ```text
 Methodology → Plan → Exec freeze → Runs + Evidence → Result → Finding → Methodology
      ↑                                                                    |

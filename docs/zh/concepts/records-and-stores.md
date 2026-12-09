@@ -5,6 +5,14 @@
 expnote 把实验的**记录**放在 SQLite，把关于实验的**笔记**放在 Markdown。这个切分
 是刻意的：记录需要查询、链接和约束；笔记需要能被任何编辑器打开，也需要手工改。
 
+```{figure} /_static/img/three-stores.svg
+:alt: 三个存储并排：workspaces/<name>/ 下的 run 工作区 SQLite 库，projects/<project>/ 下包含 annotations.sqlite、decisions.sqlite 与 revisions/ 的科研状态 SQLite 库，以及带 plans/、evidence/、results/ 的纯 Markdown vault；三个存储最终汇成一个导出包。
+:width: 100%
+
+三个存储，一条规则：任何 SQLite 文件都不住进 vault，所以笔记在没装 expnote 的
+机器上照样能读。
+```
+
 ## 什么放在哪里
 
 | 事实 | 存储 | 以谁为准 | 用什么改 |

@@ -15,13 +15,13 @@ project's methodology page.
 
 | Kind | Prefix | What it is | Who may change it |
 | --- | --- | --- | --- |
-| Ruling | `RUL-` | a project-wide principle in one of four sets: subject, constraints, main line, evaluation | an agent proposes; only the user's approval puts a text **in force** |
-| Decision | `DSN-` | one design point: question, options, chosen option, reasons | the user answers; an agent may decide a minor point by a published method |
-| Question | `QST-` | an open problem that Findings answer | anyone raises; the user drops; answered from Findings or converted to a Decision |
-| Finding | `FND-` | a statement, a grade, and at least one source | an agent records it |
-| Risk | `RSK-` | a known risk with its fallback | an agent |
-| Working agreement | `WA-` | how this project works ("run the two-arm comparison before widening") | an agent proposes; the user agrees |
-| Glossary term | `TERM-` | a shared definition | an agent proposes; the user agrees |
+| Ruling | {bdg-primary}`RUL-` | a project-wide principle in one of four sets: subject, constraints, main line, evaluation | an agent proposes; only the user's approval puts a text **in force** |
+| Decision | {bdg-primary}`DSN-` | one design point: question, options, chosen option, reasons | the user answers; an agent may decide a minor point by a published method |
+| Question | {bdg-info}`QST-` | an open problem that Findings answer | anyone raises; the user drops; answered from Findings or converted to a Decision |
+| Finding | {bdg-success}`FND-` | a statement, a grade, and at least one source | an agent records it |
+| Risk | {bdg-warning}`RSK-` | a known risk with its fallback | an agent |
+| Working agreement | {bdg-secondary}`WA-` | how this project works ("run the two-arm comparison before widening") | an agent proposes; the user agrees |
+| Glossary term | {bdg-secondary}`TERM-` | a shared definition | an agent proposes; the user agrees |
 
 Sources and links are records too, in the sense that they are rows you can cite
 and audit; they are covered below.

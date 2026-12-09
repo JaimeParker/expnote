@@ -12,9 +12,27 @@ Run the commands in one shell, from the checkout you installed in
 
 ## 1. Materialize the sample
 
+::::{tab-set}
+
+:::{tab-item} Command
+
 ```bash
 expnote demo init
 ```
+
+:::
+
+:::{tab-item} Expected output
+
+```text
+sample ready: <data home>/expnote/demos/trpo-to-ppo
+project: ppo  workspace: ppo-runs
+next: expnote check --project ppo ; expnote web --demo
+```
+
+:::
+
+::::
 
 This writes the sample under the expnote data home and registers two things:
 
@@ -30,9 +48,26 @@ It never overwrites an existing project (a registered `ppo` gives
 
 ## 2. Open the two Web UIs
 
+::::{tab-set}
+
+:::{tab-item} Command
+
 ```bash
 expnote web --demo
 ```
+
+:::
+
+:::{tab-item} Expected output
+
+```text
+expnote demo: <data home>/expnote/demos/trpo-to-ppo
+expnote web: http://localhost:8765
+```
+
+:::
+
+::::
 
 The command prints `http://127.0.0.1:8765/` and opens it. One server, two
 applications:

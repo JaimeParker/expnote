@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 580" width="900" height="580" role="img" font-family="Lato, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title>Schematic of the expnote methodology page: rulings in force with one proposal awaiting approval, the decision queue, the generated mind map, and the annotation publish dialog</title>
+
+  <rect x="0.5" y="0.5" width="899" height="579" rx="14" fill="#f4f6f9" stroke="#e1e7ed"/>
+
+  <!-- ================= browser chrome ================= -->
+  <rect x="20" y="18" width="860" height="40" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="42" cy="38" r="4.5" fill="#e3e8ee"/>
+  <circle cx="58" cy="38" r="4.5" fill="#e3e8ee"/>
+  <circle cx="74" cy="38" r="4.5" fill="#e3e8ee"/>
+  <rect x="96" y="26" width="392" height="24" rx="12" fill="#f1f4f7" stroke="#e1e7ed"/>
+  <text x="112" y="43" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#5b6b7a">/research/#/p/ppo/methodology</text>
+  <text x="856" y="43" text-anchor="end" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#0e6b66">RESEARCH &#183; ppo</text>
+
+  <!-- ================= your queue ================= -->
+  <rect x="20" y="68" width="860" height="62" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <rect x="20" y="68" width="6" height="62" rx="3" fill="#0e6b66"/>
+  <text x="42" y="92" font-size="14" font-weight="700" fill="#16202a">Your queue</text>
+  <text x="130" y="92" font-size="11.5" fill="#64727f">3 items</text>
+  <g font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+    <rect x="42" y="102" width="196" height="20" rx="10" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="54" y="116" fill="#2c3a47">RUL-0003 &#183; ruling pending text</text>
+    <rect x="250" y="102" width="186" height="20" rx="10" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="262" y="116" fill="#2c3a47">DSN-0002 &#183; waiting for you</text>
+    <rect x="448" y="102" width="214" height="20" rx="10" fill="#eef2f6" stroke="#d9e0e7"/>
+    <text x="460" y="116" fill="#2c3a47">DSN-0001 &#183; under review</text>
+  </g>
+  <text x="856" y="116" text-anchor="end" font-size="11" fill="#64727f">only the user's acts</text>
+
+  <!-- ================= rulings ================= -->
+  <rect x="20" y="142" width="432" height="222" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="40" y="168" font-size="14" font-weight="700" fill="#16202a">Rulings</text>
+  <text x="104" y="168" font-size="11" fill="#64727f">subject &#183; constraints &#183; main line &#183; evaluation</text>
+  <line x1="20" y1="180" x2="452" y2="180" stroke="#e6ebf0"/>
+
+  <rect x="40" y="192" width="392" height="38" rx="8" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="54" y="209" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0e6b66">RUL-0001</text>
+  <text x="54" y="224" font-size="11" fill="#5b6b7a">Compare two arms before widening the study.</text>
+  <rect x="372" y="201" width="48" height="18" rx="9" fill="#e6f2f1"/>
+  <text x="396" y="214" text-anchor="middle" font-size="10" font-weight="700" fill="#0e6b66">in force</text>
+
+  <rect x="40" y="236" width="392" height="38" rx="8" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="54" y="253" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0e6b66">RUL-0002</text>
+  <text x="54" y="268" font-size="11" fill="#5b6b7a">Report the seed spread with every mean return.</text>
+  <rect x="372" y="245" width="48" height="18" rx="9" fill="#e6f2f1"/>
+  <text x="396" y="258" text-anchor="middle" font-size="10" font-weight="700" fill="#0e6b66">in force</text>
+
+  <rect x="40" y="282" width="392" height="68" rx="8" fill="#ffffff" stroke="#9cc4c0" stroke-dasharray="5 4"/>
+  <text x="54" y="301" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#2c3a47">RUL-0003</text>
+  <rect x="122" y="290" width="74" height="18" rx="9" fill="#fdf3e3"/>
+  <text x="159" y="303" text-anchor="middle" font-size="10" font-weight="700" fill="#8a5a0b">proposed</text>
+  <text x="54" y="319" font-size="11" fill="#5b6b7a">proposed: new text &#183; reason and topic shown</text>
+  <rect x="54" y="326" width="64" height="18" rx="9" fill="#0e6b66"/>
+  <text x="86" y="339" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Approve</text>
+  <rect x="126" y="326" width="56" height="18" rx="9" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="154" y="339" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5b6b7a">Reject</text>
+  <text x="420" y="339" text-anchor="end" font-size="10.5" fill="#64727f">the act names the text id</text>
+
+  <!-- ================= decisions ================= -->
+  <rect x="468" y="142" width="412" height="222" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="488" y="168" font-size="14" font-weight="700" fill="#16202a">Decisions</text>
+  <text x="566" y="168" font-size="11" fill="#64727f">waiting &#183; under review &#183; decided</text>
+  <line x1="468" y1="180" x2="880" y2="180" stroke="#e6ebf0"/>
+
+  <rect x="488" y="192" width="372" height="52" rx="8" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="502" y="211" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0e6b66">DSN-0002</text>
+  <rect x="574" y="200" width="66" height="18" rx="9" fill="#fdf3e3"/>
+  <text x="607" y="213" text-anchor="middle" font-size="10" font-weight="700" fill="#8a5a0b">Waiting</text>
+  <text x="502" y="230" font-size="11" fill="#5b6b7a">Which clip range for the next comparison?</text>
+  <rect x="792" y="210" width="56" height="20" rx="10" fill="#0e6b66"/>
+  <text x="820" y="224" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">answer</text>
+
+  <rect x="488" y="252" width="372" height="52" rx="8" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="502" y="271" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0e6b66">DSN-0001</text>
+  <rect x="574" y="260" width="84" height="18" rx="9" fill="#e8eef8"/>
+  <text x="616" y="273" text-anchor="middle" font-size="10" font-weight="700" fill="#234a86">Under review</text>
+  <text x="502" y="290" font-size="11" fill="#5b6b7a">Two-arm baseline: after the confirmed readout.</text>
+  <text x="848" y="274" text-anchor="end" font-size="10.5" fill="#64727f">keep &#183; change &#183; reopen</text>
+
+  <text x="488" y="328" font-size="11" fill="#5b6b7a">Decided decisions fold away; the queue counts only</text>
+  <text x="488" y="346" font-size="11" fill="#5b6b7a">ruling texts, open decisions and decisions under review.</text>
+
+  <!-- ================= mind map ================= -->
+  <rect x="20" y="376" width="432" height="186" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="40" y="402" font-size="14" font-weight="700" fill="#16202a">Mind map</text>
+  <text x="112" y="402" font-size="11" fill="#64727f">generated from the live links, nothing stored</text>
+  <line x1="20" y1="414" x2="452" y2="414" stroke="#e6ebf0"/>
+
+  <g stroke="#b9c4cd" stroke-width="1.4" fill="none">
+    <path d="M 236 468 L 130 442"/>
+    <path d="M 236 468 L 130 494"/>
+    <path d="M 236 468 L 342 442"/>
+    <path d="M 236 468 L 342 494"/>
+  </g>
+  <rect x="180" y="452" width="112" height="32" rx="16" fill="#0e6b66"/>
+  <text x="236" y="473" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">DSN-0001</text>
+
+  <rect x="62" y="428" width="100" height="28" rx="14" fill="#eef2f6" stroke="#d9e0e7"/>
+  <text x="112" y="447" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#2c3a47">RUL-0001</text>
+  <rect x="62" y="480" width="100" height="28" rx="14" fill="#eef2f6" stroke="#d9e0e7"/>
+  <text x="112" y="499" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#2c3a47">PLAN-001</text>
+  <rect x="310" y="428" width="100" height="28" rx="14" fill="#eef2f6" stroke="#d9e0e7"/>
+  <text x="360" y="447" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#2c3a47">FND-0001</text>
+  <rect x="310" y="480" width="100" height="28" rx="14" fill="#eef2f6" stroke="#d9e0e7"/>
+  <text x="360" y="499" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#2c3a47">QST-0001</text>
+
+  <text x="40" y="546" font-size="11" fill="#5b6b7a">Bands by kind; an edge is a live link; orphans are listed, not drawn.</text>
+
+  <!-- ================= publish dialog ================= -->
+  <rect x="468" y="376" width="412" height="186" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="488" y="402" font-size="14" font-weight="700" fill="#16202a">Publish annotations</text>
+  <text x="628" y="402" font-size="11" fill="#64727f">one option must be picked</text>
+  <line x1="468" y1="414" x2="880" y2="414" stroke="#e6ebf0"/>
+
+  <g font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+    <rect x="488" y="428" width="74" height="24" rx="12" fill="#0e6b66"/>
+    <text x="525" y="444" text-anchor="middle" fill="#ffffff">rewrite</text>
+    <rect x="572" y="428" width="80" height="24" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+    <text x="612" y="444" text-anchor="middle" fill="#2c3a47">research</text>
+    <rect x="662" y="428" width="52" height="24" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+    <text x="688" y="444" text-anchor="middle" fill="#2c3a47">free</text>
+    <rect x="724" y="428" width="96" height="24" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+    <text x="772" y="444" text-anchor="middle" fill="#2c3a47">record-only</text>
+  </g>
+  <text x="488" y="478" font-size="11" fill="#5b6b7a">What should the agent do with your drafts?</text>
+  <text x="488" y="498" font-size="11" fill="#5b6b7a">Cancel or Escape closes the dialog without publishing.</text>
+
+  <rect x="488" y="516" width="118" height="26" rx="13" fill="#0e6b66"/>
+  <text x="547" y="533" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Publish 3</text>
+  <text x="626" y="533" font-size="11" fill="#64727f">&#8594; handed to the agent</text>
+</svg>

@@ -11,9 +11,27 @@ PPO-clip 的合成对照——里面有四次 run、一个 benchmark 矩阵、�
 
 ## 1. 生成示例
 
+::::{tab-set}
+
+:::{tab-item} 命令
+
 ```bash
 expnote demo init
 ```
+
+:::
+
+:::{tab-item} 预期输出
+
+```text
+sample ready: <data home>/expnote/demos/trpo-to-ppo
+project: ppo  workspace: ppo-runs
+next: expnote check --project ppo ; expnote web --demo
+```
+
+:::
+
+::::
 
 它会把示例写到 expnote 的数据目录，并注册两样东西：
 
@@ -27,9 +45,26 @@ expnote demo init
 
 ## 2. 打开两个 Web UI
 
+::::{tab-set}
+
+:::{tab-item} 命令
+
 ```bash
 expnote web --demo
 ```
+
+:::
+
+:::{tab-item} 预期输出
+
+```text
+expnote demo: <data home>/expnote/demos/trpo-to-ppo
+expnote web: http://localhost:8765
+```
+
+:::
+
+::::
 
 命令会打印 `http://127.0.0.1:8765/` 并打开浏览器。一个服务，两个应用：
 

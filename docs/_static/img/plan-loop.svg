@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" role="img" font-family="Lato, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title>The expnote plan-to-finding loop: methodology, the plan link gate, plan, execution freeze, runs and evidence, result, finding, and the close gate that returns to the methodology</title>
+  <defs>
+    <marker id="step" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7d8d9b"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="899" height="469" rx="14" fill="#fbfcfd" stroke="#e1e7ed"/>
+
+  <!-- ================= row 1 : left to right ================= -->
+  <g stroke="#7d8d9b" stroke-width="1.6" marker-end="url(#step)">
+    <line x1="220" y1="124" x2="242" y2="124"/>
+    <line x1="438" y1="124" x2="460" y2="124"/>
+    <line x1="656" y1="124" x2="678" y2="124"/>
+    <line x1="777" y1="186" x2="777" y2="246"/>
+  </g>
+  <!-- ================= row 2 : right to left ================= -->
+  <g stroke="#7d8d9b" stroke-width="1.6" marker-end="url(#step)">
+    <line x1="680" y1="310" x2="658" y2="310"/>
+    <line x1="462" y1="310" x2="440" y2="310"/>
+    <line x1="244" y1="310" x2="222" y2="310"/>
+    <line x1="123" y1="248" x2="123" y2="188"/>
+  </g>
+
+  <!-- ============ 1 methodology ============ -->
+  <rect x="28" y="64" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="48" cy="88" r="11" fill="#0e6b66"/>
+  <text x="48" y="92" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">1</text>
+  <text x="68" y="93" font-size="15" font-weight="700" fill="#16202a">Methodology</text>
+  <line x1="28" y1="108" x2="218" y2="108" stroke="#e6ebf0"/>
+  <text x="44" y="130" font-size="12.5" fill="#5b6b7a">The records a plan</text>
+  <text x="44" y="148" font-size="12.5" fill="#5b6b7a">is written against.</text>
+  <text x="44" y="172" font-size="11" font-weight="700" fill="#0e6b66">DSN &#183; QST &#183; RUL</text>
+
+  <!-- ============ gate 1 ============ -->
+  <rect x="246" y="64" width="190" height="120" rx="12" fill="#f3f8f8" stroke="#9cc4c0" stroke-dasharray="5 4"/>
+  <rect x="262" y="78" width="46" height="20" rx="10" fill="#0e6b66"/>
+  <text x="285" y="92" text-anchor="middle" font-size="10" font-weight="700" letter-spacing="0.6" fill="#ffffff">GATE</text>
+  <text x="316" y="93" font-size="14.5" font-weight="700" fill="#16202a">What it tests</text>
+  <line x1="246" y1="108" x2="436" y2="108" stroke="#d5e6e4"/>
+  <text x="262" y="130" font-size="12.5" fill="#5b6b7a">A link to a Decision, or</text>
+  <text x="262" y="148" font-size="12.5" fill="#5b6b7a">the user asked for it.</text>
+  <text x="262" y="172" font-size="11" font-weight="700" fill="#0e6b66">plan link &#183; plan request</text>
+
+  <!-- ============ 2 plan ============ -->
+  <rect x="464" y="64" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="484" cy="88" r="11" fill="#0e6b66"/>
+  <text x="484" y="92" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">2</text>
+  <text x="504" y="93" font-size="15" font-weight="700" fill="#16202a">PLAN</text>
+  <line x1="464" y1="108" x2="654" y2="108" stroke="#e6ebf0"/>
+  <text x="480" y="130" font-size="12.5" fill="#5b6b7a">A pre-registration of</text>
+  <text x="480" y="148" font-size="12.5" fill="#5b6b7a">what counts as a result.</text>
+  <rect x="480" y="158" width="158" height="20" rx="10" fill="#eef2f6" stroke="#d9e0e7"/>
+  <text x="559" y="172" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#2c3a47">draft &#9656; approved &#9656; running</text>
+
+  <!-- ============ 3 exec ============ -->
+  <rect x="682" y="64" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="702" cy="88" r="11" fill="#0e6b66"/>
+  <text x="702" y="92" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">3</text>
+  <text x="722" y="93" font-size="15" font-weight="700" fill="#16202a">EXEC freeze</text>
+  <line x1="682" y1="108" x2="872" y2="108" stroke="#e6ebf0"/>
+  <text x="698" y="130" font-size="12.5" fill="#5b6b7a">A rules hash is stored;</text>
+  <text x="698" y="148" font-size="12.5" fill="#5b6b7a">a later change is a</text>
+  <text x="698" y="166" font-size="12.5" fill="#5b6b7a">deviation, not an edit.</text>
+
+  <!-- ============ 4 runs and evidence ============ -->
+  <rect x="682" y="250" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="702" cy="274" r="11" fill="#0e6b66"/>
+  <text x="702" y="278" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">4</text>
+  <text x="722" y="279" font-size="15" font-weight="700" fill="#16202a">Runs &amp; EV</text>
+  <line x1="682" y1="294" x2="872" y2="294" stroke="#e6ebf0"/>
+  <text x="698" y="316" font-size="12.5" fill="#5b6b7a">The runs are registered</text>
+  <text x="698" y="334" font-size="12.5" fill="#5b6b7a">and the user labels the</text>
+  <text x="698" y="352" font-size="12.5" fill="#5b6b7a">figures before reading.</text>
+
+  <!-- ============ 5 result ============ -->
+  <rect x="464" y="250" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="484" cy="274" r="11" fill="#0e6b66"/>
+  <text x="484" y="278" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text>
+  <text x="504" y="279" font-size="15" font-weight="700" fill="#16202a">RES</text>
+  <line x1="464" y1="294" x2="654" y2="294" stroke="#e6ebf0"/>
+  <text x="480" y="316" font-size="12.5" fill="#5b6b7a">The user passes or</text>
+  <text x="480" y="334" font-size="12.5" fill="#5b6b7a">returns the readout; a</text>
+  <text x="480" y="352" font-size="12.5" fill="#5b6b7a">pass marks the records.</text>
+
+  <!-- ============ 6 finding ============ -->
+  <rect x="246" y="250" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="266" cy="274" r="11" fill="#0e6b66"/>
+  <text x="266" y="278" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">6</text>
+  <text x="286" y="279" font-size="15" font-weight="700" fill="#16202a">Finding</text>
+  <line x1="246" y1="294" x2="436" y2="294" stroke="#e6ebf0"/>
+  <text x="262" y="316" font-size="12.5" fill="#5b6b7a">A statement, a grade</text>
+  <text x="262" y="334" font-size="12.5" fill="#5b6b7a">and a source: it supports</text>
+  <text x="262" y="352" font-size="12.5" fill="#5b6b7a">a record, or has none.</text>
+
+  <!-- ============ gate 2 ============ -->
+  <rect x="28" y="250" width="190" height="120" rx="12" fill="#f3f8f8" stroke="#9cc4c0" stroke-dasharray="5 4"/>
+  <rect x="44" y="264" width="46" height="20" rx="10" fill="#0e6b66"/>
+  <text x="67" y="278" text-anchor="middle" font-size="10" font-weight="700" letter-spacing="0.6" fill="#ffffff">GATE</text>
+  <text x="98" y="279" font-size="14.5" font-weight="700" fill="#16202a">Close</text>
+  <line x1="28" y1="294" x2="218" y2="294" stroke="#d5e6e4"/>
+  <text x="44" y="316" font-size="12.5" fill="#5b6b7a">Refused while a Finding</text>
+  <text x="44" y="334" font-size="12.5" fill="#5b6b7a">the plan produced is</text>
+  <text x="44" y="352" font-size="12.5" fill="#5b6b7a">still unresolved.</text>
+
+  <!-- ============ centre caption ============ -->
+  <rect x="246" y="196" width="408" height="40" rx="20" fill="#ffffff" stroke="#e1e7ed"/>
+  <text x="450" y="213" text-anchor="middle" font-size="11.5" font-weight="700" fill="#16202a">Every step is a record the next step cites</text>
+  <text x="450" y="229" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#5b6b7a">PLAN &#8594; EXEC freeze &#8594; EV &#8594; RES &#8594; Finding &#8594; close</text>
+
+  <!-- ============ legend ============ -->
+  <rect x="28" y="398" width="844" height="46" rx="10" fill="#ffffff" stroke="#e1e7ed"/>
+  <circle cx="52" cy="421" r="7" fill="#0e6b66"/>
+  <text x="68" y="425" font-size="12" fill="#5b6b7a">a step the loop moves through</text>
+  <rect x="318" y="413" width="16" height="16" rx="4" fill="#f3f8f8" stroke="#9cc4c0" stroke-dasharray="3 2"/>
+  <text x="344" y="425" font-size="12" fill="#5b6b7a">a gate expnote refuses to skip</text>
+  <text x="852" y="425" text-anchor="end" font-size="12" fill="#7d8d9b">the user's acts keep the user's words</text>
+</svg>

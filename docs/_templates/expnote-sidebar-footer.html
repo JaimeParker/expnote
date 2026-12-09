@@ -1,0 +1,22 @@
+{# Quick links pinned to the bottom of the sidebar, localized per language tree. #}
+{%- if sidebar_is_chinese -%}
+<nav class="expnote-sidebar-footer" aria-label="快捷链接">
+  <div class="expnote-sidebar-footer__title">快捷链接</div>
+  <ul class="expnote-sidebar-footer__links">
+    <li><a href="{{ pathto('zh/start/install') }}">安装</a></li>
+    <li><a href="{{ pathto('zh/start/quickstart') }}">快速上手</a></li>
+    <li><a href="{{ pathto('zh/reference/cli') }}">CLI 参考</a></li>
+    <li><a href="{{ pathto('zh/guides/troubleshooting') }}">故障排查</a></li>
+  </ul>
+</nav>
+{%- else -%}
+<nav class="expnote-sidebar-footer" aria-label="Quick links">
+  <div class="expnote-sidebar-footer__title">Quick links</div>
+  <ul class="expnote-sidebar-footer__links">
+    <li><a href="{{ pathto('start/install') }}">Install</a></li>
+    <li><a href="{{ pathto('start/quickstart') }}">Quickstart</a></li>
+    <li><a href="{{ pathto('reference/cli') }}">CLI</a></li>
+    <li><a href="{{ pathto('guides/troubleshooting') }}">Troubleshooting</a></li>
+  </ul>
+</nav>
+{%- endif -%}

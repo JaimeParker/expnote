@@ -55,6 +55,14 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 
 只有用户能做的事，都在这里做。自上而下：
 
+```{figure} /_static/img/ui-methodology.svg
+:alt: methodology 页的示意：三项待处理队列、RUL-0001 与 RUL-0002 已生效而 RUL-0003 等待批准或驳回的 Ruling、DSN-0002 待回答与 DSN-0001 待重看的 Decision、生成的 mind map，以及批注发布对话框。
+:width: 100%
+
+示例项目 `ppo` 的 methodology 页：队列、有一条提案在等你的 Ruling、Decision 分组、
+现算生成的 mind map，以及发布对话框。
+```
+
 1. **Your queue（待你处理）** —— 计数加一行一条，每行链到那条记录：等待批准的
    Ruling 文字、轮到用户的 open Decision、待重看的 Decision。空的时候显示
    `没有等你做的事。`

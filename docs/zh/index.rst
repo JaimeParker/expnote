@@ -3,18 +3,59 @@
 expnote 中文文档
 ================
 
-.. container:: expnote-home-intro
+.. container:: expnote-hero
 
-   一个本地优先的工具箱，覆盖一次实验背后的完整链路：用 SQLite 记录实验与
-   benchmark，保存做出这些决定的科研方法记录，并让 AI agent 通过 JSON 协议
-   操作同一份数据。
+   .. raw:: html
 
-   `English <../index.html>`_
+      <p class="expnote-hero__eyebrow">本地优先的实验与科研方法记录工具</p>
+
+   .. container:: expnote-hero__lead
+
+      一个本地优先的工具箱，覆盖一次实验背后的完整链路：用 SQLite 记录实验与
+      benchmark，保存做出这些决定的科研方法记录，并让 AI agent 通过 JSON 协议
+      操作同一份数据。
+
+   .. container:: expnote-hero__actions
+
+      .. button-ref:: start/quickstart
+         :ref-type: doc
+         :color: primary
+         :class: expnote-cta
+
+         快速上手
+
+      .. button-ref:: concepts/index
+         :ref-type: doc
+         :color: primary
+         :outline:
+         :class: expnote-cta
+
+         核心概念
+
+      .. container:: expnote-hero__lang
+
+         Read this page in `English <../index.html>`_
+
+expnote 能做什么
+----------------
+
+.. container:: expnote-section-lead
+
+   两层各自独立。实验登记本身就能单独用；科研与方法记录这一层在你需要时补上
+   完整的可追溯链路。
+
+.. figure:: ../_static/img/architecture.svg
+   :alt: expnote 的两层结构总览：独立的实验登记库，包含 workspace、MOC、run、doc 与 benchmark；可选的科研与方法记录层，包含 RUL、DSN、QST、FND、RSK 记录以及 PLAN 到 EXEC 到 EV 到 RES 到 FND 的闭环；一个进程同时提供 / 上的 Run Registry、/research/ 上的 Research UI 和 expnote --json 的 agent 协议。
+   :width: 100%
+
+   实验登记可以单独使用；科研层通过带类型的链接挂到它上面，同一个进程提供两个
+   Web 应用和一条 JSON 命令行。
 
 .. grid:: 1 2 3 3
    :gutter: 3
+   :class-container: expnote-capability-grid
 
-   .. grid-item-card:: 实验登记与 benchmark
+   .. grid-item-card:: :bdg-primary:`SQLite` 实验登记与 benchmark
       :link: concepts/run-registry
       :link-type: doc
       :shadow: none
@@ -24,7 +65,7 @@ expnote 中文文档
       数据画图；benchmark 以任务为行、算法为列，每个格子链接一次 run，空着的
       格子就是还没做的对照。
 
-   .. grid-item-card:: 方法记录与讨论
+   .. grid-item-card:: :bdg-primary:`记录` 方法记录与讨论
       :link: concepts/methodology-records
       :link-type: doc
       :shadow: none
@@ -34,7 +75,7 @@ expnote 中文文档
       存在 SQLite 中，批注发布时带上用户选择的处理方式，思维导图和 ``trace``
       由活链接现算生成。
 
-   .. grid-item-card:: 从计划到结论的科研闭环
+   .. grid-item-card:: :bdg-primary:`闸门` 从计划到结论的科研闭环
       :link: concepts/research-loop
       :link-type: doc
       :shadow: none
@@ -43,7 +84,7 @@ expnote 中文文档
       要检验什么；冻结会存下规则摘要的哈希；用户给证据打标签并审阅结论；只要
       产出的 Finding 还没落实，结题就会被拒绝。
 
-   .. grid-item-card:: 两个本地 Web UI
+   .. grid-item-card:: :bdg-primary:`本地` 两个本地 Web UI
       :link: guides/web-ui-runs
       :link-type: doc
       :shadow: none
@@ -52,7 +93,7 @@ expnote 中文文档
       记录。每个页面都是同一份数据的一个视图，科研一侧见
       :doc:`guides/web-ui-research`。
 
-   .. grid-item-card:: 人机协作协议
+   .. grid-item-card:: :bdg-primary:`JSON` 人机协作协议
       :link: guides/agent-protocol
       :link-type: doc
       :shadow: none
@@ -61,7 +102,7 @@ expnote 中文文档
       ``--agent <model>`` 写入，属于用户的动作必须带上用户本人的话（``--quote``、
       ``--choice``）。``methodology inbox`` 和 ``next --owner`` 说明双方各自欠什么。
 
-   .. grid-item-card:: 备份、迁移与可搬迁
+   .. grid-item-card:: :bdg-primary:`可搬迁` 备份、迁移与可搬迁
       :link: guides/backup-and-restore
       :link-type: doc
       :shadow: none
@@ -73,21 +114,43 @@ expnote 中文文档
 如何开始
 --------
 
-.. code-block:: bash
+.. container:: expnote-section-lead
 
-   git clone https://github.com/JaimeParker/expnote
-   cd expnote
-   python -m venv .venv && . .venv/bin/activate
-   python -m pip install -e ".[research]"
-   expnote demo init      # 内置的 TRPO → PPO 示例，数据全部是合成的
-   expnote web --demo     # / 是 run，/research/ 是科研
+   装好 expnote，生成内置示例，再打开两个 Web UI。示例里的所有数字都是合成的。
+
+.. tab-set::
+
+   .. tab-item:: 安装
+
+      .. code-block:: bash
+
+         git clone https://github.com/JaimeParker/expnote
+         cd expnote
+         python -m venv .venv && . .venv/bin/activate
+         python -m pip install -e ".[research]"
+
+   .. tab-item:: 运行示例
+
+      .. code-block:: bash
+
+         expnote demo init      # 内置的 TRPO → PPO 示例，数据全部是合成的
+         expnote web --demo     # / 是 run，/research/ 是科研
+
+   .. tab-item:: 预期输出
+
+      .. code-block:: text
+
+         sample ready: <data home>/expnote/demos/trpo-to-ppo
+         project: ppo  workspace: ppo-runs
+         next: expnote check --project ppo ; expnote web --demo
 
 按你手上的事情选一条路：
 
 .. grid:: 1 1 3 3
    :gutter: 3
+   :class-container: expnote-path-grid
 
-   .. grid-item-card:: 1. 记录训练与 benchmark
+   .. grid-item-card:: :bdg-info:`路径 1` 记录训练与 benchmark
       :link: tutorials/experiments
       :link-type: doc
       :shadow: none
@@ -96,7 +159,7 @@ expnote 中文文档
       看。实验登记本身完全独立：不需要 vault，也不需要科研项目。先读
       :doc:`start/install`，再走这篇教程。
 
-   .. grid-item-card:: 2. 跑完整的科研闭环
+   .. grid-item-card:: :bdg-info:`路径 2` 跑完整的科研闭环
       :link: start/quickstart
       :link-type: doc
       :shadow: none
@@ -105,7 +168,7 @@ expnote 中文文档
       还有三项在等你处理的方法记录库。``expnote demo init`` 加 ``expnote
       web --demo`` 大约一分钟，:doc:`tutorials/research` 带你走完整个闭环。
 
-   .. grid-item-card:: 3. 和 AI agent 协作
+   .. grid-item-card:: :bdg-info:`路径 3` 和 AI agent 协作
       :link: guides/agent-protocol
       :link-type: doc
       :shadow: none

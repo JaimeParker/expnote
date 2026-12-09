@@ -6,6 +6,14 @@ expnote keeps the *records* of an experiment in SQLite and the *notes* about it
 in Markdown. The split is deliberate: records need queries, links and
 constraints; notes need to be readable in any editor and editable by hand.
 
+```{figure} ../_static/img/three-stores.svg
+:alt: Three stores side by side — the run workspace SQLite store under workspaces/<name>/, the research state SQLite store under projects/<project>/ with annotations.sqlite, decisions.sqlite and revisions/, and the plain Markdown vault with plans/, evidence/ and results/ — all joined into one export bundle.
+:width: 100%
+
+Three stores, one rule: no SQLite file ever lives inside the vault, so the notes
+stay readable with no expnote installed.
+```
+
 ## What lives where
 
 | Fact | Store | Authoritative copy | Edited with |

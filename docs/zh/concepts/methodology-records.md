@@ -12,13 +12,13 @@
 
 | 种类 | 前缀 | 是什么 | 谁能改 |
 | --- | --- | --- | --- |
-| Ruling | `RUL-` | 项目级原则，分四组：subject、constraints、main-line、evaluation | agent 提议；只有用户批准某个文本，它才**生效** |
-| Decision | `DSN-` | 一个设计点：问题、选项、选中的选项、理由 | 用户回答；agent 可以按公开方法决定次要的点 |
-| Question | `QST-` | 还没解决的问题，由 Finding 来回答 | 谁都可以提出；用户放弃；由 Finding 回答，或转成 Decision |
-| Finding | `FND-` | 一句陈述、一个等级、至少一个来源 | agent 记录 |
-| Risk | `RSK-` | 已知风险及其后备方案 | agent |
-| 协作约定 | `WA-` | 这个项目怎么协作（“先跑双组对照，再扩到第三组”） | agent 提议，用户同意 |
-| 术语 | `TERM-` | 共同的定义 | agent 提议，用户同意 |
+| Ruling | {bdg-primary}`RUL-` | 项目级原则，分四组：subject、constraints、main-line、evaluation | agent 提议；只有用户批准某个文本，它才**生效** |
+| Decision | {bdg-primary}`DSN-` | 一个设计点：问题、选项、选中的选项、理由 | 用户回答；agent 可以按公开方法决定次要的点 |
+| Question | {bdg-info}`QST-` | 还没解决的问题，由 Finding 来回答 | 谁都可以提出；用户放弃；由 Finding 回答，或转成 Decision |
+| Finding | {bdg-success}`FND-` | 一句陈述、一个等级、至少一个来源 | agent 记录 |
+| Risk | {bdg-warning}`RSK-` | 已知风险及其后备方案 | agent |
+| 协作约定 | {bdg-secondary}`WA-` | 这个项目怎么协作（“先跑双组对照，再扩到第三组”） | agent 提议，用户同意 |
+| 术语 | {bdg-secondary}`TERM-` | 共同的定义 | agent 提议，用户同意 |
 
 来源和链接也算记录，因为它们是可以被引用、被审计的行；下面分别说。
 

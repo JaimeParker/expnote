@@ -1,0 +1,23 @@
+{# Breadcrumbs on every page except the two language homepages. #}
+{%- set expnote_is_home = pagename in ("index", "zh/index") -%}
+{%- if title and not expnote_is_home -%}
+<nav class="expnote-breadcrumbs d-print-none"
+     aria-label="{{ '面包屑导航' if sidebar_is_chinese else _('Breadcrumb') }}">
+  <ul class="bd-breadcrumbs">
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="{{ pathto(sidebar_home) }}" class="nav-link"
+         aria-label="{{ '首页' if sidebar_is_chinese else _('Home') }}">
+        <i class="fa-solid fa-house" aria-hidden="true"></i>
+      </a>
+    </li>
+    {%- for doc in parents %}
+    {% if doc.link %}
+    <li class="breadcrumb-item"><a href="{{ doc.link|e }}" class="nav-link">{{ doc.title }}</a></li>
+    {% else %}
+    <li class="breadcrumb-item">{{ doc.title }}</li>
+    {% endif %}
+    {%- endfor %}
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">{{ title }}</span></li>
+  </ul>
+</nav>
+{%- endif -%}

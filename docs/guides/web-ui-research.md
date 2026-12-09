@@ -61,6 +61,15 @@ its record page, never on the overview.
 
 This is where the user does the work only the user may do. Top to bottom:
 
+```{figure} ../_static/img/ui-methodology.svg
+:alt: Schematic of the methodology page: the queue of three items, rulings with RUL-0001 and RUL-0002 in force and RUL-0003 awaiting Approve or Reject, decisions with DSN-0002 waiting and DSN-0001 under review, the generated mind map, and the publish-annotations dialog.
+:width: 100%
+
+The methodology page in the sample project `ppo`: the queue, the rulings with
+one proposal waiting for you, the decision groups, the generated mind map and
+the publish dialog.
+```
+
 1. **Your queue** — the count and one row per item, each row linking to the
    record: a Ruling text waiting for approval, an open Decision that is the
    user's turn, a Decision under review. `没有等你做的事。` when it is empty.

@@ -1,18 +1,59 @@
 expnote
-========
+=========
 
-.. container:: expnote-home-intro
+.. container:: expnote-hero
 
-   One local-first toolkit for the loop behind an experiment: record runs and
-   benchmarks in SQLite, keep the methodology that decided them, and let your
-   agent work the same records through a JSON protocol.
+   .. raw:: html
 
-   `简体中文 <zh/index.html>`_
+      <p class="expnote-hero__eyebrow">Local-first research &amp; experiment toolkit</p>
+
+   .. container:: expnote-hero__lead
+
+      One local-first toolkit for the loop behind an experiment: record runs and
+      benchmarks in SQLite, keep the methodology that decided them, and let your
+      agent work the same records through a JSON protocol.
+
+   .. container:: expnote-hero__actions
+
+      .. button-ref:: start/quickstart
+         :ref-type: doc
+         :color: primary
+         :class: expnote-cta
+
+         Quickstart
+
+      .. button-ref:: concepts/index
+         :ref-type: doc
+         :color: primary
+         :outline:
+         :class: expnote-cta
+
+         Concepts
+
+      .. container:: expnote-hero__lang
+
+         Read this page in `简体中文 <zh/index.html>`_
+
+What expnote can do
+-------------------
+
+.. container:: expnote-section-lead
+
+   Two layers that stay independent. The experiment registry works on its own;
+   the research and methodology layer adds the paper trail when you want it.
+
+.. figure:: _static/img/architecture.svg
+   :alt: Two-layer expnote overview: a standalone experiment registry with workspace, MOC, runs, docs and benchmarks; an optional research and methodology layer with RUL, DSN, QST, FND and RSK records and the PLAN to EXEC to EV to RES to FND loop; one process serving the Run Registry at /, the Research UI at /research/ and the expnote --json agent protocol.
+   :width: 100%
+
+   The registry stands alone; the research layer links to it through typed
+   links, and one process serves both web apps plus the JSON command line.
 
 .. grid:: 1 2 3 3
    :gutter: 3
+   :class-container: expnote-capability-grid
 
-   .. grid-item-card:: Experiment registry and benchmarks
+   .. grid-item-card:: :bdg-primary:`SQLite` Experiment registry and benchmarks
       :link: concepts/run-registry
       :link-type: doc
       :shadow: none
@@ -23,7 +64,7 @@ expnote
       matrix keeps tasks as rows, algorithms as columns, and every cell linked
       to one run — including the cells still empty.
 
-   .. grid-item-card:: Methodology records and discussions
+   .. grid-item-card:: :bdg-primary:`Records` Methodology records and discussions
       :link: concepts/methodology-records
       :link-type: doc
       :shadow: none
@@ -34,7 +75,7 @@ expnote
       publish instruction, and the mind map and ``trace`` are generated from the
       live links.
 
-   .. grid-item-card:: Plan-to-finding research loop
+   .. grid-item-card:: :bdg-primary:`Gated` Plan-to-finding research loop
       :link: concepts/research-loop
       :link-type: doc
       :shadow: none
@@ -44,7 +85,7 @@ expnote
       user labels the evidence and reviews the readout; closing refuses while a
       produced Finding is unresolved.
 
-   .. grid-item-card:: Two local Web UIs
+   .. grid-item-card:: :bdg-primary:`Local` Two local Web UIs
       :link: guides/web-ui-runs
       :link-type: doc
       :shadow: none
@@ -53,7 +94,7 @@ expnote
       methodology at ``/research/``. Every page is a view over the same records —
       see :doc:`guides/web-ui-research` for the research side.
 
-   .. grid-item-card:: Human–agent protocol
+   .. grid-item-card:: :bdg-primary:`JSON` Human–agent protocol
       :link: guides/agent-protocol
       :link-type: doc
       :shadow: none
@@ -63,7 +104,7 @@ expnote
       (``--quote``, ``--choice``). ``methodology inbox`` and ``next --owner`` say what
       each side owes the other.
 
-   .. grid-item-card:: Backup, migration and portability
+   .. grid-item-card:: :bdg-primary:`Portable` Backup, migration and portability
       :link: guides/backup-and-restore
       :link-type: doc
       :shadow: none
@@ -75,21 +116,44 @@ expnote
 How to start
 ------------
 
-.. code-block:: bash
+.. container:: expnote-section-lead
 
-   git clone https://github.com/JaimeParker/expnote
-   cd expnote
-   python -m venv .venv && . .venv/bin/activate
-   python -m pip install -e ".[research]"
-   expnote demo init      # the built-in TRPO → PPO sample, all data synthetic
-   expnote web --demo     # runs at /, research at /research/
+   Install expnote, materialize the built-in sample, and open both web apps. Every
+   number in the sample is synthetic.
+
+.. tab-set::
+
+   .. tab-item:: Install
+
+      .. code-block:: bash
+
+         git clone https://github.com/JaimeParker/expnote
+         cd expnote
+         python -m venv .venv && . .venv/bin/activate
+         python -m pip install -e ".[research]"
+
+   .. tab-item:: Run the sample
+
+      .. code-block:: bash
+
+         expnote demo init      # the built-in TRPO → PPO sample, all data synthetic
+         expnote web --demo     # runs at /, research at /research/
+
+   .. tab-item:: Expected output
+
+      .. code-block:: text
+
+         sample ready: <data home>/expnote/demos/trpo-to-ppo
+         project: ppo  workspace: ppo-runs
+         next: expnote check --project ppo ; expnote web --demo
 
 Pick the path that matches what you are doing:
 
 .. grid:: 1 1 3 3
    :gutter: 3
+   :class-container: expnote-path-grid
 
-   .. grid-item-card:: 1. Track runs and benchmarks
+   .. grid-item-card:: :bdg-info:`Path 1` Track runs and benchmarks
       :link: tutorials/experiments
       :link-type: doc
       :shadow: none
@@ -98,7 +162,7 @@ Pick the path that matches what you are doing:
       the result. The run registry needs nothing else: no vault, no research
       project. Start with :doc:`start/install`, then this tutorial.
 
-   .. grid-item-card:: 2. Run the full research loop
+   .. grid-item-card:: :bdg-info:`Path 2` Run the full research loop
       :link: start/quickstart
       :link-type: doc
       :shadow: none
@@ -108,7 +172,7 @@ Pick the path that matches what you are doing:
       and ``expnote web --demo`` take about a minute; :doc:`tutorials/research`
       walks the whole loop.
 
-   .. grid-item-card:: 3. Collaborate with an agent
+   .. grid-item-card:: :bdg-info:`Path 3` Collaborate with an agent
       :link: guides/agent-protocol
       :link-type: doc
       :shadow: none

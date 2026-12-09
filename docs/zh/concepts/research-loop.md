@@ -5,6 +5,14 @@
 一份科研计划就是一次“预注册”：在数据出现**之前**说清楚将测什么、结果怎么读、
 什么算失败。expnote 把这个闭环显式化，并且不允许跳过其中的闸门。
 
+```{figure} /_static/img/plan-loop.svg
+:alt: 从计划到结论的闭环：方法记录、“检验什么”闸门、PLAN 由 draft 到 approved 到 running、EXEC 冻结、run 与证据、RES、Finding，以及回到方法记录的结题闸门。
+:width: 100%
+
+闭环与它的两道闸门：计划在审批前必须说明它检验什么；只要计划产出的 Finding
+还没落实，结题就会被拒绝。
+```
+
 ```text
 PLAN ──► EXEC（冻结规则）──► EV（打标签）──► RES（审阅）──► Finding ──► 结题
   ▲                                                          │

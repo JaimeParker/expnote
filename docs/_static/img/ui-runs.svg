@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" role="img" font-family="Lato, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+  <title>Schematic of the expnote Run Registry web page: the MOC overview, the run table, the benchmark matrix with one empty algorithm column, and the analysis document chart card</title>
+
+  <rect x="0.5" y="0.5" width="899" height="559" rx="14" fill="#f4f6f9" stroke="#e1e7ed"/>
+
+  <!-- ================= browser chrome ================= -->
+  <rect x="20" y="18" width="860" height="40" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <circle cx="42" cy="38" r="4.5" fill="#e3e8ee"/>
+  <circle cx="58" cy="38" r="4.5" fill="#e3e8ee"/>
+  <circle cx="74" cy="38" r="4.5" fill="#e3e8ee"/>
+  <rect x="96" y="26" width="300" height="24" rx="12" fill="#f1f4f7" stroke="#e1e7ed"/>
+  <text x="112" y="43" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#5b6b7a">http://127.0.0.1:8765/#/</text>
+  <text x="856" y="43" text-anchor="end" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#0e6b66">RUN REGISTRY &#183; ppo-runs</text>
+
+  <!-- ================= sidebar ================= -->
+  <rect x="20" y="68" width="168" height="474" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="38" y="92" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">WORKSPACE</text>
+  <rect x="32" y="102" width="144" height="26" rx="7" fill="#e6f2f1"/>
+  <text x="44" y="119" font-size="12" font-weight="700" fill="#0e6b66">MOC overview</text>
+  <text x="44" y="147" font-size="12" fill="#5b6b7a">All runs</text>
+  <text x="44" y="171" font-size="12" fill="#5b6b7a">All docs</text>
+  <text x="44" y="195" font-size="12" fill="#5b6b7a">All benchmarks</text>
+  <text x="38" y="228" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">SQL MOCS</text>
+  <rect x="32" y="238" width="144" height="40" rx="7" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="44" y="256" font-size="12" font-weight="700" fill="#2c3a47">default</text>
+  <text x="44" y="271" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#64727f">moc: default</text>
+  <text x="38" y="310" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">TOPICS</text>
+  <text x="44" y="332" font-size="12" fill="#5b6b7a">Two-arm baseline</text>
+  <rect x="32" y="498" width="144" height="28" rx="7" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="44" y="516" font-size="11" fill="#5b6b7a">SQLite &#183; no Markdown</text>
+
+  <!-- ================= main : MOC overview ================= -->
+  <rect x="200" y="68" width="680" height="140" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="220" y="94" font-size="15" font-weight="700" fill="#16202a">MOC overview</text>
+  <text x="860" y="93" text-anchor="end" font-size="11" fill="#64727f">what is in this workspace</text>
+
+  <g>
+    <rect x="220" y="108" width="150" height="82" rx="9" fill="#f7f9fb" stroke="#e1e7ed"/>
+    <text x="236" y="128" font-size="10" font-weight="700" letter-spacing="0.8" fill="#64727f">RUNS</text>
+    <text x="236" y="158" font-size="24" font-weight="700" fill="#16202a">4</text>
+    <text x="236" y="178" font-size="11" fill="#5b6b7a">2 arms &#183; 2 seeds</text>
+
+    <rect x="386" y="108" width="150" height="82" rx="9" fill="#f7f9fb" stroke="#e1e7ed"/>
+    <text x="402" y="128" font-size="10" font-weight="700" letter-spacing="0.8" fill="#64727f">BENCHMARKS</text>
+    <text x="402" y="158" font-size="24" font-weight="700" fill="#16202a">1</text>
+    <text x="402" y="178" font-size="11" fill="#5b6b7a">trpo-vs-ppo</text>
+
+    <rect x="552" y="108" width="150" height="82" rx="9" fill="#f7f9fb" stroke="#e1e7ed"/>
+    <text x="568" y="128" font-size="10" font-weight="700" letter-spacing="0.8" fill="#64727f">DOCS</text>
+    <text x="568" y="158" font-size="24" font-weight="700" fill="#16202a">1</text>
+    <text x="568" y="178" font-size="11" fill="#5b6b7a">t2p-analysis</text>
+
+    <rect x="718" y="108" width="142" height="82" rx="9" fill="#e6f2f1" stroke="#bfdcd9"/>
+    <text x="734" y="128" font-size="10" font-weight="700" letter-spacing="0.8" fill="#0e6b66">NEW RUNS / WEEK</text>
+    <rect x="734" y="164" width="14" height="16" rx="3" fill="#0e6b66"/>
+    <rect x="756" y="152" width="14" height="28" rx="3" fill="#0e6b66"/>
+    <rect x="778" y="140" width="14" height="40" rx="3" fill="#0e6b66"/>
+    <rect x="800" y="158" width="14" height="22" rx="3" fill="#8fc4bf"/>
+  </g>
+
+  <!-- ================= main : run table ================= -->
+  <rect x="200" y="220" width="680" height="128" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="220" y="246" font-size="15" font-weight="700" fill="#16202a">All runs</text>
+  <rect x="700" y="230" width="160" height="24" rx="12" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <text x="716" y="246" font-size="11" fill="#64727f">search &#183; status filter</text>
+
+  <line x1="220" y1="262" x2="860" y2="262" stroke="#e6ebf0"/>
+  <g font-size="10" font-weight="700" letter-spacing="0.8" fill="#64727f">
+    <text x="220" y="279">RUN</text>
+    <text x="372" y="279">STATUS</text>
+    <text x="470" y="279">PURPOSE</text>
+    <text x="640" y="279">RELATION</text>
+    <text x="764" y="279">RESULT</text>
+  </g>
+  <line x1="220" y1="287" x2="860" y2="287" stroke="#e6ebf0"/>
+
+  <g font-size="12" fill="#2c3a47">
+    <text x="220" y="307" font-family="SFMono-Regular, Menlo, Consolas, monospace" fill="#0e6b66">t2p-trpo-s1</text>
+    <rect x="372" y="295" width="66" height="18" rx="9" fill="#e6f2f1"/>
+    <text x="405" y="308" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0e6b66">finished</text>
+    <text x="470" y="307">TRPO baseline</text>
+    <text x="640" y="307" fill="#5b6b7a">arm of [[t2p-ppo-s1]]</text>
+    <text x="764" y="307" fill="#5b6b7a">mean return</text>
+
+    <text x="220" y="331" font-family="SFMono-Regular, Menlo, Consolas, monospace" fill="#0e6b66">t2p-ppo-s1</text>
+    <rect x="372" y="319" width="66" height="18" rx="9" fill="#e6f2f1"/>
+    <text x="405" y="332" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0e6b66">finished</text>
+    <text x="470" y="331">PPO-clip arm</text>
+    <text x="640" y="331" fill="#5b6b7a">arm of [[t2p-trpo-s1]]</text>
+    <text x="764" y="331" fill="#5b6b7a">mean return</text>
+  </g>
+
+  <!-- ================= main : benchmark matrix ================= -->
+  <rect x="200" y="360" width="410" height="182" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="220" y="386" font-size="15" font-weight="700" fill="#16202a">Benchmark</text>
+  <text x="300" y="386" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#64727f">trpo-vs-ppo</text>
+
+  <rect x="220" y="400" width="370" height="26" rx="6" fill="#f7f9fb"/>
+  <g font-size="10" font-weight="700" letter-spacing="0.6" fill="#64727f">
+    <text x="232" y="417">TASK</text>
+    <text x="344" y="417">TRPO</text>
+    <text x="434" y="417">PPO-CLIP</text>
+    <text x="536" y="417">ADAPTIVE-KL</text>
+  </g>
+
+  <g font-size="12" fill="#2c3a47">
+    <rect x="220" y="432" width="370" height="44" rx="6" fill="#ffffff" stroke="#e6ebf0"/>
+    <text x="232" y="459">Toy locomotion</text>
+    <rect x="334" y="441" width="88" height="26" rx="6" fill="#e6f2f1" stroke="#bfdcd9"/>
+    <text x="378" y="458" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#0e6b66">t2p-trpo-s1</text>
+    <rect x="428" y="441" width="88" height="26" rx="6" fill="#e6f2f1" stroke="#bfdcd9"/>
+    <text x="472" y="458" text-anchor="middle" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#0e6b66">t2p-ppo-s1</text>
+    <rect x="522" y="441" width="58" height="26" rx="6" fill="#f7f9fb" stroke="#d7dfe6" stroke-dasharray="4 3"/>
+    <text x="551" y="458" text-anchor="middle" font-size="13" fill="#64727f">&#8212;</text>
+  </g>
+  <text x="220" y="502" font-size="11.5" fill="#5b6b7a">A cell holds the linked run, or an em dash when the</text>
+  <text x="220" y="520" font-size="11.5" fill="#5b6b7a">comparison has not been run yet.</text>
+
+  <!-- ================= main : analysis document chart ================= -->
+  <rect x="622" y="360" width="258" height="182" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
+  <text x="642" y="386" font-size="15" font-weight="700" fill="#16202a">t2p-analysis</text>
+  <text x="860" y="385" text-anchor="end" font-size="10.5" fill="#64727f">doc</text>
+
+  <rect x="642" y="400" width="218" height="104" rx="8" fill="#f7f9fb" stroke="#e1e7ed"/>
+  <g stroke="#e6ebf0" stroke-width="1">
+    <line x1="654" y1="424" x2="848" y2="424"/>
+    <line x1="654" y1="448" x2="848" y2="448"/>
+    <line x1="654" y1="472" x2="848" y2="472"/>
+  </g>
+  <path d="M 654 486 C 700 482, 720 460, 760 444 S 820 428, 848 422" fill="none" stroke="#0e6b66" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M 654 490 C 700 488, 726 476, 764 466 S 824 456, 848 450" fill="none" stroke="#8a9aa8" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5 4"/>
+
+  <circle cx="662" cy="522" r="4" fill="#0e6b66"/>
+  <text x="672" y="526" font-size="10.5" fill="#5b6b7a">PPO-clip</text>
+  <circle cx="742" cy="522" r="4" fill="#64727f"/>
+  <text x="752" y="526" font-size="10.5" fill="#5b6b7a">TRPO</text>
+  <text x="860" y="526" text-anchor="end" font-size="10.5" fill="#64727f">synthetic data</text>
+</svg>
