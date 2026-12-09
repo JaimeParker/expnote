@@ -14,20 +14,92 @@ Training frameworks and metric trackers can integrate through adapters.
   [Research vault guide](docs/research-vault.md)
 - **Maintainers:** [Build and publish the docs](docs/README.md)
 
-## Methodology discussions
+## Methodology: records, documents and plan gates
 
-Use `expnote discuss topic new` before Plan. A topic contains terminal or documents
-rounds, with at most one summary per round; none is required. Agents run
-`discuss read --json`, `discuss publish`, `discuss respond`, then
-`discuss ack --upto CURSOR --apply` for processed feedback. Sub-agents never ack.
-Record terminal user words with `discuss relay`; use `discuss find`, `discuss show`
-and `discuss rulings` to inspect prior answers and current rulings.
-The Research **Discussions** Topic UI includes a Confirm Queue, Current Rulings,
-Carried-Forward Open Feedback, a Rounds Timeline and a Find Box.
-`discuss import` applies a validated folder atomically; `discuss export --topic`
-preserves file names for round trips. `_expnote/FEEDBACK.md` exports readable
-feedback. Run `expnote guide research` for recipes and see the
-[Research tutorial](docs/tutorials/research.rst).
+`expnote methodology` is the command group for a project's research methodology;
+`expnote discuss` is the same group under the old name, so every
+`expnote discuss ...` line still runs. The methodology lives in SQLite as linked
+records: Rulings (`RUL-`, the few project-wide principles in four sets), Decisions
+(`DSN-`, one design point: question, options, chosen option, reasons), Questions
+(`QST-`), Findings (`FND-`, a statement, a grade and at least one source), Risks
+(`RSK-`, with a fallback), working agreements and glossary terms, joined by typed
+links (`supports`, `contradicts`, `tests`, `produced`, `supersedes`,
+`depends-on`, `raised-in`).
+
+**Authorship is explicit.** Agent acts name the agent (`--agent <model>` or
+`EXPNOTE_ACTOR=agent:<model>`); the user's acts (answering a Decision, approving
+or rejecting a Ruling text, agreeing an agreement or a term, dropping a Question,
+closing a round) take the user's own words verbatim (`--quote`, `--choice`,
+`--choice-file`) and are refused without them. Agents only propose Rulings,
+agreements and terms; nothing is in force until the user approves that exact
+text. An act settles at once: there is no confirmation queue. Every write
+previews by default (exit 4) and needs `--apply`.
+
+```bash
+expnote methodology inbox --json     # what waits at the start of a turn
+expnote methodology status --json    # adoption details and counts
+expnote methodology map              # mind map generated from the live links
+expnote methodology trace DSN-0001   # words, sources, Findings, plans, dependents
+expnote methodology check            # structure and source checks, exit 1 on FAIL
+```
+
+**Adoption.** A project keeps the old discussion model until `expnote methodology
+adopt` (the user's act, on their words) archives the old rulings, `DQ-` decisions,
+topic maps, roadmap and main decisions as read-only and turns the old write
+commands, `respond` keys and page endpoints into refusals. Schema migration to
+v14 is automatic and separate from adoption: the first `methodology` command
+(not `check`) that opens an older store migrates it in place and leaves an
+`annotations.sqlite.vN.bak` beside it. `methodology load FILE.yaml` loads a
+batch of records after adoption.
+
+**Documents.** A document's text, every version of it, is kept in SQLite:
+`methodology doc new --from FILE --kind --slug --title` stores a new document and
+`methodology doc publish DOC --from FILE` a new version. Publishing writes no file
+anywhere; `methodology doc export DOC` is the one command that writes a document
+file, and `doc import-comments` reads the user's `by user:` comments from one. A
+file changed on disk does not become a version or a feedback item. Topic folders,
+and an optional external `methodology root`, hold exported files only. These are
+the methodology documents; the workspace `expnote doc` commands below are a
+separate store.
+
+**Plan loop.** Before a plan may be approved, record what it tests, or that the
+user asked for it: `methodology plan link PLAN --tests DSN-0001 --prediction
+"..." --agent MODEL --apply`, or `methodology plan request PLAN --quote "<the
+user's request>" --agent MODEL --apply`. Without that record `expnote plan
+submit` and `plan advance --to approved` fail with `LOOP.PLAN_UNLINKED`. When a
+result analysis is confirmed (`expnote res review --verdict pass`), expnote
+writes review marks on the tested records and moves them under review;
+`methodology review --sync --apply` repairs missing marks.
+`methodology finding add --plan PLAN --source '<json>'` records what the plan
+found, citing its result or a linked analysis, and every produced Finding must be
+linked to the method or marked `finding no-consequence` before `plan close` /
+`plan advance --to closed` passes; `--force` does not skip that gate. Plans that
+existed at the v14 migration stay exempt.
+
+**Web UI.** One methodology page per project at `#/p/<project>/methodology`:
+Rulings with their pending texts, Decisions waiting on the user and under review,
+open Questions, Risks, the generated mind map and the topics, with working
+agreements, glossary and the archive in the folded footer. Record pages are
+`#/p/<project>/m/<id>`, for old ids too. Publishing a document's annotations opens
+a dialog of options (`methodology batch-actions`: rewrite, research, free,
+record-only); the option the user picks, with their words, is the instruction the
+agent delivers.
+
+**Export.** `methodology export-dir --set DIR --apply` chooses a directory outside
+the vault. `methodology export --apply` writes the complete bundle there —
+`MANIFEST.json` with counts and checksums, `METHODOLOGY.md`, the records, every
+topic's documents and annotations, and the archive — after each round close and on
+demand, and `methodology restore-export DIR --apply` verifies it and restores it
+into an empty store. `export-store` / `restore-store` remain a partial JSONL
+backup of the old tables (`STORE_RESTORE_PARTIAL`), and `restore-store --replace`
+refuses once methodology records exist. On an adopted project the generated
+record files (`ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` and
+`main-decisions.jsonl`) keep their adoption content, while `FEEDBACK.md`,
+`GLOSSARY.md` and `DIAGRAMS.md` keep being written.
+
+Agents follow [docs/guides/discussion-agent-guide.md](docs/guides/discussion-agent-guide.md)
+for the command surface; the [research vault guide](docs/research-vault.md) puts
+this beside plans, evidence and results.
 
 ## Install for development
 

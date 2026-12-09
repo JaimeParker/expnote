@@ -38,6 +38,7 @@ expnote
 
    research-vault
    agent-quickstart
+   guides/discussion-agent-guide
    templates/training-record-example
 
 .. toctree::

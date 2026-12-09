@@ -403,6 +403,14 @@ expnote decision set DEMO-DEC-0001 --status confirmed \
 expnote plan advance PLAN-001 --to approved --decision DEMO-DEC-0001 --no-quiet --apply
 ```
 
+On a project that records methodology (section "Methodology records before
+Plan"), approval also needs a methodology plan record first: `expnote methodology
+plan link PLAN-001 --tests DSN-0001 --prediction "..." --agent MODEL --apply`,
+or `methodology plan request PLAN-001 --quote "<the user's request>" --agent
+MODEL --apply` when the user asked for the plan. Without one, `plan advance --to
+approved` fails with `LOOP.PLAN_UNLINKED` (exit 5); plans that existed at the
+schema-14 migration stay exempt.
+
 If the user already said yes in chat, record it in one step with
 `decision new ... --status confirmed --authorization "<words>"`. Otherwise leave the
 decision `proposed`; it shows up under *Waiting on you* in the GUI, where the user
@@ -691,6 +699,14 @@ expnote plan advance PLAN-001 --to closed --decision DEMO-DEC-0003 --apply
 expnote check
 ```
 
+The methodology close gate applies as well: a plan with a `tests` link needs at
+least one Finding from its result analysis (`methodology finding add --plan`),
+and every produced Finding must be linked to the method or marked `finding
+no-consequence`, before `plan close` or `plan advance --to closed` passes
+(`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`; `--force` does not skip this
+gate). A user-requested plan without tests may close without a Finding and only
+gets the WARN reminder `LOOP.USER_PLAN_REMINDER`.
+
 **The user's shortcut.** To drop or close a plan on the user's word in one step,
 `plan close` records a confirmed decision and closes it; `--force` closes from any
 open status and skips the gates (`check` keeps a WARN so a forced close stays
@@ -831,12 +847,17 @@ links to Engineering decisions. Exact decision IDs open their original records.
 Use `decision list --scope engineering` or
 `plan bundle PLAN-001 --decision-scope engineering` for execution context.
 
-Every decision has a domain. Rulings recorded through `expnote discuss` are
-`methodology`; everything else is `execution`. The project pages, `decision list`,
-plan bundles, TODOs and decision-note checks show execution decisions only; the
-discussion pages show methodology rulings, grouped into main decisions
-(`expnote discuss main ...`). A methodology ruling's own link still opens it,
-labelled as a ruling with a link back to its topic. Numbers stay one sequence.
+Every decision has a domain. Rulings recorded through the old discussion model
+are `methodology`; everything else is `execution`. The project pages, `decision
+list`, plan bundles, TODOs and decision-note checks show execution decisions
+only. The methodology page shows the project's methodology Rulings, which the
+new model keeps as `RUL-` records (section "Methodology records before Plan");
+until a project is adopted by `methodology adopt`, `main ...` groups those old
+rulings under a short statement, and after it they are read-only archive (the
+`main ...` write commands answer `RETIRED_COMMAND`). A methodology ruling's own
+link still opens it,
+labelled as a ruling with a link back to its topic, and its old id opens the
+archive record on the methodology page. Numbers stay one sequence.
 
 An existing project with a combined SQLite store can preview
 `decision migrate-scopes --from-file manifest.json` and apply the same manifest
@@ -953,7 +974,8 @@ Paste into your project's `AGENTS.md` / `CLAUDE.md`:
   the user (or let them click in `expnote web`).
 - Cite runs by id in the `runs:` frontmatter of evidence pages; cite decisions as
   `[[<PREFIX>-0001]]`.
-- Before finishing: `expnote check` must end `FAIL 0`.
+- Before finishing: `expnote check` must end `FAIL 0`; on a project that records
+  methodology, `methodology check` must exit 0 too.
 ```
 
 ## 8. Sync, backup and migration
@@ -978,6 +1000,39 @@ workspaces cannot, and `workspace pack` / `unpack` moves them between machines (
 the main README). The registry file `~/.config/expnote/projects.toml` is small;
 `expnote project rebind` repoints a project when the vault path or mount changes.
 
+**Methodology store and backup.** Beside the decision store sits the methodology
+store (`annotations.sqlite`): the methodology records, the document texts and the
+topic annotations. `methodology export-store` / `restore-store` only cover the old
+discussion tables, so the complete backup is the export bundle:
+`methodology export-dir --set DIR --apply` once (a directory outside the vault)
+and then `methodology export --apply`, written after every round close too. It
+carries `MANIFEST.json` with counts and checksums, `METHODOLOGY.md`, every record,
+topic document and annotation, and the archive; `methodology restore-export DIR`
+verifies it and restores it into an empty store. The JSONL form is partial by
+design: it carries no methodology records, user words, batch instructions, plan
+links or document texts, `restore-store` warns `STORE_RESTORE_PARTIAL`, and
+`restore-store --replace` is refused (`RESTORE_NEEDS_BUNDLE`, exit 5) once
+methodology records exist. `methodology adopt` takes its own backup first
+(`<state dir>/backups/adopt-<UTC>/` with both stores, revisions, the audit file
+and a manifest of hashes and row counts).
+
+**Store schema and rollback.** The discussion (methodology) store schema is v14.
+The first `methodology` (or `discuss`) command that opens an older store migrates
+it in place, under the project write lock: it writes the store, an
+`annotations.sqlite.v12.bak` and/or `annotations.sqlite.v13.bak` beside it (one
+per step, never overwritten), warns `STORE_MIGRATED` once per step and rewrites
+the store backup (`ops/annotations.jsonl` in the project, or
+`<discussions root>/_expnote/annotations.jsonl` with an external root). It never
+writes the decision store or the vault. There is no restore-backup command: to go
+back to older code, stop every expnote process and the web server on the project,
+move `annotations.sqlite` with its `-wal`/`-shm` aside, copy the `.vN.bak` back
+over it (`.v13.bak` undoes the last step, `.v12.bak` the first) and run `expnote
+discuss export-store --apply --force` with the old code. Page acts, plan links and
+review marks written after the backup are lost; the decision store, the vault and
+the audit file keep the newer changes, and document versions published after the
+document-text change need `methodology doc write-revisions --apply` before old
+code can read them.
+
 **Migrating an existing vault.** `expnote migrate` is a one-shot pipeline (backup,
 profile, plan, apply steps 1 to 10, verify, cleanup; every step is a dry-run until
 `--apply`) that was written for one particular vault and contains its assumptions:
@@ -1001,11 +1056,16 @@ for it, which lists no options. `doctor` lists `OK` for
 every hygiene check and `INFO` for the rest. Open `expnote web` and go to
 `/research/#/p/demo`: the Overview shows plans and their decisions on a
 timeline, what waits on you, the agent queue, recent runs and the latest decisions;
-the other tabs include Discussions, Decisions, Evidence, TODOs, Search and Health.
-The GUI supports discussion review, approving or rejecting a decision, closing a
-plan, adopting a draft as a plan, and saving
-evidence labels, adding, ticking or dropping a TODO, and closing a deviation.
-Everything else is read-only,
+the other tabs include Methodology, Decisions, Evidence, TODOs, Search and
+Health.
+The GUI approves or rejects a research decision on the Decisions page (the
+`execution` decision of a plan), closes a plan, adopts a draft as a plan, and
+saves evidence labels, adds, ticks or drops a TODO, and closes a deviation.
+Methodology is a separate page (`#/p/<project>/methodology`): there the user
+answers Decisions, approves or rejects a Ruling's pending text, agrees or retires
+working agreements and glossary terms, drops Questions and closes rounds, and a
+record page (`#/p/<project>/m/<id>`) shows one record, old ids included, with its
+words, sources and links. Everything else is read-only,
 so the vault stays yours.
 
 ## Split storage for a local Research project
@@ -1072,47 +1132,102 @@ and `res publish ID --from-file CANDIDATE` for a RES. Apply with `--apply --json
 An edited source produces a proposal and its current source checksum. Pass
 `--expected-sha256 SHA` with the merged Markdown to check for concurrent edits.
 
-## Methodology discussions before Plan
+## Methodology records before Plan
 
-Follow Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.
-Use `expnote discuss topic new YYYYMMDD_<slug> --title TITLE --apply` (the id
-carries a real date, e.g. `20261207_warmup-method`), then inspect with
-`topic list` / `topic show TOPIC`. The hierarchy is Topic → Round (terminal |
-documents) → Document: at most one summary per round; none is required.
-`round open --mode documents --apply` and `round close --apply` are optional
-explicit controls; publish/respond/relay can open a round implicitly.
+Follow Methodology → Decision → Plan → Exec → Evidence → Result. `expnote
+methodology` is the command group; `expnote discuss` is the same group under the
+old name, so every `expnote discuss ...` line still runs. Writes preview with
+exit 4 until `--apply`. The agent-facing command surface is
+[`guides/discussion-agent-guide.md`](guides/discussion-agent-guide.md).
 
-The documents loop is `discuss read --json` → `discuss publish <paths...> --apply`
-→ `discuss respond response.yaml --apply` → `discuss ack --upto CURSOR --apply`.
-Use the returned cursor and acknowledge only processed feedback; replies in
-`respond` are acknowledged together. Sub-agents use read and never ack.
-For a terminal round, read, optionally find, then `discuss respond - --apply`
-with YAML `round: {mode: terminal, close: true}` and `ack: upto`.
-Record user words verbatim through `discuss relay --quote 'USER_WORDS' --apply`
-or `respond.relayed`. Agents cannot settle/dismiss without a user-origin `basis`;
-rulings without basis remain proposed. Never invent user authorization.
+The store keeps the methodology as linked records: Rulings (`RUL-`, the few
+project-wide principles in four sets), Decisions (`DSN-`, one design point each),
+Questions (`QST-`), Findings (`FND-`, a statement, a grade and at least one
+source), Risks (`RSK-`, with a fallback), and working agreements (`WA-`) and
+glossary terms, joined by typed links. Read them with `methodology status`,
+`decisions`, `questions`, `risks`, `agreements`, `glossary list`, `ruling list`,
+`show <id> --record`, `trace <DSN>` and `map` (the mind map generated from the
+live links); `methodology check` reports the structure and source findings and
+exits 1 on a FAIL, and `methodology inbox` lists what waits at the start of an
+agent turn.
 
-Documents are kept in the discussion store, not in files: write the text (with
-an author block) to a scratch file, then `methodology doc new ... --from FILE
---apply` for a new document or `methodology doc publish DOC-ID --from FILE
---apply` for a new version. Publishing writes no file; `methodology doc export`
-writes one, and `methodology doc import-comments` reads the user's `by user:`
-comments from one. A file changed on disk is not read otherwise.
-Use `discuss find TERMS`, `discuss rulings`, and `discuss show DOC-ID --version 1
+**Authorship.** Agent writes name the agent (`--agent <model>` or
+`EXPNOTE_ACTOR=agent:<model>`). The user's acts — answering a Decision, approving
+or rejecting a Ruling text, agreeing an agreement or a term, dropping a Question,
+closing a round, `adopt` — take the user's own words verbatim (`--quote`,
+`--choice`, `--choice-file`) and are refused without them (`USER_WORDS_REQUIRED`,
+exit 7). Agents propose Rulings, agreements and terms; the user's approval of
+that exact text is what puts them in force. An act settles at once: there is no
+confirmation queue and nothing waits for a later "confirm". Never invent user
+authorization. `methodology promote` (copying a closed round into the vault) is
+the user's act only.
+
+**Topics and rounds.** Topical discussion still lives in topics and rounds:
+
+```bash
+expnote methodology topic new 20261207_warmup-method --title "Warmup methodology" --apply
+expnote methodology topic list
+expnote methodology round open --mode documents --note "waves" --apply
+expnote methodology round close --quote "<the user's words>" --agent MODEL --apply
+```
+
+The id carries a real date (`YYYYMMDD_<slug>`, e.g. `20261207_warmup-method`).
+The hierarchy is Topic → Round (terminal | documents) → Document: at most one
+summary per round, none required; `publish`/`respond` open a round implicitly,
+and `round open` / `round close` are explicit controls. A round closes only on
+the user's words (`--quote`, or `--choice`/`--choice-file`); the close writes the
+export bundle when a directory is set. Topic folders sit under the project
+(`discussions/<topic>/`) unless the project sets an external root:
+`methodology root --set DIR [--move] --apply` (or `--clear --move --apply`).
+
+Documents are kept in the store, not in files: write the text (with an author
+block) to a scratch file, then `methodology doc new ... --from FILE --apply` for
+a new document or `methodology doc publish DOC-ID --from FILE --apply` for a new
+version. Publishing writes no file; `methodology doc export` writes one, and
+`methodology doc import-comments` reads the user's `by user:` comments from one. A
+file changed on disk is not read as feedback otherwise: `read` and `turn check`
+only warn `DISCUSS_EXTERNAL_EDIT`.
+Use `methodology find TERMS` and `methodology doc show DOC-ID --version 1
 --lines 1:20` to inspect prior answers and immutable source lines.
 
-The Topic Web UI includes Confirm Queue (confirm/correct relayed words and rulings),
-Current Rulings, Carried-Forward Open Feedback, Rounds Timeline and Find Box.
-Document annotations use draft → batch publish; unresolved feedback stays visible
-across documents and versions with its original anchor.
+**The page.** The methodology page (`#/p/<project>/methodology`) is where the
+user acts: Rulings with their pending texts (approve or reject), Decisions
+waiting on them and under review, open Questions, Risks, the generated mind map
+and the topics, with working agreements, glossary and the archive of old
+rulings, `DQ-` decisions and maps in the folded footer. Record pages
+(`#/p/<project>/m/<id>`) show one record or old id with its words, sources, links
+and plans. Publishing a document's annotations opens a dialog of options
+(`methodology batch-actions`: rewrite, research, free, record-only); the chosen
+option and the user's words are the instruction the agent delivers. The old
+Confirm Queue, Current Rulings, Carried-Forward feedback, approval comments and
+handled marks are gone.
 
-`discuss import ./folder --topic TOPIC` previews a validated, atomic import;
-add `--apply` to commit. It preserves file names and bytes and imports `by user:`
-passages. Use `--map mapping.yaml` for explicit assignments. Export with
-`discuss export --topic TOPIC --dest ./export --include-annotations
---include-revisions --apply` for a round trip with optional feedback and snapshots.
-Generated `_expnote/FEEDBACK.md` contains verbatim feedback and threads;
-`_expnote/` is excluded from document import. Back up `annotations.sqlite` and
-`ops/annotations.jsonl` using `discuss export-store` / `discuss restore-store`.
-Writes preview with exit 4 until `--apply`. See `expnote guide research --json`
-and the [Research tutorial](tutorials/research.rst) for response YAML and recipes.
+**Adoption.** A project keeps the old model until `methodology adopt` (the user's
+act, on their words) archives the old rulings, the `DQ-` decisions, the main
+decisions, the topic maps and the roadmap as read-only. After it the old write
+commands (`relay`, `ack`, `main ...`, `roadmap apply`, `ruling add`, `ruling
+supersede`, `ruling reword`, `review ...`, `decision add|rule`, answers to a
+`DQ-` id) answer `RETIRED_COMMAND`, the old read commands read the archive with
+`"archived": true`, and an old id such as `DQ-0025` or `PRJ-DEC-0103` opens its
+archive record with `methodology show`. The generated record files (`ROADMAP.md`,
+`CONSENSUS.md`, `DECISIONS.md`, `main-decisions.jsonl`) keep the content they had
+at adoption and are no longer regenerated; the new records go to the export
+bundle. `methodology load FILE.yaml` loads a batch of records after adoption.
+
+**Import, export and backup.** `methodology import ./folder --topic TOPIC`
+previews a validated, atomic import; add `--apply` to commit. It preserves file
+names and bytes and imports `by user:` passages; `--map mapping.yaml` assigns
+explicitly. Export one round's documents as files with `methodology export --topic
+TOPIC --dest ./export --include-annotations --include-revisions --apply`. The
+complete backup is the bundle: `methodology export-dir --set DIR --apply` once,
+then `methodology export --apply` writes `MANIFEST.json` (counts and checksums),
+`METHODOLOGY.md`, `records.jsonl`, every topic's documents and annotations, and
+`archive/archive.jsonl`; `methodology restore-export DIR --apply` verifies it and
+restores it into an empty store. `export-store` / `restore-store` stay a partial
+JSONL backup of the old tables (`STORE_RESTORE_PARTIAL`: no methodology records,
+user words, batch instructions, plan links or document texts), and `restore-store
+--replace` is refused (`RESTORE_NEEDS_BUNDLE`) once those exist. Generated
+`_expnote/FEEDBACK.md` contains verbatim feedback and threads; `_expnote/` is
+excluded from document import. See sections 5.2 and 5.7 for the plan approval and
+close gates, and the [Research tutorial](tutorials/research.rst) for the plan,
+evidence and result recipes.

@@ -15,10 +15,12 @@ Without installation, use:
 PYTHONPATH=. python -m expnote.cli guide agent --json
 ```
 
-Agents that run methodology discussions with the user (`expnote discuss`) follow
+Agents that run methodology discussions with the user use `expnote methodology`
+(`expnote discuss` is the same command group under the old name) and follow
 [`docs/guides/discussion-agent-guide.md`](guides/discussion-agent-guide.md).
-Discussion topic folders live under the project (`discussions/`) unless the
-project sets an external root with `expnote discuss root --set <dir> --apply`.
+"Methodology Records and Discussions" below is the short form. Topic folders live
+under the project (`discussions/`) unless the project sets an external root with
+`expnote methodology root --set <dir> --apply`.
 
 ## Core Rules
 
@@ -39,6 +41,133 @@ project sets an external root with `expnote discuss root --set <dir> --apply`.
   good Purpose, Relation, Result, Analysis, and Metadata content.
 - Use `workspace pack` and `workspace unpack` to move SQLite state to another
   device.
+- Methodology records (Rulings, Decisions, Questions, Findings, Risks) and
+  document texts are SQLite records too, not Markdown: read them with commands,
+  never by grepping files, and never write the user's words yourself.
+
+## Methodology Records and Discussions
+
+`expnote methodology` is the primary command group for a project's methodology;
+`expnote discuss` is the same group registered under the old name, so every
+`expnote discuss ...` command line still runs (the JSON envelope's `command`
+names the group you invoked). Every write previews (exit 4) and needs `--apply`;
+add `--json` when you parse output. The full surface is in
+[`docs/guides/discussion-agent-guide.md`](guides/discussion-agent-guide.md).
+
+### Records and authorship
+
+Read the records, and what the user must still do, with:
+
+```bash
+expnote methodology inbox --json        # what waits at the start of a turn
+expnote methodology status --json       # adoption details and counts
+expnote methodology decisions --json    # also questions, risks, agreements, ruling list
+expnote methodology show <id> [--record]  # a record, and old ids on an adopted project
+expnote methodology trace DSN-0001      # words, sources, Findings, plans, dependents
+expnote methodology map --format json   # mind map generated from the live links
+expnote methodology check --json        # structure and source checks, exit 1 on a FAIL
+```
+
+An agent act names the agent: `--agent <model>` (stored as `agent:<model>`) or
+`EXPNOTE_ACTOR=agent:<model>` in the environment; `user`, `web` and `system` are
+refused (`USAGE_BAD_ACTOR`). The user's acts take exactly one of
+`--quote '<the user's sentence, verbatim>'`, `--choice '<dialog JSON>'` or
+`--choice-file FILE`, and are refused without one (`USER_WORDS_REQUIRED`, exit
+7). Those acts are answering a Decision, approving or rejecting a Ruling text,
+agreeing an agreement or a term, dropping a Question, closing a round and
+`methodology adopt`. Never write your own wording as the user's: do not complete,
+translate, shorten or paraphrase their sentence, never pass silence as consent,
+and never present an act you performed as their click. An act on the user's words
+settles at once; nothing waits for a later confirmation. Your Rulings,
+agreements and terms stay proposals until the user approves that exact text.
+
+Adoption (`methodology adopt`, the user's act) archives the old rulings, `DQ-`
+decisions, topic maps, roadmap and main decisions as read-only. After adoption
+the old write commands are retired (`RETIRED_COMMAND`, exit 2, with `useInstead`)
+and the old `respond` keys are refused (`USAGE_RETIRED_KEY`); before adoption
+they still work, and a `discuss` command line runs under either name.
+
+### Documents
+
+A document's text, and every version of it, is kept in SQLite; publishing writes
+no file anywhere. Write the text (with the author block) to a scratch file, then:
+
+```bash
+expnote methodology doc new --topic TOPIC --kind report --slug SLUG \
+  --title "TITLE" --from FILE --agent MODEL --apply
+expnote methodology doc publish DOC-0012 --from FILE --agent MODEL --apply
+expnote methodology doc show DOC-0012 [--version N] [--lines 1:40]
+expnote methodology doc export DOC-0012 [--version N] [--dest DIR|FILE] --apply
+```
+
+`doc export` is the only command that writes a document file, and it refuses a
+file changed there since expnote wrote it (`EXPORT_DIVERGED`) unless `--force`. A
+file changed on disk is not read as feedback: `read` and `turn check` only warn
+`DISCUSS_EXTERNAL_EDIT`. When the user asks, `methodology doc import-comments
+DOC --from FILE` takes their `by user:` comments from a file, and `methodology doc
+write-revisions --apply` writes `revisions/<sha>.md` for stored texts that lack
+one.
+
+### The respond file
+
+`methodology respond FILE --apply` applies one YAML file in one transaction:
+`brief`, the user's `answers`, and your `records`, `links` and `deliver` (batch
+deliveries), plus `replies` before adoption (refused once the project is
+adopted). Give `--agent` (or `EXPNOTE_ACTOR`) when the file
+carries `records`, `links`, `answers`, `deliver` or the user's words. An item may
+carry `key: <name>`, and later items, links and answers name it `@<name>`. After
+adoption the old keys `rulings`, `decisions`, `relayed`, `settle`, `ack`, `map`,
+`roadmap`, `replies` and `questions`, and `round.basis`, are refused
+(`USAGE_RETIRED_KEY`): a Ruling or a Decision goes in `records` and the user's
+acts in `answers`, and a reply to a comment is a new document version
+(`methodology doc publish`). The file is validated whole on a copy:
+when one item fails, nothing is written. Preview without `--apply` and read
+`data.written`. End a turn with the brief in `respond` (or `methodology brief`)
+and `methodology turn check`.
+
+### The plan loop
+
+A plan must record what it tests, or that the user asked for it, before approval:
+
+```bash
+expnote methodology plan link PLAN-001 --tests DSN-0001 --prediction "..." --agent MODEL --apply
+expnote methodology plan request PLAN-001 --quote "<the user's request>" --agent MODEL --apply
+```
+
+`expnote plan submit` and `plan advance --to approved` fail with
+`LOOP.PLAN_UNLINKED` (exit 5) without that record; these commands live under
+`methodology`, not under `expnote plan`. A plan exempted at the schema-14
+migration keeps its old workflow and refuses both (`PLAN_EXEMPT`). Once a result
+analysis is confirmed (`expnote res review --verdict pass`), expnote writes
+review marks on the tested records and moves decided Decisions under review;
+`methodology review --sync [--apply]` repairs missing marks, which otherwise
+report FAIL `LOOP.REVIEW_MARK_MISSING`.
+
+Record what the plan found with a source that cites an analysis as
+`<workspace>:<doc id>`, or a result or evidence note by id
+(`FINDING_NEEDS_PLAN_SOURCE`):
+
+```bash
+expnote methodology finding add --plan PLAN-001 --statement "..." \
+  --grade real-training --source '{"kind": "plan-material", "planPart": "analysis", "target": "<workspace>:<doc-id>"}' \
+  --supports DSN-0001 --agent MODEL --apply
+```
+
+`plan close` and `plan advance --to closed` then refuse until every produced
+Finding is linked to the method (`--supports`/`--contradicts`, a `link add`, or a
+`raised-in` Decision/Question/Risk) or marked `finding no-consequence --reason`:
+`LOOP.NO_FINDING` and `LOOP.FINDING_UNRESOLVED`, and `--force` does not skip
+this gate. A user-requested plan without tests may close without a Finding and
+only gets the WARN reminder `LOOP.USER_PLAN_REMINDER`.
+
+### The page and the export bundle
+
+The user works in the methodology page (`#/p/<project>/methodology`); record
+pages are `#/p/<project>/m/<id>`. Do not tell them to look in your terminal.
+`methodology export-dir --set DIR --apply` sets where the complete bundle goes
+(outside the vault) and `methodology export --apply` writes it, with
+`MANIFEST.json`, `METHODOLOGY.md`, the records, the documents and the archive;
+`methodology restore-export DIR --apply` restores it into an empty store.
 
 ## Minimal Workflow
 

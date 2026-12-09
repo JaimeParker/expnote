@@ -350,10 +350,10 @@ A ruling listed under a different main decision moves there (the dry run lists i
 
 ```sh
 expnote methodology review list [--topic T] --json      # target, statement, the user's words, the adds note
-expnote methodology review confirm TOY-DEC-0012 dq:DQ-0003 --authorized-by '<the user's words>' --apply
-expnote methodology review confirm --file targets.yaml --authorized-by '<the user's words>' --apply
+expnote methodology review confirm TOY-DEC-0012 dq:DQ-0003 --authorized-by "<the user's words>" --apply
+expnote methodology review confirm --file targets.yaml --authorized-by "<the user's words>" --apply
 expnote methodology review flag TOY-DEC-0014 --adds "reads 'soon' as within a week" --apply
-expnote methodology review delegate --on --authorized-by '<the user's words>' --apply   # or --off
+expnote methodology review delegate --on --authorized-by "<the user's words>" --apply   # or --off
 expnote methodology review list --delegated [--topic T] --json   # confirmed for the user under the setting
 ```
 
@@ -366,7 +366,7 @@ Targets: relayed words `ANN-0007`; a relayed answer `DQ-0003` or `dq:DQ-0003`; a
 ```sh
 expnote methodology ruling reword TOY-DEC-0012 --decided "<closer to the user's words>" --why "drop the added scope" --clear-flag --apply
 expnote methodology ruling reword --file reword.yaml --apply
-expnote methodology ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 says it again" --authorized-by '<the user's words>' --apply
+expnote methodology ruling supersede TOY-DEC-0009 --by TOY-DEC-0012 --reason "0012 says it again" --authorized-by "<the user's words>" --apply
 ```
 
 `reword` changes the title, decided text or reason of a ruling **you** worded that the user has not confirmed, corrected or rejected (`relayed`, `comment` and the `-unreviewed` states); same id and number, its version goes up, the previous wording stays in the decision store's event log (actor `agent`, with `--why`) and the Web UI shows "reworded by agent on <date>" with the previous wording folded. Any other ruling is refused (`RULING_NOT_REWORDABLE`): you never rewrite what the user signed off. The flag is kept unless you pass `--clear-flag` (drops the flag and its note: use it when the reword removes exactly what the note said was added) or `--adds` (sets or replaces the note); not both. `--file` takes a list (or `reword: [...]`) of `{target, title?, decided?, reason?, why, clear_flag?, adds?}`, applied all or nothing. A main decision's statement is never changed by a member reword.

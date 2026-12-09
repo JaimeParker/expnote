@@ -16,37 +16,77 @@ expnote check
 # end project
 
 # start discussion
-expnote discuss topic new 20261207_warmup-method --title "Warmup methodology" --apply
-# Use the topic folder under the profile's configured discussion directory.
-topic_dir="$project_dir/discussions/20261207_warmup-method"
-mkdir -p "$topic_dir/reports"
-cat > "$topic_dir/reports/01_readout.md" <<'NOTE'
-# Warmup methodology
+# The methodology records and the documents themselves live in SQLite. A
+# document's Markdown file exists only after `doc export` writes one.
+expnote methodology topic new 20261207_warmup-method --title "Warmup methodology" --apply
+
+# Placeholders for the user's own words. This walkthrough is synthetic: in a real
+# study the user types these sentences (in the Web UI, or in a terminal dialog
+# you show) and you record them verbatim. Never put words in the user's mouth.
+answer_words='Use the peak over the first five steps.'
+approve_words='Go ahead with the peak comparison.'
+label_words='Those are the values I read off the figure.'
+review_words='The readout is what I asked for; pass it.'
+close_words='Close it, the readout is settled.'
+
+cat > "$demo_dir/readout.md" <<'NOTE'
+# Warmup readout plan
 
 - Model: example-agent
 - Dispatcher: tutorial
 - Date: 2026-12-02
 - Status: draft
 
-Compare peak loss over the first five steps of each trace.
+Compare the peak loss over the first five steps of each trace. The arm with
+the lower peak wins; equal peaks are a tie.
 NOTE
-expnote discuss read --topic 20261207_warmup-method --json
-expnote discuss publish "$topic_dir/reports/01_readout.md" --topic 20261207_warmup-method --apply
-cat > "$demo_dir/response.yaml" <<'YAML'
-round: {mode: documents, close: true}
-ack: upto
-YAML
-expnote discuss respond "$demo_dir/response.yaml" --topic 20261207_warmup-method --apply
-# Relay only words actually spoken by the user (illustrative; do not invent them).
-# expnote discuss relay --topic 20261207_warmup-method --quote 'USER_WORDS' --apply
-expnote discuss rulings --topic 20261207_warmup-method --json
-expnote discuss find 'peak loss' --topic 20261207_warmup-method --json
-# Replace CURSOR with read's cursor, after processing the returned feedback.
-# expnote discuss ack --topic 20261207_warmup-method --upto CURSOR --apply
-expnote discuss export --topic 20261207_warmup-method --dest "$demo_dir/discussion-export" \
-  --include-annotations --include-revisions --apply
-# Alternative: preview an atomic import before adding --apply.
-# expnote discuss import ./existing-topic --topic imported-method --json
+expnote methodology doc new --from "$demo_dir/readout.md" --kind report \
+  --slug readout --title "Warmup readout plan" \
+  --topic 20261207_warmup-method --agent example-agent --apply
+expnote methodology doc show DOC-0001 --lines 1:8
+# `doc export` is the only document command that writes a file.
+expnote methodology doc export DOC-0001 --apply
+
+# A Decision is one design point the user decides. A Question stays open until
+# a Finding answers it, and it is what a plan can be linked to.
+expnote methodology decision new --title "Readout rule" \
+  --question "Which value decides the demonstration?" \
+  --option peak='The peak over the first five steps' \
+  --option final='The value at the last step' --recommend peak \
+  --topic 20261207_warmup-method --agent example-agent --apply
+expnote methodology decision answer DSN-0001 --option peak \
+  --quote "$answer_words" --agent example-agent --apply
+expnote methodology question new \
+  --text "Does linear warmup reduce the early loss peak?" \
+  --raised-in DOC-0001 --agent example-agent --apply
+
+# An agent only proposes a Ruling, a working agreement or a term: it is in force
+# only after the user approves that exact text.
+cat > "$demo_dir/ruling.md" <<'NOTE'
+Compare the two arms on the peak synthetic loss over steps 1–5; equal peaks are a tie, not a win.
+NOTE
+expnote methodology ruling propose --set evaluation --title "Readout rule" \
+  --text-file "$demo_dir/ruling.md" --topic 20261207_warmup-method \
+  --reason "Restates the answered Decision as a project principle." \
+  --agent example-agent --apply
+expnote methodology agreement propose \
+  --text "Call the synthetic loss values synthetic in every readout." \
+  --note "From the demonstration's scope note." --agent example-agent --apply
+expnote methodology risk add \
+  --statement "The synthetic traces hide real training noise." \
+  --fallback "Repeat the comparison on a recorded run before relying on it." \
+  --agent example-agent --apply
+
+expnote methodology status
+expnote methodology decisions
+expnote methodology questions
+
+# The export bundle is written outside the vault, and a round close writes it.
+expnote methodology export-dir --set "$demo_dir/methodology-export" --apply
+expnote methodology round close \
+  --note "Readout rule settled for the demonstration." \
+  --quote "$close_words" --topic 20261207_warmup-method \
+  --agent example-agent --apply
 # end discussion
 
 # start plan
@@ -81,6 +121,12 @@ wins this demonstration. Equal peaks count as a tie.
 NOTE
 } > "$plan"
 
+# A non-exempt plan needs a link to what it tests (a Decision or a Question)
+# before it can be approved; the link also records the agent's prediction.
+expnote methodology plan link PLAN-001 --tests QST-0001 \
+  --prediction "The linear-warmup arm has the lower peak loss over steps 1-5." \
+  --agent example-agent --apply
+
 expnote decision new --title "Approve the warmup study" --layer research \
   --decided "Compare peak loss across the two arms." \
   --reason "The question has a defined comparison and a fixed readout." \
@@ -90,7 +136,11 @@ expnote next --owner user
 # end plan
 
 # start execution
-expnote plan advance PLAN-001 --to approved --decision WARMUP-DEC-0001 --apply
+# The user approves that decision in the Research UI. On the command line the
+# same act needs the user's own words; the quote here is the placeholder above.
+expnote decision set WARMUP-DEC-0001 --status confirmed \
+  --authorization "$approve_words" --apply
+expnote plan advance PLAN-001 --to approved --decision WARMUP-DEC-0001 --no-quiet --apply
 expnote new exec --plan PLAN-001 --stage S1 --title "Compare traces" --apply
 
 execution="$project_dir/ops/exec--PLAN-001 Compare traces.md"
@@ -234,6 +284,15 @@ warm0001 is the no-warmup arm. warm0002 is the linear-warmup arm.
 Both traces have five steps. The table and figure use the same values.
 NOTE
 
+# The label table is the user's. On the command line the same act as
+# Save and mark labelled in the Research UI needs the user's own words.
+ev="EV--PLAN-001 Peak loss"
+expnote ev label set "$ev" --row "No warmup" --value Value=1.20 \
+  --authorization "$label_words" --no-quiet --apply
+expnote ev label set "$ev" --row "Linear warmup" --value Value=0.67 \
+  --authorization "$label_words" --no-quiet --apply
+expnote ev label commit "$ev" --authorization "$label_words" --no-quiet --apply
+
 expnote next --owner user
 # end evidence
 
@@ -278,10 +337,46 @@ The demonstration followed the frozen comparison.
 NOTE
 
 expnote res submit RES-PLAN-001 --deviation-impact none --no-quiet --apply
+# Passing the review is the user's act. It also writes the review marks on the
+# records the plan tests (`methodology review --sync --apply` repairs them after a crash).
+expnote res review RES-PLAN-001 --verdict pass \
+  --authorization "$review_words" --no-quiet --apply
+
+# A Finding cites the plan's result analysis, and is linked to what it answers.
+expnote methodology finding add --plan PLAN-001 \
+  --statement "Linear warmup lowered the peak synthetic loss in this demonstration (1.20 to 0.67)." \
+  --grade toy \
+  --source '{"kind":"plan-material","planPart":"result","target":"RES-PLAN-001"}' \
+  --supports QST-0001 --agent example-agent --apply
+expnote methodology finding add --plan PLAN-001 \
+  --statement "Both traces end at the same loss, so warmup changes the path, not the endpoint." \
+  --grade toy \
+  --source '{"kind":"plan-material","planPart":"result","target":"RES-PLAN-001"}' \
+  --agent example-agent --apply
+# A Finding that changes no decision is marked with a reason instead of a link.
+expnote methodology finding no-consequence FND-0002 \
+  --reason "The shared endpoint is outside the pre-registered comparison." \
+  --agent example-agent --apply
+
+expnote methodology question answer QST-0001 \
+  --answer "Yes, in this demonstration: the linear-warmup arm had the lower peak." \
+  --finding FND-0001 --agent example-agent --apply
+
 expnote next --owner user
 # end result
 
 # start close
-expnote plan advance PLAN-001 --to confirmed --apply
+# Before a Finding exists, closing fails with LOOP.NO_FINDING (exit 5); a Finding
+# left unlinked fails with LOOP.FINDING_UNRESOLVED and names the Findings.
+# `plan close --force` skips the lifecycle gates, never this close gate.
+expnote plan advance PLAN-001 --to read-out --no-quiet --apply
+# `plan advance PLAN-001 --to closed` runs the same close gate as `plan close`.
+expnote plan advance PLAN-001 --to confirmed --no-quiet --apply
+# The close gate needs a recorded Finding and no unresolved one.
+expnote plan close PLAN-001 --reason "Close after the confirmed readout." \
+  --authorization "$close_words" --apply
+
+expnote methodology export --apply
+expnote methodology check
 expnote check
 # end close
