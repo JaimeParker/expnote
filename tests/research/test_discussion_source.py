@@ -6,7 +6,7 @@ import pytest
 from test_annotation_store import seeded
 
 from expnote.research.annotation_store import AnnotationStore
-from expnote.research.discussions import source_locate
+from expnote.research.discussions import _source_blocks, source_locate
 from expnote.research.errors import ResearchError
 
 FIXTURE = Path(__file__).parent / "fixtures/discussion_topic"
@@ -122,14 +122,24 @@ def test_fixture_rendered_blocks(tmp_path):
                         {
                             "exact": "nonexistent selection",
                             "blockIndex": int(block.get("data-block-idx")),
+                            "anchorLayout": 2,
                             "sectionPath": json.loads(
                                 block.get("data-section-path", "[]")
                             ),
                         },
                     )
                     assert fallback["match"] == "block", (file.name, exact, fallback)
-                    assert fallback["lineStart"] <= found["lineEnd"]
-                    assert fallback["lineEnd"] >= found["lineStart"]
+                    # A short block duplicated earlier in the source is found by
+                    # exact search at its first copy; its own block excerpt then
+                    # holds the block text instead of overlapping that copy.
+                    assert (
+                        fallback["lineStart"] <= found["lineEnd"]
+                        or exact in fallback["excerpt"]
+                    )
+                    assert (
+                        fallback["lineEnd"] >= found["lineStart"]
+                        or exact in fallback["excerpt"]
+                    )
 
 
 def test_empty_cli_reply_and_numbered_show(tmp_path):
@@ -379,3 +389,44 @@ def test_block_ordinal_fallback():
         found = source_locate(text, {"exact": "missing", "blockIndex": ordinal})
         assert found["match"] == "block"
         assert found["lineStart"] == line
+
+
+def test_source_locate_dual_layout_block_ordinals():
+    text = "Paragraph\n- Item $x$\nMore prose\n\n## Heading\n\nFollowing text"
+    # Legacy: the list lines stay inside the first paragraph block.
+    assert _source_blocks(text, normalize_lists=False) == [(1, 3), (5, 5), (7, 7)]
+    # Layout 2: paragraph, item, prose, heading, following paragraph.
+    assert _source_blocks(text, normalize_lists=True) == [
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (5, 5),
+        (7, 7),
+    ]
+    legacy = source_locate(text, {"exact": "missing", "blockIndex": 1})
+    assert legacy["match"] == "block" and legacy["lineStart"] == 5
+    legacy1 = source_locate(
+        text, {"exact": "missing", "blockIndex": 1, "anchorLayout": 1}
+    )
+    assert legacy1["lineStart"] == 5
+    modern = source_locate(
+        text, {"exact": "missing", "blockIndex": 1, "anchorLayout": 2}
+    )
+    assert modern["match"] == "block" and modern["lineStart"] == 2
+    assert source_locate(
+        text, {"exact": "missing", "blockIndex": 2, "anchorLayout": 2}
+    )["lineStart"] == 3
+
+
+def test_source_blocks_nested_list_parent_and_children():
+    text = (
+        "# T\n\n- parent one\n  - child one\n  - child two\n"
+        "- parent two\n\nPara\n"
+    )
+    expected = [(1, 1), (3, 3), (4, 4), (5, 5), (6, 6), (8, 8)]
+    assert _source_blocks(text, normalize_lists=False) == expected
+    assert _source_blocks(text, normalize_lists=True) == expected
+    for ordinal, line in [(1, 3), (2, 4), (3, 5), (4, 6)]:
+        found = source_locate(text, {"exact": "missing", "blockIndex": ordinal})
+        assert found["match"] == "block"
+        assert found["lineStart"] == line == found["lineEnd"]

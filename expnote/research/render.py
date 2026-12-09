@@ -11,9 +11,12 @@ sees it and sent as escaped TeX in `span.math`; the client typesets it (KaTeX).
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import json
 import re
 import xml.etree.ElementTree as etree
+from bisect import bisect_left
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -931,13 +934,326 @@ class AnnotationReference(InlineProcessor):
         return el, m.start(), m.end()
 
 
-def render_discussion(text, view, store):
+def render_discussion(text, view, store, *, normalize_lists=True):
     engine = _engine(view, False)
+    if normalize_lists:
+        engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     engine.treeprocessors.register(AnnotateMetadata(engine), "annotation_metadata", 1)
     engine.inlinePatterns.register(
         AnnotationReference(store, view.project_id), "annotation_reference", 190
     )
     return engine.convert(strip_frontmatter(text))
+
+
+# ---- canonical HTML stream / legacy anchor translation ---------------------------
+
+_SKIP_TAGS = {"script", "style", "svg", "button", "input", "textarea", "select"}
+_NEWLINE_TAGS = {
+    "p", "li", "pre", "tr", "td", "th",
+    "h1", "h2", "h3", "h4", "h5", "h6", "br",
+}
+_VOID_TAGS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "source", "track", "wbr",
+}
+
+
+class _CanonicalParser(HTMLParser):
+    """Mirror `readDocumentText` in annotator.js over a rendered HTML string."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.length = 0
+        self.blocks = []  # (seq, start, end, block_idx)
+        self.stack = []
+        self.seq = 0
+
+    def _append(self, value):
+        if value:
+            self.parts.append(value)
+            self.length += len(value)
+
+    def _in_skip(self):
+        return any(frame["skip"] for frame in self.stack)
+
+    def _math_frame(self):
+        for frame in reversed(self.stack):
+            if frame["is_math"]:
+                return frame
+        return None
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attr = {k.lower(): ("" if v is None else v) for k, v in attrs}
+        if tag in _VOID_TAGS:
+            if tag == "br" and not self._in_skip() and self._math_frame() is None:
+                self._append("\n")
+            return
+        if self._in_skip():
+            self.stack.append({"tag": tag, "skip": True, "is_math": False})
+            return
+        if self._math_frame() is not None:
+            self.stack.append({"tag": tag, "skip": False, "is_math": False})
+            return
+        if (
+            tag in _SKIP_TAGS
+            or "hidden" in attr
+            or attr.get("aria-hidden") == "true"
+            or "data-annotate-skip" in attr
+        ):
+            self.stack.append({"tag": tag, "skip": True, "is_math": False})
+            return
+        if "math" in attr.get("class", "").split() and "data-display" in attr:
+            self.stack.append(
+                {
+                    "tag": tag,
+                    "skip": False,
+                    "is_math": True,
+                    "buffer": [],
+                    "tex": attr.get("data-tex") if "data-tex" in attr else None,
+                }
+            )
+            return
+        block_idx = None
+        raw_idx = attr.get("data-block-idx")
+        if raw_idx is not None:
+            try:
+                block_idx = int(raw_idx)
+            except ValueError:
+                block_idx = None
+        frame = {
+            "tag": tag,
+            "skip": False,
+            "is_math": False,
+            "block_idx": block_idx,
+            "block_start": self.length,
+            "seq": self.seq,
+        }
+        self.seq += 1
+        self.stack.append(frame)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        index = None
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i]["tag"] == tag:
+                index = i
+                break
+        if index is None:
+            return
+        while len(self.stack) > index:
+            self._close(self.stack.pop())
+
+    def _close(self, frame):
+        if frame["skip"]:
+            return
+        if frame["is_math"]:
+            value = frame["tex"]
+            self._append(value if value is not None else "".join(frame["buffer"]))
+            return
+        if self._math_frame() is not None:
+            return
+        if frame.get("block_idx") is not None:
+            self.blocks.append(
+                (frame["seq"], frame["block_start"], self.length, frame["block_idx"])
+            )
+        if frame["tag"] in _NEWLINE_TAGS:
+            self._append("\n")
+
+    def handle_data(self, data):
+        if self._in_skip():
+            return
+        math = self._math_frame()
+        if math is not None:
+            math["buffer"].append(data)
+            return
+        self._append(data)
+
+
+def canonical_html_stream(html_str):
+    """Return `(text, blocks)` matching annotator.js `readDocumentText`.
+
+    `blocks` is a list of `(start, end, block_idx)` in document order, where
+    start/end are Python string indices into `text` (end before the closing
+    block's synthetic newline).
+    """
+    parser = _CanonicalParser()
+    parser.feed(html_str or "")
+    parser.close()
+    blocks = [
+        (start, end, idx)
+        for _seq, start, end, idx in sorted(parser.blocks, key=lambda b: b[0])
+    ]
+    return "".join(parser.parts), blocks
+
+
+def _utf16_prefix(text):
+    prefix = [0] * (len(text) + 1)
+    total = 0
+    for i, ch in enumerate(text):
+        total += 2 if ord(ch) > 0xFFFF else 1
+        prefix[i + 1] = total
+    return prefix
+
+
+def _from_utf16(prefix, offset):
+    return bisect_left(prefix, offset)
+
+
+def _block_at(blocks, offset):
+    containing = [
+        (end - start, -i, idx)
+        for i, (start, end, idx) in enumerate(blocks)
+        if start <= offset < end or (start == end == offset)
+    ]
+    if containing:
+        return min(containing)[2]
+    following = [
+        (start, end - start, -i, idx)
+        for i, (start, end, idx) in enumerate(blocks)
+        if start >= offset
+    ]
+    if following:
+        return min(following)[3]
+    return None
+
+
+def translate_legacy_anchors(legacy_html, new_html, anchors):
+    """Map legacy-layout anchors from `legacy_html` into `new_html` coordinates.
+
+    Returns a list aligned with `anchors`: a resolved anchor dict,
+    `{"markerOnly": True, "blockIndex": ...}` for a selection that was only
+    deleted list markers, or None when the anchor is not legacy or cannot be
+    resolved in the legacy stream.
+    """
+    old_text, _old_blocks = canonical_html_stream(legacy_html)
+    new_text, new_blocks = canonical_html_stream(new_html)
+    old_prefix = _utf16_prefix(old_text)
+    new_prefix = _utf16_prefix(new_text)
+    opcodes = difflib.SequenceMatcher(
+        None, old_text, new_text, autojunk=False
+    ).get_opcodes()
+
+    def resolve_old(anchor):
+        exact = anchor.get("exact")
+        if not isinstance(exact, str):
+            exact = ""
+        start = anchor.get("startOffset", anchor.get("start"))
+        end = anchor.get("endOffset", anchor.get("end"))
+        numeric = (
+            isinstance(start, (int, float))
+            and not isinstance(start, bool)
+            and isinstance(end, (int, float))
+            and not isinstance(end, bool)
+        )
+        if numeric and end > start:
+            old_start = _from_utf16(old_prefix, int(start))
+            old_end = _from_utf16(old_prefix, int(end))
+            if 0 <= old_start < old_end <= len(old_text) and (
+                not exact or old_text[old_start:old_end] == exact
+            ):
+                return old_start, old_end
+        if not exact:
+            return None
+        matches = []
+        pos = old_text.find(exact)
+        while pos != -1:
+            matches.append(pos)
+            pos = old_text.find(exact, pos + 1)
+        if not matches:
+            return None
+        best = matches[0]
+        if len(matches) > 1:
+            prefix = anchor.get("prefix")
+            suffix = anchor.get("suffix")
+            prefix = prefix if isinstance(prefix, str) else ""
+            suffix = suffix if isinstance(suffix, str) else ""
+            best_score = -1
+            for idx in matches:
+                score = 0
+                if prefix and old_text[:idx].endswith(prefix):
+                    score += 2
+                if suffix and old_text[idx + len(exact):].startswith(suffix):
+                    score += 2
+                if score > best_score:
+                    best_score = score
+                    best = idx
+        return best, best + len(exact)
+
+    out = []
+    for anchor in anchors or []:
+        if not isinstance(anchor, dict):
+            out.append(None)
+            continue
+        try:
+            layout = int(anchor.get("anchorLayout", 1))
+        except (TypeError, ValueError):
+            layout = 1
+        exact = anchor.get("exact")
+        has_offsets = isinstance(
+            anchor.get("startOffset", anchor.get("start")), (int, float)
+        ) and isinstance(
+            anchor.get("endOffset", anchor.get("end")), (int, float)
+        )
+        if layout >= 2 or not ((isinstance(exact, str) and exact) or has_offsets):
+            out.append(None)
+            continue
+        resolved = resolve_old(anchor)
+        if resolved is None:
+            out.append(None)
+            continue
+        old_start, old_end = resolved
+        segments = []
+        for tag, i1, i2, j1, j2 in opcodes:
+            if i2 <= old_start or i1 >= old_end:
+                continue
+            if tag == "equal":
+                segments.append(
+                    (j1 + max(old_start, i1) - i1, j1 + min(old_end, i2) - i1)
+                )
+            elif tag == "replace" and j2 > j1:
+                segments.append((j1, j2))
+        mapped = None
+        if segments:
+            new_start = min(s for s, _e in segments)
+            new_end = max(e for _s, e in segments)
+            old_slice = old_text[old_start:old_end]
+            while (
+                new_start < new_end
+                and new_text[new_start] == "\n"
+                and not old_slice.startswith("\n")
+            ):
+                new_start += 1
+            while (
+                new_end > new_start
+                and new_text[new_end - 1] == "\n"
+                and not old_slice.endswith("\n")
+            ):
+                new_end -= 1
+            if new_end > new_start:
+                mapped = {
+                    "startOffset": new_prefix[new_start],
+                    "endOffset": new_prefix[new_end],
+                    "exact": new_text[new_start:new_end],
+                    "blockIndex": _block_at(new_blocks, new_start),
+                }
+        if mapped is None:
+            insertion = len(new_text)
+            for tag, i1, i2, j1, j2 in opcodes:
+                if i1 <= old_start < i2:
+                    insertion = j1 + (old_start - i1) if tag == "equal" else j1
+                    break
+                if old_start == i2:
+                    insertion = j2
+            block_idx = _block_at(new_blocks, insertion)
+            mapped = (
+                {"markerOnly": True, "blockIndex": block_idx}
+                if block_idx is not None
+                else None
+            )
+        out.append(mapped)
+    return out
 
 
 # ---- sections: one rule for placing, finding and scrolling to a heading -------------
@@ -962,6 +1278,7 @@ def section_headings(text):
     engine.preprocessors.register(StripComments(engine), "strip_comments", 30)
     stash = StashMath(engine, False)
     engine.preprocessors.register(stash, "stash_math", 29)
+    engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     engine.convert(strip_frontmatter(text))
     out = []
 

@@ -1724,7 +1724,11 @@ def source_locate(text, anchor):
                 lines, anchor, start, end, "normalized" if normalized else "exact"
             )
 
-    blocks = _source_blocks(text)
+    try:
+        layout = int(anchor.get("anchorLayout", 1))
+    except (TypeError, ValueError):
+        layout = 1
+    blocks = _source_blocks(text, normalize_lists=(layout >= 2))
     ordinal = anchor.get("blockIndex")
     if isinstance(ordinal, int) and 0 <= ordinal < len(blocks):
         start, end = blocks[ordinal]
@@ -1733,12 +1737,17 @@ def source_locate(text, anchor):
     return _source_result(lines, anchor, heading_line, heading_line, "section")
 
 
-def _source_blocks(text):
+def _source_blocks(text, *, normalize_lists=True):
     """Enumerate Markdown blocks in the same DOM preorder as AnnotateMetadata."""
     import markdown
     from markdown.treeprocessors import Treeprocessor
 
-    from expnote.research.render import StashMath, StripComments, strip_frontmatter
+    from expnote.research.render import (
+        NormalizeTopicLists,
+        StashMath,
+        StripComments,
+        strip_frontmatter,
+    )
 
     engine = markdown.Markdown(
         extensions=["fenced_code", "sane_lists", "tables", "toc"]
@@ -1748,6 +1757,8 @@ def _source_blocks(text):
     engine.preprocessors.register(StripComments(engine), "strip_comments", 30)
     math = StashMath(engine, False)
     engine.preprocessors.register(math, "stash_math", 29)
+    if normalize_lists:
+        engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     blocks = []
     lines = text.splitlines() or [""]
     normalized = [_source_normalize(line) for line in lines]
@@ -1767,9 +1778,24 @@ def _source_blocks(text):
                         raw = engine.htmlStash.rawHtmlBlocks[int(match[1])]
                         return html.unescape(re.sub(r"<[^>]*>", "", raw))
 
-                    content = re.sub(
-                        r"\x02wzxhzdk:(\d+)\x03", unstash, "".join(el.itertext())
+                    def own_text(node, is_root=False):
+                        parts = []
+                        if not is_root and node.tag in {"ul", "ol"}:
+                            return parts
+                        if node.text:
+                            parts.append(node.text)
+                        for child in node:
+                            parts.extend(own_text(child))
+                            if child.tail:
+                                parts.append(child.tail)
+                        return parts
+
+                    raw_text = (
+                        "".join(own_text(el, True))
+                        if el.tag == "li"
+                        else "".join(el.itertext())
                     )
+                    content = re.sub(r"\x02wzxhzdk:(\d+)\x03", unstash, raw_text)
                     content = math.plain_text(content)
                     exact = "".join(
                         _source_normalize(line).replace(" ", "")
@@ -1818,7 +1844,9 @@ def _source_blocks(text):
                     walk(
                         child,
                         start
-                        if index == 0 and el.tag in {"li", "blockquote"}
+                        if (
+                            index == 0 and el.tag in {"li", "blockquote"}
+                        ) or (el.tag == "li" and child.tag in {"ul", "ol"})
                         else None,
                     )
 

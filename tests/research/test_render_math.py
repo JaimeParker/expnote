@@ -231,12 +231,160 @@ def test_topic_normalization_preserves_list_like_table_rows(view):
     assert "<td>- row</td>" in result
 
 
-def test_topic_list_boundaries_do_not_change_document_block_indices(view):
+def _utf16_len(value):
+    return len(value.encode("utf-16-le")) // 2
+
+
+def _legacy_anchor(legacy_html, needle, occurrence=0, *, offsets=True, utf16=False):
+    text, _blocks = render.canonical_html_stream(legacy_html)
+    pos = -1
+    for _ in range(occurrence + 1):
+        pos = text.index(needle, pos + 1)
+    anchor = {
+        "exact": needle,
+        "prefix": text[max(0, pos - 32) : pos],
+        "suffix": text[pos + len(needle) : pos + len(needle) + 32],
+    }
+    if offsets:
+        if utf16:
+            anchor["startOffset"] = _utf16_len(text[:pos])
+            anchor["endOffset"] = _utf16_len(text[: pos + len(needle)])
+        else:
+            anchor["startOffset"] = pos
+            anchor["endOffset"] = pos + len(needle)
+    return anchor
+
+
+def test_discussion_tight_lists_render_with_block_indices(view):
     source = "Paragraph\n- Item $x$\nMore prose\n\n## Heading\n\nFollowing text"
     result = render.render_discussion(source, view, None)
-    assert "<ul>" not in result
-    assert result.count("data-block-idx") == 3
-    assert 'data-block-idx="2" data-section-path="[&quot;Heading&quot;]"' in result
+    assert "<ul>" in result and "<li" in result
+    assert result.count("data-block-idx") == 5
+    assert 'data-block-idx="3" data-section-path="[&quot;Heading&quot;]"' in result
+    assert 'data-tex="x"' in result
+    assert render.section_headings(source) == [{"level": 2, "name": "Heading"}]
+    legacy = render.render_discussion(source, view, None, normalize_lists=False)
+    assert "<ul>" not in legacy
+    mapped = render.translate_legacy_anchors(
+        legacy, result, [_legacy_anchor(legacy, "Item x")]
+    )[0]
+    assert mapped["exact"] == "Item x"
+    assert mapped["blockIndex"] == 1
+
+
+def test_canonical_html_stream_matches_annotator_rules():
+    html = (
+        '<p data-block-idx="0">a<button>skip</button>'
+        '<span class="math" data-display="1" data-tex="x^2">rendered</span>b<br>c</p>'
+        "<div hidden>gone</div>"
+        '<p data-block-idx="1" aria-hidden="true">gone</p>'
+        "<span data-annotate-skip>gone</span><svg><text>gone</text></svg>"
+        '<pre data-block-idx="2">code</pre>'
+    )
+    text, blocks = render.canonical_html_stream(html)
+    assert text == "ax^2b\nc\ncode\n"
+    assert blocks == [(0, 7, 0), (8, 12, 2)]
+    nested, nested_blocks = render.canonical_html_stream(
+        '<ul><li data-block-idx="0">parent<ul>'
+        '<li data-block-idx="1">child</li></ul></li></ul>'
+    )
+    assert nested == "parentchild\n\n"
+    assert nested_blocks == [(0, 12, 0), (6, 11, 1)]
+
+
+def test_translate_legacy_anchors_doc42_shape(view):
+    source = (
+        "**引导行**\n- RUL-0018：甲内容\n- DSN-0024：乙内容\n\n"
+        "后文 Same\n\n## Heading\n\nSame again\n"
+    )
+    legacy = render.render_discussion(source, view, None, normalize_lists=False)
+    new = render.render_discussion(source, view, None)
+    assert new.count("<li") == 2
+    new_text, _blocks = render.canonical_html_stream(new)
+
+    spanning = _legacy_anchor(legacy, "RUL-0018：甲内容\n- DSN-0024：乙内容")
+    mapped = render.translate_legacy_anchors(legacy, new, [spanning])[0]
+    assert mapped["exact"] == "RUL-0018：甲内容\n\nDSN-0024：乙内容"
+    assert new_text[mapped["startOffset"] : mapped["endOffset"]] == mapped["exact"]
+    assert mapped["blockIndex"] == 1
+
+    after = _legacy_anchor(legacy, "Same again")
+    mapped_after = render.translate_legacy_anchors(legacy, new, [after])[0]
+    assert mapped_after["exact"] == "Same again"
+    assert mapped_after["blockIndex"] == 5
+    assert new_text[mapped_after["startOffset"] : mapped_after["endOffset"]] == (
+        "Same again"
+    )
+    # The duplicate word stays with the later occurrence, not the first "Same".
+    assert mapped_after["startOffset"] == new_text.index("Same again")
+
+    legacy_text, _ = render.canonical_html_stream(legacy)
+    second_marker = legacy_text.index("- ", legacy_text.index("- ") + 1)
+    marker = {
+        "exact": "- ",
+        "startOffset": second_marker,
+        "endOffset": second_marker + 2,
+    }
+    assert render.translate_legacy_anchors(legacy, new, [marker]) == [
+        {"markerOnly": True, "blockIndex": 2}
+    ]
+
+
+def test_translate_legacy_anchor_marker_prefix_disambiguates(view):
+    source = "重复项\n\n引导\n- 重复项\n"
+    legacy = render.render_discussion(source, view, None, normalize_lists=False)
+    new = render.render_discussion(source, view, None)
+    new_text, _blocks = render.canonical_html_stream(new)
+    anchor = _legacy_anchor(legacy, "重复项", occurrence=1, offsets=False)
+    assert "- " in anchor["prefix"]
+    mapped = render.translate_legacy_anchors(legacy, new, [anchor])[0]
+    assert mapped["exact"] == "重复项"
+    assert mapped["startOffset"] == new_text.rindex("重复项")
+    assert mapped["blockIndex"] == 2
+    # Layout-2 anchors are not rewritten.
+    assert render.translate_legacy_anchors(
+        legacy, new, [{**anchor, "anchorLayout": 2}]
+    ) == [None]
+
+
+def test_translate_legacy_anchors_ordered_nested_fence_and_math(view):
+    source = (
+        "Para\n7. seven\n9. nine\n\n- parent\n  - child\n\n"
+        "```\n- literal\n```\n\nMath $x^2$ end\n"
+    )
+    legacy = render.render_discussion(source, view, None, normalize_lists=False)
+    new = render.render_discussion(source, view, None)
+    assert '<ol start="7">' in new
+    assert "- literal\n" in new and 'data-tex="x^2"' in new
+    new_text, _blocks = render.canonical_html_stream(new)
+    anchors = [
+        _legacy_anchor(legacy, "7. seven\n9. nine"),
+        _legacy_anchor(legacy, "child"),
+        _legacy_anchor(legacy, "- literal"),
+        _legacy_anchor(legacy, "x^2"),
+    ]
+    mapped = render.translate_legacy_anchors(legacy, new, anchors)
+    assert mapped[0]["exact"] == "seven\n\n\nnine" or "seven" in mapped[0]["exact"]
+    assert "7." not in mapped[0]["exact"] and "9." not in mapped[0]["exact"]
+    assert mapped[0]["blockIndex"] == 1
+    assert mapped[1]["exact"] == "child" and mapped[1]["blockIndex"] == 4
+    assert mapped[2]["exact"] == "- literal"
+    assert new_text[mapped[2]["startOffset"] : mapped[2]["endOffset"]] == "- literal"
+    assert mapped[3]["exact"] == "x^2"
+    assert new_text[mapped[3]["startOffset"] : mapped[3]["endOffset"]] == "x^2"
+
+
+def test_translate_legacy_anchor_utf16_offsets(view):
+    source = "😀 引导\n- item text\n"
+    legacy = render.render_discussion(source, view, None, normalize_lists=False)
+    new = render.render_discussion(source, view, None)
+    new_text, _blocks = render.canonical_html_stream(new)
+    anchor = _legacy_anchor(legacy, "item text", utf16=True)
+    mapped = render.translate_legacy_anchors(legacy, new, [anchor])[0]
+    start = new_text.index("item text")
+    assert mapped["startOffset"] == _utf16_len(new_text[:start])
+    assert mapped["endOffset"] == _utf16_len(new_text[: start + len("item text")])
+    assert mapped["exact"] == "item text"
 
 
 def test_topic_inline_rendering_is_phrasing_only(view):

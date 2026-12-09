@@ -705,6 +705,7 @@ export async function discussionsPage(ctx) {
       const versionNote=elsewhere.length?h('p',{class:'discussion-version-notes small muted'},'批注留在它们所在的版本上：',elsewhere.map((v,i)=>[i?'、':null,h('a',{href:url('discuss-doc',d.doc_id,`?v=${v.version_seq}`)},`v${v.version_seq}（${v.annotation_count} 条批注）`)])):null;
 
       const content=prose(d.html,'discussion-document panel');
+      if(d.anchorLayout){content.setAttribute?.('data-anchor-layout',String(d.anchorLayout));if(content.dataset)content.dataset.anchorLayout=String(d.anchorLayout);}
       const outlineItems=[];
       if(content.querySelectorAll){
         let hIdx=0;

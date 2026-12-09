@@ -47,6 +47,24 @@ export function restoreRange(root, start, end) {
 }
 export function resolveAnchorRange(root, anchor) {
   if (!anchor) return null;
+  if (anchor.markerOnly && Number.isInteger(anchor.blockIndex)) {
+    let block = null;
+    try { block = root.querySelector?.(`[data-block-idx="${anchor.blockIndex}"]`); } catch { block = null; }
+    if (!block) {
+      const findBlock = node => {
+        if (!node || node.nodeType !== 1) return null;
+        if (node.getAttribute?.('data-block-idx') === String(anchor.blockIndex)) return node;
+        for (const child of node.childNodes || []) { const found = findBlock(child); if (found) return found; }
+        return null;
+      };
+      block = findBlock(root);
+    }
+    if (!block) return null;
+    const markerRange = document.createRange();
+    if (markerRange.selectNodeContents) markerRange.selectNodeContents(block);
+    else { markerRange.setStartBefore?.(block); markerRange.setEndAfter?.(block); }
+    return markerRange;
+  }
   const {text} = readDocumentText(root);
   const start = anchor.startOffset ?? anchor.start, end = anchor.endOffset ?? anchor.end;
   if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
@@ -85,7 +103,8 @@ export function captureSelection(root, range) {
   const start=a.start+(range.startContainer===a.node&&!a.atomic?range.startOffset:0), end=b.start+(range.endContainer===b.node&&!b.atomic?range.endOffset:b.end-b.start);
   const block=(a.atomic?a.node:a.node.parentElement)?.closest('[data-block-idx]');
   const cell=(a.node.parentElement || a.node).closest('td,th'), last=(b.node.parentElement || b.node).closest('td,th');
-  return {targetKind:a===b&&a.atomic?'formula':cell&&cell===last?'table_cell':'text', exact:text.slice(start,end), startOffset:start,endOffset:end,start,end, sectionPath:JSON.parse(block?.dataset.sectionPath||'[]'),blockIndex:block?+block.dataset.blockIdx:null, ...(a===b&&a.atomic?{formula:{mathIndex:+a.node.dataset.mathIndex,display:a.node.dataset.display==='1',tex:a.node.dataset.tex}}:{}), prefix:text.slice(Math.max(0,start-32),start),suffix:text.slice(end,end+32), ...(cell&&cell===last?{table:{tableIndex:+cell.dataset.tableIdx,row:+cell.dataset.row,col:+cell.dataset.col}}:{})};
+  const layout=Number(root.getAttribute?.('data-anchor-layout') || root.dataset?.anchorLayout || 0);
+  return {targetKind:a===b&&a.atomic?'formula':cell&&cell===last?'table_cell':'text', exact:text.slice(start,end), startOffset:start,endOffset:end,start,end, sectionPath:JSON.parse(block?.dataset.sectionPath||'[]'),blockIndex:block?+block.dataset.blockIdx:null, ...(layout>=2?{anchorLayout:layout}:{}), ...(a===b&&a.atomic?{formula:{mathIndex:+a.node.dataset.mathIndex,display:a.node.dataset.display==='1',tex:a.node.dataset.tex}}:{}), prefix:text.slice(Math.max(0,start-32),start),suffix:text.slice(end,end+32), ...(cell&&cell===last?{table:{tableIndex:+cell.dataset.tableIdx,row:+cell.dataset.row,col:+cell.dataset.col}}:{})};
 }
 export function composerKey(e, save, cancel) {
   if (e.isComposing || e.keyCode === 229) return;
@@ -240,13 +259,14 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
+  const targetAnchor = ann => ann?.resolvedAnchor || ann?.anchor;
   function open(a,ann=null) {
     // Measure the trigger before hiding it: the composer anchors next to it.
     const fRect=floating.hidden?null:floating.getBoundingClientRect();
     anchor=a; editing=ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
     input.value=ann?.body || '';
-    const range=resolveAnchorRange(root,a);
+    const range=resolveAnchorRange(root,ann?.resolvedAnchor||a);
     const rRect=range?.getBoundingClientRect?.();
     const rect=(fRect&&fRect.width&&fRect.height)?fRect:(rRect&&rRect.width&&rRect.height)?rRect:{left:24,top:80,bottom:80};
     setHidden(floating,true);
@@ -261,7 +281,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   floating.onclick=()=>{if(anchor)open(anchor);};
 
   function locate(ann, feedbackEl=null) {
-    const r=resolveAnchorRange(root,ann.anchor);
+    const r=resolveAnchorRange(root,targetAnchor(ann));
     if(!r) {
       if(feedbackEl) feedbackEl.textContent='未在当前渲染正文中找到原引文位置。';
       return false;
@@ -317,7 +337,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   root.addEventListener('click',e=>{
     const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(!point)return;
     for(const ann of data.annotations){
-      const r=resolveAnchorRange(root,ann.anchor);
+      const r=resolveAnchorRange(root,targetAnchor(ann));
       if(r?.isPointInRange(point.startContainer,point.startOffset)){
         const cardEl=panel.querySelector('#'+ann.id);
         cardEl?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
@@ -430,7 +450,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     // Bi-directional hover tethering: hovering card softly pulses anchor in document.
     card.addEventListener('pointerenter', () => {
-      const r = resolveAnchorRange(root, ann.anchor);
+      const r = resolveAnchorRange(root, targetAnchor(ann));
       if (r) highlight('expnote-ann-pulse', [r]);
     });
     card.addEventListener('pointerleave', () => highlight('expnote-ann-pulse', []));
@@ -588,7 +608,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   renderMath(listWrap);
 
   for (const visibility of ['draft','published']) {
-    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnchorRange(root, a.anchor)));
+    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnchorRange(root, targetAnchor(a))));
   }
   const observer = new MutationObserver(() => {
     if (!root.isConnected) {

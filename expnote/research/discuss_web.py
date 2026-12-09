@@ -38,6 +38,7 @@ from expnote.research.render import (
     TopicRenderer,
     locate_anchor,
     render_discussion,
+    translate_legacy_anchors,
 )
 from expnote.research.writeback import WriteContext
 
@@ -2560,6 +2561,33 @@ def router_for(service):
                 }
             with service.view(project_id) as view:
                 rendered = render_discussion(text, view, store)
+                def _is_legacy_text_anchor(ann):
+                    anchor = ann.get("anchor") or {}
+                    if not isinstance(anchor, dict):
+                        return False
+                    try:
+                        layout = int(anchor.get("anchorLayout", 1))
+                    except (TypeError, ValueError):
+                        layout = 1
+                    if layout >= 2:
+                        return False
+                    return bool(anchor.get("exact")) or isinstance(
+                        anchor.get("startOffset", anchor.get("start")), (int, float)
+                    )
+
+                if any(_is_legacy_text_anchor(a) for a in anns):
+                    legacy_rendered = render_discussion(
+                        text, view, store, normalize_lists=False
+                    )
+                    if legacy_rendered != rendered:
+                        mapped = translate_legacy_anchors(
+                            legacy_rendered,
+                            rendered,
+                            [(a.get("anchor") or {}) for a in anns],
+                        )
+                        for ann, resolved in zip(anns, mapped, strict=True):
+                            if resolved is not None:
+                                ann["resolvedAnchor"] = resolved
                 markup = TopicMarkup(view)
                 for item in anns + carried:
                     markup.annotation(item)
@@ -2573,6 +2601,7 @@ def router_for(service):
                     **doc,
                     "round_id": doc["topic_id"],
                     "html": rendered,
+                    "anchorLayout": 2,
                     "project_id": project_id,
                     "topic_docs": [
                         d
