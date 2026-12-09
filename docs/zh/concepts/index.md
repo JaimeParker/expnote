@@ -20,7 +20,10 @@
 
 - **记录是 SQLite。** run 登记库、方法记录库、决策库都是数据库；Web UI 和 CLI
   读写的是同一批行。
-- **笔记是 Markdown。** 计划、执行计划、证据页、结论是 vault 里手写的文件。
+- **笔记是 Markdown。** 计划、执行计划、证据页、结论是普通本地研究文件夹
+  （`vault`——这是历史上 CLI/配置里对这个普通本地 Markdown 根目录的叫法，它
+  *可以可选地*是一个 Obsidian vault；不需要 `.obsidian/` 目录。布局术语见
+  {doc}`术语表 <../reference/glossary>`）里手写的文件。
   expnote 校验并索引它们，不会偷偷改写。
 - **一切都是链接。** run 属于 topic；计划检验某个 Decision；证据引用 run；结论
   引用证据；Finding 引用来源。链接就是数据本身：`methodology trace` 和思维导图

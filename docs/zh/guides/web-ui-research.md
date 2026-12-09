@@ -37,7 +37,7 @@ TODO 的计数。
 - **Agent queue** —— 属于 agent 的 TODO，按种类分组；环境 warning 折进同一个面板。
 
 总览除 TODO 勾选、decision 链接和 **Storage** 控件之外是只读的。Storage 会先预览、
-再应用 evidence 或 result 在 vault 和研究项目之间的移动。
+再应用 evidence 或 result 在项目本地 Markdown 文件夹与 split 研究存储之间的移动。
 
 ### 两个队列不是同一个队列
 

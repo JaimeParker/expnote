@@ -30,8 +30,9 @@ from expnote.research.registry import (
 project_app = typer.Typer(
     help="Research projects: init, register, list, show, use, rebind, "
     "migrate-layout, restore-layout, storage, restore-storage, results-in-vault.",
-    epilog="First step for a vault project: `expnote project init --project-dir "
-    "PATH --images-dir PATH` (dry-run; add --apply), then `expnote check`.",
+    epilog="First step for a local research project: `expnote project init "
+    "--project-dir PATH --images-dir PATH` (dry-run; add --apply), then "
+    "`expnote check`.",
 )
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Print the JSON envelope.")]
@@ -67,8 +68,10 @@ def project_init_command(
         Path,
         typer.Option(
             "--project-dir",
-            help="The project's folder (inside the vault root, or a "
-                "plain local folder for split layout).",
+            help="The project's local Markdown folder: the root itself, or a "
+                "directory under an explicitly selected --vault-root. Both "
+                "'vault' and 'split' layouts accept any plain local folder "
+                "(no .obsidian/ needed).",
         ),
     ],
     project_id: Annotated[
@@ -82,8 +85,10 @@ def project_init_command(
         Path | None,
         typer.Option(
             "--vault-root",
-            help="Vault root folder. Default: nearest ancestor with .obsidian/, else a "
-                "plain local folder works (no .obsidian/ required).",
+            help="Optional local Markdown root (a plain folder; no .obsidian/ "
+                "required; it can optionally be an Obsidian vault). Default: "
+                "the nearest .obsidian/ ancestor if one exists, otherwise "
+                "--project-dir itself.",
         ),
     ] = None,
     images_dir: Annotated[
@@ -104,9 +109,11 @@ def project_init_command(
         str,
         typer.Option(
             "--layout",
-            help="Layout: 'vault' (notes in the vault) or "
-                "'split' (Research/material state "
-                "outside the vault); a plain local folder works without .obsidian/.",
+            help="Layout: 'vault' (authored notes in the project's local "
+                "Markdown folder; Obsidian optional) or 'split' (drafts in a "
+                "shared folder, reviewed copies published to the project "
+                "folder); both layouts accept any plain local folder without "
+                ".obsidian/.",
         ),
     ] = "vault",
     apply: Annotated[
@@ -114,7 +121,11 @@ def project_init_command(
     ] = False,
     as_json: JsonOption = False,
 ) -> None:
-    """First step: bind a vault folder as a project (dry-run unless --apply)."""
+    """First step: bind a plain local folder as a project (dry-run unless --apply).
+
+    The folder is the root itself or a directory under an explicitly selected
+    --vault-root; Obsidian is optional for both layouts.
+    """
 
     def action() -> CommandResult:
         return project_init(

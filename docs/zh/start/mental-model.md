@@ -10,12 +10,12 @@ expnote 是三个存储，加同一套命令行上的两个界面。一旦你知
 | 存储 | 存什么 | 在哪里 | 用什么操作 |
 | --- | --- | --- | --- |
 | **run 登记库** | topic、run、artifact、relation、分析文档、benchmark 矩阵、MOC | 工作区里的 `expnote.sqlite`（`~/.local/share/expnote/workspaces/<name>/`） | `expnote run`、`expnote doc`、`expnote benchmark`、`expnote web` |
-| **科研 vault** | 手写的 Markdown：profile、计划、执行计划、证据页、结论、偏差 | 你选定的 vault 目录（一个普通的 `.md` 文件夹） | `expnote plan`、`expnote exec`、`expnote ev`、`expnote res`、`expnote check` |
+| **本地 Markdown 研究文件夹（`vault`）** | 手写的 Markdown：profile、计划、执行计划、证据页、结论、偏差 | 你选定的普通本地文件夹（一个普通的 `.md` 文件夹；Obsidian 可选，不需要 `.obsidian/`） | `expnote plan`、`expnote exec`、`expnote ev`、`expnote res`、`expnote check` |
 | **方法记录库** | Ruling、Decision、Question、Finding、Risk、协作约定、术语、来源引用、链接、文档、批注批次、轮次 | expnote 数据目录下按项目分放的 `annotations.sqlite`（外加 `decisions.sqlite`） | `expnote methodology`、`/research/` 里的方法记录页 |
 
 两个存储旁边还有审计日志 `events.jsonl`：只追加，用来读，不用来改。
 
-run 登记库和方法记录库是 SQLite 数据库，里面的记录以 SQLite 为准。vault 不一样：
+run 登记库和方法记录库是 SQLite 数据库，里面的记录以 SQLite 为准。研究文件夹不一样：
 你写的笔记以那些 Markdown 文件为准，工具只读它们，并且只写它自己负责的部分。
 方法记录库里的文档正文**不是**文件——文档到底存在哪里、什么时候才会出现文件，见
 {doc}`../concepts/documents-and-rounds`。
@@ -43,7 +43,7 @@ expnote web --workspace my-runs
 
 ## Obsidian 是可选的
 
-科研 vault 就是一个 Markdown 文件夹。expnote 读它们的 front matter，按项目的
+研究文件夹（`vault`）就是一个普通本地 Markdown 文件夹。expnote 读它们的 front matter，按项目的
 profile 笔记检查结构，并建立索引。它不需要 Obsidian、不需要插件、也不需要某个
 特定应用：
 
@@ -52,12 +52,14 @@ profile 笔记检查结构，并建立索引。它不需要 Obsidian、不需要
   `--vault-root` 都可以。
 - expnote 从不修改 `.obsidian/`，除了项目 profile 之外也不要求特定的目录结构。
 
-反馈可以从任何渠道进来——Obsidian、Notion、普通 Markdown 或终端——并导入
-expnote；导出到 Obsidian 或 Markdown 是可选的。方法记录讨论和文档直接存在
-SQLite（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`、`exec--*`、
-`EV--*`、`RES--*`）可以放在磁盘外部、按路径读取——对 Obsidian 或 Obsidian MCP
-用户很方便，也没有脆弱的双向同步：唯一事实来源要么是 SQLite，要么是外部路径，
-二者只居其一。
+expnote 没有通用的外部渠道导入器。你可以在 Web UI 里原生审阅，或者直接在终端里
+把反馈或决定告诉 agent，由 agent 用支持该动作的命令通过 `--quote` / `--choice`
+把你的原话逐字记录下来；`methodology doc import-comments` 只从一份 Markdown 副本
+中导入明确的 `by user:` 片段。方法记录讨论和文档直接存在 SQLite
+（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`、`exec--*`、`EV--*`、
+`RES--*`）以普通 Markdown 文件保存在本地项目目录，expnote 按路径读取和索引——
+对选择使用 Obsidian 或 Obsidian MCP 的用户同样方便，也没有脆弱的双向同步：每项
+事实的唯一来源要么是它的 SQLite 记录，要么是它的 Markdown 文件，二者只居其一。
 
 喜欢 Obsidian 的记笔记体验（双链、关系图、移动端随手记）就用它。expnote 的
 保证不依赖它。
@@ -69,7 +71,7 @@ SQLite（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`�
 | | 方法 Decision（`DSN-`） | 计划执行 Decision（`<PROJECT>-DEC-`） |
 | --- | --- | --- |
 | 回答什么 | *方法本身是什么*：用哪种更新规则、哪个指标、哪个基线 | *这一步能不能执行*：批准计划、冻结规则、给计划结题 |
-| 存在哪里 | 方法记录库（SQLite） | vault 的 `ops/decisions.jsonl`，前缀来自项目 profile |
+| 存在哪里 | 方法记录库（SQLite） | 决策库（`decisions.sqlite`），并在研究文件夹中带一份派生的 `ops/decisions.jsonl` 备份；前缀来自项目 profile |
 | 示例里是 | `DSN-0001`“第一次对照检验哪种更新规则？”（选了 `clip`，现在在 review） | `PPO-DEC-0001` 批准 `PLAN-001`，`PPO-DEC-0002` 冻结 `S1` 的规则，`PPO-DEC-0003` 给它结题，`PPO-DEC-0004` 提出下一组实验 |
 | 怎么关联到计划 | `methodology plan link PLAN-001 --tests DSN-0001` | 计划自己的 front matter：`approved_decision: PPO-DEC-0001` |
 | 怎么读 | `expnote methodology decisions`、方法记录页 | `expnote decision list --project <project>` |
@@ -90,7 +92,7 @@ expnote 是为“一个人和一个 agent 一起干活”设计的，而且这�
 
 **用户** 拍板：回答 Decision、批准或驳回 Ruling 的确切文本、同意或废止协作约定
 与术语、放弃 Question、结束一轮、批准并给计划结题、切换到新模型、把一轮提升进
-vault、选择一批批注该怎么处理。
+研究文件夹、选择一批批注该怎么处理。
 
 机制是署名：
 

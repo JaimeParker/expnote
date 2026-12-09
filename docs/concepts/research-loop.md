@@ -22,7 +22,11 @@ PLAN ──► EXEC (freeze rules) ──► EV (label) ──► RES (review) �
 
 ## 1. Plan
 
-A plan is a Markdown note in the vault with YAML front matter and a fixed set of
+A plan is a Markdown note in the research folder (`vault`): a plain local
+folder of Markdown files, editable in any text or Markdown editor — Obsidian
+is optional and no `.obsidian/` directory is needed. (For the `vault` /
+`split` layout terminology, see {doc}`Glossary <../reference/glossary>`.) It
+has YAML front matter and a fixed set of
 sections: the question, scope and non-goals, what to test, how to read the
 results, and alternatives and prior evidence.
 
@@ -94,7 +98,7 @@ labelled_on: 2026-12-09
 The user labels the figures and the endpoint table (`expnote ev label …`) before
 the observation is written. The appendix mirrors the numbers row for row, so a
 provenance check can compare them. Registering the runs on the evidence page is
-what ties the vault back to the registry.
+what ties the research folder back to the registry.
 
 ## 5. Result: draft, first read, review
 

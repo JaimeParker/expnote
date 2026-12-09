@@ -6,18 +6,21 @@ export EXPNOTE_DATA_HOME="$demo_dir/data"
 vault="$demo_dir/research-vault"
 project_dir="$vault/Research/warmup"
 images="$vault/Attachments/warmup"
-mkdir -p "$vault/.obsidian" "$project_dir" "$images"
+mkdir -p "$project_dir" "$images"
 
 expnote init --workspace warmup-runs
 expnote project init --id warmup --name "Warmup study" \
+  --vault-root "$vault" \
   --project-dir "$project_dir" --images-dir "$images" \
   --profile-note "$project_dir/expnote-profile.md" --workspace warmup-runs --apply
 expnote check
 # end project
 
 # start discussion
-# The methodology records and the documents themselves live in SQLite. A
-# document's Markdown file exists only after `doc export` writes one.
+# The methodology records and the documents themselves live in SQLite:
+# publishing (`doc new`) stores the document text in SQLite (`doc_texts`)
+# and creates no Markdown file for the document. A readable Markdown file
+# exists only after you explicitly run `doc export`.
 expnote methodology topic new 20261207_warmup-method --title "Warmup methodology" --apply
 
 # Placeholders for the user's own words. This walkthrough is synthetic: in a real
@@ -44,7 +47,8 @@ expnote methodology doc new --from "$demo_dir/readout.md" --kind report \
   --slug readout --title "Warmup readout plan" \
   --topic 20261207_warmup-method --agent example-agent --apply
 expnote methodology doc show DOC-0001 --lines 1:8
-# `doc export` is the only document command that writes a file.
+# Publishing stored the document text in SQLite and created no Markdown
+# file for it; `doc export` is the explicit command that writes a file.
 expnote methodology doc export DOC-0001 --apply
 
 # A Decision is one design point the user decides. A Question stays open until

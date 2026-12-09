@@ -35,8 +35,10 @@ say so in their own titles.
   - Agents; researchers who work with them
   - 10–15 min
 * - {doc}`migrate-from-obsidian`
-  - Bring an existing Obsidian vault or an old discussion folder into the
-    current schema and model, with a backup first.
+  - Optional: migrating existing Obsidian notes / legacy expnote vaults into
+    the current schema and model, with a backup first. Brand-new projects:
+    start with the standard Research tutorial instead — a plain local folder,
+    no Obsidian needed.
   - Users with an existing vault
   - 5–10 min
 ```
@@ -53,13 +55,16 @@ python -m venv .venv
 python -m pip install -e '.[research,charts]'
 ```
 
-Run every command below in that shell. The sample writes only inside your
-`EXPNOTE_DATA_HOME`, never into a vault you already have.
+Run every command below in that shell. The sample's bundled files and SQLite
+state are written only inside your `EXPNOTE_DATA_HOME`; registering the sample
+project and workspace writes their registrations in `EXPNOTE_CONFIG_HOME`.
+It never writes into a vault or local folder you already have.
 
 ```{tip}
 `expnote demo init` refuses to overwrite anything: if the project id `ppo` is
-already registered for another folder it stops with `PROJECT_ID_TAKEN`, and it
-never makes the sample your active project or workspace.
+already registered for another folder it stops with `PROJECT_ID_TAKEN`. It
+never makes its run workspace your active workspace, but its research project
+can become your active project when no active project is configured yet.
 ```
 
 When you finish, `expnote demo remove` deletes the sample, its state, and its

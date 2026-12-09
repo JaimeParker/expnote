@@ -12,8 +12,14 @@
 **用时：** 在内置样例上 15 分钟。
 
 ```{note}
-Obsidian vault 是**可选的**。Research 层在普通文件夹上就能工作，所有审阅、决策和
-标注都在 Web UI 里完成。vault 只是额外承载你本来手写的笔记。
+开始之前先记住三件实际的事：
+
+1. 你自己写的科研循环笔记（`PLAN`、`exec`、`EV`、`RES`）以普通 Markdown
+   文件存放在你选择的任何本地文件夹里，用任何编辑器都能改；Obsidian 只是
+   可选项，不需要任何 `.obsidian/` 文件夹（这个文件夹也可以顺带是 Obsidian
+   vault）。
+2. 方法论文档和记录存放在 SQLite（`annotations.sqlite`）中。
+3. 本篇教程只用 Research Web UI 和 CLI，零 `.obsidian/` 配置。
 ```
 
 ```{tip}

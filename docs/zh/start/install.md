@@ -67,10 +67,15 @@ expnote demo init
 | `~/.local/share/expnote/workspaces/<name>/` | 一个工作区：`expnote.sqlite`（run 登记库）、`events.jsonl`（审计日志）、`analyses/`、`notes/`、`doc-assets/` |
 | `~/.local/share/expnote/research/projects/<project>/` | 该项目的方法记录库（`annotations.sqlite`）、决策库（`decisions.sqlite`）和 `events.jsonl` |
 | `~/.local/share/expnote/research/index/<vault-id>/` | 从 vault 建起来的笔记索引；可以删，会重建 |
-| 你自己选的 vault 目录 | 你手写的 Markdown：计划、证据、结论、导出的文档——从不放 SQLite 库 |
+| 你自己选的普通本地 Markdown 研究文件夹（仅 Research 需要） | 你手写的 Markdown：计划、证据、结论、导出的文档——从不放 SQLite 库。它可以顺带是 Obsidian vault；不要求有 `.obsidian/` |
 
-两个目录加一个 vault。除非你明确要求写文件（`methodology export --dest DIR`、
-`methodology doc export`、`workspace pack`），expnote 不会写到别处。
+先说两个 expnote home：config home（`EXPNOTE_CONFIG_HOME`，放工作区与项目
+登记表）和 data home（`EXPNOTE_DATA_HOME`，放 SQLite 库、工作区和示例）。
+只有使用 Research 时，你才另外为自己写的笔记选一个普通本地 Markdown 研究
+文件夹（即 `--vault-root` 文件夹；它可以顺带是 Obsidian vault，没有
+`.obsidian/` 也能工作）。除非你明确要求导出副本（`methodology export --dest
+DIR`、`methodology doc export`、`workspace pack`），expnote 不会写到这些
+home 和这个文件夹之外。
 
 ## 搬动这两个目录
 
@@ -93,7 +98,7 @@ expnote init --workspace scratch
 - **先备份：** 工作区用 `workspace pack`，项目的记录和文档用
   `methodology export`。
 - **卸载：** `python -m pip uninstall expnote`，然后删掉两个 home、示例
-  （`expnote demo remove`）以及你自己建的 vault 目录。
+  （`expnote demo remove`）以及你自己建的普通本地研究文件夹。
 
 ## 排错
 

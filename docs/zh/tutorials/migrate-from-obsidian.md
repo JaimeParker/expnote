@@ -2,34 +2,60 @@
 
 # 从 Obsidian 迁移
 
-这篇教程面向你已有的 vault：手写的计划、证据页、结论、偏差表，也许还有一个旧的
-discussion 文件夹。expnote 能读取这些材料，把它们带到当前 schema；如果你愿意，
-还能把记录迁入方法论模型。vault 里 expnote 管理区块之外的文字不会被改写，你的
-正文仍属于你。
+这是一条**可选路径，只给已经有 Obsidian 笔记或旧版 expnote vault 的人**
+（手写的计划、证据页、结论、偏差表，也许还有一个旧的 discussion 文件夹）。
+全新项目不需要走它：请从标准的 Research 教程（{doc}`research`）开始，它在
+任何普通本地文件夹上就能工作，不需要 Obsidian 应用，也不需要 `.obsidian/`
+文件夹。
 
-**适合谁：** 已有 Obsidian vault 或 pre-adoption discussion 项目的用户。
+这里常有三种不同的工作容易混为一谈，本页把它们分开：
+
+- **原样使用已有的 Obsidian 笔记** —— 如果你的笔记已经符合当前 schema，把那个
+  普通本地 Markdown 文件夹当作项目绑定即可（第 0 步）。`--vault-root` 标出的
+  文件夹可以顺带是 Obsidian vault，但不一定是。
+- **旧版 expnote schema 迁移（`expnote migrate`）** —— 第 1–5 步的机械流水线，
+  是给旧版 expnote 已管理材料走的旧版兼容路径，把它们带到当前 schema。
+- **导入已有的 discussion 文件夹（`methodology import`）** —— 第 7 步，给还
+  躺在文件夹里、没进库的旧 discussion topic。它不依赖 Obsidian。
+
+你自己写的正文，在 expnote 管理区块之外不会被改写，仍属于你。
+
+**适合谁：** 已有 Obsidian vault、旧版 expnote 项目或 pre-adoption discussion
+项目的用户。全新项目请改用 {doc}`research`。
 **用时：** 跑完整个序列 5–10 分钟；审阅 profile note 的时间由你决定。
 
 ```{warning}
 先在副本上跑一遍，或者信任备份这一步。`migrate backup` 会把迁移可能触及的所有
-内容打成 `tar.gz`，并先对它做一次恢复测试，之后其他步骤才被允许写入。
+内容打成 `tar.gz`，并对它做一次恢复测试。机械式的 `expnote migrate` 流水线是给
+匹配的 expnote 材料走的旧版兼容路径，而“要有已测试备份”这道门是专门由
+`migrate apply` 强制执行的（没有已测试备份就报 `MIGRATION_NO_BACKUP`）——
+但仍然要先备份，再让任何步骤写入。
 ```
 
 ## 第 0 步 —— 绑定 vault 文件夹
 
-一个项目就是 vault 里的一个文件夹加一份 profile note。如果 expnote 还不认识这个
-文件夹：
+一个项目就是研究根目录里的一个文件夹加一份 profile note。这里
+`--vault-root` 指的是普通本地 Markdown 根目录，它可以顺带是 Obsidian vault。
+如果 expnote 还不认识这个文件夹：
 
 ```bash
 expnote project init --project-dir "<vault>/Research/<project>" \
   --id <id> --name "<project name>" --workspace <workspace> --apply
 ```
 
-`--vault-root`、`--images-dir`、`--profile-note` 会按文件夹和 profile 推断默认值；
-布局不同时显式传入。如果 profile note 已经存在，改用
+`project init` 默认只是预览，要写入必须加 `--apply`。它可以复用项目文件夹里
+现有的有效 profile note（或用 `--profile-note` 显式传入的）。`--images-dir`
+在有 profile 时从 profile 推断；推断不出来时，`--images-dir` 是必填项。当项目
+文件夹与图片文件夹是共享普通本地根目录下的兄弟目录时，传
+`--vault-root <root>`，例如
+`--vault-root <root> --project-dir <root>/project --images-dir <root>/images`。
+`--profile-note` 也会按文件夹和 profile 给默认值；布局不同时显式传入。
+
+如果 profile note 已经存在、想原样绑定它，改用
 `expnote project register --vault-root … --project-dir … --images-dir …
---profile-note …` 绑定它。两个命令不加 `--apply` 都只是 dry run；之后
-`expnote project list` 会显示绑定结果。
+--profile-note …`。`project register` 拿现有 profile 直接写注册信息——它
+**没有 `--apply` 选项**（也没有 dry run）。之后 `expnote project list` 会显示
+绑定结果。
 
 ## 第 1 步 —— 备份
 
@@ -43,15 +69,18 @@ dry-run: nothing written. To apply:
   expnote migrate backup --project <id> --out /home/you/backups/<id> --apply
 ```
 
-执行它。备份里是迁移可能触及的所有 vault 文件 —— 项目文件夹、旧版投影文件夹、
-`.obsidian/`、模板文件夹，以及项目之外链接进这些笔记的 note —— 外加一份清单和一次
-恢复测试，证明每个文件都能按相同哈希读回。验证迁移之前一直保留它；
-{doc}`../guides/backup-and-restore` 说明各部分覆盖什么。
+执行它。备份里是迁移可能触及的所有文件 —— 项目文件夹、旧版投影文件夹、
+`.obsidian/`（如果存在）、模板文件夹，以及项目之外链接进这些笔记的 note ——
+外加一份清单和一次恢复测试，证明每个文件都能按相同哈希读回。验证迁移之前一直
+保留它；{doc}`../guides/backup-and-restore` 说明各部分覆盖什么。
 
 ## 第 2 步 —— 写出 profile note
 
 profile note 就是项目的配置：frontmatter 定义编号、文件夹、命名、metadata 规则和
-决策编号前缀。expnote 只读它，从不改写它。
+决策编号前缀。`migrate profile` 写出的是内置 profile note，并被钉死在该内置
+profile 的项目 ID 上（当前构建里是 `mockid`）：用别的 id 注册项目时它会以
+`PROFILE_ID_MISMATCH` 拒绝。它会替换脚手架生成的通用 profile；只有加
+`--replace` 时才会替换已经手改过的 profile。
 
 ```bash
 expnote migrate profile --project <id> --apply
@@ -170,11 +199,19 @@ expnote methodology load ./records.yaml --project <id> --agent <your model> --ap
 （`LOAD_ALREADY_DONE`），除非你显式加 `--allow-second-load`。文件格式见
 {doc}`/guides/discussion-agent-guide`。
 
-如果你的旧 discussion topic 在某个文件夹里而不是在库中，可以一次导入一个文件夹；
-导入是无损的，并且以原子方式应用：
+如果你的旧 discussion topic 在某个文件夹里而不是在库中，可以一次导入一个文件夹。
+先预览——不加 `--apply` 时导入只是 dry run 计划（退出码 4），什么都不写——
+再给同一条命令加 `--apply` 执行；执行是无损且原子化的。`--topic` 设置目标
+topic ID：不存在就新建，已存在就导入到那个 topic（省略时用源文件夹名）。每份
+文档文件必须命名为 `NN_slug.md`（或 `NN-M_slug.md`），或者有一条完整的
+`--map` 条目（`seq`、`kind`、`round`）覆盖它。文件夹如果已经直接位于
+discussions root 之下、且文件夹名就是 topic id，会就地采纳；来自别处的文件夹
+会被拷进 discussions root 下的对应 topic。导入只处理普通 Markdown 文件夹，
+不依赖 Obsidian：
 
 ```bash
-expnote methodology import ~/discussions/<topic-folder> --topic <existing topic id> --apply
+expnote methodology import ~/discussions/<topic-folder> --topic <topic id>
+expnote methodology import ~/discussions/<topic-folder> --topic <topic id> --apply
 ```
 
 ## 回滚

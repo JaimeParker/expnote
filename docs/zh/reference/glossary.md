@@ -7,8 +7,15 @@
 ## 位置
 
 **项目（Project）**
-: 一个 vault 目录，通过 `projects.toml` 绑定到一个 expnote 项目编号。它有 profile
-  笔记，通常还有一个关联的运行登记工作区。`--project <id>` 用于选定它。
+: 一个普通本地文件夹，通过 `projects.toml` 绑定到一个 expnote 项目编号。它有
+  profile 笔记，通常还有一个关联的运行登记工作区。`--project <id>` 用于选定它。
+  见下文**研究文件夹（`vault`）**。
+
+**研究文件夹（`vault`）**
+: 一个存放普通 Markdown 文件与插图的普通本地文件夹，可用任何文本或 Markdown
+  编辑器编辑。Obsidian 完全可选（严格可选）；不需要 `.obsidian/` 目录。历史上的
+  CLI/配置术语 `vault`（`--vault-root`、`--layout vault`、`vaultRoot`）指的就是这个
+  普通的本地 Markdown 根目录，它*可以可选地*是一个 Obsidian vault。
 
 **工作区（Workspace）**
 : 一个运行登记库：数据目录下的一个 `expnote.sqlite`、一个 `events.jsonl`、一个
@@ -19,12 +26,14 @@
 : 运行登记中的目录（map-of-content）记录，是第一层组织单位，主题归属于某个 MOC。
   `expnote moc`。
 
-**vault 布局**
-: 所有编写出来的文件都位于 Obsidian vault 的项目目录内的项目布局。这是默认布局。
+**`vault` 布局**
+: 默认的项目放置方式：手写的科研循环笔记（`PLAN`、`exec`、`EV`、`RES`）位于
+  研究文件夹内的项目目录下。它不要求 Obsidian。
 
-**split 布局**
-: vault 只保留编写的材料（计划、profile 笔记），体积大的产物（证据、附录、结论）
-  放在 vault 之外的项目布局。哪一类放在哪里按项目设置。
+**`split` 布局**
+: 一种项目放置方式：草稿放在一个共享文件夹里，而 `expnote` 把审阅后的副本发布进
+  项目目录；体积大的证据与结论也可以按各类放置开关放在那个外部材料目录中。它同样
+  不要求 Obsidian。
 
 **讨论目录（discussions root）**
 : 保存项目讨论主题目录的目录。默认是 `<project>/discussions/`；项目可以用
@@ -40,7 +49,7 @@
   `archive/archive.jsonl`。它由 `methodology restore-export` 恢复，也是回滚所依赖的
   备份。与 **JSONL 备份**（`export-store`/`restore-store`）不同，后者只携带旧的讨论表。
 
-## vault 中的笔记
+## 研究文件夹中的笔记
 
 **计划（Plan）**
 : 用户编写的、驱动一次实验的方法论笔记。批准之前它需要链接到某个 Decision 或
@@ -106,8 +115,9 @@
 **来源引用（Source reference）**
 : Finding、Decision、Question 或 Risk 引用的只读指针。类别为 `plan-material`
   （计划、证据、结论或分析）、`document`（某个版本，可带锚点）、`markdown`（绝对的
-  `.md` 路径）、`zotero`（条目键，从不读取）和 `obsidian`（vault 相对路径）。
-  来源只会被标记移除，从不被改写。
+  `.md` 路径）、`zotero`（条目键，从不读取）和 `obsidian`（研究文件夹相对路径的笔记；
+  与 `markdown` 并列的一个可选来源类别，仅当该文件夹恰好是 Obsidian vault 时
+  使用）。来源只会被标记移除，从不被改写。
 
 **链接（Link）**
 : 条目之间带类型的边：`supports`、`contradicts`、`tests`、`produced`、
@@ -120,8 +130,15 @@
   指示。
 
 **文档（Document，`DOC-`）**
-: 有编号、版本不可变的已保存文档。它的正文是 SQLite 中的一行；发布不写文件，只有
-  `doc export` 会把文档写到文件里。
+: 有编号、版本不可变的已保存文档。它的正文是 SQLite 中的一行；发布不会在磁盘上
+  创建 Markdown 文档文件，只有明确运行 `doc export` 才会写出可读文件。
+
+**发布（Publish）**
+: `methodology doc new` / `doc publish` / `publish` 把文档正文存进
+  `annotations.sqlite`（`doc_texts`），不会在磁盘上创建 Markdown 文档文件。SQLite
+  存储、审计日志 `events.jsonl` 以及 `ops/annotations.jsonl` 这类派生元数据/导出
+  备份会照常更新；可读的 Markdown 文件只有在你明确运行 `doc export`、
+  `methodology export` 或仅限用户执行的 `promote` 时才会被写出。
 
 **批注（Annotation，`ANN-`）**
 : 针对某个文档版本的一条意见，由用户或 agent 写下，带回复串。批注留在它写下的那个

@@ -94,6 +94,39 @@ def test_every_visible_help_is_filled_without_placeholders():
         assert "Reader." not in command.help, f"placeholder help: {path}"
 
 
+def test_plain_local_folder_is_not_split_only_and_guide_needs_no_obsidian():
+    """Obsidian is optional: plain local folders work for both layouts."""
+    from pathlib import Path
+
+    import expnote.research.doctor as doctor_module
+    import expnote.research.todos as todos_module
+
+    help_out = " ".join(
+        invoke("project", "init", "--help").output.replace("│", " ").split()
+    )
+    assert "plain local folder for split layout" not in help_out
+    assert "inside the vault root, or a plain local folder" not in help_out
+    assert "Both 'vault' and 'split' layouts accept any plain local folder" in help_out
+    assert "no .obsidian/ needed" in help_out
+    assert "Optional local Markdown root" in help_out
+    assert "nearest .obsidian/ ancestor if one exists" in help_out
+    assert "otherwise --project-dir itself" in help_out
+
+    guide = invoke("guide", "research", "--json")
+    assert guide.exit_code == 0, guide.output
+    assert "<PROJECT_FOLDER_IN_VAULT>" not in guide.output
+    assert "<FIGURES_FOLDER_IN_VAULT>" not in guide.output
+    assert "set up a vault project" not in guide.output
+    assert "<PROJECT_DIR>" in guide.output and "<FIGURES_DIR>" in guide.output
+
+    doctor_text = Path(doctor_module.__file__).read_text(encoding="utf-8")
+    todos_text = Path(todos_module.__file__).read_text(encoding="utf-8")
+    assert "in Obsidian" not in doctor_text
+    assert "in Obsidian" not in todos_text
+    assert "review conflict copies in your editor" in doctor_text
+    assert "review the conflict copy in your editor" in todos_text
+
+
 def test_discuss_is_the_sole_hidden_alias():
     hidden = []
 

@@ -35,8 +35,9 @@ next: expnote check --project ppo ; expnote web --demo
 
 它会把示例写到 expnote 的数据目录，并注册两样东西：
 
-- 科研项目 **`ppo`**（"TRPO to PPO"），vault 在
-  `.../demos/trpo-to-ppo/vault`；
+- 科研项目 **`ppo`**（"TRPO to PPO"），在普通本地 Markdown 文件夹
+  `.../demos/trpo-to-ppo/vault` 上——那是个普通文件夹，可以顺带用 Obsidian
+  打开，不要求有 `.obsidian/`；
 - run 工作区 **`ppo-runs`**，含四次 run、一份分析文档、一个 benchmark。
 
 它不会覆盖已有项目（已注册的 `ppo` 会得到 `PROJECT_ID_TAKEN`），也不会把自己
@@ -100,7 +101,7 @@ expnote methodology trace DSN-0001 --project ppo
 expnote plan list --project ppo
 ```
 
-`expnote check` 跑 vault 的检查。`methodology status` 打印迁移状态与计数。
+`expnote check` 检查项目的科研笔记和跨记录链接。`methodology status` 打印迁移状态与计数。
 `methodology inbox` 就是 agent 在一轮开始时该读的东西：上一个游标之后用户给出
 的回答，以及正在 review 的记录。`methodology trace` 顺着一条 Decision 追下去：
 它的话、来源、支持与反对的 Finding、检验它的计划，以及所有依赖它的记录。

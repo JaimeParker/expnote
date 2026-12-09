@@ -3010,8 +3010,9 @@ def doc_new(
     agent: AgentOption = None,
 ):
     """A new document of the topic from --from: the next free number, path
-    reports/NN_slug.md (report) or NN_slug.md. The text is stored; no file is
-    written. The author block is required. With --for-batch it delivers that
+    reports/NN_slug.md (report) or NN_slug.md. Stores the document text in
+    annotations.sqlite (doc_texts) and creates no Markdown file for the
+    document on disk. The author block is required. With --for-batch it delivers that
     batch's instruction (a new document, or `any`), which closes it."""
     from expnote.research import discussions
 
@@ -3063,8 +3064,9 @@ def doc_publish(
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
-    """A new version of a document from --from. The text is stored; no file
-    is written. With --for-batch it delivers that batch's instruction (a new
+    """A new version of a document from --from. Stores the document text in
+    annotations.sqlite (doc_texts) and creates no Markdown file for the
+    document on disk. With --for-batch it delivers that batch's instruction (a new
     version of the batch's document, or `any`), which closes it; the batch's
     own annotations do not count as unread feedback."""
     from expnote.research import discussions

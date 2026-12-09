@@ -23,8 +23,11 @@ stands alone if you are here for a specific question.
   decision store are databases; the Web UI and the CLI read and write the same
   rows.
 - **Notes are Markdown.** Plans, exec plans, evidence pages and results are
-  authored files in a vault folder. expnote validates and indexes them; it does
-  not quietly rewrite them.
+  authored files in a plain local research folder (`vault` — the historical
+  CLI/config term for that plain local Markdown root, which *can optionally* be
+  an Obsidian vault; no `.obsidian/` directory is required. See
+  {doc}`Glossary <../reference/glossary>` for the layout terminology).
+  expnote validates and indexes them; it does not quietly rewrite them.
 - **Everything is linked.** A run belongs to a topic; a plan tests a Decision;
   evidence cites runs; a result cites evidence; a finding cites a source. The
   links are the data, not decoration: `methodology trace` and the mind map are

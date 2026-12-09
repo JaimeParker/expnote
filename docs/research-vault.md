@@ -2,6 +2,14 @@
 
 # Research vault
 
+This page keeps its historical `research-vault` name (and URL) for backwards
+compatibility. Here, `vault` means a plain local Markdown research folder: an
+ordinary folder of Markdown files and figures, editable in any text or
+Markdown editor. Obsidian is strictly optional — expnote works with zero
+Obsidian app and zero `.obsidian/` directory — and the historical CLI/config
+term `vault` (`--vault-root`, `--layout vault`) refers to that plain local
+Markdown root, which *can optionally* be an Obsidian vault.
+
 This page used to be the long research-vault guide. The material now lives in
 shorter pages, each with one job; this page stays so an older link
 (`research-vault.html`) still lands somewhere useful.
@@ -13,7 +21,7 @@ built-in sample end to end in about ten minutes.
 
 | If you came here for | Read |
 |---|---|
-| what lives in the vault, what lives in SQLite, and who writes what | {doc}`Records and stores <concepts/records-and-stores>` |
+| what lives in the research folder, what lives in SQLite, and who writes what | {doc}`Records and stores <concepts/records-and-stores>` |
 | the plan → exec → evidence → result → review loop, and how a Finding closes it | {doc}`The research loop <concepts/research-loop>` |
 | the run-registry side: topics, runs, analysis documents, benchmarks | {doc}`Run registry <concepts/run-registry>` |
 | a full walkthrough with synthetic data, plan to confirmed result | {doc}`Research tutorial <tutorials/research>` |
@@ -28,7 +36,7 @@ built-in sample end to end in about ten minutes.
 
 ## What changed, in one page
 
-The old guide described a vault where Markdown was the truth for everything a
+The old guide described a research folder where Markdown was the truth for everything a
 human wrote, and where discussions were topics and rounds driven by `relay` and
 `ack`. Three things moved:
 
@@ -39,9 +47,13 @@ links, working agreements and glossary terms are rows in SQLite with typed ids
 `methodology map`; never by grepping files.
 
 **Documents are not files.** A document's text, and every version of it,
-lives in the store. `doc new` and `doc publish` store the text and write no
-file; a file changed on disk does not become a version or a feedback item. The
-one command that writes a document out is `doc export`. See
+lives in the store. Publishing (`methodology doc new` / `doc publish` /
+`publish`) stores the body in `annotations.sqlite` (`doc_texts`) and creates
+no Markdown document file on disk (the SQLite store, audit log `events.jsonl`,
+and derived backups such as `ops/annotations.jsonl` update normally); readable
+files are written only by explicit `doc export`, `methodology export`, or
+user-only `promote`. A file changed on disk does not become a version or a
+feedback item. See
 {doc}`Documents and rounds <concepts/documents-and-rounds>`.
 
 **`expnote methodology` is the command group.** `expnote discuss` is the same
@@ -70,7 +82,7 @@ before it closes. Plans that existed at the v14 migration are exempt.
 ## Answers to the questions this page used to answer
 
 **Where do my run records live?** In a run-registry workspace under the data
-home, not in the vault. Cite a run by id in an evidence note and open it in the
+home, not in the research folder. Cite a run by id in an evidence note and open it in the
 Web UI. See {doc}`Storage layout <reference/storage-layout>`.
 
 **Where do decisions live?** Methodology Decisions (`DSN-`) are in the project's
@@ -90,6 +102,6 @@ every expnote process, move the current `annotations.sqlite` aside with its
 code. Everything written after that backup is lost. See
 {doc}`Upgrade and rollback <guides/upgrade-and-rollback>`.
 
-**Can a project keep its material outside the vault?** Yes — that is the split
+**Can a project keep its material outside the research folder (`vault`)?** Yes — that is the split
 layout, or an external discussions root set with `methodology root --set`. See
 {doc}`Storage layout <reference/storage-layout>`.

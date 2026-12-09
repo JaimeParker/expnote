@@ -72,11 +72,17 @@ Without the `research` extra the sample stops before it writes anything:
 | `~/.local/share/expnote/workspaces/<name>/` | one workspace: `expnote.sqlite` (the run registry), `events.jsonl` (the audit log), `analyses/`, `notes/`, `doc-assets/` |
 | `~/.local/share/expnote/research/projects/<project>/` | that project's methodology store (`annotations.sqlite`), its decision store (`decisions.sqlite`) and `events.jsonl` |
 | `~/.local/share/expnote/research/index/<vault-id>/` | the note index expnote builds from the vault; safe to delete, it is rebuilt |
-| the vault folder you chose | your Markdown notes: plans, evidence, results, exported documents — never the SQLite stores |
+| the plain local Markdown research folder you chose (Research only) | your Markdown notes: plans, evidence, results, exported documents — never the SQLite stores. It can optionally be an Obsidian vault; no `.obsidian/` is required |
 
-Two directories and one vault. expnote writes nothing outside them unless you
-ask for a file explicitly (`methodology export --dest DIR`, `methodology doc
-export`, `workspace pack`).
+First, the two expnote homes: the config home (`EXPNOTE_CONFIG_HOME`, holding
+the workspace and project registries) and the data home
+(`EXPNOTE_DATA_HOME`, holding the SQLite stores, workspaces, and sample).
+Only if you use Research do you also choose a plain local Markdown research
+folder for your authored notes (the `--vault-root` folder; it can optionally
+be an Obsidian vault, and works with no `.obsidian/`). expnote writes nothing
+outside those homes and that folder unless you explicitly ask for an exported
+copy (`methodology export --dest DIR`, `methodology doc export`,
+`workspace pack`).
 
 ## Move the homes
 
@@ -101,7 +107,8 @@ a home with the rest of your desktop, and a mistyped run then writes into it.
 - **Back up first:** `workspace pack` for a workspace, `methodology export` for
   a project's records and documents.
 - **Uninstall:** `python -m pip uninstall expnote`, then delete the two homes,
-  the sample (`expnote demo remove`) and any vault folder you created.
+  the sample (`expnote demo remove`) and any plain local research folder you
+  created.
 
 ## Troubleshooting
 

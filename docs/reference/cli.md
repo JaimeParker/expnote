@@ -167,7 +167,12 @@ rejects it.
 
 ### Documents
 
-A document's text lives in the store; publishing writes no file. Only `doc export` writes one.
+A document's text lives in the store: `methodology doc new` / `doc publish` /
+`publish` store the body in `annotations.sqlite` (`doc_texts`) and create no
+Markdown document file on disk. The SQLite store, audit log `events.jsonl`, and
+derived backups such as `ops/annotations.jsonl` update normally; readable
+Markdown files are written only by explicit `doc export`, `methodology
+export`, or user-only `promote`.
 
 ```bash
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
@@ -251,8 +256,11 @@ become `RETIRED_COMMAND` afterwards; see
 
 ## Layer 3 — Plan loop, decisions, deviations, TODOs
 
-A plan, an execution plan, evidence, results, deviations, decisions and TODOs are
-Markdown notes in the research vault plus records in SQLite. These commands keep
+Source of truth by record family: plans, exec plans, evidence and results are
+authored local Markdown files in the research folder (read and indexed by
+path, Obsidian optional); methodology documents and records live in
+`annotations.sqlite`; execution decisions live in `decisions.sqlite`, with a
+derived `ops/decisions.jsonl` backup. These commands keep
 the `--apply` / exit `4` contract.
 
 | Group | Commands |
@@ -305,7 +313,8 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 `expnote web` serves the run registry at `/` and the research GUI at `/research/`.
 `--demo` materializes the sample first and serves it.
 
-The built-in sample is a synthetic TRPO-to-PPO project with a vault, a run
+The built-in sample is a synthetic TRPO-to-PPO project with a local Markdown
+research folder, a run
 workspace, a decision backup and a methodology bundle. It is written under the
 data home (`<data home>/demos/trpo-to-ppo`) or under `--dir`, and registers
 exactly one project and one workspace.
@@ -345,7 +354,7 @@ Page routes, hashes and the user's cards are described in
 ## Layer 6 — Migration, layout, storage and packing
 
 ```bash
-expnote project init --project-dir PATH --images-dir PATH [--project ID] [--name NAME] --apply
+expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-root PATH] [--name NAME] --apply
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -353,7 +362,10 @@ expnote workspace pack ARCHIVE_PATH
 expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
 ```
 
-`project init` binds a vault folder as a project (dry run unless `--apply`).
+`project init` binds a plain local Markdown research folder as a project (dry
+run unless `--apply`; Obsidian is optional and no `.obsidian/` directory is
+required). `--vault-root PATH` is optional: its default is the nearest
+`.obsidian/` ancestor if one exists, otherwise `--project-dir` itself.
 `migrate` is the one-shot vault migration: `backup`, `profile`, `plan`,
 `apply --step 1..10`, `verify`, `cleanup`. `workspace pack` / `unpack` move a
 run-registry state directory to another device and rewrite local path config.

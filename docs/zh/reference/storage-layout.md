@@ -2,7 +2,7 @@
 
 # 存储布局
 
-expnote 在研究 vault 之外保留两个根目录：**配置目录**记录有哪些工作区和项目，
+expnote 在研究文件夹之外保留两个根目录：**配置目录**记录有哪些工作区和项目，
 **数据目录**保存所有 SQLite 库、索引、备份和审计文件。两者都可以用环境变量改换位置；
 见 {doc}`环境变量 <env-vars>`。
 
@@ -31,8 +31,8 @@ expnote 在研究 vault 之外保留两个根目录：**配置目录**记录有�
 
 | 键 | 含义 |
 |---|---|
-| `vault_root` | Obsidian vault 根目录（`vault_root_alternates` 保存曾经的路径，例如更换挂载点之后） |
-| `project_dir` | vault 内的项目目录 |
+| `vault_root` | 已注册的本地 Markdown 根目录：一个存放 Markdown 文件与插图的普通文件夹（Obsidian 可选；不需要 `.obsidian/`）（`vault_root_alternates` 保存曾经的路径，例如更换挂载点之后） |
+| `project_dir` | 该研究文件夹内的项目目录 |
 | `images_dir` | 插图目录 |
 | `profile_note` | profile 笔记：项目的全部约定 |
 | `workspaces` | 与本项目关联的运行登记工作区 |
@@ -87,7 +87,7 @@ Decision、Question、Finding、Risk、来源、链接、工作约定、术语�
 
 ## 导出包
 
-`methodology export-dir --set DIR` 把导出包指向一个位于 vault、项目和 expnote 自己的
+`methodology export-dir --set DIR` 把导出包指向一个位于研究文件夹、项目和 expnote 自己的
 目录之外的目录。`methodology export` 写出它，并整体替换上一份内容：
 
 ```text
@@ -113,13 +113,14 @@ DIR/
 
 项目在 `expnote project init` 时选择两种布局之一。
 
-**`vault`**（默认）。所有编写出来的文件都在 vault 的项目目录内：
+**`vault`**（默认）。所有编写出来的文件都在研究文件夹内的项目目录内。下面的
+安排（`Research/`、`Attachments/`）只是一个示意例子；expnote 跟随项目 profile，
+并不以固定文件夹名为准，其中也不包含 `.obsidian/` 目录：
 
 ```text
-<vault>/
-  .obsidian/
-  Attachments/<project>/            插图
-  Research/<project>/
+<研究文件夹>/           已注册的本地 Markdown 根目录（vault_root）
+  Attachments/<project>/   插图（示意安排）
+  Research/<project>/      （示意安排）
     profile.md                      profile 笔记（必需）
     plans/                          计划
     ops/                            执行计划、证据附录、日志、偏差登记
@@ -130,20 +131,20 @@ DIR/
     discussions/<topic>/            讨论主题目录（默认位置）
 ```
 
-**`split`**。编写的材料留在 vault 内，体积大的产物移到 vault 外。`project_dir`
-仍在 vault 内，`material_dir` 变为外部根目录，`results_in_vault` 与
+**`split`**。编写的材料仍留在研究文件夹内，体积大的产物移到研究文件夹之外。`project_dir`
+仍在研究文件夹内，`material_dir` 变为外部根目录，`results_in_vault` 与
 `evidence_in_vault` 分别决定两类材料的位置：
 
 | 类别 | `vault` 布局 | `split` 布局 |
 |---|---|---|
 | plans | `<project>/plans/` | `<project>/plans/` |
-| evidence | `<project>/evidence/` | `material/evidence/`，或 `evidence_in_vault` 时留在 vault |
+| evidence | `<project>/evidence/` | `material/evidence/`，或 `evidence_in_vault` 时留在研究文件夹 |
 | appendices | `<project>/evidence/_appendices/` | `material/evidence/_appendices/` |
-| results | `<project>/results/` | `material/results/`，或 `results_in_vault` 时留在 vault |
+| results | `<project>/results/` | `material/results/`，或 `results_in_vault` 时留在研究文件夹 |
 | discussions | `<project>/discussions/` | `material/discussions/`，或外部目录 |
 
-笔记的键是它相对于 `material_dir` 的路径；`split` 项目不拥有的 vault 内笔记以
-`@vault/<path>` 引用，外部讨论目录下的笔记以 `@discuss/<path>` 引用。
+笔记的键是它相对于 `material_dir` 的路径；`split` 项目不拥有的研究文件夹内笔记以
+`@vault/<path>` 引用（这是沿用 `vault` 前缀来指研究文件夹），外部讨论目录下的笔记以 `@discuss/<path>` 引用。
 `expnote project migrate-layout`、`results-in-vault`、`storage` 和
 `restore-storage` 在布局之间迁移，并保留一份经过校验的备份。
 
@@ -172,7 +173,7 @@ DIR/
 ```text
 ~/.local/share/expnote/demos/trpo-to-ppo/
   .expnote-demo.json         标记：id、version、complete、root、workspace
-  vault/                     一个完整的 Obsidian vault，含自己的项目目录
+  vault/                     内置示例自带的本地 Markdown 研究文件夹，含其项目目录
   images/                    合成的插图
   methodology-bundle/        初始化时恢复进项目库的导出包
 ```

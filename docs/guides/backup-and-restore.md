@@ -193,13 +193,20 @@ first two reach the network:
    have never restored is a hope, not a backup.
 
 ```bash
-expnote project init --project-dir /tmp/drill-project --vault-root /tmp/drill \
-  --images-dir /tmp/drill-images --apply --json
+mkdir -p /tmp/drill/project /tmp/drill/images
+mkdir -p /tmp/drill-config /tmp/drill-data
+export EXPNOTE_CONFIG_HOME=/tmp/drill-config
+export EXPNOTE_DATA_HOME=/tmp/drill-data
+expnote project init --project-dir /tmp/drill/project --vault-root /tmp/drill \
+  --images-dir /tmp/drill/images --apply --json
 expnote methodology restore-export /backups/example-methodology --apply --json
 ```
 
-Prepare the scratch project with its own `EXPNOTE_CONFIG_HOME` and
-`EXPNOTE_DATA_HOME` so the drill cannot touch the real one.
+The drill sets its own `EXPNOTE_CONFIG_HOME` and `EXPNOTE_DATA_HOME` above, so
+it cannot touch the real ones. Project and figures sit under the same plain
+local root (`/tmp/drill`, passed as `--vault-root`); no `.obsidian/` is
+created or needed. (If the figures folder lives inside the project folder
+instead, `--vault-root` can be omitted.)
 
 ## Restore by symptom
 

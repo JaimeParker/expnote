@@ -7,10 +7,10 @@ in Markdown. The split is deliberate: records need queries, links and
 constraints; notes need to be readable in any editor and editable by hand.
 
 ```{figure} ../_static/img/three-stores.svg
-:alt: Three stores side by side — the run workspace SQLite store under workspaces/<name>/, the research state SQLite store under projects/<project>/ with annotations.sqlite, decisions.sqlite and revisions/, and the plain Markdown vault with plans/, evidence/ and results/ — all joined into one export bundle.
+:alt: Three stores side by side — the run workspace SQLite store under workspaces/<name>/, the research state SQLite store under projects/<project>/ with annotations.sqlite, decisions.sqlite and revisions/ as a legacy compatibility cache, and the plain local Markdown folder (Obsidian optional) with plans/, evidence/, results/ and the derived ops/decisions.jsonl backup — with separate export and backup routes: workspace pack for runs, methodology export for the methodology bundle, and your own copy or Git for authored Markdown notes.
 :width: 100%
 
-Three stores, one rule: no SQLite file ever lives inside the vault, so the notes
+Three stores, one rule: no SQLite file ever lives inside the research folder, so the notes
 stay readable with no expnote installed.
 ```
 
@@ -22,8 +22,8 @@ stay readable with no expnote installed.
 | a topic, a MOC, artifacts, run relations | run registry | SQLite | `expnote topic`, `expnote moc`, `expnote artifact` |
 | an analysis document over several runs | run registry | SQLite (body + chart definitions) | `expnote doc add/update`, the document page |
 | a benchmark's tasks, algorithms and cells | run registry | SQLite | `expnote benchmark` |
-| a plan, exec plan, evidence page, result, deviation | research vault (any plain local folder; no `.obsidian/` required) | the Markdown file where it lives on disk | your editor, then `expnote check` |
-| an approval, a rules freeze, a close | decision store (`decisions.sqlite`, exported to `ops/decisions.jsonl`) | SQLite, exported on write | `expnote plan`, `expnote exec`, `expnote decision` |
+| a plan, exec plan, evidence page, result, deviation | research folder (`vault`; any plain local folder; no `.obsidian/` required) | the Markdown file where it lives on disk | your editor, then `expnote check` |
+| an approval, a rules freeze, a close | decision store (`decisions.sqlite`, with a derived `ops/decisions.jsonl` backup) | SQLite, exported on write | `expnote plan`, `expnote exec`, `expnote decision` |
 | a Ruling, Decision, Question, Finding, Risk, agreement, term | methodology store (`annotations.sqlite`) | SQLite | `expnote methodology`, the methodology page |
 | a methodology document and its versions | methodology store | SQLite | `methodology doc new/publish` |
 | what was written, by whom, when | `events.jsonl` next to each store | append-only file | nothing: read it |
@@ -33,15 +33,23 @@ Two rules follow, and they answer most "why did that happen?" questions:
 1. **A record is not a file.** Editing a run's result through the CLI does not
    touch any note. Editing a plan's front matter by hand is the only way to
    change a plan, because the vault is where plans live.
-2. **A methodology document is not a file either.** Its text, and every version
-   of it, is in `annotations.sqlite`. Files appear only when you export.
+2. **A methodology document is not a file either.** Publishing (`methodology doc
+   new` / `doc publish` / `publish`) stores its text, and every version of it, in
+   `annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
+   disk. Readable files appear only on explicit `doc export`, `methodology
+   export`, or user-only `promote`.
 3. **One source of truth per fact, never two-way sync.** Methodology
    discussions and documents live directly in SQLite (`annotations.sqlite`),
    while the authored research-loop notes (`PLAN-*`, `exec--*`, `EV--*`,
-   `RES--*`) can be kept externally on disk and read by path — handy for
-   Obsidian or Obsidian MCP users. Feedback from any external channel
-   (Obsidian, Notion, plain Markdown, terminal) can be imported; exporting
-   to Obsidian/Markdown is optional, and no `.obsidian/` folder is required.
+   `RES--*`) are saved as ordinary Markdown files in the local project
+   directory and expnote reads and indexes them by path — handy for Obsidian
+   or Obsidian MCP users who choose them. There is no generic external-channel
+   importer: review natively in the Web UI, or tell the agent your feedback or
+   decision in the terminal so the agent records your exact words via
+   `--quote` / `--choice` on supported commands; `methodology doc
+   import-comments` only imports explicit `by user:` passages from a Markdown
+   copy. Exporting to Obsidian/Markdown is optional, and no `.obsidian/`
+   folder is required.
 
 ## The two ID spaces
 
@@ -86,9 +94,9 @@ the two kinds of decision: a `DSN-` answers *what the method is*, a
 └── Research/<project>/          # the notes: profile, plans, ops, evidence, results
 ```
 
-The vault is a normal folder and can be version-controlled or synced with
+The research folder is a normal folder and can be version-controlled or synced with
 whatever you already use. expnote never runs `git` and never writes to the store
-from a sync of the vault: it *reads* the vault and indexes it.
+from a sync of the research folder: it *reads* the research folder and indexes it.
 
 ## Authored, generated, exported
 
@@ -104,9 +112,9 @@ and keep their adoption content.
 
 ## Keep the stores out of the vault
 
-No SQLite file ever lives inside the vault: the stores are in the expnote data
-home, and the vault holds Markdown only. That keeps backups, sync and git
-reasonable, and it means a vault can be opened, read and diffed with no expnote
+No SQLite file ever lives inside the research folder: the stores are in the expnote data
+home, and the research folder holds Markdown only. That keeps backups, sync and git
+reasonable, and it means a research folder can be opened, read and diffed with no expnote
 installed.
 
 ## Next

@@ -2,7 +2,7 @@
 
 # Storage layout
 
-expnote keeps two roots outside the research vault: a **config home** that holds
+expnote keeps two roots outside the research folder: a **config home** that holds
 which workspaces and projects exist, and a **data home** that holds every SQLite
 store, index, backup and audit file. Both can be relocated with environment
 variables; see {doc}`env-vars`.
@@ -32,8 +32,8 @@ One table per project, keyed by the project id. Each entry records:
 
 | Key | Meaning |
 |---|---|
-| `vault_root` | the Obsidian vault root (`vault_root_alternates` hold former paths, e.g. after a mount change) |
-| `project_dir` | the project folder inside the vault |
+| `vault_root` | the registered local Markdown root: a plain folder of Markdown files and figures (Obsidian optional; no `.obsidian/` required) (`vault_root_alternates` hold former paths, e.g. after a mount change) |
+| `project_dir` | the project folder inside that research folder |
 | `images_dir` | the figure directory |
 | `profile_note` | the profile note: every convention of the project |
 | `workspaces` | the run-registry workspaces linked to this project |
@@ -91,7 +91,7 @@ copy that `doc write-revisions` writes for older code paths; it is derived, and
 ## The export bundle
 
 `methodology export-dir --set DIR` points the bundle at a directory outside the
-vault, the project and expnote's own folders. `methodology export` writes it,
+research folder, the project and expnote's own folders. `methodology export` writes it,
 replacing the previous contents:
 
 ```text
@@ -119,13 +119,15 @@ requires an empty target store.
 
 A project has one of two layouts, set at `expnote project init`.
 
-**`vault`** (the default). Every authored file lives in the vault project folder:
+**`vault`** (the default). Every authored file lives in the project folder
+inside the research folder. The arrangement below (`Research/`, `Attachments/`)
+is one illustrative example; expnote follows the project profile, and no
+`.obsidian/` directory is part of it:
 
 ```text
-<vault>/
-  .obsidian/
-  Attachments/<project>/            figures
-  Research/<project>/
+<research folder>/               the registered local Markdown root (vault_root)
+  Attachments/<project>/         figures (illustrative arrangement)
+  Research/<project>/            (illustrative arrangement)
     profile.md                      the profile note (required)
     plans/                          plans
     ops/                            exec plans, evidence appendices, logs, deviation register
@@ -136,21 +138,22 @@ A project has one of two layouts, set at `expnote project init`.
     discussions/<topic>/            discussion topic folders (the default root)
 ```
 
-**`split`**. The authored material stays in the vault and the heavy artifacts move
-to a directory outside it. `project_dir` remains in the vault, `material_dir`
+**`split`**. The authored material stays in the research folder and the heavy artifacts move
+to a directory outside it. `project_dir` remains in the research folder, `material_dir`
 becomes the external root, and `results_in_vault` / `evidence_in_vault` decide
 each kind separately:
 
 | Kind | `vault` layout | `split` layout |
 |---|---|---|
 | plans | `<project>/plans/` | `<project>/plans/` |
-| evidence | `<project>/evidence/` | `material/evidence/`, or the vault when `evidence_in_vault` |
+| evidence | `<project>/evidence/` | `material/evidence/`, or the research folder when `evidence_in_vault` |
 | appendices | `<project>/evidence/_appendices/` | `material/evidence/_appendices/` |
-| results | `<project>/results/` | `material/results/`, or the vault when `results_in_vault` |
+| results | `<project>/results/` | `material/results/`, or the research folder when `results_in_vault` |
 | discussions | `<project>/discussions/` | `material/discussions/`, or an external root |
 
-A note's key is its path relative to `material_dir`; a note in the vault that a
-split project does not own is cited as `@vault/<path>`, and a note under an
+A note's key is its path relative to `material_dir`; a note in the research folder that a
+split project does not own is cited as `@vault/<path>` (the historical `vault`
+prefix for the research folder), and a note under an
 external discussions root as `@discuss/<path>`. `expnote project migrate-layout`,
 `results-in-vault`, `storage` and `restore-storage` move between the layouts and
 keep a verified backup.
@@ -182,7 +185,7 @@ current record either way.
 ```text
 ~/.local/share/expnote/demos/trpo-to-ppo/
   .expnote-demo.json         marker: id, version, complete, root, workspace
-  vault/                     a complete Obsidian vault with its own project folder
+  vault/                     the bundled local Markdown research folder for the sample project
   images/                    the synthetic figure
   methodology-bundle/        a bundle, restored into the project's store at init
 ```

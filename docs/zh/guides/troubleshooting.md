@@ -192,8 +192,9 @@ python -m pip install "expnote[research]"
 
 ### `VAULT_UNAVAILABLE`（退出 6）
 
-项目的 vault 路径读不到——目录被移动、磁盘没挂载、或者换了机器。错误会列出它试过的
-每个路径以及 rebind 命令：
+项目已注册的本地 Markdown 根目录读不到——目录被移动、磁盘没挂载、或者换了机器。
+（历史术语是 `vault`：`--vault-root`、`vaultRoot`；Obsidian 可选，不需要
+`.obsidian/` 目录。）错误会列出它试过的每个路径以及 rebind 命令：
 
 ```bash
 expnote project show example --json

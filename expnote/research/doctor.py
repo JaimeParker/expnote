@@ -435,7 +435,8 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
             [r["rel"] for r in files if r["is_conflict"]],
             "no sync-conflict files",
             "sync-conflict file(s) (excluded from the index)",
-            "merge or delete them in Obsidian",
+            "review conflict copies in your editor, merge any changes to keep, "
+            "and remove the resolved copies",
         )
     )
     checks.append(

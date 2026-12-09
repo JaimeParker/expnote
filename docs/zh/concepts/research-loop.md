@@ -21,8 +21,10 @@ PLAN ──► EXEC（冻结规则）──► EV（打标签）──► RES（
 
 ## 1. 计划（Plan）
 
-计划是 vault 里带 YAML front matter 的 Markdown 笔记，章节固定：问题、范围与非
-目标、测什么、结果怎么读、备选方案与既有证据。
+计划是研究文件夹（`vault`：一个普通本地 Markdown 文件夹，可用任何文本或
+Markdown 编辑器编辑——Obsidian 可选，不需要 `.obsidian/` 目录；`vault` /
+`split` 布局术语见 {doc}`术语表 <../reference/glossary>`）里的 Markdown 笔记，
+带 YAML front matter，章节固定：问题、范围与非目标、测什么、结果怎么读、备选方案与既有证据。
 
 ```yaml
 ---
@@ -86,8 +88,7 @@ labelled_on: 2026-12-09
 ```
 
 在写观察之前，先由用户给图和端点表打标签（`expnote ev label …`）。附录逐行镜像了
-这些数字，所以来源核查可以逐行比对。把 run 注册到证据页上，正是把 vault 和登记库
-接起来的那一步。
+这些数字，所以来源核查可以逐行比对。把 run 注册到证据页上，正是把研究文件夹和登记库接起来的那一步。
 
 ## 5. 结论：草稿、初读、审阅
 

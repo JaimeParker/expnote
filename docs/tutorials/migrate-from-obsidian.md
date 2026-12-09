@@ -2,38 +2,70 @@
 
 # Migrate from Obsidian
 
-This tutorial is for a vault you already have: hand-written plans, evidence
-pages, results, deviation tables, and maybe an old discussion folder. expnote can
-read that material, bring it to the current schema, and — if you want — move the
-records into the methodology model. Nothing in your vault is rewritten outside
-the blocks expnote manages; your prose stays yours.
+This is an **optional path for users who already have Obsidian notes or a
+legacy expnote vault** (hand-written plans, evidence pages, results,
+deviation tables, and maybe an old discussion folder). Brand-new projects do
+not need it: start with the standard Research tutorial ({doc}`research`),
+which works in any plain local folder with no Obsidian app and no
+`.obsidian/` folder.
 
-**Audience:** users with an existing Obsidian vault or a pre-adoption discussion
-project.
+Three different jobs are often confused, and this page keeps them apart:
+
+- **Using existing Obsidian notes as-is** — if your notes already match the
+  current schema, simply bind that plain local Markdown folder as a project
+  (Step 0). The folder flagged by `--vault-root` can optionally be an
+  Obsidian vault; it does not have to be one.
+- **Legacy expnote schema migration (`expnote migrate`)** — the mechanical
+  pipeline in Steps 1–5, a legacy compatibility path for material an older
+  expnote already managed, bringing it to the current schema.
+- **Importing an existing discussion folder (`methodology import`)** —
+  Step 7, for old discussion topics that live in a folder rather than in the
+  store. It has no dependency on Obsidian.
+
+Nothing you authored is rewritten outside the blocks expnote manages; your
+prose stays yours.
+
+**Audience:** users with an existing Obsidian vault, a legacy expnote
+project, or a pre-adoption discussion project. Brand-new projects should use
+{doc}`research` instead.
 **Time:** 5–10 minutes to run the sequence; the review of the profile note takes
 as long as you need.
 
 ```{warning}
 Run the sequence on a copy first, or trust the backup step. `migrate backup`
 writes a `tar.gz` of everything the migration may touch and runs a restore test
-against it before any other step is allowed to write.
+against it. The mechanical `expnote migrate` pipeline is a legacy compatibility
+path for matching expnote material, and the tested-backup gate is enforced
+specifically by `migrate apply` (`MIGRATION_NO_BACKUP` without a tested backup)
+— still back up first, before any step can write.
 ```
 
 ## Step 0 — Bind the vault folder
 
-A project is a folder inside the vault plus a profile note. If expnote does not
-know the folder yet:
+A project is a folder inside the research root plus a profile note. Here
+`--vault-root` names a plain local Markdown root, which can optionally be an
+Obsidian vault. If expnote does not know the folder yet:
 
 ```bash
 expnote project init --project-dir "<vault>/Research/<project>" \
   --id <id> --name "<project name>" --workspace <workspace> --apply
 ```
 
-`--vault-root`, `--images-dir`, and `--profile-note` default from the folder and
-the profile; pass them when your layout differs. If a profile note already exists,
-bind it instead with `expnote project register --vault-root … --project-dir …
---images-dir … --profile-note …`. Both are dry runs unless `--apply`, and
-`expnote project list` afterwards shows what is bound.
+`project init` previews by default and needs `--apply` to write. It can reuse
+an existing valid profile note found in (or passed with `--profile-note`) the
+project folder. `--images-dir` defaults from that profile when one exists;
+when it cannot be inferred, `--images-dir` is required. Pass
+`--vault-root <root>` when the project folder and the figures folder are
+siblings under a shared plain local root — as in
+`--vault-root <root> --project-dir <root>/project --images-dir <root>/images`.
+`--profile-note` also defaults from the folder and profile; pass it when your
+layout differs.
+
+If a profile note already exists and you want to bind it as-is, use
+`expnote project register --vault-root … --project-dir … --images-dir …
+--profile-note …` instead. `project register` takes an existing profile and
+writes the registration directly — it has **no `--apply` option** (and no dry
+run). Afterwards `expnote project list` shows what is bound.
 
 ## Step 1 — Back up
 
@@ -47,18 +79,21 @@ dry-run: nothing written. To apply:
   expnote migrate backup --project <id> --out /home/you/backups/<id> --apply
 ```
 
-Apply it. The backup holds every vault file the migration may touch — the
-project folder, the legacy projection folder, `.obsidian/`, the templates folder,
-and the notes outside the project that link into it — with a manifest and a
-restore test that proves each file reads back with the same hash. Keep it until
-the migration is verified; {doc}`../guides/backup-and-restore` explains what each
-part covers.
+Apply it. The backup holds every file the migration may touch — the
+project folder, the legacy projection folder, `.obsidian/` *if present*, the
+templates folder, and the notes outside the project that link into it — with a
+manifest and a restore test that proves each file reads back with the same
+hash. Keep it until the migration is verified;
+{doc}`../guides/backup-and-restore` explains what each part covers.
 
 ## Step 2 — Write the profile note
 
 The profile note is the project's configuration: frontmatter for ids, folders,
-names, metadata rules, and the decision prefix. expnote reads it and never
-rewrites it.
+names, metadata rules, and the decision prefix. `migrate profile` writes the
+embedded profile note and is pinned to that embedded profile's project ID
+(`mockid` in current builds): registering the project under any other id makes
+it refuse with `PROFILE_ID_MISMATCH`. It replaces a scaffolded (generic)
+profile, and it can replace a hand-edited profile only with `--replace`.
 
 ```bash
 expnote migrate profile --project <id> --apply
@@ -191,10 +226,20 @@ for `--allow-second-load`. The file format is in
 {doc}`../guides/discussion-agent-guide`.
 
 If your old discussion topics live in a folder rather than in the store, import
-one folder at a time; the import is lossless and applied atomically:
+one folder at a time. Preview first — without `--apply` the import is only a
+dry-run plan (exit 4) that writes nothing — then apply the same command with
+`--apply`; applying is lossless and atomic. `--topic` sets the target topic
+ID, creating that topic if it does not exist yet or targeting the existing one
+(omit it to use the source folder's name). Each document file must be named
+`NN_slug.md` (or `NN-M_slug.md`), or be covered by a complete `--map` entry
+(`seq`, `kind`, `round`). A folder already sitting directly under the
+discussions root, with its folder name as the topic id, is adopted in place;
+a folder from elsewhere is copied into the discussions root under that topic.
+The import works on plain Markdown folders and has no dependency on Obsidian:
 
 ```bash
-expnote methodology import ~/discussions/<topic-folder> --topic <existing topic id> --apply
+expnote methodology import ~/discussions/<topic-folder> --topic <topic id>
+expnote methodology import ~/discussions/<topic-folder> --topic <topic id> --apply
 ```
 
 ## Rollback

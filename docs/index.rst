@@ -95,7 +95,7 @@ What expnote can do
    the research and methodology layer adds the paper trail when you want it.
 
 .. figure:: _static/img/architecture.svg
-   :alt: Two-layer expnote overview: a standalone experiment registry with workspace, MOC, runs, docs and benchmarks; an optional research and methodology layer with RUL, DSN, QST, FND and RSK records and the PLAN to EXEC to EV to RES to FND loop; one process serving the Run Registry at /, the Research UI at /research/ and the expnote --json agent protocol.
+   :alt: Two-layer expnote overview: a standalone experiment registry in SQLite with workspace, MOC, runs, docs and benchmarks; an optional research and methodology layer in which methodology records (RUL, DSN, QST, FND, RSK) live in SQLite while research-loop notes (PLAN, EXEC, EV, RES) are plain local Markdown files; one process serving the Run Registry at /, the Research UI at /research/ and the expnote --json agent protocol.
    :width: 100%
 
    The registry stands alone; the research layer links to it through typed

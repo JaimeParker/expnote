@@ -4,14 +4,18 @@
 benchmark matrices. It stores structured records in SQLite. Use the local
 Web UI to browse runs, compare benchmark cells, and edit analysis.
 
-Research links a run workspace to a vault of plans, evidence, and results.
+Research links a run workspace to a local Markdown research folder of plans,
+evidence, and results — a plain folder of Markdown files and figures, editable
+in any editor. The historical CLI/config term for it is `vault`
+(`--vault-root`, `--layout vault`); Obsidian is strictly optional and no
+`.obsidian/` directory is required.
 Training frameworks and metric trackers can integrate through adapters.
 
 - **Tutorials:** [English](docs/index.rst) · [简体中文](docs/zh/index.rst)
 - **Workflows:** [Training and benchmarks](docs/tutorials/experiments.rst) ·
   [Research](docs/tutorials/research.rst)
 - **Reference:** [Agent Quickstart](docs/agent-quickstart.md) ·
-  [Research vault guide](docs/research-vault.md)
+  [Research folder guide](docs/research-vault.md)
 - **Maintainers:** [Build and publish the docs](docs/README.md)
 
 ## Methodology: records, documents and plan gates
@@ -54,11 +58,17 @@ batch of records after adoption.
 
 **Documents.** A document's text, every version of it, is kept in SQLite:
 `methodology doc new --from FILE --kind --slug --title` stores a new document and
-`methodology doc publish DOC --from FILE` a new version. Publishing writes no file
-anywhere; `methodology doc export DOC` is the one command that writes a document
-file, and `doc import-comments` reads the user's `by user:` comments from one. A
-file changed on disk does not become a version or a feedback item. Topic folders,
-and an optional external `methodology root`, hold exported files only. These are
+`methodology doc publish DOC --from FILE` a new version. Publishing
+(`methodology doc new` / `doc publish` / `publish`) stores the body in
+`annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
+disk; the SQLite store, audit log `events.jsonl`, and derived backups such as
+`ops/annotations.jsonl` update normally, and readable Markdown files are
+written only by explicit `doc export`, `methodology export`, or user-only
+`promote`. `doc import-comments` reads the user's `by user:` comments from one. A
+file changed on disk does not become a version or a feedback item. Topic paths
+are logical locations for exports or imported/existing files — provisioning a
+folder or a Git repository per topic is not required to publish — and an
+optional external `methodology root` can be any eligible directory. These are
 the methodology documents; the workspace `expnote doc` commands below are a
 separate store.
 
@@ -86,7 +96,7 @@ record-only); the option the user picks, with their words, is the instruction th
 agent delivers.
 
 **Export.** `methodology export-dir --set DIR --apply` chooses a directory outside
-the vault. `methodology export --apply` writes the complete bundle there —
+the research folder and outside protected roots. `methodology export --apply` writes the complete bundle there —
 `MANIFEST.json` with counts and checksums, `METHODOLOGY.md`, the records, every
 topic's documents and annotations, and the archive — after each round close and on
 demand, and `methodology restore-export DIR --apply` verifies it and restores it
@@ -98,7 +108,7 @@ record files (`ROADMAP.md`, `CONSENSUS.md`, `DECISIONS.md` and
 `GLOSSARY.md` and `DIAGRAMS.md` keep being written.
 
 Agents follow [docs/guides/discussion-agent-guide.md](docs/guides/discussion-agent-guide.md)
-for the command surface; the [research vault guide](docs/research-vault.md) puts
+for the command surface; the [research folder guide](docs/research-vault.md) puts
 this beside plans, evidence and results.
 
 ## Install for development
@@ -155,7 +165,8 @@ expnote run id. That keeps lookup simple across expnote and wandb.
 ## Built-in sample project
 
 A readable sample project (a synthetic TRPO vs PPO-clip comparison with its
-vault, its methodology bundle and its run registry) ships with expnote:
+local Markdown research folder, its methodology bundle and its run registry) ships
+with expnote:
 
 ```bash
 expnote demo init            # write it under the data home and register it
@@ -402,7 +413,9 @@ expnote workspace unpack training.tar.gz --workspace stackcube-demo --no-obsidia
 ```
 
 Open the workspace with `expnote web --workspace stackcube-demo`. The
-`--no-obsidian` flag clears the projection settings carried by older archives.
+`--no-obsidian` flag is a legacy unpack option: it clears the projection
+settings carried by older archives. Obsidian is optional either way — a plain
+local folder works with no Obsidian app and no `.obsidian/` directory.
 
 ## Validate locally
 

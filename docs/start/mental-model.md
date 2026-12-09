@@ -11,14 +11,14 @@ itself.
 | Store | What it holds | Where it lives | Reached with |
 | --- | --- | --- | --- |
 | **Run registry** | topics, runs, artifacts, relations, analysis documents, benchmark matrices, MOCs | `expnote.sqlite` in a workspace (`~/.local/share/expnote/workspaces/<name>/`) | `expnote run`, `expnote doc`, `expnote benchmark`, `expnote web` |
-| **Research vault** | authored Markdown: profile, plans, exec plans, evidence pages, results, deviations | the vault folder you chose (a normal folder of `.md` files) | `expnote plan`, `expnote exec`, `expnote ev`, `expnote res`, `expnote check` |
+| **Research folder (`vault`)** | authored Markdown: profile, plans, exec plans, evidence pages, results, deviations | the plain local folder you chose (a normal folder of `.md` files; Obsidian optional, no `.obsidian/` required) | `expnote plan`, `expnote exec`, `expnote ev`, `expnote res`, `expnote check` |
 | **Methodology store** | Rulings, Decisions, Questions, Findings, Risks, agreements, terms, source references, links, documents, annotation batches, rounds | `annotations.sqlite` (plus `decisions.sqlite`) in the expnote data home, per project | `expnote methodology`, the methodology page in `/research/` |
 
 Two audit logs mirror writes: `events.jsonl` next to each store. They are
 append-only and meant to be read, not edited.
 
 The run registry and the methodology store are SQLite databases, and SQLite is
-the source of truth for what is in them. The vault is different: the Markdown
+the source of truth for what is in them. The research folder is different: the Markdown
 files are the source of truth for the notes you author, and the tool reads them
 and writes only the parts it owns. A document body in the methodology store is
 *not* a file — {doc}`../concepts/documents-and-rounds` explains where documents
@@ -48,7 +48,7 @@ records stay where they are.
 
 ## Obsidian is optional
 
-The research vault is a folder of Markdown files. expnote reads their front
+The research folder (`vault`) is a plain local folder of Markdown files. expnote reads their front
 matter, checks their structure against the project's profile note, and builds an
 index of them. It does not need Obsidian, a plugin, or a specific app:
 
@@ -58,14 +58,17 @@ index of them. It does not need Obsidian, a plugin, or a specific app:
 - expnote never touches `.obsidian/` and never requires a specific folder
   layout beyond the project profile.
 
-Feedback can arrive through any channel — Obsidian, Notion, plain Markdown,
-or the terminal — and be imported into expnote; exporting to Obsidian or
-Markdown is optional. Methodology discussions and documents live directly in
-SQLite (`annotations.sqlite`), while the authored research-loop notes
-(`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) can be kept externally on disk and
-read by path — convenient for Obsidian or Obsidian MCP users, with no fragile
-two-way sync: the single source of truth is either SQLite or the external
-path, never both.
+There is no generic external-channel importer. Review natively in the Web UI,
+or simply tell the agent your feedback or decision in the terminal so the
+agent records your exact words via `--quote` / `--choice` on supported
+commands; `methodology doc import-comments` only imports explicit `by user:`
+passages from a Markdown copy. Methodology discussions and documents live
+directly in SQLite (`annotations.sqlite`), while the authored research-loop
+notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) are saved as ordinary Markdown
+files in the local project directory and expnote reads and indexes them by
+path — convenient for Obsidian or Obsidian MCP users who choose them, with no
+fragile two-way sync: each fact's single source of truth is its SQLite row or
+its Markdown file, never both.
 
 Use Obsidian if you like the note-taking side (links, graph, mobile capture).
 expnote's guarantees do not depend on it.
@@ -77,7 +80,7 @@ This is the distinction that confuses people most, and the sample shows it:
 | | Methodology Decision (`DSN-`) | Plan-execution Decision (`<PROJECT>-DEC-`) |
 | --- | --- | --- |
 | Answers | *what the method is*: which update rule, which metric, which baseline | *may this step of running happen*: approve the plan, freeze these rules, close the plan |
-| Stored in | the methodology store (SQLite) | the vault, `ops/decisions.jsonl`, with the prefix from the project profile |
+| Stored in | the methodology store (SQLite) | the decision store (`decisions.sqlite`), with a derived `ops/decisions.jsonl` backup in the research folder; the prefix comes from the project profile |
 | In the sample | `DSN-0001` "which update rule does the first comparison test?" (answered `clip`, now under review) | `PPO-DEC-0001` approves `PLAN-001`, `PPO-DEC-0002` freezes the `S1` rules, `PPO-DEC-0003` closes it, `PPO-DEC-0004` proposes the next arm |
 | Linked to a plan by | `methodology plan link PLAN --tests DSN-0001` | the plan's own front matter: `approved_decision: PPO-DEC-0001` |
 | Read with | `expnote methodology decisions`, the methodology page | `expnote decision list --project <project>` |
@@ -102,7 +105,7 @@ and links plans to what they test.
 **The user** settles: answering a Decision, approving or rejecting the exact
 text of a Ruling, agreeing or retiring an agreement or a term, dropping a
 Question, closing a round, approving and closing a plan, adopting the new
-model, promoting a round into the vault, and choosing what an annotation batch
+model, promoting a round into the research folder, and choosing what an annotation batch
 means.
 
 The mechanism is authorship:

@@ -162,7 +162,11 @@ expnote methodology glossary retire TERM-0001 --quote "<用户原话>" --apply -
 
 ### 文档
 
-文档正文保存在库中；发布不写任何文件。只有 `doc export` 会写出文件。
+文档正文保存在库中：`methodology doc new` / `doc publish` / `publish` 把正文存进
+`annotations.sqlite`（`doc_texts`），不会在磁盘上创建 Markdown 文档文件。SQLite
+存储、审计日志 `events.jsonl` 以及 `ops/annotations.jsonl` 这类派生备份会照常
+更新；可读的 Markdown 文件只在明确运行 `doc export`、`methodology export` 或仅限
+用户执行的 `promote` 时才会被写出。
 
 ```bash
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
@@ -242,8 +246,10 @@ expnote methodology load file.yaml --apply --agent <model>
 
 ## 第三层 —— 计划循环、决策、偏差与 TODO
 
-计划、执行计划、证据、结论、偏差、决策和 TODO 是研究 vault 中的 Markdown 笔记，
-同时在 SQLite 中有对应记录。这一层同样遵守 `--apply` / 退出码 `4` 的约定。
+按记录类别分，唯一事实来源如下：计划、执行计划、证据和结论是研究文件夹中手写的
+本地 Markdown 文件（按路径读取与索引，Obsidian 可选）；方法文档与方法记录存放在
+`annotations.sqlite` 中；执行决策存放在 `decisions.sqlite` 中，并带一份派生的
+`ops/decisions.jsonl` 备份。这一层同样遵守 `--apply` / 退出码 `4` 的约定。
 
 | 组 | 命令 |
 |---|---|
@@ -294,7 +300,8 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 `expnote web` 在 `/` 提供运行登记界面，在 `/research/` 提供研究界面。`--demo` 会先
 写出示例项目再提供界面。
 
-内置示例是一个合成的 TRPO 到 PPO 项目，包含一个 vault、一个运行工作区、一个决策备份和
+内置示例是一个合成的 TRPO 到 PPO 项目，包含一个本地 Markdown 研究文件夹、一个
+运行工作区、一个决策备份和
 一个方法论导出包。它写在数据目录（`<data home>/demos/trpo-to-ppo`）或 `--dir` 指定的
 位置，并且只登记一个项目和一个工作区。
 
@@ -331,7 +338,7 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 ## 第六层 —— 迁移、布局、存储与打包
 
 ```bash
-expnote project init --project-dir PATH --images-dir PATH [--project ID] [--name NAME] --apply
+expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-root PATH] [--name NAME] --apply
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -339,7 +346,10 @@ expnote workspace pack ARCHIVE_PATH
 expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
 ```
 
-`project init` 把一个 vault 目录绑定为项目（不加 `--apply` 时是试运行）。`migrate` 是
+`project init` 把一个普通本地 Markdown 研究文件夹绑定为项目（不加 `--apply` 时是
+试运行；Obsidian 可选，不需要 `.obsidian/` 目录）。`--vault-root PATH` 是可选的：
+它的默认值是最近的带 `.obsidian/` 的祖先目录（如果存在），否则就是 `--project-dir`
+本身。`migrate` 是
 一次性的 vault 迁移：`backup`、`profile`、`plan`、`apply --step 1..10`、`verify`、
 `cleanup`。`workspace pack` / `unpack` 把运行登记的工作区目录搬到另一台设备，并改写
 本机路径配置。

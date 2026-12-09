@@ -167,13 +167,19 @@ backups/adopt-<UTC>/
    比较字节。没恢复过的备份只是希望，不是备份。
 
 ```bash
-expnote project init --project-dir /tmp/drill-project --vault-root /tmp/drill \
-  --images-dir /tmp/drill-images --apply --json
+mkdir -p /tmp/drill/project /tmp/drill/images
+mkdir -p /tmp/drill-config /tmp/drill-data
+export EXPNOTE_CONFIG_HOME=/tmp/drill-config
+export EXPNOTE_DATA_HOME=/tmp/drill-data
+expnote project init --project-dir /tmp/drill/project --vault-root /tmp/drill \
+  --images-dir /tmp/drill/images --apply --json
 expnote methodology restore-export /backups/example-methodology --apply --json
 ```
 
-演练项目要用自己的 `EXPNOTE_CONFIG_HOME` 和 `EXPNOTE_DATA_HOME`，这样演练碰不到
-真实项目。
+上面给演练设置了它自己的 `EXPNOTE_CONFIG_HOME` 和 `EXPNOTE_DATA_HOME`，
+这样演练碰不到真实项目。项目与图片在同一个普通本地根目录（`/tmp/drill`，
+用 `--vault-root` 传入）之下；不会创建也不需要任何 `.obsidian/`。（如果图片
+文件夹改放在项目文件夹里，`--vault-root` 可以省略。）
 
 ## 按症状恢复
 

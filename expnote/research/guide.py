@@ -88,7 +88,9 @@ RESEARCH_GUIDE = {
         "Writes preview with exit 4 until --apply.",
     ],
     "principles": [
-        "Markdown notes in the vault are the truth for plans, evidence and results; "
+        "Plain local Markdown notes in the project folder are the truth for "
+        "plans, evidence and results (Obsidian is optional: the folder can be "
+        "an Obsidian vault or any plain local folder); "
         "decisions are records in a SQLite store outside the vault (text never "
         "changes: supersede instead) with a JSONL backup export in the vault, and "
         "manual TODOs likewise (todos.sqlite, export ops/todos.jsonl); the "
@@ -322,7 +324,8 @@ RESEARCH_GUIDE = {
                 "expnote discuss doc new --topic <T> --kind report --slug <S> "
                 "--title <TITLE> --from <FILE> --agent <MODEL> --apply",
                 "A new document from a scratch file with an author block; the text "
-                "is stored, no file is written.",
+                "is stored in annotations.sqlite (doc_texts), and no Markdown "
+                "document file is created on disk.",
             ),
             _step(
                 "expnote discuss respond <file|-> --apply",
@@ -410,19 +413,26 @@ RESEARCH_GUIDE = {
                 "summary check reports missing or out-of-order sections.",
             ),
         ],
-        "first time (set up a vault project)": [
+        "first time (set up a plain local research folder)": [
             _step(
-                "expnote project init --project-dir <PROJECT_FOLDER_IN_VAULT> "
-                "--images-dir <FIGURES_FOLDER_IN_VAULT>",
+                "expnote project init --project-dir <PROJECT_DIR> "
+                "--images-dir <FIGURES_DIR>",
                 "dry-run: shows the profile note it would create (or reuses the "
-                "one in the folder), the registry entry and the next commands; the "
-                "vault root is the nearest folder with .obsidian/, else a plain local "
-                "folder works without .obsidian/ (--vault-root overrides); --layout is "
-                "'vault' or 'split'; --id/--name default to the folder",
+                "one in the folder), the registry entry and the next commands; "
+                "--project-dir can be the root itself or a directory under an "
+                "explicitly selected --vault-root (an optional local Markdown "
+                "root: a plain folder works, no .obsidian/ required -- the "
+                "nearest .obsidian/ ancestor is used automatically when one "
+                "exists, otherwise --project-dir itself); --images-dir is the "
+                "figures folder, inside the project dir or under a shared "
+                "--vault-root; --layout is 'vault' (authored notes in the "
+                "project's local Markdown folder; Obsidian optional) or 'split' "
+                "(drafts in a shared folder, reviewed copies published to the "
+                "project folder); --id/--name default to the folder",
             ),
             _step(
-                "expnote project init --project-dir <PROJECT_FOLDER_IN_VAULT> "
-                "--images-dir <FIGURES_FOLDER_IN_VAULT> --apply",
+                "expnote project init --project-dir <PROJECT_DIR> "
+                "--images-dir <FIGURES_DIR> --apply",
                 "creates the profile note if missing, registers the project and "
                 "makes it active when none is; running it again changes nothing",
             ),

@@ -42,7 +42,7 @@ The overview is the status board. Header: project name, one health sentence
 
 The overview is read-only apart from TODO ticks, decision links and the
 **Storage** control, which previews and then applies a move of evidence or
-results between the vault and the research project.
+results between the project's local Markdown folder and split research storage.
 
 ### The two queues are not the same queue
 

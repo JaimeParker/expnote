@@ -46,8 +46,9 @@ workspace when one is already set.
 
 ## Layout of these assets
 
-- `vault/` the authored Obsidian vault (profile note, plans, ops, evidence,
-  results, decision export)
+- `vault/` the bundled plain local Markdown research folder (optionally
+  openable in Obsidian; no `.obsidian/` is required or shipped)
+  (profile note, plans, ops, evidence, results, decision export)
 - `images/trpo-vs-ppo.svg` the deterministic SVG figure (no plotting library)
 - `methodology-bundle/` a `methodology export` bundle with its manifest and
   checksums

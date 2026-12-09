@@ -3,8 +3,11 @@
 # Documents and rounds
 
 A methodology document is where the agent writes at length and the user marks it
-up. It is not a file: the text lives in the project's store, in versions, and a
-file appears only when you export one.
+up. It is not a file: publishing (`methodology doc new` / `doc publish` /
+`publish`) stores the document body in the project's store
+(`annotations.sqlite`, `doc_texts`), in versions, and creates no Markdown
+document file on disk; a readable file appears only on explicit `doc export`,
+`methodology export`, or user-only `promote`.
 
 ## A document
 
@@ -32,7 +35,10 @@ expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
 | `doc import-comments DOC --from FILE` | turn the user's `by user:` comments in a file into feedback |
 | `doc write-revisions` | write `revisions/<sha>.md` for stored texts that lack one |
 
-What does **not** happen: publishing writes no file anywhere, and a file edited
+What does **not** happen: publishing stores the text in `annotations.sqlite`
+(`doc_texts`) and creates no Markdown document file on disk (the SQLite store,
+audit log `events.jsonl`, and derived backups such as `ops/annotations.jsonl`
+update normally), and a file edited
 on disk does not become a version or a feedback item. If a file differs from
 what expnote last wrote, `doc read` and `turn check` report
 `DISCUSS_EXTERNAL_EDIT`.
@@ -100,7 +106,7 @@ expnote methodology round close --project ppo --agent analyst-model \
 ## The export bundle
 
 `methodology export-dir --set DIR --apply` chooses a directory **outside** the
-vault (and outside expnote's own homes; `USAGE_PATH_PROTECTED` refuses those,
+research folder (and outside expnote's own homes; `USAGE_PATH_PROTECTED` refuses those,
 even with `--force`). The bundle is written there after every round close and on
 demand:
 
@@ -129,12 +135,12 @@ superseded, withdrawn), Questions, Risks, agreements, glossary, then the plans
 with their links. Quoted text under a record is the user's words as the store
 keeps them.
 
-## Promoting a round into the vault
+## Promoting a round into the research folder
 
-`methodology promote` copies a closed round's summary and records into the vault
+`methodology promote` copies a closed round's summary and records into the research folder
 as ordinary notes. It is a **user** act: an interactive terminal or the Web UI,
 never an agent, and never something an agent may work around. If you want the
-round in the vault, run it yourself; if you want the bundle, `export` is enough
+round in the research folder, run it yourself; if you want the bundle, `export` is enough
 and needs no user act.
 
 ## Next

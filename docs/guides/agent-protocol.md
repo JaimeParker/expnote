@@ -247,7 +247,11 @@ expnote next --owner agent --json            # your own queue, with commands
 ```
 
 Read methodology records with commands, never by grepping files: document texts
-live in SQLite and a published document writes no file at all.
+live in SQLite, and publishing (`methodology doc new` / `doc publish` /
+`publish`) stores the body in `annotations.sqlite` (`doc_texts`) and creates no
+Markdown document file on disk (the store, `events.jsonl`, and derived backups
+such as `ops/annotations.jsonl` update normally; readable files are written
+only by explicit `doc export`, `methodology export`, or user-only `promote`).
 
 ## Documents
 
@@ -259,7 +263,8 @@ expnote methodology doc show DOC-0012 --version 2 --lines 1:40
 expnote methodology doc export DOC-0012 --dest /tmp/out --apply
 ```
 
-`doc export` is the only command that writes a document file, and it refuses a
+`doc export` writes a single document file (readable files also appear via
+`methodology export` or user-only `promote`), and it refuses a
 file changed there since expnote wrote it (`EXPORT_DIVERGED`) unless `--force`.
 After a downgrade, `doc write-revisions --apply` writes `revisions/<sha>.md` for
 stored texts that lack one, which older code needs.

@@ -4,8 +4,9 @@
 
 ## Do I need Obsidian?
 
-No. The research vault is a folder of Markdown files with YAML front matter; any
-editor works. expnote requires no Obsidian and no `.obsidian/` folder: any
+No. The research folder (`vault`) is a plain local folder of Markdown files with
+YAML front matter; any editor works. expnote requires no Obsidian and no
+`.obsidian/` folder: any
 plain local directory works for `expnote project init`, with or without
 `--vault-root PATH`, and exporting to Obsidian or Markdown is optional. See
 {doc}`mental-model`.
@@ -93,21 +94,31 @@ the user annotates wants the second.
 
 ## Does publishing a document write a file?
 
-No. A methodology document's text is stored in SQLite, every version of it.
-`methodology doc export DOC --dest DIR` is the one command that writes a document
-file, and a file you edit on disk does not become a new version or feedback.
-Exported files and `METHODOLOGY.md` live in the export directory, outside the
-vault.
+No. Publishing (`methodology doc new` / `doc publish` / `publish`) stores the
+document body in SQLite (`annotations.sqlite`, `doc_texts`) and creates no
+Markdown document file on disk; the SQLite store, audit log `events.jsonl`, and
+derived backups such as `ops/annotations.jsonl` update normally, and readable
+Markdown files are written only by explicit export or user-only `promote`.
+Where an explicit export lands depends on the command: `doc export DOC`
+defaults to the tracked document path (which can be inside the local research
+folder, or `--dest` outside protected roots); `methodology export` writes a
+standalone bundle outside protected roots; user-only `promote` copies a settled
+round into the research folder. A file you edit on disk does not become a new
+version or feedback.
 
 ## Where do feedback and the research-loop notes live?
 
 Methodology discussions and documents live directly in SQLite
-(`annotations.sqlite`). Feedback from any external channel — Obsidian,
-Notion, plain Markdown or a terminal — can be imported into expnote. The
-authored research-loop notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) can
-instead be kept externally on disk and read by path, which suits Obsidian or
-Obsidian MCP users: there is no fragile two-way sync, because the single
-source of truth is either SQLite or the external path.
+(`annotations.sqlite`). There is no generic external-channel importer: review
+natively in the Web UI, or simply tell the agent your feedback or decision in
+the terminal so the agent records your exact words via `--quote` / `--choice`
+on supported commands; `methodology doc import-comments` only imports
+explicit `by user:` passages from a Markdown copy. The authored
+research-loop notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) are saved as
+ordinary Markdown files in the local project directory, and expnote reads and
+indexes them by path — convenient for Obsidian or Obsidian MCP users if they
+choose them, with no fragile two-way sync: each fact has a single source of
+truth, its SQLite row or its Markdown file.
 
 ## Is `expnote discuss` still supported?
 

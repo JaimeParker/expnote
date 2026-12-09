@@ -229,7 +229,11 @@ expnote next --owner agent --json            # 你自己的队列，带命令
 ```
 
 methodology 记录只通过命令读，绝不用 grep 找文件：文档正文存在 SQLite 里，而且
-发布文档根本不写文件。
+发布（`methodology doc new` / `doc publish` / `publish`）把正文存进
+`annotations.sqlite`（`doc_texts`），不会在磁盘上创建 Markdown 文档文件（SQLite
+存储、`events.jsonl` 以及 `ops/annotations.jsonl` 这类派生备份会照常更新；可读
+文件只在明确运行 `doc export`、`methodology export` 或仅限用户执行的 `promote`
+时才会被写出）。
 
 ## 文档
 
@@ -241,7 +245,8 @@ expnote methodology doc show DOC-0012 --version 2 --lines 1:40
 expnote methodology doc export DOC-0012 --dest /tmp/out --apply
 ```
 
-`doc export` 是唯一会写文档文件的命令；如果那个文件在 expnote 上次写出之后被改过，
+`doc export` 会写出一篇文档的文件（可读文件也会经由 `methodology export` 或仅限
+用户执行的 `promote` 出现）；如果那个文件在 expnote 上次写出之后被改过，
 它会拒绝（`EXPORT_DIVERGED`），除非加 `--force`。降级回旧代码之后，
 `doc write-revisions --apply` 会为缺少文件的已存正文写出 `revisions/<sha>.md`，
 旧代码需要这些文件。

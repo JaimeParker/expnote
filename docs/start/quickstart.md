@@ -36,8 +36,9 @@ next: expnote check --project ppo ; expnote web --demo
 
 This writes the sample under the expnote data home and registers two things:
 
-- research project **`ppo`** ("TRPO to PPO") over the vault in
-  `.../demos/trpo-to-ppo/vault`;
+- research project **`ppo`** ("TRPO to PPO") over the ordinary local
+  Markdown folder in `.../demos/trpo-to-ppo/vault` — a plain folder that
+  can optionally be opened in Obsidian, with no `.obsidian/` required;
 - run-registry workspace **`ppo-runs`** with four runs, one analysis document
   and one benchmark.
 
@@ -106,7 +107,7 @@ expnote methodology trace DSN-0001 --project ppo
 expnote plan list --project ppo
 ```
 
-`expnote check` runs the vault checks. `methodology status` prints adoption
+`expnote check` checks the project's research notes and cross-record links. `methodology status` prints adoption
 details and counts. `methodology inbox` is what an agent reads at the start of a
 turn: the user's answers since the last cursor and the records under review.
 `methodology trace` follows one Decision — its words, sources, findings for and

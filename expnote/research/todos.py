@@ -645,7 +645,8 @@ class _Derive:
                 "warn",
                 rel,
                 f"sync conflict file: {rel}",
-                "merge or delete the conflict copy in Obsidian",
+                "review the conflict copy in your editor, merge any changes "
+                "to keep, and remove the resolved copy",
             )
             for (rel,) in rows
         ]

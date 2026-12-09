@@ -2,8 +2,11 @@
 
 # 文档与轮次
 
-方法文档是 agent 写长文、用户在上面做批注的地方。它不是文件：正文存在项目的记录库
-里，按版本保存，只有导出时才会出现文件。
+方法文档是 agent 写长文、用户在上面做批注的地方。它不是文件：发布
+（`methodology doc new` / `doc publish` / `publish`）把文档正文存进项目的记录库
+（`annotations.sqlite`，即 `doc_texts`），按版本保存，不会在磁盘上创建 Markdown
+文档文件；可读文件只在明确运行 `doc export`、`methodology export` 或仅限用户
+执行的 `promote` 时才会出现。
 
 ## 文档
 
@@ -30,7 +33,9 @@ expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
 | `doc import-comments DOC --from FILE` | 把文件里用户写的 `by user:` 评论变成反馈 |
 | `doc write-revisions` | 为缺少副本的已存文本写出 `revisions/<sha>.md` |
 
-**不会**发生的事：发布不会写任何文件；你在磁盘上改文件，也不会变成新版本或反馈。
+**不会**发生的事：发布把正文存进 `annotations.sqlite`（`doc_texts`），不会在
+磁盘上创建 Markdown 文档文件（SQLite 存储、审计日志 `events.jsonl` 以及
+`ops/annotations.jsonl` 这类派生备份会照常更新）；你在磁盘上改文件，也不会变成新版本或反馈。
 如果磁盘上的文件和 expnote 上次写的不一致，`doc read` 和 `turn check` 会报
 `DISCUSS_EXTERNAL_EDIT`。
 
@@ -87,7 +92,7 @@ expnote methodology round close --project ppo --agent analyst-model \
 
 ## 导出包
 
-`methodology export-dir --set DIR --apply` 选定一个**在 vault 之外**的目录（也不能
+`methodology export-dir --set DIR --apply` 选定一个**在研究文件夹之外**的目录（也不能
 落在 expnote 自己的目录里；这些路径会被 `USAGE_PATH_PROTECTED` 拒绝，加 `--force`
 也不行）。每次结束一轮之后以及按需导出时，包会写到那里：
 
@@ -113,11 +118,11 @@ under review、用户已定、迁移而来的、agent-default、superseded、wit
 Question、Risk、协作约定、术语，最后是带链接的计划。记录下面引用的原文就是记录库
 保存的用户原话。
 
-## 把一轮提升进 vault
+## 把一轮提升进研究文件夹
 
-`methodology promote` 把已结束那一轮的总结和记录作为普通笔记复制进 vault。这是
+`methodology promote` 把已结束那一轮的总结和记录作为普通笔记复制进研究文件夹。这是
 **用户**的动作：在交互式终端或 Web UI 里执行，永远不由 agent 代跑，agent 也不能
-绕过它。想让那一轮进 vault 就自己跑；只需要导出包的话，`export` 就够了，而且不需要
+绕过它。想让那一轮进研究文件夹就自己跑；只需要导出包的话，`export` 就够了，而且不需要
 用户动作。
 
 ## 接下来

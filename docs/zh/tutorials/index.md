@@ -31,8 +31,9 @@
   - agent；与 agent 协作的研究者
   - 10–15 分钟
 * - {doc}`migrate-from-obsidian`
-  - 先把备份做好，再把已有的 Obsidian vault 或旧的 discussion 项目迁移到当前
-    schema 和模型。
+  - 可选：把已有的 Obsidian 笔记 / 旧版 expnote vault 先备份，再迁移到当前
+    schema 和模型。全新项目请直接看标准的 Research 教程——普通本地文件夹，
+    不需要 Obsidian。
   - 已有 vault 的用户
   - 5–10 分钟
 ```
@@ -49,12 +50,14 @@ python -m venv .venv
 python -m pip install -e '.[research,charts]'
 ```
 
-后续命令都在同一个 shell 中运行。样例只会写进你的 `EXPNOTE_DATA_HOME`，
-绝不会写入你已有的 vault。
+后续命令都在同一个 shell 中运行。样例的内置文件与 SQLite 状态只写进你的
+`EXPNOTE_DATA_HOME`；样例项目与工作区的注册信息写进 `EXPNOTE_CONFIG_HOME`。
+它绝不会写入你已有的 vault 或本地文件夹。
 
 ```{tip}
 `expnote demo init` 不会覆盖任何东西：如果项目 id `ppo` 已注册到别的目录，它会以
-`PROJECT_ID_TAKEN` 停止；它也不会把样例设成你当前的激活项目或工作区。
+`PROJECT_ID_TAKEN` 停止；它不会把自带的 run 工作区设成你的活跃工作区，但当你还没有
+配置活跃项目时，它的科研项目会成为你的活跃项目。
 ```
 
 完成后，`expnote demo remove` 会删除样例、它的状态和注册信息。如果你改动过样例，

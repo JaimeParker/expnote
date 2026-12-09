@@ -13,9 +13,15 @@ records; you approve, answer, and label.
 **Time:** 15 minutes on the built-in sample.
 
 ```{note}
-An Obsidian vault is **optional**. The research layer works on a plain folder,
-and every review, decision, and label happens in the Web UI. A vault only adds
-the notes you already write by hand.
+Three practical facts before you start:
+
+1. Your authored research-loop notes (`PLAN`, `exec`, `EV`, `RES`) live as
+   plain Markdown files in any local folder you choose. Edit them in any
+   editor; Obsidian is purely optional, and no `.obsidian/` folder is needed
+   (the folder may optionally be an Obsidian vault).
+2. Methodology documents and records live in SQLite (`annotations.sqlite`).
+3. This walkthrough uses the Research Web UI and the CLI with zero
+   `.obsidian/` setup.
 ```
 
 ```{tip}

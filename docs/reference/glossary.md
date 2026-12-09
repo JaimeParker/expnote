@@ -8,9 +8,16 @@ terms are easily confused, the entry says what distinguishes them.
 ## Places
 
 **Project**
-: A vault folder bound to an expnote project id through `projects.toml`. It has a
-  profile note and, usually, a linked run-registry workspace. `--project <id>`
-  selects one.
+: A plain local folder bound to an expnote project id through `projects.toml`. It
+has a profile note and, usually, a linked run-registry workspace.
+`--project <id>` selects one. See **Research folder (`vault`)** below.
+
+**Research folder (`vault`)**
+: An ordinary local folder holding plain Markdown files and figures — editable
+  in any text or Markdown editor. Obsidian is strictly optional; no
+  `.obsidian/` directory is needed. The historical CLI/config term `vault`
+  (`--vault-root`, `--layout vault`, `vaultRoot`) refers to this plain local
+  Markdown root, which *can optionally* be an Obsidian vault.
 
 **Workspace**
 : A run-registry store: one `expnote.sqlite`, one `events.jsonl`, one
@@ -22,14 +29,16 @@ terms are easily confused, the entry says what distinguishes them.
 : A map-of-content record in the run registry. It is the first level of
   organisation, and topics belong to a MOC. `expnote moc`.
 
-**Vault layout**
-: The project layout in which every authored file lives inside the Obsidian vault
-  project folder. This is the default.
+**`vault` layout**
+: The default project placement in which authored research-loop notes
+  (`PLAN`, `exec`, `EV`, `RES`) live under the project folder inside the
+  research folder. It does not require Obsidian.
 
-**Split layout**
-: The project layout in which the vault keeps the authored material (plans,
-  profile note) and the heavy artifacts (evidence, appendices, results) live in a
-  directory outside it. Which kind goes where is set per project.
+**`split` layout**
+: The project placement in which drafts live in a shared folder while
+  `expnote` publishes reviewed copies into the project folder; heavy evidence
+  and results may also live in that external material directory, as the
+  per-kind placement flags decide. It does not require Obsidian.
 
 **Discussions root**
 : The directory holding a project's discussion topic folders. By default
@@ -48,7 +57,7 @@ terms are easily confused, the entry says what distinguishes them.
   the backup a rollback relies on. Distinct from the **JSONL backup**
   (`export-store`/`restore-store`), which carries the old discussion tables only.
 
-## Notes in the vault
+## Notes in the research folder
 
 **Plan**
 : A user-authored methodology note that drives one experiment. It needs a link to
@@ -129,8 +138,9 @@ ids on an adopted project.
 : A read-only pointer a Finding, Decision, Question or Risk cites. The kinds are
   `plan-material` (a plan, evidence, result or analysis), `document` (a version,
   optionally anchored), `markdown` (an absolute `.md` path), `zotero` (an item key,
-  never read) and `obsidian` (a vault-relative note). Sources are removed, never
-  rewritten.
+  never read) and `obsidian` (a research-folder-relative note; an optional source
+  kind alongside `markdown`, used only when the folder happens to be an Obsidian
+  vault). Sources are removed, never rewritten.
 
 **Link**
 : A typed edge between records: `supports`, `contradicts`, `tests`, `produced`,
@@ -144,7 +154,16 @@ ids on an adopted project.
 
 **Document (`DOC-`)**
 : A stored document with numbered, immutable versions. Its text is a row in
-  SQLite; publishing writes no file, and only `doc export` writes one out.
+  SQLite; publishing creates no Markdown document file on disk, and only an
+  explicit `doc export` writes a readable file out.
+
+**Publish**
+: `methodology doc new` / `doc publish` / `publish` stores the document body in
+  `annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
+  disk. The SQLite store, the audit log `events.jsonl`, and derived
+  metadata/export backups such as `ops/annotations.jsonl` update normally;
+  readable Markdown files are written only when you explicitly run
+  `doc export`, `methodology export`, or user-only `promote`.
 
 **Annotation (`ANN-`)**
 : A comment on one document version, written by the user or the agent, with a
