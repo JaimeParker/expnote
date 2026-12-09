@@ -1,0 +1,496 @@
+"""The built-in sample project: init, checks, pages, reset and remove.
+
+Every test runs in the temporary homes from `conftest.py`; the sample writes
+only under the data home, so nothing here touches a real project.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from minivault import PROFILE_FIXTURE, build_vault
+from readkit import invoke, register
+from typer.testing import CliRunner
+
+from expnote.cli import app
+from expnote.research.web_routes import research_available
+from expnote.workspace import config_home, data_home
+
+runner = CliRunner()
+
+
+def run(*args):
+    result = invoke(*args, "--json")
+    assert result.stdout, result.output
+    body = json.loads(result.stdout)
+    if isinstance(body, list) or "schemaVersion" not in body:
+        body = {"ok": True, "data": body}
+    body["_exit"] = result.exit_code
+    return body
+
+
+def ok(*args):
+    body = run(*args)
+    assert body["ok"] is True and body["_exit"] == 0, body
+    return body["data"]
+
+
+def registry_file() -> Path:
+    return config_home() / "projects.toml"
+
+
+# The sample's own history is dated 2026-12; the two check commands compare the
+# open review mark against "now", so the tests pin that clock one day later.
+SAMPLE_NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def sample_clock(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return SAMPLE_NOW if tz is None else SAMPLE_NOW.astimezone(tz)
+
+    monkeypatch.setattr("expnote.research.checks.datetime", Clock)
+    monkeypatch.setattr("expnote.research.methodology_cli.datetime", Clock)
+
+
+def project_entries() -> dict:
+    import tomllib
+
+    path = registry_file()
+    if not path.exists():
+        return {}
+    return tomllib.loads(path.read_text(encoding="utf-8")).get("projects", {})
+
+
+def workspace_registry() -> dict:
+    path = config_home() / "config.toml"
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip():
+            rows[key.strip()] = value.strip().strip('"')
+    return rows
+
+
+def demo_dir() -> Path:
+    return data_home() / "demos" / "trpo-to-ppo"
+
+
+# ---- init -------------------------------------------------------------------
+
+
+def test_init_writes_the_sample_and_registers_it():
+    data = ok("demo", "init")
+    root = demo_dir()
+    assert data["initialized"] is True and data["alreadyInitialized"] is False
+    assert data["project"] == "ppo" and data["workspace"] == "ppo-runs"
+    assert Path(data["root"]) == root
+
+    project = root / "vault/Research/trpo-to-ppo"
+    assert (project / "profile.md").is_file()
+    assert (project / "plans/PLAN-001--TRPO vs PPO-clip baseline.md").is_file()
+    assert (project / "plans/PLAN-002--Clip epsilon ablation.md").is_file()
+    assert (project / "evidence/EV--PLAN-001 Two-arm comparison.md").is_file()
+    assert (project / "ops/decisions.jsonl").is_file()
+    assert (
+        project / "ops/appendix--EV--PLAN-001 Two-arm comparison.md"
+    ).is_file()
+    assert (root / "vault/Attachments/trpo/trpo-vs-ppo.svg").is_file()
+    assert (root / "methodology-bundle/MANIFEST.json").is_file()
+    assert (root / ".expnote-demo.json").is_file()
+
+    workspace = data_home() / "workspaces/ppo-runs"
+    assert (workspace / "doc-assets/t2p-analysis/charts.json").is_file()
+    assert (workspace / "doc-assets/t2p-analysis/returns.csv").is_file()
+    assert (workspace / "doc-assets/t2p-analysis/kl.csv").is_file()
+
+    entry = project_entries()["ppo"]
+    assert entry["project_dir"] == str(project)
+    assert entry["workspaces"] == ["ppo-runs"]
+    assert workspace_registry()["workspace.ppo-runs.dir"] == str(workspace)
+
+    runs = ok("run", "list", "--workspace", "ppo-runs")
+    assert sorted(row["id"] for row in runs) == [
+        "t2p-ppo-s1",
+        "t2p-ppo-s2",
+        "t2p-trpo-s1",
+        "t2p-trpo-s2",
+    ]
+    assert {row["metadata"]["synthetic"] for row in runs} == {"true"}
+    events = (workspace / "events.jsonl").read_text(encoding="utf-8")
+    assert '"demo.seed"' in events
+    audit = data_home() / "research/projects/ppo/events.jsonl"
+    assert "materialize" in audit.read_text(encoding="utf-8")
+
+
+def test_init_is_idempotent_and_keeps_every_file():
+    first = ok("demo", "init")
+    before = {
+        path.relative_to(demo_dir()).as_posix(): path.read_bytes()
+        for path in demo_dir().rglob("*")
+        if path.is_file()
+    }
+    second = ok("demo", "init")
+    assert second["alreadyInitialized"] is True and second["initialized"] is False
+    assert set(first) == set(second)
+    assert isinstance(first["decisionsPath"], str) and isinstance(
+        second["decisionsPath"], str
+    )
+    assert first["decisionsPath"] == second["decisionsPath"]
+    assert first["counts"]["decisions"] == 4
+    after = {
+        path.relative_to(demo_dir()).as_posix(): path.read_bytes()
+        for path in demo_dir().rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+
+
+def test_init_missing_pyyaml_leaves_directory_clean(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    body = run("demo", "init")
+    assert body["_exit"] == 6
+    assert body["error"]["code"] == "ENV_MISSING_DEPENDENCY"
+    assert not demo_dir().exists()
+
+
+def test_init_and_reset_recover_after_interrupted_materialize(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("simulated interruption")
+
+    monkeypatch.setattr("expnote.research.demo._restore_methodology", boom)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        from expnote.research.demo import materialize
+
+        materialize()
+    marker = json.loads((demo_dir() / ".expnote-demo.json").read_text(encoding="utf-8"))
+    assert marker["complete"] is False
+    monkeypatch.undo()
+    recovered = ok("demo", "init")
+    assert recovered["initialized"] is True and recovered["alreadyInitialized"] is False
+    marker = json.loads((demo_dir() / ".expnote-demo.json").read_text(encoding="utf-8"))
+    assert marker["complete"] is True
+
+
+def test_init_does_not_hijack_an_active_project_or_workspace(tmp_path):
+    root, proj = build_vault(tmp_path)
+    register(root, proj)
+    before = registry_file().read_text(encoding="utf-8")
+    assert 'active_project = "mockid"' in before
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    config = config_home() / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'active_workspace = "other"\nworkspace.other.dir = "{other}"\n',
+        encoding="utf-8",
+    )
+
+    ok("demo", "init")
+
+    assert 'active_project = "mockid"' in registry_file().read_text(encoding="utf-8")
+    settings = workspace_registry()
+    assert settings["active_workspace"] == "other"
+    assert settings["workspace.ppo-runs.dir"].endswith("ppo-runs")
+
+
+def test_init_refuses_a_project_id_owned_by_a_user_project(tmp_path):
+    root, proj = build_vault(tmp_path)
+    profile = proj / PROFILE_FIXTURE.name
+    profile.write_text(
+        profile.read_text(encoding="utf-8").replace(
+            'project_id: "mockid"', 'project_id: "ppo"'
+        ),
+        encoding="utf-8",
+    )
+    register(root, proj, "--name", "User project")
+    target = tmp_path / "sample"
+    body = run("demo", "init", "--dir", target)
+    assert body["_exit"] == 5
+    assert body["error"]["code"] == "PROJECT_ID_TAKEN"
+    entry = project_entries()["ppo"]
+    assert entry["project_dir"] == str(proj)
+    assert not (target / ".expnote-demo.json").exists()
+
+
+def test_init_refuses_a_directory_with_other_files(tmp_path):
+    target = tmp_path / "sample"
+    target.mkdir()
+    (target / "notes.txt").write_text("mine", encoding="utf-8")
+    body = run("demo", "init", "--dir", target)
+    assert body["_exit"] == 5 and body["error"]["code"] == "DEMO_DIR_NOT_EMPTY"
+    assert (target / "notes.txt").read_text(encoding="utf-8") == "mine"
+
+
+def test_init_refuses_a_directory_inside_any_obsidian_vault(tmp_path):
+    vault = tmp_path / "plain-vault"
+    (vault / ".obsidian").mkdir(parents=True)
+    body = run("demo", "init", "--dir", vault / "sample")
+    assert body["_exit"] == 2 and body["error"]["code"] == "DEMO_PATH_IN_VAULT"
+
+
+def test_init_refuses_a_directory_inside_a_registered_vault(tmp_path):
+    root, proj = build_vault(tmp_path)
+    register(root, proj)
+    body = run("demo", "init", "--dir", root / "somewhere")
+    assert body["_exit"] == 2 and body["error"]["code"] == "DEMO_PATH_IN_VAULT"
+
+
+# ---- the sample is sound ----------------------------------------------------
+
+
+def test_check_has_no_findings_at_fail_or_warn(sample_clock):
+    ok("demo", "init")
+    data = ok("check", "--project", "ppo")
+    assert data["summary"]["fail"] == 0
+    assert data["summary"]["warn"] == 0
+    assert not [
+        row for row in data["findings"] if row["level"] in {"FAIL", "WARN"}
+    ]
+
+
+def test_methodology_check_is_clean_and_the_queue_holds_the_three_items(
+    sample_clock,
+):
+    ok("demo", "init")
+    data = ok("methodology", "check", "--project", "ppo")
+    assert data["counts"] == {"fail": 0, "warn": 0, "info": 0}
+    decisions = ok("methodology", "decisions", "--project", "ppo")["decisions"]
+    assert {row["id"]: row["status"] for row in decisions} == {
+        "DSN-0001": "review",
+        "DSN-0002": "open",
+    }
+    sets = ok("methodology", "ruling", "list", "--project", "ppo")["sets"]
+    rulings = {row["id"]: row for group in sets for row in group["rulings"]}
+    assert rulings["RUL-0001"]["state"] == "in-force"
+    assert rulings["RUL-0002"]["state"] == "in-force"
+    assert rulings["RUL-0003"]["state"] == "proposed"
+    trace = ok("methodology", "trace", "DSN-0001", "--project", "ppo")
+    assert trace["decision"]["status"] == "review"
+    assert [plan["id"] for plan in trace["plans"]] == ["PLAN-001"]
+    assert trace["reviewMarks"] and trace["findings"]
+    questions = ok("methodology", "questions", "--project", "ppo")["questions"]
+    assert {row["id"]: row["status"] for row in questions} == {"QST-0002": "open"}
+
+
+def test_validate_and_doctor_are_clean():
+    ok("demo", "init")
+    validate = ok("validate", "--workspace", "ppo-runs")
+    assert validate["ok"] is True
+    assert validate["counts"] == {
+        "topics": 1,
+        "runs": 4,
+        "artifacts": 0,
+        "benchmarks": 1,
+    }
+    assert validate["missing_required_metadata"] == []
+    doctor = run("doctor", "--project", "ppo")
+    assert doctor["_exit"] == 0
+    assert doctor["data"]["summary"]["fail"] == 0
+    assert doctor["data"]["summary"]["warn"] == 0
+
+
+def test_plan_bundle_carries_methodology_runs_and_analysis_docs():
+    ok("demo", "init")
+    bundle = ok("plan", "bundle", "PLAN-001", "--project", "ppo")
+    assert bundle["plan"]["id"] == "PLAN-001"
+    assert sorted(run["id"] for run in bundle["runs"]) == [
+        "t2p-ppo-s1",
+        "t2p-ppo-s2",
+        "t2p-trpo-s1",
+        "t2p-trpo-s2",
+    ]
+    assert [doc["id"] for doc in bundle["analysisDocs"]] == ["t2p-analysis"]
+    assert bundle["evidence"]
+    assert bundle["results"][0]["id"] == "RES-PLAN-001"
+    methodology = bundle["methodology"]
+    assert methodology["origin"] == "methodology"
+    assert methodology["tests"] == ["DSN-0001"]
+    assert methodology["produced"] == ["FND-0001", "FND-0002"]
+    assert {row["status"] for row in bundle["decisions"]} == {"confirmed"}
+
+
+def test_the_vault_and_the_bundle_carry_synthetic_labelling():
+    ok("demo", "init")
+    project = demo_dir() / "vault/Research/trpo-to-ppo"
+    figure = (
+        demo_dir() / "vault/Attachments/trpo/trpo-vs-ppo.svg"
+    ).read_text(encoding="utf-8")
+    assert "Synthetic data: TRPO vs PPO-clip" in figure
+    assert "not training output" in (
+        project / "results/RES--PLAN-001 Two-arm readout.md"
+    ).read_text(encoding="utf-8")
+    assert "synthetic" in (
+        project / "evidence/EV--PLAN-001 Two-arm comparison.md"
+    ).read_text(encoding="utf-8").lower()
+    returns = (
+        data_home() / "workspaces/ppo-runs/doc-assets/t2p-analysis/returns.csv"
+    ).read_text(encoding="utf-8")
+    assert returns.splitlines()[0].endswith("synthetic")
+
+
+# ---- the Web UI -------------------------------------------------------------
+
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+
+    from expnote.web import create_app
+    from expnote.workspace import resolve_workspace
+
+    ok("demo", "init")
+    ctx = resolve_workspace(workspace="ppo-runs")
+    return TestClient(
+        create_app(ctx.root, state_dir=ctx.workspace_dir, research=True)
+    )
+
+
+def test_research_endpoints_serve_the_sample(client):
+    base = "/api/research/projects/ppo"
+    for path in (
+        f"{base}/home",
+        f"{base}/methodology",
+        f"{base}/plans/PLAN-001/bundle",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        body = response.json()
+        assert body["ok"] is True, path
+    image = client.get(f"{base}/image/trpo-vs-ppo.svg")
+    assert image.status_code == 200
+    assert "svg" in image.headers["content-type"]
+    assert b"Synthetic data" in image.content
+
+
+def test_run_docs_and_benchmark_endpoints_serve_the_sample(client):
+    doc = client.get("/api/docs/t2p-analysis")
+    assert doc.status_code == 200 and doc.json()["id"] == "t2p-analysis"
+    chart = client.get("/api/docs/t2p-analysis/charts/returns")
+    assert chart.status_code == 200
+    body = chart.json()
+    assert body["available"] is True and body["type"] == "series"
+    assert body["plotly"]["data"]
+    benchmark = client.get("/api/benchmarks/trpo-vs-ppo")
+    assert benchmark.status_code == 200
+    assert {row["title"] for row in benchmark.json()["algos"]} == {
+        "TRPO",
+        "PPO-clip",
+        "Adaptive-KL",
+    }
+    run = client.get("/api/runs/t2p-trpo-s1")
+    assert run.status_code == 200
+
+
+def test_web_demo_initializes_the_sample(monkeypatch):
+    started = {}
+
+    def fake_run(app_obj, host, port, log_level):
+        started.update(host=host, port=port)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    monkeypatch.setenv("EXPNOTE_NO_BROWSER", "1")
+    result = runner.invoke(app, ["web", "--demo", "--no-open", "--port", "1"])
+    assert result.exit_code == 0, result.output
+    assert started == {"host": "127.0.0.1", "port": 1}
+    assert "expnote demo:" in result.output
+    assert (demo_dir() / ".expnote-demo.json").is_file()
+
+
+def test_web_demo_refuses_a_workspace_option(tmp_path):
+    for extra in (["--workspace", "foo"], ["--workspace-dir", str(tmp_path)]):
+        result = runner.invoke(app, ["web", "--demo", *extra, "--no-open"])
+        assert result.exit_code == 2
+        assert "--demo cannot be combined" in result.output
+    assert not demo_dir().exists()
+
+
+def test_demo_open_and_web_demo_emit_clean_errors_without_traceback(tmp_path):
+    junk = tmp_path / "junk"
+    junk.mkdir()
+    (junk / "keep.txt").write_text("mine", encoding="utf-8")
+    open_res = runner.invoke(app, ["demo", "open", "--dir", str(junk), "--no-open"])
+    assert open_res.exit_code == 5
+    assert "DEMO_DIR_NOT_EMPTY" in open_res.output
+    assert "Traceback" not in open_res.output
+
+    demo_dir().mkdir(parents=True)
+    (demo_dir() / "keep.txt").write_text("mine", encoding="utf-8")
+    web_res = runner.invoke(app, ["web", "--demo", "--no-open"])
+    assert web_res.exit_code == 5
+    assert "DEMO_DIR_NOT_EMPTY" in web_res.output
+    assert "Traceback" not in web_res.output
+
+
+def test_demo_open_initializes_and_serves(monkeypatch):
+    started = {}
+
+    def fake_run(app_obj, host, port, log_level):
+        started.update(host=host, port=port)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    monkeypatch.setenv("EXPNOTE_NO_BROWSER", "1")
+    result = runner.invoke(app, ["demo", "open", "--no-open", "--port", "1"])
+    assert result.exit_code == 0, result.output
+    assert started == {"host": "127.0.0.1", "port": 1}
+    assert (demo_dir() / ".expnote-demo.json").is_file()
+
+
+# ---- reset and remove -------------------------------------------------------
+
+
+def test_reset_rebuilds_a_clean_sample(sample_clock):
+    ok("demo", "init")
+    (demo_dir() / "vault/stray.md").write_text("stray", encoding="utf-8")
+    data = ok("demo", "reset")
+    assert data["initialized"] is True and data["removed"]["removed"] is True
+    assert not (demo_dir() / "vault/stray.md").exists()
+    assert ok("check", "--project", "ppo")["summary"]["fail"] == 0
+
+
+def test_remove_deletes_the_sample_its_state_and_its_registrations():
+    ok("demo", "init")
+    project = demo_dir() / "vault/Research/trpo-to-ppo"
+    data = ok("demo", "remove")
+    assert data["removed"] is True
+    assert not demo_dir().exists()
+    assert not project.exists()
+    assert not (data_home() / "research/projects/ppo").exists()
+    assert not (data_home() / "workspaces/ppo-runs").exists()
+    assert "ppo" not in project_entries()
+    assert "workspace.ppo-runs.dir" not in workspace_registry()
+    assert research_available() is False
+    again = run("demo", "remove")
+    assert again["_exit"] == 3 and again["error"]["code"] == "DEMO_NOT_FOUND"
+
+
+def test_remove_refuses_when_the_marker_and_the_project_disagree():
+    ok("demo", "init")
+    marker = demo_dir() / ".expnote-demo.json"
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["projectDir"] = "/tmp/elsewhere"
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    body = run("demo", "remove")
+    assert body["_exit"] == 5
+    assert body["error"]["code"] == "DEMO_MARKER_MISMATCH"
+    assert demo_dir().is_dir()
+    assert "ppo" in project_entries()
+
+
+def test_remove_refuses_a_directory_that_is_not_the_sample(tmp_path):
+    target = tmp_path / "not-the-sample"
+    target.mkdir()
+    (target / ".expnote-demo.json").write_text(
+        json.dumps({"id": "someone-else"}), encoding="utf-8"
+    )
+    body = run("demo", "remove", "--dir", target)
+    assert body["_exit"] == 5
+    assert body["error"]["code"] == "DEMO_MARKER_MISMATCH"
+    assert target.is_dir()

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "returns",
+    "title": "Synthetic data: episode return (TRPO vs PPO-clip)",
+    "type": "series",
+    "source": "returns.csv",
+    "x": "step",
+    "y": ["trpo", "ppo_clip"]
+  },
+  {
+    "id": "kl",
+    "title": "Synthetic data: mean KL (TRPO vs PPO-clip)",
+    "type": "series",
+    "source": "kl.csv",
+    "x": "step",
+    "y": ["trpo", "ppo_clip"]
+  }
+]

@@ -43,6 +43,7 @@ from expnote.markdown import (
 from expnote.research import cli as research_cli
 from expnote.research import commands as research_commands
 from expnote.research import write_commands as research_write_commands
+from expnote.research.demo import sample_app
 from expnote.research.methodology_cli import methodology_app
 from expnote.wandb_live import (
     WandbLiveError,
@@ -102,6 +103,7 @@ app.add_typer(
 )
 markdown_app.add_typer(markdown_table_app, name="table")
 app.add_typer(sync_app, name="sync", rich_help_panel="Setup and maintenance")
+app.add_typer(sample_app, name="demo", rich_help_panel="Setup and maintenance")
 app.add_typer(import_app, name="import", rich_help_panel="Setup and maintenance")
 app.add_typer(workspace_app, name="workspace", rich_help_panel="Setup and maintenance")
 app.add_typer(
@@ -4131,12 +4133,30 @@ def web(
             help="Do not serve the research GUI (/research/) even if projects exist.",
         ),
     ] = False,
+    sample: Annotated[
+        bool,
+        typer.Option(
+            "--demo",
+            help="Serve the built-in sample project (writes it first if missing).",
+        ),
+    ] = False,
 ) -> None:
     """Start the expnote web UI."""
     import uvicorn
 
     from expnote.research.web_routes import create_research_app, research_available
     from expnote.web import create_app
+
+    if sample and (workspace is not None or workspace_dir is not None):
+        raise typer.BadParameter(
+            "--demo cannot be combined with --workspace or --workspace-dir"
+        )
+    if sample:
+        from expnote.research.demo import materialize_or_exit, metadata
+
+        initialized = materialize_or_exit()
+        workspace = metadata()["workspace"]
+        typer.echo(f"expnote demo: {initialized['root']}")
 
     # With no active workspace the server can still serve registered research projects.
     research_only = False

@@ -129,8 +129,10 @@ async function indexPage(ctx) {
   const node = h("div", { class: "page" }, pageHead({ title: "Research", meta: [pair("Projects", String(state.projects.length))] }), grid);
   if (!state.projects.length) {
     grid.append(
-      emptyState("No research project is registered.", "Register one, then reload this page:"),
+      emptyState("No research project is registered.", "Register one, or open the built-in sample (TRPO to PPO), then reload this page:"),
       commandBlock("expnote project register --vault-root <vault> --project-dir <dir> --images-dir <dir> --profile-note <file>"),
+      commandBlock("expnote demo init"),
+      commandBlock("expnote web --demo"),
     );
   }
   for (const project of state.projects) {

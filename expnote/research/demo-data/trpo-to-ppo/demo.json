@@ -1,0 +1,18 @@
+{
+  "id": "ppo",
+  "name": "TRPO to PPO",
+  "version": 1,
+  "layout": "vault",
+  "workspace": "ppo-runs",
+  "vaultRel": "vault",
+  "imagesRel": "images",
+  "projectDirRel": "Research/trpo-to-ppo",
+  "imagesDirRel": "Attachments/trpo",
+  "profileRel": "Research/trpo-to-ppo/profile.md",
+  "decisionsRel": "Research/trpo-to-ppo/ops/decisions.jsonl",
+  "methodologyBundleRel": "methodology-bundle",
+  "workspaceRel": "workspace.json",
+  "docAssetsRel": "doc-assets",
+  "figure": "trpo-vs-ppo.svg",
+  "title": "Synthetic TRPO to PPO-clip baseline"
+}

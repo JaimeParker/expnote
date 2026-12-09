@@ -1,0 +1,57 @@
+# TRPO to PPO: the built-in sample project
+
+This sample shows the whole expnote loop on the textbook comparison between
+Trust Region Policy Optimization (TRPO, Schulman et al. 2015) and the clipped
+surrogate of Proximal Policy Optimization (PPO-clip, Schulman et al. 2017).
+
+**Every number here is synthetic.** The curves follow the textbook shape of the
+two update rules; they are not training output and say nothing about real runs.
+The figures, the run results, the endpoint table and the analysis document all
+say so in their titles and text.
+
+## What it contains
+
+- **Two plans.** `PLAN-001` (TRPO vs PPO-clip baseline) is closed: approved,
+  run, labelled by the user, read out and confirmed. `PLAN-002` (clip epsilon
+  ablation) is still a draft and waits on the user's choice between an epsilon
+  sweep and the KL-penalty variant.
+- **One frozen stage** with its rules hash, its evidence page and its appendix
+  (the endpoint table is mirrored row for row in both).
+- **A confirmed result** with the user's review and two findings: one answers
+  the open question, one records that seed variance alone explains the gap.
+- **A methodology store** with a closed round (two documents; the first document
+  was rewritten after the user's annotation batch), two rulings in force, one
+  proposed ruling, one decided and one open methodology decision, an answered
+  and an open question, a risk, literature findings, three proposed glossary
+  terms and one proposed working agreement.
+- **A run registry workspace** (`ppo-runs`) with the four synthetic runs, a
+  benchmark matrix (TRPO and PPO-clip linked; Adaptive-KL still open) and a
+  cross-run analysis document backed by two standard-library CSV series.
+
+## How to use it
+
+```bash
+expnote demo init        # write it under the expnote data home and register it
+expnote check --project ppo --json
+expnote methodology check --project ppo --json
+expnote web --demo       # or: expnote demo open
+expnote demo reset       # rebuild it from the package assets
+expnote demo remove      # delete the sample, its state and its registrations
+```
+
+The sample never overwrites an existing project: if a project with id `ppo` is
+already registered for another folder, `expnote demo init` refuses with
+`PROJECT_ID_TAKEN`. It also never makes itself the active project or the active
+workspace when one is already set.
+
+## Layout of these assets
+
+- `vault/` the authored Obsidian vault (profile note, plans, ops, evidence,
+  results, decision export)
+- `images/trpo-vs-ppo.svg` the deterministic SVG figure (no plotting library)
+- `methodology-bundle/` a `methodology export` bundle with its manifest and
+  checksums
+- `workspace.json` the run-registry seed (runs, docs, benchmark matrix)
+- `doc-assets/t2p-analysis/` the analysis document body, `charts.json` and the
+  two CSV series the charts read
+- `demo.json` the paths and ids this materializer reads

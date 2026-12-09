@@ -1,0 +1,125 @@
+{
+  "benchmarks": [
+    {
+      "algos": [
+        "TRPO",
+        "PPO-clip",
+        "Adaptive-KL"
+      ],
+      "cells": [
+        {
+          "algo": "TRPO",
+          "runId": "t2p-trpo-s2",
+          "task": "Toy locomotion"
+        },
+        {
+          "algo": "PPO-clip",
+          "runId": "t2p-ppo-s2",
+          "task": "Toy locomotion"
+        }
+      ],
+      "id": "trpo-vs-ppo",
+      "summary": "Synthetic matrix: one task, two algorithms, one open cell",
+      "tasks": [
+        "Toy locomotion",
+        "Adaptive-KL"
+      ],
+      "title": "TRPO vs PPO-clip"
+    }
+  ],
+  "docAssets": {
+    "t2p-analysis": [
+      "charts.json",
+      "returns.csv",
+      "kl.csv",
+      "doc.md"
+    ]
+  },
+  "docs": [
+    {
+      "body": "doc-assets/t2p-analysis/doc.md",
+      "id": "t2p-analysis",
+      "moc": "default",
+      "runs": [
+        "t2p-trpo-s1",
+        "t2p-trpo-s2",
+        "t2p-ppo-s1",
+        "t2p-ppo-s2"
+      ],
+      "title": "Two-arm analysis"
+    }
+  ],
+  "moc": {
+    "id": "default",
+    "summary": "Migrated default MOC.",
+    "title": "Default"
+  },
+  "notesDir": "notes",
+  "project": "ppo-runs",
+  "runs": [
+    {
+      "analysis": "Synthetic data: the return curve follows the textbook shape of the clipped update.",
+      "id": "t2p-ppo-s1",
+      "metadata": {
+        "arm": "ppo",
+        "seed": "1",
+        "synthetic": "true"
+      },
+      "purpose": "PPO arm, seed 1",
+      "relation": "Same toy task and update budget as the other arm.",
+      "result": "Synthetic final mean return",
+      "status": "finished",
+      "topic": "Two-arm baseline"
+    },
+    {
+      "analysis": "Synthetic data: the return curve follows the textbook shape of the clipped update.",
+      "id": "t2p-ppo-s2",
+      "metadata": {
+        "arm": "ppo",
+        "seed": "2",
+        "synthetic": "true"
+      },
+      "purpose": "PPO arm, seed 2",
+      "relation": "Same toy task and update budget as the other arm.",
+      "result": "Synthetic final mean return",
+      "status": "finished",
+      "topic": "Two-arm baseline"
+    },
+    {
+      "analysis": "Synthetic data: the return curve follows the textbook shape of the trust-region update.",
+      "id": "t2p-trpo-s1",
+      "metadata": {
+        "arm": "trpo",
+        "seed": "1",
+        "synthetic": "true"
+      },
+      "purpose": "TRPO arm, seed 1",
+      "relation": "Same toy task and update budget as the other arm.",
+      "result": "Synthetic final mean return",
+      "status": "finished",
+      "topic": "Two-arm baseline"
+    },
+    {
+      "analysis": "Synthetic data: the return curve follows the textbook shape of the trust-region update.",
+      "id": "t2p-trpo-s2",
+      "metadata": {
+        "arm": "trpo",
+        "seed": "2",
+        "synthetic": "true"
+      },
+      "purpose": "TRPO arm, seed 2",
+      "relation": "Same toy task and update budget as the other arm.",
+      "result": "Synthetic final mean return",
+      "status": "finished",
+      "topic": "Two-arm baseline"
+    }
+  ],
+  "topics": [
+    {
+      "id": "topic-two-arm-baseline",
+      "summary": "TRPO and PPO-clip on one toy task",
+      "title": "Two-arm baseline"
+    }
+  ],
+  "workspace": "ppo-runs"
+}

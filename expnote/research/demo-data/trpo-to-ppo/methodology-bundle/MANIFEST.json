@@ -1,0 +1,61 @@
+{
+  "counts": {
+    "documentVersions": 4,
+    "documents": 3,
+    "recordsByKind": {
+      "annotation": 2,
+      "decision": 2,
+      "document": 3,
+      "finding": 4,
+      "plan": 2,
+      "question": 2,
+      "risk": 1,
+      "ruling": 3,
+      "topic": 2
+    },
+    "tables": {
+      "adoptions": 0,
+      "archive_marks": 0,
+      "batch_actions": 4,
+      "batch_instructions": 1,
+      "decision_answers": 1,
+      "decision_options": 4,
+      "discussion_rounds": 2,
+      "doc_texts": 4,
+      "findings": 4,
+      "glossary_terms": 3,
+      "links": 25,
+      "method_decisions": 2,
+      "plan_exemptions": 0,
+      "plan_links": 2,
+      "questions": 2,
+      "record_aliases": 0,
+      "record_events": 55,
+      "records": 21,
+      "review_marks": 1,
+      "risks": 1,
+      "ruling_texts": 3,
+      "rulings": 3,
+      "source_refs": 4,
+      "user_words": 5,
+      "working_agreements": 1
+    },
+    "topics": 2
+  },
+  "exportedAt": "2026-01-20T00:00:00Z",
+  "files": {
+    "METHODOLOGY.md": "4b3eb944e113640596080aa5f512cf95823b477fb562996083b42f0fcd8b5d6a",
+    "archive/archive.jsonl": "d11ffa508f67b952bb68fc1f16c25591844c7bcf7d7f3ee1da6dc82ca0afa328",
+    "records.jsonl": "5758c064c14c9d78fa3ca68fe56302c7f4cd15de013db01b677e34f27a1be3bc",
+    "topics/20260105_trpo-to-ppo/01_update-rule.md": "630f9a0fe93929ae35bf5f26dad92ad10fc89369709867bc43894413da897f0c",
+    "topics/20260105_trpo-to-ppo/02_summary.md": "ffcdf51cf8e3774bbf0dd8739d841bfaf69135158e234afea757464f33460789",
+    "topics/20260105_trpo-to-ppo/annotations.jsonl": "6d0b452c2b3a8da56115d8baf0faf7afbc656132c66c1d2bb83d83535097495c",
+    "topics/20260105_trpo-to-ppo/versions/01_update-rule.v1.md": "b55ce5d66c381a41d2f94ef7a8dadd5644b956807832a4e905ada25124a08dbc",
+    "topics/20260105_trpo-to-ppo/versions/01_update-rule.v2.md": "630f9a0fe93929ae35bf5f26dad92ad10fc89369709867bc43894413da897f0c",
+    "topics/20260105_trpo-to-ppo/versions/02_summary.v1.md": "ffcdf51cf8e3774bbf0dd8739d841bfaf69135158e234afea757464f33460789",
+    "topics/20260119_clip-vs-kl/01_literature.md": "f8a2fdc0bab669e1e8053f7289bdc329704f3642c96f6873ac09a39cfca3735e",
+    "topics/20260119_clip-vs-kl/annotations.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "topics/20260119_clip-vs-kl/versions/01_literature.v1.md": "f8a2fdc0bab669e1e8053f7289bdc329704f3642c96f6873ac09a39cfca3735e"
+  },
+  "schemaVersion": 14
+}

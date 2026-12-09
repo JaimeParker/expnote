@@ -44,6 +44,7 @@ artifacts = [
   "expnote/research/static/*.css",
   "expnote/research/static/katex/**",
   "expnote/research/static/mermaid/**",
+  "expnote/research/demo-data/**/*",
 ]
 
 [tool.ruff]

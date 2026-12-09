@@ -152,6 +152,24 @@ expnote web --workspace stackcube-demo --no-open
 When a training run is tracked by wandb, prefer using the wandb run id as the
 expnote run id. That keeps lookup simple across expnote and wandb.
 
+## Built-in sample project
+
+A readable sample project (a synthetic TRPO vs PPO-clip comparison with its
+vault, its methodology bundle and its run registry) ships with expnote:
+
+```bash
+expnote demo init            # write it under the data home and register it
+expnote check --project ppo
+expnote methodology check --project ppo
+expnote web --demo           # or: expnote demo open
+expnote demo reset           # rebuild it from the package assets
+expnote demo remove          # delete the sample, its state and its registrations
+```
+
+Every number in the sample is synthetic and labelled as such. The sample never
+overwrites a project and never becomes the active project or workspace when one
+is already set.
+
 The same workflow without installing:
 
 ```bash
