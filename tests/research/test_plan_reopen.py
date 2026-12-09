@@ -30,7 +30,7 @@ from writekit import audit_records, run
 from expnote.research.todos import NEXT_PRIORITY
 
 PLAN_FILE = f"plans/{PLAN_STEM}.md"
-APPROVED = {"approved_decision": '"O2O-DEC-0009"'}
+APPROVED = {"approved_decision": '"TOY-DEC-0009"'}
 
 
 @pytest.fixture
@@ -126,13 +126,13 @@ def test_self_approve_records_a_decision_and_freezes(world):
     dry = freeze_self("--self-approve", "--no-new-rules", apply=False)
     assert dry["_exit"] == 4 and read(path) == before
     shown = "".join(str(c) for c in dry["data"]["changes"])
-    assert "O2O-DEC-0011" in shown and "approved_by: agent" in shown
+    assert "TOY-DEC-0011" in shown and "approved_by: agent" in shown
     done = freeze_self("--self-approve", "--no-new-rules")
-    assert done["_exit"] == 0 and done["data"]["decision"] == "O2O-DEC-0011"
+    assert done["_exit"] == 0 and done["data"]["decision"] == "TOY-DEC-0011"
     text = read(path)
     for line in ("status: frozen", "approved_by: agent", "new_rules: false"):
         assert line in text
-    assert 'rules_decision: "O2O-DEC-0011"' in text
+    assert 'rules_decision: "TOY-DEC-0011"' in text
     row = stored_row(11)
     assert row["status"] == "confirmed" and row["confirmed_by"] == "agent"
     assert row["plans"] == [PLAN] and row["targets"] == ["[[exec]]"]
@@ -144,7 +144,7 @@ def test_self_approve_records_a_decision_and_freezes(world):
     bundle = run("plan", "bundle", PLAN)["data"]
     assert bundle["execPlans"][0]["approvedBy"] == "agent"
     users = run("next", "--owner", "user")["data"]["steps"]
-    assert not [s for s in users if s["ref"] == "O2O-DEC-0011"]
+    assert not [s for s in users if s["ref"] == "TOY-DEC-0011"]
 
 
 def test_self_approve_refusals(world):
@@ -382,8 +382,8 @@ def closed_plan(proj):
     set_plan(
         proj,
         "closed",
-        approved_decision='"O2O-DEC-0009"',
-        closed_decision='"O2O-DEC-0009"',
+        approved_decision='"TOY-DEC-0009"',
+        closed_decision='"TOY-DEC-0009"',
         result='"[[r1]]"',
         forced_close="true",
     )
@@ -419,7 +419,7 @@ def test_reopen_dry_run_then_apply(world):
     assert done["_exit"] == 0 and done["data"]["to"] == "approved"
     text = read(path)
     assert "status: approved" in text
-    assert 'approved_decision: "O2O-DEC-0011"' in text
+    assert 'approved_decision: "TOY-DEC-0011"' in text
     assert 'closed_decision: ""' in text and 'result: ""' in text
     assert "forced_close" not in text
     assert re.search(r"^reopened_on: \d{4}-\d{2}-\d{2}$", text, re.M)
@@ -487,7 +487,7 @@ def test_unmarked_reopen_is_flagged_then_marked(world):
     assert "LIFE.PLAN_REOPEN_UNMARKED" in finding_codes()
     (item,) = todos("plan-reopen-unmarked")
     assert item["command"].startswith(
-        f"expnote plan reopen {PLAN} --mark-existing --decision O2O-DEC-0009"
+        f"expnote plan reopen {PLAN} --mark-existing --decision TOY-DEC-0009"
     )
     refused = reopen("--mark-existing", decision="9", apply=False)
     assert gate_codes(refused) == ["LIFE.REOPEN_MARK_UNDATED"]

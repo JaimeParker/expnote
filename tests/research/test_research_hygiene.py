@@ -27,7 +27,7 @@ CJK = re.compile("[⺀-鿿　-〿＀-￯]")
 def test_module_code_holds_no_project_constants(path):
     text = path.read_text(encoding="utf-8")
     assert not CJK.search(text), "CJK text belongs in the profile"
-    assert "o2o_" not in text and "O2O" not in text
+    assert "demo_" not in text
     assert "PLAN-" not in text
     assert "vault:status" not in text
 

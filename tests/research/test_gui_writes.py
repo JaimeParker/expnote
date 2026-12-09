@@ -354,7 +354,7 @@ def test_approving_something_that_cannot_be_approved(world):
     error = error_of(reject, 422, "GATE_FAILED")
     assert error["details"]["gates"]
     error_of(
-        post(world, "/decisions/O2O-DEC-9999/approve", {"version": 1}),
+        post(world, "/decisions/TOY-DEC-9999/approve", {"version": 1}),
         404,
         "NOT_FOUND",
     )

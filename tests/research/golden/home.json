@@ -3,7 +3,7 @@
   "awaiting": [
    {
     "date": "2026-10-22",
-    "id": "O2O-DEC-0125",
+    "id": "TOY-DEC-0125",
     "layer": "研究",
     "number": 125,
     "path": null,
@@ -145,12 +145,12 @@
   "derived": 2,
   "items": [
    {
-    "id": "derived:decision-proposed:O2O-DEC-0125",
+    "id": "derived:decision-proposed:TOY-DEC-0125",
     "kind": "decision-proposed",
-    "message": "O2O-DEC-0125 is proposed and waits for the user",
+    "message": "TOY-DEC-0125 is proposed and waits for the user",
     "owner": "user",
     "plan": "PLAN-900A",
-    "ref": "O2O-DEC-0125",
+    "ref": "TOY-DEC-0125",
     "severity": "action",
     "source": "derived"
    },

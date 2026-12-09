@@ -98,7 +98,7 @@ def test_dry_run_prints_the_change_and_exits_4_without_writing(world):
     info = body["data"]
     assert info["dryRun"] is True and info["applied"] is False
     store, export = info["changes"]
-    assert store["op"] == "decision-new" and store["address"] == "decision:O2O-DEC-0009"
+    assert store["op"] == "decision-new" and store["address"] == "decision:TOY-DEC-0009"
     assert "+status: proposed" in store["unifiedDiff"]
     assert export["path"].endswith("ops/decisions.jsonl") and export["op"] == "export"
     assert info["confirmCommand"].startswith("expnote decision new --title")
@@ -167,9 +167,9 @@ def test_decision_new_numbers_after_the_legacy_table_and_check_stays_clean(world
     root, proj = world
     first = new_decision()["data"]
     second = new_decision("PLAN-900B 第二个")["data"]
-    assert (first["id"], second["id"]) == ("O2O-DEC-0009", "O2O-DEC-0010")
+    assert (first["id"], second["id"]) == ("TOY-DEC-0009", "TOY-DEC-0010")
     assert not (proj / "decisions").exists()  # decisions are never notes
-    row = store_row("O2O-DEC-0009")
+    row = store_row("TOY-DEC-0009")
     assert (row["status"], row["version"], row["source"]) == ("proposed", 1, "cli")
     assert (row["decided"], row["reason"]) == ("做 A。", "因为 B。")
     export = (proj / "ops" / "decisions.jsonl").read_text(encoding="utf-8")
@@ -177,11 +177,11 @@ def test_decision_new_numbers_after_the_legacy_table_and_check_stays_clean(world
     findings = data("check", "--code", "SCHEMA.MISSING_FIELD")["findings"]
     assert findings == []
     listed = {d["id"]: d for d in data("decision", "list")["decisions"]}
-    assert listed["O2O-DEC-0001"]["source"] == "table"  # the legacy rows stay
-    assert listed["O2O-DEC-0009"]["status"] == "proposed"
-    assert listed["O2O-DEC-0009"]["plans"] == ["PLAN-900B"]
+    assert listed["TOY-DEC-0001"]["source"] == "table"  # the legacy rows stay
+    assert listed["TOY-DEC-0009"]["status"] == "proposed"
+    assert listed["TOY-DEC-0009"]["plans"] == ["PLAN-900B"]
     todos = data("todo", "list", "--kind", "decision-proposed")["todos"]
-    assert {t["ref"] for t in todos} == {"O2O-DEC-0009", "O2O-DEC-0010"}
+    assert {t["ref"] for t in todos} == {"TOY-DEC-0009", "TOY-DEC-0010"}
 
 
 def test_decision_new_validates_layer_plan_text_and_status(world):

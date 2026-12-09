@@ -14,7 +14,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 from minivault import PLAN_IDS, SCENARIOS, make_context, scenario_vault  # noqa: E402
 from parity_oracle import PROJECT_REL, compare, load_oracle  # noqa: E402
-from parity_real import real_context  # noqa: E402
+from parity_real import REAL_PLAN_IDS, real_context  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
@@ -39,17 +39,7 @@ def main(argv: list[str]) -> int:
             print(f"  stat:               {item}")
 
     context = real_context(vault)
-    plan_ids = [
-        None,
-        "PLAN-001",
-        "PLAN-002",
-        "PLAN-002A",
-        "PLAN-002B",
-        "PLAN-002B-gammafix",
-        "PLAN-002C",
-        "PLAN-003A",
-    ]
-    for plan_id in plan_ids:
+    for plan_id in (None, *REAL_PLAN_IDS):
         show(
             f"real vault {plan_id or '(all)'}",
             compare(oracle, vault, vault / PROJECT_REL, context, plan_id),

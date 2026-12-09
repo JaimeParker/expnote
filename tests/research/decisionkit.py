@@ -15,7 +15,7 @@ def decision_record(number: int, **overrides) -> dict:
     status = overrides.get("status", "confirmed")
     record = {
         "number": number,
-        "id": f"O2O-DEC-{number:04d}",
+        "id": f"TOY-DEC-{number:04d}",
         "title": f"决定 {number}",
         "date": "2026-10-22",
         "status": status,

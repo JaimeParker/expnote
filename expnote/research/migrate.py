@@ -33,7 +33,7 @@ from expnote.research.edits import (
 )
 from expnote.research.errors import ResearchError
 from expnote.research.frontmatter import split_frontmatter
-from expnote.research.migrate_profile import OFF2ON_PROFILE_TEXT
+from expnote.research.migrate_profile import EMBEDDED_PROFILE_TEXT
 from expnote.research.model import Note, parse_note
 from expnote.research.profile import parse_profile_text
 from expnote.research.registry import ProjectContext, open_project
@@ -203,9 +203,9 @@ class Migration:
             self.write_json("projection.json", {"workspaces": live})
 
 
-def offtwo_context(context: ProjectContext) -> ProjectContext:
-    """The same project read with the embedded Off2On profile (the 'before' golden)."""
-    note = parse_profile_text(OFF2ON_PROFILE_TEXT)
+def embedded_context(context: ProjectContext) -> ProjectContext:
+    """The same project read with the embedded profile (the 'before' golden)."""
+    note = parse_profile_text(EMBEDDED_PROFILE_TEXT)
     return dataclasses.replace(
         context, profile=note.profile, profile_sha256=note.sha256 or ""
     )

@@ -212,8 +212,8 @@ def test_decision_refs_cover_fields_id_links_and_hub_form(project):
     root, proj = project
     write(
         proj / "引用.md",
-        '---\napproved_decision: "O2O-DEC-0125"\nlabel_authorization: "用户原话"\n---\n'
-        "正文 [[O2O-DEC-0126--结项]] 与 `[[O2O-DEC-0999]]` 以及 "
+        '---\napproved_decision: "TOY-DEC-0125"\nlabel_authorization: "用户原话"\n---\n'
+        "正文 [[TOY-DEC-0126--结项]] 与 `[[TOY-DEC-0999]]` 以及 "
         "[[决策记录]] #81、#83、#84。\n"
         "裸 #77 不算。",
     )

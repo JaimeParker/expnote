@@ -54,7 +54,7 @@ import {
 
 const enc = encodeURIComponent;
 
-// "PLAN-003A：title" -> "title": the id is shown on its own.
+// "PLAN-900A：title" -> "title": the id is shown on its own.
 const plainTitle = (info) => (info.title || "").replace(new RegExp(`^${info.id}\\s*[：:—–-]*\\s*`), "").trim() || info.title || info.id;
 
 function healthSentence(home) {

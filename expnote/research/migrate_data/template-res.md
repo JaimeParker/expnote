@@ -9,7 +9,7 @@ decisions: []
 deviation_impact: ""
 superseded_by: ""
 reviewed_by: ""
-project: New Off2On RL
+project: New Toy RL
 date: "{{date}}"
 ---
 <!-- vault:template-doc:start -->
@@ -43,7 +43,7 @@ date: "{{date}}"
 
 ## 四、范围与局限
 
-- **结论覆盖**：任务、格位、父模型、seed。
+- **结论覆盖**：任务、条件、seed。
 - **不覆盖**：…
 - **局限**：不超过 3 条。
 

@@ -86,15 +86,15 @@ def test_decision_proposed_and_awaiting_approval(vault):
     write(proj / "plans/PLAN-900C--new.md", plan_c())
     seed(125, status="proposed", plans=["PLAN-900C"])
     found = kinds()
-    proposed = found[("decision-proposed", "O2O-DEC-0125")]
+    proposed = found[("decision-proposed", "TOY-DEC-0125")]
     assert proposed["owner"] == "user" and proposed["severity"] == "action"
     assert (
         proposed["plan"] == "PLAN-900C"
-        and proposed["id"] == "derived:decision-proposed:O2O-DEC-0125"
+        and proposed["id"] == "derived:decision-proposed:TOY-DEC-0125"
     )
     awaiting = found[("plan-awaiting-approval", "PLAN-900C")]
-    assert awaiting["owner"] == "user" and "O2O-DEC-0125" in awaiting["message"]
-    assert awaiting["decisions"] == ["O2O-DEC-0125"]  # the GUI offers them inline
+    assert awaiting["owner"] == "user" and "TOY-DEC-0125" in awaiting["message"]
+    assert awaiting["decisions"] == ["TOY-DEC-0125"]  # the GUI offers them inline
 
 
 def test_ev_unlabelled_and_ev_unmapped(vault):
@@ -126,7 +126,7 @@ def test_exec_rules_unconfirmed_and_res_awaiting_review(vault):
     found = kinds()
     rules = found[("exec-rules-unconfirmed", "PLAN-900C-S1")]
     assert rules["owner"] == "user"
-    assert rules["decision"] == "O2O-DEC-0125"
+    assert rules["decision"] == "TOY-DEC-0125"
     assert rules["stem"] == "执行方案--PLAN-900C S1"
     result = found[("res-awaiting-review", "RES-PLAN-900C")]
     assert result["owner"] == "user" and result["severity"] == "action"
@@ -181,17 +181,17 @@ def test_confirmed_decisions_not_yet_applied_carry_the_exact_command(vault):
     ):
         seed(number, plans=["PLAN-900C"], targets=[f"[[{target}]]"])
     found = kinds(owner="agent")
-    approval = found[("decision-confirmed-not-applied", "O2O-DEC-0125:PLAN-900C")]
+    approval = found[("decision-confirmed-not-applied", "TOY-DEC-0125:PLAN-900C")]
     assert approval["role"] == "approval" and approval["owner"] == "agent"
     assert approval["command"] == (
-        "expnote plan advance PLAN-900C --to approved --decision O2O-DEC-0125 "
+        "expnote plan advance PLAN-900C --to approved --decision TOY-DEC-0125 "
         "--apply --project mockid --json"
     )
-    rules = found[("decision-confirmed-not-applied", "O2O-DEC-0126:PLAN-900C-S1")]
+    rules = found[("decision-confirmed-not-applied", "TOY-DEC-0126:PLAN-900C-S1")]
     assert rules["command"].startswith(
-        "expnote exec freeze PLAN-900C-S1 --rules-decision O2O-DEC-0126"
+        "expnote exec freeze PLAN-900C-S1 --rules-decision TOY-DEC-0126"
     )
-    assert ("decision-confirmed-not-applied", "O2O-DEC-0127:RES-PLAN-900C") not in found
+    assert ("decision-confirmed-not-applied", "TOY-DEC-0127:RES-PLAN-900C") not in found
 
 
 def test_deviation_open_gate_blocked_and_legacy_no_final_res(vault):
@@ -223,8 +223,8 @@ def test_decision_review_due_is_date_driven(vault):
     seed(125, review_by="2020-01-01")
     seed(126, review_by="2999-01-01")
     found = kinds()
-    assert ("decision-review-due", "O2O-DEC-0125") in found
-    assert ("decision-review-due", "O2O-DEC-0126") not in found
+    assert ("decision-review-due", "TOY-DEC-0125") in found
+    assert ("decision-review-due", "TOY-DEC-0126") not in found
 
 
 def test_stale_running_runs_come_from_the_workspace(tmp_path):
@@ -508,7 +508,7 @@ def test_review_due_follows_the_injected_clock(tmp_path):
         return [i["ref"] for i in items if i["kind"] == "decision-review-due"]
 
     assert due(datetime(2026, 5, 31)) == []
-    assert due(datetime(2026, 6, 1)) == ["O2O-DEC-0125"]
+    assert due(datetime(2026, 6, 1)) == ["TOY-DEC-0125"]
 
 
 @pytest.mark.parametrize(

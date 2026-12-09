@@ -37,7 +37,7 @@ description: 富文本
 # 富文本
 
 链接 [[PLAN-900A--demo]]、别名 [[PLAN-900A--demo|演示计划]]、缺失 [[没有这个笔记]]。
-决策 [[O2O-DEC-0125]]，旧式 [[决策记录]] #2、#3 与 [[决策记录|总表]] #5。
+决策 [[TOY-DEC-0125]]，旧式 [[决策记录]] #2、#3 与 [[决策记录|总表]] #5。
 运行 [[abcd1234]]，文档 [[doc00001]]，未知 [[zzzz9999]]。
 
 ![[demo_plot.png|200]] ![[不存在.png]]
@@ -155,7 +155,7 @@ def test_every_get_endpoint_answers_with_the_envelope_and_csp(client):
         f"{P}/plans/PLAN-900A",
         f"{P}/plans/PLAN-900A/bundle",
         f"{P}/decisions",
-        f"{P}/decisions/O2O-DEC-0125",
+        f"{P}/decisions/TOY-DEC-0125",
         f"{P}/decisions/2",
         f"{P}/ev",
         f"{P}/ev/{quote('EV--PLAN-900A 演示')}",
@@ -226,12 +226,12 @@ def test_decisions_filters_detail_and_refs(client):
     assert rows["layers"] == ["研究", "工程"] and "PLAN-900A" in rows["plans"]
     assert {d["number"] for d in rows["decisions"]} >= {2, 125}
     proposed = ok(client, f"{P}/decisions", status="proposed")["data"]["decisions"]
-    assert [d["id"] for d in proposed] == ["O2O-DEC-0125"]
+    assert [d["id"] for d in proposed] == ["TOY-DEC-0125"]
     detail = ok(client, f"{P}/decisions/2")["data"]
     assert detail["decision"]["number"] == 2 and detail["decision"]["decisionTextHtml"]
     refs = detail["refsIn"]
     assert refs and all("href" in r for r in refs)
-    filed = ok(client, f"{P}/decisions/O2O-DEC-0125")["data"]["decision"]
+    filed = ok(client, f"{P}/decisions/TOY-DEC-0125")["data"]["decision"]
     assert filed["version"] == 1 and filed["source"] == "db"
     assert set(filed["sectionsHtml"]) == {"decided", "reason", "options", "lands"}
     assert "因为 B。" in filed["sectionsHtml"]["reason"]
@@ -378,7 +378,7 @@ def test_home_payload_matches_the_golden_file(client):
 def test_home_covers_the_dashboard_contract(client):
     home = ok(client, f"{P}/home")["data"]
     assert home["plans"]["total"] == 2 and "closed" in home["plans"]["byStatus"]
-    assert [d["id"] for d in home["decisions"]["awaiting"]] == ["O2O-DEC-0125"]
+    assert [d["id"] for d in home["decisions"]["awaiting"]] == ["TOY-DEC-0125"]
     assert home["todos"]["items"][0]["owner"] == "user"
     assert home["todos"]["manual"] == 1 and home["todos"]["derived"] >= 1
     assert home["runs"]["workspaces"] == ["w1"]
@@ -404,7 +404,7 @@ def test_wikilinks_embeds_run_links_and_hub_refs(world):
         in html
     )
     assert ">演示计划</a>" in html and ">表内别名</a>" in html
-    assert 'href="#/p/mockid/decision/O2O-DEC-0125"' in html
+    assert 'href="#/p/mockid/decision/TOY-DEC-0125"' in html
     assert (
         '<span class="wl missing" title="unresolved link">没有这个笔记</span>' in html
     )
@@ -488,14 +488,14 @@ def test_image_endpoint_confines_requests_to_indexed_vault_images(world, tmp_pat
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.png").write_bytes(b"secret")
-    (root / IMAGES_REL / "o2o_link.png").symlink_to(outside / "secret.png")
+    (root / IMAGES_REL / "demo_link.png").symlink_to(outside / "secret.png")
     write(root / "40 Resources/note.txt", "text attachment")
     write(root / "40 Resources/paper.pdf", "pdf")
     write(root / "40 Resources/vector.svg", "<svg/>")
     client = make_client()
     ok(client, f"{P}/home", refresh=True)  # index the new files
     indexed = index_rows(
-        vault_id(), "SELECT rel FROM files WHERE rel LIKE ?", "%o2o_link.png"
+        vault_id(), "SELECT rel FROM files WHERE rel LIKE ?", "%demo_link.png"
     )
     assert indexed, "the symlink must be indexed or this case tests nothing"
     cases = {
@@ -505,7 +505,7 @@ def test_image_endpoint_confines_requests_to_indexed_vault_images(world, tmp_pat
         "%2Fetc%2Fpasswd": {404},
         "..\\secret.png": {404},
         "..": {404},
-        "o2o_link.png": {404},  # symlink leaving the vault
+        "demo_link.png": {404},  # symlink leaving the vault
         "note.txt": {415},
         "paper.pdf": {415},
         "理论.md": {404},  # a note, not an attachment
@@ -592,7 +592,7 @@ def test_no_endpoint_changes_a_file_in_the_vault(world):
         f"{P}/plans/PLAN-900A/bundle?depth=2&include_body=true",
         f"{P}/decisions",
         f"{P}/decisions/2",
-        f"{P}/decisions/O2O-DEC-0125",
+        f"{P}/decisions/TOY-DEC-0125",
         f"{P}/ev",
         f"{P}/ev/{quote('EV--PLAN-900A 演示')}",
         f"{P}/todos",

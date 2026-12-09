@@ -1,10 +1,10 @@
 ---
 type: project-profile
 schema: "3"
-project_id: "off2on"
+project_id: "mockid"
 images:
-  required_prefix: "o2o_"
-  dir: "40 Resources/42 Assets/Images/New Off2On RL"
+  required_prefix: "demo_"
+  dir: "40 Resources/42 Assets/Images/New Toy RL"
 headings:
   rules: "规则摘要（须确认）"
   labels: ["看图标签", "用户批注"]
@@ -13,7 +13,7 @@ headings:
   decision_options: "备选"
   decision_consequences: "落到"
 decisions:
-  id_prefix: "O2O-DEC"
+  id_prefix: "TOY-DEC"
   strict_from: "123"
   layers: ["研究", "工程"]
   options_warn_layers: ["研究"]
@@ -57,7 +57,7 @@ legacy:
     - pattern: '^(待执行|待标定)'
       status: confirmed
       review: '“待执行/待标定”是执行状态：决策本身视为 confirmed'
-    - pattern: '^(有效|已确认|已采纳|已执行|已批准|已完成|已解决|用户批准|即日起有效|文档修订已确认|研究范围已确认|进行中|实现与验收进行中|本轮文档修订|已按指示)'
+    - pattern: '^(有效|已确认|已采纳|已执行|已批准|已完成|已解决|用户批准|进行中)'
       status: confirmed
   type_map:
     result-card: result
@@ -144,24 +144,14 @@ migration:
   retired_keywords: ["进展看板", "研究视图", "vault.py", "check_vault", "状态尾"]
   retired_replacements:
     "决策记录--研究视图": "已退役（改用 `expnote web` 的决策时间线）"
-    'templates/check_vault\.py|check_vault\.py': "`expnote check --project off2on`"
+    'templates/check_vault\.py|check_vault\.py': "`expnote check --project mockid`"
     'vault\.py': "`expnote`"
   template_names:
     todo: "模板--待办.md"
   flagged_decision_rows:
     "11": "partial revision"
-    "12": "partial revision"
-    "13": "partial revision"
-    "14": "partial revision"
     "78": "partial revision"
-    "82": "partial revision"
-    "85": "partial revision"
-    "87": "partial revision"
     "47": "execution-status word"
-    "54": "execution-status word"
-    "61": "execution-status word"
-    "75": "unmapped legacy status"
-    "80": "unmapped legacy status"
 names:
   plan: "{id}--{title}"
   exec: "执行方案--{pid} {title}"
@@ -177,4 +167,4 @@ folders:
 ---
 # expnote 项目配置
 
-Off2On 项目的 expnote 研究层配置：frontmatter 即配置，工具只读不写。
+Toy 项目的 expnote 研究层配置：frontmatter 即配置，工具只读不写。

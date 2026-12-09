@@ -10,12 +10,12 @@ def test_link_target_variants():
     assert T.link_target("Note#Heading|alias") == "Note"
     assert T.link_target("Note^block") == "Note^block"  # block refs are not split
     assert T.link_target("Note.md") == "Note"
-    assert T.link_target("o2o_x.png") == "o2o_x.png"
+    assert T.link_target("demo_x.png") == "demo_x.png"
 
 
 def test_iter_links_ignores_code_and_marks_embeds():
-    text = "see [[A]] and `[[B]]`\n```\n[[C]]\n```\n![[o2o_d.png]]"
-    assert T.iter_links(text) == [(False, "A"), (True, "o2o_d.png")]
+    text = "see [[A]] and `[[B]]`\n```\n[[C]]\n```\n![[demo_d.png]]"
+    assert T.iter_links(text) == [(False, "A"), (True, "demo_d.png")]
 
 
 def test_iter_links_comment_stripping_is_opt_in():

@@ -12,7 +12,7 @@ headings:
   decision_options: "备选"
   decision_consequences: "落到"
 decisions:
-  id_prefix: "O2O-DEC"
+  id_prefix: "TOY-DEC"
   strict_from: "123"
   layers: ["研究", "工程"]
   options_warn_layers: ["研究"]
@@ -53,7 +53,7 @@ legacy:
     - pattern: '^(待执行|待标定)'
       status: confirmed
       review: '“待执行/待标定”是执行状态：决策本身视为 confirmed'
-    - pattern: '^(有效|已确认|已采纳|已执行|已批准|已完成|已解决|用户批准|即日起有效|文档修订已确认|研究范围已确认|进行中|实现与验收进行中|本轮文档修订|已按指示)'
+    - pattern: '^(有效|已确认|已采纳|已执行|已批准|已完成|已解决|用户批准|进行中)'
       status: confirmed
   type_map:
     result-card: result

@@ -1,7 +1,7 @@
 ---
 schema: 3
 type: evidence-appendix
-project: New Off2On RL
+project: New Toy RL
 created: "{{date}}"
 parent: "[[{{ev}}]]"
 plan: "[[{{plan}}]]"
@@ -33,7 +33,7 @@ generated_by: ""
 
 ## 图（文件校验）
 
-- `o2o_….png`：md5 `…`
+- `demo_….png`：md5 `…`
 
 ## 核对
 

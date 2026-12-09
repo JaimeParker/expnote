@@ -124,7 +124,7 @@ def test_backup_archive_manifest_golden_and_restore_test(tmp_path):
     assert golden["summary"]["fail"] == 0
     assert {"level", "code", "where"} <= set(golden["findings"][0])
     state = json.loads(
-        (migration_dir("off2on") / "backup.json").read_text(encoding="utf-8")
+        (migration_dir("mockid") / "backup.json").read_text(encoding="utf-8")
     )
     assert state["restoreOk"] and state["outsideNotes"] == ["00 Inbox/DISS.md"]
 
@@ -132,7 +132,7 @@ def test_backup_archive_manifest_golden_and_restore_test(tmp_path):
 def test_default_backup_location_is_under_the_research_state(legacy):
     body = migrate("backup", apply=True)
     out = Path(body["data"]["dir"])
-    assert out.parent.name == "off2on" and out.parent.parent.name == "backups"
+    assert out.parent.name == "mockid" and out.parent.parent.name == "backups"
     assert (out / "backup.tar.gz").is_file()
     assert str(legacy.root) not in str(out)
 
@@ -148,12 +148,12 @@ def test_profile_replaces_the_scaffold_and_is_then_a_no_op(legacy, tmp_path):
     applied = migrate("profile", apply=True)
     assert applied["_exit"] == 0 and applied["data"]["applied"] is True
     text = note.read_text(encoding="utf-8")
-    assert "规则摘要（须确认）" in text and 'required_prefix: "o2o_"' in text
+    assert "规则摘要（须确认）" in text and 'required_prefix: "demo_"' in text
     assert "remark_prefix" in text and "split:" in text and "templates:" in text
     again = migrate("profile", apply=True)
     assert again["_exit"] == 0 and again["data"]["upToDate"] is True
     assert note.read_text(encoding="utf-8") == text
-    show = run("project", "show", "off2on")
+    show = run("project", "show", "mockid")
     assert show["data"]["profile"]["parsed"] is True
 
 
@@ -164,7 +164,7 @@ def test_profile_refuses_a_hand_edited_note_without_replace(legacy):
     set_mtime(note, 3600)
     body = migrate("profile", apply=True)
     assert body["_exit"] == 5 and body["error"]["code"] == "PROFILE_DIFFERS"
-    forced = run("migrate", "profile", "--project", "off2on", "--replace", "--apply",
+    forced = run("migrate", "profile", "--project", "mockid", "--replace", "--apply",
                  "--no-quiet")  # fmt: skip
     assert forced["_exit"] == 0 and "规则摘要" in note.read_text(encoding="utf-8")
 
@@ -178,7 +178,7 @@ def test_plan_refuses_until_the_profile_exists_and_parses(legacy, tmp_path):
     note.write_text("---\ntype: project-profile\n---\nbroken\n", encoding="utf-8")
     invalid = migrate("plan")
     assert invalid["error"]["code"] == "PROFILE_INVALID"
-    assert not (migration_dir("off2on") / "migration-plan.json").exists()
+    assert not (migration_dir("mockid") / "migration-plan.json").exists()
     note.write_text(original, encoding="utf-8")
     set_mtime(note, 3600)
     assert migrate("profile", apply=True)["_exit"] == 0
@@ -190,7 +190,7 @@ def test_plan_and_apply_refuse_the_generic_scaffold_profile(legacy, tmp_path):
     for args in (("plan",), ("apply", "--step", "schema"), ("verify",)):
         body = migrate(*args)
         assert body["error"]["code"] == "PROFILE_NOT_MIGRATION_READY", args
-    assert not (migration_dir("off2on") / "migration-plan.json").exists()
+    assert not (migration_dir("mockid") / "migration-plan.json").exists()
 
 
 def test_profile_refuses_a_project_registered_under_another_id(tmp_path):
@@ -211,7 +211,7 @@ def test_plan_writes_the_plan_diff_and_all_six_review_tables(legacy, tmp_path):
     body = migrate("plan")
     assert body["_exit"] == 0
     assert tree(legacy.root) == before  # nothing written into the vault
-    state = migration_dir("off2on")
+    state = migration_dir("mockid")
     for name in (
         "migration-plan.json",
         "migration.diff",
@@ -289,12 +289,12 @@ def test_table_a_marks_filled_label_tables_for_the_coordinator(legacy, tmp_path)
     migrate("profile", apply=True)
     migrate("plan")
     rows = json.loads(
-        (migration_dir("off2on") / "review-a-ev-plan.json").read_text("utf-8")
+        (migration_dir("mockid") / "review-a-ev-plan.json").read_text("utf-8")
     )
     row = next(r for r in rows if r["stem"] == "EV--PLAN-900B 有标签")
     assert row["labelState"] == "filled" and row["statusAfter"] == "label-na"
     assert "candidate for `labelled`" in row["labelNote"]
-    md = (migration_dir("off2on") / "review-a-ev-plan.md").read_text("utf-8")
+    md = (migration_dir("mockid") / "review-a-ev-plan.md").read_text("utf-8")
     assert "filled -> candidate: labelled" in md
 
 
@@ -315,7 +315,7 @@ def test_apply_dry_run_writes_nothing_and_exits_4(legacy, tmp_path):
     assert body["_exit"] == 4 and body["data"]["dryRun"] is True
     assert tree(legacy.root) == before
     assert step_data(body, "schema")["changes"]
-    assert audit_records("off2on") != [] or True  # profile/backups are the only writes
+    assert audit_records("mockid") != [] or True  # profile/backups are the only writes
 
 
 def test_apply_rejects_an_unknown_step(legacy, tmp_path):
@@ -331,8 +331,8 @@ def test_apply_rejects_an_unknown_step(legacy, tmp_path):
 def test_step_schema_bumps_canonicalises_and_drops_the_status_tail(migrated):
     plan = migrated.text("plans/PLAN-900A--demo.md")
     assert plan.startswith("---\nschema: 3\n")
-    assert 'approved_decision: "O2O-DEC-0002"' in plan
-    assert 'closed_decision: "O2O-DEC-0005"' in plan
+    assert 'approved_decision: "TOY-DEC-0002"' in plan
+    assert 'closed_decision: "TOY-DEC-0005"' in plan
     assert "vault:status" not in plan and "状态（自动生成" not in plan
     body = plan.split("---")[2]
     assert "[[abc12345]]" not in body.split("`")[0]  # the run link was rewritten
@@ -340,10 +340,10 @@ def test_step_schema_bumps_canonicalises_and_drops_the_status_tail(migrated):
     assert "```\n[[abc12345]] 在代码块里也保持原样\n```" in plan
     ev = migrated.text("evidence/EV--PLAN-900A 演示.md")
     assert ev.startswith("---\nschema: 3\n")
-    assert 'label_authorization: "O2O-DEC-0003"' in ev
+    assert 'label_authorization: "TOY-DEC-0003"' in ev
     res = migrated.text("results/RES--PLAN-900A 判读.md")
-    assert 'decisions: ["O2O-DEC-0002", "O2O-DEC-0004"]' in res
-    assert 'confirmed_decision: "O2O-DEC-0004"' in res
+    assert 'decisions: ["TOY-DEC-0002", "TOY-DEC-0004"]' in res
+    assert 'confirmed_decision: "TOY-DEC-0004"' in res
     assert migrated.text("ops/附表--EV--PLAN-900A 演示.md").startswith("---\nschema: 3")
 
 
@@ -356,22 +356,22 @@ def test_legacy_plans_are_left_for_the_coordinator(migrated):
 
 def test_step_decisions_import_the_table_into_the_store(migrated):
     assert not (migrated.proj / "decisions").exists()  # no decision files, ever
-    loaded = read_rows("off2on")
+    loaded = read_rows("mockid")
     assert loaded is not None and len(loaded[0]) == 13
     assert {r["source"] for r in loaded[0]} == {"migrated"}
     assert {e["action"] for e in loaded[1]} == {"import"}
     first = next(r for r in loaded[0] if r["number"] == 1)
-    assert "关闭 [[PLAN-900A--demo|PLAN-900A]] 旧线：判为证伪" in first["decided"]
+    assert "关闭 [[PLAN-900A--demo|PLAN-900A]] 旧线：判为作废" in first["decided"]
     assert "$|e_k|$" in first["reason"]  # the escaped pipes of the table are plain
     export = (migrated.proj / "ops" / "decisions.jsonl").read_text(encoding="utf-8")
     assert export.count('"kind": "decision"') == 13
-    listing = run("decision", "list", "--project", "off2on")
+    listing = run("decision", "list", "--project", "mockid")
     rows = listing["data"]["decisions"]
     assert len(rows) == 13 and {r["source"] for r in rows} == {"db"}
     six = next(r for r in rows if r["number"] == 6)
-    assert six["status"] == "superseded" and six["supersededBy"] == "O2O-DEC-0007"
+    assert six["status"] == "superseded" and six["supersededBy"] == "TOY-DEC-0007"
     three = next(r for r in rows if r["number"] == 3)
-    assert three["supersedes"] == ["O2O-DEC-0001"]
+    assert three["supersedes"] == ["TOY-DEC-0001"]
     legacy = next(r for r in rows if r["number"] == 1)
     assert legacy["legacy"] is True and legacy["confirmedBy"] in (None, "legacy")
 
@@ -380,7 +380,7 @@ def test_step_decisions_is_idempotent_and_refuses_a_diverging_store(migrated):
     again = migrate("apply", "--step", "decisions", apply=True)
     assert again["_exit"] == 0 and again["data"]["steps"][0]["changes"] == []
     assert again["data"]["steps"][0]["summary"]["create"] == 0
-    with DecisionStore.open("off2on") as store:
+    with DecisionStore.open("mockid") as store:
         store.conn.execute("DROP TRIGGER decisions_text_immutable")
         store.conn.execute("UPDATE decisions SET decided='x' WHERE number=2")
     refused = migrate("apply", "--step", "decisions", apply=True)
@@ -392,16 +392,16 @@ def test_step_hub_replaces_the_table_but_keeps_the_stem(migrated):
     hub = migrated.text("决策记录.md")
     assert "type: decision-hub" in hub and "| 1 |" not in hub
     assert 'aliases: ["决策记录"]' in hub
-    saved = migration_dir("off2on") / "legacy-decision-table.md"
+    saved = migration_dir("mockid") / "legacy-decision-table.md"
     assert "| 123 |" in saved.read_text(encoding="utf-8")
-    assert run("check", "--project", "off2on")["data"]["summary"]["fail"] == 0
+    assert run("check", "--project", "mockid")["data"]["summary"]["fail"] == 0
 
 
 def test_step_view_deletes_the_generated_note_and_repoints_links(migrated):
     assert not (migrated.proj / "决策记录--研究视图.md").exists()
     assert "[[决策记录]]" in migrated.text("Off MOC.md")
     assert "研究视图" not in migrated.text("Off MOC.md").replace("`", "")
-    deletes = [r for r in audit_records("off2on") if r["payload"]["op"] == "delete"]
+    deletes = [r for r in audit_records("mockid") if r["payload"]["op"] == "delete"]
     record = next(r for r in deletes if r["payload"]["path"].endswith("研究视图.md"))
     pre_image = Path(record["payload"]["journal"])
     assert pre_image.is_file() and "生成物，勿手改" in pre_image.read_text("utf-8")
@@ -412,7 +412,7 @@ def test_step_types_migrates_confident_evidence_and_all_result_cards(migrated):
     ev = migrated.text("evidence/EV--PLAN-900B 旧卡.md")
     assert ev.startswith("---\nschema: 3\ntype: evidence\n")
     assert "legacy: true" in ev and 'plan: "[[PLAN-900B--legacy]]"' in ev
-    assert 'figures: ["o2o_demo.png"]' in ev
+    assert 'figures: ["demo_plot.png"]' in ev
     assert "status: label-na" in ev  # absent status maps to label-na
     medium = migrated.text("evidence/EV--PLAN-900B 仅文件名.md")
     assert "schema" not in medium.split("---")[1]  # held for the coordinator
@@ -432,13 +432,13 @@ def test_step_types_migrates_confident_evidence_and_all_result_cards(migrated):
 def test_step_exec_keeps_the_rules_hash(migrated):
     exec_note = migrated.text("ops/执行方案--PLAN-900A S1.md")
     assert exec_note.startswith("---\nschema: 3\n")
-    assert 'rules_decision: "O2O-DEC-0003"' in exec_note
+    assert 'rules_decision: "TOY-DEC-0003"' in exec_note
     with tarfile.open(migrated.tmp / "backup" / "backup.tar.gz") as archive:
         old = archive.extractfile(f"{PROJECT_REL}/ops/执行方案--PLAN-900A S1.md")
         old_text = old.read().decode("utf-8")
     sha = [ln for ln in old_text.split("\n") if ln.startswith("rules_sha256")]
     assert sha and sha[0] in exec_note
-    assert run("exec", "show", "PLAN-900A-S1", "--project", "off2on")["ok"]
+    assert run("exec", "show", "PLAN-900A-S1", "--project", "mockid")["ok"]
 
 
 def test_step_runlinks_rewrites_project_and_unarchived_outside_notes(migrated):
@@ -466,7 +466,7 @@ def test_step_projection_turns_the_workspace_projection_off(migrated):
     assert "obsidian_root" not in parsed and parsed["index_path"] == "index.md"
     audit = [
         r
-        for r in audit_records("off2on")
+        for r in audit_records("mockid")
         if r["payload"]["address"] == "projection:off"
     ]
     assert audit and Path(audit[0]["payload"]["journal"]).is_file()
@@ -477,7 +477,7 @@ def test_step_rename_and_links_follow(migrated):
     new = migrated.proj / "theory/归档/H-04 “引号”测试.md"
     assert not old.exists() and new.is_file()
     assert "[[H-04 “引号”测试]]" in migrated.text("theory/归档/H-01 假说.md")
-    renames = [r for r in audit_records("off2on") if r["payload"]["op"] == "rename"]
+    renames = [r for r in audit_records("mockid") if r["payload"]["op"] == "rename"]
     assert renames and renames[0]["payload"]["address"].startswith("from:")
 
 
@@ -496,9 +496,9 @@ def test_step_templates_adds_schema3_files_and_keeps_the_old_ones(migrated):
 
 
 def test_proposals_are_written_not_applied(migrated):
-    state = migration_dir("off2on")
+    state = migration_dir("mockid")
     moc = (state / "proposed--moc-wording.md").read_text(encoding="utf-8")
-    assert "check_vault.py" in moc and "expnote check --project off2on" in moc
+    assert "check_vault.py" in moc and "expnote check --project mockid" in moc
     assert "check_vault.py" in migrated.text("Off MOC.md")  # the MOC is untouched
     layering = (state / "proposed--layering-convention.md").read_text("utf-8")
     assert "## schema 3 与 expnote" in layering
@@ -513,7 +513,7 @@ def test_proposals_are_written_not_applied(migrated):
 
 def test_every_step_is_a_no_op_the_second_time(migrated):
     before = tree(migrated.root)
-    workspaces = migration_dir("off2on").parent.parent.parent / "workspaces"
+    workspaces = migration_dir("mockid").parent.parent.parent / "workspaces"
     state_before = tree(workspaces)
     body = migrate("apply", "--step", "all", apply=True)
     assert body["_exit"] == 0
@@ -541,7 +541,7 @@ def test_each_step_alone_is_idempotent(legacy, tmp_path):
 def test_plan_overrides_promote_a_held_evidence_note(legacy, tmp_path):
     migrate("backup", "--out", tmp_path / "bk", apply=True)
     migrate("profile", apply=True)
-    state = migration_dir("off2on")
+    state = migration_dir("mockid")
     state.mkdir(parents=True, exist_ok=True)
     rel = "evidence/EV--PLAN-900B 仅文件名.md"
     (state / "plan-overrides.json").write_text(
@@ -559,7 +559,7 @@ def test_judgements_apply_a_coordinator_status_and_the_gate_marks_it_pending(
     legacy, tmp_path
 ):
     full_run(legacy)
-    state = migration_dir("off2on")
+    state = migration_dir("mockid")
     (state / "judgements.json").write_text(
         json.dumps({"plans": {"PLAN-900B": {"status": "closed", "approved_decision": 2,
                                             "closed_decision": 7}}}),
@@ -568,20 +568,20 @@ def test_judgements_apply_a_coordinator_status_and_the_gate_marks_it_pending(
     assert migrate("apply", "--step", "schema", apply=True)["_exit"] == 0
     plan = legacy.text("plans/PLAN-900B--legacy.md")
     assert plan.startswith("---\nschema: 3\n") and "legacy: true" in plan
-    assert "status: closed" in plan and 'approved_decision: "O2O-DEC-0002"' in plan
+    assert "status: closed" in plan and 'approved_decision: "TOY-DEC-0002"' in plan
     assert 'title: "PLAN-900B：旧计划"' in plan
     assert 'legacy_status: "awaiting-approval"' in plan  # the original is kept
     verify = migrate("verify")
     assert verify["_exit"] == 0
     assert "pending final RES / judgement 3" in gates(verify)["3"]["detail"]
     assert "FAIL 0 (other 0)" in gates(verify)["3"]["detail"]
-    strict = run("migrate", "verify", "--project", "off2on", "--strict")
+    strict = run("migrate", "verify", "--project", "mockid", "--strict")
     assert strict["_exit"] == 1 and gates(strict)["3"]["status"] == "FAIL"
 
 
 def test_a_legacy_status_outside_the_enum_is_held_not_migrated(legacy, tmp_path):
     full_run(legacy)
-    state = migration_dir("off2on")
+    state = migration_dir("mockid")
     (state / "judgements.json").write_text(
         json.dumps({"plans": {"PLAN-900B": {"approved_decision": 2}}}),
         encoding="utf-8",
@@ -636,7 +636,7 @@ def test_verify_catches_a_changed_rules_section(migrated):
 
 
 def test_verify_catches_an_edited_store_row(migrated):
-    with DecisionStore.open("off2on") as store:
+    with DecisionStore.open("mockid") as store:
         store.conn.execute("DROP TRIGGER decisions_text_immutable")
         store.conn.execute("UPDATE decisions SET reason='别的话' WHERE number=2")
     body = migrate("verify")
@@ -715,7 +715,7 @@ def test_cleanup_deletes_with_journaled_pre_images_and_keeps_unknown_dirs(migrat
     assert not (migrated.proj / "results/.aws").exists()
     assert (migrated.proj / ".agents/notes.txt").read_text() == "keep me"  # non-empty
     assert (migrated.proj / "templates/模板--人读方案.md").is_file()
-    deletes = [r["payload"] for r in audit_records("off2on")
+    deletes = [r["payload"] for r in audit_records("mockid")
                if r["payload"]["command"] == "migrate cleanup"]  # fmt: skip
     assert deletes and all(Path(d["journal"]).is_file() for d in deletes)
     runs_note = next(d for d in deletes if d["path"].endswith("runs/abc12345.md"))

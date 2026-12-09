@@ -72,7 +72,7 @@ def plan_text(status, legacy=False, **fm):
     )
 
 
-def exec_text(status="frozen", rules=True, decision='"O2O-DEC-0009"', sha=None):
+def exec_text(status="frozen", rules=True, decision='"TOY-DEC-0009"', sha=None):
     profile = read_profile_note(PROFILE_FIXTURE).profile
     body = EXEC_BODY if rules else "# 执行方案\n\n无。\n"
     lines = [
@@ -138,7 +138,7 @@ def test_plan_draft_to_approved(world):
     record_plan_request()
     ok = advance("approved", "--decision", "9")
     assert ok["_exit"] == 0
-    assert 'approved_decision: "O2O-DEC-0009"' in read(
+    assert 'approved_decision: "TOY-DEC-0009"' in read(
         proj / "plans" / f"{PLAN_STEM}.md"
     )
 
@@ -148,7 +148,7 @@ def test_plan_draft_to_approved(world):
 
 def test_plan_approved_to_running(world):
     root, proj = world
-    set_plan(proj, "approved", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "approved", approved_decision='"TOY-DEC-0009"')
     assert gate_codes(advance("running")) == ["LIFE.PLAN_NO_FROZEN_EXEC"]
     put(proj, "ops/exec.md", exec_text("draft"))
     assert gate_codes(advance("running")) == ["LIFE.PLAN_NO_FROZEN_EXEC"]
@@ -158,7 +158,7 @@ def test_plan_approved_to_running(world):
 
 def test_legacy_plans_skip_the_frozen_exec_gate(world):
     root, proj = world
-    set_plan(proj, "approved", legacy=True, approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "approved", legacy=True, approved_decision='"TOY-DEC-0009"')
     assert advance("running")["_exit"] == 0
 
 
@@ -167,7 +167,7 @@ def test_legacy_plans_skip_the_frozen_exec_gate(world):
 
 def test_plan_running_to_read_out(world):
     root, proj = world
-    set_plan(proj, "running", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "running", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("running"))
     assert gate_codes(advance("read-out")) == ["LIFE.PLAN_RES_COUNT"]
     put(proj, "results/r1.md", result_text("first-read"))
@@ -186,7 +186,7 @@ def test_plan_running_to_read_out(world):
 
 def test_legacy_plans_skip_the_labelled_evidence_gate(world):
     root, proj = world
-    set_plan(proj, "running", legacy=True, approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "running", legacy=True, approved_decision='"TOY-DEC-0009"')
     put(proj, "results/r1.md", result_text("first-read"))
     put(proj, "evidence/e1.md", ev_text("rendered"))
     assert advance("read-out")["_exit"] == 0
@@ -197,7 +197,7 @@ def test_legacy_plans_skip_the_labelled_evidence_gate(world):
 
 def test_plan_read_out_to_confirmed(world):
     root, proj = world
-    set_plan(proj, "read-out", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "read-out", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("done"))
     assert gate_codes(advance("confirmed")) == [
         "LIFE.PLAN_RES_COUNT",
@@ -212,7 +212,7 @@ def test_plan_read_out_to_confirmed(world):
 
 def test_legacy_plan_may_be_confirmed_while_the_result_is_first_read(world):
     root, proj = world
-    set_plan(proj, "read-out", legacy=True, approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "read-out", legacy=True, approved_decision='"TOY-DEC-0009"')
     put(proj, "results/r1.md", result_text("first-read"))
     assert advance("confirmed")["_exit"] == 0  # WARN, not FAIL, for legacy
 
@@ -226,7 +226,7 @@ def test_plan_confirmed_to_closed(world):
     set_plan(
         proj,
         "confirmed",
-        approved_decision='"O2O-DEC-0009"',
+        approved_decision='"TOY-DEC-0009"',
         result='"[[r1]]"',
         legacy=False,
     )
@@ -256,7 +256,7 @@ def test_a_plan_only_moves_one_step_forward(world):
     root, proj = world
     skip = advance("running")
     assert gate_codes(skip) == ["LIFE.TRANSITION"]
-    set_plan(proj, "closed", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "closed", approved_decision='"TOY-DEC-0009"')
     assert gate_codes(advance("draft")) == ["LIFE.TRANSITION"]
     assert advance("closed")["data"]["changes"] == []  # already there: a no-op
 
@@ -281,7 +281,7 @@ def plan_findings(plan=PLAN):
 
 
 def confirmed_plan(proj, result="confirmed"):
-    set_plan(proj, "confirmed", approved_decision='"O2O-DEC-0009"', result='"[[r1]]"')
+    set_plan(proj, "confirmed", approved_decision='"TOY-DEC-0009"', result='"[[r1]]"')
     put(proj, "ops/exec.md", exec_text("done"))
     put(proj, "results/r1.md", result_text(result))
 
@@ -291,9 +291,9 @@ def test_plan_close_records_a_confirmed_decision_and_closes_the_plan(world):
     record_plan_request()
     confirmed_plan(proj)
     done = close()
-    assert done["_exit"] == 0 and done["data"]["decision"] == "O2O-DEC-0011"
+    assert done["_exit"] == 0 and done["data"]["decision"] == "TOY-DEC-0011"
     text = read(proj / "plans" / f"{PLAN_STEM}.md")
-    assert "status: closed" in text and 'closed_decision: "O2O-DEC-0011"' in text
+    assert "status: closed" in text and 'closed_decision: "TOY-DEC-0011"' in text
     assert "forced_close" not in text
     row = stored_row(11)
     assert row["status"] == "confirmed" and row["source"] == "chat"
@@ -301,7 +301,7 @@ def test_plan_close_records_a_confirmed_decision_and_closes_the_plan(world):
     assert (row["plans"], row["reason"]) == ([PLAN], "做完了")
     assert row["targets"] == [f"[[{PLAN_STEM}]]"] and row["decided"]
     export = read(proj / "ops" / "decisions.jsonl")
-    assert '"id": "O2O-DEC-0011"' in export
+    assert '"id": "TOY-DEC-0011"' in export
     assert plan_findings()[1] == []
     again = close()
     assert again["_exit"] == 0 and again["data"]["changes"] == []  # already closed
@@ -321,7 +321,7 @@ def test_plan_close_by_an_agent_needs_the_users_words(world):
 def test_plan_close_without_force_needs_the_closed_gates(world):
     root, proj = world
     record_plan_request()
-    set_plan(proj, "running", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "running", approved_decision='"TOY-DEC-0009"')
     blocked = close()
     assert gate_codes(blocked)[0] == "LIFE.TRANSITION"
     assert "--force" in blocked["error"]["remediation"]
@@ -340,7 +340,7 @@ def test_forced_close_skips_the_gates_and_check_keeps_warnings(world):
     assert "LIFE.TRANSITION" in {g["code"] for g in done["data"]["waivedGates"]}
     text = read(proj / "plans" / f"{PLAN_STEM}.md")
     assert "status: closed" in text and "forced_close: true" in text
-    assert 'closed_decision: "O2O-DEC-0011"' in text
+    assert 'closed_decision: "TOY-DEC-0011"' in text
     assert stored_row(11)["reason"] == "用户决定不做了"
     by_code, fails = plan_findings()
     assert by_code["LIFE.PLAN_FORCED_CLOSE"] == "INFO"
@@ -415,7 +415,7 @@ def test_exec_draft_to_frozen(world):
     ok = freeze("--rules-decision", "9")
     assert ok["_exit"] == 0 and ok["data"]["matchesPrevious"] is False
     text = read(proj / "ops" / "exec.md")
-    assert "status: frozen" in text and 'rules_decision: "O2O-DEC-0009"' in text
+    assert "status: frozen" in text and 'rules_decision: "TOY-DEC-0009"' in text
 
 
 # ---- exec-plan: frozen (static hash) -----------------------------------------
@@ -501,7 +501,7 @@ def review_result(*args, authorization=USER_WORDS):
 
 
 def running_plan(proj, ev="labelled"):
-    set_plan(proj, "running", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "running", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("running"))
     put(proj, "evidence/e1.md", ev_text(ev))
 
@@ -568,7 +568,7 @@ def test_submit_with_unmet_gates_still_submits_and_warns(world):
 
 def test_resubmitting_after_a_return_clears_the_mark_and_leaves_the_plan(world):
     root, proj = world
-    set_plan(proj, "read-out", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "read-out", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("done"))
     put(
         proj,
@@ -638,7 +638,7 @@ def test_review_pass_keeps_the_submitted_impact_unless_the_user_changes_it(world
 
 def test_review_return_sends_the_result_back_with_the_remarks(world):
     root, proj = world
-    set_plan(proj, "read-out", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "read-out", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("done"))
     put(proj, "results/r1.md", result_text("first-read"))
     no_remarks = review_result("--verdict", "return")
@@ -689,7 +689,7 @@ def test_a_confirmed_result_needs_a_review_record_or_its_old_decision(world):
     add_decision(proj, 12, CONFIRMED, "[[r1]]")
     impact = "deviation_impact: weak\n"
     old = result_text(
-        "confirmed", extra=f'confirmed_decision: "O2O-DEC-0012"\n{impact}'
+        "confirmed", extra=f'confirmed_decision: "TOY-DEC-0012"\n{impact}'
     )
     new = result_text(
         "confirmed", extra=f"reviewed_by: user\nreviewed_on: 2026-10-24\n{impact}"
@@ -710,7 +710,7 @@ def test_a_confirmed_result_needs_a_review_record_or_its_old_decision(world):
 
 def test_a_read_out_plan_with_a_returned_draft_result_has_no_standing_fail(world):
     root, proj = world
-    set_plan(proj, "read-out", approved_decision='"O2O-DEC-0009"')
+    set_plan(proj, "read-out", approved_decision='"TOY-DEC-0009"')
     put(proj, "ops/exec.md", exec_text("done"))
     put(
         proj,
@@ -737,12 +737,12 @@ def stored(number, status, **extra):
 def test_decision_confirm_and_reject_are_user_only(world):
     stored(20, "proposed")
     for status in ("confirmed", "rejected"):
-        refused = run("decision", "set", "O2O-DEC-0020", "--status", status, "--apply")
+        refused = run("decision", "set", "TOY-DEC-0020", "--status", status, "--apply")
         assert refused["_exit"] == 7 and refused["error"]["code"] == "USER_ONLY"
     ok = run(
         "decision",
         "set",
-        "O2O-DEC-0020",
+        "TOY-DEC-0020",
         "--status",
         "rejected",
         "--authorization",
@@ -761,11 +761,11 @@ def test_decision_confirmed_to_superseded(world):
     no_back = run(
         "decision",
         "set",
-        "O2O-DEC-0020",
+        "TOY-DEC-0020",
         "--status",
         "superseded",
         "--by",
-        "O2O-DEC-0021",
+        "TOY-DEC-0021",
         "--apply",
     )
     assert gate_codes(no_back) == ["DEC.NO_BACKREF"]
@@ -773,11 +773,11 @@ def test_decision_confirmed_to_superseded(world):
     ok = run(
         "decision",
         "set",
-        "O2O-DEC-0020",
+        "TOY-DEC-0020",
         "--status",
         "superseded",
         "--by",
-        "O2O-DEC-0021",
+        "TOY-DEC-0021",
         "--apply",
     )
     assert ok["_exit"] == 0 and stored_row(20)["superseded_by"] == 21
@@ -786,7 +786,7 @@ def test_decision_confirmed_to_superseded(world):
     legacy = run(
         "decision",
         "set",
-        "O2O-DEC-0022",
+        "TOY-DEC-0022",
         "--status",
         "superseded",
         "--by",
@@ -800,13 +800,13 @@ def test_decision_confirmed_to_superseded(world):
 def test_a_decision_moves_only_along_the_lifecycle(world):
     stored(20, "rejected")
     again = run(
-        "decision", "set", "O2O-DEC-0020", "--status", "confirmed",
+        "decision", "set", "TOY-DEC-0020", "--status", "confirmed",
         "--authorization", "用户原话", "--apply",
     )  # fmt: skip
     assert gate_codes(again) == ["DEC.TRANSITION"]
     stored(21, "proposed")
     skipped = run(
-        "decision", "set", "O2O-DEC-0021", "--status", "superseded", "--by", "8",
+        "decision", "set", "TOY-DEC-0021", "--status", "superseded", "--by", "8",
         "--apply",
     )  # fmt: skip
     assert gate_codes(skipped) == ["DEC.TRANSITION"]
@@ -958,7 +958,7 @@ def test_schema_2_notes_get_numeric_decision_references(world):
         plan_text("draft").replace("schema: 3", "schema: 2"),
     )
     record_plan_request()
-    assert advance("approved", "--decision", "O2O-DEC-0009")["_exit"] == 0
+    assert advance("approved", "--decision", "TOY-DEC-0009")["_exit"] == 0
     assert "approved_decision: 9\n" in read(
         plan
     )  # not a quoted id: schema 2 is int-only
@@ -1005,15 +1005,15 @@ def test_terminal_plan_needs_a_recorded_decision(world):
     root, proj = world
     set_plan(proj, "withdrawn")
     assert "LIFE.PLAN_TERMINAL" in finding_codes()
-    set_plan(proj, "withdrawn", closed_decision='"O2O-DEC-0009"')
+    set_plan(proj, "withdrawn", closed_decision='"TOY-DEC-0009"')
     assert "LIFE.PLAN_TERMINAL" not in finding_codes()
-    set_plan(proj, "superseded", closed_decision='"O2O-DEC-0009"')
+    set_plan(proj, "superseded", closed_decision='"TOY-DEC-0009"')
     assert "LIFE.PLAN_TERMINAL" in finding_codes()  # no superseded_by yet
     put(proj, "plans/other.md", plan_text("draft").replace(PLAN, "PLAN-911A"))
     set_plan(
         proj,
         "superseded",
-        closed_decision='"O2O-DEC-0009"',
+        closed_decision='"TOY-DEC-0009"',
         superseded_by='"[[other]]"',
     )
     assert "LIFE.PLAN_TERMINAL" not in finding_codes()

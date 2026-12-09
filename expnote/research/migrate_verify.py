@@ -23,10 +23,10 @@ from expnote.research.migrate import (
     LinkContext,
     Migration,
     build_step,
+    embedded_context,
     legacy_table_text,
     link_context,
     now_stamp,
-    offtwo_context,
     resolve_step,
     stored_migrated_rows,
 )
@@ -80,12 +80,12 @@ class Gate:
 
 
 def golden_snapshot(context) -> dict:
-    """check findings and link counts of the vault now, under the Off2On profile."""
-    snap = scan_vault(offtwo_context(context))
+    """check findings and link counts of the vault now, under the embedded profile."""
+    snap = scan_vault(embedded_context(context))
     result = run_checks(snap)
     return {
         "capturedAt": now_stamp(),
-        "profile": "embedded Off2On profile (the parity copy's constants)",
+        "profile": "embedded profile (the parity copy's constants)",
         "summary": {
             "fail": sum(f.level == "FAIL" for f in result.findings),
             "warn": sum(f.level == "WARN" for f in result.findings),

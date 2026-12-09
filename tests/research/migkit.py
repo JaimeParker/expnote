@@ -24,7 +24,7 @@ project: Off
 
 | # | 日期 | 决定 | 理由 | 落到 | 状态 | 层 |
 |---|---|---|---|---|---|---|
-| 1 | 2026-09-01 | 关闭 [[PLAN-900A--demo\\|PLAN-900A]] 旧线：判为证伪 | 范数 $\\|e_k\\|$ 太大；见 [[决策记录--研究视图]] | 本项目立项 | confirmed | 研究 |
+| 1 | 2026-09-01 | 关闭 [[PLAN-900A--demo\\|PLAN-900A]] 旧线：判为作废 | 范数 $\\|e_k\\|$ 太大；见 [[决策记录--研究视图]] | 本项目立项 | confirmed | 研究 |
 | 2 | 2026-09-02 | PLAN-900A 批准：开始第一步 | 用户原话 | [[PLAN-900A--demo]]；[[执行方案--PLAN-900A S1]] | confirmed（用户 2026-09-02） | 研究 |
 | 3 | 2026-09-03 | 规则摘要确认；取代 #1 的旧阈值 | 用户原话 | [[执行方案--PLAN-900A S1]] | confirmed（用户 2026-09-03） | 研究 |
 | 4 | 2026-09-04 | PLAN-900A 最终判读确认 | 用户原话 | [[RES--PLAN-900A 判读]] | confirmed（用户 2026-09-04） | 研究 |
@@ -116,7 +116,7 @@ type: evidence
 plan: "[[PLAN-900A--demo]]"
 exec_plan: "[[执行方案--PLAN-900A S1]]"
 status: labelled
-figures: ["o2o_demo.png"]
+figures: ["demo_plot.png"]
 runs: ["abc12345"]
 appendix: "[[附表--EV--PLAN-900A 演示]]"
 labelled_by: agent-for-user
@@ -126,7 +126,7 @@ label_authorization: "3"
 
 ## 图
 
-![[o2o_demo.png]]
+![[demo_plot.png]]
 
 ## 终点表
 
@@ -183,7 +183,7 @@ date: 2026-09-11
 
 数据层参考：[[RES--PLAN-900B 阶段一]]。
 
-![[o2o_demo.png]]
+![[demo_plot.png]]
 
 跟踪 [[abc12345]]。
 """
@@ -342,7 +342,7 @@ def build_legacy_vault(tmp_path: Path, *, git: bool = False) -> LegacyVault:
     images = root / IMAGES_REL
     (root / ".obsidian").mkdir(parents=True)
     _write(root / ".obsidian" / "app.json", "{}")
-    _write(images / "o2o_demo.png", "png")
+    _write(images / "demo_plot.png", "png")
     vault = LegacyVault(tmp_path, root, proj, images, data_home() / "workspaces" / WORKSPACE)
     files = {
         "决策记录.md": DECISIONS,
@@ -403,7 +403,7 @@ def build_legacy_vault(tmp_path: Path, *, git: bool = False) -> LegacyVault:
 
 def init_project(vault: LegacyVault) -> None:
     result = invoke(
-        "project", "init", "--id", "off2on", "--project-dir", vault.proj,
+        "project", "init", "--id", "mockid", "--project-dir", vault.proj,
         "--images-dir", vault.images, "--workspace", WORKSPACE, "--apply", "--json",
     )  # fmt: skip
     assert result.exit_code == 0, result.output
@@ -416,7 +416,7 @@ def migrate(*args: str, apply: bool = False, no_quiet: bool = True) -> dict:
         extra.append("--apply")
     if apply and no_quiet and args[0] in ("apply", "profile"):
         extra.append("--no-quiet")
-    return run("migrate", *args, "--project", "off2on", *extra)
+    return run("migrate", *args, "--project", "mockid", *extra)
 
 
 def full_run(vault: LegacyVault, out: Path | None = None) -> None:

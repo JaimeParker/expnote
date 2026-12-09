@@ -4,7 +4,7 @@ type: plan
 id: "{{id}}"
 title: "{{title}}"
 status: draft
-project: New Off2On RL
+project: New Toy RL
 created: "{{date}}"
 owner: ""
 parent: ""
@@ -18,7 +18,7 @@ result: ""
 > 人读方案只写“问什么、不问什么、怎样读结果”。服务器、路径、命令、阶段与预注册阈值都写在执行方案里。正文完全由人写，工具不向本页写任何生成内容；决策时间线、证据与开放项在 `expnote web` 的计划页或 `expnote plan bundle <ID>` 里看。
 >
 > **生命周期**：`draft → approved → running → read-out → confirmed → closed`，另有终态 `superseded`、`withdrawn`。用 `expnote plan advance <ID>` 前进（先干跑，缺什么会列出），`expnote check --plan <ID>` 检查。
-> - `approved`：`approved_decision` 指向一条 confirmed 决策（`O2O-DEC-nnnn`）
+> - `approved`：`approved_decision` 指向一条 confirmed 决策（`TOY-DEC-nnnn`）
 > - `running`：至少一份执行方案已冻结
 > - `read-out`：恰有一张未被取代的 RES，且所有看图页已标注
 > - `confirmed`：`result` 指向该 RES，且 RES 为 confirmed
@@ -34,7 +34,7 @@ result: ""
 
 ## 2. 范围与非目标
 
-**范围**：环境、格位、父模型、预算的量级。具体数值放执行方案。
+**范围**：环境、条件、预算的量级。具体数值放执行方案。
 
 **非目标**：明确写出“这次不回答什么”。
 

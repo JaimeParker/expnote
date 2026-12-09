@@ -16,6 +16,13 @@ IMAGES_REL = os.environ.get(
     "EXPNOTE_PARITY_IMAGES", "40 Resources/42 Assets/Images/New Toy RL"
 )
 PROFILE_NAME = "expnote 项目配置.md"
+# The id the vault copy is registered under (`EXPNOTE_PARITY_ID`), the plan ids to
+# compare (`EXPNOTE_PARITY_PLANS`, comma separated) and the name of the real
+# workspace to join (`EXPNOTE_PARITY_WORKSPACE`).
+REAL_PROJECT_ID = os.environ.get("EXPNOTE_PARITY_ID", "mockid")
+_PLANS = os.environ.get("EXPNOTE_PARITY_PLANS", "PLAN-900A,PLAN-900B")
+REAL_PLAN_IDS = tuple(p for p in _PLANS.split(",") if p)
+REAL_WORKSPACE = os.environ.get("EXPNOTE_PARITY_WORKSPACE", "demo-baseline")
 
 
 def real_context(vault: Path) -> ProjectContext:
@@ -25,7 +32,7 @@ def real_context(vault: Path) -> ProjectContext:
     assert note.profile is not None, note.problems
     images = vault / IMAGES_REL
     entry = ProjectEntry(
-        "off2on",
+        REAL_PROJECT_ID,
         Path(PROJECT_REL).name,
         "parity",
         str(vault),

@@ -14,6 +14,7 @@ from parity_oracle import (
     default_vault,
     load_oracle,
 )
+from parity_real import REAL_PLAN_IDS
 
 VAULT = default_vault()
 if VAULT is None:
@@ -31,9 +32,7 @@ def _report(missing, extra, stats):
     return f"missing in expnote: {missing}\nextra in expnote: {extra}\nstats: {stats}"
 
 
-@pytest.mark.parametrize(
-    "plan_id", [None, "PLAN-002C", "PLAN-003A", "PLAN-002A", "PLAN-001"]
-)
+@pytest.mark.parametrize("plan_id", [None, *REAL_PLAN_IDS])
 def test_real_vault_parity(oracle, plan_id):
     from parity_real import real_context
 

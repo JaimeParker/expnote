@@ -7,7 +7,7 @@ import random
 import pytest
 
 from expnote.research import migrate_texts as T
-from expnote.research.migrate_profile import OFF2ON_PROFILE_TEXT
+from expnote.research.migrate_profile import EMBEDDED_PROFILE_TEXT
 from expnote.research.model import parse_note
 from expnote.research.profile import parse_profile_text
 
@@ -16,7 +16,7 @@ END = "<!-- vault:status:end -->"
 
 
 def profile():
-    return parse_profile_text(OFF2ON_PROFILE_TEXT).profile
+    return parse_profile_text(EMBEDDED_PROFILE_TEXT).profile
 
 
 # ---- schema and ids ----------------------------------------------------------------
@@ -33,17 +33,17 @@ def test_set_schema_first_inserts_first_and_replaces_in_place():
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("115", "O2O-DEC-0115"),
-        ("#7", "O2O-DEC-0007"),
-        ("O2O-DEC-12", "O2O-DEC-0012"),
-        ("O2O-DEC-0012", "O2O-DEC-0012"),
+        ("115", "TOY-DEC-0115"),
+        ("#7", "TOY-DEC-0007"),
+        ("TOY-DEC-12", "TOY-DEC-0012"),
+        ("TOY-DEC-0012", "TOY-DEC-0012"),
         ("用户原话", None),
         ("", None),
         (115, None),
     ],
 )
 def test_canonical_decision_id_forms(value, expected):
-    assert T.canonical_decision_id(value, "O2O-DEC") == expected
+    assert T.canonical_decision_id(value, "TOY-DEC") == expected
 
 
 def test_canonicalise_quotes_scalars_and_lists_and_keeps_free_text():
@@ -53,15 +53,15 @@ def test_canonicalise_quotes_scalars_and_lists_and_keeps_free_text():
     )
     note = parse_note(None, "n.md", text)
     out = T.canonicalise_decision_fields(
-        text, note, "O2O-DEC", ("confirmed_decision",), ("decisions",)
+        text, note, "TOY-DEC", ("confirmed_decision",), ("decisions",)
     )
-    assert 'decisions: ["O2O-DEC-0002", "O2O-DEC-0004"]' in out
-    assert 'confirmed_decision: "O2O-DEC-0004"' in out
+    assert 'decisions: ["TOY-DEC-0002", "TOY-DEC-0004"]' in out
+    assert 'confirmed_decision: "TOY-DEC-0004"' in out
     assert 'authorization: "words"' in out
     again = T.canonicalise_decision_fields(
         out,
         parse_note(None, "n.md", out),
-        "O2O-DEC",
+        "TOY-DEC",
         ("confirmed_decision",),
         ("decisions",),
     )
@@ -178,8 +178,8 @@ def test_first_clause_respects_brackets_links_and_math():
 def test_straighten_quotes_alternates_cjk_quotes():
     assert T.straighten_quotes('H-04 "排序"和"别的"') == "H-04 “排序”和“别的”"
     assert T.straighten_quotes("none") == "none"
-    slug = T.result_id_slug("RES--PLAN-002A AM-L 完整四格")
-    assert slug == "RES-PLAN-002A-AM-L-完整四格"
+    slug = T.result_id_slug("RES--PLAN-900A Demo 完整结果")
+    assert slug == "RES-PLAN-900A-Demo-完整结果"
 
 
 # ---- decision files and the round trip ---------------------------------------
@@ -188,13 +188,13 @@ TABLE = "\n".join(
     [
         "| # | 日期 | 决定 | 理由 | 落到 | 状态 | 层 |",
         "|---|---|---|---|---|---|---|",
-        "| 1 | 2026-09-01 | 关 [[P--x\\|P]] 线：证伪 | 范数 $\\|e\\|$ | 立项 "
+        "| 1 | 2026-09-01 | 关 [[P--x\\|P]] 线：作废 | 范数 $\\|e\\|$ | 立项 "
         "| confirmed | 研究 |",
         "| 2 | 2026-09-02 | 新；取代 #1、#9 | r | [[A]]；[[B\\|b]]；[[A]] "
         "| superseded by #3 | 工 |",
-        "| 123 | 2026-10-21 | PLAN-003A 补记 | 用 | [[P--x]] "
-        "| confirmed（用户 2026-10-21） | 研 |",
-        "| 124 | 2026-10-21 | 无用户字样 | r | l | confirmed | 研究 |",
+        "| 123 | 2026-04-21 | PLAN-900A 补记 | 用 | [[P--x]] "
+        "| confirmed（用户 2026-04-21） | 研 |",
+        "| 124 | 2026-04-21 | 无用户字样 | r | l | confirmed | 研究 |",
     ]
 )
 
@@ -206,11 +206,11 @@ def _rows():
 def test_parse_legacy_rows_keeps_raw_escaped_cells():
     rows = _rows()
     assert [r.number for r in rows] == [1, 2, 123, 124]
-    assert rows[0].cells["decision"] == "关 [[P--x\\|P]] 线：证伪"
+    assert rows[0].cells["decision"] == "关 [[P--x\\|P]] 线：作废"
     assert rows[0].cells["reason"] == "范数 $\\|e\\|$"
 
 
-def _records(table_rows=None, plan_ids=("PLAN-003A",)):
+def _records(table_rows=None, plan_ids=("PLAN-900A",)):
     rows = table_rows or _rows()
     return {
         r.number: r for r in T.build_decision_records(rows, profile(), list(plan_ids))
@@ -218,17 +218,17 @@ def _records(table_rows=None, plan_ids=("PLAN-003A",)):
 
 
 def test_decision_record_fields_and_unescaped_text():
-    made = _records(plan_ids=("PLAN-003A", "PLAN-1"))[1]
+    made = _records(plan_ids=("PLAN-900A", "PLAN-1"))[1]
     record = made.record
     assert (record["id"], record["number"], record["status"]) == (
-        "O2O-DEC-0001",
+        "TOY-DEC-0001",
         1,
         "confirmed",
     )
     assert record["legacy"] is True and record["status_raw"] == "confirmed"
     assert record["confirmed_by"] == "legacy" and record["source"] == "migrated"
     assert record["title"] == "关 [[P--x|P]] 线"
-    assert record["decided"] == "关 [[P--x|P]] 线：证伪"  # pipe unescaped
+    assert record["decided"] == "关 [[P--x|P]] 线：作废"  # pipe unescaped
     assert record["reason"] == "范数 $|e|$" and made.problems == []
     assert record["created_at"] == "2026-09-01T00:00:00Z"
 
@@ -246,8 +246,8 @@ def test_non_legacy_rows_get_confirmation_fields_or_a_problem():
     made = records[123]
     assert made.record["legacy"] is False
     assert made.record["confirmed_by"] == "user"
-    assert made.record["confirmed_on"] == "2026-10-21"
-    assert made.record["plans"] == ["PLAN-003A"] and made.problems == []
+    assert made.record["confirmed_on"] == "2026-04-21"
+    assert made.record["plans"] == ["PLAN-900A"] and made.problems == []
     assert any("who confirmed" in p for p in records[124].problems)
     assert records[124].record["confirmed_by"] is None
 

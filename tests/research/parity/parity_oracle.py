@@ -30,7 +30,7 @@ RULES: list[tuple[str, str, str]] = [
     ("全库文件名唯一性", r"^全库（", STAT),
     ("链接与图片", r"^图片嵌入找不到", "LINK.IMAGE_UNRESOLVED"),
     ("链接与图片", r"^链接找不到", "LINK.UNRESOLVED"),
-    ("链接与图片", r"^o2o_ 图片不在", "LINK.IMAGE_OUTSIDE_DIR"),
+    ("链接与图片", r"^\S+_ 图片不在", "LINK.IMAGE_OUTSIDE_DIR"),
     ("链接与图片", r"^检查 \d+ 份", STAT),
     ("链接与图片", r"^图片目录共", "LINK.ORPHAN_IMAGES"),
     ("链接与图片", r"^图片目录不存在", "LINK.IMAGES_DIR_MISSING"),

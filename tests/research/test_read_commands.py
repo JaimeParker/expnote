@@ -116,12 +116,12 @@ def test_decisions_from_the_legacy_table(world):
     assert [d["number"] for d in rows] == list(range(1, 9))
     assert {d["source"] for d in rows} == {"table"}
     approved = next(d for d in rows if d["number"] == 2)
-    assert approved["id"] == "O2O-DEC-0002" and approved["status"] == "confirmed"
+    assert approved["id"] == "TOY-DEC-0002" and approved["status"] == "confirmed"
     assert approved["plans"] == ["PLAN-900A"] and approved["title"].startswith(
         "PLAN-900A 批准"
     )
     old = next(d for d in rows if d["number"] == 7)
-    assert old["status"] == "superseded" and old["supersededBy"] == "O2O-DEC-0008"
+    assert old["status"] == "superseded" and old["supersededBy"] == "TOY-DEC-0008"
     assert [
         d["number"]
         for d in data("decision", "list", "--plan", "PLAN-900A")["decisions"]
@@ -135,7 +135,7 @@ def test_decisions_from_the_legacy_table(world):
     ] == [7, 8]
     shown = data("decision", "show", "#2", "--include-body")["decision"]
     assert shown["number"] == 2 and "用户原话" in shown["body"]
-    assert data("decision", "show", "O2O-DEC-0003")["decision"]["number"] == 3
+    assert data("decision", "show", "TOY-DEC-0003")["decision"]["number"] == 3
     assert run("decision", "show", "999")["_exit"] == 3
     assert run("decision", "show", "abc")["_exit"] == 2
 
@@ -151,7 +151,7 @@ def test_store_decisions_join_the_table_and_show_their_sections(world):
         and new["plans"] == ["PLAN-900B"]
         and new["version"] == 1
     )
-    detail = data("decision", "show", "O2O-DEC-0125", "--include-body")["decision"]
+    detail = data("decision", "show", "TOY-DEC-0125", "--include-body")["decision"]
     assert detail["sections"]["reason"] == "因为 B。"
     assert detail["history"][0]["action"] == "import"
     assert "做 A。" in detail["body"] and "因为 B。" in detail["body"]
@@ -193,7 +193,7 @@ def test_exec_ev_res_deviation_lists(world):
     assert [
         (r["id"], r["status"], r["confirmedDecision"], r["deviationImpact"])
         for r in results
-    ] == [("RES-PLAN-900A", "confirmed", "O2O-DEC-0004", "weak")]
+    ] == [("RES-PLAN-900A", "confirmed", "TOY-DEC-0004", "weak")]
     assert results[0]["evidence"] == ["EV--PLAN-900A 演示"]
     devs = data("deviation", "list")["deviations"]
     assert [(d["id"], d["status"]) for d in devs] == [
@@ -255,10 +255,10 @@ def test_bundle_has_the_documented_shape(world):
     assert d["links"] is None
     assert (
         d["plan"]["id"] == "PLAN-900A"
-        and d["plan"]["approvedDecision"] == "O2O-DEC-0002"
+        and d["plan"]["approvedDecision"] == "TOY-DEC-0002"
     )
     assert (
-        d["plan"]["closedDecision"] == "O2O-DEC-0005"
+        d["plan"]["closedDecision"] == "TOY-DEC-0005"
         and d["plan"]["result"] == "RES-PLAN-900A"
     )
     assert d["plan"]["summary"] == "人写正文。" and d["plan"]["body"] is None
@@ -421,7 +421,7 @@ def test_bundle_gates_explain_what_blocks_the_next_step(world):
     )
     approved = v3_plan(
         status="approved",
-        approved_decision='"O2O-DEC-0002"',
+        approved_decision='"TOY-DEC-0002"',
         closed_decision=None,
         result=None,
     )

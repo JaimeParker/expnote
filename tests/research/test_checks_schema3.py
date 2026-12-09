@@ -27,8 +27,8 @@ def v3_plan(**overrides) -> str:
         "id": "PLAN-900A",
         "title": '"PLAN-900A"',
         "status": "closed",
-        "approved_decision": '"O2O-DEC-0125"',
-        "closed_decision": '"O2O-DEC-0126"',
+        "approved_decision": '"TOY-DEC-0125"',
+        "closed_decision": '"TOY-DEC-0126"',
         "result": '"[[RES--PLAN-900A 判读]]"',
     }
     fields.update(overrides)
@@ -64,7 +64,7 @@ def test_schema3_plan_with_stored_decisions_has_no_fail(vault):
 
 def test_decision_ids_in_every_accepted_form(vault):
     root, proj = vault
-    for form in ('"O2O-DEC-0125"', '"#125"', '"125"'):
+    for form in ('"TOY-DEC-0125"', '"#125"', '"125"'):
         write(proj / "plans/PLAN-900A--demo.md", v3_plan(approved_decision=form))
         assert not [f for f in check(root, proj).findings if f.level == "FAIL"], form
 
@@ -72,7 +72,7 @@ def test_decision_ids_in_every_accepted_form(vault):
 def test_plan_approval_by_unknown_or_proposed_decision(vault):
     root, proj = vault
     write(
-        proj / "plans/PLAN-900A--demo.md", v3_plan(approved_decision='"O2O-DEC-0199"')
+        proj / "plans/PLAN-900A--demo.md", v3_plan(approved_decision='"TOY-DEC-0199"')
     )
     assert found(check(root, proj), "LIFE.PLAN_NO_APPROVAL")
     write(proj / "plans/PLAN-900A--demo.md", v3_plan())
@@ -157,10 +157,10 @@ def test_legacy_stored_decision_is_exempt_from_section_rules(vault):
 
 def test_a_wikilink_to_a_stored_decision_id_resolves(vault):
     root, proj = vault
-    write(proj / "别的笔记.md", "see [[O2O-DEC-0125]] and [[O2O-DEC-0199]]")
+    write(proj / "别的笔记.md", "see [[TOY-DEC-0125]] and [[TOY-DEC-0199]]")
     messages = [f.message for f in found(check(root, proj), "LINK.UNRESOLVED")]
-    assert any("O2O-DEC-0199" in m for m in messages)
-    assert not any("O2O-DEC-0125" in m for m in messages)
+    assert any("TOY-DEC-0199" in m for m in messages)
+    assert not any("TOY-DEC-0125" in m for m in messages)
 
 
 def test_plan_terminal_states(vault):
@@ -220,7 +220,7 @@ def test_schema2_result_keeps_strict_rules_even_with_legacy_key(vault):
 
 def test_schema2_rejects_prefixed_decision_ids(vault):
     root, proj = vault
-    plan = v3_plan(schema="2", approved_decision='"O2O-DEC-0125"')
+    plan = v3_plan(schema="2", approved_decision='"TOY-DEC-0125"')
     write(proj / "plans/PLAN-900A--demo.md", plan)
     result = check(root, proj)
     assert found(result, "SCHEMA.BAD_VALUE") and found(result, "LIFE.PLAN_NO_APPROVAL")

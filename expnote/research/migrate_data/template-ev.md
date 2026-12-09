@@ -1,7 +1,7 @@
 ---
 schema: 3
 type: evidence
-project: New Off2On RL
+project: New Toy RL
 created: "{{date}}"
 plan: "[[{{plan}}]]"
 exec_plan: ""
@@ -21,7 +21,7 @@ label_authorization: ""
 >
 > **生命周期**：`rendered → labelled`（或 `label-na`）。标签由用户在 `expnote web` 里填写并确认；助手代填须 `expnote ev label --authorization`（决策 id 或用户原话）。`rendered` 状态下「观察」节必须为空：先打标签，后写解读。
 >
-> 图片直接拷入图片目录（见 `expnote project show` 的 absImagesDir），文件名前缀 `o2o_`，全库唯一，再在正文用 `![[文件名]]` 嵌入并列入 `figures`。
+> 图片直接拷入图片目录（见 `expnote project show` 的 absImagesDir），文件名前缀 `demo_`，全库唯一，再在正文用 `![[文件名]]` 嵌入并列入 `figures`。
 <!-- vault:template-doc:end -->
 # {{ev}}
 

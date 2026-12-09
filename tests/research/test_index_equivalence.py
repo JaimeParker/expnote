@@ -62,10 +62,10 @@ def test_real_vault_copy_equivalent():
     vault = os.environ.get("EXPNOTE_PARITY_VAULT")
     if not vault:
         pytest.skip("set EXPNOTE_PARITY_VAULT to a frozen vault copy")
-    from parity_real import real_context
+    from parity_real import REAL_PLAN_IDS, real_context
 
     context = real_context(Path(vault).expanduser())
-    for plan_id in (None, "PLAN-001", "PLAN-002A", "PLAN-002C", "PLAN-003A"):
+    for plan_id in (None, *REAL_PLAN_IDS):
         assert_same(context, plan_id)
 
 

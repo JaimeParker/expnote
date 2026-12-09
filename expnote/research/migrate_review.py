@@ -79,7 +79,7 @@ def plan_pages(snap: VaultSnapshot) -> dict[str, Note]:
 
 
 def plan_ids_in(text: str, known: list[str]) -> list[str]:
-    """Known plan ids mentioned in `text` (longest id first so -gammafix wins)."""
+    """Known plan ids mentioned in `text` (longest id first so -suffix wins)."""
     found = []
     rest = text
     for pid in sorted(known, key=len, reverse=True):

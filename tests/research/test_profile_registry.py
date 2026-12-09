@@ -135,9 +135,9 @@ def test_empty_registry_when_file_missing():
 @pytest.mark.parametrize(
     "path,expected",
     [
-        ("D:/Documents/Cyber Brain", "/mnt/d/Documents/Cyber Brain"),
-        ("D:\\Documents\\Cyber Brain", "/mnt/d/Documents/Cyber Brain"),
-        ("/mnt/d/Documents/Cyber Brain", "D:/Documents/Cyber Brain"),
+        ("D:/Vaults/Demo Vault", "/mnt/d/Vaults/Demo Vault"),
+        ("D:\\Vaults\\Demo Vault", "/mnt/d/Vaults/Demo Vault"),
+        ("/mnt/d/Vaults/Demo Vault", "D:/Vaults/Demo Vault"),
         ("/mnt/d", "D:/"),
         ("/home/user/vault", None),
         ("/mnt/data/vault", None),

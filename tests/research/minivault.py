@@ -24,7 +24,7 @@ from expnote.research.registry import (
 # helpers that register projects (readkit, writekit, migkit) import this module.
 os.environ["EXPNOTE_TEST_MODE"] = "1"
 
-FIXTURES = Path(__file__).parent / "fixtures" / "off2on"
+FIXTURES = Path(__file__).parent / "fixtures" / "mockid"
 PROFILE_FIXTURE = FIXTURES / "expnote 项目配置.md"
 IMAGES_REL = "40 Resources/42 Assets/Images/New Toy RL"
 PROJECT_REL = "10 Projects/Demo"
@@ -132,7 +132,7 @@ id: PLAN-900A-S1
 plan: "[[PLAN-900A--demo]]"
 stage: "S1"
 status: draft
-servers: ["6017"]
+servers: ["srv-a"]
 rules_decision: 3
 ---
 """

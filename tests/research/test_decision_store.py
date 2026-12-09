@@ -355,20 +355,20 @@ def test_search_finds_store_decisions_by_title_and_text(world):
     new("别的")
     hits = data("search", "评论家")["hits"]
     assert [(h["type"], h["stem"], h["status"]) for h in hits] == [
-        ("decision", "O2O-DEC-0009", "confirmed")
+        ("decision", "TOY-DEC-0009", "confirmed")
     ]
     assert hits[0]["snippet"].endswith(": 它让评论家发散。")
-    assert hits[0]["snippet"].startswith("O2O-DEC-0009:")
+    assert hits[0]["snippet"].startswith("TOY-DEC-0009:")
     two_chars = data("search", "熵")["hits"]
-    assert [h["stem"] for h in two_chars] == ["O2O-DEC-0009"]
+    assert [h["stem"] for h in two_chars] == ["TOY-DEC-0009"]
     by_title = data("search", "熵正则化")
     assert by_title["matchMode"] == "fts"
-    assert by_title["hits"][0]["stem"] == "O2O-DEC-0009"
+    assert by_title["hits"][0]["stem"] == "TOY-DEC-0009"
     only = data("search", "--type", "decision", "--status", "proposed")["hits"]
-    assert [h["stem"] for h in only] == ["O2O-DEC-0010"]
+    assert [h["stem"] for h in only] == ["TOY-DEC-0010"]
     assert data("search", "评论家", "--type", "plan")["hits"] == []
     in_plan = data("search", "评论家", "--plan", "PLAN-900B")["hits"]
-    assert [h["stem"] for h in in_plan] == ["O2O-DEC-0009"]
+    assert [h["stem"] for h in in_plan] == ["TOY-DEC-0009"]
     assert data("search", "评论家", "--plan", "PLAN-900A")["hits"] == []
 
 
@@ -376,7 +376,7 @@ def test_a_stored_decision_wikilink_is_not_an_unresolved_link(world):
     root, proj = world
     new()
     note = proj / "引用.md"
-    note.write_text("见 [[O2O-DEC-0009]] 与 [[O2O-DEC-0099]]。\n", encoding="utf-8")
+    note.write_text("见 [[TOY-DEC-0009]] 与 [[TOY-DEC-0099]]。\n", encoding="utf-8")
     result = invoke("check", "--code", "LINK.UNRESOLVED", "--json")
     findings = json.loads(result.stdout)["data"]["findings"]
-    assert [f["message"] for f in findings] == ["link not found: [[O2O-DEC-0099]]"]
+    assert [f["message"] for f in findings] == ["link not found: [[TOY-DEC-0099]]"]

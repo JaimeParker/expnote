@@ -200,8 +200,8 @@ def test_migration_and_scoped_restore_preserve_history(tmp_path, monkeypatch):
     manifest = tmp_path / "scopes.json"
     selection = {
         "decisions": {
-            "O2O-DEC-0001": {"scope": "research", "version": 1},
-            "O2O-DEC-0006": {"scope": "engineering", "version": 2},
+            "TOY-DEC-0001": {"scope": "research", "version": 1},
+            "TOY-DEC-0006": {"scope": "engineering", "version": 2},
         },
         "archive": {
             "path": "ops/Engineering archive.md",
@@ -212,7 +212,7 @@ def test_migration_and_scoped_restore_preserve_history(tmp_path, monkeypatch):
     manifest.write_text(json.dumps(selection), encoding="utf-8")
     stale = run(*args, "--apply")
     assert stale["_exit"] == 5, stale
-    selection["decisions"]["O2O-DEC-0006"]["version"] = 1
+    selection["decisions"]["TOY-DEC-0006"]["version"] = 1
     manifest.write_text(json.dumps(selection), encoding="utf-8")
     preview = run(*args)
     assert preview["_exit"] == 4, preview
@@ -248,7 +248,7 @@ def test_migration_and_scoped_restore_preserve_history(tmp_path, monkeypatch):
     assert (backup / "archive.md").read_text(encoding="utf-8") == original
     assert ok(*args, "--apply")["applied"] is False
 
-    ident = "O2O-DEC-0006"
+    ident = "TOY-DEC-0006"
     item = ok("decision", "show", ident)["decision"]
     assert "full-running-history" in item["historicalSource"]
     assert item["history"][0]["action"] == "import"

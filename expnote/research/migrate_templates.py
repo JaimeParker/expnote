@@ -2,7 +2,7 @@
 
 The wording lives in `migrate_data/*.md` (data, reviewed by the coordinator) and in the
 profile's `migration` section; nothing project-specific is spelled in this module.
-Templates are the old Off2On ones without status markers and with `expnote` commands
+Templates are the old vault ones without status markers and with `expnote` commands
 instead of `vault.py`; placeholders are the ones `new plan|exec|ev|res` fills.
 """
 

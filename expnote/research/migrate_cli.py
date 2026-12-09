@@ -26,7 +26,7 @@ from expnote.research.migrate import (
     run_step,
 )
 from expnote.research.migrate_plan import build_plan
-from expnote.research.migrate_profile import OFF2ON_PROFILE_TEXT
+from expnote.research.migrate_profile import EMBEDDED_PROFILE_TEXT
 from expnote.research.migrate_verify import (
     golden_snapshot,
     render_gates,
@@ -73,7 +73,7 @@ def _meta(project_id: str) -> dict:
 
 
 def _context_lenient(project: str | None) -> ProjectContext:
-    """The registered project; an unreadable profile falls back to the Off2On one."""
+    """The registered project; an unreadable profile falls back to the embedded one."""
     try:
         return open_project(project)
     except ResearchError as error:
@@ -81,7 +81,7 @@ def _context_lenient(project: str | None) -> ProjectContext:
             raise
         entry = select_entry(load_registry(), project)
         resolved = revalidate(entry)
-        note = parse_profile_text(OFF2ON_PROFILE_TEXT)
+        note = parse_profile_text(EMBEDDED_PROFILE_TEXT)
         return ProjectContext(resolved, note.profile, note.sha256 or "")
 
 
@@ -218,21 +218,24 @@ def profile_command(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """M1: write the Off2On profile note; the user approves it before `plan`."""
+    """M1: write the embedded profile note; the user approves it before `plan`."""
 
     def action() -> CommandResult:
         entry = select_entry(load_registry(), project)
         resolved = revalidate(entry)
         note_path = resolved.profile_note
-        desired = parse_profile_text(OFF2ON_PROFILE_TEXT)
+        desired = parse_profile_text(EMBEDDED_PROFILE_TEXT)
         if desired.profile is None or desired.profile.project_id != entry.id:
             raise ResearchError(
                 "PROFILE_ID_MISMATCH",
-                f"the Off2On profile has project_id "
+                f"the embedded profile has project_id "
                 f"{desired.profile.project_id if desired.profile else '?'!r}, the "
                 f"project is registered as {entry.id!r}",
                 exit_code=2,
-                remediation="register the project with --id off2on",
+                remediation=(
+                    "register the project with --id "
+                    f"{desired.profile.project_id if desired.profile else '<id>'}"
+                ),
             )
         existing = (
             note_path.read_text(encoding="utf-8") if note_path.is_file() else None
@@ -246,7 +249,7 @@ def profile_command(
             quiet_window_seconds=entry.quiet_window_seconds,
             actor="migration",
         )
-        if existing == OFF2ON_PROFILE_TEXT:
+        if existing == EMBEDDED_PROFILE_TEXT:
             changes = []
         elif existing is None:
             changes = plan_changes(
@@ -255,8 +258,8 @@ def profile_command(
                     FileEdit(
                         note_path,
                         "create",
-                        "profile:off2on",
-                        new_text=OFF2ON_PROFILE_TEXT,
+                        "profile:embedded",
+                        new_text=EMBEDDED_PROFILE_TEXT,
                     )
                 ],
             )
@@ -267,15 +270,15 @@ def profile_command(
                     FileEdit(
                         note_path,
                         "migrate",
-                        "profile:off2on",
-                        transform=lambda _text: OFF2ON_PROFILE_TEXT,
+                        "profile:embedded",
+                        transform=lambda _text: EMBEDDED_PROFILE_TEXT,
                     )
                 ],
             )
         else:
             raise ResearchError(
                 "PROFILE_DIFFERS",
-                f"{note_path.name} is neither the generic scaffold nor the Off2On "
+                f"{note_path.name} is neither the generic scaffold nor the embedded "
                 "profile; it may be hand-edited",
                 exit_code=5,
                 remediation="review it, then re-run with --replace",

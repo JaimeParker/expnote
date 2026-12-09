@@ -429,10 +429,10 @@ def test_frontmatter_edit_replaces_whole_blocks_and_appends_new_keys():
         "tags: [x]\n---\nbody\n"
     )
     out = edits.edit_frontmatter(
-        text, [("servers", '["6017"]'), ("status", "frozen"), ("added", '"v"')]
+        text, [("servers", '["srv-a"]'), ("status", "frozen"), ("added", '"v"')]
     )
     assert out == (
-        '---\nid: a\nservers: ["6017"]\nstatus: frozen\n\ntags: [x]\n'
+        '---\nid: a\nservers: ["srv-a"]\nstatus: frozen\n\ntags: [x]\n'
         'added: "v"\n---\nbody\n'
     )
     assert edits.edit_frontmatter(out, remove={"added", "tags"}).count("tags") == 0
@@ -475,8 +475,8 @@ def test_list_items_and_indented_lines_are_not_keys():
 def test_frontmatter_edit_on_the_real_quoted_evidence_frontmatter():
     text = (
         '---\n"schema": 3\n"type": "evidence"\n'
-        '"plan": "[[PLAN-002C PickCube 在线 CQL α 对比]]"\n"status": "rendered"\n'
-        '"figures":\n- "o2o_x.png"\n"labelled_by": ""\n"labelled_on": ""\n'
+        '"plan": "[[PLAN-900C Demo 在线对比]]"\n"status": "rendered"\n'
+        '"figures":\n- "demo_x.png"\n"labelled_by": ""\n"labelled_on": ""\n'
         '"label_authorization": ""\n---\nbody\n'
     )
     out = edits.edit_frontmatter(
@@ -491,7 +491,7 @@ def test_frontmatter_edit_on_the_real_quoted_evidence_frontmatter():
     keys = [k for k in keys if k]
     assert len(keys) == len(set(keys)) == 8
     assert "status: labelled" in out and "labelled_by: user" in out
-    assert '"figures":\n- "o2o_x.png"\n' in out and out.endswith("---\nbody\n")
+    assert '"figures":\n- "demo_x.png"\n' in out and out.endswith("---\nbody\n")
 
 
 def test_table_cell_edit_keeps_padding_and_escapes_pipes():
