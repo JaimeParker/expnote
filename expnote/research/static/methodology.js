@@ -514,6 +514,21 @@ export async function methodologyPage(ctx) {
     clear(node);
     const queue = d.queue || null;
     const rulings = d.rulings || {sets: []};
+    // The page-level panels sit in columns (m-col-left / m-col-mid / m-col-right) inside
+    // `.m-grid`, which the stylesheet lays out by viewport width. Topics sits full width at
+    // row 1 of `.m-grid`, above the three columns; below 1100px the columns collapse to one
+    // column and the CSS `order` restores the reading order. `.m-footer` (working agreements
+    // and the glossary) is a direct child of the page, full width as the bottom band after
+    // `.m-grid`.
+    const left = h('div', {class: 'm-col-left'},
+      queue ? queuePanel(project, queue) : null,
+      questionsPanel(project, d.questions || []),
+      risksPanel(project, d.risks || []),
+      requestedPlansPanel(project, d.requestedPlans),
+    );
+    const mid = h('div', {class: 'm-col-mid'}, rulingsPanel(project, rulings, act));
+    const right = h('div', {class: 'm-col-right'}, decisionsPanel(project, d.decisions, act));
+    const grid = h('div', {class: 'm-grid'}, topicsPanel(project, d.topics || []), left, mid, right);
     node.append(...[
       pageHead({
         crumbs: [{label: 'Methodology'}],
@@ -522,14 +537,8 @@ export async function methodologyPage(ctx) {
       }),
       flash.node,
       rulings.overLimit ? h('p', {class: 'm-over-limit', role: 'note'}, `生效 Ruling ${rulings.inForce} 条，超过软上限 ${rulings.softLimit} 条。`) : null,
-      queue ? queuePanel(project, queue) : null,
       h('p', {class: 'm-map-link small'}, h('a', {href: `#/p/${enc(project)}/methodology/map`}, 'Methodology map · 生成的 mind map')),
-      rulingsPanel(project, rulings, act),
-      decisionsPanel(project, d.decisions, act),
-      questionsPanel(project, d.questions || []),
-      risksPanel(project, d.risks || []),
-      requestedPlansPanel(project, d.requestedPlans),
-      topicsPanel(project, d.topics || []),
+      grid,
       footer(project, d, act),
     ].filter(Boolean));
     renderMath(node)?.catch?.(() => {});

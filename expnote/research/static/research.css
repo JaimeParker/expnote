@@ -872,7 +872,8 @@ a.hit-title:hover { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .skeleton-line { animation: none; }
   .preview-enter { animation: none; }
-  .fold-head::before, .queue-group summary::before { transition: none; }
+  .fold-head::before, .queue-group summary::before,
+  .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::before { transition: none; }
   * { scroll-behavior: auto !important; }
 }
 
@@ -1487,6 +1488,183 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-legacy-dqs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .annotation-card.is-archived { opacity: .85; }
 .discussion-version-notes { margin: 0; }
+
+/* ---- methodology page: page-level columns, like the project overview ---- */
+.methodology-page:not(.gmap-page) { gap: 24px; }
+.methodology-page:not(.gmap-page) .m-map-link { margin: -12px 0 -8px; }
+.methodology-page:not(.gmap-page) .m-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+/* One column: the wrappers vanish so each panel is a grid item and `order` is the reading order. */
+.methodology-page:not(.gmap-page) .m-col-left,
+.methodology-page:not(.gmap-page) .m-col-mid,
+.methodology-page:not(.gmap-page) .m-col-right { display: contents; }
+.methodology-page:not(.gmap-page) .m-topics-panel { order: 1; }
+.methodology-page:not(.gmap-page) .m-queue-panel { order: 2; }
+.methodology-page:not(.gmap-page) .m-rulings-panel { order: 3; }
+.methodology-page:not(.gmap-page) .m-decisions-panel { order: 4; }
+.methodology-page:not(.gmap-page) .m-questions-panel { order: 5; }
+.methodology-page:not(.gmap-page) .m-risks-panel { order: 6; }
+.methodology-page:not(.gmap-page) .m-requested-plans-panel { order: 7; }
+/* A 320-380px rail and the columns beside it never push the page wider than the viewport. */
+.methodology-page:not(.gmap-page) .m-grid > *,
+.methodology-page:not(.gmap-page) .m-col-left > *,
+.methodology-page:not(.gmap-page) .m-col-mid > *,
+.methodology-page:not(.gmap-page) .m-col-right > * { min-width: 0; }
+.methodology-page:not(.gmap-page) .m-ruling-head,
+.methodology-page:not(.gmap-page) .m-decision-head,
+.methodology-page:not(.gmap-page) .m-queue > li,
+.methodology-page:not(.gmap-page) .m-questions > li,
+.methodology-page:not(.gmap-page) .m-risks > li,
+.methodology-page:not(.gmap-page) .m-fold-list > li,
+.methodology-page:not(.gmap-page) .m-requested-plans > li { overflow-wrap: anywhere; }
+/* The queue in the rail: one row per item, a rule between them, the id and the title wrap. */
+.methodology-page:not(.gmap-page) .m-queue { gap: 0; }
+.methodology-page:not(.gmap-page) .m-queue > li { padding: 7px 0; border-block-end: 1px solid var(--rule); }
+.methodology-page:not(.gmap-page) .m-queue > li:first-child { padding-block-start: 0; }
+.methodology-page:not(.gmap-page) .m-queue > li:last-child { border-block-end: 0; padding-block-end: 0; }
+
+@media (min-width: 1100px) {
+  .methodology-page:not(.gmap-page) .m-col-left,
+  .methodology-page:not(.gmap-page) .m-col-mid,
+  .methodology-page:not(.gmap-page) .m-col-right { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  .methodology-page:not(.gmap-page) .m-queue-panel,
+  .methodology-page:not(.gmap-page) .m-rulings-panel,
+  .methodology-page:not(.gmap-page) .m-decisions-panel,
+  .methodology-page:not(.gmap-page) .m-questions-panel,
+  .methodology-page:not(.gmap-page) .m-risks-panel,
+  .methodology-page:not(.gmap-page) .m-requested-plans-panel,
+  .methodology-page:not(.gmap-page) .m-topics-panel { order: 0; }
+  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; min-width: 0; }
+}
+@media (min-width: 1100px) and (max-width: 1599.98px) {
+  .methodology-page:not(.gmap-page) .m-grid { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
+  .methodology-page:not(.gmap-page) .m-col-left { grid-column: 1; grid-row: 2 / span 2; }
+  .methodology-page:not(.gmap-page) .m-col-mid { grid-column: 2; grid-row: 2; }
+  .methodology-page:not(.gmap-page) .m-col-right { grid-column: 2; grid-row: 3; }
+  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; grid-row: 1; }
+}
+@media (min-width: 1600px) {
+  .methodology-page:not(.gmap-page) .m-grid { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1.05fr) minmax(0, 1fr); }
+  .methodology-page:not(.gmap-page) .m-col-left { grid-column: 1; grid-row: 2; }
+  .methodology-page:not(.gmap-page) .m-col-mid { grid-column: 2; grid-row: 2; }
+  .methodology-page:not(.gmap-page) .m-col-right { grid-column: 3; grid-row: 2; }
+  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; grid-row: 1; }
+}
+
+/* ---- methodology page: the footer band (working agreements and the glossary) ----
+   `.m-footer` is a direct child of the page, after `.m-grid`: a full-width bottom band. Closed,
+   the two folds sit side by side as two compact summary bars; opening either one promotes the
+   band to one full-width column so the open ledger never leaves a half-empty void beside it. */
+.methodology-page:not(.gmap-page) .m-footer:empty { display: none; }
+.methodology-page:not(.gmap-page) .m-footer {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start;
+  padding-block-start: 16px; border-block-start: 1px solid var(--rule);
+}
+/* Master Caution: an agent-proposed item in the band tints its top hairline. */
+.methodology-page:not(.gmap-page) .m-footer:has(.m-fold .chip[data-tone="warn"]) {
+  border-block-start-color: color-mix(in srgb, var(--amber) 55%, var(--rule));
+}
+.methodology-page:not(.gmap-page) .m-footer > .m-fold { padding: 0; min-width: 0; }
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px var(--panel-inline-pad); font-family: var(--font-display); list-style: none;
+}
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::-webkit-details-marker { display: none; }
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::before {
+  content: ""; width: 6px; height: 6px; flex: none; align-self: center;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg); transition: transform .12s;
+}
+.methodology-page:not(.gmap-page) .m-footer > .m-fold[open] > summary::before { transform: rotate(45deg); }
+/* The count chip sits at the right edge of the bar; the proposed-count chip follows it. */
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary > .chip { font-variant-numeric: tabular-nums; }
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary > .chip:first-of-type { margin-inline-start: auto; }
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > p.muted.small {
+  margin: 0; padding: 0 var(--panel-inline-pad) var(--panel-block-pad);
+}
+/* Open: a multi-column ledger, one item per row, the id rail and the text rail side by side. */
+.methodology-page:not(.gmap-page) .m-footer .m-fold[open] > .m-fold-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 28rem), 1fr));
+  column-gap: 32px; row-gap: 0;
+  padding: 2px var(--panel-inline-pad) var(--panel-block-pad); align-content: start;
+}
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li {
+  display: grid; grid-template-columns: 5.5em minmax(0, 1fr); column-gap: 12px;
+  padding: 10px 0; align-content: start; min-width: 0;
+  border-block-end: 1px solid color-mix(in srgb, var(--rule) 55%, transparent);
+}
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li > .chips {
+  grid-column: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0;
+}
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li > .chips > .num {
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+/* The proposed mark is wider than the id rail: let it wrap inside the rail (the chip's own
+   `white-space: nowrap` otherwise spills it over the text rail). */
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li > .chips > .chip {
+  white-space: normal; max-inline-size: 100%; overflow-wrap: anywhere;
+}
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li > :not(.chips) { grid-column: 2; min-width: 0; }
+/* A rewrite box wants the whole row, not one rail of it. */
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li:has(.m-edit-agree[open]) { grid-column: 1 / -1; }
+/* Quiet inside the band: an in-force item says so in words, not in a green box. */
+.methodology-page:not(.gmap-page) .m-footer .chip[data-tone="ok"] {
+  color: var(--muted); border-color: transparent; background: transparent; padding-inline: 0;
+}
+.methodology-page:not(.gmap-page) .m-footer .m-words {
+  margin-top: 6px; padding-inline-start: 10px;
+  border-inline-start: 2px solid color-mix(in srgb, var(--rule) 60%, transparent);
+  font-size: var(--font-small);
+}
+.methodology-page:not(.gmap-page) .m-footer .m-actions { gap: 4px; margin-top: 6px; }
+.methodology-page:not(.gmap-page) .m-footer .m-actions .btn.small { min-height: 24px; padding: 1px 9px; }
+.methodology-page:not(.gmap-page) .m-footer .m-fold-list > li > p { margin-block: 0 5px; }
+.methodology-page:not(.gmap-page) .m-footer .m-edit-agree > summary { cursor: pointer; }
+@media (min-width: 768px) {
+  .methodology-page:not(.gmap-page) .m-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Only one fold: it takes the whole band. */
+  .methodology-page:not(.gmap-page) .m-footer:not(:has(> .m-fold + .m-fold)) { grid-template-columns: minmax(0, 1fr); }
+  /* Either fold open: the band becomes one full-width column. */
+  .methodology-page:not(.gmap-page) .m-footer:has(> .m-fold[open]) { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- methodology page: quiet hierarchy (ids, counts, measures, dividers) ---- */
+.methodology-page:not(.gmap-page) .m-questions > li > a.m-id,
+.methodology-page:not(.gmap-page) .m-risks > li > .chips > a.m-id {
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.methodology-page:not(.gmap-page) .m-questions > li > a.m-id {
+  display: inline-block; min-inline-size: 5.2em; margin-inline-end: 6px;
+}
+.methodology-page:not(.gmap-page) .panel-head { justify-content: space-between; }
+.methodology-page:not(.gmap-page) .panel-head > .count { margin-inline-start: auto; }
+/* Topics: the slug column stays left, every measured column reads right-aligned in tabular figures. */
+.methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(1) { width: 1%; white-space: nowrap; }
+.methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(n+3) {
+  text-align: end; font-variant-numeric: tabular-nums;
+}
+.methodology-page:not(.gmap-page) .m-topics-table td { padding-block: max(2px, calc(var(--cell-pad) - 1px)); }
+/* Ruling cards are full-width: the column track sets the measure, so the text fills its card. */
+.methodology-page:not(.gmap-page) .m-ruling { padding: 10px 14px; }
+.methodology-page:not(.gmap-page) .m-ruling-text { margin: 5px 0 0; line-height: 1.55; }
+/* Ruling head: the label and title stay left, the id (and any draft chip) anchors the right edge. */
+.methodology-page:not(.gmap-page) .m-ruling-head { align-items: baseline; gap: 4px 8px; }
+.methodology-page:not(.gmap-page) .m-ruling-head > .m-id {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Softer rules between rows inside a panel; the panel edge stays the stronger line. */
+.methodology-page:not(.gmap-page) :is(.m-queue, .m-questions, .m-risks, .m-fold-list) > li {
+  border-block-end-color: color-mix(in srgb, var(--rule) 55%, transparent);
+}
+/* The decided and agent-decided groups are captions under the open decisions, not headings. */
+.methodology-page:not(.gmap-page) .m-decisions > :is(.m-decisions-decided, .m-decisions-agent) > h3 {
+  font-size: var(--font-small); font-weight: 600; color: var(--muted); letter-spacing: .04em;
+}
+/* One Master Caution accent on the page: the queue rail, when it has anything in it. */
+.methodology-page:not(.gmap-page) .m-queue-panel:has(> .panel-head > .count[data-tone="warn"]) {
+  border-inline-start: 3px solid var(--amber);
+}
 
 /* ---- Generated methodology map ---- */
 .gmap-controls { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 8px 0; }
