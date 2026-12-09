@@ -4,6 +4,8 @@ import os
 import tomllib
 from pathlib import Path
 
+from sphinx.environment.adapters.toctree import global_toctree_for_doc
+
 metadata_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
 with metadata_path.open("rb") as metadata_file:
     metadata = tomllib.load(metadata_file)["project"]
@@ -13,6 +15,7 @@ release = metadata["version"]
 root_doc = "index"
 extensions = ["myst_parser", "sphinx_copybutton", "sphinx_design"]
 templates_path = ["_templates"]
+myst_enable_extensions = ["attrs_inline", "colon_fence", "deflist"]
 myst_heading_anchors = 3
 # Publish the tracked guides and tutorials. Local design notes live under design/.
 exclude_patterns = ["_build", "README.md", "design"]
@@ -43,6 +46,35 @@ html_theme_options = {
 }
 html_show_sourcelink = False
 
+# The Chinese pages are a second, independent root: docs/zh/index.rst is not in
+# the English toctree (no :orphan: warning, no English page in the Chinese
+# sidebar), so each language renders only its own tree.
+chinese_root = "zh/index"
+_MISSING = object()
+
+
+def chinese_sidebar_toctree(app, pagename, context):
+    """Render a Chinese page's sidebar from the Chinese root, not the English one."""
+
+    def render_toctree(**kwargs):
+        builder = app.builder
+        env = builder.env
+        collapse = kwargs.pop("collapse", False)
+        saved = env.__dict__.get("master_doctree", _MISSING)
+        env.__dict__["master_doctree"] = env.get_doctree(chinese_root)
+        try:
+            node = global_toctree_for_doc(
+                env, pagename, builder, collapse=collapse, **kwargs
+            )
+            return "" if node is None else builder.render_partial(node)["fragment"]
+        finally:
+            if saved is _MISSING:
+                env.__dict__.pop("master_doctree", None)
+            else:
+                env.__dict__["master_doctree"] = saved
+
+    context["toctree"] = render_toctree
+
 
 def set_sidebar_context(app, pagename, templatename, context, doctree):
     """Resolve page-level language links before Sphinx renders the sidebar."""
@@ -51,14 +83,15 @@ def set_sidebar_context(app, pagename, templatename, context, doctree):
     chinese_page = f"zh/{english_page}"
     pages = app.env.found_docs
     context.update(
-        sidebar_home="zh/index" if chinese else "index",
+        sidebar_home=chinese_root if chinese else "index",
         sidebar_english=english_page if english_page in pages else "index",
-        sidebar_chinese=chinese_page if chinese_page in pages else "zh/index",
+        sidebar_chinese=chinese_page if chinese_page in pages else chinese_root,
         sidebar_is_chinese=chinese,
         theme_search_bar_text="搜索文档…" if chinese else "Search docs…",
     )
     if chinese:
         context["language"] = "zh-CN"
+        chinese_sidebar_toctree(app, pagename, context)
 
 
 def setup(app):

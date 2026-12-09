@@ -1,0 +1,402 @@
+(en-reference-cli)=
+
+# Command reference
+
+Every command in the `expnote` CLI, grouped by the capability layer it belongs to.
+`expnote methodology` and `expnote discuss` are the same Typer app registered
+twice: every `expnote discuss ...` line still parses, the JSON envelope's
+`command` field names the group you actually invoked, and only `methodology`
+appears in `--help`.
+
+These options recur and are not repeated per command:
+
+| Option | Layers | Meaning |
+|---|---|---|
+| `--project <id>` | 2, 3, 5, 6 | the project to act on; omitted, the active project is used |
+| `--json` | all | print the JSON envelope instead of the human rendering |
+| `--apply` | 2, 3, 5, 6 | write the change; without it the command previews and exits `4` |
+| `--agent <model>` | 2 | the acting agent, stored as `agent:<model>`; `$EXPNOTE_ACTOR` is the fallback |
+
+Layer 1 selects its target with `--workspace`/`--workspace-dir` instead of
+`--project`, and Layer 3 writes take `--authorization "<the user's words>"` where
+an act is the user's alone (for example `plan close` and `res review`).
+
+In Layer 2 a user act takes exactly one of `--quote "<the user's sentence,
+verbatim>"`, `--choice "<terminal dialog JSON>"` or `--choice-file FILE`; none of
+the three is `USER_WORDS_REQUIRED` (exit `7`). See {doc}`JSON envelope <json-envelope>` and
+{doc}`Errors and exit codes <errors-and-exit-codes>`.
+
+(en-cli-layer-1)=
+
+## Layer 1 — Run registry and benchmarks
+
+SQLite is the source of truth for topics, runs, artifacts, analysis documents,
+MOCs and benchmarks. All Layer 1 commands take `--workspace <name>` or
+`--workspace-dir <path>` instead of `--project`.
+
+| Command | Purpose |
+|---|---|
+| `expnote init` | create the workspace store (`expnote.sqlite`, `events.jsonl`, `config.toml`) |
+| `expnote validate` | read-only counts, stale `running` runs (`--stale-running-days`, default `2`) and missing metadata |
+| `expnote workspace use <name>` / `list` | switch or list registered workspaces |
+| `expnote topic add TITLE` / `list` / `update` / `delete` | topics; `add` takes `--moc-id` (default `default`) and `--summary` |
+| `expnote topic set-schema` / `schema` / `history` | the topic's metadata schema and its history |
+| `expnote run add` / `create` | record a run: `--run-id`, `--topic` or `--topic-id`, `--purpose`, `--relation`, `--result`, `--analysis` or `--analysis-file`, `--status` (default `running`), `--meta key=value`, `--meta-json key=json`, `--from RUN_ID` |
+| `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | read runs |
+| `expnote run update` / `refresh` / `rename` / `delete` | change runs; `rename` rewrites foreign keys, literal id mentions and notes |
+| `expnote relation add` / `delete` | relations between runs |
+| `expnote artifact add` / `list` / `delete` | run artifacts |
+| `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*` |
+| `expnote moc add` / `list` / `show` / `update` / `delete`, `moc topic add` / `list` | MOC records and their topics |
+| `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark matrices |
+| `expnote benchmark task add` / `list` / `delete`, `benchmark algo add` / `list` / `delete` | a benchmark's axes |
+| `expnote markdown sync`, `markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | existing Markdown projections; managed cells only inside `expnote:moc-table` markers under a `##` heading |
+| `expnote sync markdown` / `all` / `wandb-status` | legacy projection refresh and W&B status refresh |
+| `expnote import rlgarden` | import external metadata through an adapter |
+
+(en-cli-layer-2)=
+
+## Layer 2 — Methodology records, documents and batches
+
+The methodology store holds Rulings, Decisions, Questions, Findings, Risks, source
+references, links, working agreements, glossary terms, plan links, batches,
+documents and annotations. Every write previews on an in-memory copy of the store
+and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
+{doc}`JSON envelope <json-envelope>`; the store is in
+{doc}`Storage layout <storage-layout>`.
+
+### Reading
+
+| Command | Output |
+|---|---|
+| `methodology status` | adoption details and counts per record kind |
+| `methodology inbox [--since N]` | what waits at the start of a turn: open batch instructions, `uninstructed` batches, user answers since the cursor, review items |
+| `methodology decisions [--status --decided-by]` | Decisions with status, decider, chosen option, options, standing of migrated words, review marks |
+| `methodology questions [--status]`, `risks [--status]`, `agreements [--all]` | the remaining record kinds |
+| `methodology ruling list [--all]` | Rulings in force and their pending texts |
+| `methodology glossary list [--topic --project-wide --all --format]` | glossary terms |
+| `methodology source list <id> [--all]` | a record's sources with their last check state |
+| `methodology batch-actions list [--all]` | the publish dialog's options |
+| `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project |
+| `methodology trace <DSN> [--depth N]` | a Decision's words, sources, Findings for and against, plans that test it, dependents |
+| `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | the mind map from live links; `--topic`/`--since-round` gives the archived topic map |
+| `methodology check [--apply]` | structure and source checks, exit `1` on a `FAIL` |
+
+### Rulings
+
+```bash
+# the agent proposes; the user's approval of that exact text puts it in force
+expnote methodology ruling propose --set subject --title "…" --text-file ruling.md --topic <topic> --apply --agent <model>
+expnote methodology ruling amend RUL-0001 --text-file ruling.md --reason "…" --apply --agent <model>
+expnote methodology ruling retire RUL-0001 --reason "…" --apply --agent <model>
+expnote methodology ruling withdraw RUL-0001 --apply --agent <model>
+# the user's acts
+expnote methodology ruling approve RUL-0001 --text-id 2 --quote "<the user's words>" --apply --agent <model>
+expnote methodology ruling reject RUL-0001 --text-id 2 --quote "<the user's words>" --apply --agent <model>
+```
+
+`--set` is one of `subject`, `constraints`, `main-line`, `evaluation`. The soft
+limit in force is 15 per set (`METHOD.RULING_SOFT_LIMIT`, a `WARN`).
+
+### Decisions
+
+```bash
+expnote methodology decision new --title "…" --question "…" --option a="text" --option b="text" --apply --agent <model>
+expnote methodology decision default DSN-0001 --option a --method-ref "…" --reasons "…" --apply --agent <model>
+expnote methodology decision flag DSN-0001 --reason "…" --source FND-0002 --apply --agent <model>
+expnote methodology decision keep DSN-0001 --reasons "…" --apply --agent <model>
+expnote methodology decision change DSN-0001 --option b --reasons "…" --apply --agent <model>
+expnote methodology decision option-add DSN-0001 --option c="text" --apply --agent <model>
+# the user's acts
+expnote methodology decision answer DSN-0001 --option b --quote "<the user's words>" --apply --agent <model>
+expnote methodology decision reopen DSN-0001 --quote "<the user's words>" --apply --agent <model>
+expnote methodology decision withdraw DSN-0001 --reason "…" --apply --agent <model>
+```
+
+`decision new` needs at least two options (`DECISION_OPTIONS`) unless
+`--allow-single`. `decision answer` accepts a `DSN-` id and, before adoption, an
+old `DQ-` id.
+
+### Questions, Findings, Risks, sources and links
+
+```bash
+expnote methodology question new --text "…" --apply --agent <model>
+expnote methodology question answer QST-0001 --answer "…" --finding FND-0001 --apply --agent <model>
+expnote methodology question convert QST-0001 --to DSN --apply --agent <model>
+expnote methodology question drop QST-0001 --quote "<the user's words>" --apply --agent <model>
+
+expnote methodology finding add --plan PLAN-1 --statement "…" --grade toy --source '{"kind": "markdown", "target": "/abs/note.md"}' --supports DSN-0001 --apply --agent <model>
+expnote methodology finding no-consequence FND-0001 --reason "…" --apply --agent <model>
+expnote methodology finding retract FND-0001 --reason "…" --superseded-by FND-0002 --apply --agent <model>
+
+expnote methodology risk add --statement "…" --fallback "…" --depends-on DSN-0001 --apply --agent <model>
+expnote methodology risk set RSK-0001 --status open --note "…" --apply --agent <model>
+
+expnote methodology source add FND-0001 --kind document --target DOC-0001 --version 2 --apply --agent <model>
+expnote methodology source refresh 1 --apply --agent <model>
+expnote methodology source remove 1 --reason "…" --apply --agent <model>
+
+expnote methodology link add FND-0001 supports DSN-0001 --note "…" --apply --agent <model>
+expnote methodology link remove FND-0001 supports DSN-0001 --reason "…" --apply --agent <model>
+```
+
+`--grade` is one of `real-training`, `toy`, `derivation`, `literature`.
+`question answer` needs a recorded `supports` or `contradicts` Finding
+(`QUESTION_NEEDS_FINDING`). Relations are `supports`, `contradicts`, `tests`,
+`produced`, `supersedes`, `depends-on`, `raised-in`; links are never deleted, only
+marked removed. The `--source` JSON schema is in
+{ref}`en-cli-source-json`.
+
+### Agreements and glossary terms
+
+```bash
+expnote methodology agreement propose --text "…" --apply --agent <model>
+expnote methodology agreement add --text "…" --quote "<the user's words>" --apply --agent <model>
+expnote methodology agreement approve WA-0001 --expected-text "…" --quote "<the user's words>" --apply --agent <model>
+expnote methodology agreement retire WA-0001 --quote "<the user's words>" --apply --agent <model>
+expnote methodology glossary agree TERM-0001 --expected-version 1 --quote "<the user's words>" --apply --agent <model>
+expnote methodology glossary retire TERM-0001 --quote "<the user's words>" --apply --agent <model>
+```
+
+A proposal is not in force; only the user's agreement is. Retiring a proposed term
+rejects it.
+
+### Documents
+
+A document's text lives in the store; publishing writes no file. Only `doc export` writes one.
+
+```bash
+expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
+expnote methodology doc publish DOC-0001 --from draft-v2.md --note "…" --apply --agent <model>
+expnote methodology doc show DOC-0001 [--version 2 --lines]
+expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
+expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
+expnote methodology doc write-revisions --apply --agent <model>
+expnote methodology versions DOC-0001
+expnote methodology diff DOC-0001 --from 1 --to 2
+expnote methodology publish <tracked path> --from draft.md --apply --agent <model>
+```
+
+`--kind` is `summary`, `report` or `note`. Number and path are assigned;
+`VER_-` / `DOC-` ids are stable. `doc write-revisions` writes `revisions/<sha>.md`
+for stored texts that lack one (`DOC_TEXTS_MISSING` blocks old code from reading
+them otherwise).
+
+### Topics, rounds and turn hygiene
+
+```bash
+expnote methodology topic new 20260101_warmup --title "…" --apply
+expnote methodology topic list
+expnote methodology topic show <topic>
+expnote methodology round list
+expnote methodology round open <topic> --mode documents --apply
+expnote methodology round close <topic> --quote "<the user's words>" --apply --agent <model>
+expnote methodology read --json
+expnote methodology brief <topic> --body-file brief.md --apply --agent <model>
+expnote methodology turn check --json
+expnote methodology find "<words>"
+expnote methodology signatures [--set "…"] --apply
+expnote methodology root [--set /abs/path --move] [--clear] --apply
+expnote methodology promote --round N --apply
+```
+
+`promote --apply` is the user's act: it runs only in an interactive terminal or
+through the Web UI. `round close` writes the export bundle afterwards; an unset
+destination is `WARN EXPORT_DIR_UNSET` and an unwritable one is `WARN
+EXPORT_FAILED`, and the close stands either way.
+
+### Batches and the publish dialog
+
+```bash
+expnote methodology batch instruct BAT-0001 --action rewrite --instruction "…" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --records DOC-0001 --note "…" --apply --agent <model>
+expnote methodology doc publish DOC-0002 --from draft-v3.md --for-batch BAT-0001 --apply --agent <model>
+expnote methodology batch-actions set rewrite --label "Rewrite this version" --delivers version --needs-text --ordinal 1 --apply --agent <model>
+```
+
+Default actions: `rewrite` (delivers a new version), `research` (a new document),
+`free` (one sentence, any delivery), `record-only` (nothing waits).
+
+### Adopting and loading a model
+
+```bash
+expnote methodology adopt --quote "<the user's words>" --apply --agent <model>
+expnote methodology load file.yaml --apply --agent <model>
+```
+
+`adopt` is the one-time, project-wide switch that archives the old records and
+becomes read-only. It refuses a second run (`ALREADY_ADOPTED`) and writes a
+backup under `backups/adopt-<UTC>/` inside the project's state directory before
+the transaction. `load` needs an adopted project (`NOT_ADOPTED`), and a second
+`load` on a store that already holds one is `LOAD_ALREADY_DONE`.
+
+### Old-surface commands
+
+`read`, `ack`, `relay`, `respond`, `publish`, `rulings`, `consensus`, `signatures`,
+`root`, `promote`, `brief`, `turn check`, `import`, `export-store`,
+`restore-store`, `topic …`, `round …`, `summary …`, `diagram …`, `main …`,
+`roadmap …`, `review …` and `decision add|rule|answer|reopen|withdraw` exist from
+the older model. Most keep working on a project that has not been adopted and
+become `RETIRED_COMMAND` afterwards; see
+{ref}`en-cli-retired`.
+
+(en-cli-layer-3)=
+
+## Layer 3 — Plan loop, decisions, deviations, TODOs
+
+A plan, an execution plan, evidence, results, deviations, decisions and TODOs are
+Markdown notes in the research vault plus records in SQLite. These commands keep
+the `--apply` / exit `4` contract.
+
+| Group | Commands |
+|---|---|
+| `expnote plan` | `list`, `next-id`, `show`, `bundle`, `submit`, `checklist`, `condition`, `advance`, `close`, `withdraw`, `reopen`, `adopt` |
+| `expnote decision` | `list`, `show`, `new`, `set`, `export`, `restore`, `migrate-scopes` |
+| `expnote exec` | `list`, `show`, `freeze`, `advance` |
+| `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` |
+| `expnote res` | `list`, `publish`, `submit`, `review` |
+| `expnote deviation` | `list`, `show`, `add`, `close` |
+| `expnote todo` | `list`, `add`, `edit`, `done`, `drop`, `migrate`, `export`, `restore` |
+| `expnote new` | `plan`, `exec`, `ev`, `res`, `decision`, `profile` |
+
+```bash
+expnote plan bundle PLAN-1 --json
+expnote plan advance PLAN-1 --to running --apply
+expnote plan close PLAN-1 --authorization "<the user's words>" --apply
+expnote res submit RES-1 --deviation-impact none --apply
+expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
+expnote todo add "…" --owner agent --apply
+expnote todo done T-0001 --apply
+```
+
+`plan submit` and `plan advance --to approved` refuse a non-exempt plan with no
+valid link (`LOOP.PLAN_UNLINKED`, exit `5`). A link comes from
+`methodology plan link <plan> --tests DSN-… --prediction "…"` (the agent's
+prediction) or `methodology plan request <plan> --quote|--choice` (the user's
+request). `plan close` and `plan advance --to closed` refuse while a produced
+Finding is unresolved (`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`); `--force`
+does not skip that gate. A plan that existed at the v14 migration is exempt
+(`PLAN_EXEMPT`).
+
+`plan advance` exits `1` with `GATE_FAILED` and lists what is unmet.
+`res review --verdict pass` writes review marks with author `system` and moves
+linked Decisions from `decided` to `review`; a failure after the commit keeps the
+result confirmed and warns `LOOP.REVIEW_MARK_MISSING`.
+
+(en-cli-layer-4)=
+
+## Layer 4 — Web UI and the built-in sample
+
+```bash
+expnote web [--workspace <name>] [--host 127.0.0.1] [--port 8765] [--open|--no-open] [--detach] [--no-research] [--demo]
+expnote demo init   [--dir PATH] [--json]
+expnote demo reset  [--dir PATH] [--json]
+expnote demo remove [--dir PATH] [--json]
+expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-open]
+```
+
+`expnote web` serves the run registry at `/` and the research GUI at `/research/`.
+`--demo` materializes the sample first and serves it.
+
+The built-in sample is a synthetic TRPO-to-PPO project with a vault, a run
+workspace, a decision backup and a methodology bundle. It is written under the
+data home (`<data home>/demos/trpo-to-ppo`) or under `--dir`, and registers
+exactly one project and one workspace.
+
+| Command | Effect |
+|---|---|
+| `demo init` | write the sample once and register it; an existing complete sample is reported with `alreadyInitialized: true` |
+| `demo reset` | `remove`, then `init` again from the package assets |
+| `demo remove` | delete the sample root, its project state directory and the workspace under the data home, then unregister both |
+| `demo open` | `init` if needed, then serve the Web UI on it |
+
+`demo` writes only inside the sample's own root and the expnote homes; it never
+takes anything from a user's project, and it refuses a project id already
+registered elsewhere (`PROJECT_ID_TAKEN`).
+
+Page routes, hashes and the user's cards are described in
+{doc}`Web UI: runs <../guides/web-ui-runs>` and
+{doc}`Web UI: research <../guides/web-ui-research>`.
+
+(en-cli-layer-5)=
+
+## Layer 5 — Checks, guides and next steps
+
+| Command | Purpose |
+|---|---|
+| `expnote check [--project --plan --level --code --compat vault-py --fields --no-refresh --json]` | read-only structure, source and loop checks; exit `1` on a `FAIL`, and `--compat vault-py` hides codes older tooling never printed |
+| `expnote doctor [--fix-list --probe-sync --cleanup --apply --no-refresh]` | environment and hygiene checks; `--apply` deletes stale `.expnote.*.tmp` files |
+| `expnote next [--owner agent\|user]` | ordered next steps with the exact command to run |
+| `expnote guide [agent\|research]` | the built-in guide text; the run-registry recipe is `agent` |
+| `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --fields --limit --cursor]` | trigram full-text search of the note index |
+| `expnote reindex [--full]` | bring the note index up to date; it never touches the vault |
+
+`check` reads the store as a read-only snapshot and never migrates it.
+
+(en-cli-layer-6)=
+
+## Layer 6 — Migration, layout, storage and packing
+
+```bash
+expnote project init --project-dir PATH --images-dir PATH [--project ID] [--name NAME] --apply
+expnote project register|list|show|use|rebind
+expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
+expnote migrate backup|profile|plan|apply --step N|verify|cleanup
+expnote workspace pack ARCHIVE_PATH
+expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
+```
+
+`project init` binds a vault folder as a project (dry run unless `--apply`).
+`migrate` is the one-shot vault migration: `backup`, `profile`, `plan`,
+`apply --step 1..10`, `verify`, `cleanup`. `workspace pack` / `unpack` move a
+run-registry state directory to another device and rewrite local path config.
+
+Storage and backup of the methodology store:
+
+```bash
+expnote methodology export-dir [--set DIR] [--clear] --apply
+expnote methodology export [--dest DIR --exported-at TS] --apply
+expnote methodology export --topic <round> --dest DIR [--include-annotations --include-revisions --force] --apply
+expnote methodology restore-export DIR --apply
+expnote methodology export-store --apply
+expnote methodology restore-store FILE --apply
+```
+
+`export` without `--topic` writes the complete bundle; `--topic` with `--dest` is
+the old round export. `export-store` and `restore-store` carry the old discussion
+tables only and restore with `WARN STORE_RESTORE_PARTIAL`; the complete backup is
+the bundle plus `restore-export`. See
+{doc}`Backup and restore <../guides/backup-and-restore>` and
+{doc}`Upgrade and rollback <../guides/upgrade-and-rollback>`.
+
+(en-cli-retired)=
+
+## Retired commands after adopt
+
+On an adopted project the old write commands, `respond` keys and page endpoints
+refuse with `RETIRED_COMMAND` (exit `2`, `details {retired, useInstead}`),
+`USAGE_RETIRED_KEY` (exit `2`) and `RETIRED_ENDPOINT` (HTTP `422`). Read commands
+read the archive and add `"archived": true` to `data`.
+
+| Retired command | Use instead |
+|---|---|
+| `decision add`, `ruling add` | `methodology decision new`, `methodology ruling propose` |
+| `decision rule` | `methodology ruling propose` |
+| `ruling supersede` | `methodology ruling propose --supersedes` |
+| `ruling reword` | `methodology ruling amend` |
+| `decision answer`, `decision reopen`, `decision withdraw` with a `DQ-` id | the same commands with a `DSN-` id and the user's `--quote`/`--choice` |
+| `relay` | the user's words travel with the act (`--quote`/`--choice`) or in `answers:` |
+| `ack` | `methodology inbox` |
+| `review list`, `review delegate`, `review confirm`, `review flag` | the methodology page; `methodology decision flag` for a flag |
+| `main create`, `main edit`, `main assign`, `main unassign`, `main reorder`, `main apply` | `methodology decisions`; main decisions are archived |
+| `roadmap apply` | `methodology link`; the roadmap is archived |
+
+Retired `respond` keys: `rulings`, `decisions`, `relayed`, `settle`, `ack`, `map`,
+`roadmap`, `replies`, `questions`, `round.basis`, `glossary.basis`. Retired page
+endpoints: `map-comment`, `map-rule`, `decision-answer`, `ask-back`,
+`main-statement`, `review-delegation`, `review-flag`, `confirm-all`,
+`confirmations`, `approve`, `reply`, `decide`, `comments-approval`, `handled`,
+`topic-handled`, `attribute`.
+
+A write on an adopted project that hits an archived row fails with `ARCHIVED`
+(exit `5`) instead of a raw SQLite error.

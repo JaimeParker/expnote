@@ -9,7 +9,7 @@ build/
 
 # Local handoff/reference material.
 tmp.md
-reference/
+/reference/
 
 # Sphinx build output.
 docs/_build/

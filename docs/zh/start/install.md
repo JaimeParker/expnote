@@ -1,0 +1,111 @@
+(zh-install)=
+
+# 安装 expnote
+
+expnote 是一个本地优先（local-first）的工具箱：命令行工具把实验记录、科研方法
+记录及其文档都存进 SQLite，再由一个只监听 `127.0.0.1` 的 Web UI 呈现同一份
+数据。没有服务端，也不向任何地方发送数据。
+
+## 环境要求
+
+- Python 3.11 或更高版本。
+- 一个终端。下面的示例使用 Bash 风格的 shell。
+- SQLite，Python 自带：不需要安装数据库服务，也不需要手工跑迁移脚本。
+
+不需要 Node.js，也没有打包步骤：Web UI 就是 CLI 直接提供的静态文件。
+
+## 从代码仓库安装
+
+```bash
+git clone https://github.com/JaimeParker/expnote
+cd expnote
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[research]"
+```
+
+`-e`（editable）会把仓库链接到当前环境，于是 `git pull` 就是升级，`expnote`
+命令永远跑你手上这份代码。`research` extra 会装上 PyYAML，科研层要用它读取
+vault front matter、`methodology respond`、`methodology load` 以及内置示例。
+
+### extras 一览
+
+| extra | 装上什么 | 用来做什么 |
+| --- | --- | --- |
+| *（不装）* | Typer、FastAPI、uvicorn、Markdown、Plotly | run 登记库、Web UI、所有 run 与 benchmark 命令 |
+| `research` | PyYAML | 科研层：计划、证据、结论、方法记录的 YAML |
+| `dev` | pytest、ruff、PyYAML | 跑测试和 linter |
+
+只装 run 登记库（`python -m pip install -e .`）是受支持的用法：有 run、有
+benchmark、有 Web UI，只是没有科研层。
+
+## 检查安装
+
+```bash
+expnote --help
+expnote demo init
+```
+
+`expnote --help` 会列出各个命令组。`expnote demo init` 会写入内置的 TRPO→PPO
+示例，把它注册成项目 `ppo`、工作区 `ppo-runs`，并打印写出来的路径。两条命令
+都返回 0。
+
+`expnote demo remove` 会把示例及其注册信息删掉，所以这个自检不会留下东西。
+
+:::{note}
+没有装 `research` extra 时，示例在写入任何东西之前就会停下：
+`ENV_MISSING_DEPENDENCY`、退出码 6，并给出一行修复命令 `pip install
+"expnote[research]"`。
+:::
+
+## 文件都在哪里
+
+| 路径 | 内容 |
+| --- | --- |
+| `~/.config/expnote/config.toml` | 工作区登记表：已知工作区以及当前活跃的那个 |
+| `~/.config/expnote/projects.toml` | 科研项目：项目 id、vault 根目录、项目目录、关联的工作区 |
+| `~/.local/share/expnote/workspaces/<name>/` | 一个工作区：`expnote.sqlite`（run 登记库）、`events.jsonl`（审计日志）、`analyses/`、`notes/`、`doc-assets/` |
+| `~/.local/share/expnote/research/projects/<project>/` | 该项目的方法记录库（`annotations.sqlite`）、决策库（`decisions.sqlite`）和 `events.jsonl` |
+| `~/.local/share/expnote/research/index/<vault-id>/` | 从 vault 建起来的笔记索引；可以删，会重建 |
+| 你自己选的 vault 目录 | 你手写的 Markdown：计划、证据、结论、导出的文档——从不放 SQLite 库 |
+
+两个目录加一个 vault。除非你明确要求写文件（`methodology export --dest DIR`、
+`methodology doc export`、`workspace pack`），expnote 不会写到别处。
+
+## 搬动这两个目录
+
+两个 home 各由一个环境变量控制，expnote 会在它后面追加 `expnote/`，所以把变量
+指向你想要的**父目录**：
+
+```bash
+export EXPNOTE_CONFIG_HOME=/tmp/expnote-check/config
+export EXPNOTE_DATA_HOME=/tmp/expnote-check/data
+expnote init --workspace scratch
+```
+
+`XDG_CONFIG_HOME` 和 `XDG_DATA_HOME` 会被当作后备。脚本里请显式设置这两个变量：
+只设 XDG 变量的话，脚本会和桌面其它东西共用一个 home，一次手滑就写进去了。
+
+## 升级与卸载
+
+- **升级：** 在仓库里 `git pull`。schema 会在第一条打开旧库的命令里自动迁移，
+  并在库旁边留下一个 `*.vN.bak` 副本。
+- **先备份：** 工作区用 `workspace pack`，项目的记录和文档用
+  `methodology export`。
+- **卸载：** `python -m pip uninstall expnote`，然后删掉两个 home、示例
+  （`expnote demo remove`）以及你自己建的 vault 目录。
+
+## 排错
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `expnote: command not found` | 虚拟环境没激活；执行 `. .venv/bin/activate` |
+| `ENV_MISSING_DEPENDENCY`，退出码 6 | 缺 PyYAML：`pip install "expnote[research]"` |
+| `SQLITE_BUSY`，退出码 6 | 另一个 expnote 进程持有写锁，例如 Web UI；关掉它或等一会儿 |
+| `expnote demo init` 报 `PROJECT_ID_TAKEN` | 已经有 id 为 `ppo` 的项目注册在别的目录；`expnote project list` 能看到它 |
+
+## 接下来
+
+- {doc}`quickstart` —— 十分钟，用内置示例走完两个 Web UI。
+- {doc}`mental-model` —— 三个存储各自负责什么。
+- {doc}`../concepts/records-and-stores` —— 同样的布局，但讲的是为什么这样切分。

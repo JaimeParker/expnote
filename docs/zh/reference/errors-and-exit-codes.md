@@ -1,0 +1,234 @@
+(zh-reference-errors)=
+
+# 错误与退出码
+
+错误带有稳定的 `code`、给人看的 `message`、`remediation`，以及可选的 `details`。
+在 `--json` 模式下它以失败信封的 `error` 对象出现；在终端上打印为
+`CODE: message` 加一行 `try:`。
+
+## 退出码
+
+| 退出码 | 名称 | 含义 |
+|---|---|---|
+| `0` | ok | 命令成功；什么都不会改变的试运行同样以 `0` 退出 |
+| `1` | findings | 命令已运行并报告了问题：`check` 出现 `FAIL`、`plan advance` 撞到 `GATE_FAILED`、迁移关卡未通过 |
+| `2` | usage | 选项格式错误、未知或退役的键、actor 名字不合法、目标不是普通文件、值的类型不对 |
+| `3` | not found | 条目、地址、项目、计划或来源目标不存在 |
+| `4` | dry run | 改动合法且待提交；没有写入任何内容（`data.applied` 为 `false`） |
+| `5` | conflict | 库、页面或用户原话与这个动作相矛盾；没有写入任何内容 |
+| `6` | environment | 缺少依赖、vault 读不了、库被占用、写锁被持有 |
+| `7` | user words | 用户的动作没有给出用户原话，或原话与展示过的内容不符 |
+
+退出码 `4` 不是失败，而是 {ref}`zh-cli-envelope-dry-run` 描述的试运行约定。
+
+## HTTP 状态
+
+页面的动作复用同一批错误码。状态先按错误码选取，再按退出码选取：
+
+| 退出码 | HTTP 状态 |
+|---|---|
+| `2` | `422` |
+| `3` | `404` |
+| `5` | `409` |
+| `6` | `503` |
+| 其他 | `400` |
+
+下列错误码自带状态，与退出码无关：
+
+| 错误码 | 状态 |
+|---|---|
+| `USER_ONLY` | `403` |
+| `FORBIDDEN_ORIGIN`、`FORBIDDEN_TOKEN` | `403` |
+| `IMAGE_TOO_LARGE` | `413` |
+| `IMAGE_UNSUPPORTED_TYPE` | `415` |
+| `ADDRESS_NOT_FOUND`、`GATE_FAILED` | `422` |
+| `PAGE_STALE`、`BATCH_ACTIONS_CHANGED`、`MERGE_PENDING` | `409` |
+| `AMBIGUOUS*` | `409` |
+| `RETIRED_ENDPOINT`、`PAGE_SHOWN_REQUIRED`、`SOURCE_TOO_LARGE`、`USAGE_BAD_VALUE` | `422` |
+| `TIMEOUT` | 无状态——页面在 30 秒后放弃，并说明这个动作可能已经记录、也可能没有 |
+
+## 用户原话与动作
+
+| 错误码 | 触发条件 | 退出码 / HTTP |
+|---|---|---|
+| `USER_WORDS_REQUIRED` | 用户的动作没有 `--quote`/`--choice`，包括 `adopt`、`plan request` 和 `round close` | `7` / `400` |
+| `CHOICE_MISMATCH` | 选择结果不是对话框展示过的选项，或者它代表的动作与命令不符 | `7` / `400` |
+| `CHOICE_TEXT_MISMATCH` | `ruling approve --choice` 中没有逐字包含待批文本；`plan request` 或 `load` 的选择文本指向别的计划编号 | `7` / `400` |
+| `SUPERSEDE_NOT_SHOWN` | 回答一个接替了用户已决定的 Decision，而用户原话中没有提到那个编号 | `7` / `400` |
+| `USAGE_BAD_ACTOR` | `--agent`/`EXPNOTE_ACTOR` 格式不对，或使用了保留名（`user`、`web`、`system` 及其形似写法） | `2` / `422` |
+| `USAGE_AGENT_ACT` | 把用户原话交给了只有 agent 才做的动作 | `2` / `422` |
+| `USER_ONLY` | 保留给用户的动作 | `7` / `403` |
+
+## 条目、链接与来源
+
+| 错误码 | 触发条件 | 退出码 |
+|---|---|---|
+| `ADDRESS_NOT_FOUND` | 没有这个编号的条目 | `3` |
+| `DECISION_OPTIONS` | 少于两个选项且未给出 `--allow-single` | `2` |
+| `LINK_RULE_VIOLATED` | 自链接，或该类条目之间不允许这种关系 | `2` |
+| `LINK_EXISTS` | 该链接已经有效 | `5` |
+| `FINDING_RETRACTED` | 链接指向已撤回的 Finding | `5` |
+| `NOT_A_PLAN_FINDING` | 对计划并未产出的 Finding 执行 `no-consequence` | `5` |
+| `CONSTRAINT_VIOLATED` | 库的触发器拒绝了该行 | `5` |
+| `MERGE_PENDING` | Ruling 的废止文本属于一次待处理的合并 | `5` |
+| `SOURCE_EXISTS` | 该条目已经引用了这个来源 | `5` |
+| `FINDING_NEEDS_SOURCE` | 试图移除 Finding 的最后一个来源 | `2` |
+| `QUESTION_NEEDS_FINDING` | 回答 Question 时没有已记录的 Finding | `2` |
+| `REVIEW_NEEDS_FINDING` | 给用户已决定的 Decision 打标记时没有已记录的 Finding | `2` |
+| `SOURCE_OWNER` | 给不引用来源的条目类别加来源 | `2` |
+| `SOURCE_MISSING` | 目标不存在 | `3` / `404` |
+| `SOURCE_UNREADABLE` | 目标存在但读不了 | `3` / `404` |
+| `SOURCE_NOT_SERVED` | 页面请求的笔记不是已登记的 markdown 来源 | — / `404` |
+| `SOURCE_TOO_LARGE` | 页面查看器拒绝超过 2 MiB 的目标（`details {size, limit}`） | `2` / `422` |
+| `SOURCE_NOT_A_FILE` | 把符号链接、FIFO 或目录当作来源目标 | `2` |
+| `USAGE_BAD_REF` | 地址不是条目引用 | `2` |
+| `USAGE_UNKNOWN_KEY` | 条目正文中出现未知键 | `2` |
+| `USAGE_BAD_TEXT` | `load` 或 `respond` 中必需的文本为空 | `2` |
+| `USAGE_NOT_A_DIRECTORY` | 目录选项指向一个文件 | `2` |
+| `ARCHIVED` | 在已采用新模式的项目上写入命中归档行 | `5` |
+
+## 批注批与发布对话框
+
+除注明者外，退出码为 `5`。
+
+| 错误码 | 触发条件 |
+|---|---|
+| `BATCH_NOT_PUBLISHED` | 批注批仍是草稿 |
+| `BATCH_INSTRUCTED` | 批注批已经有指示 |
+| `BATCH_HISTORICAL` | 批注批在对话框出现之前发布，不要求任何东西 |
+| `BATCH_UNINSTRUCTED` | 用户尚未选择就执行 `batch deliver` |
+| `BATCH_CLOSED` | 批注批已关闭 |
+| `BATCH_DELIVERY_MISMATCH` | 交付的类别或作者不符合指示 |
+| `BATCH_ACTION_IN_USE` | 修改一个已被用过的指示所依赖的选项 |
+| `BATCH_ACTIONS_CHANGED` | 页面加载之后对话框的选项变了（页面上为 `409`） |
+| `BATCH_ACTION_UNKNOWN` | 退出码 `2`：没有这个动作键 |
+| `BATCH_ACTION_REQUIRED` | 退出码 `2`：没有选择动作 |
+| `BATCH_INSTRUCTION_REQUIRED` | 退出码 `2`：所选动作需要文本 |
+| `BATCH_SHOWN_REQUIRED` | 退出码 `2`：POST 中没有 `shownActions` |
+
+## 页面动作
+
+| 错误码 | 触发条件 | 退出码 / HTTP |
+|---|---|---|
+| `PAGE_SHOWN_REQUIRED` | POST 中没有 `shown` 或 `shownActions` | `2` / `422` |
+| `PAGE_STALE` | 页面展示的内容与库中现状不符，或轮次编号不符；不写入任何内容 | `5` / `409` |
+| `MERGE_PENDING` | 这张卡片属于一次待处理的合并 | `5` / `409` |
+| `RETIRED_ENDPOINT` | 在已采用新模式的项目上该端点已退役（`details {retired, useInstead}`） | `2` / `422` |
+| `USAGE_BAD_VALUE` | `aliasesText` 与 `aliases` 不一致 | `2` / `422` |
+| `FORBIDDEN_ORIGIN`、`FORBIDDEN_TOKEN` | 请求来自其他来源，或缺少页面 token | `7` / `403` |
+| `IMAGE_TOO_LARGE`、`IMAGE_UNSUPPORTED_TYPE`、`IMAGE_NOT_FOUND` | 图片上传限制 | `2` / `413`、`415`、`404` |
+| `TIMEOUT` | 页面的请求助手在 30 秒后放弃 | — |
+
+## 采用新模式、装入与文档
+
+除注明者外，退出码为 `5`。
+
+| 错误码 | 触发条件 |
+|---|---|
+| `ALREADY_ADOPTED` | 项目已经采用新模式；`details` 给出第一次运行的计数 |
+| `NOT_ADOPTED` | 在 `adopt` 之前执行 `load` |
+| `ADOPT_COUNT_CHANGED`、`ADOPT_ARCHIVE_MISMATCH`、`ADOPT_UNRESOLVED` | adopt 事务内部的复核未通过；没有写入任何内容 |
+| `DOC_TEXTS_MISSING` | 某个文档版本没有已保存的正文；运行 `doc write-revisions --apply` |
+| `LOAD_ALREADY_DONE` | 在已有一次装入的库上再次装入 |
+| `RECOVERY_UNPROVEN` | 两库提交被中断，且决策库无法读取 |
+| `EXPORT_OTHER_DOCUMENT` | 目标是另一份文档的文件（`--force` 不能覆盖） |
+| `RETIRED_COMMAND` | 退出码 `2`：采用新模式后的旧命令（`details {retired, useInstead}`） |
+| `USAGE_RETIRED_KEY` | 退出码 `2`：采用新模式后在 `respond` 中使用旧键 |
+| `USAGE_PATH_PROTECTED` | 退出码 `2`：导出目标落在 expnote 自己的数据或配置目录内 |
+| `USAGE_NOT_A_FILE` | 退出码 `2`：把目录、FIFO 或设备当作文件传入 |
+| `USAGE_NOT_UTF8` | 退出码 `2`：输入文本不是 UTF-8 |
+| `USAGE_DUPLICATE_KEY` | 退出码 `2`：YAML 映射中键重复 |
+
+## 导出包与恢复
+
+除注明者外，退出码为 `5`。
+
+| 错误码 | 触发条件 |
+|---|---|
+| `BUNDLE_INVALID`、`RESTORE_INVALID`、`MANIFEST_INVALID` | 该目录或其 `MANIFEST.json` 不是 expnote 能读取的导出包 |
+| `RESTORE_NEEDS_BUNDLE` | 在保存方法论条目的库上执行 `restore-store --replace` |
+| `BUNDLE_INCOMPLETE`、`BUNDLE_UNREADABLE`、`BUNDLE_NOT_REGULAR`、`BUNDLE_UNSAFE_NAME` | 清单中的某一项缺失、读不了、不是普通文件，或逃出了导出包目录 |
+| `CHECKSUM_MISMATCH` | 文件的 sha256 与清单不符 |
+| `EXPORT_DIR_UNSET` | 命令形式：没有设置导出包目录 |
+| `STORE_NOT_EMPTY` | 用 `restore-export` 恢复到已有内容的库 |
+
+这一区域的警告从不撤销已提交的动作：
+
+| 警告 | 含义 |
+|---|---|
+| `EXPORT_DIR_UNSET` | 轮次已关闭，但没有设置导出包目录 |
+| `EXPORT_FAILED` | 轮次已关闭，但导出包写不出来；关闭仍然成立 |
+| `STORE_MIGRATED` | 每个自动 schema 步骤一条，所以 v12 的库打开一次会打印两条 |
+| `STORE_MIGRATION_INCOMPLETE` | 有些版本缺少已保存的正文 |
+| `STORE_RESTORE_PARTIAL` | `restore-store` 只携带了旧表 |
+| `UNMARKED_CHANGES_IGNORED` | `doc import-comments` 跳过了没有 `by user:` 标记的文本 |
+| `REVISION_UNUSABLE` | `doc write-revisions` 输出中的一条 |
+| `DISCUSS_EXTERNAL_EDIT` | 文档的文件与 expnote 上次写出的内容不同 |
+| `ROUND_MODE_SWITCHED` | 一次 `publish` 把打开的终端轮次切换成了文档轮次 |
+| `EMPTY_USER_COMMENT` | 一个 `by user:` 标记后面没有文本 |
+
+## 计划循环、方法论检查与文档
+
+除注明者外，退出码为 `5`。
+
+| 错误码 | 触发条件 |
+|---|---|
+| `LOOP.PLAN_UNLINKED` | 非豁免计划没有有效链接时被批准或关闭；补救说明指向 `plan link` / `plan request` |
+| `LOOP.PLAN_UNTESTED` | 关闭一条方法论来源的计划，但它没有有效的 `tests` 链接 |
+| `LOOP.NO_FINDING`、`LOOP.FINDING_UNRESOLVED` | 关闭计划，但它产出的 Finding 缺失或未收束（`details.findings`） |
+| `FINDING_NEEDS_PLAN_SOURCE` | 计划的 Finding 没有有效的结论或分析来源 |
+| `PLAN_EXEMPT` | 对 v14 迁移时豁免的计划执行 `plan link` / `plan request` |
+| `PLAN_ALREADY_APPROVED` | 对已批准且已有链接的计划执行 `plan link` / `plan request` |
+| `LOOP.PLAN_STORE_UNREADABLE` | 无法读取库的快照 |
+| `LOOP.REVIEW_MARK_MISSING` | `res review` 与 `load` 时作为警告，`check` 中作为 `FAIL` |
+
+`expnote check` 报告 `FAIL`、`WARN` 和 `INFO` 三个等级，有 `FAIL` 时退出码为 `1`：
+
+| 错误码 | 等级 | 含义 |
+|---|---|---|
+| `LOOP.PLAN_UNLINKED` | 检查中 `WARN`，关闭时 `FAIL` | 已批准、运行中、读判中或已确认的计划没有链接 |
+| `LOOP.PLAN_UNTESTED` | `FAIL` | 方法论来源的计划没有有效的 `tests` 链接 |
+| `LOOP.REVIEW_MARK_MISSING` | `FAIL` | 已确认的结论丢失了审阅标记 |
+| `LOOP.EXEMPTION_EMPTY` | `WARN`，只报一次 | v14 迁移发现豁免集为空 |
+| `LOOP.USER_PLAN_REMINDER` | `WARN` | 用户请求、但没有 `tests` 链接的计划被关闭；只是提醒 |
+| `LOOP.REVIEW_OPEN` | `WARN` | Decision 处于审阅状态超过 14 天 |
+| `METHOD.PLAN_DANGLING` | `FAIL` | 链接指向研究索引中不存在的计划 |
+| `METHOD.FINDING_NO_SOURCE` | `FAIL` | Finding 没有引用任何来源 |
+| `METHOD.DECISION_NO_FINDING` | `WARN` | 已决定的 Decision 没有对应 Finding |
+| `METHOD.QUESTION_STALE` | `WARN` | Question 开放 30 天 |
+| `METHOD.RISK_NO_LINK` | `WARN` | Risk 挂在任何东西之外 |
+| `METHOD.ORPHAN` | `WARN` | 某条目不在任何链接中 |
+| `METHOD.RULING_SOFT_LIMIT` | `WARN` | 同一组生效的 Ruling 超过 15 条 |
+| `DOC.TEXT_MISSING` | `FAIL` | 某文档版本没有已保存的正文 |
+| `SOURCE.CHANGED` | `WARN` | 被引用的目标自记录以来变了 |
+| `SOURCE.MISSING` | `WARN` | 被引用的目标不见了 |
+| `SOURCE.UNREADABLE` | `WARN` | 被引用的目标读不了 |
+| `SOURCE.NEWER_VERSION` | `INFO` | 存在更新的文档版本 |
+
+`methodology check` 把结果放在 `data.findings` 中，每项为
+`{level, code, where, message}`，合计在 `data.counts`；除非给出 `--apply`
+（记录每个来源的状态），它只读。`expnote check` 把方法论相关的码单独放在
+`data.newCodes`，合计在 `data.newCodesSummary`，`--compat vault-py` 会隐藏这一块。
+
+## 示例命令
+
+| 错误码 | 触发条件 | 退出码 |
+|---|---|---|
+| `DEMO_MARKER_INVALID` | 示例的 `.expnote-demo.json` 不是可读的 JSON | `2` |
+| `DEMO_PATH_IN_VAULT` | 目标落在 Obsidian 或研究 vault 内 | `2` |
+| `DEMO_DIR_NOT_EMPTY` | 目标目录中有示例不拥有的文件 | `5` |
+| `DEMO_NOT_FOUND` | `demo remove` 时目标处没有示例 | `3` |
+| `DEMO_MARKER_MISMATCH` | 标记指向另一个示例，或标记与登记信息不一致 | `5` |
+| `PROJECT_ID_TAKEN` | 示例的项目编号已登记在别的目录 | `5` |
+| `USAGE_BAD_PATH` | `--dir` 指向的不是目录 | `2` |
+
+## 环境
+
+| 错误码 | 触发条件 | 退出码 |
+|---|---|---|
+| `ENV_MISSING_DEPENDENCY` | 未安装研究扩展（PyYAML）或绘图扩展 | `6` |
+| `ENV_WRITE_LOCKED` | 另一个 expnote 进程持有写锁 | `6`，可重试 |
+| `VAULT_UNAVAILABLE` | profile 笔记或 vault 读不了 | `6` |
+| `REGISTRY_INVALID` | `projects.toml` 读不了或解析失败 | `6` |
+| `SQLITE_BUSY`、`SQLITE_LOCKED`、`SQLITE_CANTOPEN`、`SQLITE_READONLY` | SQLite 无法打开或锁定库 | `6` |
+| `PROJECT_NOT_REGISTERED`、`PROJECT_NOT_FOUND` | 没有这个项目，或它未登记 | `3` |

@@ -3,47 +3,165 @@ expnote
 
 .. container:: expnote-home-intro
 
-   Record training runs and benchmarks in SQLite. Use the local Web UI to
-   compare results and manage research from plan to review.
+   One local-first toolkit for the loop behind an experiment: record runs and
+   benchmarks in SQLite, keep the methodology that decided them, and let your
+   agent work the same records through a JSON protocol.
 
-.. grid:: 1 1 2 2
+   `简体中文 <zh/index.html>`_
+
+.. grid:: 1 2 3 3
    :gutter: 3
 
-   .. grid-item-card:: Training and benchmarks
+   .. grid-item-card:: Experiment registry and benchmarks
+      :link: concepts/run-registry
+      :link-type: doc
+      :shadow: none
+
+      Runs, topics and MOCs in SQLite, with ``Purpose``, ``Relation``, ``Result``,
+      ``Metadata`` and ``Analysis`` as first-class fields. Cross-run analysis
+      documents draw their charts from versioned CSV series, and a benchmark
+      matrix keeps tasks as rows, algorithms as columns, and every cell linked
+      to one run — including the cells still empty.
+
+   .. grid-item-card:: Methodology records and discussions
+      :link: concepts/methodology-records
+      :link-type: doc
+      :shadow: none
+
+      Rulings (``RUL-``), Decisions (``DSN-``), Questions (``QST-``), Findings
+      (``FND-``), Risks (``RSK-``) and working agreements joined by typed links.
+      Document text is versioned in SQLite, annotation batches carry the user's
+      publish instruction, and the mind map and ``trace`` are generated from the
+      live links.
+
+   .. grid-item-card:: Plan-to-finding research loop
+      :link: concepts/research-loop
+      :link-type: doc
+      :shadow: none
+
+      ``PLAN → EXEC freeze → EV → RES → Finding → close``. Approval needs a
+      recorded link to what the plan tests; freezing stores a rules hash; the
+      user labels the evidence and reviews the readout; closing refuses while a
+      produced Finding is unresolved.
+
+   .. grid-item-card:: Two local Web UIs
+      :link: guides/web-ui-runs
+      :link-type: doc
+      :shadow: none
+
+      One server, two applications: runs and benchmarks at ``/``, research and
+      methodology at ``/research/``. Every page is a view over the same records —
+      see :doc:`guides/web-ui-research` for the research side.
+
+   .. grid-item-card:: Human–agent protocol
+      :link: guides/agent-protocol
+      :link-type: doc
+      :shadow: none
+
+      ``--json`` envelopes, dry runs that exit 4, and an explicit boundary: an
+      agent writes with ``--agent <model>``, the user's acts carry their own words
+      (``--quote``, ``--choice``). ``methodology inbox`` and ``next --owner`` say what
+      each side owes the other.
+
+   .. grid-item-card:: Backup, migration and portability
+      :link: guides/backup-and-restore
+      :link-type: doc
+      :shadow: none
+
+      Complete export bundles with checksums, ``workspace pack`` / ``unpack`` for a
+      run registry, automatic schema migration with a ``*.vN.bak`` copy, and a
+      vault that stays plain Markdown — Obsidian optional, never required.
+
+How to start
+------------
+
+.. code-block:: bash
+
+   git clone https://github.com/JaimeParker/expnote
+   cd expnote
+   python -m venv .venv && . .venv/bin/activate
+   python -m pip install -e ".[research]"
+   expnote demo init      # the built-in TRPO → PPO sample, all data synthetic
+   expnote web --demo     # runs at /, research at /research/
+
+Pick the path that matches what you are doing:
+
+.. grid:: 1 1 3 3
+   :gutter: 3
+
+   .. grid-item-card:: 1. Track runs and benchmarks
       :link: tutorials/experiments
       :link-type: doc
       :shadow: none
 
-      Record and query runs, then compare tasks and algorithms in a benchmark matrix.
+      Record two runs, query them, link them into a benchmark matrix, and browse
+      the result. The run registry needs nothing else: no vault, no research
+      project. Start with :doc:`start/install`, then this tutorial.
 
-   .. grid-item-card:: Research
-      :link: tutorials/research
+   .. grid-item-card:: 2. Run the full research loop
+      :link: start/quickstart
       :link-type: doc
       :shadow: none
 
-      Walk through a plan, prepare evidence, and review the result with synthetic data.
+      The built-in sample ships a closed plan, a confirmed result, findings, and
+      a methodology store with three items waiting for you. ``expnote demo init``
+      and ``expnote web --demo`` take about a minute; :doc:`tutorials/research`
+      walks the whole loop.
+
+   .. grid-item-card:: 3. Collaborate with an agent
+      :link: guides/agent-protocol
+      :link-type: doc
+      :shadow: none
+
+      Hand an agent the same store: ``--json`` everywhere, dry runs by default,
+      and the authorship rules that keep the user's decisions theirs. See
+      :doc:`concepts/authorship` for why a command asks for ``--quote``.
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Getting started
+   :hidden:
+
+   start/install
+   start/quickstart
+   start/mental-model
+   start/faq
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Concepts
+   :hidden:
+
+   concepts/index
 
 .. toctree::
    :maxdepth: 2
    :caption: Tutorials
    :hidden:
 
-   tutorials/experiments
-   tutorials/research
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Reference
-   :hidden:
-
-   research-vault
-   agent-quickstart
-   guides/discussion-agent-guide
-   templates/training-record-example
+   tutorials/index
 
 .. toctree::
    :maxdepth: 2
-   :caption: 简体中文
+   :caption: Guides
    :hidden:
 
-   zh/index
+   guides/index
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Reference
+   :hidden:
+
+   reference/index
+   guides/discussion-agent-guide
+   agent-quickstart
+   research-vault
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Templates
+   :hidden:
+
+   templates/training-record-example
+   templates/plan-exec-evidence-result

@@ -1,0 +1,192 @@
+(en-reference-storage)=
+
+# Storage layout
+
+expnote keeps two roots outside the research vault: a **config home** that holds
+which workspaces and projects exist, and a **data home** that holds every SQLite
+store, index, backup and audit file. Both can be relocated with environment
+variables; see {doc}`env-vars`.
+
+## The two homes
+
+```text
+~/.config/expnote/
+  config.toml                workspace registry: active_workspace, workspace.<name>.dir
+  projects.toml              project registry: active_project, projects.<id>.*
+
+~/.local/share/expnote/
+  workspaces/<name>/         one run-registry workspace
+  research/index/<vault_id>/ rebuildable note index (trigram full text)
+  research/<vault_key>/      write lock for the vault
+  research/spill/            scratch space for large bundles
+  research/projects/<id>/    one project's methodology and decision state
+  demos/trpo-to-ppo/         the built-in sample
+```
+
+`$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` relocate the two roots; `expnote` is
+appended. `$EXPNOTE_CONFIG_HOME` and `$EXPNOTE_DATA_HOME` win over them.
+
+### `projects.toml`
+
+One table per project, keyed by the project id. Each entry records:
+
+| Key | Meaning |
+|---|---|
+| `vault_root` | the Obsidian vault root (`vault_root_alternates` hold former paths, e.g. after a mount change) |
+| `project_dir` | the project folder inside the vault |
+| `images_dir` | the figure directory |
+| `profile_note` | the profile note: every convention of the project |
+| `workspaces` | the run-registry workspaces linked to this project |
+| `layout` | `vault` or `split` |
+| `results_in_vault`, `evidence_in_vault` | per-kind placement in a `split` project |
+| `discussions_dir` | an external discussions root, or empty for the default |
+| `quiet_window_seconds` | the writeback settle window |
+
+The bundle's export directory is **not** here: `methodology export-dir` stores it
+in the store's own metadata, so the registry never names a path the store disagrees
+with.
+
+## A run-registry workspace
+
+```text
+~/.local/share/expnote/workspaces/<name>/
+  expnote.sqlite             topics, runs, relations, artifacts, docs, MOCs, benchmarks
+  events.jsonl               append-only audit log
+  config.toml                workspace settings (obsidian_root, projection, folders)
+  cache/
+  doc-assets/<doc_id>/charts.*  Web-only chart series behind {{ chart:<id> }}
+```
+
+`expnote init` creates this directory; `expnote workspace use <name>` makes it the
+default; `expnote workspace pack` and `unpack` move it to another device and
+rewrite the local paths in `config.toml`.
+
+## A project's state directory
+
+```text
+~/.local/share/expnote/research/projects/<id>/
+  annotations.sqlite             the methodology (discussion) store
+  annotations.sqlite.v<N>.bak    one backup per automatic schema step, never overwritten
+  .annotations.sqlite.txbak      the store image a two-store commit can roll back to
+  .two_store_pending.json        the two-store commit marker, removed on a clean commit
+  .two_store.lock                the lock held while both stores commit
+  decisions.sqlite               the decision store (read only from the CLI's side)
+  events.jsonl                   append-only audit log
+  journal/                       pre-image journal for writeback
+  revisions/<sha256>.md          a document text, content addressed
+  backups/adopt-<UTC>/           the backup `methodology adopt` takes before it commits
+  .expnote-demo.json             present only when the sample owns the directory
+```
+
+The project id is the only key; the directory name replaces `/` with `_`.
+`annotations.sqlite` is the source of truth for Rulings, Decisions, Questions,
+Findings, Risks, sources, links, agreements, glossary terms, plan links, batches,
+documents, document texts and the user's words. `decisions.sqlite` holds the
+older per-decision records and is still read for the plan exemption set.
+
+A document's text is a row, not a file. `revisions/<sha256>.md` is a hash-named
+copy that `doc write-revisions` writes for older code paths; it is derived, and
+`doc export` is the command that writes a document where a human asked for it.
+
+## The export bundle
+
+`methodology export-dir --set DIR` points the bundle at a directory outside the
+vault, the project and expnote's own folders. `methodology export` writes it,
+replacing the previous contents:
+
+```text
+DIR/
+  MANIFEST.json                              schema version, export time, counts, sha256 per file
+  METHODOLOGY.md                             the readable record: Rulings, Decisions, Questions,
+                                             Risks, agreements, glossary, plans
+  records.jsonl                              every methodology row, one object per line,
+                                             sorted by (table, primary key)
+  topics/<topic>/<NN>_<slug>.md              the current version of each document
+  topics/<topic>/versions/<NN>_<slug>.v<k>.md every version
+  topics/<topic>/annotations.jsonl           the topic's annotations, replies and batches
+  archive/archive.jsonl                      the old tables in the pre-adoption shape
+```
+
+`.expnote-export.lock` sits beside the bundle and is not part of it; a `.git`
+directory is ignored by the inventory, so the bundle can be a Git checkout root.
+expnote never runs git — the user commits and pushes.
+
+A bundle is written after a round closes, or by `methodology export --apply`.
+`methodology restore-export` verifies the manifest and every checksum first and
+requires an empty target store.
+
+## Vault layout vs split layout
+
+A project has one of two layouts, set at `expnote project init`.
+
+**`vault`** (the default). Every authored file lives in the vault project folder:
+
+```text
+<vault>/
+  .obsidian/
+  Attachments/<project>/            figures
+  Research/<project>/
+    profile.md                      the profile note (required)
+    plans/                          plans
+    ops/                            exec plans, evidence appendices, logs, deviation register
+    ops/decisions.jsonl             the decision backup expnote writes
+    ops/annotations.jsonl           the discussion backup (default root)
+    evidence/                       evidence pages
+    results/                        one final result per plan
+    discussions/<topic>/            discussion topic folders (the default root)
+```
+
+**`split`**. The authored material stays in the vault and the heavy artifacts move
+to a directory outside it. `project_dir` remains in the vault, `material_dir`
+becomes the external root, and `results_in_vault` / `evidence_in_vault` decide
+each kind separately:
+
+| Kind | `vault` layout | `split` layout |
+|---|---|---|
+| plans | `<project>/plans/` | `<project>/plans/` |
+| evidence | `<project>/evidence/` | `material/evidence/`, or the vault when `evidence_in_vault` |
+| appendices | `<project>/evidence/_appendices/` | `material/evidence/_appendices/` |
+| results | `<project>/results/` | `material/results/`, or the vault when `results_in_vault` |
+| discussions | `<project>/discussions/` | `material/discussions/`, or an external root |
+
+A note's key is its path relative to `material_dir`; a note in the vault that a
+split project does not own is cited as `@vault/<path>`, and a note under an
+external discussions root as `@discuss/<path>`. `expnote project migrate-layout`,
+`results-in-vault`, `storage` and `restore-storage` move between the layouts and
+keep a verified backup.
+
+## `_expnote/` — live and frozen files
+
+The discussions root holds generated files under `_expnote/`. They are exports,
+never the source of truth, and expnote removes the ones earlier versions wrote
+into a topic folder.
+
+| File | Status |
+|---|---|
+| `FEEDBACK.md` | live: one section per topic |
+| `GLOSSARY.md` | live, written once a term exists |
+| `annotations.jsonl` | live, only when the discussions root is external |
+| the diagram exports | live |
+| `ROADMAP.md` | frozen after adoption |
+| `CONSENSUS.md` | frozen after adoption |
+| `DECISIONS.md` | frozen after adoption |
+| `main-decisions.jsonl` | frozen after adoption |
+
+"Frozen" means the file keeps the text it had at adoption and is not regenerated;
+a new topic or record never rewrites it. Before adoption the same files are
+regenerated from the store, and `METHODOLOGY.md` in the export bundle is the
+current record either way.
+
+## The built-in sample
+
+```text
+~/.local/share/expnote/demos/trpo-to-ppo/
+  .expnote-demo.json         marker: id, version, complete, root, workspace
+  vault/                     a complete Obsidian vault with its own project folder
+  images/                    the synthetic figure
+  methodology-bundle/        a bundle, restored into the project's store at init
+```
+
+`demo init` also registers a project in `projects.toml` and a workspace under
+`workspaces/<name>/`. `demo remove` deletes the sample root, the project state
+directory and that workspace, then unregisters both — and nothing else.

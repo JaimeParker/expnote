@@ -1,0 +1,236 @@
+# Research Web UI
+
+`expnote web` serves two applications from one process: the Run Registry at `/`
+({doc}`web-ui-runs`) and the Research Web UI at `/research/`. The Research pages
+read a research project registered with expnote: plans, exec plans, evidence,
+results, execution decisions, TODOs, and the methodology page the user acts on.
+
+```bash
+expnote web                      # http://127.0.0.1:8765/research/
+expnote web --demo               # the built-in synthetic sample
+```
+
+All page text is Chinese with English terms in parentheses. Writes are previewed
+by the page and settle when you click; the CLI equivalents live in
+{doc}`agent-protocol`.
+
+## `#/` — the projects index
+
+One panel per registered project: name, a health line (failing checks, warnings,
+index age), plan counts by status, *Waiting on you*, the agent queue size, recent
+runs and environment flags. A project that cannot be read shows its error code
+and remediation instead of counts. With no project registered the page prints
+the commands that register one or open the built-in sample.
+
+## `#/p/<project>` — project overview
+
+The overview is the status board. Header: project name, one health sentence
+(linking to *Health*), counts of plans, decisions and TODOs.
+
+- **Waiting on you** — execution decisions (`<PROJECT>-DEC-0001`, the plan
+  decisions) that are proposed and need your approval, plus the TODOs owned by
+  you. Each decision row is a link to its card. You can add a manual TODO here.
+- **Plans** — every plan as a row: id, title, status, result status, evidence
+  count, decision count; closed and replaced plans fold away.
+- **Methodology** — the same three counts as the methodology page queue (see
+  below), each a link to that page.
+- **Decisions by plan** — a lane per plan with its decisions in date order.
+- **Latest decisions** — the newest execution decisions, grouped by day.
+- **Recent runs** — runs of the linked workspaces.
+- **Agent queue** — TODOs owned by the agent, grouped by kind; environment flags
+  fold into the same panel.
+
+The overview is read-only apart from TODO ticks, decision links and the
+**Storage** control, which previews and then applies a move of evidence or
+results between the vault and the research project.
+
+### The two queues are not the same queue
+
+This distinction matters, because both pages say "waiting":
+
+| Page | What it counts |
+| --- | --- |
+| Project overview, *Waiting on you* | **execution** decisions (`…-DEC-…`) proposed by the agent for a plan, and TODOs owned by the user |
+| Methodology page, *Your queue* | exactly three things: **Ruling pending texts**, **open Decisions** (`DSN-…`), **Decisions under review** |
+
+An execution decision is approved on its own card (`a` approves, `r` rejects,
+after a preview). A methodology Decision is answered on the methodology page or
+its record page, never on the overview.
+
+## `#/p/<project>/methodology` — the methodology page
+
+This is where the user does the work only the user may do. Top to bottom:
+
+1. **Your queue** — the count and one row per item, each row linking to the
+   record: a Ruling text waiting for approval, an open Decision that is the
+   user's turn, a Decision under review. `没有等你做的事。` when it is empty.
+2. **Rulings**, in four sets: *subject*, *constraints*, *main-line*,
+   *evaluation*. Each card shows the text in force. A pending proposal adds a
+   "proposed: new text" block with the reason, the topic and **批准 / 驳回**
+   (approve / reject); the act names the text id the page showed, so a text
+   changed meanwhile is refused and the page reloads. Above 15 Rulings in force
+   the page prints a soft-limit note.
+3. **Decisions**, in four groups: *waiting for you* (one button per option, plus
+   an optional sentence you can type with the act), *under review* (keep, change,
+   reopen), *decided* (grouped by topic, folded, reopen), and *decided by the
+   agent under a published method* (the method reference is shown; reopen). The
+   project home counts these three kinds only.
+4. **Questions** (open, with the Findings that answered them) and **Risks** (with
+   their fallback and the Decision they hang on).
+5. **Plans you requested** that no record links yet: read only, and the
+   prediction is labelled as the agent's, never yours.
+6. **Topics** (full width) and a link to the generated mind map.
+7. **Footer** (folded): *working agreements* and *glossary*, each item with
+   agree / reject while it is a proposal and retire once agreed; a term that
+   refines a project-level term is shown with what it refines.
+8. **Archive** (folded): old rulings, `DQ-` decisions, topic maps and roadmap
+   nodes, searchable by old id. Read only; shown once the project is adopted.
+
+A chip in the header says `尚未 adopt` (not adopted yet) on a project that still
+uses the old model; the old write endpoints are refused there
+({doc}`upgrade-and-rollback`).
+
+## `#/p/<project>/m/<id>` — a record page
+
+Any id opens: `RUL-`, `DSN-`, `QST-`, `FND-`, `RSK-`, `WA-`, `TERM-`, a `BAT-`
+batch, a `DOC-` document, and on an adopted project the old ids (`PRJ-DEC-0103`,
+`DQ-0025`, `MD-0001`, `map:<topic>:N4`, `roadmap:R1`, and the short forms `#103`,
+`N4`, `D103`). The page shows:
+
+- the record body (a Decision's question and options, the chosen one marked);
+- **your words** — what the store kept as the user's, verbatim, with the dialog
+  it came from;
+- **Migrated standing** — for a record the old model decided, shown as migration
+  text and never as a sentence the user wrote;
+- **Links** (in and out, with the relation and a note) and **Sources** (kind,
+  title, anchor, and a `changed` / `not found` state);
+- **Trace** for a Decision: its Findings for and against, the plans that test or
+  produced it, dependents, and what it supersedes;
+- **Archive** and **Successors** for an old id: the read-only row and what
+  replaced it (or `已归档，无接替。`);
+- **History**: every event with actor and time.
+
+An ambiguous short id (`N4` in two topics) answers `AMBIGUOUS` with the
+candidates instead of guessing.
+
+## `#/p/<project>/methodology/map` — the generated mind map
+
+Nothing is stored: the map is built from the live links on each load. Nodes are
+laid out in bands by kind (*Rulings*, *Decisions*, *Questions*, *Risks*, *Plans*,
+*Findings*), and inside a band by set or by topic. An edge is a live link between
+two nodes. Options add each node's sources as leaves, and orphans (nodes with no
+edge) are listed rather than drawn. On an adopted project the old topic maps and
+the roadmap appear in an archive area, read only.
+
+## `#/p/<project>/methodology/topic/<topic>` — a topic page
+
+Panels, in reading order:
+
+- **Latest from the agent** — the newest brief, above everything else, with the
+  documents published since the previous brief and the decisions that need you.
+- **Rounds** — one card per round, `#3` and its mode; an open round carries the
+  *close this round* control: an optional note, an optional sentence recorded as
+  your words, then the close. Open decisions of that round stay open and are
+  reported as carried.
+- **Documents** — every document of the topic with its kind and number.
+- **Raised here** — Rulings proposed in this topic, Decisions, Questions, Risks
+  and Findings (a Finding marked "no consequence" says so, with the reason).
+- **Annotation batches** — one row per batch and what it asks of the agent
+  (`已交给 agent：rewrite`, `已交付：DOC-0004 v2`, `你的笔记`,
+  `已发布，尚无指示`).
+- **Old-model panels** (an adopted project shows them read only): undecided
+  `DQ-`, decision questions, old rulings.
+- **Find in topic**, the topic **Glossary** (agree / edit and agree / reject;
+  agreed terms fold with retire), and **Algorithm Flow** diagrams stored for the
+  topic.
+
+Removed in the current model, so do not look for them: the confirm queue, the
+"confirmed for you" panel, current rulings, carried-forward feedback, *mark as
+handled*, round approvals and the topic comment form.
+
+## `#/p/<project>/methodology/doc/<DOC>` — a document page
+
+The version selector lists every stored version; the diff view compares two of
+them. Annotations stay on the version they were written on — they are history,
+not carried forward.
+
+**Publishing annotations opens a dialog.** The page collects your drafts, then
+"publish N annotations" asks what the agent should do with them; the options come
+from `methodology batch-actions` (the four initial ones):
+
+| Option | What it asks for |
+| --- | --- |
+| `rewrite` | a new version of this document |
+| `research` | a new document of the topic |
+| `free` | your own one-sentence instruction, delivered as a version, a document or records |
+| `record-only` | nothing waits: the batch is kept as your notes |
+
+One option must be picked; `free` also needs the sentence typed into the dialog.
+Cancel or Escape closes the dialog without publishing. Afterwards the batch shows
+`已交给 agent：rewrite`, then `已交付：DOC-0004 v2` with a link to the version,
+or `你的笔记` for `record-only`. A batch published before the dialog existed is
+shown as history.
+
+The option set itself is data (`methodology batch-actions set`, on the user's
+words): an option can be renamed, disabled, or made to require text.
+
+## Round close and the export bundle
+
+Closing a round is the user's act. The topic page stores the optional sentence as
+the user's words, then writes the export bundle if a directory is set
+(`methodology export-dir --set DIR`). The page reports the files written; without
+a directory the close stands and reports `EXPORT_DIR_UNSET`, and a bundle that
+fails to write reports `EXPORT_FAILED` without undoing the close.
+
+## Stale cards and timeouts
+
+Every page write carries what the page showed. Two refusals matter in daily use:
+
+- **`PAGE_STALE` (HTTP 409)** — the card changed since the page loaded it (a
+  round number moved, a dialog's options changed, a term was reworded). Nothing
+  is written; the page reloads and asks you to look again.
+- **`TIMEOUT`** — a write that took longer than 30 seconds. The page cannot know
+  whether the act was recorded; it keeps its state and tells you to reload before
+  acting again.
+
+A click on a card with a request still pending sends nothing, so double-clicking
+an approve button cannot approve twice.
+
+## Keyboard shortcuts
+
+Press `?` to show the list. Keys do nothing while you type in a field.
+
+| Keys | Action |
+| --- | --- |
+| `/` | focus the search box |
+| `j` `k` | next / previous item in a list |
+| `Enter` | open the selected item as a page |
+| `Esc` | close the preview or the help, or leave the search box |
+| `[` `]` | previous / next tab on a plan |
+| `a` `r` | approve / reject the selected proposed decision (a preview comes first) |
+| `?` | show or hide the shortcut help |
+
+## The rest of the project
+
+- **Plans** (`#/p/<p>/plan/<id>`) — the lifecycle rail, the next step with its
+  unmet gates, and a tab rail: *Decisions*, *Evidence*, *Results*, *Exec*,
+  *Runs*, *Related*, *Issues* (open items, deviations, check findings).
+  *Waiting on you* in the rail lists the plan's open items that are yours.
+- **Evidence** (`#/p/<p>/ev`) — one row per evidence page with a figure
+  thumbnail, its label state and its appendix. Clicking a figure opens the viewer
+  (zoom, drag, `←`/`→` to change the crop) where you label it.
+- **Results** — reached from a plan's *Results* tab or the note page: read, then
+  *Pass review* or *Return for revision* (a return needs remarks).
+- **Decisions** (`#/p/<p>/decisions`) — every execution decision, filterable;
+  engineering decisions have their own page. Approve and reject from a card.
+- **TODOs** (`#/p/<p>/todos`) — derived items and manual ones, split by owner;
+  add, tick and drop.
+- **Search** and **Health** — the search page; the health page lists the same
+  findings as `expnote check` (failures and warnings by default) beside the
+  `doctor` flags with their remediation.
+
+## See also
+
+- The command side of the same loop: {doc}`agent-protocol`.
+- Methodology records as a model: {doc}`../concepts/methodology-records`.
+- Runs, docs and charts: {doc}`web-ui-runs`.
