@@ -18,6 +18,12 @@ and every review, decision, and label happens in the Web UI. A vault only adds
 the notes you already write by hand.
 ```
 
+```{tip}
+Want to look before you run anything? The {doc}`../start/live-demo` page embeds
+the sample's real Web UIs — methodology, plans, evidence, runs, Plotly charts
+and the benchmark matrix — as a read-only in-browser preview.
+```
+
 ## The loop at a glance
 
 ```{figure} ../_static/img/plan-loop.svg

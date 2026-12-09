@@ -24,6 +24,14 @@ expnote 中文文档
 
          快速上手
 
+      .. button-ref:: start/live-demo
+         :ref-type: doc
+         :color: primary
+         :outline:
+         :class: expnote-cta
+
+         在线演示
+
       .. button-ref:: concepts/index
          :ref-type: doc
          :color: primary
@@ -111,6 +119,37 @@ expnote 能做什么
       自动的 schema 迁移（并留下 ``*.vN.bak`` 副本），以及始终是纯 Markdown 的
       vault —— Obsidian 是可选，不是前提。
 
+在线体验 TRPO 到 PPO 真实 Web UI
+-----------------------------------
+
+.. container:: expnote-section-lead
+
+   下面是两个 Web 应用的真实界面，运行在内置示例的静态快照上——不需要
+   服务器，数据是合成的，只读。用场景按钮在方法记录队列、PLAN-001、
+   证据图、Plotly 图表和 benchmark 矩阵之间跳转；全尺寸版本和导览见
+   :doc:`start/live-demo` 页面。
+
+.. raw:: html
+
+   <div class="expnote-demo-stage" data-base="../_static/demo-app" data-height="600">
+     <div class="expnote-demo-toolbar">
+       <div class="expnote-demo-pills" role="group" aria-label="演示场景">
+         <button type="button" data-app="research" data-hash="#/p/ppo">研究总览</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/methodology">方法记录与决策</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/methodology/topic/20260119_clip-vs-kl">讨论</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/plan/PLAN-001">计划（PLAN-001）</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/ev">证据与结论</button>
+         <button type="button" data-app="runs" data-hash="#/doc/t2p-analysis">Run 与 Plotly 图表</button>
+         <button type="button" data-app="runs" data-hash="#/benchmark/trpo-vs-ppo">Benchmark 矩阵</button>
+       </div>
+       <div class="expnote-demo-actions">
+         <span class="expnote-demo-badge">只读预览 · <code>expnote web --demo</code></span>
+         <a class="expnote-demo-open" href="../_static/demo-app/research/index.html#/p/ppo" target="_blank" rel="noopener">全屏打开 ↗</a>
+       </div>
+     </div>
+     <iframe class="expnote-demo-frame" title="在线 expnote Web UI 演示：TRPO 到 PPO 示例" loading="lazy" src="../_static/demo-app/research/index.html#/p/ppo"></iframe>
+   </div>
+
 如何开始
 --------
 
@@ -184,6 +223,7 @@ expnote 能做什么
 
    start/install
    start/quickstart
+   start/live-demo
    start/mental-model
    start/faq
 

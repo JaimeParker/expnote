@@ -1,6 +1,8 @@
 """Sphinx configuration for the expnote documentation."""
 
+import importlib.util
 import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -34,6 +36,7 @@ copybutton_remove_prompts = True
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
 html_css_files = ["css/expnote.css"]
+html_js_files = ["js/demo-embed.js"]
 html_title = project
 # Sphinx indexes Chinese words with jieba and stems English terms in this mode.
 html_search_language = "zh"
@@ -104,5 +107,33 @@ def set_sidebar_context(app, pagename, templatename, context, doctree):
         chinese_sidebar_toctree(app, pagename, context)
 
 
+def _export_demo_app(app, exception):
+    """Export the static TRPO-to-PPO demo app after a successful HTML build."""
+    if exception is not None or getattr(app.builder, "format", None) != "html":
+        return
+    from sphinx.util.logging import getLogger
+
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    exporter_path = Path(__file__).resolve().parent / "scripts" / "export_demo_app.py"
+    spec = importlib.util.spec_from_file_location(
+        "expnote_demo_exporter", exporter_path
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load demo exporter from {exporter_path}")
+    exporter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exporter)
+    out_dir = Path(app.outdir) / "_static" / "demo-app"
+    result = exporter.export_demo_app(out_dir, repo_root)
+    getLogger(__name__).info(
+        "expnote demo export: %s routes, %s media files -> %s",
+        result.get("routes"),
+        result.get("media"),
+        out_dir,
+    )
+
+
 def setup(app):
     app.connect("html-page-context", set_sidebar_context)
+    app.connect("build-finished", _export_demo_app)

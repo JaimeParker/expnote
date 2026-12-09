@@ -22,6 +22,14 @@ expnote
 
          Quickstart
 
+      .. button-ref:: start/live-demo
+         :ref-type: doc
+         :color: primary
+         :outline:
+         :class: expnote-cta
+
+         Live Demo
+
       .. button-ref:: concepts/index
          :ref-type: doc
          :color: primary
@@ -113,6 +121,38 @@ What expnote can do
       run registry, automatic schema migration with a ``*.vN.bak`` copy, and a
       vault that stays plain Markdown — Obsidian optional, never required.
 
+Explore the live TRPO to PPO Web UI
+-----------------------------------
+
+.. container:: expnote-section-lead
+
+   The two web apps below are the real UIs running on a static snapshot of
+   the built-in sample — no server, synthetic data, read-only. Use the pills
+   to jump between the methodology queue, PLAN-001, the evidence figure,
+   the Plotly charts and the benchmark matrix; the
+   :doc:`start/live-demo` page has the full-size version and a guided tour.
+
+.. raw:: html
+
+   <div class="expnote-demo-stage" data-base="_static/demo-app" data-height="600">
+     <div class="expnote-demo-toolbar">
+       <div class="expnote-demo-pills" role="group" aria-label="Demo scenes">
+         <button type="button" data-app="research" data-hash="#/p/ppo">Research Overview</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/methodology">Methodology &amp; Decisions</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/methodology/topic/20260119_clip-vs-kl">Discussions</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/plan/PLAN-001">Plans (PLAN-001)</button>
+         <button type="button" data-app="research" data-hash="#/p/ppo/ev">Evidence &amp; Results</button>
+         <button type="button" data-app="runs" data-hash="#/doc/t2p-analysis">Runs &amp; Plotly Charts</button>
+         <button type="button" data-app="runs" data-hash="#/benchmark/trpo-vs-ppo">Benchmark Matrix</button>
+       </div>
+       <div class="expnote-demo-actions">
+         <span class="expnote-demo-badge">Read-only · <code>expnote web --demo</code></span>
+         <a class="expnote-demo-open" href="_static/demo-app/research/index.html#/p/ppo" target="_blank" rel="noopener">Open fullscreen ↗</a>
+       </div>
+     </div>
+     <iframe class="expnote-demo-frame" title="Live expnote Web UI demo: the TRPO to PPO sample" loading="lazy" src="_static/demo-app/research/index.html#/p/ppo"></iframe>
+   </div>
+
 How to start
 ------------
 
@@ -188,6 +228,7 @@ Pick the path that matches what you are doing:
 
    start/install
    start/quickstart
+   start/live-demo
    start/mental-model
    start/faq
 

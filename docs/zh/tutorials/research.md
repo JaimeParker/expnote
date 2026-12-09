@@ -16,6 +16,12 @@ Obsidian vault 是**可选的**。Research 层在普通文件夹上就能工作�
 标注都在 Web UI 里完成。vault 只是额外承载你本来手写的笔记。
 ```
 
+```{tip}
+想先不运行任何东西就看一眼？{doc}`../start/live-demo` 页面内嵌了示例的真实
+Web UI——方法记录、计划、证据、run、Plotly 图表和 benchmark 矩阵——
+是一个可以直接在浏览器里看的只读预览。
+```
+
 ## 一眼看清循环
 
 ```{figure} /_static/img/plan-loop.svg
