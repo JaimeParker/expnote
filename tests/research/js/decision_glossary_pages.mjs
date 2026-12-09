@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const {installDom,Element_,Text_,toHtml}=await import('./dom_shim.mjs');
 installDom();
-const {discussionsPage,sectionHeading}=await import('/research/discussions.js');
+const {discussionsPage,headingAt,placeCards}=await import('/research/discussions.js');
 const {readDocumentText}=await import('/research/annotator.js');
 const {topic,document:docPayload,expect}=JSON.parse(readFileSync(process.env.PAGES_PAYLOAD,'utf8'));
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -122,14 +122,23 @@ node=await page(plain,'document');
 safe(node);
 assert.equal(node.byClass('discuss-decision').length,0);
 
-// ---- Placement: the heading the link names, as `NN §<heading>` references match it.
+// ---- Placement: the heading at the position the server resolved the section to.
 const heading=text=>{const e=new Element_('h2');e.append(new Text_(text));return e;};
 const heads=[heading('1 Part'),heading('§2 Method'),heading('10 Results')];
-assert.equal(sectionHeading(heads,'1'),heads[0]);
-assert.equal(sectionHeading(heads,'2'),heads[1]);
-assert.equal(sectionHeading(heads,'10'),heads[2]);
-assert.equal(sectionHeading(heads,'Method'),null);
-assert.equal(sectionHeading(heads,null),null);
+assert.equal(headingAt(heads,0),heads[0]);
+assert.equal(headingAt(heads,2),heads[2]);
+assert.equal(headingAt(heads,3),null);
+assert.equal(headingAt(heads,-1),null);
+assert.equal(headingAt(heads,null),null);
+assert.equal(headingAt(heads,undefined),null);
+// A card goes right after its heading, cards of one heading keep their order, and a card
+// with no heading is returned for the top of the document.
+const after=[];
+for(const e of heads)e.after=function(slot){after.push([this.textContent,slot.name]);this.last=slot;};
+const slots=['a','b','c','d'].map(name=>({name,after(next){after.push([name,next.name]);}}));
+const top=placeCards(heads,[{index:1,slot:slots[0]},{index:1,slot:slots[1]},{index:null,slot:slots[2]},{index:7,slot:slots[3]}]);
+assert.deepEqual(after,[['§2 Method','a'],['a','b']]);
+assert.deepEqual(top.map(x=>x.name),['c','d']);
 // Cards placed inside the document are not part of the annotated text.
 Element_.prototype.matches=function(selector){return selector.split(',').some(s=>s==='[data-annotate-skip]'?this.hasAttribute('data-annotate-skip'):s===this.tagName.toLowerCase());};
 const prose=new Element_('article');

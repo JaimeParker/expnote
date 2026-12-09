@@ -119,7 +119,7 @@ function raisedLine(project, ids) {
 // and the card stays as it is.
 // A card (the path without its last segment) has one request at a time: a click while
 // its request is pending sends nothing.
-function actor(ctx, base, reload, flash) {
+export function actor(ctx, base, reload, flash) {
   const pending = new Set();
   const send = async (path, body, done) => {
     try {
@@ -149,7 +149,7 @@ function actor(ctx, base, reload, flash) {
   };
 }
 
-function flashBox() {
+export function flashBox() {
   const box = h('div', {class: 'm-flash', 'aria-live': 'polite'});
   let current = null;
   const show = () => {
@@ -269,7 +269,7 @@ function decisionHead(project, d, extra) {
   return h('div', {class: 'm-decision-head'}, idLink(project, d.id), ' ', h('strong', null, words(d.title)), extra || null);
 }
 
-function openDecision(project, d, act) {
+export function openDecision(project, d, act) {
   const field = wordsField(`Words for ${d.id}`, '写一句再选');
   const answer = o => act(`decisions/${enc(d.id)}/answer`, withWords({option: o.label, shown: decisionShown(d)}, field), `已回答 ${d.id}：${o.label}`);
   return h('article', {class: 'm-decision is-open', id: d.id, 'data-decision': d.id},
@@ -283,7 +283,7 @@ function openDecision(project, d, act) {
   );
 }
 
-function reviewDecision(project, d, act) {
+export function reviewDecision(project, d, act) {
   const field = wordsField(`Words for ${d.id}`, '写一句（可选）');
   const shown = () => decisionShown(d);
   const others = (d.options || []).filter(o => o.label !== d.chosen?.label);
@@ -347,15 +347,19 @@ function decisionsPanel(project, decisions, act) {
 
 // ---- Questions, Risks -------------------------------------------------------------------------
 
+export function questionItem(project, q) {
+  return h('li', {id: q.id, 'data-question': q.id},
+    idLink(project, q.id), ' ', words(q.text),
+    raisedLine(project, q.raisedIn),
+    (q.findings || []).length ? h('div', {class: 'm-findings'}, q.findings.map(f => findingView(project, f))) : null,
+    sourceList(project, q.sources),
+  );
+}
+
 function questionsPanel(project, questions) {
   return panel('Questions · 未决问题',
     questions.length
-      ? h('ul', {class: 'm-questions'}, questions.map(q => h('li', {id: q.id, 'data-question': q.id},
-          idLink(project, q.id), ' ', words(q.text),
-          raisedLine(project, q.raisedIn),
-          (q.findings || []).length ? h('div', {class: 'm-findings'}, q.findings.map(f => findingView(project, f))) : null,
-          sourceList(project, q.sources),
-        )))
+      ? h('ul', {class: 'm-questions'}, questions.map(q => questionItem(project, q)))
       : h('p', {class: 'muted small'}, '没有 open 的 Question。'),
     {count: questions.length, className: 'm-questions-panel'},
   );

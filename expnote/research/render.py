@@ -938,3 +938,103 @@ def render_discussion(text, view, store):
         AnnotationReference(store, view.project_id), "annotation_reference", 190
     )
     return engine.convert(strip_frontmatter(text))
+
+
+# ---- sections: one rule for placing, finding and scrolling to a heading -------------
+
+
+def section_headings(text):
+    """The headings of a document as the page renders it, in page order.
+
+    Each is {"level": 1-6, "name": the heading's plain text}. The list is
+    read from the same Markdown pipeline `render_discussion` uses (fences,
+    stashed math, no raw HTML), so a heading's position here is its position
+    among the rendered `h1`-`h6` elements: inline code, emphasis, math and CJK
+    text are plain text, a `#` line in a code fence is no heading.
+    """
+    engine = markdown.Markdown(
+        extensions=["fenced_code", "sane_lists", "tables", "toc"],
+        extension_configs={"toc": {"slugify": slugify_unicode}},
+        output_format="html",
+    )
+    engine.preprocessors.deregister("html_block")
+    engine.inlinePatterns.deregister("html")
+    engine.preprocessors.register(StripComments(engine), "strip_comments", 30)
+    stash = StashMath(engine, False)
+    engine.preprocessors.register(stash, "stash_math", 29)
+    engine.convert(strip_frontmatter(text))
+    out = []
+
+    def walk(tokens):
+        for token in tokens:
+            out.append(
+                {"level": token["level"], "name": stash.plain_text(token["name"])}
+            )
+            walk(token["children"])
+
+    walk(engine.toc_tokens)
+    return out
+
+
+_MARKUP = re.compile(r"[*_`$\\]")
+_DELIMITED = re.compile(r"[\s.)\u3001:\uff1a]")
+
+
+def _plain(value):
+    text = _MARKUP.sub("", str(value)).replace("\u00a7", " ")
+    return " ".join(text.split()).casefold()
+
+
+def _quoted_words(anchor):
+    key = anchor.strip()
+    if len(key) >= 2 and key[0] == key[-1] == '"':
+        key = key[1:-1]
+    return key
+
+
+def locate_anchor(text, anchor):
+    """Where a source anchor points in a document version.
+
+    Returns {"found": bool, "index": int | None}: `index` is the position of
+    the heading among the page's headings (`section_headings`), counted from 0.
+    `'§<heading number or title>'` names a heading: an equal one first, then
+    one starting with the key (followed by a space or a number's dot), then one
+    holding it; the first of the best kind. `'"<words>"'` (or any other text)
+    is found when the words are in the body; `index` is the heading of the
+    section that holds them, None before the first heading. Case, spacing and
+    Markdown marks (`*`, `_`, backticks, `$`) do not matter.
+    """
+    anchor = (anchor or "").strip()
+    if anchor.startswith("\u00a7"):
+        key = _plain(anchor[1:])
+        if not key:
+            return {"found": False, "index": None}
+        best = None
+        for index, heading in enumerate(section_headings(text)):
+            name = _plain(heading["name"])
+            if name == key:
+                rank = 0
+            elif name.startswith(key) and (
+                len(name) == len(key) or _DELIMITED.match(name[len(key)])
+            ):
+                rank = 1
+            elif key in name:
+                rank = 2
+            else:
+                continue
+            if best is None or rank < best[0]:
+                best = (rank, index)
+                if rank == 0:
+                    break
+        return {"found": best is not None, "index": best[1] if best else None}
+    words = _quoted_words(anchor).split()
+    if not words:
+        return {"found": False, "index": None}
+    body = " ".join(text.split()).casefold()
+    if " ".join(words).casefold() not in body:
+        return {"found": False, "index": None}
+    hit = re.search(r"\s+".join(re.escape(w) for w in words), text, re.I)
+    if hit is None:
+        return {"found": True, "index": None}
+    before = len(section_headings(text[: hit.start()]))
+    return {"found": True, "index": before - 1 if before else None}

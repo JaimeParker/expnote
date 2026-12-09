@@ -1007,6 +1007,22 @@ def _links_line(store, rec_id) -> str:
     return ", ".join(out)
 
 
+def _sources_line(store, rec_id) -> str:
+    """The record's live sources, one entry each: kind, target, version,
+    anchor and title."""
+    out = []
+    for row in ms.sources(store, rec_id):
+        parts = [row["kind"], row["target"]]
+        if row["version_seq"] is not None:
+            parts.append(f"v{row['version_seq']}")
+        if row["anchor"]:
+            parts.append(f"anchor {_inline(row['anchor'])}")
+        if row["title"]:
+            parts.append(f"“{_inline(row['title'])}”")
+        out.append(" ".join(parts))
+    return "; ".join(out)
+
+
 def _rulings_md(store) -> list[str]:
     lines = ["## Rulings", ""]
     for set_key in RULING_SETS:
@@ -1163,6 +1179,9 @@ def _decision_lines(store, decision) -> list[str]:
             lines.extend(
                 _words_lines(f"The user's words ({answer['outcome']})", words)
             )
+    sources = _sources_line(store, decision["rec_id"])
+    if sources:
+        lines.append(f"- **Sources:** {sources}")
     links = _links_line(store, decision["rec_id"])
     if links:
         lines.append(f"- **Links:** {links}")
@@ -1184,6 +1203,9 @@ def _questions_md(store) -> list[str]:
             lines.append(f"- **Answer:** {_inline(row['answer'])}")
         if row["closed_by"]:
             lines.append(f"- **Closed by:** {_inline(row['closed_by'])}")
+        sources = _sources_line(store, row["rec_id"])
+        if sources:
+            lines.append(f"- **Sources:** {sources}")
         links = _links_line(store, row["rec_id"])
         if links:
             lines.append(f"- **Links:** {links}")
@@ -1203,6 +1225,9 @@ def _risks_md(store) -> list[str]:
         lines.append(f"- **Fallback:** {_inline(row['fallback'])}")
         if row["status_note"]:
             lines.append(f"- **Note:** {_inline(row['status_note'])}")
+        sources = _sources_line(store, row["rec_id"])
+        if sources:
+            lines.append(f"- **Sources:** {sources}")
         links = _links_line(store, row["rec_id"])
         if links:
             lines.append(f"- **Links:** {links}")

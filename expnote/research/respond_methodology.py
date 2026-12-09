@@ -41,9 +41,18 @@ SOURCE_FIELDS = frozenset(
 RECORD_FIELDS = {
     "decision": (
         {"title", "question", "options"},
-        {"recommend", "depends_on", "raised_in", "supersedes", "allow_single"},
+        {
+            "recommend",
+            "depends_on",
+            "raised_in",
+            "supersedes",
+            "allow_single",
+            "doc",
+            "section",
+            "doc_version",
+        },
     ),
-    "question": ({"text"}, {"raised_in"}),
+    "question": ({"text"}, {"raised_in", "doc", "section", "doc_version"}),
     "finding": (
         {"statement", "grade", "sources"},
         {"supports", "contradicts", "raised_in"},
@@ -104,8 +113,17 @@ RECORD_TYPES = {
         "raised_in": IDS,
         "supersedes": IDS,
         "allow_single": BOOL,
+        "doc": TEXT,
+        "section": TEXT,
+        "doc_version": INT,
     },
-    "question": {"text": TEXT, "raised_in": IDS},
+    "question": {
+        "text": TEXT,
+        "raised_in": IDS,
+        "doc": TEXT,
+        "section": TEXT,
+        "doc_version": INT,
+    },
     "finding": {
         "statement": TEXT,
         "grade": TEXT,
@@ -420,7 +438,7 @@ def _record(store, context, topic, kind, body, agent, refs, where):
             if label not in labels:
                 raise _bad(f"{where}.recommend names no option {label!r}")
             labels[label]["recommended"] = True
-        return ms.new_decision(
+        rec = ms.new_decision(
             store,
             title=body["title"],
             question=body["question"],
@@ -431,13 +449,17 @@ def _record(store, context, topic, kind, body, agent, refs, where):
             depends_on=refs.many(body.get("depends_on"), f"{where}.depends_on"),
             supersedes=refs.many(body.get("supersedes"), f"{where}.supersedes"),
         )
+        _cite_document(store, context, rec, body, by)
+        return rec
     if kind == "question":
-        return ms.new_question(
+        rec = ms.new_question(
             store,
             text=body["text"],
             by=by,
             raised_in=_raised(body, topic, refs, where),
         )
+        _cite_document(store, context, rec, body, by)
+        return rec
     if kind == "finding":
         specs = [cli._source_spec(dict(s), context) for s in body["sources"]]
         needed = any(s.get("kind") == "plan-material" for s in specs)
@@ -525,6 +547,21 @@ def _record(store, context, topic, kind, body, agent, refs, where):
         by=by,
     )
     return rec
+
+
+def _cite_document(store, context, rec, body, by):
+    """The document source a record's `doc`, `section` and `doc_version` name."""
+    from expnote.research import methodology_cli as cli
+
+    cli.attach_document(
+        store,
+        context,
+        rec,
+        by=by,
+        doc=body.get("doc"),
+        section=body.get("section"),
+        version=body.get("doc_version"),
+    )
 
 
 def _raised(body, topic, refs, where):

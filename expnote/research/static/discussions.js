@@ -2,7 +2,7 @@ import {renderMermaidPanel} from '/research/mermaid-view.js';
 import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotate,batchList} from '/research/annotator.js';
-import {fieldValue,plainText,idLink} from '/research/methodology.js';
+import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {diffView} from '/research/diff-view.js';
 import {fetchJson} from '/research/request.js';
 import {mathNodes,renderMath} from '/research/math.js';
@@ -266,15 +266,52 @@ export function glossaryPanel(items,{act}){
     {count:proposed.length,tone:proposed.length?'warn':undefined,className:'discuss-glossary-panel'},
   );
 }
-// Where a decision card goes in a rendered document: right after the heading its link
-// names (matched like `NN §<heading>` references: the heading text starts with the
-// section, optionally after "§"), or null when the link names no section or no heading
-// matches.
-export function sectionHeading(headings,section){
-  if(!section)return null;
-  const esc=String(section).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  const re=new RegExp(`^(?:§\\s*)?${esc}(?:\\s|[.)、:]|$)`);
-  return headings.find(el=>re.test(String(el.textContent||'').trim()))||null;
+// The heading at position `index` among a document's headings (h1-h6, in page order), the
+// position the server resolves a section anchor to (`render.locate_anchor`); null when
+// there is no such position.
+export function headingAt(headings,index){
+  return Number.isInteger(index)&&index>=0?headings[index]||null:null;
+}
+// Put each item's card (`slot`) right after the heading at its `index`, in the order given
+// (cards of one heading keep that order); the slots with no heading to go after are
+// returned, for the top of the document.
+export function placeCards(headings,items){
+  const last=new Map(),top=[];
+  for(const {slot,index} of items){
+    const heading=headingAt(headings,index);
+    if(!heading||typeof heading.after!=='function'){top.push(slot);continue;}
+    (last.get(heading)||heading).after(slot);
+    last.set(heading,slot);
+  }
+  return top;
+}
+// An archived old-model card whose successor is shown in the same document: one line that
+// names the replacement and jumps to its card.
+export function replacedLine(project,dq,newId,{scrollTo}={}){
+  return h('p',{class:'discuss-decision-replaced small muted','data-decision':dq.id,'data-archived':'','data-replaced-by':newId},
+    `${dq.id} archived, replaced by `,
+    h('a',{class:'num m-id',href:route.methodologyRecord(project,newId),onclick:e=>{if(scrollTo&&scrollTo(newId))e.preventDefault?.();}},newId));
+}
+// A methodology record that cites this document, as the document page shows it: a live card
+// for an open Decision, a Decision under review and an open Question (the methodology page's
+// own cards, acting through the same endpoints); one line for a decided Decision or an
+// answered Question.
+export function recordCard(project,rec,act){
+  const r=rec.record;
+  if(rec.kind==='decision'&&rec.status==='open')return openDecision(project,r,act);
+  if(rec.kind==='decision'&&rec.status==='review')return reviewDecision(project,r,act);
+  if(rec.kind==='question'&&rec.status==='open')return h('ul',{class:'m-questions'},questionItem(project,r));
+  const result=rec.kind==='decision'
+    ?(r.chosen?[h('strong',null,mathNodes(r.chosen.label)),r.chosen.text?[' — ',mathNodes(r.chosen.text)]:null]:'—')
+    :mathNodes(r.answer||'');
+  return h('p',{class:'discuss-doc-record-line small',id:rec.id,'data-decision':rec.kind==='decision'?rec.id:null,'data-question':rec.kind==='question'?rec.id:null},
+    idLink(project,rec.id),' ',mathNodes(rec.kind==='decision'?r.title:r.text),' → ',result);
+}
+// Why a record's card is at the top of the document, or null when it is at its section.
+export function placementNote(rec){
+  if(Number.isInteger(rec.index)&&rec.found)return null;
+  if(!rec.anchor)return '来源未指明章节，此记录显示在文档开头。';
+  return rec.found?`${rec.anchor} 位于第一个标题之前，此记录显示在文档开头。`:`${rec.anchor} 未在本文档中找到，此记录显示在文档开头。`;
 }
 
 function setHidden(el, hide) {
@@ -643,10 +680,18 @@ export async function discussionsPage(ctx) {
     await renderTopic(false);
   } else if(ctx.kind==='document') {
     let gen=0;
+    // The record whose card an act was on (the page returns to it after the reload) and
+    // whether the page is on its first load (a link's `section` and `rec` apply then).
+    let focus=null,first=true;
+    const flash=flashBox();
+    const recordAct=actor(ctx,`/projects/${enc(ctx.project)}/methodology`,()=>load(),flash);
     let outlineHidden = Boolean(store.get('discuss.doc.outlineHidden', false));
     async function load() {
       const token=++gen;
-      const d=(await ctx.api(base+'/docs/'+enc(ctx.arg),ctx.params.get('v')?{version:ctx.params.get('v')}:{})).data;
+      const query={};
+      if(ctx.params.get('v'))query.version=ctx.params.get('v');
+      if(ctx.params.get('section'))query.section=ctx.params.get('section');
+      const d=(await ctx.api(base+'/docs/'+enc(ctx.arg),query)).data;
       if(token!==gen)return;
       clear(node);
       const archived=d.versionSeq<d.current_version_seq;
@@ -668,10 +713,12 @@ export async function discussionsPage(ctx) {
           outlineItems.push({id:el.id,text:el.textContent,level:el.tagName==='H3'?3:2,el});
         }
       }
-      // Decisions linked to this document: each card right after the heading its link
-      // names, or at the top of the document (with a note) when the link names no section
-      // or the heading is not found. Cards inside the document are skipped by the
-      // annotator (`data-annotate-skip`). An older server sends no `decisions`.
+      // Decisions and Questions that cite this document: each card right after the heading
+      // its source names (the server resolves the anchor to the heading's position among the
+      // page's headings), or at the top of the document, with a note, when the source names
+      // no section or the version shown does not hold it. Old-model decisions linked to the
+      // document are placed the same way. Cards inside the document are skipped by the
+      // annotator (`data-annotate-skip`). An older server sends no `decisions` or `records`.
       const decisionError=h('p',{class:'discuss-inline-error',role:'alert'});
       const decisionAct=async(path,body,okMsg)=>{
         try{
@@ -684,18 +731,31 @@ export async function discussionsPage(ctx) {
           notify(e.message||String(e),{tone:'bad'});
         }
       };
+      const methodologyAct=(path,body,done)=>{focus=path.split('/')[1]||null;return recordAct(path,body,done);};
       const headings=content.querySelectorAll?[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]:[];
-      const decisionCards=new Map(), topCards=[];
+      const decisionCards=new Map(), recordSlots=new Map(), items=[];
+      const records=Array.isArray(d.records)?d.records:[];
+      const shown=new Set(records.map(r=>r.id));
+      const jump=id=>{const el=document.getElementById?.(id);if(!el)return false;el.scrollIntoView?.({behavior:'smooth',block:'center'});return true;};
       for(const dq of Array.isArray(d.decisions)?d.decisions:[]){
-        const heading=sectionHeading(headings,dq.linkSection);
+        const successor=dq.archived?(dq.successors?.supersedes||[]).map(x=>x.id).find(id=>shown.has(id)):null;
+        const heading=headingAt(headings,dq.sectionIndex);
         const placed=heading&&typeof heading.after==='function';
         const note=placed?null:dq.linkSection?`§${dq.linkSection} 未在本文档中找到，此决定显示在文档开头。`:'链接未指明章节，此决定显示在文档开头。';
-        const card=decisionCard(dq,{act:decisionAct,topic:d.round_id,note,project:ctx.project});
+        const card=successor?replacedLine(ctx.project,dq,successor,{scrollTo:jump}):decisionCard(dq,{act:decisionAct,topic:d.round_id,note,project:ctx.project});
         decisionCards.set(dq.id,card);
-        const slot=h('div',{class:'discuss-doc-decision','data-annotate-skip':'','data-decision-slot':dq.id},card);
-        if(placed)heading.after(slot);else topCards.push(slot);
+        items.push({index:dq.sectionIndex,slot:h('div',{class:'discuss-doc-decision','data-annotate-skip':'','data-decision-slot':dq.id},card)});
       }
-      const topDecisions=topCards.length||decisionCards.size?h('section',{class:'discuss-doc-decisions-top','aria-label':'Decisions'},decisionError,topCards):null;
+      for(const rec of records){
+        const note=placementNote(rec);
+        const card=recordCard(ctx.project,rec,methodologyAct);
+        const slot=h('div',{class:'discuss-doc-decision discuss-doc-record','data-annotate-skip':'','data-decision-slot':rec.id},
+          note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,card);
+        recordSlots.set(rec.id,slot);
+        items.push({index:note?null:rec.index,slot});
+      }
+      const topCards=placeCards(headings,items);
+      const topDecisions=topCards.length||decisionCards.size||records.length?h('section',{class:'discuss-doc-decisions-top','aria-label':'Decisions'},flash.node,decisionError,topCards):null;
       const here=url('discuss-doc',d.doc_id,archived?`?v=${d.versionSeq}`:'');
       const makeOutline=()=>h('ul',{class:'outline'},outlineItems.map(o=>h('li',{'data-level':o.level},h('a',{href:here,'data-target':o.id,onclick:e=>{e.preventDefault();o.el.scrollIntoView({behavior:'smooth',block:'start'});}},o.text))));
       const sideOutline=outlineItems.length?h('nav',{class:'outline-side discuss-outline-side','aria-label':'Contents'},h('h2',null,'目录 Contents'),makeOutline()):h('div',{class:'outline-side discuss-outline-side'});
@@ -754,7 +814,12 @@ export async function discussionsPage(ctx) {
         for(const o of outlineItems)obs.observe(o.el);
       }
       if(ctx.params.get('diff')==='1')toggleDiff();
-      const section=ctx.params.get('section');if(section)setTimeout(()=>outlineItems.find(o=>o.text.startsWith(section))?.el.scrollIntoView(),0);
+      // Where the page lands: the card an act was on, else (on the first load) the record
+      // and the section the link names; the server resolved the section to a heading.
+      const rec=ctx.params.get('rec'),at=d.sectionTarget;
+      const land=focus&&recordSlots.get(focus)||(first&&rec&&recordSlots.get(rec))||(first&&Number.isInteger(at?.index)?headingAt(headings,at.index):null);
+      focus=null;first=false;
+      if(land)setTimeout(()=>{if(token===gen)land.scrollIntoView?.();},0);
       // Attach after the page has mounted so ranges see the rendered document.
       setTimeout(()=>{if(token!==gen||!content.isConnected)return;annotate(content,d,write,load,false,reader,notify);const ann=ctx.params.get('ann');if(ann)node.querySelector('#'+ann)?.scrollIntoView();},0);
       // Followed from the Undecided panel (`?dq=DQ-n`): scroll to the decision and mark it.

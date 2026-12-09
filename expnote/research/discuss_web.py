@@ -22,6 +22,7 @@ from expnote.research.errors import ResearchError
 from expnote.research.registry import open_project
 from expnote.research.render import (
     TopicRenderer,
+    locate_anchor,
     render_discussion,
 )
 from expnote.research.writeback import WriteContext
@@ -695,9 +696,11 @@ class TopicMarkup:
 def linked_decisions(store, doc_id, text):
     """Open and answered decisions whose link names document `doc_id`.
 
-    Each carries `linkSection` (the heading the link names, or None) and
-    `sectionFound` (whether `text` has that heading); the page shows a card at
-    the top of the document when the section is absent or not found.
+    Each carries `linkSection` (the heading the link names, or None),
+    `sectionIndex` (the position of that heading among the headings of `text`,
+    as `render.locate_anchor` finds it, or None) and `sectionFound` (whether
+    `text` has the heading); the page shows a card at the top of the document
+    when the section is absent or not found.
     """
     from expnote.research import discuss_records as records
 
@@ -709,13 +712,81 @@ def linked_decisions(store, doc_id, text):
         if target["docId"] != doc_id:
             continue
         section = target["section"]
+        where = (
+            locate_anchor(text, "\u00a7" + section)
+            if section
+            else {"found": False, "index": None}
+        )
         out.append(
             dict(
                 d,
                 linkSection=section,
-                sectionFound=bool(section)
-                and discussions.section_located(text, section),
+                sectionIndex=where["index"],
+                sectionFound=where["found"],
             )
+        )
+    return out
+
+
+def document_records(store, context, doc_id, seq, text):
+    """The methodology Decisions and Questions that cite document `doc_id`
+    through a live document source, for the version `seq` of it the page shows.
+
+    A source counts when the viewed version is the cited version or a later
+    one. Per record: its card as the methodology page sends it (`record`), the
+    source it is placed by (`ref`, `anchor`, `citedVersion`), `index` (the
+    position of the anchored heading among the headings of the shown text, or
+    None) and `found` (whether the shown text holds the anchor). Open and
+    under-review Decisions and open Questions are live cards; decided
+    Decisions and answered Questions are shown as one line.
+    """
+    from expnote.research import methodology_store as ms
+
+    mc = _views()
+    project = context.entry.id
+    best = {}
+    for row in store.conn.execute(
+        "SELECT * FROM source_refs WHERE kind='document' AND target=? "
+        "AND removed_at IS NULL AND version_seq<=? ORDER BY ref_id",
+        (doc_id, seq),
+    ):
+        # An anchored source places the record; the first of them wins.
+        held = best.get(row["rec_id"])
+        if held is None or (not held["anchor"] and row["anchor"]):
+            best[row["rec_id"]] = row
+    out = []
+    for rec_id in sorted(best):
+        kind = mc._kind(store, rec_id)
+        if kind == "decision":
+            status = ms.decision(store, rec_id)["status"]
+            if status not in ("open", "review", "decided"):
+                continue
+            record = decision_card(store, context, rec_id)
+        elif kind == "question":
+            status = ms.question_row(store, rec_id)["status"]
+            if status not in ("open", "answered"):
+                continue
+            record = question_card(store, rec_id, project)
+        else:
+            continue
+        ref = best[rec_id]
+        where = (
+            locate_anchor(text, ref["anchor"])
+            if ref["anchor"]
+            else {"found": False, "index": None}
+        )
+        out.append(
+            {
+                "kind": kind,
+                "id": rec_id,
+                "status": status,
+                "ref": ref["ref_id"],
+                "anchor": ref["anchor"],
+                "citedVersion": ref["version_seq"],
+                "index": where["index"],
+                "found": where["found"],
+                "record": record,
+            }
         )
     return out
 
@@ -1436,6 +1507,18 @@ def decision_card(store, context, rec_id):
     return view
 
 
+def question_card(store, rec_id, project):
+    """A Question as the methodology page shows it, with the Findings for and
+    against it and its `sources`."""
+    from expnote.research import methodology_store as ms
+
+    mc = _views()
+    view = mc.question_view(store, rec_id)
+    view["findings"] = _findings_on(store, rec_id, project)
+    view["sources"] = [mc.source_view(s, project) for s in ms.sources(store, rec_id)]
+    return view
+
+
 def _findings_on(store, rec_id, project):
     from expnote.research import methodology_store as ms
 
@@ -1765,14 +1848,12 @@ def methodology_payload(store, context):
             groups.items(), key=lambda g: (g[0] is None, g[0] or "")
         )
     ]
-    questions = []
-    for rec_id in _ids(
-        store, "SELECT rec_id FROM questions WHERE status='open' ORDER BY rec_id"
-    ):
-        view = mc.question_view(store, rec_id)
-        view["findings"] = _findings_on(store, rec_id, project)
-        view["sources"] = sources(rec_id)
-        questions.append(view)
+    questions = [
+        question_card(store, rec_id, project)
+        for rec_id in _ids(
+            store, "SELECT rec_id FROM questions WHERE status='open' ORDER BY rec_id"
+        )
+    ]
     risks = [
         risk_item(store, rec_id, project)
         for rec_id in _ids(
@@ -2730,7 +2811,12 @@ def router_for(service):
 
     @router.get("/docs/{doc_id}")
     @_guarded("discussion document")
-    def document(project_id: str, doc_id: str, version: int | None = None):
+    def document(
+        project_id: str,
+        doc_id: str,
+        version: int | None = None,
+        section: str | None = None,
+    ):
         discussions.prepare_store(open_project(project_id))
         with AnnotationStore.open(project_id) as store:
             doc = store.get("discussion_docs", doc_id)
@@ -2804,6 +2890,22 @@ def router_for(service):
                 archive.mark(d, d["id"]) for d in linked_decisions(store, doc_id, text)
             ]
             published_batches = batch_views(store, [doc_id], seq)
+            records = document_records(
+                store, open_project(project_id), doc_id, seq, text
+            )
+            where = None
+            if section:
+                # `?section=` names a heading (a bare title or number) or an
+                # anchor as a source gives it ('§...' or a quoted phrase).
+                anchor = (
+                    section
+                    if section.startswith(("\u00a7", '"'))
+                    else "\u00a7" + section
+                )
+                where = {
+                    "anchor": section,
+                    **locate_anchor(text, anchor),
+                }
             with service.view(project_id) as view:
                 rendered = render_discussion(text, view, store)
                 markup = TopicMarkup(view)
@@ -2843,6 +2945,11 @@ def router_for(service):
                     # Decisions whose link names this document: shown and
                     # answered at the section the link names.
                     "decisions": linked,
+                    # Methodology Decisions and Questions that cite this
+                    # document, each with the heading it is placed at.
+                    "records": records,
+                    # Where `?section=` points in the shown version, or None.
+                    "sectionTarget": where,
                 },
             )
 

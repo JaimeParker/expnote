@@ -104,6 +104,27 @@ ApplyOption = Annotated[
     ),
 ]
 ManyOption = list[str] | None
+DocOption = Annotated[
+    str | None,
+    typer.Option(
+        "--doc", help="Cite this document (DOC-n) as a source, so the page shows the "
+        "record in it."
+    ),
+]
+SectionOption = Annotated[
+    str | None,
+    typer.Option(
+        "--section",
+        help="The section of --doc: '§<heading number or title>' or '\"<words>\"' "
+        "(an anchor the version does not hold is refused).",
+    ),
+]
+DocVersionOption = Annotated[
+    int | None,
+    typer.Option(
+        "--doc-version", help="The version of --doc cited (default: current)."
+    ),
+]
 QuoteOption = Annotated[
     str | None,
     typer.Option(
@@ -475,7 +496,14 @@ def source_url(ref, project):
     """The link the page opens for a source reference (3.8)."""
     kind, target, p = ref["kind"], ref["target"], _q(project)
     if kind == "document":
-        return f"#/p/{p}/methodology/doc/{_q(target)}?v={ref['version_seq']}"
+        # The document at the cited version, scrolled to the anchored section
+        # and to the record's card when the page shows it there.
+        query = f"?v={ref['version_seq']}"
+        if ref.get("anchor"):
+            query += f"&section={_q(ref['anchor'])}"
+            if ref.get("rec_id"):
+                query += f"&rec={_q(ref['rec_id'])}"
+        return f"#/p/{p}/methodology/doc/{_q(target)}{query}"
     if kind == "markdown":
         return f"/api/research/projects/{p}/methodology/sources/{ref['ref_id']}/view"
     if kind == "zotero":
@@ -1377,21 +1405,51 @@ def trace(
 
 
 def _anchor_found(text, anchor):
-    """Whether a document version holds the anchor: '§<heading number or
-    title>' matches a heading, '"<words>"' (or any other text) the body."""
-    norm = " ".join(text.split()).casefold()
-    if anchor.startswith("§"):
-        key = " ".join(anchor[1:].split()).casefold()
-        for line in text.splitlines():
-            if line.lstrip().startswith("#"):
-                heading = " ".join(line.lstrip().lstrip("#").split()).casefold()
-                if heading == key or heading.startswith(key + " ") or key in heading:
-                    return True
-        return False
-    key = anchor.strip()
-    if len(key) >= 2 and key[0] == key[-1] == '"':
-        key = key[1:-1]
-    return " ".join(key.split()).casefold() in norm
+    """Whether a document version holds the anchor (`render.locate_anchor`)."""
+    from expnote.research.render import locate_anchor
+
+    return locate_anchor(text, anchor)["found"]
+
+
+def attach_document(store, context, rec_id, *, by, doc, section=None, version=None):
+    """Cite document `doc` (at `version`, default its current one) on a record,
+    with the section anchor `section`: the same source `source add` makes. An
+    anchor the cited version does not hold is refused (SOURCE_ANCHOR_MISSING).
+    Does nothing when `doc` is None; `section` and `version` need `doc`."""
+    if doc is None:
+        if section is not None or version is not None:
+            raise _usage("--section and --doc-version need --doc")
+        return None
+    if version is None:
+        row = store.conn.execute(
+            "SELECT current_version_seq FROM discussion_docs WHERE doc_id=?", (doc,)
+        ).fetchone()
+        if row is None:
+            raise ResearchError(
+                "SOURCE_MISSING", f"the document {doc} does not exist", exit_code=3
+            )
+        version = row[0]
+    anchor = (section or "").strip()
+    with ms.write(store):
+        ref = ms.add_source(
+            store,
+            rec_id,
+            by=by,
+            kind="document",
+            target=doc,
+            version_seq=version,
+            anchor=anchor,
+        )
+        if anchor:
+            text = _version_text(store, context, ref["content_sha256"])
+            if text is not None and not _anchor_found(text, anchor):
+                raise _usage(
+                    f"the anchor {anchor} is not found in {doc} v{version}",
+                    "name a heading (--section '§<number or title>') or words of the "
+                    "text (--section '\"<words>\"') that the version holds",
+                    code="SOURCE_ANCHOR_MISSING",
+                )
+    return ref
 
 
 def _version_text(store, context, sha):
@@ -1817,6 +1875,9 @@ def decision_new(
         help="A Decision, Question or archived record it replaces once decided "
         "(repeat).",
     ),
+    doc: DocOption = None,
+    section: SectionOption = None,
+    doc_version: DocVersionOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -1847,6 +1908,9 @@ def decision_new(
             raised_in=([topic] if topic else []) + _many(raised_in),
             depends_on=_many(depends_on),
             supersedes=_many(supersedes),
+        )
+        attach_document(
+            store, context, rec_id, by=by, doc=doc, section=section, version=doc_version
         )
         return {"decision": decision_view(store, rec_id)}
 
@@ -2036,6 +2100,9 @@ def question_new(
     raised_in: ManyOption = typer.Option(  # noqa: B008
         None, "--raised-in", help="Topic, document, annotation or finding (repeat)."
     ),
+    doc: DocOption = None,
+    section: SectionOption = None,
+    doc_version: DocVersionOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -2045,6 +2112,9 @@ def question_new(
 
     def action(store, context, by):
         rec_id = ms.new_question(store, text=text, by=by, raised_in=_many(raised_in))
+        attach_document(
+            store, context, rec_id, by=by, doc=doc, section=section, version=doc_version
+        )
         return {"question": question_view(store, rec_id)}
 
     _write_cmd("question new", as_json, project, apply, agent, action)

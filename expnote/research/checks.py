@@ -1268,6 +1268,69 @@ def _check_deviations(
 # ---- driver --------------------------------------------------------------------------
 
 
+def _document_section_warnings(conn):
+    """METHOD.DECISION_DOC_NO_SECTION: an open or under-review Decision, or an
+    open Question, tied to a document whose section the page cannot find: a
+    document source without an anchor, a `raised-in` link to a document with
+    no anchored source on it, or an anchor the document's current version does
+    not hold. A record with no relation to a document raises nothing."""
+    from expnote.research.render import locate_anchor
+
+    texts = {}
+
+    def current_text(doc_id):
+        if doc_id not in texts:
+            row = conn.execute(
+                "SELECT t.body FROM discussion_docs d JOIN doc_texts t "
+                "ON t.sha256=d.current_sha256 WHERE d.doc_id=?",
+                (doc_id,),
+            ).fetchone()
+            texts[doc_id] = (
+                None if row is None else bytes(row[0]).decode("utf-8", "replace")
+            )
+        return texts[doc_id]
+
+    records = conn.execute(
+        "SELECT rec_id FROM method_decisions WHERE status IN ('open','review') "
+        "UNION SELECT rec_id FROM questions WHERE status='open' ORDER BY rec_id"
+    ).fetchall()
+    for (rec_id,) in records:
+        sources = conn.execute(
+            "SELECT target, anchor FROM source_refs WHERE rec_id=? AND kind='document' "
+            "AND removed_at IS NULL ORDER BY ref_id",
+            (rec_id,),
+        ).fetchall()
+        raised = [
+            r[0]
+            for r in conn.execute(
+                "SELECT l.dst FROM links l JOIN discussion_docs d ON d.doc_id=l.dst "
+                "WHERE l.src=? AND l.rel='raised-in' AND l.removed_at IS NULL "
+                "ORDER BY l.link_id",
+                (rec_id,),
+            )
+        ]
+        problems = []
+        for doc_id, anchor in sources:
+            if not anchor:
+                problems.append(f"its source {doc_id} names no section")
+                continue
+            text = current_text(doc_id)
+            if text is not None and not locate_anchor(text, anchor)["found"]:
+                problems.append(
+                    f"its anchor {anchor} is not found in the current {doc_id}"
+                )
+        for doc_id in raised:
+            if not any(t == doc_id and a for t, a in sources):
+                problems.append(
+                    f"raised in {doc_id} with no document source naming a section"
+                )
+        if problems:
+            yield (
+                "WARN", "METHOD.DECISION_DOC_NO_SECTION", rec_id,
+                "; ".join(problems) + " (the document page cannot place it)",
+            )
+
+
 def methodology_warnings(conn, now):
     """Warnings shared by the project and methodology check commands."""
     from expnote.research.methodology_plan import ORPHAN_QUERY
@@ -1283,6 +1346,8 @@ def methodology_warnings(conn, now):
             "WARN", "METHOD.DECISION_NO_FINDING", rec_id,
             "a Decision the user decided has no supporting Finding",
         )
+
+    yield from _document_section_warnings(conn)
 
     stale_question = (now - timedelta(days=QUESTION_STALE_DAYS)).isoformat()
     for (rec_id,) in conn.execute(

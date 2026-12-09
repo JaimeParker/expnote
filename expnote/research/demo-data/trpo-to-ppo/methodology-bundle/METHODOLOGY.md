@@ -97,6 +97,7 @@ No Decision here.
 
 - **Status:** open
 - **Question:** Does an epsilon sweep or the KL-penalty variant keep the clipped objective inside the trust region with less tuning?
+- **Sources:** document DOC-0003 v1 anchor §2 PPO-clip “TRPO and PPO-clip: literature notes”
 - **Links:** raised-in → DOC-0003, raised-in → 20260119_clip-vs-kl
 
 ## Risks
