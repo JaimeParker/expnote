@@ -11,6 +11,7 @@ import hashlib
 import re
 import stat
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
@@ -124,6 +125,7 @@ class CheckResult:
     findings: list[Finding]
     stats: dict
     scope: dict
+    discuss_health: list | None = None
 
 
 # ---- note helpers -------------------------------------------------------------
@@ -1100,18 +1102,44 @@ def _check_uniqueness(snap: VaultSnapshot, sink: FindingSink, stats: dict) -> No
         else None
     )
     vault_root = snap.vault_root.resolve() if managed_root is not None else None
-    for key, paths in sorted(snap.attach_index.items()):
-        if len(paths) > 1 and not _identical_shared_image(
-            snap, paths, managed_root=managed_root, vault_root=vault_root
-        ):
-            groups += 1
-            sink.add(
-                "FAIL",
-                "NAME.DUPLICATE_ATTACHMENT",
-                key,
-                "attachment file name (case-insensitive) is duplicated: "
-                + "; ".join(sorted(paths)),
+    dup_groups = [
+        (key, paths)
+        for key, paths in sorted(snap.attach_index.items())
+        if len(paths) > 1
+    ]
+    if len(dup_groups) >= 16:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            identical = list(
+                pool.map(
+                    lambda item: _identical_shared_image(
+                        snap, item[1], managed_root=managed_root, vault_root=vault_root
+                    ),
+                    dup_groups,
+                )
             )
+        for (key, paths), is_identical in zip(dup_groups, identical, strict=True):
+            if not is_identical:
+                groups += 1
+                sink.add(
+                    "FAIL",
+                    "NAME.DUPLICATE_ATTACHMENT",
+                    key,
+                    "attachment file name (case-insensitive) is duplicated: "
+                    + "; ".join(sorted(paths)),
+                )
+    else:
+        for key, paths in dup_groups:
+            if not _identical_shared_image(
+                snap, paths, managed_root=managed_root, vault_root=vault_root
+            ):
+                groups += 1
+                sink.add(
+                    "FAIL",
+                    "NAME.DUPLICATE_ATTACHMENT",
+                    key,
+                    "attachment file name (case-insensitive) is duplicated: "
+                    + "; ".join(sorted(paths)),
+                )
     for paths in [*snap.md_index.values(), *snap.attach_index.values()]:
         for path in paths:
             bad = reserved_name_chars(PurePosixPath(path).name)
@@ -1439,18 +1467,28 @@ def methodology_warnings(conn, now):
         )
 
 
-def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
+def run_checks(
+    snap: VaultSnapshot,
+    plan_id: str | None = None,
+    *,
+    health_findings=None,
+) -> CheckResult:
     profile = snap.profile
     sink = FindingSink()
     stats: dict = {}
     from expnote.research.annotation_store import store_path
 
-    if store_path(snap.profile.project_id).is_file():
+    if health_findings is not None:
+        health_used = health_findings
+    elif store_path(snap.profile.project_id).is_file():
         from expnote.research.discussions import health
         from expnote.research.registry import open_project
 
-        for code, where, message in health(open_project(snap.profile.project_id)):
-            sink.add("WARN", code, where, message)
+        health_used = health(open_project(snap.profile.project_id))
+    else:
+        health_used = []
+    for code, where, message in health_used:
+        sink.add("WARN", code, where, message)
     from expnote.research.methodology_plan import (
         plan_findings,
         read_plan_store,
@@ -1570,6 +1608,7 @@ def run_checks(snap: VaultSnapshot, plan_id: str | None = None) -> CheckResult:
         items,
         stats,
         {"plan": plan_id, "notes": len(scope), "projectNotes": len(snap.notes)},
+        discuss_health=list(health_used),
     )
 
 

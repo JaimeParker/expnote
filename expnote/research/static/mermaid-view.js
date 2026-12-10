@@ -164,6 +164,10 @@ export function renderMermaidPanel({
   onCopyMermaid,
   onToast,
   loadMermaid = loadVendoredMermaid,
+  // Defer loading/rendering until the panel is actually visible (e.g. opened out
+  // of a closed <details>): an IntersectionObserver, the details' open state as
+  // seen by the mutation observer below, or an explicit root.startRendering().
+  lazy = false,
 } = {}) {
   const rows = Array.isArray(diagrams) ? diagrams : [];
   const mem = state || {};
@@ -212,6 +216,9 @@ export function renderMermaidPanel({
   let pan = null;
   let fullscreenButton;
   let unsubscribeLang = null;
+  let started = !lazy;
+  let destroyed = false;
+  let visibilityObserver = null;
 
   function viewportSize() {
     const rect = canvas.getBoundingClientRect?.();
@@ -295,10 +302,25 @@ export function renderMermaidPanel({
   root.setFullscreen = setFullscreen;
   root.isFullscreen = () => fullscreen;
   root.destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    renderId++;
     unsubscribeLang?.();
+    unsubscribeLang = null;
     observer?.disconnect();
     disconnectObserver?.disconnect();
+    visibilityObserver?.disconnect();
+    visibilityObserver = null;
   };
+  // Start the deferred first render (a no-op once started or destroyed).
+  root.startRendering = () => {
+    if (destroyed || started) return;
+    started = true;
+    visibilityObserver?.disconnect();
+    visibilityObserver = null;
+    renderDiagram();
+  };
+  root.renderNow = root.startRendering;
 
   function ensureShadow() {
     if (!shadow) {
@@ -340,6 +362,7 @@ export function renderMermaidPanel({
   }
 
   async function renderDiagram() {
+    if (destroyed) return;
     const thisRender = ++renderId;
     current = rows.find((row) => row.diagram_id === selectedId);
     mem.selectedId = selectedId;
@@ -358,7 +381,7 @@ export function renderMermaidPanel({
     if (!current) return;
     try {
       mermaid = mermaid || await loadMermaid();
-      if (thisRender !== renderId) return;
+      if (thisRender !== renderId || destroyed) return;
       mermaid.initialize({
         startOnLoad:false,
         securityLevel:'strict',
@@ -373,13 +396,14 @@ export function renderMermaidPanel({
         `expnote-mermaid-${++renderSequence}`,
         sourceWithoutUnsafeConfig(selectedSource()),
       );
-      if (thisRender !== renderId) return;
+      if (thisRender !== renderId || destroyed) return;
       const cleaned = cleanSvg(result.svg);
       natural = cleaned.natural.w > 0 && cleaned.natural.h > 0
         ? cleaned.natural
         : {x:0, y:0, w:640, h:360};
       mountSvg(cleaned.svg, cleaned.styles);
     } catch (error) {
+      if (destroyed) return;
       activeSvg = null;
       ensureShadow().replaceChildren();
       status.textContent = t('disc.mermaid.unable',{error:error.message || error});
@@ -502,6 +526,13 @@ export function renderMermaidPanel({
       const previousSummary = root.querySelector?.('.mermaid-summary');
       previousSummary?.remove();
       if (next?.summary) toolbar.append(h('p', {class:'mermaid-summary muted small'}, next.summary));
+      if (!started && !destroyed) {
+        // Still deferred: only the pending selection/source change, nothing renders.
+        current = next;
+        mem.selectedId = selectedId;
+        sourceCode.textContent = selectedSource();
+        return;
+      }
       renderDiagram();
     });
   }
@@ -518,9 +549,30 @@ export function renderMermaidPanel({
   }
   if (typeof MutationObserver === 'function' && document.body) {
     disconnectObserver = new MutationObserver(() => {
-      if (!root.isConnected) root.destroy();
+      if (!root.isConnected) { root.destroy(); return; }
+      if (!started && !destroyed) maybeStartWhenOpen();
     });
-    disconnectObserver.observe(document.body, {childList:true, subtree:true});
+    disconnectObserver.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['open']});
+  }
+  // A lazy panel inside a closed <details> must not load Mermaid until the fold
+  // opens: start on intersection, on the details opening, or explicitly.
+  function maybeStartWhenOpen() {
+    let details = null;
+    try { details = root.closest?.('details'); } catch { details = null; }
+    if (!details || details.open || details.hasAttribute?.('open')) root.startRendering();
+  }
+  if (lazy && !destroyed) {
+    sourceCode.textContent = selectedSource();
+    if (typeof IntersectionObserver === 'function') {
+      try {
+        visibilityObserver = new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) root.startRendering();
+        });
+        visibilityObserver.observe(root);
+      } catch { visibilityObserver = null; }
+    }
+    if (!visibilityObserver && !disconnectObserver) root.startRendering();
+    else if (root.isConnected) maybeStartWhenOpen();
   }
   setClass(root, 'is-fullscreen', fullscreen);
   setSourcePanel(Boolean(mem.sourceOpen));
@@ -528,6 +580,6 @@ export function renderMermaidPanel({
   unsubscribeLang = onLangChange(() => {
     if (fullscreenButton) fullscreenButton.textContent = t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen');
   });
-  renderDiagram();
+  if (started) renderDiagram();
   return root;
 }

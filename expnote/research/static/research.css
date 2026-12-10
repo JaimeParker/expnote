@@ -1029,7 +1029,7 @@ a.hit-title:hover { color: var(--accent); }
   .discussion-reader { grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem); align-items: start; }
   .discussion-reader > .discuss-outline-side { display: none; }
   .discussion-reader > .discussion-main { grid-column: 1; }
-  .discussion-reader > .annotation-panel { grid-column: 2; float: none; width: auto; top: calc(var(--bar-h) + 1rem); bottom: auto; }
+  .discussion-reader > .annotation-panel { grid-column: 2; float: none; width: auto; position: sticky; bottom: auto; top: calc(var(--bar-h) + 1rem); max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; overflow-x: hidden; }
 }
 @media (min-width: 1180px) {
   .discussion-reader { grid-template-columns: 210px minmax(0, 1fr) minmax(17rem, 23rem); }
@@ -1111,7 +1111,7 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-questions > li { padding: 10px 6px; border-block-end: 1px solid var(--rule); }
 .discuss-questions > li:last-child { border: 0; }
 .discuss-questions > li::marker { color: var(--accent); font-weight: 700; }
-.discuss-questions > li > blockquote, .annotation-card blockquote:not(.discuss-md blockquote), .annotation-quote-preview { margin: 8px 0; padding: 6px 12px; border-inline-start: 3px solid var(--accent); background: var(--tint); color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; border-radius: 0 var(--r-sm) var(--r-sm) 0; font-size: .92em; }
+.discuss-questions > li > blockquote, .annotation-quote-preview { margin: 8px 0; padding: 6px 12px; border-inline-start: 3px solid var(--accent); background: var(--tint); color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; border-radius: 0 var(--r-sm) var(--r-sm) 0; font-size: .92em; }
 .discussion-verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
 .discussion-verbatim .math :is(.katex, .katex-display) { white-space: normal; overflow-wrap: normal; }
 .btn .math :is(.katex, .katex-display) { white-space: normal; color: inherit; line-height: 1.2; }

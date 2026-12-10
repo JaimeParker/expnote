@@ -4,7 +4,7 @@ import { LANGUAGES, applyDom, bind, getLang, init, onLangChange, setLang, t, wit
 // expnote research GUI: shell, hash router and API client. Pages live in pages.js.
 import { baseOf, nav, parseHash, redirectHash } from "/research/nav.js";
 import { PAGES } from "/research/pages.js";
-import { RequestTimeout, fetchJson } from "/research/request.js";
+import { RequestTimeout, fetchJsonCached, invalidateProject as invalidateNavProject, prefetchNavJson } from "/research/request.js";
 import { createRevisitRefresh, hasWorkInProgress } from "/research/revisit.js";
 import { clear, errorBox, h, icon, route, setLaneOrder, skeleton } from "/research/ui.js";
 
@@ -22,9 +22,10 @@ export class ApiError extends Error {
 }
 
 async function request(url, options = {}) {
+  const { cacheMode, ...fetchOptions } = options;
   let response, body;
   try {
-    ({ response, body } = await fetchJson(url, { ...options, headers: { Accept: "application/json", ...(options.headers || {}) } }));
+    ({ response, body } = await fetchJsonCached(url, { ...fetchOptions, ...(cacheMode ? { cacheMode } : {}), headers: { Accept: "application/json", ...(fetchOptions.headers || {}) } }));
   } catch (cause) {
     if (cause instanceof RequestTimeout) throw new ApiError({ code: cause.code, message: cause.message, remediation: cause.remediation, details: cause.seconds !== undefined ? { seconds: cause.seconds } : {}, retryable: true }, 0);
     if (cause?.name === "AbortError") throw cause;
@@ -35,12 +36,16 @@ async function request(url, options = {}) {
   return body;
 }
 
-export async function api(path, params = {}, options = {}) {
+function apiUrl(path, params = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== null && value !== undefined && value !== "") query.set(key, String(value));
   }
-  return request(`${API}${path}${query.toString() ? `?${query}` : ""}`, options);
+  return `${API}${path}${query.toString() ? `?${query}` : ""}`;
+}
+
+export async function api(path, params = {}, options = {}) {
+  return request(apiUrl(path, params), options);
 }
 
 // The per-process write token is templated into the page as a <meta>; read it when a write happens.
@@ -58,6 +63,47 @@ export async function post(path, body) {
   });
 }
 
+function projectOfPath(path) {
+  const match = /^\/projects\/([^/]+)(?:\/|$)/.exec(String(path || ""));
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+}
+
+// Drop a project's cached navigation responses (and the project index), fence any
+// in-flight response that started before this call, and forget its lane plan order so
+// the next navigation refetches both. Other projects are untouched. A cross-tab
+// broadcast lets open tabs drop the same entries without repainting their views.
+export function invalidateProject(project) {
+  invalidateNavProject(project);
+  if (project === null || project === undefined) {
+    laneEpochs.clear();
+    laneLoaded.clear();
+    laneLoading.clear();
+    return;
+  }
+  const key = String(project);
+  laneEpochs.set(key, (laneEpochs.get(key) || 0) + 1);
+  laneLoaded.delete(key);
+  laneLoading.delete(key);
+}
+
+// Write, then invalidate the owning project's cache scope. `project` defaults to the
+// project named by `path`, then to the currently routed project (the route ctx binds
+// its own project before calling this). Pages that write through ctx.post directly are
+// fenced too: fetchJson bumps the scope generation on every successful write. The
+// callback form `mutate(() => post(...))` is accepted for callers that already hold a
+// write function.
+export async function mutate(path, body, { project } = {}) {
+  const result = typeof path === "function" ? await path() : await post(path, body);
+  invalidateProject(project || projectOfPath(path) || state.project);
+  return result;
+}
+
+// Warm the navigation cache for a likely next route without rendering anything.
+async function prefetchPath(path, params = {}) {
+  return prefetchNavJson(apiUrl(path, params), { headers: { Accept: "application/json" } });
+}
+
 export const state = { projects: [], features: {}, project: null };
 
 const main = document.getElementById("main");
@@ -66,6 +112,10 @@ const switchBox = document.getElementById("projectSwitch");
 const searchInput = document.getElementById("searchInput");
 let navigation = 0;
 let activeAbort = null;
+// Set by the popstate listener when a back/forward traversal is about to fire its
+// hashchange; consumed by the next show() so history restores may serve the navigation
+// cache while forward (link) navigations always fetch the server's current answer.
+let historyNav = false;
 
 // Language: presentation-only. Switching updates mounted nodes in place via
 // bindings/data-i18n; drafts, dialogs, selection and scroll are untouched.
@@ -163,17 +213,22 @@ nav.refresh = refreshPage;
 
 const laneLoaded = new Set();
 const laneLoading = new Map();
+const laneEpochs = new Map();
 const NO_LANE_KINDS = new Set(["home", "methodology", "m"]);
 
 // Plan colours follow the plan list order, so fetch lightweight plan IDs once per project.
+// The epoch fences a load that was in flight when invalidateProject ran: its (possibly
+// pre-mutation) order is neither applied nor remembered.
 function ensureLanes(project) {
   if (!project || laneLoaded.has(project)) return Promise.resolve();
   if (laneLoading.has(project)) return laneLoading.get(project);
+  const epoch = laneEpochs.get(project) || 0;
   const pending = api(`/projects/${encodeURIComponent(project)}/plans`, {
     include_archived: "true",
     ids_only: "true",
   })
     .then((body) => {
+      if ((laneEpochs.get(project) || 0) !== epoch) return;
       setLaneOrder(body.data.plans.map((p) => p.id));
       laneLoaded.add(project);
     })
@@ -181,13 +236,15 @@ function ensureLanes(project) {
       /* colours fall back to a hash of the plan id */
     })
     .finally(() => {
-      laneLoading.delete(project);
+      if (laneLoading.get(project) === pending) laneLoading.delete(project);
     });
   laneLoading.set(project, pending);
   return pending;
 }
 
 async function show({ silent = false } = {}) {
+  const fromHistory = historyNav;
+  historyNav = false;
   // `#section` inside a rendered note is an in-page anchor, not a route.
   let hash = window.location.hash;
   if (hash && !hash.startsWith("#/")) {
@@ -215,7 +272,7 @@ async function show({ silent = false } = {}) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   if (!silent) activeAbort = controller;
   const pageApi = controller
-    ? (path, params = {}, options = {}) => api(path, params, { signal: controller.signal, ...options })
+    ? (path, params = {}, options = {}) => api(path, params, { signal: controller.signal, ...(silent ? { cacheMode: "bypass" } : fromHistory ? {} : { cacheMode: "miss" }), ...options })
     : api;
   const match = resolveRoute(parsed);
   state.project = match && match.ctx.project ? match.ctx.project : state.project;
@@ -230,10 +287,20 @@ async function show({ silent = false } = {}) {
   if (!silent) clear(main).append(skeleton(6));
   main.setAttribute("aria-busy", "true");
   try {
-    if (match.ctx.project && !NO_LANE_KINDS.has(match.kind)) {
-      await ensureLanes(match.ctx.project);
-    }
-    const view = await match.page({ ...match.ctx, state, api: pageApi, post });
+    // Lane colours are started now and awaited by lane-aware pages alongside their own
+    // data (see ctx.lanesReady), never before it: the two fetches run in parallel and
+    // the page still paints with the fetched plan order.
+    const lanesReady = match.ctx.project && !NO_LANE_KINDS.has(match.kind) ? ensureLanes(match.ctx.project) : null;
+    const view = await match.page({
+      ...match.ctx,
+      state,
+      api: pageApi,
+      post,
+      invalidateProject: (project = match.ctx.project) => invalidateProject(project),
+      mutate: (path, body, options = {}) => mutate(path, body, { project: match.ctx.project, ...options }),
+      prefetch: (path, params = {}) => prefetchPath(path, params),
+      ...(lanesReady ? { lanesReady } : {}),
+    });
     if (token !== navigation) return;
     clear(main).append(view.node);
     nav.view = view;
@@ -431,9 +498,19 @@ async function start() {
   });
   wireKeys(settings, wireImageViewer(main));
   // A tab left open goes stale; refresh it on return unless the user has work in progress.
-  document.addEventListener("visibilitychange", createRevisitRefresh({ doc: document, scope: main, refresh: refreshPage }));
+  // The revisit first drops the routed project's cached responses, so external edits made
+  // while the tab was hidden are never served stale (the silent refresh also bypasses).
+  document.addEventListener("visibilitychange", createRevisitRefresh({
+    doc: document, scope: main, refresh: refreshPage,
+    invalidate: () => { if (state.project) invalidateProject(state.project); },
+  }));
   try {
-    const [body] = await Promise.all([api("/projects"), settings.load()]);
+    // The route no longer waits for the layout document: appearance.load() applies the
+    // saved theme/fonts/home-layout through onApply when it lands (the overview's
+    // setHomeLayout reparents its panels in place, preserving drafts), and the Settings
+    // button stays disabled until then, so no draft can start from the defaults.
+    settings.load().catch(() => {});
+    const body = await api("/projects");
     state.projects = body.data.projects;
     state.features = body.data.features || {};
     const runs = document.getElementById("runsLink");
@@ -445,6 +522,7 @@ async function start() {
     clear(main).append(errorBox(error, () => window.location.reload()));
     return;
   }
+  window.addEventListener("popstate", () => { historyNav = true; });
   window.addEventListener("hashchange", () => {
     show();
     settings.projectChanged();

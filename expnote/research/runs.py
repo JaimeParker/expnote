@@ -18,6 +18,55 @@ from expnote.workspace import resolve_workspace
 CHUNK = 400
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _sqlite_stamp(path: Path) -> tuple:
+    db_stat = _file_stamp(path)
+    db_change = b""
+    if db_stat is not None and db_stat[1] >= 28:
+        try:
+            with path.open("rb") as fh:
+                fh.seek(24)
+                db_change = fh.read(4)
+        except OSError:
+            pass
+    wal = Path(f"{path}-wal")
+    wal_stat = _file_stamp(wal)
+    wal_head = b""
+    if wal_stat is not None and wal_stat[1] >= 24:
+        try:
+            with wal.open("rb") as fh:
+                wal_head = fh.read(24)
+        except OSError:
+            pass
+    return (db_stat, db_change, wal_stat, wal_head)
+
+
+def workspace_stamp(names: Iterable[str]) -> tuple:
+    """Per-workspace stamp for cache keys: DB/WAL stats plus SQLite change
+    counters. An unresolved or missing workspace gets a None marker, so
+    becoming available (or unavailable) busts any key built from it."""
+    out = []
+    for name in names:
+        try:
+            context = resolve_workspace(workspace=name)
+        except Exception:  # noqa: BLE001 - unresolved is a stamp value, not an error
+            out.append((name, None))
+            continue
+        db_path = context.workspace_dir / "expnote.sqlite"
+        if not db_path.is_file():
+            out.append((name, None))
+            continue
+        out.append((name, _sqlite_stamp(db_path)))
+    return tuple(out)
+
+
 def open_workspace(name: str) -> tuple[sqlite3.Connection, Path]:
     """Read-only connection to a workspace DB; raises sqlite3.Error / OSError."""
     try:

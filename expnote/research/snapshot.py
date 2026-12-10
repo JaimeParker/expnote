@@ -56,10 +56,17 @@ class VaultSnapshot:
     managed_images_dir: Path | None = None
     attachment_paths: dict[str, Path] = dataclasses.field(default_factory=dict)
     _by_cstem: dict[str, Note] = dataclasses.field(default_factory=dict)
+    _rel_by_last: dict[str, list[str]] = dataclasses.field(
+        default_factory=dict, init=False
+    )
 
     def __post_init__(self):
         for note in self.registry:
             self._by_cstem.setdefault(note.cstem, note)
+        for rel in self.rel_noext:
+            self._rel_by_last.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+        for rel in self.rel_attach:
+            self._rel_by_last.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
 
     # ---- name resolution ----
     def resolve(self, target: str) -> list[str]:
@@ -67,8 +74,12 @@ class VaultSnapshot:
             return ["<self>"]
         key = fold(target)
         if "/" in key:
-            hits = [p for p in self.rel_noext if p == key or p.endswith("/" + key)]
-            hits += [p for p in self.rel_attach if p == key or p.endswith("/" + key)]
+            last = key.rsplit("/", 1)[-1]
+            hits = [
+                p
+                for p in self._rel_by_last.get(last, ())
+                if p == key or p.endswith("/" + key)
+            ]
             return sorted(hits)
         if is_attachment_name(key, self.profile.attachment_exts):
             return self.attach_index.get(key, [])

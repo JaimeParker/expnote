@@ -158,6 +158,7 @@ def run_doctor(
     refresh: bool = True,
     now: datetime | None = None,
     check_freshness: bool = True,
+    health_findings=None,
 ) -> tuple[list[Check], dict]:
     """(checks, meta). Unreachable vaults are a failed check, not an exception."""
     entry = select_entry(load_registry(), project_id)
@@ -189,8 +190,10 @@ def run_doctor(
     if index_check:
         checks += _hygiene_checks(context, now or datetime.now().astimezone())
     checks += _todo_store_checks(context)
-    from expnote.research.discussions import health
+    if health_findings is None:
+        from expnote.research.discussions import health
 
+        health_findings = health(context)
     checks += [
         Check(
             code,
@@ -200,7 +203,7 @@ def run_doctor(
             if code == "DISCUSS_TOPIC_EXPORT_LEFTOVER"
             else None,
         )
-        for code, where, message in health(context)
+        for code, where, message in health_findings
     ]
     checks += _decision_store_checks(context)
     return checks, meta

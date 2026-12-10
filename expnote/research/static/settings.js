@@ -105,8 +105,15 @@ export function wireSettings({ api, post, onApply, currentProject }) {
       if (isOpen() && project !== currentProject()) close();
     },
     async load() {
-      await appearance.load();
-      toggle.removeAttribute("disabled");
+      // The Settings button stays disabled until the saved appearance has been applied,
+      // so starting a draft from the defaults can never clobber the saved settings. The
+      // route does not wait for this (see start() in research.js); enabling the button
+      // in `finally` keeps that true even if the load itself fails unexpectedly.
+      try {
+        await appearance.load();
+      } finally {
+        toggle.removeAttribute("disabled");
+      }
     },
   };
 }

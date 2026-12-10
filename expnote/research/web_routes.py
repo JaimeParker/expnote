@@ -10,6 +10,7 @@ actor `gui`. Responses carry the research CSP.
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import hashlib
 import json
@@ -20,7 +21,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
+from email.utils import formatdate, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -43,7 +45,6 @@ from expnote.research.bundle import (
     fit_sections,
     parse_sections,
 )
-from expnote.research.checks import run_checks
 from expnote.research.cli import _parse_levels, check_data
 from expnote.research.decision_store import RESEARCH, SCOPES, read_store
 from expnote.research.doctor import doctor_data, run_doctor
@@ -232,6 +233,35 @@ class _CachedProject:
     checks: dict[str | None, Any] = field(default_factory=dict)
     html_lock: threading.Lock = field(default_factory=threading.Lock)
     topic_html: dict[tuple[str, bool, str], str] = field(default_factory=dict)
+    # Shared derived data (lock order: plans -> derived -> checks).
+    derived_lock: threading.Lock = field(default_factory=threading.Lock)
+    derived_base: dict[str, list] = field(default_factory=dict)
+    manual_lock: threading.Lock = field(default_factory=threading.Lock)
+    manual_rows: list | None = None
+    plans_lock: threading.Lock = field(default_factory=threading.Lock)
+    plans_cache: dict[tuple, list] = field(default_factory=dict)
+    doctor_lock: threading.Lock = field(default_factory=threading.Lock)
+    doctor_cache: dict = field(default_factory=dict)
+    methodology_lock: threading.Lock = field(default_factory=threading.Lock)
+    methodology_home_cache: dict | None = None
+    discuss_health: list | None = None
+
+
+def _cached_methodology_home(project_id: str, view: ProjectView) -> dict:
+    """`methodology_home` cached on the `_CachedProject`; errors never cached."""
+    cached = view.cache.get("_cached_project")
+    if cached is None:
+        from expnote.research.discuss_web import methodology_home
+
+        return methodology_home(project_id, context=view.context)
+    with cached.methodology_lock:
+        if cached.methodology_home_cache is not None:
+            return copy.deepcopy(cached.methodology_home_cache)
+        from expnote.research.discuss_web import methodology_home
+
+        result = methodology_home(project_id, context=view.context)
+        cached.methodology_home_cache = copy.deepcopy(result)
+        return copy.deepcopy(result)
 
 
 class ResearchService:
@@ -352,8 +382,18 @@ class ResearchService:
             )
 
     @contextlib.contextmanager
-    def view(self, project_id: str, refresh: bool = False) -> Iterator[ProjectView]:
-        context = open_project(project_id)
+    def view(
+        self,
+        project_id: str,
+        refresh: bool = False,
+        *,
+        context: ProjectContext | None = None,
+    ) -> Iterator[ProjectView]:
+        # `context` lets a handler that already opened the project (for the
+        # annotation store, say) reuse it instead of re-reading the
+        # registry and profile for the same request.
+        if context is None:
+            context = open_project(project_id)
         stats = self._refresh(context, force=refresh)
         index = ensure_index(context, refresh=False)
         if stats is not None:
@@ -367,6 +407,9 @@ class ResearchService:
                 _shared_checks=(cached.checks_lock, cached.checks),
             )
             view.cache["topic_html_cache"] = (cached.html_lock, cached.topic_html)
+            view.cache["_cached_project"] = cached
+            if cached.discuss_health is not None:
+                view.cache["discuss_health"] = cached.discuss_health
             if cached.workflow is not None:
                 view.cache.update(
                     workflow=cached.workflow,
@@ -413,8 +456,16 @@ class ResearchService:
                 self._snapshots[pid] = entry
             return entry
 
-    def ensure_fresh(self, project_id: str, refresh: bool = False) -> None:
-        self._refresh(open_project(project_id), force=refresh)
+    def ensure_fresh(
+        self,
+        project_id: str,
+        refresh: bool = False,
+        *,
+        context: ProjectContext | None = None,
+    ) -> None:
+        self._refresh(
+            context if context is not None else open_project(project_id), force=refresh
+        )
 
     def _run_refresh_locked(self, context: ProjectContext):
         return refresh_index(context)
@@ -731,9 +782,7 @@ def build_router(service: ResearchService) -> APIRouter:
             }
             data["decisions"]["layers"] = list(view.profile.decision_layers)
             try:
-                from expnote.research.discuss_web import methodology_home
-
-                data["methodology"] = methodology_home(project_id)
+                data["methodology"] = _cached_methodology_home(project_id, view)
             except (ResearchError, OSError, sqlite3.Error) as error:
                 data["methodology"] = {"count": 0, "topics": [], "error": str(error)}
                 warnings.append(
@@ -1124,7 +1173,7 @@ def build_router(service: ResearchService) -> APIRouter:
     ) -> JSONResponse:
         levels = _parse_levels(level)
         with service.view(project_id, refresh) as view:
-            result = run_checks(view.snapshot, plan)
+            result = view.checks(plan)
             codes = {c for c in (code or "").split(",") if c}
             data, _ = check_data(result, levels=levels, codes=codes)
             return _ok("check", data, view)
@@ -1185,7 +1234,7 @@ def build_router(service: ResearchService) -> APIRouter:
 
     @router.get(f"{api}/projects/{{project_id}}/revision-file/{{sha}}")
     @_guarded("revision-file")
-    def revision_file(project_id: str, sha: str):
+    def revision_file(project_id: str, sha: str, request: Request):
         with service.view(project_id) as view:
             root = view.context.resolved.research_dir
             if root is None or not re.fullmatch(r"[a-f0-9]{64}", sha):
@@ -1205,7 +1254,18 @@ def build_router(service: ResearchService) -> APIRouter:
                             path.resolve().is_relative_to(root.resolve())
                             and path.is_file()
                         ):
-                            return FileResponse(path, filename=Path(name).name)
+                            # The URL names the content hash, so it is a
+                            # strong validator for exactly these bytes.
+                            return _conditional_file_response(
+                                path,
+                                request,
+                                filename=Path(name).name,
+                                headers={
+                                    "Cache-Control": "private, max-age=60",
+                                    "X-Content-Type-Options": "nosniff",
+                                },
+                                etag=f'"{sha}"',
+                            )
             raise _not_found("no published revision file")
 
     @router.get(f"{api}/projects/{{project_id}}/revision-image/{{sha}}/{{name}}")
@@ -1252,7 +1312,7 @@ def build_router(service: ResearchService) -> APIRouter:
 
     @router.get(f"{api}/projects/{{project_id}}/attachment/{{name:path}}")
     @_guarded("attachment")
-    def attachment(project_id: str, name: str):
+    def attachment(project_id: str, name: str, request: Request):
         with service.view(project_id) as view:
             resolved = view.context.resolved
             if not resolved.research_dir:
@@ -1278,11 +1338,24 @@ def build_router(service: ResearchService) -> APIRouter:
                 }
             ):
                 raise _not_found(f"no Research data attachment named {name!r}")
-            return FileResponse(
+            stat_result = path.stat()
+            indexed = _indexed_stat(view, found[0])
+            etag = (
+                f'"{found[1]}"'
+                if found[1]
+                and indexed == (stat_result.st_size, stat_result.st_mtime_ns)
+                else _stat_etag(stat_result)
+            )
+            return _conditional_file_response(
                 path,
+                request,
                 filename=path.name,
                 media_type="application/octet-stream",
-                headers={"X-Content-Type-Options": "nosniff"},
+                headers={
+                    "Cache-Control": "private, max-age=60",
+                    "X-Content-Type-Options": "nosniff",
+                },
+                etag=etag,
             )
 
     @router.get(f"{api}/projects/{{project_id}}/note/{{stem}}")
@@ -1694,6 +1767,88 @@ def _archived_files(state):
     yield from state.get("revisionImages", {}).values()
 
 
+def _etag_matches(header_value: str, etag: str) -> bool:
+    """Weak comparison for `If-None-Match` (RFC 9110 section 13.1.3)."""
+    strong = etag[2:] if etag.startswith("W/") else etag
+    for candidate in header_value.split(","):
+        candidate = candidate.strip()
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/"):
+            candidate = candidate[2:]
+        if candidate == strong:
+            return True
+    return False
+
+
+def _not_modified(request: Request | None, etag: str, stat_result) -> bool:
+    """Whether a conditional GET/HEAD can be answered 304 for `etag`/`stat_result`.
+
+    `If-None-Match` decides when present; otherwise `If-Modified-Since` is
+    compared at whole-second granularity, as HTTP dates carry no fractions.
+    """
+    if request is None:
+        return False
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match is not None:
+        return _etag_matches(if_none_match, etag)
+    if_modified_since = request.headers.get("if-modified-since")
+    if if_modified_since is None or stat_result is None:
+        return False
+    try:
+        since = parsedate_to_datetime(if_modified_since)
+    except (TypeError, ValueError):
+        return False
+    if since is None:
+        return False
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    return int(stat_result.st_mtime) <= int(since.timestamp())
+
+
+def _stat_etag(stat_result) -> str:
+    return f'W/"{stat_result.st_size}-{stat_result.st_mtime_ns}"'
+
+
+def _indexed_stat(view: ProjectView, rel: str):
+    """`(size, mtime_ns)` the index recorded for `rel`, or None."""
+    try:
+        row = view.conn.execute(
+            "SELECT size, mtime_ns FROM files WHERE rel = ?", (rel,)
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return (row["size"], row["mtime_ns"]) if row is not None else None
+
+
+def _conditional_file_response(
+    path,
+    request: Request | None,
+    *,
+    media_type=None,
+    filename=None,
+    headers=None,
+    etag=None,
+) -> Response:
+    """A `FileResponse` that answers conditional requests with 304.
+
+    Starlette serves ranges but does not evaluate `If-None-Match` /
+    `If-Modified-Since`, so the stat-based (weak, unless `etag` is given)
+    validator is checked here before any body is sent. With `Cache-Control:
+    no-cache` callers keep revalidation; the 304 is what it saves.
+    """
+    stat_result = path.stat()
+    resolved_etag = etag if etag is not None else _stat_etag(stat_result)
+    merged = dict(headers or {})
+    merged.setdefault("ETag", resolved_etag)
+    merged.setdefault("Last-Modified", formatdate(stat_result.st_mtime, usegmt=True))
+    if _not_modified(request, resolved_etag, stat_result):
+        return Response(status_code=304, headers=merged)
+    return FileResponse(
+        path, filename=filename, media_type=media_type, headers=merged
+    )
+
+
 def _image_response(view: ProjectView, name: str, request: Request) -> Response:
     """Serve an indexed image from the vault or the Research project."""
     if (
@@ -1716,10 +1871,12 @@ def _image_response(view: ProjectView, name: str, request: Request) -> Response:
     roots = {resolved.vault_root.resolve(), resolved.material_dir.resolve()}
     if not path.is_file() or not any(path.is_relative_to(root) for root in roots):
         raise _not_found(f"image {name!r} is not inside the project or vault")
-    return _serve_image(path, rel, indexed_sha, request)
+    return _serve_image(
+        path, rel, indexed_sha, request, indexed_stat=_indexed_stat(view, rel)
+    )
 
 
-def _serve_image(path, filename, indexed_sha, request):
+def _serve_image(path, filename, indexed_sha, request, *, indexed_stat=None):
     extension = Path(filename).suffix.lower().lstrip(".")
     if extension not in IMAGE_EXTS:
         raise ResearchError(
@@ -1727,20 +1884,36 @@ def _serve_image(path, filename, indexed_sha, request):
             f"{filename!r} is not an image the viewer serves",
             exit_code=2,
         )
-    if path.stat().st_size > MAX_IMAGE_BYTES:
+    stat_result = path.stat()
+    if stat_result.st_size > MAX_IMAGE_BYTES:
         raise ResearchError(
             "IMAGE_TOO_LARGE", f"{filename!r} is larger than 25 MB", exit_code=2
         )
-    payload = path.read_bytes()
-    digest = indexed_sha or hashlib.sha256(payload).hexdigest()
     headers = {
         "Cache-Control": "private, max-age=60",
-        "ETag": f'"{digest}"',
+        "Last-Modified": formatdate(stat_result.st_mtime, usegmt=True),
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox",
     }
-    if request.headers.get("if-none-match") == headers["ETag"]:
-        return Response(status_code=304, headers=headers)
+    # The indexed sha256 is a strong validator only while the file still
+    # matches the stat the index recorded for it; an external edit since
+    # then (same-size edits included, via mtime_ns) falls through to a
+    # fresh hash of the bytes actually served.
+    indexed_fresh = indexed_sha is not None and (
+        indexed_stat is None
+        or indexed_stat == (stat_result.st_size, stat_result.st_mtime_ns)
+    )
+    if indexed_fresh:
+        etag = f'"{indexed_sha}"'
+        headers["ETag"] = etag
+        if _not_modified(request, etag, stat_result):
+            return Response(status_code=304, headers=headers)
+        payload = path.read_bytes()
+    else:
+        payload = path.read_bytes()
+        headers["ETag"] = f'"{hashlib.sha256(payload).hexdigest()}"'
+        if _not_modified(request, headers["ETag"], stat_result):
+            return Response(status_code=304, headers=headers)
     return Response(payload, media_type=IMAGE_TYPES[extension], headers=headers)
 
 
@@ -1786,12 +1959,13 @@ def build_pages_router(service: ResearchService) -> APIRouter:
     }
 
     @router.get("/research/katex/{path:path}")
-    def research_katex(path: str):
+    def research_katex(path: str, request: Request):
         file = katex.get(path)
         if file is None:
             return Response("not found", status_code=404, headers=SECURITY_HEADERS)
-        return FileResponse(
+        return _conditional_file_response(
             file,
+            request,
             media_type=KATEX_TYPES[file.suffix],
             headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
         )
@@ -1804,23 +1978,25 @@ def build_pages_router(service: ResearchService) -> APIRouter:
     }
 
     @router.get("/research/mermaid/{path:path}")
-    def research_mermaid(path: str):
+    def research_mermaid(path: str, request: Request):
         file = mermaid.get(path)
         if file is None:
             return Response("not found", status_code=404, headers=SECURITY_HEADERS)
-        return FileResponse(
+        return _conditional_file_response(
             file,
+            request,
             media_type=MERMAID_TYPES[file.suffix],
             headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
         )
 
     @router.get("/research/{asset}")
-    def research_asset(asset: str):
+    def research_asset(asset: str, request: Request):
         path = assets.get(asset)
         if path is None:
             return Response("not found", status_code=404, headers=SECURITY_HEADERS)
-        return FileResponse(
+        return _conditional_file_response(
             path,
+            request,
             media_type=ASSET_TYPES[path.suffix],
             headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
         )

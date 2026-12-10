@@ -79,17 +79,57 @@ class ProjectView:
         key = ("checks", plan_id)
         if key in self.cache:
             return self.cache[key]
+        cached_project = self.cache.get("_cached_project")
+        health_findings = self.cache.get("discuss_health")
+        if health_findings is None and cached_project is not None:
+            health_findings = getattr(cached_project, "discuss_health", None)
+            if health_findings is not None:
+                self.cache["discuss_health"] = health_findings
         if self._shared_checks is not None:
             lock, shared = self._shared_checks
             with lock:
                 result = shared.get(plan_id)
                 if result is None:
-                    result = run_checks(self.snapshot, plan_id)
+                    if health_findings is None and cached_project is not None:
+                        # Authoritative read under `checks_lock`.
+                        health_findings = getattr(
+                            cached_project, "discuss_health", None
+                        )
+                    result = run_checks(
+                        self.snapshot, plan_id, health_findings=health_findings
+                    )
                     shared[plan_id] = result
+                    if plan_id is None and result.discuss_health is not None:
+                        if cached_project is not None:
+                            cached_project.discuss_health = list(result.discuss_health)
+                        self.cache["discuss_health"] = result.discuss_health
+                else:
+                    shared_health = (
+                        getattr(cached_project, "discuss_health", None)
+                        if cached_project is not None
+                        else None
+                    )
+                    if shared_health is None:
+                        shared_health = result.discuss_health
+                        if (
+                            plan_id is None
+                            and cached_project is not None
+                            and shared_health is not None
+                        ):
+                            cached_project.discuss_health = list(shared_health)
+                    if shared_health is not None:
+                        self.cache["discuss_health"] = shared_health
             self.cache[key] = result
             return result
-        self.cache[key] = run_checks(self.snapshot, plan_id)
-        return self.cache[key]
+        result = run_checks(
+            self.snapshot, plan_id, health_findings=health_findings
+        )
+        if result.discuss_health is not None:
+            self.cache["discuss_health"] = result.discuss_health
+            if plan_id is None and cached_project is not None:
+                cached_project.discuss_health = list(result.discuss_health)
+        self.cache[key] = result
+        return result
 
     def today(self) -> str:
         return self.clock().date().isoformat()

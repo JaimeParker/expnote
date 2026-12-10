@@ -403,7 +403,9 @@ def _rewrite_runs_page(html: str) -> str:
     for name in _RUNS_SHARED_ASSETS:
         html = html.replace(f"/assets/{name}", f"../research/{name}")
     html = html.replace('href="/research/"', 'href="../research/index.html"')
-    html = re.sub(r'<script src="https://unpkg\.com[^"]*"></script>\s*', "", html)
+    # Offline demo: drop any remaining external (blocking) script tags; the
+    # Runs page loads Plotly and its zh-CN locale lazily by local path.
+    html = re.sub(r'<script src="https?://[^"]*"></script>\s*', "", html)
     shim = '<script src="../demo-shim.js"></script>'
     if shim not in html:
         html = html.replace("<head>", f"<head>\n  {shim}", 1)

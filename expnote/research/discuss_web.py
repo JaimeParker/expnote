@@ -37,7 +37,9 @@ from expnote.research.registry import open_project
 from expnote.research.render import (
     TopicRenderer,
     locate_anchor,
+    locate_anchor_in_html,
     render_discussion,
+    section_headings,
     translate_legacy_anchors,
 )
 from expnote.research.writeback import WriteContext
@@ -66,16 +68,53 @@ def _fail(name, error):
     return _failure(name, discussions.with_remediation(error))
 
 
-def annotation(store, row):
-    replies = [
-        r for r in store.rows("annotation_replies") if r["annotation_id"] == row["id"]
-    ]
+def replies_by_annotation(store, annotation_ids=None):
+    """Replies grouped by annotation id, from one query.
+
+    `annotation` alone would scan the whole replies table per annotation;
+    payloads built from many annotations load the group once instead.
+    With `annotation_ids`, only those annotations' replies are read.
+    """
+    if annotation_ids is None:
+        rows = store.rows("annotation_replies")
+    else:
+        ids = [ident for ident in dict.fromkeys(annotation_ids) if ident]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = [
+            dict(row)
+            for row in store.conn.execute(
+                f"SELECT * FROM annotation_replies WHERE annotation_id IN ({marks}) "
+                "ORDER BY rowid",
+                ids,
+            )
+        ]
+    grouped: dict[str, list] = {}
+    for reply in rows:
+        grouped.setdefault(reply["annotation_id"], []).append(reply)
+    return grouped
+
+
+def annotation(store, row, replies=None):
+    if replies is None:
+        replies = [
+            r
+            for r in store.rows("annotation_replies")
+            if r["annotation_id"] == row["id"]
+        ]
     return {
         **row,
         "awaiting": annotation_awaiting(row, replies),
         "anchor": json.loads(row["anchor_json"]),
         "replies": replies,
     }
+
+
+def annotation_payloads(store, rows):
+    """`annotation` for many rows with their replies loaded in one query."""
+    grouped = replies_by_annotation(store, [row["id"] for row in rows])
+    return [annotation(store, row, grouped.get(row["id"], [])) for row in rows]
 
 
 def pending_relays(store):
@@ -290,11 +329,10 @@ def round_payload(store, context, round_id):
         None,
     )
     topic = store.get("discussion_topics", round_id)
-    items = [
-        annotation(store, a)
-        for a in store.rows("annotations")
-        if a["topic_id"] == round_id
-    ]
+    items = annotation_payloads(
+        store,
+        [a for a in store.rows("annotations") if a["topic_id"] == round_id],
+    )
     published = [a for a in items if a["visibility"] == "published"]
     live = [
         a
@@ -507,11 +545,10 @@ def round_summary_payload(store, context, round_id):
         (d["current_version_seq"] for d in docs if d["doc_kind"] == "summary"),
         None,
     )
-    items = [
-        annotation(store, a)
-        for a in store.rows("annotations")
-        if a["topic_id"] == round_id
-    ]
+    items = annotation_payloads(
+        store,
+        [a for a in store.rows("annotations") if a["topic_id"] == round_id],
+    )
     published = [a for a in items if a["visibility"] == "published"]
     archive = ArchiveIndex(store)
     live = [
@@ -568,17 +605,28 @@ class TopicMarkup:
                     if hit is not None:
                         return hit
                     with lock:
-                        hit = store.get(key)
+                        hit = store.pop(key, None)
+                        if hit is not None:
+                            store[key] = hit  # refresh recency (LRU order)
                     if hit is None:
                         hit = (
                             fn(text, frontmatter=frontmatter)
                             if mode == "block"
                             else fn(text)
                         )
-                        with lock:
-                            if len(store) >= 8192:
-                                store.clear()
-                            store[key] = hit
+                        # Bounded shared cache on the `_CachedProject`: at
+                        # most 1024 entries, oldest evicted, and only texts
+                        # up to 64K chars are shared (longer ones stay only
+                        # in this request's local cache). The cache dies
+                        # with the cached project, which the state stamp
+                        # (index revision, annotation/decision/todo stores,
+                        # registry, profile) rebuilds on any external write
+                        # the refresh has picked up.
+                        if len(text) <= 65536:
+                            with lock:
+                                while len(store) >= 1024:
+                                    store.pop(next(iter(store)))
+                                store[key] = hit
                     local[key] = hit
                     return hit
 
@@ -708,7 +756,7 @@ class TopicMarkup:
             self.fields(node, self.block, "statement", nextStepHtml="needsNext")
 
 
-def linked_decisions(store, doc_id, text):
+def linked_decisions(store, doc_id, text, html=None):
     """Open and answered decisions whose link names document `doc_id`.
 
     Each carries `linkSection` (the heading the link names, or None),
@@ -716,10 +764,16 @@ def linked_decisions(store, doc_id, text):
     as `render.locate_anchor` finds it, or None) and `sectionFound` (whether
     `text` has the heading); the page shows a card at the top of the document
     when the section is absent or not found.
+
+    When the caller has already rendered `text`, pass that `html`: section
+    positions are read from it (`render.locate_anchor_in_html`) instead of
+    re-rendering the source once per decision. Without it the headings are
+    computed once for all the decisions below.
     """
     from expnote.research import discuss_records as records
 
     out = []
+    headings = None
     for d in records.list_decisions(store, project=True, status="all"):
         target = d.get("linkTarget")
         if d["status"] not in ("open", "answered") or not target:
@@ -727,11 +781,14 @@ def linked_decisions(store, doc_id, text):
         if target["docId"] != doc_id:
             continue
         section = target["section"]
-        where = (
-            locate_anchor(text, "\u00a7" + section)
-            if section
-            else {"found": False, "index": None}
-        )
+        if not section:
+            where = {"found": False, "index": None}
+        elif html is not None:
+            where = locate_anchor_in_html(html, "\u00a7" + section)
+        else:
+            if headings is None:
+                headings = section_headings(text)
+            where = locate_anchor(text, "\u00a7" + section, headings=headings)
         out.append(
             dict(
                 d,
@@ -745,7 +802,158 @@ def linked_decisions(store, doc_id, text):
 
 
 
-def methodology_home(project_id):
+def _methodology_home_light(store, context):
+    """`methodology_home` without the per-topic page payload.
+
+    Computes exactly the fields the project home's Methodology section
+    shows (open/closed rounds, rulings, main decisions, annotations,
+    archive marks, delegated review queues, briefs) and skips the heavy
+    work `round_payload` does only for the topic page: roadmap, map,
+    glossary, raised-in-topic records, delegated items, recursive
+    predecessors and full docs/approvals. The result is dict-equal to
+    the full (`round_payload`-based) calculation.
+    """
+    from expnote.research import discuss_records as records
+    from expnote.research import main_decisions
+
+    queue = queue_counts(store)
+    topics = []
+    all_versions = store.rows("doc_versions")
+    all_annotations = store.rows("annotations")
+    grouped_replies = replies_by_annotation(
+        store, [a["id"] for a in all_annotations]
+    )
+    for topic in store.rows("discussion_topics"):
+        tid = topic["topic_id"]
+        items = [
+            annotation(store, a, grouped_replies.get(a["id"], []))
+            for a in all_annotations
+            if a["topic_id"] == tid
+        ]
+        published = [a for a in items if a["visibility"] == "published"]
+        live = [
+            a
+            for a in published
+            if a["status"] in ("open", "needs_research", "answered")
+            and a.get("confirmation") != "corrected"
+        ]
+        active = [a for a in live if not a.get("handled_at")]
+        decisions = discussions.rulings(context, tid, include_all=True, store=store)
+        archive = ArchiveIndex(store)
+        active = [a for a in active if a["id"] not in archive.ids]
+        for d in decisions:
+            archive.mark(d, d.get("target"))
+        flags = records.review_flags(store)
+        decision_views = records.list_decisions(store, topic=tid, status="all")
+        for d in decision_views:
+            archive.mark(d, d["id"])
+        unconfirmed = archive.unarchived_cards(
+            review_queue(store, published, decisions, decision_views, tid, flags)
+        )
+        main = main_decisions.view(context, store, topic=tid, rulings=decisions)
+        groups = main["groups"]
+        rulings = [d for d in decisions if d["inForce"]] + [
+            d for d in decisions if not d["inForce"]
+        ]
+        topic_doc_ids = {
+            d["doc_id"]
+            for d in store.rows("discussion_docs")
+            if d["topic_id"] == tid
+        }
+        rounds = [
+            r for r in store.rows("discussion_rounds") if r["topic_id"] == tid
+        ]
+        versions = [
+            v for v in all_versions if v["doc_id"] in topic_doc_ids
+        ]
+        brief_rows = sorted(
+            (
+                b
+                for b in store.rows("discussion_briefs")
+                if b["topic_id"] == tid
+            ),
+            key=lambda b: b["number"],
+            reverse=True,
+        )
+        latest_brief = None
+        if brief_rows:
+            first = brief_rows[0]
+            latest_brief = {
+                "id": first["id"],
+                "at": first["created_at"],
+                "model": first["author_model"],
+                "round": first["round_no"],
+            }
+        # Only the newest brief's stamp/identity joins the home payload;
+        # `discuss_turn.briefs()` views every brief for the topic page.
+        last_ruling_date = max((d["date"] for d in decisions), default=None)
+        stamps = [
+            topic["updated_at"],
+            last_ruling_date,
+            *(a["updated_at"] for a in published),
+            *(r["opened_at"] for r in rounds),
+            *(r["closed_at"] for r in rounds if r.get("closed_at")),
+            *(
+                v["created_at"]
+                for r in rounds
+                for v in versions
+                if v["round_no"] == r["round_no"]
+            ),
+            *(g["updatedAt"] for g in groups),
+            latest_brief["at"] if latest_brief else None,
+        ]
+        open_round = next((r for r in rounds if r["status"] == "open"), None)
+        needs_decisions = [
+            d["id"]
+            for d in decision_views
+            if d["status"] == "open" and d["turn"] == "needs-you" and not d["archived"]
+        ]
+        waiting_decisions = [
+            d["id"]
+            for d in decision_views
+            if d["status"] == "open"
+            and d["turn"] == "waiting-for-agent"
+            and not d["archived"]
+        ]
+        questions = sum(
+            a["kind"] == "agent_question" and a["awaiting"] == "user" for a in active
+        )
+        topics.append(
+            {
+                "id": tid,
+                "title": topic["title"],
+                "openRound": open_round["round_no"] if open_round else None,
+                "undecided": len(needs_decisions),
+                "toConfirm": len(unconfirmed),
+                "needsYou": len(needs_decisions) + len(unconfirmed) + questions,
+                "waitingForAgent": len(waiting_decisions)
+                + sum(a["awaiting"] == "agent" for a in active),
+                "latestBrief": latest_brief,
+                "mainDecisions": main["counts"]["decisions"],
+                "ungrouped": main["counts"]["ungrouped"],
+                "countLabel": main["counts"]["label"],
+                "latest": main_decisions.latest(
+                    context, store, tid, rulings=rulings
+                ),
+                "updated": max((s for s in stamps if s), default=None),
+            }
+        )
+    topics.sort(key=lambda t: t["updated"] or "", reverse=True)
+    return {"count": len(topics), "topics": topics, "queue": queue}
+
+
+def methodology_home(project_id, *, context=None):
+    """The project home's Methodology section (light computation)."""
+    from expnote.research.annotation_store import store_path
+
+    if not store_path(project_id).is_file():
+        return {"count": 0, "topics": [], "queue": dict(EMPTY_QUEUE)}
+    context = context or open_project(project_id)
+    with _preview_store(project_id) as store:
+        return _methodology_home_light(store, context)
+
+
+def _methodology_home_full(project_id, *, context=None):
     """The project home's Methodology section: one entry per topic.
 
     Per topic: its open round, how many decisions wait for the user
@@ -764,7 +972,7 @@ def methodology_home(project_id):
 
     if not store_path(project_id).is_file():
         return {"count": 0, "topics": [], "queue": dict(EMPTY_QUEUE)}
-    context = open_project(project_id)
+    context = context or open_project(project_id)
     topics = []
     with _preview_store(project_id) as store:
         queue = queue_counts(store)
@@ -2431,24 +2639,28 @@ def router_for(service):
             row = round_payload(store, context, round_id)
             # The published batches of the topic's documents and their state.
             row["batches"] = batch_views(store, [d["doc_id"] for d in row["docs"]])
+            versions_by_doc = discussions.versions_map(
+                store, [d["doc_id"] for d in row["docs"]]
+            )
             for doc in row["docs"]:
-                vers = discussions.versions(store, doc["doc_id"])
+                vers = versions_by_doc[doc["doc_id"]]
                 doc["provenance"] = next(
                     (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
                     vers[-1],
                 )
-            with service.view(project_id) as view:
+            with service.view(project_id, context=context) as view:
                 TopicMarkup(view).topic(row)
             return _ok("discussions round", row)
 
     @router.get("/topics/{topic_id}/map")
     @_guarded("discussion map")
     def map_detail(project_id: str, topic_id: str, since_round: int | None = None):
+        context = open_project(project_id)
         with _preview_store(project_id) as store:
             row = discussions.map_read(
-                store, open_project(project_id), topic_id, since_round=since_round
+                store, context, topic_id, since_round=since_round
             )
-            with service.view(project_id) as view:
+            with service.view(project_id, context=context) as view:
                 TopicMarkup(view).map(row)
             return _ok("discussion map", row)
 
@@ -2541,8 +2753,12 @@ def router_for(service):
         version: int | None = None,
         section: str | None = None,
     ):
-        discussions.prepare_store(open_project(project_id))
-        with AnnotationStore.open(project_id) as store:
+        # Read-only preview (`_preview_store`): a legacy-schema store is
+        # migrated in memory, so the payload is the migrated one without
+        # this GET writing anything, and the project context opened here is
+        # reused for the records and the view below.
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
             doc = store.get("discussion_docs", doc_id)
             history = discussions.versions(store, doc_id)
             seq = version or doc["current_version_seq"]
@@ -2555,9 +2771,10 @@ def router_for(service):
             # The annotations of the version shown; an archived one is marked
             # (`archived`), shown in place and read-only.
             archive = ArchiveIndex(store)
-            anns = [
-                dict(annotation(store, a), archived=a["id"] in archive.ids)
-                for a in store.rows("annotations")
+            all_annotations = store.rows("annotations")
+            ann_rows = [
+                a
+                for a in all_annotations
                 if a["doc_id"] == doc_id and a["version_seq"] == seq
             ]
             previous = next((v for v in history if v["version_seq"] == seq - 1), None)
@@ -2566,8 +2783,8 @@ def router_for(service):
                 for d in store.rows("discussion_docs")
                 if d["topic_id"] == doc["topic_id"]
             }
-            carried = []
-            for a in store.rows("annotations"):
+            carried_rows = []
+            for a in all_annotations:
                 if (
                     a["visibility"] != "published"
                     or a["status"] not in ("open", "needs_research")
@@ -2585,14 +2802,27 @@ def router_for(service):
                 else:
                     include = topic_docs[a["doc_id"]]["created_at"] < doc["created_at"]
                 if include:
-                    carried.append(
-                        dict(
-                            annotation(store, a),
-                            versionSeq=a["version_seq"],
-                            docId=a["doc_id"],
-                            fromThisDocument=own,
-                        )
-                    )
+                    carried_rows.append((a, own))
+            grouped_replies = replies_by_annotation(
+                store,
+                [a["id"] for a in ann_rows] + [a["id"] for a, _own in carried_rows],
+            )
+            anns = [
+                dict(
+                    annotation(store, a, grouped_replies.get(a["id"], [])),
+                    archived=a["id"] in archive.ids,
+                )
+                for a in ann_rows
+            ]
+            carried = [
+                dict(
+                    annotation(store, a, grouped_replies.get(a["id"], [])),
+                    versionSeq=a["version_seq"],
+                    docId=a["doc_id"],
+                    fromThisDocument=own,
+                )
+                for a, own in carried_rows
+            ]
             banner = (
                 None
                 if previous is None
@@ -2610,28 +2840,30 @@ def router_for(service):
                 and b["version_seq"] == seq
                 and b["status"] == "draft"
             ]
-            linked = [
-                archive.mark(d, d["id"]) for d in linked_decisions(store, doc_id, text)
-            ]
             published_batches = batch_views(store, [doc_id], seq)
-            records = document_records(
-                store, open_project(project_id), doc_id, seq, text
-            )
-            where = None
-            if section:
-                # `?section=` names a heading (a bare title or number) or an
-                # anchor as a source gives it ('§...' or a quoted phrase).
-                anchor = (
-                    section
-                    if section.startswith(("\u00a7", '"'))
-                    else "\u00a7" + section
-                )
-                where = {
-                    "anchor": section,
-                    **locate_anchor(text, anchor),
-                }
-            with service.view(project_id) as view:
+            records = document_records(store, context, doc_id, seq, text)
+            with service.view(project_id, context=context) as view:
                 rendered = render_discussion(text, view, store)
+                # Section positions are read from the render just made:
+                # `?section=` and the linked decisions below it cost no
+                # extra Markdown render of `text`.
+                linked = [
+                    archive.mark(d, d["id"])
+                    for d in linked_decisions(store, doc_id, text, html=rendered)
+                ]
+                where = None
+                if section:
+                    # `?section=` names a heading (a bare title or number) or an
+                    # anchor as a source gives it ('§...' or a quoted phrase).
+                    anchor = (
+                        section
+                        if section.startswith(("\u00a7", '"'))
+                        else "\u00a7" + section
+                    )
+                    where = {
+                        "anchor": section,
+                        **locate_anchor_in_html(rendered, anchor),
+                    }
                 def _is_legacy_text_anchor(ann):
                     anchor = ann.get("anchor") or {}
                     if not isinstance(anchor, dict):
@@ -2674,11 +2906,7 @@ def router_for(service):
                     "html": rendered,
                     "anchorLayout": 2,
                     "project_id": project_id,
-                    "topic_docs": [
-                        d
-                        for d in store.rows("discussion_docs")
-                        if d["topic_id"] == doc["topic_id"]
-                    ],
+                    "topic_docs": list(topic_docs.values()),
                     "versionSeq": seq,
                     "sha256": selected["sha256"],
                     "provenance": selected,

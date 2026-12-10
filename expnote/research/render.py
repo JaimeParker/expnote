@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import hashlib
 import json
 import re
+import threading
 import xml.etree.ElementTree as etree
 from bisect import bisect_left
+from collections import OrderedDict
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.parse import quote
@@ -966,6 +969,7 @@ class _CanonicalParser(HTMLParser):
         self.parts = []
         self.length = 0
         self.blocks = []  # (seq, start, end, block_idx)
+        self.headings = []  # (level, start, end) in canonical-text offsets
         self.stack = []
         self.seq = 0
 
@@ -1022,6 +1026,7 @@ class _CanonicalParser(HTMLParser):
                 block_idx = int(raw_idx)
             except ValueError:
                 block_idx = None
+        heading_level = int(tag[1]) if re.fullmatch(r"h[1-6]", tag) else None
         frame = {
             "tag": tag,
             "skip": False,
@@ -1029,6 +1034,7 @@ class _CanonicalParser(HTMLParser):
             "block_idx": block_idx,
             "block_start": self.length,
             "seq": self.seq,
+            "heading_level": heading_level,
         }
         self.seq += 1
         self.stack.append(frame)
@@ -1054,6 +1060,10 @@ class _CanonicalParser(HTMLParser):
             return
         if self._math_frame() is not None:
             return
+        if frame.get("heading_level") is not None:
+            self.headings.append(
+                (frame["heading_level"], frame["block_start"], self.length)
+            )
         if frame.get("block_idx") is not None:
             self.blocks.append(
                 (frame["seq"], frame["block_start"], self.length, frame["block_idx"])
@@ -1078,14 +1088,30 @@ def canonical_html_stream(html_str):
     start/end are Python string indices into `text` (end before the closing
     block's synthetic newline).
     """
+    text, blocks, _headings = canonical_html_headings(html_str)
+    return text, blocks
+
+
+def canonical_html_headings(html_str):
+    """`(text, blocks, headings)` for rendered HTML (see `canonical_html_stream`).
+
+    Each heading is `{"level", "name", "start"}`: `name` is the heading's
+    canonical plain text and `start` its offset in `text`, so a position in
+    `text` can be attributed to a heading without re-rendering the source.
+    """
     parser = _CanonicalParser()
     parser.feed(html_str or "")
     parser.close()
+    text = "".join(parser.parts)
     blocks = [
         (start, end, idx)
         for _seq, start, end, idx in sorted(parser.blocks, key=lambda b: b[0])
     ]
-    return "".join(parser.parts), blocks
+    headings = [
+        {"level": level, "name": text[start:end], "start": start}
+        for level, start, end in sorted(parser.headings, key=lambda h: h[1])
+    ]
+    return text, blocks, headings
 
 
 def _utf16_prefix(text):
@@ -1119,6 +1145,60 @@ def _block_at(blocks, offset):
     return None
 
 
+_LEGACY_REPLACE_MAX_CHARS = 8192
+_LEGACY_COMPAT_MAX_CHARS = 16384
+_LIST_MARKER_AT_LINE_START = re.compile(
+    r"^(?:[ \t]*>[ \t]?)*[ \t]{0,3}(?:[-*+]|\d+\.)[ \t]+", re.M
+)
+
+
+def _legacy_lines(text):
+    """`text` split after each newline, plus the offset of every line start.
+
+    `starts` has one entry per line plus a sentinel `len(text)`, so line
+    range `i1:i2` is `text[starts[i1]:starts[i2]]`.
+    """
+    lines = []
+    starts = [0]
+    pos = 0
+    while pos < len(text):
+        newline = text.find("\n", pos)
+        if newline == -1:
+            lines.append(text[pos:])
+            break
+        lines.append(text[pos : newline + 1])
+        pos = newline + 1
+        starts.append(pos)
+    if lines and starts[-1] != len(text):
+        starts.append(len(text))
+    return lines, starts
+
+
+def _legacy_compat_norm(value):
+    return "".join(_LIST_MARKER_AT_LINE_START.sub("", value).split())
+
+
+def _legacy_slice_compatible(old_slice, new_slice):
+    """Whether `new_slice` can stand for `old_slice` after list normalisation.
+
+    The legacy and current renders of one source differ only in list
+    structure (markers become real list items, blank lines appear between
+    items), so after stripping line-start list markers and all whitespace
+    the two slices must agree, or nearly so for a long selection. Anything
+    else means the diff alignment is not trustworthy for this anchor.
+    """
+    old_norm = _legacy_compat_norm(old_slice)
+    new_norm = _legacy_compat_norm(new_slice)
+    if old_norm == new_norm:
+        return True
+    if not old_norm or not new_norm:
+        return False
+    if len(old_norm) + len(new_norm) > _LEGACY_COMPAT_MAX_CHARS:
+        return False
+    ratio = difflib.SequenceMatcher(None, old_norm, new_norm, autojunk=False).ratio()
+    return ratio >= 0.8
+
+
 def translate_legacy_anchors(legacy_html, new_html, anchors):
     """Map legacy-layout anchors from `legacy_html` into `new_html` coordinates.
 
@@ -1126,14 +1206,122 @@ def translate_legacy_anchors(legacy_html, new_html, anchors):
     `{"markerOnly": True, "blockIndex": ...}` for a selection that was only
     deleted list markers, or None when the anchor is not legacy or cannot be
     resolved in the legacy stream.
+
+    Alignment is line based: identical lines map directly, and a character
+    diff refines only a replaced line block (per changed line pair when the
+    block keeps its line count), and only when that block is bounded
+    (`_LEGACY_REPLACE_MAX_CHARS`). An anchor overlapping an unbounded block,
+    or whose mapped slice is not compatible with the old slice (see
+    `_legacy_slice_compatible`), resolves to None rather than a guessed
+    position.
     """
     old_text, _old_blocks = canonical_html_stream(legacy_html)
     new_text, new_blocks = canonical_html_stream(new_html)
     old_prefix = _utf16_prefix(old_text)
     new_prefix = _utf16_prefix(new_text)
-    opcodes = difflib.SequenceMatcher(
-        None, old_text, new_text, autojunk=False
-    ).get_opcodes()
+    old_lines, old_starts = _legacy_lines(old_text)
+    new_lines, new_starts = _legacy_lines(new_text)
+    if old_lines == new_lines:
+        line_opcodes = [("equal", 0, len(old_lines), 0, len(new_lines))]
+    else:
+        # Diff on marker-stripped line keys: a legacy `- item` line and its
+        # current `item` list-item line are the same line for alignment
+        # (the per-line char diff below still maps the original offsets),
+        # instead of a delete+insert pair that loses the anchor entirely.
+        old_keys = [_LIST_MARKER_AT_LINE_START.sub("", line) for line in old_lines]
+        new_keys = [_LIST_MARKER_AT_LINE_START.sub("", line) for line in new_lines]
+        line_opcodes = difflib.SequenceMatcher(
+            None,
+            old_keys,
+            new_keys,
+            autojunk=len(old_lines) + len(new_lines) > 20000,
+        ).get_opcodes()
+
+    def _char_opcodes(old_block, new_block, old_at, new_at):
+        return [
+            (tag, old_at + i1, old_at + i2, new_at + j1, new_at + j2)
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+                None, old_block, new_block, autojunk=False
+            ).get_opcodes()
+        ]
+
+    _block_cache: dict[int, list | None] = {}
+
+    def block_opcodes(index, tag, i1, i2, j1, j2):
+        """Absolute char opcodes for a line opcode, or None when unbounded."""
+        if index in _block_cache:
+            return _block_cache[index]
+        old_at, old_end_at = old_starts[i1], old_starts[i2]
+        new_at, new_end_at = new_starts[j1], new_starts[j2]
+        result: list | None
+        if (
+            tag == "equal"
+            and old_text[old_at:old_end_at] == new_text[new_at:new_end_at]
+        ):
+            result = [("equal", old_at, old_end_at, new_at, new_end_at)]
+        elif tag == "insert":
+            result = [("insert", old_at, old_at, new_at, new_end_at)]
+        elif tag == "delete":
+            result = [("delete", old_at, old_end_at, new_at, new_at)]
+        elif i2 - i1 == j2 - j1:
+            result = []
+            for pair in range(i2 - i1):
+                old_line = old_lines[i1 + pair]
+                new_line = new_lines[j1 + pair]
+                if len(old_line) + len(new_line) > _LEGACY_REPLACE_MAX_CHARS:
+                    result = None
+                    break
+                result += _char_opcodes(
+                    old_line, new_line, old_starts[i1 + pair], new_starts[j1 + pair]
+                )
+        elif (old_end_at - old_at) + (new_end_at - new_at) <= _LEGACY_REPLACE_MAX_CHARS:
+            result = _char_opcodes(
+                old_text[old_at:old_end_at], new_text[new_at:new_end_at], old_at, new_at
+            )
+        else:
+            result = None
+        _block_cache[index] = result
+        return result
+
+    def segments_for(old_start, old_end):
+        """New-text segments an old span maps to; `(segments, unsafe)`."""
+        segments = []
+        for index, (tag, i1, i2, j1, j2) in enumerate(line_opcodes):
+            if old_starts[i2] <= old_start or old_starts[i1] >= old_end:
+                continue
+            if tag == "insert":
+                continue
+            opcodes = block_opcodes(index, tag, i1, i2, j1, j2)
+            if opcodes is None:
+                return [], True
+            for ctag, a1, a2, b1, b2 in opcodes:
+                if a2 <= old_start or a1 >= old_end:
+                    continue
+                if ctag == "equal":
+                    segments.append(
+                        (b1 + max(old_start, a1) - a1, b1 + min(old_end, a2) - a1)
+                    )
+                elif ctag == "replace" and b2 > b1:
+                    segments.append((b1, b2))
+        return segments, False
+
+    def insertion_for(position):
+        """New-text offset an old offset collapses to, or None when unsafe."""
+        insertion = len(new_text)
+        for index, (tag, i1, i2, j1, j2) in enumerate(line_opcodes):
+            if old_starts[i1] > position:
+                break
+            opcodes = block_opcodes(index, tag, i1, i2, j1, j2)
+            if opcodes is None:
+                if old_starts[i1] <= position <= old_starts[i2]:
+                    return None
+                continue
+            for ctag, a1, a2, b1, b2 in opcodes:
+                if a1 <= position < a2:
+                    return b1 + position - a1 if ctag == "equal" else b1
+                if position == a2:
+                    insertion = b2
+        return insertion
 
     def resolve_old(anchor):
         exact = anchor.get("exact")
@@ -1169,15 +1357,38 @@ def translate_legacy_anchors(legacy_html, new_html, anchors):
             suffix = anchor.get("suffix")
             prefix = prefix if isinstance(prefix, str) else ""
             suffix = suffix if isinstance(suffix, str) else ""
-            best_score = -1
-            for idx in matches:
+            # Score by how much stored context actually matches around each
+            # occurrence (longest common suffix/prefix, capped), not by an
+            # all-or-nothing endswith: a repeated phrase whose stored context
+            # only partly survives still resolves to its own occurrence.
+            # Ties go to the occurrence nearest the numeric offsets, then
+            # to the first.
+            near = _from_utf16(old_prefix, int(start)) if numeric else None
+            candidates = matches
+            if len(matches) > 512 and near is not None:
+                candidates = sorted(matches, key=lambda idx: abs(idx - near))[:512]
+            best_key = None
+            for idx in candidates:
                 score = 0
-                if prefix and old_text[:idx].endswith(prefix):
-                    score += 2
-                if suffix and old_text[idx + len(exact):].startswith(suffix):
-                    score += 2
-                if score > best_score:
-                    best_score = score
+                while (
+                    score < 512
+                    and score < len(prefix)
+                    and idx - score - 1 >= 0
+                    and prefix[-1 - score] == old_text[idx - score - 1]
+                ):
+                    score += 1
+                tail = 0
+                after = idx + len(exact)
+                while (
+                    tail < 512
+                    and tail < len(suffix)
+                    and after + tail < len(old_text)
+                    and suffix[tail] == old_text[after + tail]
+                ):
+                    tail += 1
+                key = (score + tail, -abs(idx - near) if near is not None else 0)
+                if best_key is None or key > best_key:
+                    best_key = key
                     best = idx
         return best, best + len(exact)
 
@@ -1204,18 +1415,10 @@ def translate_legacy_anchors(legacy_html, new_html, anchors):
             out.append(None)
             continue
         old_start, old_end = resolved
-        segments = []
-        for tag, i1, i2, j1, j2 in opcodes:
-            if i2 <= old_start or i1 >= old_end:
-                continue
-            if tag == "equal":
-                segments.append(
-                    (j1 + max(old_start, i1) - i1, j1 + min(old_end, i2) - i1)
-                )
-            elif tag == "replace" and j2 > j1:
-                segments.append((j1, j2))
+        segments, unsafe = segments_for(old_start, old_end)
         mapped = None
-        if segments:
+        rejected = unsafe
+        if segments and not unsafe:
             new_start = min(s for s, _e in segments)
             new_end = max(e for _s, e in segments)
             old_slice = old_text[old_start:old_end]
@@ -1232,21 +1435,24 @@ def translate_legacy_anchors(legacy_html, new_html, anchors):
             ):
                 new_end -= 1
             if new_end > new_start:
-                mapped = {
-                    "startOffset": new_prefix[new_start],
-                    "endOffset": new_prefix[new_end],
-                    "exact": new_text[new_start:new_end],
-                    "blockIndex": _block_at(new_blocks, new_start),
-                }
-        if mapped is None:
-            insertion = len(new_text)
-            for tag, i1, i2, j1, j2 in opcodes:
-                if i1 <= old_start < i2:
-                    insertion = j1 + (old_start - i1) if tag == "equal" else j1
-                    break
-                if old_start == i2:
-                    insertion = j2
-            block_idx = _block_at(new_blocks, insertion)
+                if _legacy_slice_compatible(
+                    old_slice, new_text[new_start:new_end]
+                ):
+                    mapped = {
+                        "startOffset": new_prefix[new_start],
+                        "endOffset": new_prefix[new_end],
+                        "exact": new_text[new_start:new_end],
+                        "blockIndex": _block_at(new_blocks, new_start),
+                    }
+                else:
+                    # The alignment does not carry this selection faithfully;
+                    # report it unresolved instead of a guessed position.
+                    rejected = True
+        if mapped is None and not rejected:
+            insertion = insertion_for(old_start)
+            block_idx = (
+                _block_at(new_blocks, insertion) if insertion is not None else None
+            )
             mapped = (
                 {"markerOnly": True, "blockIndex": block_idx}
                 if block_idx is not None
@@ -1259,6 +1465,12 @@ def translate_legacy_anchors(legacy_html, new_html, anchors):
 # ---- sections: one rule for placing, finding and scrolling to a heading -------------
 
 
+_SECTION_HEADINGS_CACHE: OrderedDict[str, list] = OrderedDict()
+_SECTION_HEADINGS_LOCK = threading.Lock()
+_SECTION_HEADINGS_MAX_ENTRIES = 16
+_SECTION_HEADINGS_MAX_CHARS = 1_000_000
+
+
 def section_headings(text):
     """The headings of a document as the page renders it, in page order.
 
@@ -1267,7 +1479,32 @@ def section_headings(text):
     stashed math, no raw HTML), so a heading's position here is its position
     among the rendered `h1`-`h6` elements: inline code, emphasis, math and CJK
     text are plain text, a `#` line in a code fence is no heading.
+
+    Results are cached by a hash of the source text (bounded: at most
+    `_SECTION_HEADINGS_MAX_ENTRIES` entries, texts over
+    `_SECTION_HEADINGS_MAX_CHARS` are never cached), so repeated lookups on
+    one document version -- several records citing it, say -- render it
+    once. The hash key makes invalidation exact: a changed text is a
+    different key.
     """
+    if len(text) > _SECTION_HEADINGS_MAX_CHARS:
+        return _section_headings_uncached(text)
+    key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    with _SECTION_HEADINGS_LOCK:
+        hit = _SECTION_HEADINGS_CACHE.get(key)
+        if hit is not None:
+            _SECTION_HEADINGS_CACHE.move_to_end(key)
+            return [dict(heading) for heading in hit]
+    result = _section_headings_uncached(text)
+    with _SECTION_HEADINGS_LOCK:
+        _SECTION_HEADINGS_CACHE[key] = [dict(heading) for heading in result]
+        _SECTION_HEADINGS_CACHE.move_to_end(key)
+        while len(_SECTION_HEADINGS_CACHE) > _SECTION_HEADINGS_MAX_ENTRIES:
+            _SECTION_HEADINGS_CACHE.popitem(last=False)
+    return result
+
+
+def _section_headings_uncached(text):
     engine = markdown.Markdown(
         extensions=["fenced_code", "sane_lists", "tables", "toc"],
         extension_configs={"toc": {"slugify": slugify_unicode}},
@@ -1309,7 +1546,28 @@ def _quoted_words(anchor):
     return key
 
 
-def locate_anchor(text, anchor):
+def _match_section(names, key):
+    """Index of the best heading for plain-text `key`, or None (see `locate_anchor`)."""
+    best = None
+    for index, name in enumerate(names):
+        if name == key:
+            rank = 0
+        elif name.startswith(key) and (
+            len(name) == len(key) or _DELIMITED.match(name[len(key)])
+        ):
+            rank = 1
+        elif key in name:
+            rank = 2
+        else:
+            continue
+        if best is None or rank < best[0]:
+            best = (rank, index)
+            if rank == 0:
+                break
+    return best[1] if best else None
+
+
+def locate_anchor(text, anchor, headings=None):
     """Where a source anchor points in a document version.
 
     Returns {"found": bool, "index": int | None}: `index` is the position of
@@ -1320,30 +1578,19 @@ def locate_anchor(text, anchor):
     is found when the words are in the body; `index` is the heading of the
     section that holds them, None before the first heading. Case, spacing and
     Markdown marks (`*`, `_`, backticks, `$`) do not matter.
+
+    `headings` (as `section_headings` returns) may be passed for a `§`
+    anchor when the caller already computed them for this text, so locating
+    several anchors in one version renders/headings-scans it once.
     """
     anchor = (anchor or "").strip()
     if anchor.startswith("\u00a7"):
         key = _plain(anchor[1:])
         if not key:
             return {"found": False, "index": None}
-        best = None
-        for index, heading in enumerate(section_headings(text)):
-            name = _plain(heading["name"])
-            if name == key:
-                rank = 0
-            elif name.startswith(key) and (
-                len(name) == len(key) or _DELIMITED.match(name[len(key)])
-            ):
-                rank = 1
-            elif key in name:
-                rank = 2
-            else:
-                continue
-            if best is None or rank < best[0]:
-                best = (rank, index)
-                if rank == 0:
-                    break
-        return {"found": best is not None, "index": best[1] if best else None}
+        known = headings if headings is not None else section_headings(text)
+        index = _match_section([_plain(h["name"]) for h in known], key)
+        return {"found": index is not None, "index": index}
     words = _quoted_words(anchor).split()
     if not words:
         return {"found": False, "index": None}
@@ -1354,4 +1601,33 @@ def locate_anchor(text, anchor):
     if hit is None:
         return {"found": True, "index": None}
     before = len(section_headings(text[: hit.start()]))
+    return {"found": True, "index": before - 1 if before else None}
+
+
+def locate_anchor_in_html(html, anchor):
+    """`locate_anchor` against already-rendered HTML, without re-rendering.
+
+    Heading names and positions come from the canonical text of `html`
+    (see `canonical_html_headings`), so a caller that has just rendered a
+    document -- the discussion document page, say -- answers `?section=`
+    and linked-decision sections from that one render.
+    """
+    anchor = (anchor or "").strip()
+    text, _blocks, headings = canonical_html_headings(html)
+    if anchor.startswith("\u00a7"):
+        key = _plain(anchor[1:])
+        if not key:
+            return {"found": False, "index": None}
+        index = _match_section([_plain(h["name"]) for h in headings], key)
+        return {"found": index is not None, "index": index}
+    words = _quoted_words(anchor).split()
+    if not words:
+        return {"found": False, "index": None}
+    body = " ".join(text.split()).casefold()
+    if " ".join(words).casefold() not in body:
+        return {"found": False, "index": None}
+    hit = re.search(r"\s+".join(re.escape(w) for w in words), text, re.I)
+    if hit is None:
+        return {"found": True, "index": None}
+    before = sum(1 for h in headings if h["start"] < hit.start())
     return {"found": True, "index": before - 1 if before else None}

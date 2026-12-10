@@ -1,5 +1,5 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotate,batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
@@ -367,6 +367,9 @@ export async function discussionsPage(ctx) {
       error.status=response.status;
       throw error;
     }
+    // A real write (annotation drafts included) invalidates the project's cached
+    // data when the shell offers it; a dry run changes nothing, so it never does.
+    if(body?.dryRun!==true) await invalidateProject(ctx);
     return result;
   };
 
@@ -654,7 +657,7 @@ export async function discussionsPage(ctx) {
       ), {className:'discuss-find-panel'});
 
       mermaidControl = (d.diagrams || []).length
-        ? renderMermaidPanel({diagrams:d.diagrams, state:mermaidState, onCopyMermaid:text => navigator.clipboard.writeText(text), onToast:notify})
+        ? renderMermaidPanel({diagrams:d.diagrams, state:mermaidState, lazy:true, onCopyMermaid:text => navigator.clipboard.writeText(text), onToast:notify})
         : null;
       const legacy = legacyCount || mermaidControl || archivedDQs
         ? h('details', {class:'discuss-legacy'},
@@ -706,8 +709,17 @@ export async function discussionsPage(ctx) {
     const flash=flashBox();
     const recordAct=actor(ctx,`/projects/${enc(ctx.project)}/methodology`,()=>load(),flash);
     let outlineHidden = Boolean(store.get('discuss.doc.outlineHidden', false));
+    // The outline scroll-spy observer of the current load; disconnected on the
+    // next load and when the page node leaves the document (never leaked).
+    let outlineObserver=null, outlineRemoval=null;
+    const stopOutline=()=>{ outlineObserver?.disconnect(); outlineObserver=null; };
+    if(typeof MutationObserver==='function'&&document.body){
+      outlineRemoval=new MutationObserver(()=>{ if(!node.isConnected){ stopOutline(); outlineRemoval.disconnect(); outlineRemoval=null; } });
+      outlineRemoval.observe(document.body,{childList:true,subtree:true});
+    }
     async function load() {
       const token=++gen;
+      stopOutline();
       const query={};
       if(ctx.params.get('v'))query.version=ctx.params.get('v');
       if(ctx.params.get('section'))query.section=ctx.params.get('section');
@@ -716,7 +728,7 @@ export async function discussionsPage(ctx) {
       clear(node);
       const archived=d.versionSeq<d.current_version_seq;
       const diffSlot=h('div',{class:'discussion-diff-slot'});
-      const toggleDiff=()=>{const existing=diffSlot.querySelector?.('.discussion-diff');if(existing){existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
+      const toggleDiff=()=>{const existing=diffSlot.querySelector?.('.discussion-diff');if(existing){existing.destroy?.();existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
       const diffError=h('p',{role:'alert'});
       const versionOptionText=v=>v.source==='external_edit'
         ? t('disc.doc.versionExternal',{seq:v.version_seq,count:v.annotation_count||0})
@@ -839,6 +851,7 @@ export async function discussionsPage(ctx) {
           if(!first)return;
           for(const [id,a] of links)(id===first.id?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'));
         },{rootMargin:'-72px 0px -65% 0px'});
+        outlineObserver=obs;
         for(const o of outlineItems)obs.observe(o.el);
       }
       if(ctx.params.get('diff')==='1')toggleDiff();

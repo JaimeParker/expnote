@@ -1131,22 +1131,37 @@ def publish(
     return CommandResult({"document": doc, "annotationIndex": index}, warnings=warnings)
 
 
+def versions_map(store, doc_ids):
+    """`versions` for several documents from one pass over the store rows.
+
+    Returns `{doc_id: [version, ...]}` in store order; a missing document
+    maps to an empty list. Annotation counts are tallied once for all the
+    documents instead of once per document.
+    """
+    wanted = set(doc_ids)
+    by_doc: dict[str, list] = {doc_id: [] for doc_id in wanted}
+    for version in store.rows("doc_versions"):
+        if version["doc_id"] in wanted:
+            by_doc[version["doc_id"]].append(dict(version))
+    counts: dict[tuple, int] = {}
+    for annotation_row in store.rows("annotations"):
+        if (
+            annotation_row["doc_id"] in wanted
+            and annotation_row["visibility"] == "published"
+        ):
+            key = (annotation_row["doc_id"], annotation_row["version_seq"])
+            counts[key] = counts.get(key, 0) + 1
+    for doc_id, history in by_doc.items():
+        for version in history:
+            version["annotation_count"] = counts.get(
+                (doc_id, version["version_seq"]), 0
+            )
+    return by_doc
+
+
 def versions(store, doc_id):
     store.get("discussion_docs", doc_id)
-    annotations = store.rows("annotations")
-    return [
-        {
-            **v,
-            "annotation_count": sum(
-                a["doc_id"] == doc_id
-                and a["version_seq"] == v["version_seq"]
-                and a["visibility"] == "published"
-                for a in annotations
-            ),
-        }
-        for v in store.rows("doc_versions")
-        if v["doc_id"] == doc_id
-    ]
+    return versions_map(store, [doc_id])[doc_id]
 
 
 def diff(project, store, doc_id, from_version=None, to_version=None):

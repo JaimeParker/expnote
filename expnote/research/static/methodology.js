@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, chip, clear, emptyState, holdCard, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
+import {h, chip, clear, emptyState, holdCard, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -137,7 +137,7 @@ export function actor(ctx, base, reload, flash) {
   const pending = new Set();
   const send = async (path, body, done) => {
     try {
-      await ctx.post(`${base}/${path}`, body);
+      await mutate(ctx, `${base}/${path}`, body);
       flash.set({tone: 'ok', text: done});
       notify(done);
     } catch (error) {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Callable, Iterable
+from functools import lru_cache
 from urllib.parse import quote
 
 _PROTECTED_RE = re.compile(
@@ -10,6 +11,12 @@ _PROTECTED_RE = re.compile(
     re.DOTALL,
 )
 _WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+# A bare run id only matches when flanked by characters outside this class
+# (or the string edges), so a maximal run of these characters -- a "token" --
+# can only match a run id equal to the whole token. Ids containing any other
+# character are "nonstandard" and keep the original alternation semantics.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._/#-]+")
+_BOUNDARY_CLASS = "A-Za-z0-9._/#-"
 
 
 def render_obsidian_run_links(text: str, active_run_ids: Iterable[str]) -> str:
@@ -40,7 +47,13 @@ def _render_run_links(
     active_bare: Callable[[str], str],
     inactive_wikilink: Callable[[str], str],
 ) -> str:
-    active_ids = {run_id for run_id in active_run_ids if run_id}
+    if isinstance(active_run_ids, (set, frozenset)):
+        # Membership/length checks below never match an empty id (wikilink
+        # targets are non-empty and bare ids need length >= 4), so reusing
+        # the caller's set preserves semantics without a rebuild per call.
+        active_ids = active_run_ids
+    else:
+        active_ids = {run_id for run_id in active_run_ids if run_id}
     if not text or not active_ids:
         return _WIKILINK_RE.sub(lambda match: inactive_wikilink(match.group(1)), text)
 
@@ -74,7 +87,7 @@ def _split_protected(text: str) -> list[tuple[str, bool]]:
 
 def _render_unprotected(
     text: str,
-    active_ids: set[str],
+    active_ids: set[str] | frozenset[str],
     *,
     active_wikilink: Callable[[str], str],
     active_bare: Callable[[str], str],
@@ -97,22 +110,81 @@ def _render_unprotected(
     )
 
 
+@lru_cache(maxsize=4)
+def _bare_partition(
+    bare_ids: frozenset[str],
+) -> tuple[frozenset[str], re.Pattern[str] | None]:
+    standard: set[str] = set()
+    nonstandard: list[str] = []
+    for run_id in bare_ids:
+        if _TOKEN_RE.fullmatch(run_id):
+            standard.add(run_id)
+        else:
+            nonstandard.append(run_id)
+    pattern = None
+    if nonstandard:
+        pattern = re.compile(
+            r"(?<![" + _BOUNDARY_CLASS + r"])("
+            + "|".join(
+                re.escape(run_id)
+                for run_id in sorted(nonstandard, key=len, reverse=True)
+            )
+            + r")(?![" + _BOUNDARY_CLASS + r"])"
+        )
+    return frozenset(standard), pattern
+
+
 def _render_bare_run_links(
     text: str,
-    active_ids: set[str],
+    active_ids: Iterable[str],
     active_bare: Callable[[str], str],
 ) -> str:
-    bare_ids = {run_id for run_id in active_ids if len(run_id) >= 4}
+    if not text:
+        return text
+    # Partitions are cached by the (hash-priced) frozenset of eligible ids;
+    # callers reuse one active-id set across many fields/rows per request.
+    bare_ids = frozenset(
+        run_id for run_id in active_ids if run_id and len(run_id) >= 4
+    )
     if not bare_ids:
         return text
-    pattern = re.compile(
-        r"(?<![A-Za-z0-9._/#-])("
-        + "|".join(
-            re.escape(run_id) for run_id in sorted(bare_ids, key=len, reverse=True)
+    standard, nonstandard_pattern = _bare_partition(bare_ids)
+    if nonstandard_pattern is None:
+        if not standard:
+            return text
+        return _TOKEN_RE.sub(
+            lambda match: active_bare(match.group(0))
+            if match.group(0) in standard
+            else match.group(0),
+            text,
         )
-        + r")(?![A-Za-z0-9._/#-])"
+    # Mixed case: merge whole-token standard matches with nonstandard
+    # alternation matches under the original leftmost, longest-at-position
+    # scan. A nonstandard match overlapping a token must start at or before
+    # the token (its lookbehind forbids starting inside one), so resolving
+    # ties by (start, -length) and skipping overlaps reproduces that scan.
+    candidates: list[tuple[int, int, str]] = [
+        (match.start(), match.end(), match.group(0))
+        for match in _TOKEN_RE.finditer(text)
+        if match.group(0) in standard
+    ]
+    candidates.extend(
+        (match.start(), match.end(), match.group(1))
+        for match in nonstandard_pattern.finditer(text)
     )
-    return pattern.sub(lambda match: active_bare(match.group(1)), text)
+    if not candidates:
+        return text
+    candidates.sort(key=lambda item: (item[0], -item[1]))
+    pieces: list[str] = []
+    pos = 0
+    for start, end, run_id in candidates:
+        if start < pos:
+            continue
+        pieces.append(text[pos:start])
+        pieces.append(active_bare(run_id))
+        pos = end
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _html_run_link(run_id: str) -> str:

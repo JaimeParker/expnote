@@ -120,8 +120,6 @@ export function planLanes({ project, plans, decisions, today }) {
 
   let drawn = 0;
   let measured = false;
-  draw(1200);
-  drawn = 1200;
   if (typeof ResizeObserver === "function") {
     new ResizeObserver((entries) => {
       const width = Math.floor(entries[0].contentRect.width);
@@ -132,6 +130,9 @@ export function planLanes({ project, plans, decisions, today }) {
       if (!measured) holder.scrollLeft = holder.scrollWidth;
       measured = true;
     }).observe(holder);
+  } else {
+    draw(1200);
+    drawn = 1200;
   }
   return holder;
 }

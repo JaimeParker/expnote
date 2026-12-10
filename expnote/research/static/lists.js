@@ -42,6 +42,10 @@ import {
 
 const enc = encodeURIComponent;
 
+// Lane-aware pages await ctx.lanesReady alongside their own fetches (started in parallel
+// by the shell), never before them, so plan colours still follow the fetched plan order.
+const withLanes = (ctx, promise) => (ctx.lanesReady ? Promise.all([promise, ctx.lanesReady]).then(([value]) => value) : promise);
+
 function textFilter(labelKey, value, oninput) {
   const label = h("span", { class: "sr-only" }, tt(labelKey));
   const input = h("input", { type: "search", value, placeholder: tt(labelKey), autocomplete: "off", spellcheck: "false", oninput: (e) => oninput(e.target.value) });
@@ -64,7 +68,7 @@ const countBy = (rows, keyOf) => {
 async function decisionsPage(ctx, engineering = false) {
   const { api, params } = ctx;
   const P = ctx.project;
-  const body = await api(`${base(P)}/decisions`, engineering ? { scope: "engineering" } : {});
+  const body = await withLanes(ctx, api(`${base(P)}/decisions`, engineering ? { scope: "engineering" } : {}));
   const title = engineering ? tt("core.pages.engDecisions") : tt("core.pages.decisions");
   const titleKey = engineering ? "core.pages.engDecisions" : "core.pages.decisions";
   const listRoute = engineering ? route.engineeringDecisions : route.decisions;
@@ -156,7 +160,7 @@ async function decisionsPage(ctx, engineering = false) {
 async function evListPage(ctx) {
   const { api, params } = ctx;
   const P = ctx.project;
-  const body = await api(`${base(P)}/ev`);
+  const body = await withLanes(ctx, api(`${base(P)}/ev`));
   const names = labels(body.data.display);
   const all = body.data.ev;
   const filters = { label_state: params.get("label_state") || "", plan: params.get("plan") || "", q: params.get("q") || "" };
@@ -295,7 +299,7 @@ async function todosPage(ctx) {
   const P = ctx.project;
   const includeDone = params.get("include_done") || "";
   const includeDropped = params.get("include_dropped") || "";
-  const body = await api(`${base(P)}/todos`, { include_done: includeDone, include_dropped: includeDropped });
+  const body = await withLanes(ctx, api(`${base(P)}/todos`, { include_done: includeDone, include_dropped: includeDropped }));
   const all = body.data.todos;
   const filters = { owner: params.get("owner") || "", source: params.get("source") || "", kind: params.get("kind") || "" };
   const hashFor = (id) => route.todos(P, { ...filters, include_done: includeDone, include_dropped: includeDropped, sel: id });
@@ -394,7 +398,7 @@ async function todosPage(ctx) {
 // One TODO as a full page: where the rows of a narrow screen lead, and the target of "Open page" for items with no page of their own.
 async function todoPage(ctx) {
   const P = ctx.project;
-  const body = await ctx.api(`${base(P)}/todos`, { include_done: "true", include_dropped: "true" });
+  const body = await withLanes(ctx, ctx.api(`${base(P)}/todos`, { include_done: "true", include_dropped: "true" }));
   const t = body.data.todos.find((item) => item.id === ctx.arg);
   const crumbs = h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.todos(P, t ? { sel: t.id } : {}), tt("core.lists.todosTitle")));
   if (!t) return { node: h("div", { class: "page full-detail" }, crumbs, emptyState(tt("core.lists.todoGone"), link(route.todos(P), tt("core.lists.backToTodos")))), title: tt("core.lists.todoTitle"), titleFn: () => tt("core.lists.todoTitle") };
@@ -494,7 +498,7 @@ async function searchPage(ctx) {
     field("status", tt("core.lists.statusFacet"), { placeholder: tt("core.lists.anyPh") }),
     h("button", { class: "btn primary", type: "submit" }, icon("search"), tt("core.lists.searchButton")),
   );
-  await load(false);
+  await withLanes(ctx, load(false));
   const node = h(
     "div",
     { class: "page md-page" },

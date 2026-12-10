@@ -99,7 +99,42 @@ function loadKatex() {
   return katexPromise;
 }
 
-export async function renderMath(root) {
+// Above this many pending formulas a document is "large": visible formulas render
+// first and the rest follow in yielded slices instead of one long synchronous pass.
+// At or below it the historical single-pass behaviour is unchanged.
+export const LARGE_MATH_THRESHOLD = 36;
+export const MATH_SLICE_SIZE = 12;
+
+function yieldTurn(schedule) {
+  if (typeof schedule === "function") return schedule();
+  if (typeof globalThis.requestIdleCallback === "function") {
+    return new Promise((resolve) => globalThis.requestIdleCallback(() => resolve(), { timeout: 50 }));
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// 0 for formulas in (or near) the viewport, then by distance below/above it, so
+// the reader sees the formulas it is looking at rendered first. Elements without
+// layout (headless fakes, detached fragments) keep their document order.
+function viewportOrder(els) {
+  const viewportH = globalThis.innerHeight || document?.documentElement?.clientHeight || 800;
+  const scored = els.map((el, index) => {
+    let score = 2;
+    try {
+      const rect = el.getBoundingClientRect?.();
+      if (rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom)) {
+        if (rect.bottom >= -viewportH && rect.top <= viewportH * 2) score = 0;
+        else if (rect.top > viewportH * 2) score = 1 + (rect.top - viewportH * 2);
+        else score = 1 + (-viewportH - rect.bottom);
+      }
+    } catch { /* keep document order */ }
+    return { el, index, score };
+  });
+  scored.sort((a, b) => a.score - b.score || a.index - b.index);
+  return scored.map(({ el }) => el);
+}
+
+export async function renderMath(root, options = {}) {
   try {
     const read = (el, key, attr) => el.dataset?.[key] ?? el.getAttribute?.("data-" + attr);
     const set = (el, key, attr, value) => {
@@ -110,15 +145,35 @@ export async function renderMath(root) {
       .filter((el) => !read(el, "mathDone", "math-done"));
     if (!pending.length) return;
     for (const el of pending) set(el, "mathDone", "math-done", "pending");
+    // Detachment is only meaningful for elements that were connected when the
+    // pass began: a not-yet-mounted prose box (ui.prose renders before insertion)
+    // must still render. Remember who was connected; if such an element (or the
+    // root) is gone at its turn, cancel it and clear the pending mark so a later
+    // pass over a re-attached node can still render it.
+    const wasConnected = new Map(pending.map((el) => [el, el.isConnected === true]));
+    let rootWasConnected = root?.isConnected === true;
+    const isDetached = (el) => {
+      if (rootWasConnected && root.isConnected !== true) return true;
+      if (wasConnected.get(el) && el.isConnected !== true) return true;
+      if (rootWasConnected && typeof root.contains === "function" && !root.contains(el)) return true;
+      return false;
+    };
+    const resetPending = (el) => {
+      if (read(el, "mathDone", "math-done") === "pending") set(el, "mathDone", "math-done", "");
+    };
     const katex = await loadKatex();
     const t = await loadTranslate();
-    for (const el of pending) {
-      if (read(el, "mathDone", "math-done") !== "pending") continue;
+    rootWasConnected ||= root?.isConnected === true;
+    const renderOne = (el, { checkDetached = false } = {}) => {
+      if (read(el, "mathDone", "math-done") !== "pending") return true;
+      if (checkDetached && isDetached(el)) { resetPending(el); return false; }
       const source = el.textContent;
+      // data-tex is the canonical text the annotator indexes by; pin it before
+      // KaTeX replaces the children so partial rendering never changes offsets.
       const tex = read(el, "tex", "tex") ?? source;
       set(el, "tex", "tex", tex);
       set(el, "mathDone", "math-done", "1");
-      if (!katex) continue; // sources stay visible as plain text
+      if (!katex) return true; // sources stay visible as plain text
       const display = read(el, "display", "display") === "1";
       try {
         katex.render(tex, el, {
@@ -136,6 +191,52 @@ export async function renderMath(root) {
         else el.setAttribute?.("class", (el.getAttribute?.("class") || "math") + " math-error");
         el.title = t("core.math.error", { message: String((err && err.message) || err) });
       }
+      return true;
+    };
+    const threshold = options.largeThreshold ?? LARGE_MATH_THRESHOLD;
+    if (pending.length <= threshold) {
+      for (const el of pending) renderOne(el);
+      return;
+    }
+    // Large document: viewport-first, sliced. An IntersectionObserver pulls a
+    // formula in as soon as it scrolls into view; the sliced loop yields between
+    // slices so painting/scrolling stays responsive, and always disconnects the
+    // observer when the queue drains or the pass is cancelled by detachment.
+    const remaining = new Set(viewportOrder(pending));
+    const priority = new Set();
+    const sliceSize = Math.max(1, options.sliceSize ?? MATH_SLICE_SIZE);
+    let observer = null;
+    try {
+      if (typeof globalThis.IntersectionObserver === "function") {
+        try {
+          observer = new globalThis.IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting && remaining.has(entry.target)) priority.add(entry.target);
+            }
+          });
+          for (const el of remaining) observer.observe(el);
+        } catch {
+          observer?.disconnect?.();
+          observer = null;
+        }
+      }
+      while (remaining.size) {
+        if (rootWasConnected && root.isConnected !== true) break;
+        rootWasConnected ||= root?.isConnected === true;
+        const start = performance.now();
+        for (let count = 0; count < sliceSize && remaining.size; count++) {
+          if (count && performance.now() - start >= 8) break;
+          const el = (priority.size ? priority : remaining).values().next().value;
+          priority.delete(el);
+          remaining.delete(el);
+          observer?.unobserve?.(el);
+          renderOne(el, { checkDetached: true });
+        }
+        if (remaining.size) await yieldTurn(options.schedule);
+      }
+    } finally {
+      observer?.disconnect?.();
+      for (const el of remaining) resetPending(el);
     }
   } catch {
     // fire-and-forget: never surface rendering problems to callers

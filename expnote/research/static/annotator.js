@@ -72,28 +72,47 @@ export function replyRefs(reply, project, docs=[], onPeek=null) {
   }));
 }
 
+// The canonical text stream and its chunks. One computed-style read per element
+// (it used to be three). `byNode` maps each chunk's node to its index so a
+// selection can be sliced by binary search instead of filtering every chunk.
 export function readDocumentText(root) {
-  let text = ''; const chunks = [];
+  let text = ''; const chunks = []; const byNode = new Map();
   function walk(node) {
-    if (node.nodeType === 3) { const start = text.length; text += node.textContent; chunks.push({node, start, end: text.length}); return; }
+    if (node.nodeType === 3) { const start = text.length; text += node.textContent; byNode.set(node, chunks.length); chunks.push({node, start, end: text.length}); return; }
     if (node.nodeType !== 1) return;
-    if (node.matches('script,style,svg,button,input,textarea,select,[hidden],[aria-hidden="true"],[data-annotate-skip]') || ['none','hidden'].includes(globalThis.getComputedStyle?.(node).display) || globalThis.getComputedStyle?.(node).visibility === 'hidden' || globalThis.getComputedStyle?.(node).userSelect === 'none') return;
-    if (node.matches('.math[data-display]')) { const start = text.length; text += node.dataset.tex ?? node.textContent; chunks.push({node, start, end:text.length, atomic:true}); return; }
+    let style = null;
+    try { style = globalThis.getComputedStyle?.(node) ?? null; } catch { style = null; }
+    if (node.matches('script,style,svg,button,input,textarea,select,[hidden],[aria-hidden="true"],[data-annotate-skip]') || (style && (['none','hidden'].includes(style.display) || style.visibility === 'hidden' || style.userSelect === 'none'))) return;
+    if (node.matches('.math[data-display]')) { const start = text.length; text += node.dataset?.tex ?? node.getAttribute?.('data-tex') ?? node.textContent; byNode.set(node, chunks.length); chunks.push({node, start, end:text.length, atomic:true}); return; }
     for (const child of node.childNodes) walk(child);
     if (node.matches('p,li,pre,tr,td,th,h1,h2,h3,h4,h5,h6,br')) text += '\n';
   }
-  walk(root); return {text, chunks};
+  walk(root); return {text, chunks, byNode};
 }
-export function restoreRange(root, start, end) {
+// First chunk with end > pos / last chunk with start < pos (chunks are in
+// document order with non-decreasing starts and ends).
+function chunkAfter(chunks, pos) {
+  let lo = 0, hi = chunks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (chunks[mid].end > pos) hi = mid; else lo = mid + 1; }
+  return lo;
+}
+function chunkBefore(chunks, pos) {
+  let lo = 0, hi = chunks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (chunks[mid].start < pos) lo = mid + 1; else hi = mid; }
+  return lo - 1;
+}
+function indexFor(root, index) { return index && Array.isArray(index.chunks) ? index : readDocumentText(root); }
+export function restoreRange(root, start, end, index = null) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
-  const {chunks} = readDocumentText(root), range = document.createRange();
-  const a = chunks.find(c => c.end > start), b = [...chunks].reverse().find(c => c.start < end);
-  if (!a || !b) return null;
+  const {chunks} = indexFor(root, index), range = document.createRange();
+  const aIdx = chunkAfter(chunks, start), bIdx = chunkBefore(chunks, end);
+  if (aIdx >= chunks.length || bIdx < aIdx) return null;
+  const a = chunks[aIdx], b = chunks[bIdx];
   if (a.atomic) range.setStartBefore(a.node); else range.setStart(a.node, Math.max(0,start-a.start));
   if (b.atomic) range.setEndAfter(b.node); else range.setEnd(b.node, Math.min(b.end-b.start,end-b.start));
   return range;
 }
-export function resolveAnchorRange(root, anchor) {
+export function resolveAnchorRange(root, anchor, index = null) {
   if (!anchor) return null;
   if (anchor.markerOnly && Number.isInteger(anchor.blockIndex)) {
     let block = null;
@@ -113,11 +132,12 @@ export function resolveAnchorRange(root, anchor) {
     else { markerRange.setStartBefore?.(block); markerRange.setEndAfter?.(block); }
     return markerRange;
   }
-  const {text} = readDocumentText(root);
+  const idx = indexFor(root, index);
+  const {text} = idx;
   const start = anchor.startOffset ?? anchor.start, end = anchor.endOffset ?? anchor.end;
   if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
     if (!anchor.exact || text.slice(start, end) === anchor.exact) {
-      const exactRange = restoreRange(root, start, end);
+      const exactRange = restoreRange(root, start, end, idx);
       if (exactRange) return exactRange;
     }
   }
@@ -141,11 +161,25 @@ export function resolveAnchorRange(root, anchor) {
       if (score > bestScore) { bestScore = score; best = idx; }
     }
   }
-  return restoreRange(root, best, best + exact.length);
+  return restoreRange(root, best, best + exact.length, idx);
 }
-export function captureSelection(root, range) {
-  const {text,chunks} = readDocumentText(root);
-  const selected = chunks.filter(c => range.intersectsNode(c.node) && !(range.endContainer === c.node && range.endOffset === 0) && !(range.startContainer === c.node && range.startOffset === c.end-c.start));
+export function captureSelection(root, range, index = null) {
+  const idx = indexFor(root, index); const {text, chunks} = idx;
+  // Slice the candidate chunks between the boundary containers (walking up to a
+  // chunk node covers selections inside a rendered formula) instead of testing
+  // every chunk; fall back to the full intersectsNode scan when a boundary
+  // container is not a chunk at all (e.g. an element range over the root).
+  const chunkIndexOf = (container) => {
+    if (!idx.byNode) return -1;
+    for (let n = container; n; n = n.parentElement || n.parent) {
+      if (idx.byNode.has(n)) return idx.byNode.get(n);
+      if (n === root) break;
+    }
+    return -1;
+  };
+  const loIdx = chunkIndexOf(range.startContainer), hiIdx = chunkIndexOf(range.endContainer);
+  const candidates = loIdx >= 0 && hiIdx >= loIdx ? chunks.slice(loIdx, hiIdx + 1) : chunks;
+  const selected = candidates.filter(c => range.intersectsNode(c.node) && !(range.endContainer === c.node && range.endOffset === 0) && !(range.startContainer === c.node && range.startOffset === c.end-c.start));
   if (!selected.length) return null;
   const a=selected[0], b=selected.at(-1);
   const start=a.start+(range.startContainer===a.node&&!a.atomic?range.startOffset:0), end=b.start+(range.endContainer===b.node&&!b.atomic?range.endOffset:b.end-b.start);
@@ -319,6 +353,21 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   bind(floating,'text',()=>t(floatingKey()));
   setHidden(composer,true); setHidden(floating,true);
   let anchor=null, editing=null, dragging=false;
+  // One canonical index for this reading of the document, reused by every
+  // highlight/locate/capture instead of re-walking the DOM (and re-reading
+  // computed styles) per annotation. Math spans are atomic chunks keyed by
+  // their data-tex, so KaTeX rendering inside them does not stale the index;
+  // any other mutation drops it and the next use rebuilds it once.
+  let docIndex=null;
+  const getIndex=()=>{ if(!docIndex) docIndex=readDocumentText(root); return docIndex; };
+  const resolveAnn=(anchor)=>anchor?resolveAnchorRange(root,anchor,getIndex()):null;
+  let indexObserver=null;
+  if (typeof MutationObserver === 'function' && root) {
+    try {
+      indexObserver=new MutationObserver(()=>{ docIndex=null; });
+      indexObserver.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style','data-tex','data-display']});
+    } catch { indexObserver=null; }
+  }
   const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea');
   bind(input,'aria-label',()=>t('ann.composer.inputAria')); bind(input,'placeholder',()=>t('ann.composer.placeholder'));
   async function act(fn, okMsg=null) {
@@ -353,7 +402,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     anchor=a; editing=ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
     input.value=ann?.body || '';
-    const range=resolveAnchorRange(root,ann?.resolvedAnchor||a);
+    const range=resolveAnn(ann?.resolvedAnchor||a);
     const rRect=range?.getBoundingClientRect?.();
     const rect=(fRect&&fRect.width&&fRect.height)?fRect:(rRect&&rRect.width&&rRect.height)?rRect:{left:24,top:80,bottom:80};
     setHidden(floating,true);
@@ -368,7 +417,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   floating.onclick=()=>{if(anchor)open(anchor);};
 
   function locate(ann, feedbackEl=null) {
-    const r=resolveAnchorRange(root,targetAnchor(ann));
+    const r=resolveAnn(targetAnchor(ann));
     if(!r) {
       if(feedbackEl) feedbackEl.textContent=t('ann.composer.locateNotFound');
       return false;
@@ -396,7 +445,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const r=sel?.rangeCount&&!sel.isCollapsed?sel.getRangeAt(0):null;
     if(readonly||!root.isConnected||!r||!root.contains?.(r.commonAncestorContainer)) { if(!editing) anchor=null; return; }
     if(dragging) return;
-    const captured=captureSelection(root,r);
+    const captured=captureSelection(root,r,getIndex());
     if(!captured?.exact.trim()) { if(!editing) anchor=null; return; }
     let rect=[...r.getClientRects()].find(r=>r.width&&r.height); if(!rect) return;
     anchor=captured;
@@ -420,11 +469,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   window.addEventListener('blur',hideFloating,opts);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)hideFloating();},opts);
   document.addEventListener('keydown',e=>{if(!e.isComposing&&e.keyCode!==229&&e.key==='Escape')close();},opts);
-  root.addEventListener('dblclick',e=>{if(readonly)return;const target=e.target.closest('.math[data-display],td,th');if(!target)return;const range=document.createRange();range.selectNodeContents(target);const a=captureSelection(root,range);if(a)open(a);},opts);
+  root.addEventListener('dblclick',e=>{if(readonly)return;const target=e.target.closest('.math[data-display],td,th');if(!target)return;const range=document.createRange();range.selectNodeContents(target);const a=captureSelection(root,range,getIndex());if(a)open(a);},opts);
   root.addEventListener('click',e=>{
     const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);if(!point)return;
     for(const ann of data.annotations){
-      const r=resolveAnchorRange(root,targetAnchor(ann));
+      const r=resolveAnn(targetAnchor(ann));
       if(r?.isPointInRange(point.startContainer,point.startOffset)){
         const cardEl=panel.querySelector('#'+ann.id);
         cardEl?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
@@ -539,7 +588,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     // Bi-directional hover tethering: hovering card softly pulses anchor in document.
     card.addEventListener('pointerenter', () => {
-      const r = resolveAnchorRange(root, targetAnchor(ann));
+      const r = resolveAnn(targetAnchor(ann));
       if (r) highlight('expnote-ann-pulse', [r]);
     });
     card.addEventListener('pointerleave', () => highlight('expnote-ann-pulse', []));
@@ -555,7 +604,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null,
     );
     card.append(head);
-    if (ann.anchor?.exact) card.append(h('blockquote', null, ann.anchor.exact));
     if (ann.body) card.append(mdBlock(ann.bodyHtml, ann.body));
 
     if (ann.kind === 'edit_suggestion' && (ann.edit || ann.edit_json)) {
@@ -707,7 +755,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   renderMath(listWrap);
 
   for (const visibility of ['draft','published']) {
-    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnchorRange(root, targetAnchor(a))));
+    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnn(targetAnchor(a))));
   }
   const observer = new MutationObserver(() => {
     if (!root.isConnected) {
@@ -717,6 +765,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       floating.remove();
       composer.remove();
       observer.disconnect();
+      indexObserver?.disconnect(); indexObserver=null; docIndex=null;
       for (const key of ['active','draft','published','pulse']) highlight(`expnote-ann-${key}`, []);
     }
   });

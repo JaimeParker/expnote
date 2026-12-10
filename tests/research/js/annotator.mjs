@@ -102,6 +102,9 @@ const annotations=[
   {origin:'relayed',kind:'comment',confirmation:'unconfirmed'},
 ].map((a,i)=>({id:`ANN-${i}`,author_type:'user',author_id:'SECRET AUTHOR',status:'open',version:7,visibility:'published',body:'Feedback',anchor:{exact:'missing-text'},replies:[{author_type:'agent',author_model:'Model',author_id:'SECRET REPLY',body:'Reply'}],...a}));
 const cards=annotate(new Element_('article'),{annotations},async(...args)=>writes.push(args),async()=>{},false,new Element_('div'));
+assert.equal(cards.byTag('blockquote').length,0);
+assert.match(cards.textContent,/Feedback/);
+assert.equal(cards.byTag('button').filter(n=>n.textContent==='定位').length,4);
 assert.equal(cards.byClass('annotation-edit-before')[0].textContent,'<old>\nline');
 assert.equal(cards.byClass('annotation-edit-after')[0].textContent,'<new>\nline');
 assert.equal(cards.byClass('annotation-edit-after')[1].textContent,'');

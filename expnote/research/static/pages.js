@@ -58,6 +58,10 @@ const enc = encodeURIComponent;
 // "PLAN-900A：title" -> "title": the id is shown on its own.
 const plainTitle = (info) => (info.title || "").replace(new RegExp(`^${info.id}\\s*[：:—–-]*\\s*`), "").trim() || info.title || info.id;
 
+// Lane-aware pages await ctx.lanesReady alongside their own fetches (started in parallel
+// by the shell), never before them, so plan colours still follow the fetched plan order.
+const withLanes = (ctx, promise) => (ctx.lanesReady ? Promise.all([promise, ctx.lanesReady]).then(([value]) => value) : promise);
+
 function healthSentence(home) {
   const f = home.findings;
   const parts = [f.fail ? tt("core.pages.healthFailing", { count: f.fail }) : tt("core.pages.healthClean")];
@@ -342,12 +346,14 @@ async function projectPage(ctx) {
   const { api, params } = ctx;
   const P = ctx.project;
   const wanted = params.get("status");
-  const [home, plansBody, decisionsBody, todosBody] = await Promise.all([
+  const requests = [
     api(`${base(P)}/home`),
     api(`${base(P)}/plans`),
     api(`${base(P)}/decisions`),
     api(`${base(P)}/todos`),
-  ]);
+  ];
+  if (ctx.lanesReady) requests.push(ctx.lanesReady);
+  const [home, plansBody, decisionsBody, todosBody] = await Promise.all(requests);
   const data = home.data;
   const allPlans = plansBody.data.plans;
   const plans = wanted ? allPlans.filter((p) => p.status === wanted) : allPlans;
@@ -652,7 +658,7 @@ async function planPage(ctx) {
   const { api } = ctx;
   const P = ctx.project;
   const plan = ctx.arg;
-  const [shown, bundle] = await Promise.all([api(`${base(P)}/plans/${enc(plan)}`), api(`${base(P)}/plans/${enc(plan)}/bundle`)]);
+  const [shown, bundle] = await withLanes(ctx, Promise.all([api(`${base(P)}/plans/${enc(plan)}`), api(`${base(P)}/plans/${enc(plan)}/bundle`)]));
   const s = shown.data;
   const b = bundle.data;
   const info = s.plan;
@@ -733,7 +739,7 @@ function wireOutline(node, items) {
 // (`#/p/<p>/m/<id>`, spec 6.1): the address is replaced and that page shown.
 async function decisionPage(ctx) {
   const P = ctx.project;
-  const body = await ctx.api(`${base(P)}/decisions/${enc(ctx.arg)}`);
+  const body = await withLanes(ctx, ctx.api(`${base(P)}/decisions/${enc(ctx.arg)}`));
   const d = body.data.decision;
   const archived = d.domain === "methodology" && d.methodology && d.methodology.archive;
   if (archived) {
@@ -750,7 +756,7 @@ async function decisionPage(ctx) {
 
 async function evPage(ctx) {
   const P = ctx.project;
-  const body = await ctx.api(`${base(P)}/ev/${enc(ctx.arg)}`);
+  const body = await withLanes(ctx, ctx.api(`${base(P)}/ev/${enc(ctx.arg)}`));
   const node = h("div", { class: "page full-detail" }, h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: body.data.ev.stem }), tt("core.pages.tabEvidence"))), evDetail(ctx, body.data));
   return { node, title: body.data.ev.stem };
 }

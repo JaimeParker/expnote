@@ -179,6 +179,25 @@ export const store = {
   },
 };
 
+// ---- shared mutation finishing --------------------------------------------------------
+// A successful (non-dry-run) write invalidates the project's cached data when the
+// shell provides ctx.invalidateProject; a dry run changes nothing on the server, so
+// it must not invalidate, and annotation drafts stay drafts (the helper only ever
+// follows the write the caller already made — it never sends anything itself).
+export async function invalidateProject(ctx) {
+  try {
+    if (typeof ctx?.invalidateProject === "function") await ctx.invalidateProject(ctx.project);
+  } catch {
+    /* invalidation is best-effort cache hygiene, never a write failure */
+  }
+}
+
+export async function mutate(ctx, path, body) {
+  const result = await ctx.post(path, body);
+  if (body?.dryRun !== true) await invalidateProject(ctx);
+  return result;
+}
+
 // Master-detail needs room for a preview pane; below this width rows navigate to full pages.
 export function isMaster() {
   return typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 1100px)").matches : true;

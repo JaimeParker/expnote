@@ -8,6 +8,17 @@
   <title>expnote research</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/research/research.css">
+  <!-- Critical-path modules for the entry script below: preload them while the shell
+       parses instead of discovering them one hop at a time. Absolute /research/ hrefs
+       are deliberate: the static demo export rewrites them to relative paths. -->
+  <link rel="modulepreload" href="/research/research.js">
+  <link rel="modulepreload" href="/research/pages.js">
+  <link rel="modulepreload" href="/research/ui.js">
+  <link rel="modulepreload" href="/research/i18n-research.js">
+  <link rel="modulepreload" href="/research/request.js">
+  <link rel="modulepreload" href="/research/nav.js">
+  <link rel="modulepreload" href="/research/settings.js">
+  <link rel="modulepreload" href="/research/revisit.js">
 </head>
 <body>
   <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to content</a>

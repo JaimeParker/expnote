@@ -676,40 +676,65 @@ class _Derive:
         ]
 
     def stale_runs(self) -> tuple[list[dict], list[dict]]:
-        names = linked_workspaces(self.view.context)
-        stale, problems = (
-            stale_running_runs(names, self.view.clock()) if names else ([], {})
+        return _stale_run_items(self.view)
+
+
+def _stale_run_items(view: ProjectView) -> tuple[list[dict], list[dict]]:
+    """Stale-running-run items for a view, without constructing `_Derive`."""
+    names = linked_workspaces(view.context)
+    stale, problems = stale_running_runs(names, view.clock()) if names else ([], {})
+    warnings = [
+        {"code": "RUNS_UNAVAILABLE", "message": f"workspace {w}: {why}"}
+        for w, why in problems.items()
+    ]
+    by_workspace: dict[str, list[dict]] = {}
+    for run in stale:
+        by_workspace.setdefault(run["workspace"], []).append(run)
+    items = [
+        _item(
+            "stale-running-runs",
+            "agent",
+            "info",
+            workspace,
+            f"{len(runs)} running run(s) older than 2 days with no result in "
+            f"workspace {workspace}",
+            "mark them finished/failed or stop them",
+            command=f"expnote validate --workspace {workspace} --json",
+            runs=[r["runId"] for r in runs[:20]],
         )
-        warnings = [
-            {"code": "RUNS_UNAVAILABLE", "message": f"workspace {w}: {why}"}
-            for w, why in problems.items()
-        ]
-        by_workspace: dict[str, list[dict]] = {}
-        for run in stale:
-            by_workspace.setdefault(run["workspace"], []).append(run)
-        items = [
-            _item(
-                "stale-running-runs",
-                "agent",
-                "info",
-                workspace,
-                f"{len(runs)} running run(s) older than 2 days with no result in "
-                f"workspace {workspace}",
-                "mark them finished/failed or stop them",
-                command=f"expnote validate --workspace {workspace} --json",
-                runs=[r["runId"] for r in runs[:20]],
-            )
-            for workspace, runs in sorted(by_workspace.items())
-        ]
-        return items, warnings
+        for workspace, runs in sorted(by_workspace.items())
+    ]
+    return items, warnings
 
 
-def derived_todos(
-    view: ProjectView, include_runs: bool = False
-) -> tuple[list[dict], list[dict]]:
-    """(items, warnings) for the catalogue of the design (section 9.4)."""
-    base = view.cache.get("derived_todos_base")
-    derive = None
+def _derived_base(view: ProjectView) -> list[dict]:
+    """The derived base for `view.today()`, shared via `_CachedProject` when
+    the view is seeded with one, else kept per view keyed by date."""
+    today = view.today()
+    cached = view.cache.get("_cached_project")
+    if cached is not None:
+        with cached.derived_lock:
+            base = cached.derived_base.get(today)
+            if base is None:
+                derive = _Derive(view)
+                base = [
+                    *derive.decisions_proposed(),
+                    *derive.evidence(),
+                    *derive.plans(),
+                    *derive.gate_blocked(),
+                    *derive.reopen_unmarked(),
+                    *derive.open_deviations(),
+                    *derive.reviews_due(),
+                    *derive.conflict_files(),
+                    *derive.unadopted_plan_drafts(),
+                ]
+                cached.derived_base[today] = base
+            return base
+    by_day = view.cache.get("derived_todos_base")
+    if not isinstance(by_day, dict):
+        by_day = {}
+        view.cache["derived_todos_base"] = by_day
+    base = by_day.get(today)
     if base is None:
         derive = _Derive(view)
         base = [
@@ -723,12 +748,21 @@ def derived_todos(
             *derive.conflict_files(),
             *derive.unadopted_plan_drafts(),
         ]
-        view.cache["derived_todos_base"] = base
-    items = list(base)
+        by_day[today] = base
+    return base
+
+
+def derived_todos(
+    view: ProjectView, include_runs: bool = False
+) -> tuple[list[dict], list[dict]]:
+    """(items, warnings) for the catalogue of the design (section 9.4)."""
+    base = _derived_base(view)
+    # Shallow copies: callers (e.g. `all_todos`) mutate items in place
+    # (`item["ui"]`), and that must never leak into the shared base.
+    items = [dict(i) for i in base]
     warnings: list[dict] = []
     if include_runs:
-        derive = derive or _Derive(view)
-        stale, warnings = derive.stale_runs()
+        stale, warnings = _stale_run_items(view)
         items += stale
     return items, warnings
 
@@ -794,12 +828,24 @@ def manual_backend(view: ProjectView) -> str:
     return "file" if _file_rows(view) else "empty"
 
 
+def _raw_manual_rows(view: ProjectView) -> list[dict]:
+    cached = view.cache.get("_cached_project")
+    if cached is None:
+        loaded = read_rows(view.project_id)
+        return loaded[0] if loaded is not None else _file_rows(view)
+    with cached.manual_lock:
+        if cached.manual_rows is None:
+            loaded = read_rows(view.project_id)
+            rows = loaded[0] if loaded is not None else _file_rows(view)
+            cached.manual_rows = [dict(row) for row in rows]
+        return cached.manual_rows
+
+
 def manual_todos(
     view: ProjectView, include_done: bool = False, include_dropped: bool = False
 ) -> list[dict]:
     """Manual TODOs from the store; from the old file until `todo migrate` ran."""
-    loaded = read_rows(view.project_id)
-    rows = loaded[0] if loaded is not None else _file_rows(view)
+    rows = _raw_manual_rows(view)
     shown = {"open"} | ({"done"} if include_done else set())
     shown |= {"dropped"} if include_dropped else set()
     return [_manual_item(row) for row in rows if row["state"] in shown]

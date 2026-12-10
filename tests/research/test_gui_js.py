@@ -110,9 +110,35 @@ def test_every_page_renders_without_errors(server):
     assert plan["nodes"] > 100 and plan["h1"].startswith("PLAN-900A")
 
 
+def test_overview_lanes_ready_and_fallback():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "overview_lanes.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert done.stdout.strip().endswith("ok")
+
+
 def test_mermaid_panel_interaction_and_sanitization():
     done = subprocess.run(
         ["node", "--import", "./register.mjs", "mermaid_view.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("script", ["nav_cache.mjs", "reader_perf.mjs"])
+def test_navigation_and_reader_performance_contracts(script):
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", script],
         cwd=JS_DIR,
         env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
         capture_output=True,

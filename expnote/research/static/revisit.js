@@ -86,13 +86,16 @@ export function hasWorkInProgress(scope, doc) {
 }
 
 // Returns the visibilitychange handler. `scope` is the page content element (not the top bar's search box).
-export function createRevisitRefresh({ doc, scope, refresh, now = () => Date.now() }) {
+// `invalidate` (optional) runs only when a refresh is actually triggered, just before
+// `refresh`, so cached responses from before the tab was hidden cannot be served stale.
+export function createRevisitRefresh({ doc, scope, refresh, now = () => Date.now(), invalidate }) {
   let last = -Infinity;
   return function onVisibilityChange() {
     if (doc.visibilityState !== "visible") return false;
     if (now() - last < REVISIT_MIN_INTERVAL_MS) return false;
     if (hasWorkInProgress(scope, doc)) return false;
     last = now();
+    if (typeof invalidate === "function") invalidate();
     refresh();
     return true;
   };

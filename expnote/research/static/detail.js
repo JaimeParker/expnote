@@ -11,6 +11,7 @@ import {
   icon,
   imageUrl,
   isMaster,
+  mutate,
   kv,
   link,
   pair,
@@ -170,7 +171,7 @@ function methodologyNote(ctx, info) {
   if (!r) return note;
   const send = async (body, done) => {
     try {
-      await ctx.post(`/projects/${encodeURIComponent(P)}/discussions/confirmations`, { target: r.target, ...body });
+      await mutate(ctx, `/projects/${encodeURIComponent(P)}/discussions/confirmations`, { target: r.target, ...body });
       toast(done);
       await refresh();
     } catch (error) {

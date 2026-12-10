@@ -539,9 +539,63 @@ def test_web_index_disables_browser_cache(tmp_path):
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_web_static_assets_conditional_get(tmp_path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(tmp_path, research=False))
+    for path in ("/assets/i18n.js", "/assets/plotly.min.js"):
+        first = client.get(path)
+        assert first.status_code == 200, path
+        etag = first.headers["etag"]
+        assert etag.startswith('"') and etag.endswith('"')
+        cached = client.get(path, headers={"If-None-Match": etag})
+        assert cached.status_code == 304, path
+        assert cached.content == b""
+        assert cached.headers["etag"] == etag
+        stale = client.get(path, headers={"If-None-Match": '"stale"'})
+        assert stale.status_code == 200, path
+        assert stale.content == first.content
+
+
+def test_web_index_lazy_plotly_icons_and_startup(tmp_path):
+    # No blocking external/head scripts; Plotly + locale load on demand.
+    assert '<script src="/assets/plotly.min.js">' not in _INDEX_HTML
+    assert '<script src="/assets/plotly-locale-zh-cn.js">' not in _INDEX_HTML
+    assert "https://" not in _INDEX_HTML
+    assert "async function ensurePlotly()" in _INDEX_HTML
+    assert "async function ensurePlotlyLocale()" in _INDEX_HTML
+    assert "Plotly.register(window.ExpnotePlotlyZhCn)" in _INDEX_HTML
+    # Local inline icons replace the former icon-script dependency.
+    assert "window.lucide" not in _INDEX_HTML
+    assert "document.querySelectorAll('i[data-lucide]')" in _INDEX_HTML
+    assert "purgeStalePlots" in _INDEX_HTML
+    # Single startup: setting the default hash via location would fire a
+    # second hashchange render; replaceState does not.
+    assert "history.replaceState(null, '', '#/')" in _INDEX_HTML
+    home_start = _INDEX_HTML.index("async function loadHome")
+    home_end = _INDEX_HTML.index("function weeklyRunBars", home_start)
+    home = _INDEX_HTML[home_start:home_end]
+    assert "Promise.all" in home
+    assert "const [, cache, runStats, benchmarks]" in home
+    assert "routeApi(seq, '/api/wandb/cache')" in home
+    assert "routeApi(seq, '/api/stats')" in home
+    assert "routeApi(seq, '/api/benchmarks')" in home
+    assert "routeController?.abort()" in _INDEX_HTML
+    assert "signal: routeController.signal" in _INDEX_HTML
+    assert "routeStale(seq)" in _INDEX_HTML
+    # Doc charts try lazy Plotly first and only then fall back to the PNG.
+    payload_start = _INDEX_HTML.index("async function renderDocChartPayload")
+    payload = _INDEX_HTML[
+        payload_start : _INDEX_HTML.index("function docChartMeta", payload_start)
+    ]
+    assert payload.index("await ensurePlotly()") < payload.index("data.png_url")
+
+
 def test_web_index_has_routes_and_topic_table_without_metadata():
-    assert "https://unpkg.com/lucide" in _INDEX_HTML
-    assert "window.lucide.createIcons" in _INDEX_HTML
+    assert "https://unpkg.com/lucide" not in _INDEX_HTML
+    assert "window.lucide" not in _INDEX_HTML
+    assert "LOCAL_ICONS" in _INDEX_HTML
+    assert "function refreshIcons()" in _INDEX_HTML
     assert "window.addEventListener('hashchange', renderRoute)" in _INDEX_HTML
     assert "history.back()" in _INDEX_HTML
     assert "#/topic/" in _INDEX_HTML
@@ -1148,7 +1202,10 @@ def test_web_wandb_cache_stats_and_clear(tmp_path):
 
 
 def test_web_index_has_wandb_live_chart_controls():
-    assert '<script src="/assets/plotly.min.js"></script>' in _INDEX_HTML
+    assert '<script src="/assets/plotly.min.js"></script>' not in _INDEX_HTML
+    assert "const PLOTLY_SRC = '/assets/plotly.min.js';" in _INDEX_HTML
+    assert "const PLOTLY_LOCALE_SRC = '/assets/plotly-locale-zh-cn.js';" in _INDEX_HTML
+    assert '<script src="/assets/plotly-locale-zh-cn.js"></script>' not in _INDEX_HTML
     assert 'data-i18n="runs.wandb.fetch"' in _INDEX_HTML
     assert "Split metrics" not in _INDEX_HTML
     assert "Combine group" not in _INDEX_HTML
@@ -1339,7 +1396,7 @@ def test_web_index_has_benchmark_route_and_matrix_table():
     assert "function renderBenchmarkMatrix" in _INDEX_HTML
     assert 'table data-table="benchmark-matrix"' in _INDEX_HTML
     assert "All benchmarks" in _INDEX_HTML
-    assert "api('/api/benchmarks')" in _INDEX_HTML
+    assert "routeApi(seq, '/api/benchmarks')" in _INDEX_HTML
     assert 'data-i18n="runs.home.benchmarks"' in _INDEX_HTML
 
 

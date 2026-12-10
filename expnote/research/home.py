@@ -9,7 +9,7 @@ from expnote.research.checks import split_new_codes, summarize
 from expnote.research.decision_store import ENGINEERING
 from expnote.research.doctor import doctor_data, run_doctor
 from expnote.research.index import linked_workspaces, read_index_stats
-from expnote.research.runs import recent_runs
+from expnote.research.runs import recent_runs, workspace_stamp
 from expnote.research.todos import all_todos, derived_todos, manual_todos
 from expnote.research.view import ProjectView
 
@@ -26,6 +26,32 @@ def plan_rows(
     include_archived: bool = False,
 ) -> list[dict]:
     """The `plan list` rows (shared by the CLI and the GUI)."""
+    cached = view.cache.get("_cached_project")
+    if cached is None:
+        return _compute_plan_rows(
+            view, status=status, legacy=legacy, include_archived=include_archived
+        )
+    key = (status, legacy, include_archived, view.today())
+    with cached.plans_lock:
+        rows = cached.plans_cache.get(key)
+        if rows is None:
+            rows = _compute_plan_rows(
+                view,
+                status=status,
+                legacy=legacy,
+                include_archived=include_archived,
+            )
+            cached.plans_cache[key] = [dict(r) for r in rows]
+        return [dict(r) for r in rows]
+
+
+def _compute_plan_rows(
+    view: ProjectView,
+    *,
+    status: str | None = None,
+    legacy: bool | None = None,
+    include_archived: bool = False,
+) -> list[dict]:
     derived, _ = derived_todos(view, include_runs=False)
     open_by_plan: dict[str, int] = {}
     for item in [*derived, *manual_todos(view)]:
@@ -121,8 +147,43 @@ def _index(view: ProjectView) -> dict:
 
 
 def _doctor(view: ProjectView) -> dict:
-    checks, _ = run_doctor(view.project_id, refresh=False, check_freshness=False)
-    data = doctor_data(checks)
+    cached = view.cache.get("_cached_project")
+    health_findings = view.cache.get("discuss_health")
+    if health_findings is None and cached is not None:
+        checks_lock = getattr(cached, "checks_lock", None)
+        if checks_lock is not None:
+            with checks_lock:
+                health_findings = getattr(cached, "discuss_health", None)
+        else:
+            health_findings = getattr(cached, "discuss_health", None)
+        if health_findings is not None:
+            view.cache["discuss_health"] = health_findings
+    if cached is None:
+        checks, _ = run_doctor(
+            view.project_id,
+            refresh=False,
+            check_freshness=False,
+            health_findings=health_findings,
+        )
+        checks_tuple = tuple(checks)
+    else:
+        with cached.doctor_lock:
+            names = linked_workspaces(view.context)
+            key = (workspace_stamp(names), view.today(), view.clock().hour)
+            hit = cached.doctor_cache.get("checks")
+            if cached.doctor_cache.get("key") == key and hit is not None:
+                checks_tuple = hit
+            else:
+                checks, _ = run_doctor(
+                    view.project_id,
+                    refresh=False,
+                    check_freshness=False,
+                    health_findings=health_findings,
+                )
+                checks_tuple = tuple(checks)
+                cached.doctor_cache = {"key": key, "checks": checks_tuple}
+    # `doctor_data` derives fresh dicts per call from the (shared) checks.
+    data = doctor_data(list(checks_tuple))
     flags = [
         {k: c[k] for k in ("id", "status", "message", "remediation", "count")}
         for c in data["checks"]

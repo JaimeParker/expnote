@@ -54,8 +54,16 @@ def test_runs_page_rewrite_maps_i18n_assets_to_research_dir():
     rewritten = module._rewrite_runs_page(_INDEX_HTML)
     for name in module._RUNS_SHARED_ASSETS:
         assert f"../research/{name}" in rewritten, name
-        assert f"/assets/{name}" not in rewritten, name
-    assert "https://" not in rewritten.replace("https://unpkg.com", "")
+        assert f"/assets/{name}" not in rewritten.replace(
+            "../assets/plotly.min.js", ""
+        ), name
+    assert "https://" not in rewritten
+    # Plotly and its locale load lazily from local demo paths, never as
+    # blocking head scripts.
+    assert "const PLOTLY_SRC = '../assets/plotly.min.js';" in rewritten
+    assert "../research/plotly-locale-zh-cn.js" in rewritten
+    assert '<script src="../assets/plotly.min.js"></script>' not in rewritten
+    assert '<script src="../research/plotly-locale-zh-cn.js"></script>' not in rewritten
     # No external Plotly locale URL remains (only the local rewrite above).
     assert "cdn" not in rewritten.split("plotly-locale-zh-cn.js")[0][-500:]
 
@@ -66,6 +74,31 @@ def test_exported_research_tree_contains_i18n_and_plotly_locale(tmp_path):
     module._rewrite_research_tree(_REPO / "expnote" / "research" / "static", out)
     for name in _I18N_ASSETS:
         assert (out / name).is_file(), name
+
+
+def test_static_assets_support_conditional_get(tmp_path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(tmp_path, research=False))
+    for path in ("/assets/i18n.js", "/assets/plotly.min.js"):
+        first = client.get(path)
+        assert first.status_code == 200, path
+        etag = first.headers["etag"]
+        cached = client.get(path, headers={"If-None-Match": etag})
+        assert cached.status_code == 304, path
+        assert cached.content == b""
+        assert cached.headers["etag"] == etag
+
+
+def test_live_index_has_no_blocking_plotly_or_external_scripts(tmp_path):
+    from fastapi.testclient import TestClient
+
+    page = TestClient(create_app(tmp_path, research=False)).get("/").text
+    assert '<script src="/assets/plotly.min.js">' not in page
+    assert '<script src="/assets/plotly-locale-zh-cn.js">' not in page
+    assert "https://" not in page
+    assert "const PLOTLY_SRC = '/assets/plotly.min.js';" in page
+    assert "const PLOTLY_LOCALE_SRC = '/assets/plotly-locale-zh-cn.js';" in page
 
 
 def test_runs_golden_locks_legacy_mixed_footnote():
