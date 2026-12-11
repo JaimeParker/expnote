@@ -68,7 +68,9 @@ function selectionText(doc) {
   }
 }
 
-export function hasWorkInProgress(scope, doc) {
+// `settings: false` leaves the Settings panel out: it sits outside `scope`, so
+// re-rendering `scope` (the language live-switch) cannot touch its drafts.
+export function hasWorkInProgress(scope, doc, { settings: withSettings = true } = {}) {
   if (!scope) return false;
   const root = doc || scope.ownerDocument || globalThis.document;
   if (safeQuery(scope, ACTIVE_REVIEW)) return true;
@@ -77,7 +79,7 @@ export function hasWorkInProgress(scope, doc) {
     if (safeQuery(root, OUTSIDE_WORK.dialog)) return true;
     if (composerVisible(safeQuery(root, OUTSIDE_WORK.composer))) return true;
     if (safeQuery(root, OUTSIDE_WORK.pending)) return true;
-    const settings = safeQuery(root, OUTSIDE_WORK.settingsPanel);
+    const settings = withSettings ? safeQuery(root, OUTSIDE_WORK.settingsPanel) : null;
     if (settingsOpen(settings)) return true;
     if (settings && anyDirty(settings)) return true;
   }

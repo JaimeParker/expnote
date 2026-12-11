@@ -90,6 +90,7 @@ KATEX_TYPES = {
     ".css": "text/css",
     ".woff2": "font/woff2",
 }
+FONT_TYPES = {".woff2": "font/woff2"}
 MERMAID_TYPES = {
     ".mjs": "text/javascript",
     ".js": "text/javascript",
@@ -2046,43 +2047,32 @@ def build_pages_router(service: ResearchService) -> APIRouter:
         tail = "/".join(quote(part, safe="") for part in rest.split("/"))
         return RedirectResponse(f"/research/{_lang_query(request)}#/p/{tail}")
 
-    katex_dir = STATIC_DIR / "katex"
-    katex = {
-        p.relative_to(katex_dir).as_posix(): p
-        for p in katex_dir.rglob("*")
-        if p.is_file() and p.suffix in KATEX_TYPES
-    }
+    def _serve_static(
+        prefix: str, directory: Path, media_types: dict[str, str]
+    ) -> None:
+        files = {
+            p.relative_to(directory).as_posix(): p
+            for p in directory.rglob("*")
+            if p.is_file() and p.suffix in media_types
+        }
 
-    @router.get("/research/katex/{path:path}")
-    def research_katex(path: str, request: Request):
-        file = katex.get(path)
-        if file is None:
-            return Response("not found", status_code=404, headers=SECURITY_HEADERS)
-        return _conditional_file_response(
-            file,
-            request,
-            media_type=KATEX_TYPES[file.suffix],
-            headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
-        )
+        def serve_static(path: str, request: Request):
+            file = files.get(path)
+            if file is None:
+                return Response("not found", status_code=404, headers=SECURITY_HEADERS)
+            return _conditional_file_response(
+                file,
+                request,
+                media_type=media_types[file.suffix],
+                headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
+            )
 
-    mermaid_dir = STATIC_DIR / "mermaid"
-    mermaid = {
-        p.relative_to(mermaid_dir).as_posix(): p
-        for p in mermaid_dir.rglob("*")
-        if p.is_file() and p.suffix in MERMAID_TYPES
-    }
+        serve_static.__name__ = f"research_{prefix}"
+        router.get(f"/research/{prefix}/{{path:path}}")(serve_static)
 
-    @router.get("/research/mermaid/{path:path}")
-    def research_mermaid(path: str, request: Request):
-        file = mermaid.get(path)
-        if file is None:
-            return Response("not found", status_code=404, headers=SECURITY_HEADERS)
-        return _conditional_file_response(
-            file,
-            request,
-            media_type=MERMAID_TYPES[file.suffix],
-            headers={**SECURITY_HEADERS, "Cache-Control": "no-cache"},
-        )
+    _serve_static("katex", STATIC_DIR / "katex", KATEX_TYPES)
+    _serve_static("fonts", STATIC_DIR / "fonts", FONT_TYPES)
+    _serve_static("mermaid", STATIC_DIR / "mermaid", MERMAID_TYPES)
 
     @router.get("/research/{asset}")
     def research_asset(asset: str, request: Request):

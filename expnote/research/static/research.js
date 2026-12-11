@@ -174,7 +174,9 @@ function wireLanguageSwitch() {
     // scroll position and the `?sel=` selection. With work in progress
     // (drafts, dialogs, composers, a typed reason) `main` is left alone and
     // bound nodes update in place via bind()/applyDom instead.
-    if (!hasWorkInProgress(main, document) && nav.refresh) {
+    // An open Settings panel (where the language can also be changed) does
+    // not hold the refresh back: it lives outside `main`.
+    if (!hasWorkInProgress(main, document, { settings: false }) && nav.refresh) {
       const refreshed = nav.refresh({ silent: true });
       if (refreshed && typeof refreshed.catch === "function") refreshed.catch(() => {});
     }

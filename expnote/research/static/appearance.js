@@ -7,11 +7,19 @@ const DEFAULTS = {
   density: "comfortable",
   theme: "system",
   home_layout: "default",
+  ui_font: "default",
+  code_font: "jetbrains",
 };
 
 const FILE = "research-layout.toml";
 
-export function wireAppearance({ panel, api, post, onApply, onDone }) {
+// The Appearance and Typography panes edit one draft of research-layout.toml:
+// each pane previews live, and its Save writes every key; its Restore
+// defaults resets only that pane's keys. Formulas always keep KaTeX's own
+// LaTeX fonts, so they have no setting here.
+// `alert` is one dialog-level node for save errors, so a failure stays in view
+// whichever Settings tab is showing.
+export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
   const root = document.documentElement;
   const system = window.matchMedia("(prefers-color-scheme: dark)");
   let defaults = DEFAULTS;
@@ -29,6 +37,8 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
     root.style.setProperty("--ui-font-size", `${settings.ui_font_size}px`);
     root.style.setProperty("--prose-font-size", `${settings.prose_font_size}px`);
     root.setAttribute("data-density", settings.density);
+    root.setAttribute("data-ui-font", settings.ui_font);
+    root.setAttribute("data-code-font", settings.code_font);
     applyTheme();
     onApply(settings.home_layout);
   }
@@ -67,28 +77,53 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
     };
   }
 
+  function note(key) {
+    const node = h("p", { class: "settings-note small" }, t(key));
+    bind(node, "text", (api) => api.t(key));
+    return node;
+  }
+
   const controls = {
-    ui_font_size: range("ui_font_size", "common.appearance.uiFontSize", 13, 20),
-    prose_font_size: range("prose_font_size", "common.appearance.proseFontSize", 14, 24),
-    density: select("density", "common.appearance.density", [["comfortable", "common.appearance.density.comfortable"], ["compact", "common.appearance.density.compact"]]),
     theme: select("theme", "common.appearance.theme", [["system", "common.appearance.theme.system"], ["light", "common.appearance.theme.light"], ["dark", "common.appearance.theme.dark"]]),
+    density: select("density", "common.appearance.density", [["comfortable", "common.appearance.density.comfortable"], ["compact", "common.appearance.density.compact"]]),
     home_layout: select("home_layout", "common.appearance.homeLayout", [
       ["default", "common.appearance.homeLayout.default"], ["task-first", "common.appearance.homeLayout.taskFirst"], ["single-column", "common.appearance.homeLayout.singleColumn"],
     ]),
+    ui_font: select("ui_font", "common.appearance.uiFont", [
+      ["default", "common.appearance.uiFont.default"], ["system", "common.appearance.uiFont.system"], ["source-han", "common.appearance.uiFont.sourceHan"],
+    ]),
+    code_font: select("code_font", "common.appearance.codeFont", [
+      ["jetbrains", "common.appearance.codeFont.jetbrains"], ["system", "common.appearance.codeFont.system"],
+    ]),
+    ui_font_size: range("ui_font_size", "common.appearance.uiFontSize", 13, 20),
+    prose_font_size: range("prose_font_size", "common.appearance.proseFontSize", 14, 24),
   };
-  const warning = h("p", { class: "appearance-warning small", role: "status", hidden: true });
-  const failure = h("p", { class: "appearance-warning small", role: "alert", hidden: true });
-  const restoreButton = h("button", { type: "button", class: "btn small ghost", onclick: restoreDefaults }, t("common.appearance.restoreDefaults"));
-  bind(restoreButton, "text", (api) => api.t("common.appearance.restoreDefaults"));
-  const cancelButton = h("button", { type: "button", class: "btn small", onclick: () => { cancel(); open(); onDone(); } }, t("common.actions.cancel"));
-  bind(cancelButton, "text", (api) => api.t("common.actions.cancel"));
-  const saveButton = h("button", { type: "submit", class: "btn small primary" }, t("common.actions.save"));
-  bind(saveButton, "text", (api) => api.t("common.actions.save"));
-  const fieldset = h("fieldset", null,
-    Object.values(controls).map(({ row }) => row),
-    h("div", { class: "appearance-actions" }, restoreButton, cancelButton, saveButton),
-  );
-  panel.append(warning, h("form", { onsubmit: save }, fieldset, failure));
+  const PANE_KEYS = {
+    appearance: ["theme", "density", "home_layout"],
+    typography: ["ui_font", "code_font", "ui_font_size", "prose_font_size"],
+  };
+  const NOTES = { typography: ["common.appearance.fontNote", "common.appearance.mathNote"] };
+
+  const warnings = [];
+  const failures = [alert];
+  const fieldsets = [];
+  for (const [pane, keys] of Object.entries(PANE_KEYS)) {
+    const warning = h("p", { class: "appearance-warning small", role: "status", hidden: true });
+    const restoreButton = h("button", { type: "button", class: "btn small ghost", onclick: () => restoreDefaults(keys) }, t("common.appearance.restoreDefaults"));
+    bind(restoreButton, "text", (api) => api.t("common.appearance.restoreDefaults"));
+    const cancelButton = h("button", { type: "button", class: "btn small", onclick: () => { cancel(); open(); onDone(); } }, t("common.actions.cancel"));
+    bind(cancelButton, "text", (api) => api.t("common.actions.cancel"));
+    const saveButton = h("button", { type: "submit", class: "btn small primary" }, t("common.actions.save"));
+    bind(saveButton, "text", (api) => api.t("common.actions.save"));
+    const fieldset = h("fieldset", null,
+      keys.map((key) => controls[key].row),
+      (NOTES[pane] || []).map(note),
+      h("div", { class: "appearance-actions" }, restoreButton, cancelButton, saveButton),
+    );
+    panes[pane].append(warning, h("form", { onsubmit: save }, fieldset));
+    warnings.push(warning);
+    fieldsets.push(fieldset);
+  }
 
   function localizeWarning(text) {
     if (!text || getLang() === "mixed") return text;
@@ -98,10 +133,12 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
     return text;
   }
 
-  function message(node, text) {
-    node.textContent = text || "";
-    if (text) node.removeAttribute("hidden");
-    else node.setAttribute("hidden", "");
+  function message(nodes, text) {
+    for (const node of nodes) {
+      node.textContent = text || "";
+      if (text) node.removeAttribute("hidden");
+      else node.setAttribute("hidden", "");
+    }
   }
 
   function preview() {
@@ -115,8 +152,8 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
     apply();
   }
 
-  function restoreDefaults() {
-    draft = { ...defaults };
+  function restoreDefaults(keys) {
+    for (const key of keys) draft[key] = defaults[key];
     preview();
   }
 
@@ -129,29 +166,38 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
   function open() {
     if (draft !== null) return;
     draft = { ...saved };
-    message(failure, "");
+    message(failures, "");
     preview();
+  }
+
+  function busy(on) {
+    for (const fieldset of fieldsets) {
+      if (on) fieldset.setAttribute("disabled", "");
+      else fieldset.removeAttribute("disabled");
+    }
+    for (const pane of Object.values(panes)) {
+      if (on) pane.setAttribute("aria-busy", "true");
+      else pane.removeAttribute("aria-busy");
+    }
   }
 
   async function save(event) {
     event.preventDefault();
     if (saving || draft === null) return;
     saving = true;
-    fieldset.setAttribute("disabled", "");
-    panel.setAttribute("aria-busy", "true");
-    message(failure, "");
+    busy(true);
+    message(failures, "");
     let success = false;
     try {
       const { data } = await post("/layout", draft);
-      saved = data.settings;
-      message(warning, "");
+      saved = { ...DEFAULTS, ...data.settings };
+      message(warnings, "");
       success = true;
     } catch (error) {
-      message(failure, formatError(error).message || t("common.appearance.couldNotSave", { file: FILE }));
+      message(failures, formatError(error).message || t("common.appearance.couldNotSave", { file: FILE }));
     } finally {
       saving = false;
-      fieldset.removeAttribute("disabled");
-      panel.removeAttribute("aria-busy");
+      busy(false);
     }
     if (success) {
       cancel();
@@ -169,11 +215,13 @@ export function wireAppearance({ panel, api, post, onApply, onDone }) {
     async load() {
       try {
         const { data } = await api("/layout");
-        saved = data.settings;
-        defaults = data.defaults;
-        message(warning, localizeWarning(data.warning));
+        // A payload from an older server (or the static demo) may lack the
+        // newer keys: fill them from the built-in defaults.
+        saved = { ...DEFAULTS, ...data.settings };
+        defaults = { ...DEFAULTS, ...data.defaults };
+        message(warnings, localizeWarning(data.warning));
       } catch {
-        message(warning, t("common.appearance.couldNotLoad", { file: FILE }));
+        message(warnings, t("common.appearance.couldNotLoad", { file: FILE }));
       }
       apply();
     },

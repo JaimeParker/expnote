@@ -192,6 +192,9 @@ def test_only_the_listed_endpoints_can_write(world):
         ("PATCH", f"{prefix}/discussions/annotations/{{ident}}"),
         ("DELETE", f"{prefix}/discussions/annotations/{{ident}}"),
         ("POST", f"{prefix}/discussions/batches/{{ident}}/publish"),
+        # Overview docs: record a version, annotate (published on save).
+        ("POST", f"{prefix}/documents/{{kind}}/{{ident}}/versions"),
+        ("POST", f"{prefix}/documents/{{kind}}/{{ident}}/annotations"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/reply"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/status"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/decide"),

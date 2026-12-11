@@ -520,8 +520,17 @@ await go(`#/p/${enc(project)}`);
 const settingsButton = dom.ids.settingsButton;
 settingsButton.dispatch("click");
 const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
-const templates = settings.query((n) => n.getAttribute("id") === "settings-templates")[0];
-check("Settings opens Templates from the top bar", !settings.hasAttribute("hidden") && !templates.hasAttribute("hidden"));
+const settingsPane = (key) => settings.query((n) => n.getAttribute("id") === `settings-${key}`)[0];
+const settingsTab = (key) => settings.query((n) => n.getAttribute("id") === `tab-${key}`)[0];
+const general = settingsPane("general");
+check("Settings opens General first, with four categories in order",
+  !settings.hasAttribute("hidden") && !general.hasAttribute("hidden") &&
+  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-templates");
+settingsTab("general").dispatch("keydown", { key: "ArrowDown" });
+check("ArrowDown moves to the next category", !settingsPane("appearance").hasAttribute("hidden") && general.hasAttribute("hidden"));
+settingsTab("appearance").dispatch("keydown", { key: "End" });
+const templates = settingsPane("templates");
+check("End opens the last category (Templates)", !templates.hasAttribute("hidden"));
 
 function templateControl(id) {
   return templates.query((n) => n.getAttribute("id") === id)[0];
@@ -545,12 +554,17 @@ buttonLike(templates, "Restore previous").dispatch("click");
 check("Restore previous puts the original text back", await waitForSetting(() =>
   templateControl("template-markdown").value === original));
 
-const appearanceTab = settings.query((n) => n.getAttribute("id") === "tab-appearance")[0];
-appearanceTab.dispatch("click");
-const appearance = settings.query((n) => n.getAttribute("id") === "settings-appearance")[0];
+settingsTab("appearance").dispatch("click");
+const appearance = settingsPane("appearance");
 check("Appearance is a Settings category", !appearance.hasAttribute("hidden") && templates.hasAttribute("hidden"));
+const typography = settingsPane("typography");
+check("font sizes and fonts live in Typography, theme/density/layout in Appearance",
+  ["ui_font", "code_font", "ui_font_size", "prose_font_size"].every((name) => typography.query((n) => n.getAttribute("name") === name).length === 1) &&
+  ["theme", "density", "home_layout"].every((name) => appearance.query((n) => n.getAttribute("name") === name).length === 1) &&
+  typography.textContent.includes("KaTeX"));
 if (appearance) {
-  const input = (name) => appearance.query((n) => n.getAttribute("name") === name)[0];
+  // One draft spans both panes: look controls up anywhere in the panel.
+  const input = (name) => settings.query((n) => n.getAttribute("name") === name)[0];
   const overview = () => main.query((n) => n.hasAttribute("data-home-layout"))[0];
   const layout = () => overview()?.getAttribute("data-home-layout");
   const root = document.documentElement;
@@ -573,6 +587,12 @@ if (appearance) {
   set("home_layout", "task-first");
   check("theme, density and layout preview in place", layout() === "task-first" &&
     root.getAttribute("data-theme") === "dark" && root.getAttribute("data-density") === "compact");
+  check("font presets start at their defaults", root.getAttribute("data-ui-font") === "default" &&
+    root.getAttribute("data-code-font") === "jetbrains");
+  set("ui_font", "source-han");
+  set("code_font", "system");
+  check("font presets preview in place", root.getAttribute("data-ui-font") === "source-han" &&
+    root.getAttribute("data-code-font") === "system");
   check("layout preview moves the same panels", ["waiting-panel", "plans-panel", "feed-panel"]
     .every((name, i) => main.byClass(name)[0] === originalPanels[i]) && folded?.hasAttribute("open") &&
     draftTodo?.value === "Unsaved TODO" && main.byClass("todo-text")[0] === draftTodo);
@@ -580,11 +600,13 @@ if (appearance) {
   check("preview has not saved", (await current()).ui_font_size === 15);
   dom.fireKeyDown({ key: "Escape", target: input("ui_font_size") });
   check("Escape restores saved appearance", settings.hasAttribute("hidden") && layout() === "default" &&
-    root.style.getPropertyValue("--ui-font-size") === "15px");
+    root.style.getPropertyValue("--ui-font-size") === "15px" && root.getAttribute("data-ui-font") === "default" &&
+    root.getAttribute("data-code-font") === "jetbrains");
 
   settingsButton.dispatch("click");
   set("home_layout", "single-column");
   set("prose_font_size", 22);
+  set("code_font", "system");
   const submit = () => appearance.byTag("form")[0].dispatch("submit");
   const fetchBeforeSave = globalThis.fetch;
   globalThis.fetch = (url, options) => url === "/api/research/layout" && options?.method === "POST"
@@ -594,18 +616,29 @@ if (appearance) {
   await afterFetch();
   check("save failure keeps the preview and shows the error",
     !settings.hasAttribute("hidden") && layout() === "single-column" &&
-    appearance.textContent.includes("Test save failed.") && (await current()).home_layout === "default");
+    settings.textContent.includes("Test save failed.") && (await current()).home_layout === "default");
+  settingsTab("general").dispatch("click");
+  const saveAlert = settings.query((n) => n.getAttribute("role") === "alert" && n.textContent.includes("Test save failed."))[0];
+  check("the save error stays in view on another Settings tab", saveAlert && !saveAlert.hasAttribute("hidden") &&
+    !settings.byClass("settings-body")[0].contains(saveAlert));
+  settingsTab("appearance").dispatch("click");
   globalThis.fetch = fetchBeforeSave;
   submit();
   for (let i = 0; i < 200 && !settings.hasAttribute("hidden"); i++) {
     await new Promise((r) => setTimeout(r, 10));
   }
-  check("Save persists changes", (await current()).home_layout === "single-column" && (await current()).prose_font_size === 22);
+  check("Save persists changes", (await current()).home_layout === "single-column" && (await current()).prose_font_size === 22 &&
+    (await current()).code_font === "system");
   settingsButton.dispatch("click");
   buttonLike(appearance, "Restore defaults").dispatch("click");
   check("restoring defaults is a preview", layout() === "default" && (await current()).home_layout === "single-column");
+  check("Appearance's Restore defaults leaves Typography alone",
+    root.style.getPropertyValue("--prose-font-size") === "22px" && root.getAttribute("data-code-font") === "system");
+  buttonLike(typography, "Restore defaults").dispatch("click");
+  check("Typography's Restore defaults resets fonts and sizes",
+    root.style.getPropertyValue("--prose-font-size") === "17px" && root.getAttribute("data-code-font") === "jetbrains");
   buttonLike(appearance, "Cancel").dispatch("click");
-  check("Cancel returns to the saved layout", layout() === "single-column");
+  check("Cancel returns to the saved layout", layout() === "single-column" && root.getAttribute("data-code-font") === "system");
 }
 
 // ---- live language switching: presentation-only, updated in place ---------------------------------
@@ -627,6 +660,13 @@ if (appearance) {
     dom.root.getAttribute("lang") === "en" && langSwitch.value === "en" && navLabels()[0] === "Overview" && navLabels().includes("Decisions"),
     `${dom.root.getAttribute("lang")} ${langSwitch.value} ${navLabels().join(",")}`);
   check("the Runs link carries the explicit lang", (dom.ids.runsLink.getAttribute("href") || "").includes("lang=en"), dom.ids.runsLink.getAttribute("href"));
+  const settingsLanguage = dom.ids.settingsControls.query((n) => n.getAttribute("id") === "settings-language")[0];
+  check("Settings > General language follows the top-bar switch", settingsLanguage?.value === "en", settingsLanguage?.value);
+  settingsLanguage.value = "zh";
+  settingsLanguage.dispatch("change");
+  check("changing the language in Settings switches the page and the top bar",
+    dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh", `${dom.root.getAttribute("lang")} ${langSwitch.value}`);
+  switchTo("en");
   switchTo("zh");
   check("live switch to zh updates html lang, nav and settings in place",
     dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh" && navLabels()[0] === "总览" && navLabels().includes("决策") && dom.ids.settingsButton.textContent === "设置",
@@ -653,6 +693,22 @@ if (appearance) {
   check("live switch preserves the Runs link base across languages",
     (dom.ids.runsLink.getAttribute("href") || "").startsWith("../runs/index.html?"),
     dom.ids.runsLink.getAttribute("href"));
+  // From Settings > General, with the panel still open: the page body follows.
+  // (This fake DOM never resolves #settingsPanel for the work-in-progress guard;
+  // revisit.mjs unit-checks that guard's `settings: false` option.)
+  switchTo("en");
+  await afterFetch();
+  dom.ids.settingsButton.dispatch("click");
+  const panelLanguage = dom.ids.settingsControls.query((n) => n.getAttribute("id") === "settings-language")[0];
+  panelLanguage.value = "zh";
+  panelLanguage.dispatch("change");
+  await afterFetch();
+  for (let i = 0; i < 200 && !(main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策")); i++) await new Promise((r) => setTimeout(r, 10));
+  check("a language change in open Settings re-renders the page body",
+    !dom.ids.settingsControls.byClass("settings-panel")[0].hasAttribute("hidden") &&
+    main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策"),
+    main.byTag("h1")[0] && main.byTag("h1")[0].textContent);
+  dom.ids.settingsButton.dispatch("click");
   switchTo("mixed");
   await afterFetch();
   check("live switch preserves the Runs link base back in mixed",

@@ -1,5 +1,5 @@
 // Unit checks for the visibilitychange refresh (static/revisit.js); prints a JSON report.
-import { REVISIT_MIN_INTERVAL_MS, createRevisitRefresh } from "../../../expnote/research/static/revisit.js";
+import { REVISIT_MIN_INTERVAL_MS, createRevisitRefresh, hasWorkInProgress } from "../../../expnote/research/static/revisit.js";
 
 const checks = [];
 const check = (name, ok) => checks.push({ name, ok: Boolean(ok) });
@@ -117,6 +117,17 @@ function setup(scope, docOpts) {
   const s = setup(page(), { settingsOpen: true });
   s.onChange();
   check("skipped when the Settings panel is open", s.calls.n === 0);
+}
+{
+  // The language live-switch re-renders only the page scope, so an open Settings
+  // panel (where the language can be changed) does not hold it back; page work does.
+  const d = doc({ settingsOpen: true });
+  check("an open Settings panel counts as work by default", hasWorkInProgress(page(), d) === true);
+  check("{settings: false} ignores the open Settings panel", hasWorkInProgress(page(), d, { settings: false }) === false);
+  check("{settings: false} still sees a dirty page field",
+    hasWorkInProgress(page({ fields: [field("INPUT", "ok", "")] }), d, { settings: false }) === true);
+  check("{settings: false} still sees a pending write",
+    hasWorkInProgress(page(), doc({ settingsOpen: true, pending: true }), { settings: false }) === true);
 }
 {
   const s = setup(page(), { pending: true });

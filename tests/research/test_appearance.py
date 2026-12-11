@@ -17,6 +17,15 @@ DEFAULT = {
     "density": "comfortable",
     "theme": "system",
     "home_layout": "default",
+    "ui_font": "default",
+    "code_font": "jetbrains",
+}
+OLD_DEFAULT = {
+    "ui_font_size": 15,
+    "prose_font_size": 17,
+    "density": "comfortable",
+    "theme": "system",
+    "home_layout": "default",
 }
 
 
@@ -42,6 +51,49 @@ def test_load_defaults_and_partial_file(web):
     assert "warning" not in partial
 
 
+def test_old_five_key_file_loads_with_font_defaults(web):
+    client, _ = web
+    path = config_home() / "research-layout.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        'ui_font_size = 18\nprose_font_size = 19\ndensity = "compact"\n'
+        'theme = "dark"\nhome_layout = "task-first"\n',
+        encoding="utf-8",
+    )
+    data = client.get(URL).json()["data"]
+    assert data["settings"] == {
+        "ui_font_size": 18,
+        "prose_font_size": 19,
+        "density": "compact",
+        "theme": "dark",
+        "home_layout": "task-first",
+        "ui_font": "default",
+        "code_font": "jetbrains",
+    }
+    assert "warning" not in data
+
+
+def test_save_with_only_old_five_keys_is_rejected(web):
+    client, headers = web
+    response = client.post(URL, json=OLD_DEFAULT, headers=headers)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "LAYOUT_INVALID"
+    assert not (config_home() / "research-layout.toml").exists()
+
+
+def test_invalid_font_values_in_file_fall_back_to_defaults(web):
+    client, _ = web
+    path = config_home() / "research-layout.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        'ui_font_size = 18\nui_font = "serif"\ncode_font = "fira-code"\n',
+        encoding="utf-8",
+    )
+    data = client.get(URL).json()["data"]
+    assert data["settings"] == DEFAULT | {"ui_font_size": 18}
+    assert "code_font, ui_font" in data["warning"]
+
+
 @pytest.mark.parametrize("text", [b"theme = [", b"\xff"])
 def test_unreadable_config_uses_defaults_and_keeps_original(web, text):
     client, _ = web
@@ -63,6 +115,8 @@ def test_save_reload_and_reset_across_app_instances(web):
         "density": "compact",
         "theme": "dark",
         "home_layout": "single-column",
+        "ui_font": "source-han",
+        "code_font": "system",
     }
     response = client.post(URL, json=payload, headers=headers)
     assert response.status_code == 200
@@ -86,10 +140,15 @@ def test_invalid_or_unauthorized_save_keeps_previous_file(web):
         {"prose_font_size": 25},
         {"theme": "blue"},
         {"home_layout": "../../etc"},
+        {"ui_font": "serif"},
+        {"ui_font": 15},
+        {"code_font": "fira-code"},
+        {"code_font": None},
         {"path": "another.toml"},
     ):
         response = client.post(URL, json=DEFAULT | change, headers=headers)
         assert response.status_code == 422
+        assert response.json()["error"]["code"] == "LAYOUT_INVALID"
     assert client.post(URL, json=DEFAULT).status_code == 403
     foreign = headers | {"Origin": "http://example.test"}
     assert client.post(URL, json=DEFAULT, headers=foreign).status_code == 403

@@ -16,12 +16,16 @@ DEFAULTS = {
     "density": "comfortable",
     "theme": "system",
     "home_layout": "default",
+    "ui_font": "default",
+    "code_font": "jetbrains",
 }
 FONT_RANGES = {"ui_font_size": (13, 20), "prose_font_size": (14, 24)}
 CHOICES = {
     "density": ("comfortable", "compact"),
     "theme": ("system", "light", "dark"),
     "home_layout": ("default", "task-first", "single-column"),
+    "ui_font": ("default", "system", "source-han"),
+    "code_font": ("jetbrains", "system"),
 }
 
 
@@ -60,7 +64,7 @@ def load_layout() -> dict:
 
 def save_layout(settings: dict) -> dict:
     if settings.keys() != DEFAULTS.keys():
-        raise ResearchError("LAYOUT_INVALID", "Provide the five appearance settings.")
+        raise ResearchError("LAYOUT_INVALID", "Provide the seven appearance settings.")
     for key in DEFAULTS:
         if not _valid(key, settings[key]):
             raise ResearchError(
