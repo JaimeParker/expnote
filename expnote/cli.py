@@ -4,7 +4,9 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -4517,6 +4519,26 @@ def web(
     url_host = "localhost" if host in {"127.0.0.1", "0.0.0.0"} else host
     url = f"http://{url_host}:{port}" + ("/research/" if research_only else "")
     if detach and os.environ.get("EXPNOTE_WEB_DETACHED_CHILD") != "1":
+        # The detached child's bind error goes to /dev/null: refuse a busy
+        # port here, or "started" would be printed for a server that exits.
+        if _port_in_use(host, port):
+            restart = ["expnote", "web"]
+            if workspace is not None:
+                restart += ["--workspace", workspace]
+            elif workspace_dir is not None:
+                restart += ["--workspace-dir", str(workspace_dir)]
+            if no_research:
+                restart.append("--no-research")
+            restart += ["--host", host, "--port", str(port), "--detach", "--no-open"]
+            typer.echo(
+                f"expnote web: port {port} is already in use (an earlier "
+                "`expnote web` may still be running); nothing was started.\n"
+                "Stop the process listening on it (its pid: "
+                f"ss -ltnp 'sport = :{port}'), then restart:\n"
+                f"  kill <pid>\n  {shlex.join(restart)}",
+                err=True,
+            )
+            raise typer.Exit(1)
         pid = _spawn_detached_web(
             workspace=workspace,
             workspace_dir=None if research_only else ctx.workspace_dir,
@@ -4538,6 +4560,24 @@ def web(
     if open_browser and os.environ.get("EXPNOTE_NO_BROWSER") != "1":
         webbrowser.open(url)
     uvicorn.run(app_obj, host=host, port=port, log_level="info")
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    """True when (host, port) cannot be bound, as uvicorn would bind it.
+    An unresolvable host is left for the server itself to report."""
+    try:
+        family, kind, _, _, address = socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM
+        )[0]
+    except OSError:
+        return False
+    with socket.socket(family, kind) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(address)
+        except OSError:
+            return True
+    return False
 
 
 def _spawn_detached_web(

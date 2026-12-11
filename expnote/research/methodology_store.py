@@ -4850,6 +4850,8 @@ def resolve_id(store, ident):
     # raises); a legacy spelling falls through to the record steps when no
     # annotation row carries it. A bare local `ANN-1` needs a scope and is
     # refused at the end (ADDRESS_NEEDS_SCOPE). No alias rows are created.
+    # Only a published annotation is a record (its `records` row comes with
+    # publishing): a draft is not found here, by address or legacy id.
     from expnote.research import annotation_address
 
     try:
@@ -4857,7 +4859,7 @@ def resolve_id(store, ident):
     except ResearchError:
         parsed = None
     if parsed is not None and parsed.scope_kind is not None:
-        ann = annotation_address.resolve_annotation(store, ident)
+        ann = annotation_address.resolve_annotation(store, ident, published=True)
         return dict(
             id=ann["id"],
             kind="annotation",
@@ -4868,7 +4870,9 @@ def resolve_id(store, ident):
         )
     if parsed is not None and parsed.legacy_id is not None:
         try:
-            ann = annotation_address.resolve_annotation(store, ident)
+            ann = annotation_address.resolve_annotation(
+                store, ident, published=True
+            )
         except ResearchError as error:
             if error.code != "ADDRESS_NOT_FOUND":
                 raise

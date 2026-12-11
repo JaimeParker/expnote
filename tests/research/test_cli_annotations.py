@@ -136,6 +136,36 @@ def test_show_short_address_without_doc_needs_scope(world):
     assert f"{world.doc}/ANN-1" in out["error"]["details"]["candidates"]
 
 
+def add_draft(world, body="Placeholder draft."):
+    with world.store() as store, store.transaction():
+        doc = store.get("discussion_docs", world.doc)
+        batch = store.create_batch(
+            world.doc, expected_version=doc["current_sha256"], author_id="user"
+        )
+        return store.add_annotation(
+            world.doc,
+            expected_version=doc["current_sha256"],
+            body=body,
+            anchor={
+                "exact": "Widgets are placed on the bench",
+                "sectionPath": ["1. Setup"],
+                "targetKind": "text",
+            },
+            batch_id=batch["batch_id"],
+        )
+
+
+def test_show_draft_annotation_is_not_found_not_a_crash(world):
+    # A draft has no `records` row (published annotations only): show
+    # refuses it as not found, by address and by legacy id, as before v15.
+    ann = add_draft(world)
+    assert ann["visibility"] != "published"
+    by_address = run("show", f"{world.doc}/ANN-1", code=3)
+    by_legacy = run("show", ann["id"], code=3)
+    assert by_address["error"]["code"] == "ADDRESS_NOT_FOUND"
+    assert by_legacy["error"]["code"] == "ADDRESS_NOT_FOUND"
+
+
 # ---- ack with an address ------------------------------------------------------
 
 

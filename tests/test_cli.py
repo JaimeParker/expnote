@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import sqlite3
 import tarfile
 from datetime import UTC, datetime, timedelta
@@ -634,7 +635,14 @@ def test_web_only_workspace_rejects_markdown_projection(tmp_path):
     assert "--obsidian-root" not in result.output
 
 
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def test_web_detach_starts_background_process_and_returns(tmp_path, monkeypatch):
+    port = _free_port()
     state_dir = tmp_path / "state"
     result = runner.invoke(app, ["init", "--workspace-dir", str(state_dir), "--json"])
     assert result.exit_code == 0, result.output
@@ -659,16 +667,15 @@ def test_web_detach_starts_background_process_and_returns(tmp_path, monkeypatch)
             "--host",
             "0.0.0.0",
             "--port",
-            "8765",
+            str(port),
             "--no-open",
             "--detach",
         ],
     )
 
     assert result.exit_code == 0, result.output
-    assert "expnote web started in background: http://localhost:8765 (pid 12345)" in (
-        result.output
-    )
+    started = f"expnote web started in background: http://localhost:{port} (pid 12345)"
+    assert started in result.output
     assert len(calls) == 1
     cmd, kwargs = calls[0]
     assert cmd[1:4] == ["-m", "expnote.cli", "web"]
@@ -677,7 +684,7 @@ def test_web_detach_starts_background_process_and_returns(tmp_path, monkeypatch)
     assert "--host" in cmd
     assert "0.0.0.0" in cmd
     assert "--port" in cmd
-    assert "8765" in cmd
+    assert str(port) in cmd
     assert "--no-open" in cmd
     assert "--detach" not in cmd
     assert kwargs["stdin"] is not None
@@ -685,6 +692,47 @@ def test_web_detach_starts_background_process_and_returns(tmp_path, monkeypatch)
     assert kwargs["stderr"] is not None
     assert kwargs["start_new_session"] is True
     assert kwargs["env"]["EXPNOTE_WEB_DETACHED_CHILD"] == "1"
+
+
+def test_web_detach_refuses_a_port_in_use_and_says_how_to_restart(
+    tmp_path, monkeypatch
+):
+    state_dir = tmp_path / "state"
+    result = runner.invoke(app, ["init", "--workspace-dir", str(state_dir), "--json"])
+    assert result.exit_code == 0, result.output
+    calls = []
+    monkeypatch.setattr(
+        "expnote.cli.subprocess.Popen", lambda *a, **k: calls.append(a)
+    )
+    with socket.socket() as held:
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        result = runner.invoke(
+            app,
+            [
+                "web",
+                "--workspace-dir",
+                str(state_dir),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-open",
+                "--detach",
+            ],
+        )
+
+    assert result.exit_code == 1, result.output
+    assert calls == []  # nothing spawned
+    assert "started in background" not in result.output
+    assert f"port {port} is already in use" in result.output
+    assert f"ss -ltnp 'sport = :{port}'" in result.output
+    assert (
+        f"expnote web --workspace-dir {state_dir} --host 127.0.0.1 "
+        f"--port {port} --detach --no-open"
+    ) in result.output
 
 
 def test_init_records_default_and_custom_docs_dir(tmp_path):
