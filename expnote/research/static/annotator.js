@@ -56,13 +56,22 @@ function setHidden(el, hide) {
   else el.removeAttribute('hidden');
 }
 
-export function replyRefs(reply, project, docs=[], onPeek=null) {
+// Optional trailing `adapter` (see resolveAnnotatorAdapter): `hrefFor(ref)`
+// may replace the legacy methodology hrefs below. `ref` is
+// {kind:'decision',number,label,href,project} |
+// {kind:'doc',docId,section,label,href,project} |
+// {kind:'topic',topicId,label,href,project,ref:rawRef}; `href` is the legacy
+// default. Returning a string overrides it; null/undefined keeps it.
+export function replyRefs(reply, project, docs=[], onPeek=null, adapter=null) {
   let refs=reply.refs;
   if(!refs){try{refs=JSON.parse(reply.refs_json||'[]');}catch{refs=[];}}
   return h('div',{class:'chips reply-refs'},refs.map(ref=>{
     const [name,section]=ref.split(' §'), doc=docs.find(d=>[String(d.seq),String(d.seq).padStart(2,'0'),d.doc_id,d.file_key].includes(name));
     const decision=/^(?:D|DEC)-([0-9]+)$/.exec(ref);
-    const href=decision?`#/p/${encodeURIComponent(project)}/decision/${Number(decision[1])}`:doc?`#/p/${encodeURIComponent(project)}/methodology/doc/${encodeURIComponent(doc.doc_id)}${section?'?section='+encodeURIComponent(section):''}`:`#/p/${encodeURIComponent(project)}/methodology/topic/${encodeURIComponent(reply.topic_id||'')}?ref=${encodeURIComponent(ref)}`;
+    const legacyHref=decision?`#/p/${encodeURIComponent(project)}/decision/${Number(decision[1])}`:doc?`#/p/${encodeURIComponent(project)}/methodology/doc/${encodeURIComponent(doc.doc_id)}${section?'?section='+encodeURIComponent(section):''}`:`#/p/${encodeURIComponent(project)}/methodology/topic/${encodeURIComponent(reply.topic_id||'')}?ref=${encodeURIComponent(ref)}`;
+    const refObj=decision?{kind:'decision',number:Number(decision[1]),label:ref,href:legacyHref,project}:doc?{kind:'doc',docId:doc.doc_id,section:section||'',label:ref,href:legacyHref,project}:{kind:'topic',topicId:reply.topic_id||'',label:ref,ref:ref,href:legacyHref,project};
+    const replaced=adapter?.hrefFor?adapter.hrefFor(refObj):null;
+    const href=typeof replaced==='string'?replaced:legacyHref;
     const onclick=onPeek&&(decision||doc)?e=>{
       e.preventDefault();
       if(decision) onPeek({kind:'decision',number:Number(decision[1]),label:ref,href});
@@ -331,8 +340,13 @@ export function batchState(batch) {
   return '';
 }
 
-export function batchList(batches, project) {
-  const href=batch=>batch.delivered?`#/p/${encodeURIComponent(project||'')}/methodology/doc/${encodeURIComponent(batch.delivered.doc)}?v=${batch.delivered.versionSeq}`:null;
+export function batchList(batches, project, adapter=null) {
+  const href=batch=>{
+    if(!batch.delivered)return null;
+    const legacy=`#/p/${encodeURIComponent(project||'')}/methodology/doc/${encodeURIComponent(batch.delivered.doc)}?v=${batch.delivered.versionSeq}`;
+    const replaced=adapter?.hrefFor?.({kind:'batch',batch,batchId:batch.batchId,docId:batch.delivered.doc,delivered:batch.delivered,versionSeq:batch.delivered.versionSeq,label:batch.delivered.doc,href:legacy,project});
+    return typeof replaced==='string'?replaced:legacy;
+  };
   return h('ul',{class:'batch-list'},batches.map(batch=>{
     const stateEl = href(batch) ? h('a',{href:href(batch)},batchState(batch)) : h('span',null,batchState(batch));
     bind(stateEl,'text',()=>batchState(batch));
@@ -344,7 +358,69 @@ export function batchList(batches, project) {
   }));
 }
 
-export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null) {
+// Annotator adapter contract (optional trailing parameter of annotate();
+// DocPage in doc-page.js builds one per document kind). Every field is
+// optional; the defaults reproduce the pre-adapter behaviour exactly:
+//   labelFor(ann) -> card title (default: ann.label || ann.id)
+//   domIdFor(ann) -> card DOM id (default: ann.id, the internal id)
+//   hrefFor(ref) -> href string to override a legacy link, else null
+//     (refs: see replyRefs, plus {kind:'batch',...} and
+//      {kind:'decision',number,annotation} for the decision chip)
+//   annPath(ann, action) -> follow-up path (default:
+//     `annotations/${ann.id}` + (action ? `/${action}` : ''))
+//   createPath -> new-annotation path, string or (data) => string
+//     (default: `docs/${data.doc_id}/drafts`)
+//   createBodyExtra -> object or (body, data) => object merged into the
+//     create body only (Overview sends e.g. {kind:'comment'})
+//   createKind -> string added as `kind` to the create body when set
+//   writeFor(ann, action) -> write fn for that annotation's follow-ups
+//     (reply/status/edit/delete/decide/attribute); default: the page write.
+//     Overview pages return a discussions-base write here while creates go
+//     through the page write (the documents/{kind}/{ident} base).
+//   capabilities / supportsBatches / supportsDecide -> gates. `batches`
+//     false hides the publish queue and the published-batch list; `decide`
+//     false hides the decide button. Explicit adapter flags win over
+//     data.capabilities; both default to the legacy shown behaviour.
+export function resolveAnnotatorAdapter(data, adapter=null) {
+  const caps = {...((data && data.capabilities) || {}), ...((adapter && adapter.capabilities) || {})};
+  const pick = (obj, fn, dflt) => { const v = obj ? fn(obj) : undefined; return v === undefined ? dflt : v; };
+  return {
+    raw: adapter || null,
+    capabilities: caps,
+    labelFor: ann => (adapter?.labelFor ? adapter.labelFor(ann) : (ann.label || ann.id)),
+    domIdFor: ann => (adapter?.domIdFor ? adapter.domIdFor(ann) : ann.id),
+    hrefFor: adapter?.hrefFor || null,
+    annPath: (ann, action) => adapter?.annPath ? adapter.annPath(ann, action)
+      : `annotations/${ann.id}${action ? `/${action}` : ''}`,
+    createPath: adapter?.createPath !== undefined
+      ? (typeof adapter.createPath === 'function' ? adapter.createPath(data) : adapter.createPath)
+      : `docs/${data?.doc_id}/drafts`,
+    createBodyExtra: (body) => {
+      const extra = typeof adapter?.createBodyExtra === 'function' ? adapter.createBodyExtra(body, data) : adapter?.createBodyExtra;
+      return {...(extra || {}), ...(adapter?.createKind ? {kind: typeof adapter.createKind === 'function' ? adapter.createKind(body, data) : adapter.createKind} : {})};
+    },
+    writeFor: (ann, action) => {
+      const fn = adapter?.writeFor ? adapter.writeFor(ann, action) : null;
+      return typeof fn === 'function' ? fn : null;
+    },
+    supportsBatches: pick(adapter, a => a.supportsBatches, caps.batches !== false),
+    supportsDecide: pick(adapter, a => a.supportsDecide, caps.decide !== false),
+  };
+}
+function findById(root, id) {
+  if (!root || id === null || id === undefined) return null;
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.nodeType === 1 && (node.getAttribute?.('id') === String(id) || node.id === String(id))) return node;
+    for (const child of node.childNodes || []) stack.push(child);
+  }
+  return null;
+}
+
+export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null, adapter=null) {
+  const A = resolveAnnotatorAdapter(data, adapter);
+  const writeForAnn = (ann, action) => A.writeFor(ann, action) || write;
   const panel=h('aside',{class:'annotation-panel'}), composer=h('div',{class:'annotation-composer'}), floating=h('button',{type:'button',class:'btn annotation-trigger',onpointerdown:e=>e.preventDefault()});
   bind(panel,'aria-label',()=>t('ann.composer.panelAria'));
   let floatingKind='text';
@@ -386,7 +462,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   const close=()=>{setHidden(composer,true); hideFloating(); highlight('expnote-ann-active',[]);};
   const save=()=>act(async()=>{
     if(!input.value.trim()) return;
-    await write(editing?`annotations/${editing.id}`:`docs/${data.doc_id}/drafts`,{body:input.value,anchor,expectedSha256:data.sha256,...(editing?{expectedVersion:editing.version}:{})},editing?'PATCH':'POST');
+    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version},'PATCH');
+    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
     close();
     await reload();
   }, editing?t('ann.composer.savedEdit'):t('ann.composer.savedNew'));
@@ -475,7 +552,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     for(const ann of data.annotations){
       const r=resolveAnn(targetAnchor(ann));
       if(r?.isPointInRange(point.startContainer,point.startOffset)){
-        const cardEl=panel.querySelector('#'+ann.id);
+        const cardEl=findById(panel,A.domIdFor(ann))||panel.querySelector('#'+A.domIdFor(ann));
         cardEl?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
         if(cardEl?.classList){
           cardEl.classList.remove('annotation-card-flash');
@@ -498,7 +575,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   const archivedCount = annotations.filter(a => a.archived).length;
   const directCount = annotations.filter(a => a.origin === 'external_edit').length;
 
-  if (!readonly) {
+  if (!readonly && A.supportsBatches) {
     panel.append(h('div', {class: drafts.length ? 'annotation-queue has-drafts' : 'annotation-queue'},
       h('div', {class:'annotation-queue-head'},
         bindText(h('h3', null),'ann.queue.draftsHeading',{count:drafts.length}),
@@ -523,10 +600,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         : bindText(h('p', {class:'muted small'}),'ann.queue.hint'),
     ));
   }
-  if ((data.batches || []).length) {
+  if (A.supportsBatches && (data.batches || []).length) {
     panel.append(h('div', {class:'batch-states'},
       bindText(h('h3', null),'ann.queue.publishedHeading'),
-      batchList(data.batches, data.project_id),
+      batchList(data.batches, data.project_id, adapter),
     ));
   }
 
@@ -580,7 +657,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const settled = ['settled','dismissed'].includes(ann.status);
     const card = h('section', {
       class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}${ann.archived ? ' is-archived' : ''}`,
-      id: ann.id,
+      id: A.domIdFor(ann),
+      'data-ann-id': ann.id,
+      ...(ann.address ? {'data-address': ann.address} : {}),
       'data-status': ann.status,
       'data-visibility': ann.visibility,
       'data-origin': ann.origin || 'ui',
@@ -596,7 +675,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const authorChip = chip(authorLabel(ann));
     if (authorChip) bind(authorChip,'text',()=>authorLabel(ann));
     const head = h('div', {class:'annotation-card-head'},
-      h('h3', {class:'num'}, `${i+1}. ${ann.id}`),
+      h('h3', {class:'num', ...(A.labelFor(ann) !== ann.id ? {title: ann.id} : {})}, A.labelFor(ann)),
       authorChip,
       boundChip('ann.kind', ann.kind),
       boundChip('ann.status', ann.status, statusTone(ann.status)),
@@ -623,7 +702,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         type:'button',
         class:'btn small',
         onclick: () => act(async () => {
-          await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:'dismissed'});
+          await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status:'dismissed'});
           await reload();
         }, t('ann.card.notMineToast')),
       }, ''),'ann.card.notMine'));
@@ -632,7 +711,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           type:'button',
           class:'btn small',
           onclick: () => act(async () => {
-            await write(`annotations/${ann.id}/attribute`, {mine:true});
+            await writeForAnn(ann, 'attribute')(A.annPath(ann, 'attribute'), {mine:true});
             await reload();
           }, t('ann.card.mineToast')),
         }, ''),'ann.card.mine'));
@@ -642,13 +721,16 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       actions.append(
         bindText(h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}),'ann.card.edit'),
         bindText(h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
-          await write(`annotations/${ann.id}`, {expectedVersion:ann.version}, 'DELETE');
+          await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
           await reload();
         }, t('ann.card.deleteToast'))}),'ann.card.delete'),
       );
     }
     if (ann.decision_number) {
-      actions.append(bindText(h('a', {class:'chip', href:`#/p/${encodeURIComponent(data.project_id||globalThis.location?.hash.split('/')[2]||'')}/decision/${ann.decision_number}`}),'ann.card.decisionLink',{number:ann.decision_number}));
+      const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
+      const legacyHref = `#/p/${encodeURIComponent(proj)}/decision/${ann.decision_number}`;
+      const replaced = adapter?.hrefFor?.({kind:'decision', number:ann.decision_number, annotation:ann, label:A.labelFor(ann), href:legacyHref, project:proj});
+      actions.append(bindText(h('a', {class:'chip', href: typeof replaced === 'string' ? replaced : legacyHref}),'ann.card.decisionLink',{number:ann.decision_number}));
     }
 
     if (ann.visibility === 'published' && ann.archived) {
@@ -657,13 +739,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       if (replies.length) {
         const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
         const docs = data.topic_docs || [data];
-        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs)))));
+        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs, null, adapter)))));
       }
     } else if (ann.visibility === 'published') {
       const statusSel = h('select', {
         class:'annotation-status-select',
         onchange: e => act(async () => {
-          await write(`annotations/${ann.id}/status`, {expectedVersion:ann.version, status:e.target.value});
+          await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status:e.target.value});
           await reload();
         }, t('ann.status.updatedToast',{status:enumLabel('ann.status', e.target.value)})),
       }, ['open','needs_research','answered','settled','dismissed'].map(s => {
@@ -687,7 +769,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
             h('label',{class:'field'},bindText(h('span',null),'ann.decide.decidedLabel'),decided),
             h('label',{class:'field check'},confirm,bindText(h('span',null),'ann.decide.confirmLabel')),
             h('div',{class:'actions'},
-              bindText(h('button',{type:'button',class:'btn primary small',onclick:()=>act(async()=>{await write(`annotations/${ann.id}/decide`,{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();},t('ann.decide.toast'))}),'ann.decide.save'),
+              bindText(h('button',{type:'button',class:'btn primary small',onclick:()=>act(async()=>{await writeForAnn(ann, 'decide')(A.annPath(ann, 'decide'),{expectedVersion:ann.version,title:title.value,decided:decided.value,confirm:confirm.checked});dialog.close();dialog.remove();await reload();},t('ann.decide.toast'))}),'ann.decide.save'),
               bindText(h('button',{type:'button',class:'btn small',onclick:()=>{dialog.close();dialog.remove();}}),'ann.decide.cancel'),
             ),
           );
@@ -697,14 +779,14 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       }, '');
       bind(decideBtn,'text',()=>t('ann.decide.button'));
 
-      actions.append(statusSel, decideBtn);
+      if (A.supportsDecide) actions.append(statusSel, decideBtn); else actions.append(statusSel);
       card.append(actions, locateNote);
 
       const replies = ann.replies || [];
       if (replies.length) {
         const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
         const docs = data.topic_docs || [data];
-        const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs));
+        const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs, null, adapter));
         if (replies.length > 2) {
           const earlier = replies.slice(0, -2);
           const recent = replies.slice(-2);
@@ -734,7 +816,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           type:'button',
           class:'btn primary small',
           onclick: () => act(async () => {
-            await write(`annotations/${ann.id}/reply`, {
+            await writeForAnn(ann, 'reply')(A.annPath(ann, 'reply'), {
               expectedVersion: ann.version,
               body: reply.value,
               ...(ann.kind === 'agent_question' ? {status:'answered'} : {}),
@@ -757,18 +839,18 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   for (const visibility of ['draft','published']) {
     highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnn(targetAnchor(a))));
   }
-  const observer = new MutationObserver(() => {
+  const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (!root.isConnected) {
       abort.abort();
       setHidden(floating,true); setHidden(composer,true);
       anchor=null; editing=null;
       floating.remove();
       composer.remove();
-      observer.disconnect();
+      observer?.disconnect();
       indexObserver?.disconnect(); indexObserver=null; docIndex=null;
       for (const key of ['active','draft','published','pulse']) highlight(`expnote-ann-${key}`, []);
     }
-  });
-  if (document.body) observer.observe(document.body, {childList:true, subtree:true});
+  }) : null;
+  if (observer && document.body) observer.observe(document.body, {childList:true, subtree:true});
   return panel;
 }

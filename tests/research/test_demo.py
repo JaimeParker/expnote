@@ -128,6 +128,92 @@ def test_init_writes_the_sample_and_registers_it():
     assert "materialize" in audit.read_text(encoding="utf-8")
 
 
+def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
+    ok("demo", "init")
+    from expnote.research.annotation_address import (
+        render_address,
+        resolve_annotation,
+        scope_of,
+    )
+    from expnote.research.annotation_store import AnnotationStore
+
+    with AnnotationStore.open("ppo") as store:
+        assert store.meta_get("schema_version") == "15"
+        rows = {row["id"]: row for row in store.rows("annotations")}
+        assert set(rows) == {"ANN-0001", "ANN-0002", "ANN-0003", "ANN-0004"}
+        expected = {
+            "ANN-0001": "DOC-0001/ANN-1",
+            "ANN-0002": "DOC-0001/ANN-2",
+            # The plan's two published Overview annotations (F7).
+            "ANN-0003": "DOC-0004/ANN-1",
+            "ANN-0004": "DOC-0004/ANN-2",
+        }
+        for ann_id, address in expected.items():
+            row = rows[ann_id]
+            assert row["scope_kind"] == "doc"
+            assert render_address(scope_of(row), row["local_no"]) == address
+            assert resolve_annotation(store, address)["id"] == ann_id
+            # The internal id stays resolvable as the legacy spelling.
+            assert resolve_annotation(store, ann_id)["id"] == ann_id
+        assert rows["ANN-0001"]["scope_id"] == "DOC-0001"
+        assert rows["ANN-0001"]["local_no"] == 1
+        assert rows["ANN-0002"]["local_no"] == 2
+        assert rows["ANN-0003"]["scope_id"] == "DOC-0004"
+        assert rows["ANN-0003"]["topic_id"] is None
+        assert rows["ANN-0003"]["visibility"] == "published"
+        assert rows["ANN-0004"]["local_no"] == 2
+        counters = {
+            name: next_no
+            for name, next_no in store.conn.execute(
+                "SELECT name, next_no FROM counters"
+            )
+        }
+        assert counters == {
+            "ann:doc:DOC-0001": 3,
+            "ann:doc:DOC-0004": 3,
+            "doc": 5,
+        }
+        docs = {row["doc_id"]: row for row in store.rows("discussion_docs")}
+        assert set(docs) == {"DOC-0001", "DOC-0002", "DOC-0003", "DOC-0004"}
+        assert docs["DOC-0004"]["doc_kind"] == "plan"
+        assert docs["DOC-0004"]["topic_id"] is None
+        assert all(
+            row["topic_id"] is not None
+            for doc_id, row in docs.items()
+            if doc_id != "DOC-0004"
+        )
+
+    manifest = json.loads(
+        (demo_dir() / "methodology-bundle/MANIFEST.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["schemaVersion"] == 15
+    assert manifest["counts"]["documents"] == 4
+    assert manifest["counts"]["recordsByKind"]["annotation"] == 4
+    ops = [
+        json.loads(line)
+        for line in (
+            demo_dir()
+            / "vault/Research/trpo-to-ppo/ops/annotations.jsonl"
+        )
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    ann_ops = {row["id"]: row for row in ops if row.get("recordType") == "annotations"}
+    assert set(ann_ops) == {"ANN-0001", "ANN-0002", "ANN-0003", "ANN-0004"}
+    assert ann_ops["ANN-0001"]["local_no"] == 1
+    assert ann_ops["ANN-0001"]["scope_id"] == "DOC-0001"
+    assert ann_ops["ANN-0001"]["scope_kind"] == "doc"
+    assert ann_ops["ANN-0003"]["scope_id"] == "DOC-0004"
+    assert ann_ops["ANN-0004"]["local_no"] == 2
+    assert {row["name"] for row in ops if row.get("recordType") == "counters"} == {
+        "ann:doc:DOC-0001",
+        "ann:doc:DOC-0004",
+        "doc",
+    }
+
+
 def test_first_methodology_write_after_init_has_no_export_warning():
     ok("demo", "init")
     body = run(
@@ -386,6 +472,49 @@ def test_research_endpoints_serve_the_sample(client):
     assert image.status_code == 200
     assert "svg" in image.headers["content-type"]
     assert b"Synthetic data" in image.content
+
+
+def test_demo_overview_routes_answer_annotations_flag(client):
+    base = "/api/research/projects/ppo"
+    plan = client.get(f"{base}/plans/PLAN-001", params={"annotations": "1"})
+    assert plan.status_code == 200, plan.text
+    block = plan.json()["data"]["annotation"]
+    # PLAN-001 carries two published Overview annotations in the sample
+    # (F7): registered as DOC-0004 with doc-scoped addresses.
+    assert block["kind"] == "plan" and block["registered"] is True
+    assert block["docId"] == "DOC-0004"
+    assert block["scope"] == {"kind": "doc", "id": "DOC-0004"}
+    assert [
+        (row["id"], row["address"], row["label"], row["scope"])
+        for row in block["annotations"]
+    ] == [
+        ("ANN-0003", "DOC-0004/ANN-1", "ANN-1", {"kind": "doc", "id": "DOC-0004"}),
+        ("ANN-0004", "DOC-0004/ANN-2", "ANN-2", {"kind": "doc", "id": "DOC-0004"}),
+    ]
+    assert block["versionSeq"] == 1 and block["currentRecorded"] is True
+    assert block["capabilities"]["decide"] is False
+    assert block["capabilities"]["recordVersion"] is True
+    # The other Overview routes answer the flag too.
+    ev = client.get(
+        f"{base}/ev/EV--PLAN-001 Two-arm comparison", params={"annotations": "1"}
+    )
+    assert ev.status_code == 200, ev.text
+    assert ev.json()["data"]["annotation"]["kind"] == "evidence"
+    result = client.get(
+        f"{base}/note/RES--PLAN-001 Two-arm readout", params={"annotations": "1"}
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["data"]["annotation"]["kind"] == "result"
+    # The methodology document keeps its two scoped annotations on v1.
+    doc = client.get(f"{base}/discussions/docs/DOC-0001", params={"version": "1"})
+    assert doc.status_code == 200, doc.text
+    assert [
+        (row["id"], row["address"], row["label"])
+        for row in doc.json()["data"]["annotations"]
+    ] == [
+        ("ANN-0001", "DOC-0001/ANN-1", "ANN-1"),
+        ("ANN-0002", "DOC-0001/ANN-2", "ANN-2"),
+    ]
 
 
 def test_run_docs_and_benchmark_endpoints_serve_the_sample(client):

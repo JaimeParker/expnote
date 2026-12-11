@@ -459,7 +459,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const openSpan = qHead.byTag('span').find(n => /\d+\/\d+/.test(n.textContent));
   assert.ok(openSpan, 'openLine span rendered');
   const expectedLine = {
-    mixed: '2/3 open · 1 条已归档（只读）',
+    mixed: '2/3 未闭环 · 1 条已归档（只读）',
     en: '2/3 open · 1 archived (read-only)',
     zh: '2/3 未闭环 · 1 条已归档（只读）',
   };
@@ -494,4 +494,58 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.ok(qPanel.textContent.includes('needs research'), 'en status chip');
   setLang('mixed');
   console.log('queue header openLine, chips and status select localization passed');
+}
+
+// ---- Adapter (Track T5): defaults reproduce legacy paths/hrefs/titles; an
+// Overview-style adapter reroutes creates, follow-ups and gates -------------
+{
+  const {resolveAnnotatorAdapter} = await import('/research/annotator.js');
+  const fallback = resolveAnnotatorAdapter({doc_id:'DOC-0009', sha256:'x'});
+  assert.equal(fallback.createPath, 'docs/DOC-0009/drafts');
+  assert.equal(fallback.annPath({id:'ANN-0009'}, 'status'), 'annotations/ANN-0009/status');
+  assert.equal(fallback.annPath({id:'ANN-0009'}, ''), 'annotations/ANN-0009');
+  assert.equal(fallback.labelFor({id:'ANN-0009'}), 'ANN-0009', 'label falls back to internal id');
+  assert.equal(fallback.labelFor({id:'ANN-0009', label:'ANN-3'}), 'ANN-3');
+  assert.equal(fallback.domIdFor({id:'ANN-0009', label:'ANN-3'}), 'ANN-0009', 'DOM id stays internal');
+  assert.equal(fallback.supportsBatches, true);
+  assert.equal(fallback.supportsDecide, true);
+  assert.deepEqual(fallback.createBodyExtra({}), {});
+
+  // Two annotations both labelled ANN-1 (different docs/scopes) keep distinct
+  // DOM ids because the DOM id is the internal id; titles show the label.
+  const own = {id:'ANN-0171', label:'ANN-1', address:'DOC-0042/ANN-1', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', body:'own', anchor:{exact:'missing'}, replies:[]};
+  const carried = {...own, id:'ANN-0172', label:'DOC-0033/ANN-1', address:'DOC-0033/ANN-1', body:'carried'};
+  const writes = [];
+  const followWrites = [];
+  const overviewAdapter = {
+    createPath: 'annotations',
+    createBodyExtra: {kind:'comment'},
+    capabilities: {batches:false, decide:false},
+    writeFor: () => async (...args) => followWrites.push(args),
+    hrefFor: (ref) => ref.kind === 'decision' ? '#/custom/decision/' + ref.number : null,
+  };
+  const resolvedOverview = resolveAnnotatorAdapter({doc_id:'DOC-0042', sha256:'sha'}, overviewAdapter);
+  assert.equal(resolvedOverview.createPath, 'annotations');
+  assert.deepEqual(resolvedOverview.createBodyExtra({body:'b'}), {kind:'comment'});
+  assert.equal(resolvedOverview.supportsBatches, false);
+  assert.equal(resolvedOverview.supportsDecide, false);
+  const panel = annotate(new Element_('article'),
+    {doc_id:'DOC-0042', sha256:'sha', project_id:'test', annotations:[own, carried], activeDraftBatch:{batch_id:'BAT-1', version:1}, batchActions:[], batches:[{batchId:'BAT-0', state:'history'}], capabilities:{batches:false, decide:false}},
+    async (...args) => writes.push(args), async () => {}, false, new Element_('div'), null, overviewAdapter);
+  const cards = panel.byClass('annotation-card');
+  assert.deepEqual(cards.map(c => c.getAttribute('id')), ['ANN-0171', 'ANN-0172'], 'distinct DOM ids under one label');
+  assert.deepEqual(cards.map(c => c.byTag('h3')[0].textContent), ['ANN-1', 'DOC-0033/ANN-1'], 'card title is the label, no i+1 prefix');
+  assert.equal(panel.byClass('batch-list').length, 0, 'batch list hidden when batches=false');
+  assert.equal(panel.byClass('annotation-queue').length, 0, 'publish queue hidden when batches=false');
+  for (const card of cards) {
+    assert.equal(card.byTag('select').length, 1, 'status select still shown');
+    assert.ok(!card.byTag('button').some(b => /转为 Decision|Turn into a Decision/.test(b.textContent)), 'decide hidden when decide=false');
+  }
+  // Follow-ups go through the adapter write fn with the legacy relative path.
+  const sel = cards[0].byTag('select')[0];
+  sel.dispatch('change', {target:{value:'settled'}});
+  await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(followWrites, [['annotations/ANN-0171/status', {expectedVersion:2, status:'settled'}]]);
+  assert.deepEqual(writes, [], 'page write unused for follow-ups under an adapter writeFor');
+  console.log('adapter defaults, labels/DOM ids, overview create+follow-up routing and capability gates passed');
 }

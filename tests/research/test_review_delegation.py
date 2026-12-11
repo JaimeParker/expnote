@@ -408,7 +408,7 @@ def test_v11_store_keeps_its_queue(tmp_path):
         conn.row_factory = sqlite3.Row
         flags = [dict(r) for r in conn.execute("SELECT * FROM review_flags")]
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == "15"
         rows = store.rows("review_flags")
         assert [{k: r[k] for k in flags[0]} for r in rows] == flags
         assert all(r["delegated_at"] is None for r in rows)

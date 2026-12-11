@@ -135,6 +135,9 @@ RULING_SETS = ("subject", "constraints", "main-line", "evaluation")
 GRADES = ("real-training", "toy", "derivation", "literature")
 SOURCE_KINDS = ("plan-material", "document", "markdown", "zotero", "obsidian")
 PLAN_PARTS = ("plan", "evidence", "result", "analysis")
+# The Overview document kinds (NULL topic); discussions.DISCUSSION_DOC_KINDS
+# and discussions.OVERVIEW_DOC_KINDS are the canonical constants.
+OVERVIEW_DOC_KINDS = PLAN_PARTS
 SOURCE_OWNERS = ("finding", "decision", "question", "risk")
 ZOTERO_KEY = re.compile(r"[A-Z0-9]{8}")
 ZOTERO_LIBRARY = re.compile(r"(group:\d+)?")
@@ -3993,6 +3996,9 @@ def close_round(store, topic, *, by, note=""):
 
 
 # ---- annotation batches (spec 3.13, 4.6) ---------------------------------------------
+# A batch on an Overview document is refused (`_refuse_overview_batch`):
+# Overview annotations are published on save, never delivered in batches,
+# and deciding/building batches for them is refused the same way.
 #
 # The user publishes a batch of annotations on the page with one option of
 # `batch_actions` (and, for an option that needs it, the text the user typed):
@@ -4061,6 +4067,22 @@ def _batch(store, batch_id):
     if row is None:
         raise _not_found(f"no batch {batch_id}")
     return dict(row)
+
+
+def _refuse_overview_batch(store, batch, action):
+    """Batches do not apply to Overview docs (published on save, no agent
+    delivery): publish/instruct/deliver on one is refused (CONFLICT)."""
+    row = store.conn.execute(
+        "SELECT doc_kind FROM discussion_docs WHERE doc_id=?", (batch["doc_id"],)
+    ).fetchone()
+    if row is not None and row[0] in OVERVIEW_DOC_KINDS:
+        raise _conflict(
+            f"{action} is refused for the Overview document {batch['doc_id']} "
+            f"({row[0]}); Overview annotations are published on save and are "
+            "not delivered in batches",
+            "answer the annotation on its document "
+            "(`methodology doc show <ref> --annotations`)",
+        )
 
 
 def instruction_row(store, batch_id):
@@ -4311,6 +4333,7 @@ def publish_batch(store, batch_id, *, expected_version, action, instruction=None
         )
     with write(store):
         batch = _batch(store, batch_id)
+        _refuse_overview_batch(store, batch, "publishing a batch")
         if batch["status"] != "draft":
             raise _conflict(f"{batch_id} is already published")
         row = _action(store, action)
@@ -4412,6 +4435,7 @@ def instruct_batch(store, batch_id, action, *, by, instruction=None):
         raise _usage("a page click instructs a batch only by publishing it")
     with write(store):
         batch = _batch(store, batch_id)
+        _refuse_overview_batch(store, batch, "instructing a batch")
         if batch["status"] != "published":
             raise _conflict(
                 f"{batch_id} is a draft; the user publishes it on the page",
@@ -4447,6 +4471,7 @@ def open_instruction(store, batch_id, kind):
     document, records) is what it asks for; otherwise a coded refusal:
     BATCH_UNINSTRUCTED, BATCH_CLOSED, BATCH_DELIVERY_MISMATCH (exit 5)."""
     batch = _batch(store, batch_id)
+    _refuse_overview_batch(store, batch, "delivering a batch")
     row = instruction_row(store, batch_id)
     if row is None:
         if batch["status"] == "published" and uninstructed(store, batch):
@@ -4524,6 +4549,7 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
         raise _usage("a delivery names a document version or records")
     with write(store):
         batch = _batch(store, batch_id)
+        _refuse_overview_batch(store, batch, "delivering a batch")
         batch_topic = store.conn.execute(
             "SELECT topic_id FROM discussion_docs WHERE doc_id=?", (batch["doc_id"],)
         ).fetchone()[0]
@@ -4800,6 +4826,8 @@ def resolve_id(store, ident):
     """Find any id (3.15 steps 1-4): a record, then the objects that are not
     records (briefs, batches, glossary terms, working agreements), then an alias,
     then an old id the adopted project's archive holds (`N5`, `R1`, `#101`).
+    An annotation address (scoped or legacy `ANN-…`) resolves first, with
+    `via='address'`.
 
     Returns dict(id, kind, via, title, table, shadowed) for every path: `via`
     is record, table or alias; `table` is 'records' for a record or an alias
@@ -4816,6 +4844,43 @@ def resolve_id(store, ident):
             "SELECT rec_id FROM record_aliases WHERE alias=?", (ident,)
         )
     ]
+    # An annotation address (`DOC-0042/ANN-1`, `topic:<t>/ANN-3`, a
+    # `<note_uid>/ANN-n` alias, or a legacy `ANN-0171`) resolves once, here,
+    # to its internal id. A scoped address is authoritative (not found
+    # raises); a legacy spelling falls through to the record steps when no
+    # annotation row carries it. A bare local `ANN-1` needs a scope and is
+    # refused at the end (ADDRESS_NEEDS_SCOPE). No alias rows are created.
+    from expnote.research import annotation_address
+
+    try:
+        parsed = annotation_address.parse_address(ident)
+    except ResearchError:
+        parsed = None
+    if parsed is not None and parsed.scope_kind is not None:
+        ann = annotation_address.resolve_annotation(store, ident)
+        return dict(
+            id=ann["id"],
+            kind="annotation",
+            via="address",
+            title=None,
+            table="records",
+            shadowed=aliased,
+        )
+    if parsed is not None and parsed.legacy_id is not None:
+        try:
+            ann = annotation_address.resolve_annotation(store, ident)
+        except ResearchError as error:
+            if error.code != "ADDRESS_NOT_FOUND":
+                raise
+        else:
+            return dict(
+                id=ann["id"],
+                kind="annotation",
+                via="address",
+                title=None,
+                table="records",
+                shadowed=aliased,
+            )
     row = store.conn.execute(
         "SELECT rec_id, kind, title FROM records WHERE rec_id=?", (ident,)
     ).fetchone()
@@ -4846,6 +4911,14 @@ def resolve_id(store, ident):
         legacy = _archived_id(store, ident)
         if legacy is not None:
             return legacy
+        if (
+            parsed is not None
+            and parsed.scope_kind is None
+            and parsed.legacy_id is None
+            and parsed.local_no is not None
+        ):
+            # Bare local number with no scope: ADDRESS_NEEDS_SCOPE (3).
+            annotation_address.resolve_annotation(store, ident)
         raise _not_found(f"no record, object or alias {ident}")
     title = row["title"]
     if row["kind"] == "topic":

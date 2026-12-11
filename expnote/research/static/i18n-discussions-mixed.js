@@ -157,6 +157,7 @@ globalThis.ExpnoteI18n.register("discussions", "mixed", {
   "ann.composer.savedEdit": "批注草稿已更新",
   "ann.composer.locateNotFound": "未在当前渲染正文中找到原引文位置。",
   "ann.queue.draftsHeading": "草稿中：{count} 条批注",
+  "ann.queue.openLine": "{open}/{total} 未闭环",
   "ann.queue.archivedSuffix": " · {count} 条已归档（只读）",
   "ann.queue.publishButton": "文档批注完成（发布 {count} 条批注）",
   "ann.queue.hint": "划选正文或公式，或双击公式、单元格添加草稿。",

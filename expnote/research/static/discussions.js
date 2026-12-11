@@ -1,10 +1,10 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref} from '/research/ui.js';
 import {toast} from '/research/actions.js';
-import {annotate,batchList} from '/research/annotator.js';
+import {batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
-import {diffView} from '/research/diff-view.js';
 import {fetchJson} from '/research/request.js';
+import {AnnotatableDocPage} from '/research/doc-page.js';
 import {mathNodes,renderMath} from '/research/math.js';
 import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
 const L=(key,params)=>tr(key,params); // alias: glossary callbacks shadow the name t
@@ -21,6 +21,7 @@ export const discussionHref=(p,kind='',id='',query='')=>{
   if(kind==='discuss-doc'&&id)return `${base}/doc/${enc(id)}${query}`;
   return `${base}${query}`;
 };
+const appendQuery=(href,params)=>{const q=new URLSearchParams(params).toString();return q?href+(href.includes('?')?'&':'?')+q:href;};
 const status=value=>chip(value,value==='open'?'info':value==='settled'||value==='confirmed'?'ok':value==='unconfirmed'||value==='needs_research'?'warn':'muted');
 const reviewLabel=value=>{const key=`disc.review.${value}`;return has(key)?t(key):value;};
 // Agent-relayed and not flagged, or confirmed for you by the agent under your standing
@@ -343,11 +344,159 @@ function notify(msg, opts) {
   try { toast(msg, opts); } catch { /* headless test shim */ }
 }
 
+// The methodology document page as an AnnotatableDocPage leaf: the shared
+// base owns the load lifecycle, the single prose mount, the outline and
+// scroll-spy and the annotator attach (batches/decide as the payload's
+// capabilities say); this leaf keeps the disc.* version labels, the
+// decision/record cards placed at their sections, the banners and the
+// ?rec/sectionTarget/?dq landing.
+export class MethodologyDocPage extends AnnotatableDocPage {
+  static outlineStoreKey = 'discuss.doc.outlineHidden';
+  constructor(ctx, opts = {}) {
+    super(ctx, opts);
+    this._flash = flashBox();
+    this._first = true;
+    this._focus = null;
+    this._decisionCards = new Map();
+    this._recordSlots = new Map();
+    this._headings = [];
+    this._recordAct = actor(ctx, `/projects/${enc(ctx.project)}/methodology`, () => this.reload(), this._flash);
+  }
+  pageClass() { return 'discussion-page'; }
+  proseClass() { return 'discussion-document panel'; }
+  hereHref(env) {
+    const archived = env.versionSeq < env.current_version_seq;
+    return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, archived ? `?v=${env.versionSeq}` : '');
+  }
+  hrefForVersion(seq, env) {
+    return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, seq === 'current' ? '' : `?v=${enc(seq)}`);
+  }
+  versionLabel(v, env) {
+    const seq = v.version_seq;
+    return v.source === 'external_edit'
+      ? t('disc.doc.versionExternal', {seq, count: v.annotation_count || 0})
+      : (seq === env.current_version_seq ? t('disc.doc.versionCurrent', {seq}) : t('disc.doc.versionHistorical', {seq})) + (v.annotation_count ? t('disc.doc.versionAnnotations', {count: v.annotation_count}) : '');
+  }
+  async fetch(cacheMode) {
+    const query = {};
+    if (this.ctx.params.get('v')) query.version = this.ctx.params.get('v');
+    if (this.ctx.params.get('section')) query.section = this.ctx.params.get('section');
+    const res = await this.ctx.api(`/projects/${enc(this.ctx.project)}/discussions/docs/${enc(this.ctx.arg)}`, query, {cacheMode});
+    return res?.data ?? res;
+  }
+  mount(env, content, token) { if (typeof MutationObserver !== 'function') return; super.mount(env, content, token); }
+  header(d) {
+    const baseHref = discussionHref(this.ctx.project);
+    return h('section', {class: 'panel discuss-document-header'},
+      pageHead({
+        crumbs: [{label: t('disc.crumb.methodology'), href: baseHref}, {label: d.round_id, href: discussionHref(this.ctx.project, 'discuss', d.round_id)}, {label: d.title}],
+        title: d.title,
+        chips: [locChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', null, 'muted') || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info')],
+      }),
+      h('div', {class: 'discuss-document-toolbar'},
+        h('span', {class: 'meta-line'}, provenance(d)),
+        h('div', {class: 'discuss-doc-toolbar-right'},
+          bindText(h('a', {class: 'btn small', href: discussionHref(this.ctx.project, 'discuss', d.round_id)}), 'disc.doc.backToTopic'),
+        ),
+      ),
+    );
+  }
+  placeCards(d, content) {
+    const decisionError = h('p', {class: 'discuss-inline-error', role: 'alert'});
+    this._decisionError = decisionError;
+    const write = this.makeWrite();
+    const decisionAct = async (path, body, okMsg) => {
+      try {
+        decisionError.textContent = '';
+        await write(path, body);
+        if (okMsg) notify(okMsg);
+        await this.reload();
+      } catch (e) {
+        const formatted = formatError({code: e.code, message: e.message || String(e), remediation: e.remediation, ui: e.ui, details: e.details});
+        const text = formatted.message || e.message || String(e);
+        decisionError.textContent = formatted.remediation ? `${text} ${formatted.remediation}` : text;
+        notify(text, {tone: 'bad'});
+      }
+    };
+    const methodologyAct = (path, body, done) => { this._focus = path.split('/')[1] || null; return this._recordAct(path, body, done); };
+    const headings = content.querySelectorAll ? [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')] : [];
+    this._headings = headings;
+    const decisionCards = new Map(), recordSlots = new Map(), items = [];
+    const records = Array.isArray(d.records) ? d.records : [];
+    const shown = new Set(records.map(r => r.id));
+    const jump = id => { const el = document.getElementById?.(id); if (!el) return false; el.scrollIntoView?.({behavior: 'smooth', block: 'center'}); return true; };
+    for (const dq of Array.isArray(d.decisions) ? d.decisions : []) {
+      const successor = dq.archived ? (dq.successors?.supersedes || []).map(x => x.id).find(id => shown.has(id)) : null;
+      const heading = headingAt(headings, dq.sectionIndex);
+      const placed = heading && typeof heading.after === 'function';
+      const note = placed ? null : (dq.linkSection ? t('disc.doc.decisionNotFound', {section: dq.linkSection}) : t('disc.doc.decisionNoSection'));
+      const card = successor ? replacedLine(this.ctx.project, dq, successor, {scrollTo: jump}) : decisionCard(dq, {act: decisionAct, topic: d.round_id, note, project: this.ctx.project});
+      decisionCards.set(dq.id, card);
+      items.push({index: dq.sectionIndex, slot: h('div', {class: 'discuss-doc-decision', 'data-annotate-skip': '', 'data-decision-slot': dq.id}, card)});
+    }
+    for (const rec of records) {
+      const note = placementNote(rec);
+      const card = recordCard(this.ctx.project, rec, methodologyAct);
+      const slot = h('div', {class: 'discuss-doc-decision discuss-doc-record', 'data-annotate-skip': '', 'data-decision-slot': rec.id},
+        note ? bindText(h('p', {class: 'discuss-decision-note small muted', role: 'note'}), () => placementNote(rec)) : null, card);
+      recordSlots.set(rec.id, slot);
+      items.push({index: note ? null : rec.index, slot});
+    }
+    this._decisionCards = decisionCards;
+    this._recordSlots = recordSlots;
+    const placed = placeCards(headings, items);
+    return placed.length || decisionCards.size || records.length
+      ? bind(h('section', {class: 'discuss-doc-decisions-top'}, this._flash.node, decisionError, placed), 'aria-label', () => t('disc.doc.decisionsAria'))
+      : null;
+  }
+  extraPanels(d, {content}) {
+    const out = [];
+    const archived = d.versionSeq < d.current_version_seq;
+    if (archived) out.push(h('aside', {class: 'discussion-banner discussion-archived'},
+      bindText(h('span', null), 'disc.doc.archivedBanner', {version: d.versionSeq}),
+      bindText(h('a', {class: 'btn small', href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id)}), 'disc.doc.backToLatest', {version: d.current_version_seq})));
+    const prev = d.previousVersionBanner;
+    if (!archived && prev?.openCount > 0) out.push(h('aside', {class: 'discussion-banner'},
+      bindText(h('a', {href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id, `?v=${prev.versionSeq}`)}), () => t('disc.doc.prevBanner', {version: prev.versionSeq, count: prev.openCount})),
+      bindText(h('button', {type: 'button', class: 'btn small', onclick: () => this._toggleDiff?.()}), 'disc.doc.prevDiffButton', {from: prev.versionSeq, to: d.versionSeq})));
+    if ((d.annotationIndex || []).length) out.push(panel(locSpan('disc.doc.annotationIndex'),
+      bind(h('nav', null, h('ul', null, d.annotationIndex.map(a => h('li', null, h('a', {href: '#', onclick: e => { e.preventDefault(); const hs = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]; hs.find(x => x.textContent === a.section.at(-1))?.scrollIntoView(); }}, `${a.annotation_id} \u2192 ${a.section.join(' / ')}`))))), 'aria-label', () => t('disc.doc.annotationIndex')),
+      {className: 'discussion-annotation-index'}));
+    return out;
+  }
+  afterMount(d, content) {
+    super.afterMount(d, content);
+    // Legacy class names the shared reader's CSS and older surfaces use.
+    const addCls = (el, cls) => { if (!el) return; const cur = el.getAttribute?.('class') || ''; if (!cur.split(/\s+/).includes(cls)) el.setAttribute('class', `${cur} ${cls}`.trim()); };
+    for (const el of this.node.querySelectorAll?.('.outline-side') || []) addCls(el, 'discuss-outline-side');
+    for (const el of this.node.querySelectorAll?.('.outline-fold') || []) addCls(el, 'discuss-outline-fold');
+    addCls(this._diffSlot, 'discussion-diff-slot');
+    const rec = this.ctx.params.get('rec'), at = d.sectionTarget;
+    const land = (this._focus && this._recordSlots.get(this._focus))
+      || (this._first && rec && this._recordSlots.get(rec))
+      || (this._first && Number.isInteger(at?.index) ? headingAt(this._headings, at.index) : null);
+    this._focus = null;
+    this._first = false;
+    if (land) setTimeout(() => { if (!this.destroyed) land.scrollIntoView?.(); }, 0);
+    const dqParam = this.ctx.params.get('dq'), target = dqParam && this._decisionCards.get(dqParam);
+    if (target) { setClass(target, 'is-highlighted', true); setTimeout(() => { if (!this.destroyed) target.scrollIntoView?.({behavior: 'smooth', block: 'center'}); }, 0); }
+  }
+  annotatorHrefFor(ref, env) {
+    if (ref?.kind !== 'doc') return null;
+    const docs = env?.topic_docs || this.annotationOf(env).topic_docs || [];
+    const doc = docs.find(x => x.doc_id === ref.docId);
+    if (!doc) return null;
+    if (!['plan', 'evidence', 'result', 'analysis'].includes(doc.doc_kind || doc.docKind)) return null;
+    const href = documentHref(this.ctx.project, doc);
+    return ref.section ? appendQuery(href, {section: ref.section}) : href;
+  }
+}
+
 export async function discussionsPage(ctx) {
   const base=`/projects/${enc(ctx.project)}/discussions`, node=h('div',{class:'discussion-page'}), url=(kind,id,q='')=>discussionHref(ctx.project,kind,id,q);
   const crumbLabel=()=>t('disc.crumb.methodology');
   const crumbs=[{label:crumbLabel(),href:url()}];
-  const docLink=doc=>h('a',{href:url('discuss-doc',doc.doc_id)},mdInline(doc.titleHtml,doc.title));
+  const docLink=doc=>h('a',{href:documentHref(ctx.project,doc)},mdInline(doc.titleHtml,doc.title));
   // Every write of the page, the annotator's too, has a time limit (a RequestTimeout, code TIMEOUT).
   const write=async(path,body,method='POST')=>{
     const {response,body:result}=await fetchJson('/api/research'+base+'/'+path,{
@@ -571,7 +720,7 @@ export async function discussionsPage(ctx) {
             h('span', {class:'discuss-decision-line'}, decisionLine(dq)),
             turnChip(dq.turn),
             dq.topic ? null : locChip('disc.common.projectWide', null, 'info'),
-            target ? bindText(h('a', {class:'btn small discuss-decision-goto', href:url('discuss-doc', target.docId, `?dq=${enc(dq.id)}`)}),()=>t('disc.decision.goto',{label:sectionLabel(target)})) : null,
+            target ? bindText(h('a', {class:'btn small discuss-decision-goto', href:appendQuery(documentHref(ctx.project,target),{dq:dq.id})}),()=>t('disc.decision.goto',{label:sectionLabel(target)})) : null,
           ),
           target
             ? null
@@ -637,7 +786,7 @@ export async function discussionsPage(ctx) {
           }
           for (const hit of data.hits) {
             const doc = docs.find(item => item.file_key === hit.path || item.doc_id === hit.docId);
-            const href = doc ? url('discuss-doc', doc.doc_id, hit.versionSeq ? `?v=${hit.versionSeq}` : '') : url('discuss', ctx.arg);
+            const href = doc ? documentHref(ctx.project, doc, {version:hit.versionSeq || undefined}) : url('discuss', ctx.arg);
             results.append(h('article', {class:'discuss-find-hit'},
               h('div', {class:'chips'}, chip(hit.type), hit.status ? status(hit.status) : null, hit.versionSeq ? chip(`v${hit.versionSeq}`) : null),
               h('a', {href}, mathNodes(hit.sectionPath?.join(' / ') || hit.type)),
@@ -677,7 +826,7 @@ export async function discussionsPage(ctx) {
         }),
         error,
         noticeBox,
-        briefPanel(d, {url, docHref: id => url('discuss-doc', id), counts:false}),
+        briefPanel(d, {url, docHref: id => documentHref(ctx.project, {doc_id: id}), counts:false}),
       );
       node.append(...[head, roundsPanel, docsPanel, raisedPanel, batchPanel, undecidedPanel, glossary, findPanel, legacy].filter(Boolean));
       renderMath(node);
@@ -702,172 +851,9 @@ export async function discussionsPage(ctx) {
 
     await renderTopic(false);
   } else if(ctx.kind==='document') {
-    let gen=0;
-    // The record whose card an act was on (the page returns to it after the reload) and
-    // whether the page is on its first load (a link's `section` and `rec` apply then).
-    let focus=null,first=true;
-    const flash=flashBox();
-    const recordAct=actor(ctx,`/projects/${enc(ctx.project)}/methodology`,()=>load(),flash);
-    let outlineHidden = Boolean(store.get('discuss.doc.outlineHidden', false));
-    // The outline scroll-spy observer of the current load; disconnected on the
-    // next load and when the page node leaves the document (never leaked).
-    let outlineObserver=null, outlineRemoval=null;
-    const stopOutline=()=>{ outlineObserver?.disconnect(); outlineObserver=null; };
-    if(typeof MutationObserver==='function'&&document.body){
-      outlineRemoval=new MutationObserver(()=>{ if(!node.isConnected){ stopOutline(); outlineRemoval.disconnect(); outlineRemoval=null; } });
-      outlineRemoval.observe(document.body,{childList:true,subtree:true});
-    }
-    async function load() {
-      const token=++gen;
-      stopOutline();
-      const query={};
-      if(ctx.params.get('v'))query.version=ctx.params.get('v');
-      if(ctx.params.get('section'))query.section=ctx.params.get('section');
-      const d=(await ctx.api(base+'/docs/'+enc(ctx.arg),query)).data;
-      if(token!==gen)return;
-      clear(node);
-      const archived=d.versionSeq<d.current_version_seq;
-      const diffSlot=h('div',{class:'discussion-diff-slot'});
-      const toggleDiff=()=>{const existing=diffSlot.querySelector?.('.discussion-diff');if(existing){existing.destroy?.();existing.remove();return;}diffView(ctx,d,diffSlot).catch(e=>{diffError.textContent=e.message||String(e);});};
-      const diffError=h('p',{role:'alert'});
-      const versionOptionText=v=>v.source==='external_edit'
-        ? t('disc.doc.versionExternal',{seq:v.version_seq,count:v.annotation_count||0})
-        : (v.version_seq===d.current_version_seq?t('disc.doc.versionCurrent',{seq:v.version_seq}):t('disc.doc.versionHistorical',{seq:v.version_seq}))+(v.annotation_count?t('disc.doc.versionAnnotations',{count:v.annotation_count}):'');
-      const versions=h('select',{onchange:e=>{window.location.hash=url('discuss-doc',d.doc_id,'?v='+e.target.value);}},d.versions.map(v=>{const o=h('option',{value:v.version_seq,selected:v.version_seq===d.versionSeq},versionOptionText(v));bind(o,'text',()=>versionOptionText(v));return o;}));
-      bind(versions,'aria-label',()=>t('disc.doc.versionAria'));
-      // Annotations stay on the version they were made on: the other versions that hold
-      // some are named, with a link to each.
-      const elsewhere=(d.versions||[]).filter(v=>v.version_seq!==d.versionSeq&&v.source!=='external_edit'&&(v.annotation_count||0)>0);
-      const versionNote=elsewhere.length?h('p',{class:'discussion-version-notes small muted'},locSpan('disc.doc.annotationsStayOnVersion'),elsewhere.map((v,i)=>{const a=h('a',{href:url('discuss-doc',d.doc_id,`?v=${v.version_seq}`)},t('disc.doc.versionWithAnnotations',{seq:v.version_seq,count:v.annotation_count}));bind(a,'text',()=>t('disc.doc.versionWithAnnotations',{seq:v.version_seq,count:v.annotation_count}));return [i?'、':null,a];})):null;
-
-      const content=prose(d.html,'discussion-document panel');
-      if(d.anchorLayout){content.setAttribute?.('data-anchor-layout',String(d.anchorLayout));if(content.dataset)content.dataset.anchorLayout=String(d.anchorLayout);}
-      const outlineItems=[];
-      if(content.querySelectorAll){
-        let hIdx=0;
-        for(const el of content.querySelectorAll('h2, h3')){
-          if(!el.id)el.id=`discuss-h-${++hIdx}`;
-          outlineItems.push({id:el.id,text:el.textContent,level:el.tagName==='H3'?3:2,el});
-        }
-      }
-      // Decisions and Questions that cite this document: each card right after the heading
-      // its source names (the server resolves the anchor to the heading's position among the
-      // page's headings), or at the top of the document, with a note, when the source names
-      // no section or the version shown does not hold it. Old-model decisions linked to the
-      // document are placed the same way. Cards inside the document are skipped by the
-      // annotator (`data-annotate-skip`). An older server sends no `decisions` or `records`.
-      const decisionError=h('p',{class:'discuss-inline-error',role:'alert'});
-      const decisionAct=async(path,body,okMsg)=>{
-        try{
-          decisionError.textContent='';
-          await write(path,body);
-          if(okMsg)notify(okMsg);
-          await load();
-        }catch(e){
-          const formatted=formatError({code:e.code,message:e.message||String(e),remediation:e.remediation,ui:e.ui,details:e.details});
-          const text=formatted.message||e.message||String(e);
-          decisionError.textContent=formatted.remediation?`${text} ${formatted.remediation}`:text;
-          notify(text,{tone:'bad'});
-        }
-      };
-      const methodologyAct=(path,body,done)=>{focus=path.split('/')[1]||null;return recordAct(path,body,done);};
-      const headings=content.querySelectorAll?[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]:[];
-      const decisionCards=new Map(), recordSlots=new Map(), items=[];
-      const records=Array.isArray(d.records)?d.records:[];
-      const shown=new Set(records.map(r=>r.id));
-      const jump=id=>{const el=document.getElementById?.(id);if(!el)return false;el.scrollIntoView?.({behavior:'smooth',block:'center'});return true;};
-      for(const dq of Array.isArray(d.decisions)?d.decisions:[]){
-        const successor=dq.archived?(dq.successors?.supersedes||[]).map(x=>x.id).find(id=>shown.has(id)):null;
-        const heading=headingAt(headings,dq.sectionIndex);
-        const placed=heading&&typeof heading.after==='function';
-        const note=placed?null:(dq.linkSection?t('disc.doc.decisionNotFound',{section:dq.linkSection}):t('disc.doc.decisionNoSection'));
-        const card=successor?replacedLine(ctx.project,dq,successor,{scrollTo:jump}):decisionCard(dq,{act:decisionAct,topic:d.round_id,note,project:ctx.project});
-        decisionCards.set(dq.id,card);
-        items.push({index:dq.sectionIndex,slot:h('div',{class:'discuss-doc-decision','data-annotate-skip':'','data-decision-slot':dq.id},card)});
-      }
-      for(const rec of records){
-        const note=placementNote(rec);
-        const card=recordCard(ctx.project,rec,methodologyAct);
-        const slot=h('div',{class:'discuss-doc-decision discuss-doc-record','data-annotate-skip':'','data-decision-slot':rec.id},
-          note?bindText(h('p',{class:'discuss-decision-note small muted',role:'note'}),()=>placementNote(rec)):null,card);
-        recordSlots.set(rec.id,slot);
-        items.push({index:note?null:rec.index,slot});
-      }
-      const topCards=placeCards(headings,items);
-      const topDecisions=topCards.length||decisionCards.size||records.length?bind(h('section',{class:'discuss-doc-decisions-top'},flash.node,decisionError,topCards),'aria-label',()=>t('disc.doc.decisionsAria')):null;
-      const here=url('discuss-doc',d.doc_id,archived?`?v=${d.versionSeq}`:'');
-      const makeOutline=()=>h('ul',{class:'outline'},outlineItems.map(o=>h('li',{'data-level':o.level},h('a',{href:here,'data-target':o.id,onclick:e=>{e.preventDefault();o.el.scrollIntoView({behavior:'smooth',block:'start'});}},o.text))));
-      const sideOutline=outlineItems.length?bind(h('nav',{class:'outline-side discuss-outline-side'},bindText(h('h2',null),'disc.doc.contents'),makeOutline()),'aria-label',()=>t('disc.doc.contentsAria')):h('div',{class:'outline-side discuss-outline-side'});
-      const foldOutline=outlineItems.length?h('details',{class:'outline-fold discuss-outline-fold'},h('summary',null,locSpan('disc.doc.contents'),' ',h('span',{class:'count'},String(outlineItems.length))),makeOutline()):null;
-      const mainCol=h('article',{class:'discussion-main'},foldOutline,topDecisions,content);
-      const reader=h('div',{class:`discussion-reader${outlineHidden?' is-outline-hidden':''}`},sideOutline,mainCol);
-
-      const outlineToggle=outlineItems.length?h('button',{
-        type:'button',
-        class:'btn small ghost',
-        'aria-pressed':String(!outlineHidden),
-        onclick:()=>{
-          outlineHidden=!outlineHidden;
-          store.set('discuss.doc.outlineHidden',outlineHidden);
-          setClass(reader,'is-outline-hidden',outlineHidden);
-          outlineToggle.setAttribute('aria-pressed',String(!outlineHidden));
-          outlineToggle.textContent=t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents');
-        },
-      },t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents')):null;
-      if(outlineToggle)bind(outlineToggle,'text',()=>t(outlineHidden?'disc.doc.showContents':'disc.doc.hideContents'));
-
-      node.append(h('section',{class:'panel discuss-document-header'},
-        pageHead({
-          crumbs:[...crumbs,{label:d.round_id,href:url('discuss',d.round_id)},{label:d.title}],
-          title:d.title,
-          chips:[locChip({summary:'disc.doc.kindSummary',report:'disc.doc.kindReport',note:'disc.doc.kindNote'}[d.doc_kind]||'',null,'muted')||chip(d.doc_kind),chip(`v${d.versionSeq}`,'info')],
-        }),
-        h('div',{class:'discuss-document-toolbar'},
-          h('label',null,locSpan('disc.doc.versionLabel'),versions),
-          h('span',{class:'meta-line'},provenance(d)),
-          h('div',{class:'discuss-doc-toolbar-right'},
-            outlineToggle,
-            bindText(h('button',{type:'button',class:'btn small',onclick:toggleDiff}),'disc.doc.diffButton'),
-            bindText(h('a',{class:'btn small',href:url('discuss',d.round_id)}),'disc.doc.backToTopic'),
-          ),
-        ),
-        diffError,
-        versionNote,
-      ));
-      if(archived)node.append(h('aside',{class:'discussion-banner discussion-archived'},bindText(h('span',null),'disc.doc.archivedBanner',{version:d.versionSeq}),bindText(h('a',{class:'btn small',href:url('discuss-doc',d.doc_id)}),'disc.doc.backToLatest',{version:d.current_version_seq})));
-      const prev=d.previousVersionBanner;
-      if(!archived&&prev?.openCount>0)node.append(h('aside',{class:'discussion-banner'},bindText(h('a',{href:url('discuss-doc',d.doc_id,`?v=${prev.versionSeq}`)}),()=>t('disc.doc.prevBanner',{version:prev.versionSeq,count:prev.openCount})),bindText(h('button',{type:'button',class:'btn small',onclick:toggleDiff}),'disc.doc.prevDiffButton',{from:prev.versionSeq,to:d.versionSeq})));
-      node.append(diffSlot);
-      if(d.annotationIndex.length)node.append(panel(locSpan('disc.doc.annotationIndex'),bind(h('nav',null,h('ul',null,d.annotationIndex.map(a=>h('li',null,h('a',{href:'#',onclick:e=>{e.preventDefault();const headings=[...content.querySelectorAll('h1,h2,h3,h4,h5,h6')];headings.find(x=>x.textContent===a.section.at(-1))?.scrollIntoView();}},`${a.annotation_id} → ${a.section.join(' / ')}`))))),'aria-label',()=>t('disc.doc.annotationIndex')),{className:'discussion-annotation-index'}));
-      node.append(reader);
-
-      if(typeof IntersectionObserver==='function'&&outlineItems.length){
-        const links=new Map();
-        for(const a of sideOutline.querySelectorAll('a'))links.set(a.getAttribute('data-target'),a);
-        const visible=new Set();
-        const obs=new IntersectionObserver(entries=>{
-          for(const entry of entries)(entry.isIntersecting?visible.add(entry.target.id):visible.delete(entry.target.id));
-          const first=outlineItems.find(o=>visible.has(o.id));
-          if(!first)return;
-          for(const [id,a] of links)(id===first.id?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'));
-        },{rootMargin:'-72px 0px -65% 0px'});
-        outlineObserver=obs;
-        for(const o of outlineItems)obs.observe(o.el);
-      }
-      if(ctx.params.get('diff')==='1')toggleDiff();
-      // Where the page lands: the card an act was on, else (on the first load) the record
-      // and the section the link names; the server resolved the section to a heading.
-      const rec=ctx.params.get('rec'),at=d.sectionTarget;
-      const land=focus&&recordSlots.get(focus)||(first&&rec&&recordSlots.get(rec))||(first&&Number.isInteger(at?.index)?headingAt(headings,at.index):null);
-      focus=null;first=false;
-      if(land)setTimeout(()=>{if(token===gen)land.scrollIntoView?.();},0);
-      // Attach after the page has mounted so ranges see the rendered document.
-      setTimeout(()=>{if(token!==gen||!content.isConnected)return;annotate(content,d,write,load,false,reader,notify);const ann=ctx.params.get('ann');if(ann)node.querySelector('#'+ann)?.scrollIntoView();},0);
-      // Followed from the Undecided panel (`?dq=DQ-n`): scroll to the decision and mark it.
-      const dqParam=ctx.params.get('dq'),target=dqParam&&decisionCards.get(dqParam);
-      if(target){setClass(target,'is-highlighted',true);setTimeout(()=>{if(token===gen)target.scrollIntoView?.({behavior:'smooth',block:'center'});},0);}
-    }
-    await load();
+    const page = new MethodologyDocPage(ctx, {onToast: (m, o) => notify(m, o)});
+    const {node: docNode} = await page.start();
+    return {node: docNode, title: t('disc.crumb.methodology'), page};
   } else {
     const d=(await ctx.api(base)).data;
     const topics=d.topics||d.rounds;

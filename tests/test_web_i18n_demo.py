@@ -101,6 +101,106 @@ def test_live_index_has_no_blocking_plotly_or_external_scripts(tmp_path):
     assert "const PLOTLY_LOCALE_SRC = '/assets/plotly-locale-zh-cn.js';" in page
 
 
+def test_demo_crawl_keys_scoped_annotations_by_doc_and_address():
+    module = _load_export_module()
+    found = module._Found()
+    payload = {
+        "data": {
+            "annotations": [
+                {"id": "ANN-0001", "address": "DOC-0001/ANN-1", "label": "ANN-1"},
+                {"id": "ANN-0002", "address": "DOC-0001/ANN-2", "label": "ANN-2"},
+            ],
+            "plan": {"id": "PLAN-001"},
+        }
+    }
+    src = f"{module.BASE}/discussions/docs/DOC-0001?version=1"
+    module._collect(payload, src, found)
+    # Bare local numbers are never collected as legacy ids; the legacy
+    # internal ids still are.
+    assert "ANN-1" not in found.ids and "ANN-2" not in found.ids
+    assert {"ANN-0001", "ANN-0002"} <= found.ids
+    assert ("DOC-0001", "DOC-0001/ANN-1") in found.ann_addrs
+    queued: set[str] = set()
+    urls: list[str] = []
+    module._expand(found, queued, urls.append)
+    assert not [
+        url
+        for url in urls
+        if "/records/ANN-1" in url or "/record/ANN-1" in url or "/records/ANN-2" in url
+    ]
+    assert f"{module.BASE}/discussions/docs/DOC-0001" in urls
+    assert f"{module.BASE}/plans/PLAN-001?annotations=1" in urls
+    assert f"{module.BASE}/methodology/records/ANN-0001" in urls
+    # Re-expanding the same discoveries enqueues nothing new.
+    before = list(urls)
+    module._expand(found, queued, urls.append)
+    assert urls == before
+
+
+def test_demo_crawl_expands_overview_versions_and_diff_once():
+    module = _load_export_module()
+    found = module._Found()
+    queued: set[str] = set()
+    urls: list[str] = []
+    src = f"{module.BASE}/plans/PLAN-001?annotations=1"
+    payload = {
+        "data": {
+            "annotation": {
+                "kind": "plan",
+                "docId": "DOC-0004",
+                "sha256": "a" * 64,
+                "versionSeq": 1,
+                "versions": [{"version_seq": 1}],
+                "annotations": [
+                    {"address": "DOC-0004/ANN-1", "version_seq": 1},
+                    {"address": "DOC-0004/ANN-2", "version_seq": 1},
+                ],
+            }
+        }
+    }
+    module._expand_payload(found, src, payload, queued, urls.append)
+    normalized = [module._normalize(url) for url in urls]
+    version_page = module._normalize(
+        f"{module.BASE}/plans/PLAN-001?annotations=1&version=1"
+    )
+    # One fetch of the version page despite two annotations on it.
+    assert normalized.count(version_page) == 1
+    assert any(
+        "/documents/plan/PLAN-001/diff?" in url and "to=current" in url
+        for url in urls
+    )
+    assert not [url for url in urls if "/records/ANN-" in url]
+    before = list(urls)
+    module._expand_payload(found, src, payload, queued, urls.append)
+    assert urls == before
+
+
+def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
+    module = _load_export_module()
+    out = tmp_path / "demo"
+    result = module.export_demo_app(out, _REPO)
+    assert 0 < result["routes"] < 2000
+    snapshot = json.loads((out / "snapshot.json").read_text(encoding="utf-8"))
+    routes = snapshot["routes"]
+    base = module.BASE
+    assert f"{base}/plans/PLAN-001?annotations=1" in routes
+    assert any(
+        key.startswith(f"{base}/ev/EV--PLAN-001") and "annotations=1" in key
+        for key in routes
+    )
+    assert any(
+        key.startswith(f"{base}/note/RES--PLAN-001") and "annotations=1" in key
+        for key in routes
+    )
+    assert f"{base}/discussions/docs/DOC-0001?version=1" in routes
+    # No bogus bare-local records/record URLs from scoped addresses.
+    assert not [
+        key
+        for key in routes
+        if "/records/ANN-1" in key or "/record/ANN-1" in key or "/records/ANN-2" in key
+    ]
+
+
 def test_runs_golden_locks_legacy_mixed_footnote():
     golden = json.loads(
         (_REPO / "tests/research/js/i18n-runs.golden.json").read_text(

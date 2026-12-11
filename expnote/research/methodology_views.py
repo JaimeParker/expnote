@@ -10,7 +10,62 @@ imports them lazily through `_views`.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from expnote.research.render import locate_anchor
+
+DISCUSSION_DOC_KINDS = ("summary", "report", "note")
+OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
+
+
+def doc_page_target(doc, *, project_id=None, version=None, ann=None):
+    """Where a document's page is, by kind: the methodology doc page for a
+    discussion doc, the plan/evidence/note page for an Overview doc.
+
+    Returns {kind, docKind, docId, ident, path, href, versionSeq, ann};
+    `path` is the in-app route (the Web UI hash router's, e.g. `plan/<id>`,
+    not the API's `plans/<id>`); `href` is the full hash URL when
+    `project_id` is given, else the route path. `ann` is an address (or
+    legacy id) to open it on."""
+    from pathlib import Path
+
+    kind = doc.get("doc_kind") if isinstance(doc, dict) else None
+    doc_id = doc.get("doc_id") if isinstance(doc, dict) else None
+    stem = Path(str(doc.get("file_key") or "")).stem if isinstance(doc, dict) else ""
+    if kind in DISCUSSION_DOC_KINDS:
+        page_kind, ident, path = "methodology", doc_id, f"methodology/doc/{doc_id}"
+    elif kind == "plan":
+        ident = doc.get("note_uid") or doc.get("slug") or stem
+        page_kind, path = "plan", f"plan/{quote(str(ident), safe='')}"
+    elif kind == "evidence":
+        ident = doc.get("slug") or stem
+        page_kind, path = "evidence", f"ev/{quote(str(ident), safe='')}"
+    elif kind in ("result", "analysis"):
+        ident = doc.get("slug") or stem
+        page_kind, path = "note", f"note/{quote(str(ident), safe='')}"
+    else:
+        page_kind, ident, path = kind, doc_id, str(doc_id)
+    query = []
+    if version is not None:
+        query.append(f"v={version}")
+    if ann:
+        query.append(f"ann={quote(str(ann), safe='')}")
+    suffix = ("?" + "&".join(query)) if query else ""
+    href = (
+        f"#/p/{quote(str(project_id), safe='')}/{path}{suffix}"
+        if project_id
+        else f"{path}{suffix}"
+    )
+    return {
+        "kind": page_kind,
+        "docKind": kind,
+        "docId": doc_id,
+        "ident": ident,
+        "path": path,
+        "href": href,
+        "versionSeq": version,
+        "ann": ann,
+    }
 
 
 def _views():
@@ -341,7 +396,8 @@ def raised_in_topic(store, context, topic):
     raised_sql = (
         "SELECT DISTINCT src FROM links WHERE rel='raised-in' "
         "AND removed_at IS NULL AND (dst=? OR dst IN "
-        "(SELECT doc_id FROM discussion_docs WHERE topic_id=?) OR dst IN "
+        "(SELECT doc_id FROM discussion_docs WHERE topic_id=? "
+        "AND doc_kind IN ('summary','report','note')) OR dst IN "
         "(SELECT id FROM annotations WHERE topic_id=?))"
     )
     raised = _ids(store, raised_sql + " ORDER BY src", topic, topic, topic)
@@ -349,7 +405,8 @@ def raised_in_topic(store, context, topic):
     texts = _ids(
         store,
         "SELECT text_id FROM ruling_texts WHERE proposed_in=? OR proposed_in IN "
-        "(SELECT doc_id FROM discussion_docs WHERE topic_id=?) "
+        "(SELECT doc_id FROM discussion_docs WHERE topic_id=? "
+        "AND doc_kind IN ('summary','report','note')) "
         f"OR rec_id IN ({raised_sql}) ORDER BY text_id",
         topic,
         topic,
@@ -601,6 +658,15 @@ def _annotation_payload(store, context, row, doc, text_for):
     anchor.setdefault("sectionPath", [])
     anchor.setdefault("blockIndex", None)
     anchor["source"] = source
+    from expnote.research import annotation_address
+    from expnote.research.discussions import annotation_address_fields
+
+    context_scope = (
+        annotation_address.scope_for_doc(doc["doc_id"])
+        if row.get("doc_id") == doc.get("doc_id")
+        else None
+    )
+    fields = annotation_address_fields(row, context_scope=context_scope)
     return {
         "id": row.get("id"),
         "docId": row.get("doc_id"),
@@ -617,6 +683,14 @@ def _annotation_payload(store, context, row, doc, text_for):
         "updatedAt": row.get("updated_at"),
         "anchor": anchor,
         "replies": _replies_of(store, row.get("id")),
+        **fields,
+        "docKind": doc.get("doc_kind"),
+        "pageTarget": doc_page_target(
+            doc,
+            project_id=getattr(getattr(context, "entry", None), "id", None),
+            version=row.get("version_seq"),
+            ann=fields.get("address"),
+        ),
     }
 
 
@@ -674,6 +748,9 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
     carried_open = [
         _annotation_payload(store, context, r, doc, text_for) for r in carried
     ]
+    from expnote.research import annotation_address
+    from expnote.research.discussions import annotation_address_fields
+
     pending = [
         {
             "id": r.get("id"),
@@ -684,6 +761,9 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
             "visibility": r.get("visibility"),
             "createdAt": r.get("created_at"),
             "updatedAt": r.get("updated_at"),
+            **annotation_address_fields(
+                r, context_scope=annotation_address.scope_for_doc(doc_id)
+            ),
         }
         for r in rows
         if r.get("visibility") == "draft"
@@ -721,4 +801,10 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         "pendingDrafts": pending,
         "batches": batches,
         "records": document_records(store, context, doc_id, seq, raw_text),
+        "docKind": doc.get("doc_kind"),
+        "scope": {"kind": "doc", "id": doc_id},
+        "addressPrefix": doc_id,
+        "pageTarget": doc_page_target(
+            doc, project_id=project, version=seq
+        ),
     }

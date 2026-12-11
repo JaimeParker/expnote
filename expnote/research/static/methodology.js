@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, chip, clear, emptyState, holdCard, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
+import {h, chip, clear, documentHref, emptyState, holdCard, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -604,7 +604,7 @@ function recordBody(project, r, d) {
   } else if (r.kind === 'topic') {
     parts.push(h('p', null, h('a', {class: 'btn small', href: route.methodologyTopic(project, r.id)}, lab('meth.record.topicOpenBtn'))));
   } else if (r.kind === 'document') {
-    parts.push(h('p', null, h('a', {class: 'btn small', href: route.methodologyDoc(project, r.id)}, lab('meth.record.documentOpenBtn'))));
+    parts.push(h('p', null, h('a', {class: 'btn small', href: documentHref(project, r)}, lab('meth.record.documentOpenBtn'))));
   } else if (typeof r.text === 'string') {
     parts.push(para(r.text, 'm-statement'));
   } else if (typeof r.term === 'string') {
@@ -626,7 +626,7 @@ const dateTime = iso => (iso ? String(iso).slice(0, 16).replace('T', ' ') : '');
 // was made on is linked, and it stays on that version.
 export function annotationView(project, row, replies) {
   const anchor = parsed(row.anchor_json, {}) || {};
-  const at = row.doc_id ? route.methodologyDoc(project, row.doc_id, {v: row.version_seq, ann: row.id}) : null;
+  const at = row.doc_id ? documentHref(project, row, {version: row.version_seq, ann: row.address || row.id}) : null;
   return h('div', {class: 'm-annotation', 'data-annotation': row.id || ''},
     h('div', {class: 'chips'}, chip(row.status || '—', row.status === 'settled' ? 'ok' : 'info'), row.kind ? chip(row.kind) : null,
       row.author_type ? chip(row.author_type === 'agent' ? (row.author_model ? tx('meth.annotation.agentWithModel', {model: row.author_model}) : tx('meth.annotation.agent')) : (row.origin === 'relayed' ? tx('meth.annotation.relayed') : row.author_type), 'muted') : null),
@@ -752,6 +752,23 @@ function tracePanel(project, trace) {
   );
 }
 
+// Where an Overview doc-scoped annotation's record page sends the reader:
+// its document's own page (plan/ev/note), opening the annotation there.
+// Only an Overview doc (kind/pageTarget in the record payload) redirects;
+// a discussion-doc annotation keeps its record page, and an archived
+// annotation keeps its archive panel.
+export function annotationDocTarget(project, r, d) {
+  if (!r || r.kind !== 'annotation' || d?.archive) return null;
+  const docId = r.doc_id || r.docId || r.scope_id;
+  if (!docId) return null;
+  const target = r.pageTarget || d?.pageTarget || null;
+  const kind = r.docKind || r.doc_kind || target?.docKind;
+  if (!['plan', 'evidence', 'result', 'analysis'].includes(kind)) return null;
+  const localNo = r.local_no ?? r.localNo;
+  const annRef = r.address || (localNo ? `${docId}/ANN-${localNo}` : r.id);
+  return documentHref(project, {...r, pageTarget: target}, {version: r.version_seq ?? r.versionSeq, ann: annRef});
+}
+
 export async function recordPage(ctx) {
   const project = ctx.project, base = apiBase(project), id = ctx.arg;
   const d = (await ctx.api(`${base}/records/${enc(id)}`)).data;
@@ -765,6 +782,10 @@ export async function recordPage(ctx) {
     }
   }
   const status = r.status || r.state;
+  // An Overview doc-scoped annotation lives on its document page: the
+  // record payload's pageTarget gives the kind-aware href, which the shell
+  // wrapper in pages.js replaceStates to and renders.
+  const docHref = annotationDocTarget(project, r, d);
   // A migrated standing is not the user's words: it has a panel of its own.
   const migrated = (d.words || []).filter(w => w.kind === 'migrated');
   const userWords = (d.words || []).filter(w => w.kind !== 'migrated');
@@ -794,7 +815,7 @@ export async function recordPage(ctx) {
       : null,
   );
   renderMath(node)?.catch?.(() => {});
-  return {node, title: r.id};
+  return {node, title: r.id, docHref};
 }
 
 // ---- a markdown source (3.8) ------------------------------------------------------------------

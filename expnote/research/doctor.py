@@ -190,6 +190,9 @@ def run_doctor(
     if index_check:
         checks += _hygiene_checks(context, now or datetime.now().astimezone())
     checks += _todo_store_checks(context)
+    detached = _detached_docs_check(context)
+    if detached is not None:
+        checks.append(detached)
     if health_findings is None:
         from expnote.research.discussions import health
 
@@ -352,6 +355,90 @@ def _index_checks(
             )
         )
     return True, stats
+
+
+def detached_overview_docs(context) -> list[dict]:
+    """Registered Overview docs whose `file_key` path no longer exists.
+
+    Each entry: {docId, docKind, fileKey, annotations (their addresses),
+    annotationIds (internal)}. Discussion docs are never listed here: a
+    missing discussion file is `health`'s concern, not a detached Overview
+    doc. Read-only; a store that cannot be opened lists nothing."""
+    from expnote.research import annotation_address
+    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.discussions import OVERVIEW_DOC_KINDS
+    from expnote.research.storage_paths import file_path
+
+    try:
+        store_context = AnnotationStore.open_for_preview(context.entry.id)
+    except Exception:  # noqa: BLE001 - a broken store is another check's finding
+        return []
+    out = []
+    with store_context as store:
+        docs = store.rows("discussion_docs")
+        anns = store.rows("annotations")
+        for doc in docs:
+            if doc.get("doc_kind") not in OVERVIEW_DOC_KINDS:
+                continue
+            try:
+                path = file_path(context.resolved, doc["file_key"])
+                exists = path.is_file()
+            except Exception:  # noqa: BLE001 - an unresolvable key is detached
+                exists = False
+            if not exists and not str(doc["file_key"]).startswith("@"):
+                # Legacy rows registered with a bare vault-relative path
+                # (before storage_paths.file_key standardisation):
+                # resolve against the vault root before calling the
+                # document detached.
+                legacy = context.resolved.vault_root / doc["file_key"]
+                exists = legacy.is_file() and legacy.resolve().is_relative_to(
+                    context.resolved.vault_root.resolve()
+                )
+            if exists:
+                continue
+            mine = sorted(
+                (a for a in anns if a.get("doc_id") == doc["doc_id"]),
+                key=lambda a: a.get("number") or 0,
+            )
+            out.append(
+                {
+                    "docId": doc["doc_id"],
+                    "docKind": doc.get("doc_kind"),
+                    "fileKey": doc.get("file_key"),
+                    "annotations": [
+                        annotation_address.render_address(
+                            a["scope_kind"], a["scope_id"], int(a["local_no"])
+                        )
+                        if a.get("local_no") is not None
+                        else a.get("id")
+                        for a in mine
+                    ],
+                    "annotationIds": [a.get("id") for a in mine],
+                }
+            )
+    return sorted(out, key=lambda d: d["docId"])
+
+
+def _detached_docs_check(context) -> Check | None:
+    """`DOC_DETACHED`: a registered Overview doc whose file is gone, with
+    the annotations still on it. Absent (no check) when nothing detached."""
+    detached = detached_overview_docs(context)
+    if not detached:
+        return None
+    items = [
+        f"{d['docId']} ({d['docKind']}) {d['fileKey']}: "
+        + (", ".join(d["annotations"]) if d["annotations"] else "no annotations")
+        for d in detached
+    ]
+    return Check(
+        "DOC_DETACHED",
+        "warn",
+        f"{len(detached)} registered Overview document(s) no longer exist "
+        "at their file path (detached)",
+        "restore the note at its path, or re-register it from its new path; "
+        "its annotations stay on the registered document until then",
+        items,
+    )
 
 
 def _decision_store_checks(context: ProjectContext) -> list[Check]:

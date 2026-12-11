@@ -56,7 +56,7 @@ expnote 生成短而好读的 id，并且永不复用。
 | `<PROJECT>-DEC-0001` | 计划执行决策 | `expnote decision new`，前缀来自 profile 的 `decisions.id_prefix` |
 | `RUL-0001`、`DSN-0001`、`QST-0001`、`FND-0001`、`RSK-0001` | 方法记录 | 方法记录库 |
 | `WA-0001`、`TERM-0001` | 协作约定、术语 | 方法记录库 |
-| `DOC-0001`、`ANN-0001`、`BAT-0001` | 文档、批注、批次 | 方法记录库 |
+| `DOC-0001`、`DOC-0001/ANN-1`、`ANN-0001`、`BAT-0001` | 文档、批注地址、批注（旧编号）、批次 | 方法记录库 |
 | `<topic>#1` | 某个话题下的一轮 | `methodology round open` |
 | `run00001`、`t2p-ppo-s1` | run | 你，或者工作区 |
 

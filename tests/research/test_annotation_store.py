@@ -248,7 +248,7 @@ def test_v1_file_migration_and_export_restore(tmp_path, monkeypatch):
         assert preview.meta_get("schema_version") == "1"
     with AnnotationStore.open("p") as store:
         assert store.migrated is True
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(annotation_store.SCHEMA_VERSION)
         assert [d["seq"] for d in store.rows("discussion_docs")] == [2, 1]
         assert store.rows("discussion_rounds")[0]["mode"] == "documents"
         assert store.rows("reader_cursors")[0]["acked_user_rev"] == 2
@@ -259,3 +259,237 @@ def test_v1_file_migration_and_export_restore(tmp_path, monkeypatch):
         restore_rows(restored, parse_export(data))
         assert len(restored.rows("annotations")) == 4
         assert restored.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+# ---- schema v15: allocators, Overview registry, export/restore ----
+
+
+def test_reserve_annotation_per_scope_never_reuses():
+    with seeded() as store:
+        with store.transaction():
+            a1 = store.add_annotation(
+                "DOC-0001", expected_version="abc", body="one", anchor={}
+            )
+            approval = store.approve(
+                "round", summary="ok", annotation_ids=[], approved_by="user"
+            )
+        assert (a1["scope_kind"], a1["scope_id"], a1["local_no"]) == (
+            "doc",
+            "DOC-0001",
+            1,
+        )
+        assert (approval["scope_kind"], approval["scope_id"], approval["local_no"]) == (
+            "topic",
+            "round",
+            1,
+        )
+        with store.transaction():
+            batch = store.create_batch(
+                "DOC-0001", expected_version="abc", author_id="user"
+            )
+            draft = store.add_annotation(
+                "DOC-0001",
+                expected_version="abc",
+                body="draft",
+                anchor={},
+                batch_id=batch["batch_id"],
+            )
+            assert draft["local_no"] == 2
+            store.delete_draft(draft["id"], expected_version=1)
+        with store.transaction():
+            nxt = store.add_annotation(
+                "DOC-0001", expected_version="abc", body="next", anchor={}
+            )
+            reserved = store.reserve_annotation("topic", "round")
+        assert nxt["local_no"] == 3  # 2 was freed but is never reused
+        assert reserved == {
+            "number": nxt["number"] + 1,
+            "id": f"ANN-{nxt['number'] + 1:04d}",
+            "local_no": 2,
+            "scope_kind": "topic",
+            "scope_id": "round",
+        }
+
+
+def test_allocate_doc_id_never_reuses():
+    with seeded() as store:  # DOC-0001 exists
+        with store.transaction():
+            assert store.allocate_doc_id() == "DOC-0002"
+            assert store.allocate_doc_id() == "DOC-0003"
+            doc = store.ensure_doc(
+                "plan", file_key="plans/p.md", title="P", slug="p", note_uid="PLAN-1"
+            )
+            assert doc["doc_id"] == "DOC-0004"
+            assert store.allocate_doc_id() == "DOC-0005"
+
+
+def test_ensure_doc_and_version_idempotence_and_relink():
+    import hashlib
+
+    with seeded() as store:
+        text = "Overview body\n"
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        with store.transaction():
+            doc = store.ensure_doc(
+                "plan",
+                file_key="plans/old.md",
+                title="Plan",
+                slug="old",
+                note_uid="PLAN-001",
+            )
+            again = store.ensure_doc(
+                "plan",
+                file_key="plans/old.md",
+                title="Plan",
+                slug="old",
+                note_uid="PLAN-001",
+            )
+            assert again["doc_id"] == doc["doc_id"]
+            assert again["version"] == doc["version"]
+            first = store.ensure_version(doc, sha256=sha, text=text)
+            doc = store.get("discussion_docs", doc["doc_id"])
+            second = store.ensure_version(doc, sha256=sha, text=text)
+            assert first == {"versionSeq": 1, "sha256": sha, "created": True}
+            assert second == {"versionSeq": 1, "sha256": sha, "created": False}
+            assert len(store.rows("doc_versions")) == 2  # DOC-0001's + this one
+            # A changed body records one new external_snapshot version.
+            text2 = "Overview body, edited\n"
+            sha2 = hashlib.sha256(text2.encode()).hexdigest()
+            third = store.ensure_version(
+                store.get("discussion_docs", doc["doc_id"]),
+                sha256=sha2,
+                text=text2,
+            )
+            assert third["versionSeq"] == 2 and third["created"] is True
+            current = store.get("discussion_docs", doc["doc_id"])
+            assert current["current_sha256"] == sha2
+            # Reverting to the first body returns its recorded version and
+            # does not move the current pointer or add a row.
+            fourth = store.ensure_version(current, sha256=sha, text=text)
+            assert fourth == {"versionSeq": 1, "sha256": sha, "created": False}
+            assert store.get("discussion_docs", doc["doc_id"])["current_sha256"] == sha2
+            # The stored text is the version body.
+            raw = store.conn.execute(
+                "SELECT body FROM doc_texts WHERE sha256=?", (sha,)
+            ).fetchone()[0]
+            assert bytes(raw).decode() == text
+            version_row = [
+                r for r in store.rows("doc_versions") if r["doc_id"] == doc["doc_id"]
+            ][0]
+            assert version_row["source"] == "external_snapshot"
+            assert version_row["author_type"] == "system"
+            assert version_row["round_no"] is None
+            # A rename relinks by note_uid only: same DOC id, no new version.
+            relinked = store.ensure_doc(
+                "plan",
+                file_key="plans/new-home.md",
+                title="Plan",
+                slug="new-home",
+                note_uid="PLAN-001",
+            )
+            assert relinked["doc_id"] == doc["doc_id"]
+            assert relinked["file_key"] == "plans/new-home.md"
+            assert len([
+                r for r in store.rows("doc_versions") if r["doc_id"] == doc["doc_id"]
+            ]) == 2
+            assert store.doc_for_ref("PLAN-001")["doc_id"] == doc["doc_id"]
+            assert store.doc_for_ref("DOC-9999") is None
+
+
+def test_export_restore_export_byte_identity_with_scopes_and_counters():
+    from expnote.research.annotation_export import (
+        export_bytes,
+        parse_export,
+        restore_rows,
+    )
+
+    with seeded() as store:
+        with store.transaction():
+            store.add_annotation(
+                "DOC-0001", expected_version="abc", body="one", anchor={}
+            )
+            store.approve("round", summary="ok", annotation_ids=[], approved_by="user")
+            store.allocate_doc_id()
+        first = export_bytes(store, include_drafts=True)
+    assert b'"counters"' in first or b"recordType\": \"counters\"" in first
+    with AnnotationStore.memory() as restored:
+        with restored.transaction():
+            restore_rows(restored, parse_export(first))
+        second = export_bytes(restored, include_drafts=True)
+    assert second == first
+
+
+def test_replace_restore_merges_counter_high_water():
+    from expnote.research.annotation_export import (
+        export_bytes,
+        parse_export,
+        restore_rows,
+    )
+
+    with seeded() as store:
+        with store.transaction():
+            store.add_annotation(
+                "DOC-0001", expected_version="abc", body="one", anchor={}
+            )
+            store.reserve_annotation("doc", "DOC-0001")
+            store.reserve_annotation("doc", "DOC-0001")
+        data = export_bytes(store, include_drafts=True)
+    with AnnotationStore.memory() as restored:
+        with restored.transaction():
+            # A store whose counters ran ahead (deleted drafts) keeps them.
+            restored.reserve_annotation("doc", "DOC-0001")
+            restored.reserve_annotation("doc", "DOC-0001")
+            restored.reserve_annotation("doc", "DOC-0001")
+            restore_rows(restored, parse_export(data), replace=True)
+            counters = {r["name"]: r["next_no"] for r in restored.rows("counters")}
+            assert counters["ann:doc:DOC-0001"] >= 4
+            nxt = restored.reserve_annotation("doc", "DOC-0001")
+            assert nxt["local_no"] >= 4
+
+
+def test_pre_v15_jsonl_restore_assigns_scopes():
+    import json
+
+    from expnote.research.annotation_export import parse_export, restore_rows
+
+    with seeded() as store:
+        with store.transaction():
+            store.add_annotation(
+                "DOC-0001", expected_version="abc", body="one", anchor={}
+            )
+            store.add_annotation(
+                "DOC-0001", expected_version="abc", body="two", anchor={}
+            )
+        rows = store.rows("annotations")
+    lines = []
+    # Rebuild the pre-v15 lines by hand from a seeded store's rows.
+    with seeded() as store:
+        tables = (
+            "discussion_topics",
+            "discussion_rounds",
+            "discussion_docs",
+            "doc_versions",
+        )
+        for table in tables:
+            for row in store.rows(table):
+                lines.append(json.dumps({"recordType": table, **row}, sort_keys=True))
+    for row in rows:
+        legacy = {
+            k: v
+            for k, v in row.items()
+            if k not in ("scope_kind", "scope_id", "local_no")
+        }
+        lines.append(
+            json.dumps({"recordType": "annotations", **legacy}, sort_keys=True)
+        )
+    data = ("\n".join(lines) + "\n").encode()
+    with AnnotationStore.memory() as restored:
+        with restored.transaction():
+            restore_rows(restored, parse_export(data))
+        got = restored.rows("annotations")
+        assert [(r["scope_kind"], r["scope_id"], r["local_no"]) for r in got] == [
+            ("doc", "DOC-0001", 1),
+            ("doc", "DOC-0001", 2),
+        ]
+        counters = {r["name"]: r["next_no"] for r in restored.rows("counters")}
+        assert counters["ann:doc:DOC-0001"] == 3

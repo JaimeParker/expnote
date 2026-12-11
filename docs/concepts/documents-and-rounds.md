@@ -49,6 +49,16 @@ While reading a document, the user highlights a phrase and writes a note. Each
 such note is an annotation (`ANN-`), anchored to the version it was written on —
 annotations are history, not a moving overlay.
 
+An annotation's canonical name is its **address**: `DOC-0042/ANN-1` on a
+document, `topic:<topic_id>/ANN-3` when it has no document (its topic scope).
+The number is a per-scope local counter; the bare legacy id (`ANN-0171`) is
+the internal key and still resolves. Overview pages (plan, evidence, result,
+analysis) follow the same rule: they are registered as documents and their
+current body version is recorded on write — an annotation created from the
+page (`methodology doc annotate`, publish-on-save) or an explicit
+`methodology doc record` — never by reading. Agents read their annotations
+with `methodology doc show <ref> --annotations`; `decide` is refused there.
+
 When the user publishes their annotations, the page asks **what the batch means**
 and offers the configured options:
 

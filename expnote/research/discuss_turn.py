@@ -22,8 +22,12 @@ from __future__ import annotations
 import json
 import re
 
+from expnote.research import annotation_address
 from expnote.research.annotation_store import annotation_awaiting, dump
 from expnote.research.errors import ResearchError
+
+# Discussion document kinds; Overview docs (NULL topic) are never in them.
+DISCUSSION_DOC_KINDS = ("summary", "report", "note")
 
 BRIEF_LIMIT = 2000
 GUIDE = "docs/guides/discussion-agent-guide.md"
@@ -169,12 +173,14 @@ def reply_targets(store, topic, to, relayed_count):
             _decision_in_topic(store, given, topic)
             add("decision", given, given)
             continue
-        ann = store.get("annotations", given)
-        if ann["topic_id"] != topic:
+        ann = annotation_address.resolve_annotation(
+            store, given, scope=annotation_address.scope_for_topic(topic)
+        )
+        if ann["topic_id"] is None or ann["topic_id"] != topic:
             raise ResearchError(
                 "CONFLICT", "reply belongs to another topic", exit_code=5
             )
-        add("annotation", given, given)
+        add("annotation", ann["id"], given)
     return out
 
 
@@ -203,22 +209,14 @@ def add_ask_back(store, topic, ident, text, *, actor="gui"):
         )
     if not isinstance(text, str) or not text.strip():
         raise _bad("the question is empty", code="USAGE_EMPTY_TEXT")
-    number = (
-        max(
-            store.conn.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
-                "WHERE name='annotations'"
-            ).fetchone()[0],
-            store.conn.execute(
-                "SELECT COALESCE(MAX(number),0) FROM annotations"
-            ).fetchone()[0],
-        )
-        + 1
-    )
+    reserved = store.reserve_annotation("topic", topic)
     at = _now()
     ann = dict(
-        number=number,
-        id=f"ANN-{number:04d}",
+        number=reserved["number"],
+        id=reserved["id"],
+        scope_kind=reserved["scope_kind"],
+        scope_id=reserved["scope_id"],
+        local_no=reserved["local_no"],
         topic_id=topic,
         target=decision_target(ident),
         round_no=store.open_round_no(topic),
@@ -237,7 +235,20 @@ def add_ask_back(store, topic, ident, text, *, actor="gui"):
     )
     store.insert("annotations", ann)
     store.event("annotation", ann["id"], "create", None, ann, actor=actor)
-    return store.get("annotations", ann["id"])
+    row = store.get("annotations", ann["id"])
+    scope = annotation_address.scope_of(row)
+    row.update(
+        {
+            "address": annotation_address.render_address(
+                scope.kind, scope.id, int(row["local_no"])
+            ),
+            "label": annotation_address.label_for(row),
+            "scope": {"kind": scope.kind, "id": scope.id},
+            "localNo": int(row["local_no"]),
+            "legacyId": row["id"],
+        }
+    )
+    return row
 
 
 def _event_seqs(store, ann_ids, reply_ids):
@@ -284,6 +295,7 @@ def thread_index(store):
     entries = {}
     for a in asks:
         dq = a["target"][3:]
+        scope = annotation_address.scope_of(a)
         entries.setdefault(dq, []).append(
             dict(
                 kind="ask-back",
@@ -295,6 +307,15 @@ def thread_index(store):
                 handled=bool(a.get("handled_at")),
                 status=a["status"],
                 seq=seqs.get(("annotation", a["id"]), big),
+                address=annotation_address.render_address(
+                    scope.kind, scope.id, int(a["local_no"])
+                )
+                if a.get("local_no") is not None
+                else a["id"],
+                label=annotation_address.label_for(a),
+                scope={"kind": scope.kind, "id": scope.id},
+                localNo=int(a["local_no"]) if a.get("local_no") is not None else None,
+                legacyId=a["id"],
             )
         )
         for r in replies:
@@ -601,7 +622,9 @@ def round_items_for_handling(store, topic, round_no, handled):
 
 def _docs_published_since(store, topic, since_seq):
     docs = {
-        d["doc_id"]: d for d in store.rows("discussion_docs") if d["topic_id"] == topic
+        d["doc_id"]: d
+        for d in store.rows("discussion_docs")
+        if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     }
     out = {}
     for seq, after in store.conn.execute(
@@ -779,7 +802,7 @@ def unpublished_documents(store, context, topic):
         return []
     tracked = set()
     for doc in store.rows("discussion_docs"):
-        if doc["topic_id"] == topic:
+        if doc["topic_id"] == topic and doc["doc_kind"] in DISCUSSION_DOC_KINDS:
             try:
                 tracked.add(file_path(context.resolved, doc["file_key"]).resolve())
             except (ResearchError, OSError, ValueError):
@@ -827,7 +850,9 @@ def user_activity_since(store, topic, since_seq):
         meta={m["target"]: m for m in store.rows("ruling_meta")},
     )
     docs = {
-        d["doc_id"] for d in store.rows("discussion_docs") if d["topic_id"] == topic
+        d["doc_id"]
+        for d in store.rows("discussion_docs")
+        if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     }
     found = []
     for seq, entity, ident, actor, action, before, after in store.conn.execute(

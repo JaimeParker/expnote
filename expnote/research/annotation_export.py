@@ -11,6 +11,7 @@ from expnote.research.annotation_store import (
     INSTRUCTIONS_SINCE,
     TABLES,
     AnnotationStore,
+    backfill_annotation_scopes,
     methodology_rows,
 )
 from expnote.research.decision_export import ExportPlan, sha256_bytes
@@ -59,7 +60,15 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
         for b in store.rows("review_batches")
         if b["status"] == "published"
     }
+    present = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
     for table in TABLES:
+        if table not in present:
+            continue
         for row in store.rows(table):
             if not include_drafts:
                 if table == "annotations" and row["id"] not in published:
@@ -202,8 +211,85 @@ def sync_export(store, ctx, target, *, command, force=False):
     return plan, record
 
 
+def _normalise_annotation_rows(rows, *, scoped=True):
+    """Assign scope_kind/scope_id/local_no to pre-v15 rows, in memory.
+
+    Rows are copies; the caller's backup data is not mutated. Rows that
+    already carry complete scope fields keep them (and seed the used
+    set); the rest are numbered by `number` within their derived scope
+    (doc_id when present, else topic_id), which is exactly the v15
+    migration's backfill, so a restored pre-v15 backup exports the same
+    scopes the migration would have assigned.
+    """
+    rows = [dict(r) for r in rows]
+    if not scoped:
+        return rows
+
+    def order(row):
+        number = row.get("number")
+        return (number if isinstance(number, int) else 0, str(row.get("id", "")))
+
+    per_scope = {}
+    for row in rows:
+        if (
+            row.get("scope_kind")
+            and row.get("scope_id")
+            and row.get("local_no") is not None
+        ):
+            key = (row["scope_kind"], row["scope_id"])
+            per_scope[key] = max(per_scope.get(key, 0), int(row["local_no"]))
+    for row in sorted(rows, key=order):
+        if (
+            row.get("scope_kind")
+            and row.get("scope_id")
+            and row.get("local_no") is not None
+        ):
+            continue
+        kind = row.get("scope_kind") or ("doc" if row.get("doc_id") else "topic")
+        ident = row.get("scope_id") or (
+            row.get("doc_id") if kind == "doc" else row.get("topic_id")
+        )
+        if not ident:
+            raise ResearchError(
+                "BUNDLE_INVALID",
+                f"annotation {row.get('id')} has neither a document nor a topic",
+                exit_code=5,
+            )
+        key = (kind, ident)
+        per_scope[key] = per_scope.get(key, 0) + 1
+        row["scope_kind"] = kind
+        row["scope_id"] = ident
+        row["local_no"] = per_scope[key]
+    return rows
+
+
+def _basis_is_valid(row, basis):
+    """The basis rule restore enforces: same topic for methodology rows;
+    same document for NULL-topic (Overview) rows."""
+    if (
+        basis is None
+        or basis.get("visibility") != "published"
+        or basis.get("confirmation") == "corrected"
+        or basis.get("origin") not in ("ui", "external_edit", "relayed", "import")
+    ):
+        return False
+    if row.get("topic_id") is not None:
+        return basis.get("topic_id") == row.get("topic_id")
+    return row.get("doc_id") is not None and basis.get("doc_id") == row.get("doc_id")
+
+
 def restore_rows(store, records, *, replace=False, checked=False):
     records = _upgrade_records(records)
+    if "annotations" in records:
+        ann_columns = {
+            r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")
+        }
+        records = {
+            **records,
+            "annotations": _normalise_annotation_rows(
+                records.get("annotations", []), scoped="scope_kind" in ann_columns
+            ),
+        }
     ann_rows = records.get("annotations", [])
     by_id = {r["id"]: r for r in ann_rows if "id" in r}
     for row in ann_rows:
@@ -213,14 +299,7 @@ def restore_rows(store, records, *, replace=False, checked=False):
         ):
             basis_id = row.get("status_basis")
             basis = by_id.get(basis_id) if basis_id else None
-            if (
-                basis is None
-                or basis.get("topic_id") != row.get("topic_id")
-                or basis.get("visibility") != "published"
-                or basis.get("confirmation") == "corrected"
-                or basis.get("origin")
-                not in ("ui", "external_edit", "relayed", "import")
-            ):
+            if not _basis_is_valid(row, basis):
                 raise ResearchError(
                     "USER_ONLY",
                     "cannot restore agent-settled annotation without a valid "
@@ -241,29 +320,77 @@ def restore_rows(store, records, *, replace=False, checked=False):
                 "(annotations.sqlite.v<N>.bak) over annotations.sqlite"
             ),
         )
-    held = any(store.rows(t) for t in TABLES)
+    # Counters alone do not make a store non-empty: a fresh v15 store
+    # seeds the `doc` counter, and restoring into it merges by max below.
+    held = any(store.rows(t) for t in TABLES if t != "counters")
     if held and not replace and not checked:
         raise ResearchError(
             "STORE_NOT_EMPTY", "annotations store is not empty", exit_code=5
         )
+    existing_counters = {}
+    counter_trigger = None
     if held:
         # `replace` empties every row; `checked` means the caller verified the
         # store is empty under its own lock, so the rows left are the schema's
-        # own (a `store migrate` event) and are cleared first.
+        # own (a `store migrate` event) and are cleared first. Counter
+        # high-water marks survive a replace: they are captured here and
+        # merged back (max) after the restore, in this same transaction,
+        # without tripping counters_no_delete.
+        if store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='counters'"
+        ).fetchone():
+            existing_counters = dict(
+                store.conn.execute("SELECT name, next_no FROM counters").fetchall()
+            )
+            trigger_row = store.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='counters_no_delete'"
+            ).fetchone()
+            counter_trigger = trigger_row[0] if trigger_row else None
+            if counter_trigger:
+                store.conn.execute("DROP TRIGGER counters_no_delete")
         trigger = store.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name='annotations_no_delete_published'"
         ).fetchone()[0]
         store.conn.execute("DROP TRIGGER annotations_no_delete_published")
+        present_tables = {
+            r[0]
+            for r in store.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
         for table in reversed(TABLES):
-            store.conn.execute(f"DELETE FROM {table}")
+            if table in present_tables:
+                store.conn.execute(f"DELETE FROM {table}")
         store.conn.execute(trigger)
+        if counter_trigger:
+            store.conn.execute(counter_trigger)
     for table in TABLES:
         rows = records[table]
         if table == "annotations":
             _restore_annotations(store, rows)
             continue
+        if table == "counters":
+            for row in rows:
+                store.conn.execute(
+                    "INSERT INTO counters(name, next_no) VALUES (?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET "
+                    "next_no=MAX(next_no, excluded.next_no)",
+                    (row["name"], int(row["next_no"])),
+                )
+            continue
         for row in rows:
             _insert_row(store, table, row)
+    # Scopes/counters for rows a pre-v15 backup did not carry (the rows
+    # were normalised in memory above; this seeds counters and raises
+    # any counter a backup left below the numbers it uses).
+    backfill_annotation_scopes(store)
+    for name, next_no in sorted(existing_counters.items()):
+        store.conn.execute(
+            "INSERT INTO counters(name, next_no) VALUES (?,?) "
+            "ON CONFLICT(name) DO UPDATE SET "
+            "next_no=MAX(next_no, excluded.next_no)",
+            (name, int(next_no)),
+        )
     _restore_sequences(store, records.get("sqlite_sequence", []))
     if not checked:
         _hold_batches_as_history(store)
@@ -425,7 +552,15 @@ def _upgrade_records(records):
         _migrate_v9_to_v10(legacy)
         _migrate_v10_to_v11(legacy)
         _migrate_v11_to_v12(legacy)
+        legacy_tables = {
+            r[0]
+            for r in legacy.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
         return {
-            **{t: legacy.rows(t) for t in TABLES},
+            **{
+                t: (legacy.rows(t) if t in legacy_tables else []) for t in TABLES
+            },
             "sqlite_sequence": records.get("sqlite_sequence", []),
         }

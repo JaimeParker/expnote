@@ -932,3 +932,16 @@ def test_home_doctor_recomputes_after_external_vault_edit(tmp_path, monkeypatch)
         assert counts["doctor"] == 2
         assert client.get(f"{base}/home").status_code == 200
         assert counts["doctor"] == 2
+
+
+def test_discussion_render_without_store_leaves_wikilinks_alone(tmp_path):
+    # AnnotationReference now matches every [[...]] token and decides by
+    # parse_address; with no store, an ordinary wikilink must still resolve
+    # as a wikilink (the fall-through), not render broken or crash.
+    from expnote.research import render
+
+    root, proj = build_vault(tmp_path)
+    with open_view(context=make_context(root, proj)) as view:
+        html = render.render_discussion("See [[PLAN-900A--demo]] plainly.", view, None)
+    assert "#/p/mockid/plan/PLAN-900A" in html
+    assert "annotation-reference" not in html

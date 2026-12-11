@@ -1342,6 +1342,7 @@ def _document_section_warnings(conn):
     from expnote.research.render import locate_anchor
 
     texts = {}
+    kinds = {}
 
     def current_text(doc_id):
         if doc_id not in texts:
@@ -1370,12 +1371,23 @@ def _document_section_warnings(conn):
             for r in conn.execute(
                 "SELECT l.dst FROM links l JOIN discussion_docs d ON d.doc_id=l.dst "
                 "WHERE l.src=? AND l.rel='raised-in' AND l.removed_at IS NULL "
+                "AND d.topic_id IS NOT NULL "
+                "AND d.doc_kind IN ('summary','report','note') "
                 "ORDER BY l.link_id",
                 (rec_id,),
             )
         ]
         problems = []
         for doc_id, anchor in sources:
+            if doc_id not in kinds:
+                kind_row = conn.execute(
+                    "SELECT doc_kind FROM discussion_docs WHERE doc_id=?", (doc_id,)
+                ).fetchone()
+                kinds[doc_id] = kind_row[0] if kind_row else None
+            if kinds[doc_id] in ("plan", "evidence", "result", "analysis"):
+                # An Overview source is placed by its own page, not the
+                # methodology document page: tolerated, never warned here.
+                continue
             if not anchor:
                 problems.append(f"its source {doc_id} names no section")
                 continue

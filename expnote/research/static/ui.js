@@ -155,6 +155,36 @@ export function qs(query) {
   return text ? `?${text}` : "";
 }
 
+// The hash href of a document's own page, by document kind (the frontend
+// twin of the server's doc_page_target): a discussion doc opens its
+// methodology doc page, a plan its plan page, evidence its ev page and a
+// result/analysis note its note page. `doc` may be a discussion_docs row
+// ({doc_id, doc_kind, slug, note_uid, file_key}), an annotation row carrying
+// {docKind, pageTarget}, or a target object ({docKind, ident, docId}). A
+// server-provided `pageTarget.href` wins; unknown kinds fall back to the
+// methodology doc page by doc id. `version`/`ann` become `?v=`/`?ann=`
+// (ann may be a scoped address; qs percent-encodes it).
+export function documentHref(project, doc, { version, ann } = {}) {
+  const target = doc?.pageTarget || null;
+  const query = { v: version ?? target?.versionSeq, ann: ann ?? target?.ann };
+  if (target?.href) {
+    const baseHref = String(target.href).split("?")[0];
+    return baseHref + qs(query);
+  }
+  const kind = doc?.docKind || doc?.doc_kind || target?.docKind;
+  const stemOf = (value) => {
+    const text = String(value || "");
+    const name = text.split(/[\\/]/).filter(Boolean).at(-1) || "";
+    return name.replace(/\.[^.]+$/, "");
+  };
+  const slug = doc?.slug || stemOf(doc?.file_key || doc?.fileKey || doc?.path);
+  const docId = doc?.doc_id || doc?.docId || target?.docId;
+  if (kind === "plan") return route.plan(project, doc?.note_uid || doc?.noteUid || target?.ident || slug || docId) + qs(query);
+  if (kind === "evidence") return route.ev(project, target?.ident || slug || docId) + qs(query);
+  if (kind === "result" || kind === "analysis") return route.note(project, target?.ident || slug || docId) + qs(query);
+  return route.methodologyDoc(project, docId, query);
+}
+
 export function imageUrl(projectId, name) {
   return `/api/research/projects/${enc(projectId)}/image/${enc(name)}`;
 }

@@ -85,6 +85,24 @@ RESEARCH_GUIDE = {
         "it. SQLite holds documents and feedback; the root's "
         "_expnote/FEEDBACK.md is the generated readable export (generated files "
         "live only in the discussions root's _expnote/, never in a topic folder).",
+        "Annotation addresses: an annotation is named DOC-0042/ANN-1 (its "
+        "document's scope) or topic:<topic_id>/ANN-3 (topic scope); ANN-1 "
+        "is its per-document/topic local number, and ANN-0171 is the "
+        "legacy internal id, which still resolves everywhere. Every ANN "
+        "argument (status, reply, ack, review confirm|flag, show) accepts "
+        "the full address; a short ANN-1 needs the --doc DOC-... context "
+        "(ADDRESS_NEEDS_SCOPE, exit 3, otherwise). --json annotation "
+        "objects append address, label, scope, localNo, legacyId.",
+        "Overview documents (plan, evidence, result, analysis) are "
+        "annotated in the Web UI or with `methodology doc annotate <ref> "
+        "--body-file F --anchor-json {...} --expected-sha <sha> --apply` "
+        "(publish-on-save: no drafts, no batches, no agent delivery; the "
+        "current body version is recorded when the annotation is created); "
+        "`methodology doc record <ref> --apply` records the current body "
+        "version explicitly; agents read Overview annotations with "
+        "`methodology doc show <ref> --annotations`. `decide` is refused "
+        "on Overview annotations. `methodology promote --apply` remains "
+        "the user's act.",
         "Writes preview with exit 4 until --apply.",
     ],
     "principles": [
@@ -195,6 +213,22 @@ RESEARCH_GUIDE = {
         _step(
             "expnote methodology inbox --json",
             "methodology inbox: pending discussion items for the agent",
+        ),
+        _step(
+            "expnote methodology doc show <DOC-ID|PLAN-ID|path> "
+            "--annotations --json",
+            "the annotated-document payload; each annotation appends "
+            "address, label, scope, localNo, legacyId (DOC-0042/ANN-1; "
+            "legacy ANN-0171 still resolves). Also the agent read path "
+            "for Overview annotations",
+        ),
+        _step(
+            "expnote methodology doc record <PLAN-ID> --apply",
+            "register an Overview document and record its current body "
+            "version (dry-run default, exit 4; idempotent); then "
+            "`methodology doc annotate <ref> --body-file F --anchor-json "
+            "{...} --expected-sha <sha> --apply` publishes an annotation "
+            "on it (publish-on-save; decide is refused there)",
         ),
         _step(
             "expnote methodology trace <DSN-ID> --json",

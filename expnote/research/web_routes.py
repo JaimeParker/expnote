@@ -664,6 +664,34 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
     return data
 
 
+def _annotated_html_and_payload(
+    view, kind, ident, *, version=None, run_app=False, source=None
+):
+    """Render a leaf document body ONCE with annotate markup and attach its
+    annotation payload (the `annotation` block of final plan §3). Read-only:
+    the store is opened for preview, so this GET writes nothing. `version`
+    renders the recorded text of that version."""
+    from expnote.research.annotation_address import scope_for_doc
+    from expnote.research.discuss_web import _preview_store
+    from expnote.research.document_model import load_document
+    from expnote.research.render import render_discussion
+
+    with _preview_store(view.project_id) as store:
+        doc = load_document(view, kind, ident, store=store)
+        payload = doc.annotation_payload(store, version=version)
+        text = doc.shown_text(store, version)
+        scope = scope_for_doc(payload["docId"]) if payload["docId"] else None
+        html = render_discussion(
+            text,
+            view,
+            store,
+            run_app=run_app,
+            source=source,
+            context_scope=scope,
+        )
+    return html, payload
+
+
 def build_router(service: ResearchService) -> APIRouter:
     router = APIRouter()
     api = "/api/research"
@@ -821,16 +849,31 @@ def build_router(service: ResearchService) -> APIRouter:
 
     @router.get(f"{api}/projects/{{project_id}}/plans/{{plan_id}}")
     @_guarded("plan")
-    def plan(project_id: str, plan_id: str, refresh: bool = False) -> JSONResponse:
+    def plan(
+        project_id: str,
+        plan_id: str,
+        refresh: bool = False,
+        annotations: bool = False,
+        version: int | None = None,
+    ) -> JSONResponse:
         with service.view(project_id, refresh) as view:
             page = entities.find_plan(view, plan_id)
+            if annotations:
+                html, block = _annotated_html_and_payload(
+                    view, "plan", plan_id, version=version, run_app=service.run_app
+                )
+            else:
+                html = render_markdown(page.body, view, run_app=service.run_app)
+                block = None
             data = {
                 "plan": entities.plan_core(view, page, False),
                 "frontmatter": page.fm,
                 "gates": entities.plan_gates(view, page),
-                "html": render_markdown(page.body, view, run_app=service.run_app),
+                "html": html,
                 "display": display_strings(view),
             }
+            if block is not None:
+                data["annotation"] = block
             if view.context.entry.layout == "split":
                 from expnote.research.workflow import revision_text
 
@@ -843,9 +886,10 @@ def build_router(service: ResearchService) -> APIRouter:
                     (view.vault_rel(page),),
                 ).fetchone()
                 if current_note:
-                    data["html"] = render_markdown(
-                        current_note["body"], view, run_app=service.run_app
-                    )
+                    if block is None:
+                        data["html"] = render_markdown(
+                            current_note["body"], view, run_app=service.run_app
+                        )
                     data["sourceChanged"] = (
                         current_note["body"].strip() != page.body.strip()
                     )
@@ -1051,13 +1095,31 @@ def build_router(service: ResearchService) -> APIRouter:
 
     @router.get(f"{api}/projects/{{project_id}}/ev/{{stem}}")
     @_guarded("ev show")
-    def ev_show(project_id: str, stem: str, refresh: bool = False) -> JSONResponse:
+    def ev_show(
+        project_id: str,
+        stem: str,
+        refresh: bool = False,
+        annotations: bool = False,
+        version: int | None = None,
+    ) -> JSONResponse:
         with service.view(project_id, refresh) as view:
             data = entities.ev_detail(view, stem)
             note = entities.find_by_id(view, "evidence", stem)
-            data["ev"]["html"] = render_markdown(
-                note.body, view, run_app=service.run_app, source=note.path
-            )
+            if annotations:
+                html, block = _annotated_html_and_payload(
+                    view,
+                    "evidence",
+                    stem,
+                    version=version,
+                    run_app=service.run_app,
+                    source=note.path,
+                )
+                data["ev"]["html"] = html
+                data["annotation"] = block
+            else:
+                data["ev"]["html"] = render_markdown(
+                    note.body, view, run_app=service.run_app, source=note.path
+                )
             data["ev"]["figureUrls"] = [
                 note_image_url(view, name, note.path) for name in data["ev"]["figures"]
             ]
@@ -1360,16 +1422,44 @@ def build_router(service: ResearchService) -> APIRouter:
 
     @router.get(f"{api}/projects/{{project_id}}/note/{{stem}}")
     @_guarded("note")
-    def note(project_id: str, stem: str, refresh: bool = False) -> JSONResponse:
+    def note(
+        project_id: str,
+        stem: str,
+        refresh: bool = False,
+        annotations: bool = False,
+        version: int | None = None,
+    ) -> JSONResponse:
         with service.view(project_id, refresh) as view:
             page = note_page(view, service.run_app, project_id, stem)
             data = {k: v for k, v in page.items() if not k.startswith("_")}
-            data["html"] = render_markdown(
-                page["_current"],
-                view,
-                run_app=service.run_app,
-                source=page["_effective"].path if page["_effective"] else None,
+            # Only result/analysis notes are annotatable; a plain note never
+            # opens the annotation store, flag or not.
+            note_type = page["note"].get("type")
+            doc_kind = (
+                "result"
+                if note_type == "result"
+                else "analysis"
+                if note_type in ("research-analysis", "research-guide")
+                else None
             )
+            if annotations and doc_kind is not None:
+                html, block = _annotated_html_and_payload(
+                    view,
+                    doc_kind,
+                    stem,
+                    version=version,
+                    run_app=service.run_app,
+                    source=page["_effective"].path if page["_effective"] else None,
+                )
+                data["html"] = html
+                data["annotation"] = block
+            else:
+                data["html"] = render_markdown(
+                    page["_current"],
+                    view,
+                    run_app=service.run_app,
+                    source=page["_effective"].path if page["_effective"] else None,
+                )
             if page["_revision"] is not None:
                 data["revisionHtml"] = render_markdown(
                     page["_revision"]["body"],
@@ -1494,12 +1584,17 @@ def build_router(service: ResearchService) -> APIRouter:
             request, project_id, "todo drop", _todo_drop_builder(todo_id)
         )
 
-    from expnote.research.discuss_web import methodology_router, router_for
+    from expnote.research.discuss_web import (
+        documents_router,
+        methodology_router,
+        router_for,
+    )
 
     # The discussions prefix keeps serving pages loaded before the
     # methodology one; both are mounted on this router.
     router.include_router(router_for(service))
     router.include_router(methodology_router(service))
+    router.include_router(documents_router(service))
     return router
 
 

@@ -240,3 +240,20 @@ console.log('batch publish dialog passed');
   live.dispatch('close');
   console.log('i18n golden, stock payload identity and live dialog switching passed');
 }
+
+// ---- Track T5 adapter: capabilities.batches=false hides the publish queue
+// and the published-batch list entirely (Overview pages have no batches) ----
+{
+  const gated = {doc_id:'DOC-0001', sha256:'x', project_id:'mockid', batchActions:actions, activeDraftBatch:{batch_id:'BAT-0009', version:4},
+    batches:[{batchId:'BAT-0003', state:'history'}],
+    annotations:[{id:'ANN-0001', author_type:'user', status:'draft', visibility:'draft', version:1, body:'Draft', anchor:{exact:'x'}}]};
+  const hiddenPanel = annotate(new Element_('article'), gated, async () => {}, async () => {}, false, new Element_('div'), null, {capabilities:{batches:false}});
+  assert.equal(hiddenPanel.byClass('annotation-queue').length, 0, 'publish queue hidden');
+  assert.equal(hiddenPanel.byClass('batch-list').length, 0, 'batch list hidden');
+  assert.ok(!hiddenPanel.byTag('button').some(b => /文档批注完成|finished drafting|Publish/.test(b.textContent)), 'no publish button');
+  const viaData = annotate(new Element_('article'), {...gated, capabilities:{batches:false}}, async () => {}, async () => {}, false, new Element_('div'));
+  assert.equal(viaData.byClass('annotation-queue').length, 0, 'data.capabilities.batches=false also hides');
+  const custom = batchList([{batchId:'BAT-0001', state:'delivered', delivered:{doc:'DOC-0002', versionSeq:3}}], 'mockid', {hrefFor: ref => ref.kind === 'batch' ? '#/custom/doc/' + ref.docId + '?v=' + ref.versionSeq : null});
+  assert.equal(custom.byTag('a')[0].getAttribute('href'), '#/custom/doc/DOC-0002?v=3', 'batchList honours adapter hrefFor');
+  console.log('batch UI hidden when capabilities.batches=false passed');
+}

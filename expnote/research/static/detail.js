@@ -302,7 +302,12 @@ export function figureTile(P, name, { caption = true, url = imageUrl(P, name) } 
   return h("figure", null, h("a", { href: url, target: "_blank", rel: "noopener", class: "image-trigger" }, img), caption ? h("figcaption", null, name.split("/").pop()) : null);
 }
 
-export function evDetail(ctx, data, { heading = "h1" } = {}) {
+// The evidence detail split into head + sections so the annotatable
+// evidence page (pages.js EvidenceDocPage) can mount the same pieces
+// around the shared reader body instead of evDetail's own prose: the
+// page-text section is the annotator's content there, never a second
+// prose mount. evDetail below is exactly these parts plus that section.
+export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
   const P = ctx.project;
   const e = data.ev;
   const names = labels(data.display);
@@ -324,10 +329,7 @@ export function evDetail(ctx, data, { heading = "h1" } = {}) {
     ],
     { id: "labels", tone: toneOf("label", e.labelState), count: names(getLang())[e.labelState] || e.labelState },
   );
-  const article = h(
-    "article",
-    { class: "detail" },
-    h(
+  const head = h(
       "header",
       { class: "detail-head" },
       h("div", { class: "detail-ident" }, statusChip("ev", e.status), statusChip("label", e.labelState, names), fm.date ? h("span", { class: "date" }, fm.date) : null, e.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null),
@@ -341,7 +343,8 @@ export function evDetail(ctx, data, { heading = "h1" } = {}) {
         e.labelledBy ? pair(tt("core.detail.labelledByPair"), e.labelledBy) : null,
         h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(e.sha256) })),
       ),
-    ),
+  );
+  const sections = [
     section(tt("core.detail.figuresSection"), figures.length ? h("div", { class: "figures" }, figures) : emptyState(tt("core.detail.noFigureListed")), { count: figures.length, id: "figures" }),
     section(tt("core.detail.endpointsTitle"), e.endpointTable ? dataTable(e.endpointTable, { htmlRows: e.endpointTable.rowsHtml, htmlHeader: e.endpointTable.headerHtml, title: tt("core.detail.endpointsTitle") }) : emptyState(tt("core.detail.noEndpointTable")), { id: "endpoints", open: Boolean(e.endpointTable) }),
     labelSection,
@@ -353,7 +356,18 @@ export function evDetail(ctx, data, { heading = "h1" } = {}) {
       [...new Set([e.reviewRevision, ...(e.history || [])].filter(Boolean))].map((sha) =>
         h("li", null, link(`#/p/${encodeURIComponent(P)}/revision/${encodeURIComponent(sha)}`, short(sha)))),
     ), { open: false }) : null,
-    section(tt("core.detail.pageText"), prose(e.html), { open: false, id: "text" }),
+  ];
+  return { head, sections, labelSection };
+}
+
+export function evDetail(ctx, data, { heading = "h1" } = {}) {
+  const { head, sections, labelSection } = evDetailParts(ctx, data, { heading });
+  const article = h(
+    "article",
+    { class: "detail" },
+    head,
+    ...sections,
+    section(tt("core.detail.pageText"), prose(data.ev.html), { open: false, id: "text" }),
   );
   return reviewReader(article, { target: labelSection, label: tt("core.detail.goToLabels") });
 }

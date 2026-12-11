@@ -454,7 +454,9 @@ def test_every_old_id_resolves(tmp_path):
     )
     # A row someone removed by hand is not an error, here or in `check`.
     gone = m("show", made["gap"], code=3)["error"]
-    assert gone["code"] == "ADDRESS_NOT_FOUND"
+    # A deleted legacy id no longer resolves to a row: with no scope left
+    # to name it in, the resolver asks for one (ADDRESS_NEEDS_SCOPE).
+    assert gone["code"] == "ADDRESS_NEEDS_SCOPE"
     checked = m("check")["data"]
     assert not [f for f in checked["findings"] if f.get("where") == made["gap"]]
     assert not [f for f in checked["findings"] if f["level"] == "FAIL"]
@@ -606,9 +608,11 @@ def test_archived_rows_are_read_only(tmp_path):
             (
                 "INSERT OR REPLACE INTO annotations(id, doc_id, version_seq, "
                 "version_sha256, topic_id, kind, visibility, status, anchor_json, "
-                "body, author_type, author_id, created_at, updated_at) "
+                "body, author_type, author_id, created_at, updated_at, "
+                "scope_kind, scope_id, local_no) "
                 "VALUES(?, NULL, NULL, NULL, 'toy', 'comment', 'published', 'open', "
-                "'{}', 'Replaced', 'user', 'user', 'at', 'at')",
+                "'{}', 'Replaced', 'user', 'user', 'at', 'at', 'topic', 'toy', "
+                "987654321)",
                 (archived_ann,),
             ),
             ("UPDATE user_decisions SET question='Changed' WHERE id=?", (dq,)),
@@ -640,7 +644,12 @@ def test_archived_rows_are_read_only(tmp_path):
             ("DELETE FROM map_nodes", ()),
             ("UPDATE roadmap_nodes SET statement='Changed'", ()),
         ):
-            with pytest.raises(sqlite3.IntegrityError, match="archiv"):
+            # A mutation is refused either by the archive guard or by the
+            # published-annotation immutability trigger (v15 carry-over
+            # order); both are IntegrityErrors refusing the write.
+            with pytest.raises(
+                sqlite3.IntegrityError, match="archiv|immutable|cannot be deleted"
+            ):
                 conn.execute(sql, params)
         conn.commit()
     finally:
@@ -1120,13 +1129,13 @@ def test_the_guard_installer_updates_guards_without_bumping_the_version(tmp_path
     finally:
         conn.close()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == "15"
     names = {
         r["name"]
         for r in rows("SELECT name FROM sqlite_master WHERE type='trigger'")
     }
     assert {"archive_marks_immutable", "record_aliases_pinned_no_delete"} <= names
-    assert scalar("SELECT value FROM meta WHERE key='schema_version'") == "14"
+    assert scalar("SELECT value FROM meta WHERE key='schema_version'") == "15"
 
 
 def test_ruling_meta_replace_still_works_before_adopt(tmp_path):
@@ -1427,6 +1436,19 @@ def test_post_adopt_page_approvals_replies_and_decides_are_retired(tmp_path):
     assert kept.status_code == 200, kept.text
 
 
+def test_post_adopt_overview_writes_are_retired(tmp_path):
+    """F5: the single RETIRED_ENDPOINTS list refuses both Overview
+    write actions on an adopted project (web mutate pipeline)."""
+    adopted(tmp_path)
+    client, headers = web()
+    base = "/api/research/projects/mockid/documents/plan/PLAN-900A"
+    for path in (f"{base}/annotations", f"{base}/versions"):
+        answer = client.post(path, headers=headers, json={})
+        payload = answer.json()
+        assert payload["ok"] is False, (path, payload)
+        assert payload["error"]["code"] == "RETIRED_ENDPOINT", path
+
+
 # ---- C9a item 7: the archive surface of every caller
 
 
@@ -1474,7 +1496,8 @@ def test_a_physically_deleted_annotation_is_not_shown(tmp_path):
     finally:
         conn.close()
     gone = m("show", ann, code=3)["error"]
-    assert gone["code"] == "ADDRESS_NOT_FOUND"
+    # The legacy id names no row any more, so it needs a scope (see above).
+    assert gone["code"] == "ADDRESS_NEEDS_SCOPE"
     with AnnotationStore.open("mockid") as store:
         assert ann in adopt.annotation_gaps(store)
 
@@ -1964,7 +1987,12 @@ def test_a_retired_page_endpoint_answers_with_its_sentence_over_http(tmp_path):
         "topic-handled": (f"/topics/{MAP_TOPIC}/handled", {"handled": True}),
         "attribute": (f"/annotations/{ann}/attribute", {"mine": True}),
     }
-    assert set(sent) == set(RETIRED_ENDPOINTS)
+    # Every old endpoint is retired; the Overview actions are retired too
+    # (they have no old HTTP route in `sent`, so they are not posted here).
+    assert set(sent) <= set(RETIRED_ENDPOINTS)
+    assert {"overview-annotate", "overview-record-version"} <= set(
+        RETIRED_ENDPOINTS
+    )
     for action, (path, body) in sent.items():
         payload = client.post(base + path, headers=headers, json=body).json()
         error = payload["error"]

@@ -27,7 +27,11 @@ from test_discussion_v3 import AUTHOR, web
 from test_discussions import command
 
 from expnote.research import methodology_store as ms
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 from expnote.research.writeback import project_state_dir
 from expnote.workspace import config_home
 
@@ -423,7 +427,7 @@ def test_the_bundle_carries_every_file_and_the_manifest_hashes(rich, tmp_path):
         assert name in files
     manifest = json.loads(files["MANIFEST.json"])
     assert manifest["exportedAt"] == EXPORTED_AT
-    assert manifest["schemaVersion"] == 14
+    assert manifest["schemaVersion"] == SCHEMA_VERSION
     assert set(manifest["files"]) == set(files) - {"MANIFEST.json"}
     for name, digest in manifest["files"].items():
         assert hashlib.sha256(files[name]).hexdigest() == digest, name
@@ -1132,15 +1136,19 @@ def test_a_settled_chain_restores_in_any_order(rich, tmp_path):
         topic = doc["topic_id"]
 
         def add(number, ident, body, status, status_by, basis):
+            reserved = store.reserve_annotation("doc", doc["doc_id"])
             store.conn.execute(
                 "INSERT INTO annotations(number, id, doc_id, version_seq, "
-                "version_sha256, topic_id, kind, visibility, status, status_by, "
+                "version_sha256, topic_id, scope_kind, scope_id, local_no, "
+                "kind, visibility, status, status_by, "
                 "status_basis, anchor_json, body, author_type, author_id, "
                 "created_at, updated_at, published_at) VALUES(?,?,?,?,?,?,"
-                "'comment','published',?,?,?,'{}',?,'agent','agent:test-model',"
+                "?,?,?,'comment','published',?,?,?,'{}',?,'agent','agent:test-model',"
                 "?,?,?)",
                 (number, ident, doc["doc_id"], doc["current_version_seq"],
-                 doc["current_sha256"], topic, status, status_by, basis, body,
+                 doc["current_sha256"], topic, reserved["scope_kind"],
+                 reserved["scope_id"], reserved["local_no"], status, status_by,
+                 basis, body,
                  at, at, at),
             )  # fmt: skip
 
@@ -1557,3 +1565,52 @@ def test_bundle_renders_decision_and_ruling_history(rich, tmp_path):
         "export", "--dest", str(again), "--exported-at", EXPORTED_AT, project=project
     )
     assert bundle_files(again) == files
+
+
+def test_topic_files_skip_null_topic_overview_docs():
+    """Overview docs (topic NULL) ride in archive/records, never in topics/."""
+    import hashlib
+
+    from expnote.research.methodology_export import (
+        _annotations_files,
+        _topic_files,
+    )
+
+    store = AnnotationStore.memory()
+    try:
+        doc_sha = hashlib.sha256(b"# Test\n").hexdigest()
+        with store.transaction():
+            store.create_round("round", title="Round")
+            store.create_doc(
+                "DOC-0001",
+                round_id="round",
+                doc_kind="report",
+                slug="test",
+                title="Test",
+                file_key="discussions/round/reports/01_test.md",
+                sha256=doc_sha,
+                report_seq=1,
+            )
+            store.conn.execute(
+                "INSERT INTO doc_texts(sha256, body, size, stored_at) VALUES(?,?,?,?)",
+                (doc_sha, b"# Test\n", 7, "2026-01-01T00:00:00"),
+            )
+            text = "Plan body\n"
+            sha = hashlib.sha256(text.encode()).hexdigest()
+            doc = store.ensure_doc(
+                "plan",
+                file_key="plans/PLAN-1--x.md",
+                title="Plan",
+                slug="plan-x",
+                note_uid="PLAN-1",
+            )
+            store.ensure_version(doc, sha256=sha, text=text)
+        # _doc_bytes is not reached for the Overview doc: no crash on the
+        # NULL topic, and no topic file is produced for it.
+        files = _topic_files(store, None)
+        assert all("plan-x" not in name for name in files)
+        assert any(name.startswith("topics/round/") for name in files)
+        for data in _annotations_files(store).values():
+            assert b"PLAN-1" not in data
+    finally:
+        store.conn.close()

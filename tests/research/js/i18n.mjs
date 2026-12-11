@@ -222,6 +222,19 @@ assert.equal(tEnum("plan", "draft", { lang: "zh" }), "草案");
 assert.equal(tEnum("level", "FAIL", { lang: "en" }), "fail");
 assert.equal(tEnum("level", "FAIL", { lang: "zh" }), "失败");
 
+// Core golden baseline: the mixed catalog is locked exactly, like common above.
+const coreGolden = JSON.parse(readFileSync(new URL("./i18n-core.golden.json", import.meta.url), "utf8"));
+const coreMixed = _inspect().domainKeys.core.mixed;
+assert.deepEqual(Object.keys(coreMixed).sort(), Object.keys(coreGolden).sort());
+for (const [key, literal] of Object.entries(coreGolden)) {
+  assert.equal(coreMixed[key], literal, `core mixed golden mismatch for "${key}"`);
+}
+assert.equal(t("core.doc.versionExternal", { seq: 2, count: 1 }, { lang: "en" }), "v2 (your direct edit · 1 annotation)");
+assert.equal(t("core.doc.versionExternal", { seq: 2, count: 3 }, { lang: "en" }), "v2 (your direct edit · 3 annotations)");
+assert.equal(t("core.doc.versionExternal", { seq: 2, count: 3 }, { lang: "zh" }), "v2（你的直接编辑 · 3 条）");
+assert.equal(t("core.doc.versionCurrent", { seq: 3 }, { lang: "mixed" }), "v3 (当前)");
+assert.equal(t("ann.queue.openLine", { open: 2, total: 3 }, { lang: "mixed" }), "2/3 未闭环");
+
 console.log(
   JSON.stringify({
     ok: true,

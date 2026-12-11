@@ -9,6 +9,7 @@ from pathlib import Path
 
 import typer
 
+from expnote.research import annotation_address as aa
 from expnote.research import annotation_export, discussions
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
 from expnote.research.commands import JsonOption, ProjectOption
@@ -239,6 +240,251 @@ def _text(key):
     return lambda data: data[key]
 
 
+ANN_HELP = (
+    "Annotation address: DOC-0042/ANN-1 (legacy ANN-0171 still resolves)."
+)
+DOC_CONTEXT_HELP = (
+    "Context scope for a short ANN-1: a document (DOC-0042/ANN-1; legacy "
+    "ANN-0171 still resolves) or topic:<topic_id>."
+)
+OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
+
+
+def _context_scope(store, doc_ref):
+    """The Scope a `--doc` context names (a DOC id, note_uid, file_key or
+    topic:<id>), or None when no context was given."""
+    if doc_ref is None or not str(doc_ref).strip():
+        return None
+    ref = str(doc_ref).strip()
+    if ref.lower().startswith("topic:"):
+        return aa.scope_for_topic(ref[len("topic:") :])
+    try:
+        row = aa.resolve_doc_ref(store, ref)
+    except ResearchError:
+        if store.conn.execute(
+            "SELECT 1 FROM discussion_topics WHERE topic_id=?", (ref,)
+        ).fetchone():
+            return aa.scope_for_topic(ref)
+        raise
+    return aa.scope_for_doc(row["doc_id"])
+
+
+def _resolve_ann(store, ref, doc_ref=None, *, published=None):
+    """Resolve an annotation address once, at the CLI entry point, to its
+    row (the internal id is what every command below passes on)."""
+    return aa.resolve_annotation(
+        store, ref, scope=_context_scope(store, doc_ref), published=published
+    )
+
+
+def _ann_id(store, ref, doc_ref=None, *, published=None):
+    return _resolve_ann(store, ref, doc_ref, published=published)["id"]
+
+
+def _is_ann_ref(ref):
+    """Whether `ref` spells an annotation address (any accepted form)."""
+    try:
+        aa.parse_address(ref)
+    except ResearchError:
+        return False
+    return True
+
+
+def _basis_id(store, basis, doc_ref=None):
+    """A `--basis` annotation address as its internal id (other basis
+    spellings pass through unchanged)."""
+    if basis is not None and _is_ann_ref(basis):
+        return _ann_id(store, basis, doc_ref)
+    return basis
+
+
+def _address_fields(row, context_scope=None):
+    """The address keys appended to an annotation object, in fixed order:
+    address, label, scope, localNo, legacyId."""
+    scope = aa.scope_of(row)
+    return {
+        "address": aa.render_address(scope.kind, scope.id, row["local_no"]),
+        "label": aa.label_for(row, context_scope=context_scope),
+        "scope": {"kind": scope.kind, "id": scope.id},
+        "localNo": row["local_no"],
+        "legacyId": row["id"],
+    }
+
+
+def _with_address_fields(store, item, context_scope=None):
+    """Append the address keys to one annotation object (a no-op when the
+    row has no local number or the keys are already there)."""
+    if not isinstance(item, dict) or "address" in item or item.get("id") is None:
+        return item
+    row = item
+    if row.get("local_no") is None or row.get("scope_kind") is None:
+        try:
+            row = store.get("annotations", item["id"])
+        except ResearchError:
+            return item
+    if row is None or row.get("local_no") is None:
+        return item
+    item.update(_address_fields(row, context_scope))
+    return item
+
+
+def _enrich_annotations(store, data, context_scope=None):
+    if isinstance(data, dict):
+        for key in ("annotations", "carriedOpen", "pendingDrafts"):
+            for item in data.get(key) or []:
+                _with_address_fields(store, item, context_scope)
+    return data
+
+
+def _canonical_doc_id(store, ref):
+    """The registered doc_id for a DOC id / note_uid / file_key ref, or
+    the ref unchanged when no doc is registered under it."""
+    row = store.doc_for_ref(ref) if hasattr(store, "doc_for_ref") else None
+    return row["doc_id"] if row else ref
+
+
+def _is_overview_row(store, ann):
+    doc_id = ann.get("doc_id") if isinstance(ann, dict) else None
+    if doc_id:
+        row = store.conn.execute(
+            "SELECT doc_kind FROM discussion_docs WHERE doc_id=?", (doc_id,)
+        ).fetchone()
+        if row is not None:
+            return row[0] in OVERVIEW_DOC_KINDS
+    return isinstance(ann, dict) and ann.get("topic_id") is None
+
+
+def _refuse_overview_decide(store, ann):
+    if _is_overview_row(store, ann):
+        raise ResearchError(
+            "CONFLICT",
+            "decide is not available on an Overview annotation",
+            exit_code=5,
+            remediation="reply or set its status instead, or record a "
+            "Decision citing the document (methodology decision new --doc ...)",
+        )
+
+
+def _doc_annotations_payload(store, context, doc_id, *, version=None,
+                             lines=None, all_versions=False):  # fmt: skip
+    """The `--annotations` payload for a registered doc: the methodology
+    payload for a discussion doc, a store-built one for an Overview doc
+    (whose topic is NULL). Address fields are appended to every
+    annotation object, labelled in this doc's scope."""
+    doc = store.get("discussion_docs", doc_id)
+    if doc.get("doc_kind") in OVERVIEW_DOC_KINDS:
+        data = _overview_annotations_payload(
+            store, context, doc, version=version, lines=lines,
+            all_versions=all_versions,
+        )
+    else:
+        from expnote.research import methodology_views as mv
+
+        data = mv.annotated_document(
+            store, context, doc_id, version=version, lines=lines,
+            all_versions=all_versions,
+        )
+    return _enrich_annotations(store, data, aa.scope_for_doc(doc_id))
+
+
+def _overview_annotations_payload(store, context, doc, *, version=None,
+                                  lines=None, all_versions=False):  # fmt: skip
+    """`annotated_document` without a topic: the stored versions and
+    published annotations of an Overview doc, in the same shape."""
+    doc_id = doc["doc_id"]
+    if doc.get("current_version_seq"):
+        base = discussions.show_document(
+            store, context, doc_id, version=version, lines=lines
+        )
+        raw = discussions.doc_text(store, base["sha256"], context.entry.id)
+    else:
+        base = {
+            "doc_id": doc_id,
+            "file_key": doc.get("file_key"),
+            "versionSeq": None,
+            "sha256": doc.get("current_sha256") or "",
+            "text": "",
+        }
+        raw = ""
+    seq = base["versionSeq"]
+    texts = {seq: raw} if seq is not None else {}
+
+    def text_for(row):
+        wanted = row.get("version_seq")
+        if wanted not in texts:
+            texts[wanted] = discussions.doc_text(
+                store, row.get("version_sha256"), context.entry.id
+            )
+        return texts[wanted]
+
+    rows = [
+        dict(r)
+        for r in store.conn.execute(
+            "SELECT * FROM annotations WHERE doc_id=? ORDER BY version_seq, number",
+            (doc_id,),
+        )
+    ]
+    published = [r for r in rows if r.get("visibility") == "published"]
+    selected = [
+        r for r in published if all_versions or r.get("version_seq") == seq
+    ]
+    carried = [
+        r
+        for r in published
+        if (r.get("version_seq") or 0) < (seq or 0)
+        and r.get("status") in ("open", "needs_research")
+    ]
+
+    def payload(row):
+        try:
+            from expnote.research import methodology_views as mv
+
+            return mv._annotation_payload(store, context, row, doc, text_for)
+        except Exception:  # noqa: BLE001 - a broken anchor is not a lost row
+            return {
+                "id": row.get("id"),
+                "docId": row.get("doc_id"),
+                "versionSeq": row.get("version_seq"),
+                "status": row.get("status"),
+                "visibility": row.get("visibility"),
+                "batchId": row.get("batch_id"),
+                "author": row.get("author_model") or row.get("author_id"),
+                "authorType": row.get("author_type"),
+                "authorId": row.get("author_id"),
+                "authorModel": row.get("author_model"),
+                "body": row.get("body"),
+                "createdAt": row.get("created_at"),
+                "updatedAt": row.get("updated_at"),
+                "anchor": {},
+                "replies": [],
+            }
+
+    return {
+        **base,
+        "markdown": raw,
+        "topicId": None,
+        "versions": discussions.versions(store, doc_id),
+        "annotations": [payload(r) for r in selected],
+        "carriedOpen": [payload(r) for r in carried],
+        "pendingDrafts": [
+            {
+                "id": r.get("id"),
+                "docId": r.get("doc_id"),
+                "versionSeq": r.get("version_seq"),
+                "batchId": r.get("batch_id"),
+                "status": r.get("status"),
+                "visibility": r.get("visibility"),
+                "createdAt": r.get("created_at"),
+                "updatedAt": r.get("updated_at"),
+            }
+            for r in rows
+            if r.get("visibility") == "draft"
+        ],
+        "batches": [],
+        "records": [],
+    }
+
+
 def archived_flag(store):
     """`{"archived": True}` once the project is adopted (5.6)."""
     from expnote.research import methodology_adopt as adopt
@@ -275,6 +521,7 @@ def _write(
     two_store=False,
     before=None,
     audit="discuss",
+    projections=True,
 ):
     # The audit names the group invoked: discuss or methodology.
     audit = invoked(audit)
@@ -380,7 +627,13 @@ def _write(
                     "message": f"SQLite committed; export needs repair: {error}",
                 }
             )
-        if store.rows("discussion_topics"):
+        # Topic projections (FEEDBACK/records exports) are skipped for
+        # Overview-only writes (`projections=False`): they concern
+        # discussion topics and must not be rebuilt -- or recreated --
+        # by a write that touches no topic. The annotations JSONL
+        # backup, the audit line above and cache invalidation (web)
+        # still run.
+        if projections and store.rows("discussion_topics"):
             try:
                 discussions.sync_feedback_export(context, store)
             except (ResearchError, OSError) as error:
@@ -392,7 +645,8 @@ def _write(
                         ),
                     }
                 )
-        warnings.extend(discussions.sync_records_export(context, store))
+        if projections:
+            warnings.extend(discussions.sync_records_export(context, store))
     return CommandResult(data or {}, warnings=warnings)
 
 
@@ -820,7 +1074,9 @@ def publish_summary(
 @discuss_app.command("versions")
 def version_list(
     doc_id: str = typer.Argument(
-        ..., help="Stable document ID; publishing rewrites this report."
+        ...,
+        help="Stable document ID (DOC-...), note_uid or file path of a "
+        "registered document; publishing rewrites this report.",
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -829,14 +1085,21 @@ def version_list(
     run_command(
         "discuss versions",
         as_json,
-        lambda: _read(project, lambda s, c: {"items": discussions.versions(s, doc_id)}),
+        lambda: _read(
+            project,
+            lambda s, c: {
+                "items": discussions.versions(s, _canonical_doc_id(s, doc_id))
+            },
+        ),
     )
 
 
 @discuss_app.command("diff")
 def version_diff(
     doc_id: str = typer.Argument(
-        ..., help="Stable document ID; publishing rewrites this report."
+        ...,
+        help="Stable document ID (DOC-...), note_uid or file path of a "
+        "registered document; publishing rewrites this report.",
     ),
     from_version: int | None = typer.Option(
         None,
@@ -856,7 +1119,7 @@ def version_diff(
         lambda: _read(
             project,
             lambda s, c: discussions.diff(
-                c.entry.id, s, doc_id, from_version, to_version
+                c.entry.id, s, _canonical_doc_id(s, doc_id), from_version, to_version
             ),
         ),
     )
@@ -867,7 +1130,8 @@ def status(
     basis: str | None = typer.Option(
         None, help="User-origin annotation authorizing settlement."
     ),
-    ann_id: str = typer.Argument(..., help="Annotation ID, such as ANN-0001."),
+    ann_id: str = typer.Argument(..., help=ANN_HELP),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     value: str = typer.Option(
         ...,
         "--set",
@@ -885,21 +1149,20 @@ def status(
     ),
 ):
     """Update an annotation status with optional stale-read protection."""
+    def act(s, c):
+        ann = _resolve_ann(s, ann_id, doc)
+        return s.status(
+            ann["id"],
+            expected_version=expected_ann_version or ann["version"],
+            status=value,
+            status_by="agent",
+            basis=_basis_id(s, basis, doc),
+        )
+
     run_command(
         "discuss status",
         as_json,
-        lambda: _write(
-            project,
-            apply,
-            lambda s, c: s.status(
-                ann_id,
-                expected_version=expected_ann_version
-                or s.get("annotations", ann_id)["version"],
-                status=value,
-                status_by="agent",
-                basis=basis,
-            ),
-        ),
+        lambda: _write(project, apply, act),
     )
 
 
@@ -956,7 +1219,8 @@ def ask(
 
 @discuss_app.command("reply")
 def reply(
-    ann_id: str = typer.Argument(..., help="Annotation ID, such as ANN-0001."),
+    ann_id: str = typer.Argument(..., help=ANN_HELP),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     body_file: str = typer.Option(
         ..., help="UTF-8 body file path, or - for stdin; text is preserved verbatim."
     ),
@@ -979,26 +1243,25 @@ def reply(
     ),
 ):
     """Reply verbatim to feedback on its original document version."""
+    def act(s, c):
+        ann = _resolve_ann(s, ann_id, doc)
+        return {
+            "reply": s.reply(
+                ann["id"],
+                expected_version=ann["version_sha256"],
+                expected_ann_version=expected_ann_version or ann["version"],
+                body=_bytes(body_file).decode("utf-8"),
+                author_id="agent",
+                author_model=model,
+                status=status,
+                require_current=require_current,
+            )
+        }
+
     run_command(
         "discuss reply",
         as_json,
-        lambda: _write(
-            project,
-            apply,
-            lambda s, c: {
-                "reply": s.reply(
-                    ann_id,
-                    expected_version=s.get("annotations", ann_id)["version_sha256"],
-                    expected_ann_version=expected_ann_version
-                    or s.get("annotations", ann_id)["version"],
-                    body=_bytes(body_file).decode("utf-8"),
-                    author_id="agent",
-                    author_model=model,
-                    status=status,
-                    require_current=require_current,
-                )
-            },
-        ),
+        lambda: _write(project, apply, act),
     )
 
 
@@ -1256,7 +1519,8 @@ def link_decision(
     basis: str | None = typer.Option(
         None, help="User-origin annotation authorizing settlement."
     ),
-    ann_id: str = typer.Argument(..., help="Annotation ID, such as ANN-0001."),
+    ann_id: str = typer.Argument(..., help=ANN_HELP),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     decision: int = typer.Option(
         ..., help="Existing Decision number in the selected scope."
     ),
@@ -1284,7 +1548,12 @@ def link_decision(
                 raise ResearchError(
                     "ADDRESS_NOT_FOUND", "Decision not found in scope", exit_code=3
                 )
-            return _link(store, ann_id, row, scope, settle, basis)
+            data = _link(
+                store, _ann_id(store, ann_id, doc), row, scope, settle,
+                _basis_id(store, basis, doc),
+            )
+            _with_address_fields(store, data["annotation"])
+            return data
 
     run_command(
         "discuss link-decision", as_json, lambda: _write(project, apply, action)
@@ -1296,7 +1565,8 @@ def decide(
     basis: str | None = typer.Option(
         None, help="User-origin annotation authorizing settlement."
     ),
-    ann_id: str = typer.Argument(..., help="Annotation ID, such as ANN-0001."),
+    ann_id: str = typer.Argument(..., help=ANN_HELP),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     title: str = typer.Option(..., help="Human-readable title."),
     decided: str = typer.Option(..., help="Decision ruling text."),
     reason: str = typer.Option("", help="Reason for the ruling."),
@@ -1335,6 +1605,11 @@ def decide(
         if confirm:
             require_authorization(authorized_by, "confirming methodology Decision")
         context = open_project(project)
+        # Resolve the address once, here, so a dry run refuses the same
+        # spellings (and an Overview annotation) as the applied write.
+        with AnnotationStore.open_for_preview(context.entry.id) as preview:
+            ann = _resolve_ann(preview, ann_id, doc)
+            _refuse_overview_decide(preview, ann)
         if not apply:
             return CommandResult(
                 {"status": "confirmed" if confirm else "proposed", "dryRun": True},
@@ -1342,7 +1617,8 @@ def decide(
             )
 
         def create(store, context):
-            ann = store.get("annotations", ann_id)
+            ann = _resolve_ann(store, ann_id, doc)
+            _refuse_overview_decide(store, ann)
             with DecisionStore.open(
                 context.entry.id, separated=context.entry.layout == "split"
             ) as decisions:
@@ -1359,7 +1635,7 @@ def decide(
                             decided=decided,
                             reason=reason,
                             plans=[],
-                            targets=[ann["doc_id"], ann_id],
+                            targets=[ann["doc_id"], ann["id"]],
                             supersedes=[],
                             source="cli",
                             scope=scope,
@@ -1371,7 +1647,12 @@ def decide(
                         ),
                         actor="cli",
                     )
-            return _link(store, ann_id, row, scope, confirm, basis)
+            data = _link(
+                store, ann["id"], row, scope, confirm,
+                _basis_id(store, basis, doc),
+            )
+            _with_address_fields(store, data["annotation"])
+            return data
 
         result = _write(project, True, create)
         with DecisionStore.open(
@@ -1400,7 +1681,13 @@ def decide(
 @discuss_app.command("show")
 def show(
     doc: str = typer.Argument(
-        ..., help="A document ID (DOC-...), or the id of any other record."
+        ...,
+        help="A document ID (DOC-...), an annotation address such as "
+        "DOC-0042/ANN-1 (legacy ANN-0171 still resolves), or the id of "
+        "any other record.",
+    ),
+    context_doc: str | None = typer.Option(
+        None, "--doc", help=DOC_CONTEXT_HELP
     ),
     version: int | None = typer.Option(None, help="Archived version sequence."),
     lines: str | None = typer.Option(None, help="Inclusive source line slice a:b."),
@@ -1449,20 +1736,36 @@ def show(
                 "text; --record shows its record",
                 exit_code=2,
             )
+        if _is_ann_ref(doc):
+            ann = _resolve_ann(s, doc, context_doc)
+            if annotations or all_versions or version is not None or lines is not None:
+                raise ResearchError(
+                    "USAGE_BAD_OPTION",
+                    "--annotations, --version and --lines show a document's "
+                    "text; an annotation address shows the annotation record",
+                    exit_code=2,
+                )
+            from expnote.research import methodology_cli
+
+            data = methodology_cli.show_record(s, c, ann["id"])
+            _with_address_fields(s, data.get("record"))
+            return data
+        canonical = _canonical_doc_id(s, doc)
         if not record and (
             doc.startswith("DOC-")
+            or canonical != doc
             or s.conn.execute(
                 "SELECT 1 FROM discussion_docs WHERE doc_id=?", (doc,)
             ).fetchone()
         ):
             if annotations:
-                from expnote.research import methodology_views as mv
-
-                return mv.annotated_document(
-                    s, c, doc, version=version, lines=lines,
+                return _doc_annotations_payload(
+                    s, c, canonical, version=version, lines=lines,
                     all_versions=all_versions,
-                )  # fmt: skip
-            return discussions.show_document(s, c, doc, version=version, lines=lines)
+                )
+            return discussions.show_document(
+                s, c, canonical, version=version, lines=lines
+            )
         if annotations or all_versions:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
@@ -1592,7 +1895,8 @@ def light_read(
 def light_ack(
     ids: list[str] = typer.Argument(  # noqa: B008
         None,
-        help="Annotation IDs to acknowledge (positional; repeatable).",
+        help="Annotation addresses to acknowledge (positional; repeatable): "
+        "DOC-0042/ANN-1 (legacy ANN-0171 still resolves).",
     ),
     upto: int | None = typer.Option(
         None,
@@ -1600,6 +1904,7 @@ def light_ack(
         "cursor (the cursor `read` returned).",
     ),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     reader: str | None = typer.Option(
         None,
         help="Reader identity (default: the topic's owner, or "
@@ -1624,13 +1929,13 @@ def light_ack(
                 exit_code=2,
             )
         if ids:
-            for ident in ids:
+            chosen = [_ann_id(s, ident, doc) for ident in ids]
+            for ident in chosen:
                 ann = s.get("annotations", ident)
                 if ann["topic_id"] != selected:
                     raise ResearchError(
                         "CONFLICT", "ack target belongs to another topic", exit_code=5
                     )
-            chosen = ids
         else:
             chosen = [
                 a["id"]
@@ -3390,7 +3695,8 @@ def _targets_file(path):
 def review_confirm_cmd(
     targets: list[str] = typer.Argument(  # noqa: B008
         None,
-        help="Targets: ANN-n, DQ-n or dq:DQ-n, decision:<scope>:<n>, a ruling id.",
+        help="Targets: DOC-0042/ANN-1 (legacy ANN-0171 still resolves), "
+        "DQ-n or dq:DQ-n, decision:<scope>:<n>, a ruling id.",
     ),
     authorized_by: str | None = typer.Option(
         None,
@@ -3400,6 +3706,7 @@ def review_confirm_cmd(
     file: str | None = typer.Option(
         None, "--file", help="YAML list of targets (or targets: [...])."
     ),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(False, help="Write; default is a dry run (exit 4)."),
@@ -3417,20 +3724,27 @@ def review_confirm_cmd(
                 exit_code=2,
                 remediation="list them with expnote discuss review list",
             )
-        return _review_write(
-            project,
-            apply,
-            lambda s, c, d: discuss_review.confirm(
-                c, s, d, refs, authorized_by=authorized_by
-            ),
-        )
+        def act(s, c, d):
+            resolved = [
+                _ann_id(s, ref, doc) if _is_ann_ref(ref) else ref for ref in refs
+            ]
+            return discuss_review.confirm(
+                c, s, d, resolved, authorized_by=authorized_by
+            )
+
+        return _review_write(project, apply, act)
 
     run_command("discuss review confirm", as_json, action)
 
 
 @review_app.command("flag")
 def review_flag_cmd(
-    target: str = typer.Argument(..., help="The item to put in the review queue."),
+    target: str = typer.Argument(
+        ...,
+        help="The item to put in the review queue: DOC-0042/ANN-1 (legacy "
+        "ANN-0171 still resolves), DQ-n, a ruling id.",
+    ),
+    doc: str | None = typer.Option(None, "--doc", help=DOC_CONTEXT_HELP),
     adds: str = typer.Option(
         ..., help="What the agent's wording adds beyond the user's words."
     ),
@@ -3443,9 +3757,12 @@ def review_flag_cmd(
 
     def run():
         _refuse_methodology_ids("review flag", [target])
-        return _write(
-            project, apply, lambda s, c: discuss_review.flag(c, s, target, adds=adds)
-        )
+
+        def act(s, c):
+            resolved = _ann_id(s, target, doc) if _is_ann_ref(target) else target
+            return discuss_review.flag(c, s, resolved, adds=adds)
+
+        return _write(project, apply, act)
 
     run_command("discuss review flag", as_json, run)
 

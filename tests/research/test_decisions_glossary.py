@@ -66,7 +66,7 @@ def test_v11_store_migrates_keeping_decisions(tmp_path):
         conn.row_factory = sqlite3.Row
         old = [dict(r) for r in conn.execute("SELECT * FROM user_decisions")]
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == "15"
         assert store.migrated
         rows = store.rows("user_decisions")
         assert [{k: r[k] for k in old[0]} for r in rows] == old

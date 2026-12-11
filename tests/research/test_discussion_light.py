@@ -65,10 +65,17 @@ def test_user_only_respond_rolls_back(tmp_path):
     result = invoke("discuss", "relay", "--quote", "agent words", "--apply", "--json")
     ann = json.loads(result.stdout)["data"]["annotation"]
     with AnnotationStore.open("mockid") as store, store.transaction():
+        # The relay payload carries address fields (address/label/scope/
+        # localNo/legacyId) that are not store columns: strip them to reinsert.
         ann = {
-            **ann,
+            **{
+                k: v
+                for k, v in ann.items()
+                if k not in ("address", "label", "scope", "localNo", "legacyId")
+            },
             "number": 2,
             "id": "ANN-0002",
+            "local_no": ann.get("local_no", 1) + 1000,
             "origin": "agent",
             "author_type": "agent",
         }
@@ -317,9 +324,15 @@ def test_respond_prevalidates_every_entry_without_writes(tmp_path):
         store.insert(
             "annotations",
             {
-                **ann,
+                **{
+                    k: v
+                    for k, v in ann.items()
+                    if k
+                    not in ("address", "label", "scope", "localNo", "legacyId")
+                },
                 "id": "ANN-0002",
                 "number": 2,
+                "local_no": ann.get("local_no", 1) + 1000,
                 "origin": "agent",
                 "author_type": "agent",
             },

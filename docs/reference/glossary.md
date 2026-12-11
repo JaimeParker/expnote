@@ -169,6 +169,25 @@ ids on an adopted project.
 : A comment on one document version, written by the user or the agent, with a
   thread of replies. Annotations stay on the version they were written on.
 
+**Annotation address**
+: The canonical name of an annotation: `DOC-0042/ANN-1` for a document-scoped
+  annotation, `topic:<topic_id>/ANN-3` for one scoped to its topic (no
+  document: a round, map, decision-question or topic target). The number after
+  the slash is the per-scope **local number**; a short `ANN-1` resolves only
+  inside a context scope (`--doc DOC-0042`), else `ADDRESS_NEEDS_SCOPE`
+  (exit 3). The bare **legacy id** `ANN-0171` is the internal primary key
+  (unchanged) and still resolves everywhere; `--json` annotation objects
+  append `address`, `label`, `scope`, `localNo`, `legacyId`.
+
+**Overview document**
+: A plan, evidence, result or analysis page, registered as a document
+  (`DOC-…`) when first annotated or recorded. Its versions are recorded only
+  on write (`doc record`, or creating an annotation records the current body;
+  publish-on-save, no drafts or batches). Agents annotate it with
+  `methodology doc annotate` and read its annotations with
+  `methodology doc show <ref> --annotations`; `decide` is refused on its
+  annotations.
+
 **Archive record**
 : A pre-adoption record (old Ruling, `DQ-` Decision, topic map, roadmap, main
   decision) kept read-only after adoption. Read commands show it with

@@ -33,6 +33,7 @@ contacted.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import sqlite3
@@ -44,6 +45,7 @@ from urllib.parse import quote
 
 import typer
 
+from expnote.research import annotation_address as aa
 from expnote.research import discuss_cli, methodology_export, methodology_plan_cli
 from expnote.research import methodology_store as ms
 from expnote.research.annotation_store import AnnotationStore, migrated_copy
@@ -85,7 +87,11 @@ discuss_app.add_typer(link_app, name="link")
 discuss_app.add_typer(agreement_app, name="agreement")
 doc_app = typer.Typer(
     help="Documents, kept in the methodology store (not files): new, publish, "
-    "show, export, import-comments, write-revisions."
+    "show, versions, diff, record, annotate, export, import-comments, "
+    "write-revisions. Overview documents (plan, evidence, result, "
+    "analysis) are shown by DOC id, note_uid or path; `doc record` records "
+    "the current body version and `doc annotate` publishes an annotation "
+    "on it."
 )
 discuss_app.add_typer(doc_app, name="doc")
 
@@ -1388,6 +1394,7 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
     section-anchored methodology records citing a document (`records`),
     the records raised in its topic (`raised`, for a topic, document or
     annotation) and an annotation's reply thread (`replies`)."""
+    from expnote.research import discussions
     from expnote.research import methodology_views as mv
 
     if kind == "document":
@@ -1395,6 +1402,16 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
         if seq is not None:
             text = mv._doc_version_text(store, context, rec_id, seq) or ""
             data["records"] = mv.document_records(store, context, rec_id, seq, text)
+        try:
+            doc_row = store.get("discussion_docs", rec_id)
+        except ResearchError:
+            doc_row = None
+        if doc_row is not None:
+            data["pageTarget"] = mv.doc_page_target(
+                doc_row,
+                project_id=context.entry.id,
+                version=seq,
+            )
     topic = None
     if kind == "topic":
         topic = rec_id
@@ -1402,6 +1419,28 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
         topic = record.get("topic_id")
     elif kind == "annotation":
         topic = record.get("topic_id")
+        try:
+            ann_row = store.get("annotations", rec_id)
+        except ResearchError:
+            ann_row = None
+        if ann_row is not None:
+            try:
+                fields = discussions.annotation_address_fields(ann_row)
+            except Exception:  # noqa: BLE001 - a row without scope identity
+                fields = {}
+            record.update(fields)
+            if ann_row.get("doc_id"):
+                try:
+                    doc_row = store.get("discussion_docs", ann_row["doc_id"])
+                except ResearchError:
+                    doc_row = None
+                if doc_row is not None:
+                    data["pageTarget"] = mv.doc_page_target(
+                        doc_row,
+                        project_id=context.entry.id,
+                        version=ann_row.get("version_seq"),
+                        ann=fields.get("address"),
+                    )
         data["replies"] = [
             dict(r)
             for r in store.conn.execute(
@@ -3099,6 +3138,192 @@ def doc_publish(
     _write_cmd("doc publish", as_json, project, apply, agent, action)
 
 
+def _refuse_overview_write(store, action):
+    """Refuse a new Overview write (`overview-annotate`,
+    `overview-record-version`) on an adopted project, like the other
+    retired writes; T2's endpoint table names the replacement when it
+    lists the action."""
+    from expnote.research import methodology_adopt as adopt
+
+    if not adopt.adopted(store):
+        return
+    if action in adopt.RETIRED_ENDPOINTS:
+        raise adopt.retired_endpoint(action)
+    raise ResearchError(
+        "RETIRED_ENDPOINT",
+        f"`{action}` is refused: this project is adopted into the new model",
+        exit_code=2,
+        remediation="Overview annotation and version writes are refused on "
+        "an adopted project, like the other retired writes",
+        details={"retired": action},
+    )
+
+
+def _model_document(context, kind, ident, *, store=None):
+    """`(doc, view)` for `document_model.load_document`, or None when
+    the document does not resolve under `kind`. The caller closes the
+    view. `store` lets a DOC-id ref resolve a registered document."""
+    from expnote.research import document_model
+    from expnote.research.view import open_view
+
+    view = open_view(context=context)
+    try:
+        doc = document_model.load_document(view, kind, ident, store=store)
+    except ResearchError as error:
+        view.close()
+        if error.code in ("ADDRESS_NOT_FOUND", "NOT_FOUND"):
+            return None
+        raise
+    except BaseException:
+        view.close()
+        raise
+    return doc, view
+
+
+def _unregistered_overview_body(context, ref, *, store=None):
+    """`{kind, body, file_key}` for an Overview ref with no recorded
+    version, resolved through document_model's body selector, or None."""
+    for kind in discuss_cli.OVERVIEW_DOC_KINDS:
+        got = _model_document(context, kind, ref, store=store)
+        if got:
+            doc, view = got
+            try:
+                body = doc.body()
+            finally:
+                view.close()
+            return {
+                "kind": kind,
+                "body": body,
+                "file_key": doc.source_locator(),
+            }
+    return None
+
+
+def _numbered_show(doc_id, file_key, version_seq, sha256, text, lines):
+    start, end = 1, len(text.splitlines())
+    if lines is not None:
+        try:
+            start, end = map(int, lines.split(":"))
+            if start < 1 or end < start:
+                raise ValueError
+        except ValueError:
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "lines must be a:b with 1 <= a <= b",
+                exit_code=2,
+            ) from None
+    return {
+        "doc_id": doc_id,
+        "file_key": file_key,
+        "versionSeq": version_seq,
+        "sha256": sha256,
+        "text": "\n".join(
+            f"{n}: {line}"
+            for n, line in enumerate(text.splitlines(), 1)
+            if start <= n <= end
+        ),
+    }
+
+
+def _overview_candidates(store, ref):
+    """`(row, [(kind, ident), ...])`: document_model attempts for an
+    Overview ref -- the registered row's idents when registered, else
+    every Overview kind under the raw ref."""
+    row = store.doc_for_ref(ref)
+    if row is not None:
+        if row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
+            return row, []
+        idents = [
+            x
+            for x in dict.fromkeys(
+                [row.get("note_uid"), row["doc_id"], row.get("file_key"),
+                 row.get("slug")]
+            )
+            if x
+        ]
+        return row, [(row["doc_kind"], ident) for ident in idents]
+    return None, [(k, ref) for k in discuss_cli.OVERVIEW_DOC_KINDS]
+
+
+def _record_overview(store, context, ref):
+    """Register (when needed) and record the current body version of the
+    document `ref` names (DOC id, note_uid or path), through
+    document_model. Returns {docId, kind, versionSeq, sha256, created}
+    in that order. Caller holds the write transaction."""
+
+    def done(doc_id, kind, ver):
+        return {
+            "docId": doc_id,
+            "kind": kind,
+            "versionSeq": ver["versionSeq"],
+            "sha256": ver["sha256"],
+            "created": ver["created"],
+        }
+
+    row = store.doc_for_ref(ref)
+    if row is not None and row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
+        got = _model_document(context, "methodology", row["doc_id"], store=store)
+        if got:
+            doc, view = got
+            try:
+                result = doc.record_version(
+                    store, expected_sha256=doc.body_sha256()
+                )
+            finally:
+                view.close()
+            return done(result["docId"], row["doc_kind"], result)
+        raise ResearchError(
+            "ADDRESS_NOT_FOUND", "version not found", exit_code=3
+        )
+    _row, candidates = _overview_candidates(store, ref)
+    for doc_kind, ident in candidates:
+        got = _model_document(context, doc_kind, ident, store=store)
+        if got:
+            doc, view = got
+            try:
+                result = doc.record_version(
+                    store, expected_sha256=doc.body_sha256()
+                )
+            finally:
+                view.close()
+            real = store.get("discussion_docs", result["docId"])
+            return done(result["docId"], real["doc_kind"], result)
+    aa.resolve_doc_ref(store, ref)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+    raise ResearchError("ADDRESS_NOT_FOUND", f"no document: {ref}", exit_code=3)
+
+
+def _create_overview_annotation(store, context, ref, *, body, anchor,
+                                expected_sha256, kind, author_type,
+                                author_id, author_model):  # fmt: skip
+    """Publish one annotation on the current body of `ref`
+    (publish-on-save) through document_model. A stale
+    `expected_sha256` is a CONFLICT."""
+    row, candidates = _overview_candidates(store, ref)
+    if row is not None and row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
+        raise ResearchError(
+            "CONFLICT",
+            "`doc annotate` publishes only on Overview documents; "
+            "annotate a methodology document in its discussion",
+            exit_code=5,
+        )
+    for doc_kind, ident in candidates:
+        got = _model_document(context, doc_kind, ident, store=store)
+        if got:
+            doc, view = got
+            try:
+                ann = doc.create_annotation(
+                    store, body=body, anchor=dict(anchor),
+                    expected_sha256=expected_sha256, kind=kind,
+                    author_type=author_type, author_id=author_id,
+                    author_model=author_model,
+                    origin="agent" if author_type == "agent" else "ui",
+                )
+            finally:
+                view.close()
+            return dict(ann)
+    aa.resolve_doc_ref(store, ref)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+    raise ResearchError("ADDRESS_NOT_FOUND", f"no document: {ref}", exit_code=3)
+
+
 def _annotations_text(data):
     """Render the `--annotations` payload as readable text: the numbered
     document, then each annotation with its resolved line bounds."""
@@ -3115,7 +3340,7 @@ def _annotations_text(data):
     for item in data["annotations"]:
         source = item.get("anchor", {}).get("source", {})
         lines.append(
-            f"- {item.get('id')} [{item.get('status')}] "
+            f"- {item.get('address') or item.get('id')} [{item.get('status')}] "
             f"lines {source.get('lineStart')}-{source.get('lineEnd')}: "
             f"{item.get('body', '')}"
         )
@@ -3124,7 +3349,10 @@ def _annotations_text(data):
 
 @doc_app.command("show")
 def doc_show(
-    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    doc: str = typer.Argument(
+        ...,
+        help="The document: a DOC- id, a note_uid (PLAN-...), or a path.",
+    ),
     version: int | None = typer.Option(None, help="Version number (default: current)."),
     lines: str | None = typer.Option(None, help="Inclusive line slice a:b."),
     annotations: bool = typer.Option(
@@ -3147,7 +3375,11 @@ def doc_show(
     """A version of a document with 1-based line numbers (the same as
     `show DOC`). With --annotations: the document, its published
     annotations with parsed anchors and replies, carried-open items,
-    batches and citing records in one payload."""
+    batches and citing records in one payload (each annotation gains
+    `address`, `label`, `scope`, `localNo`, `legacyId`, in that order).
+    An Overview document (plan, evidence, result, analysis) may be named
+    by its DOC id, note_uid or path, registered or not; `doc show
+    <ref> --annotations` is the agent read path for its annotations."""
     from expnote.research import discussions
 
     def action(s, c):
@@ -3159,14 +3391,51 @@ def doc_show(
                 remediation="pass --annotations --all-versions, or drop "
                 "--all-versions",
             )
+        row = s.doc_for_ref(doc)
+        if row is not None:
+            canonical = row["doc_id"]
+            if annotations:
+                return discuss_cli._doc_annotations_payload(
+                    s, c, canonical, version=version, lines=lines,
+                    all_versions=all_versions,
+                )
+            if row.get("current_version_seq"):
+                return discussions.show_document(
+                    s, c, canonical, version=version, lines=lines
+                )
+            info = _unregistered_overview_body(
+                c, row.get("note_uid") or row.get("file_key") or doc, store=s
+            )
+            if info is None:
+                aa.resolve_doc_ref(s, doc)  # raises the coded error
+            sha = hashlib.sha256(info["body"].encode()).hexdigest()
+            return _numbered_show(
+                canonical, row.get("file_key"), None, sha, info["body"], lines
+            )
+        info = _unregistered_overview_body(c, doc, store=s)
+        if info is None:
+            aa.resolve_doc_ref(s, doc)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+        sha = hashlib.sha256(info["body"].encode()).hexdigest()
+        plain = _numbered_show(
+            None, info["file_key"], None, sha, info["body"], lines
+        )
         if annotations:
-            from expnote.research import methodology_views as mv
-
-            return mv.annotated_document(
-                s, c, doc, version=version, lines=lines,
-                all_versions=all_versions,
-            )  # fmt: skip
-        return discussions.show_document(s, c, doc, version=version, lines=lines)
+            if version is not None:
+                raise ResearchError(
+                    "ADDRESS_NOT_FOUND", "version not found", exit_code=3
+                )
+            return {
+                **plain,
+                "markdown": info["body"],
+                "topicId": None,
+                "versions": [],
+                "annotations": [],
+                "carriedOpen": [],
+                "pendingDrafts": [],
+                "batches": [],
+                "records": [],
+            }
+        return plain
 
     _read_cmd(
         "doc show", as_json, project, action,
@@ -3176,25 +3445,36 @@ def doc_show(
 
 @doc_app.command("versions")
 def doc_versions(
-    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    doc: str = typer.Argument(
+        ...,
+        help="The document: a DOC- id, a note_uid (PLAN-...) or a path.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
     """List a document's immutable versions and provenance (alias of
-    `methodology versions DOC`)."""
+    `methodology versions DOC`). An Overview document that is not
+    registered yet has no versions (`doc record` records the first)."""
     from expnote.research import discussions
 
-    _read_cmd(
-        "doc versions",
-        as_json,
-        project,
-        lambda s, c: {"items": discussions.versions(s, doc)},
-    )
+    def action(s, c):
+        row = s.doc_for_ref(doc)
+        if row is not None:
+            return {"items": discussions.versions(s, row["doc_id"])}
+        if _unregistered_overview_body(c, doc, store=s) is not None:
+            return {"items": []}
+        aa.resolve_doc_ref(s, doc)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+        return {"items": []}
+
+    _read_cmd("doc versions", as_json, project, action)
 
 
 @doc_app.command("diff")
 def doc_diff(
-    doc: str = typer.Argument(..., help="The document (DOC-...)."),
+    doc: str = typer.Argument(
+        ...,
+        help="The document: a DOC- id, a note_uid (PLAN-...) or a path.",
+    ),
     from_version: int | None = typer.Option(
         None,
         "--from",
@@ -3210,14 +3490,140 @@ def doc_diff(
     `methodology diff DOC`)."""
     from expnote.research import discussions
 
-    _read_cmd(
-        "doc diff",
-        as_json,
-        project,
-        lambda s, c: discussions.diff(
-            c.entry.id, s, doc, from_version, to_version
+    def action(s, c):
+        row = s.doc_for_ref(doc)
+        if row is not None:
+            return discussions.diff(
+                c.entry.id, s, row["doc_id"], from_version, to_version
+            )
+        if _unregistered_overview_body(c, doc, store=s) is not None:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND", "version not found", exit_code=3
+            )
+        aa.resolve_doc_ref(s, doc)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+        raise ResearchError(
+            "ADDRESS_NOT_FOUND", "version not found", exit_code=3
+        )
+
+    _read_cmd("doc diff", as_json, project, action)
+
+
+@doc_app.command("record")
+def doc_record(
+    doc: str = typer.Argument(
+        ...,
+        help="Overview document: a DOC- id, a note_uid (PLAN-...) or a path.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Write; default is a dry run (exit 4).",
+    ),
+):
+    """Register an Overview document (plan, evidence, result, analysis)
+    and record its current body as a version. A body that is already
+    recorded returns its version (`created: false`); nothing is recorded
+    twice. Refused on an adopted project."""
+
+    def act(s, c):
+        _refuse_overview_write(s, "overview-record-version")
+        return _record_overview(s, c, doc)
+
+    run_command(
+        "discuss doc record", as_json,
+        lambda: discuss_cli._write(
+            project, apply, act, audit="discuss doc record", projections=False
         ),
     )
+
+
+@doc_app.command("annotate")
+def doc_annotate(
+    doc: str = typer.Argument(
+        ...,
+        help="Overview document: a DOC- id, a note_uid (PLAN-...) or a path.",
+    ),
+    body_file: str = typer.Option(
+        ...,
+        "--body-file",
+        help="UTF-8 annotation body file, or - for stdin; text is "
+        "preserved verbatim.",
+    ),
+    anchor_json: str = typer.Option(
+        ...,
+        "--anchor-json",
+        help="Anchor as JSON object: exact, sectionPath, targetKind."
+    ),
+    expected_sha: str = typer.Option(
+        ...,
+        "--expected-sha",
+        help="SHA-256 of the body as read (the `sha256` of `doc show "
+        "--annotations --json`); a stale value is a CONFLICT (exit 5).",
+    ),
+    kind: str = typer.Option(
+        "comment",
+        "--kind",
+        help="Annotation kind: comment or agent_question.",
+    ),
+    as_: str = typer.Option(
+        "user", "--as", help="Author: user or agent."
+    ),
+    model: str | None = typer.Option(
+        None, "--model", help="Author model name (with --as agent)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Write; default is a dry run (exit 4).",
+    ),
+):
+    """Publish one annotation on an Overview document's current body
+    (publish-on-save: no draft, no batch). The annotation gets the next
+    doc-scoped local number (`DOC-0042/ANN-1`). Refused on an adopted
+    project."""
+
+    def run():
+        if kind not in ("comment", "agent_question"):
+            raise _usage("--kind is comment or agent_question")
+        if as_ not in ("user", "agent"):
+            raise _usage("--as is user or agent")
+        try:
+            anchor = json.loads(anchor_json)
+        except ValueError as error:
+            raise _usage(f"--anchor-json is JSON: {error}") from None
+        if not isinstance(anchor, dict):
+            raise _usage("--anchor-json is a JSON object")
+        body = discuss_cli._utf8(
+            discuss_cli._bytes(body_file), body_file
+        )
+        author_type = as_
+        author_id = "agent" if as_ == "agent" else "user"
+        author_model = model if as_ == "agent" else None
+
+        def act(s, c):
+            _refuse_overview_write(s, "overview-annotate")
+            ann = _create_overview_annotation(
+                s, c, doc, body=body, anchor=anchor,
+                expected_sha256=expected_sha, kind=kind,
+                author_type=author_type, author_id=author_id,
+                author_model=author_model,
+            )
+            data = {"annotation": ann}
+            if ann.get("doc_id"):
+                discuss_cli._with_address_fields(
+                    s, ann, aa.scope_for_doc(ann["doc_id"])
+                )
+            return data
+
+        return discuss_cli._write(
+            project, apply, act, audit="discuss doc annotate", projections=False
+        )
+
+    run_command("discuss doc annotate", as_json, run)
 
 
 @doc_app.command("export")

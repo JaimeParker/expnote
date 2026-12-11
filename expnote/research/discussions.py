@@ -9,7 +9,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from expnote.research import annotation_export
+from expnote.research import annotation_address, annotation_export
 from expnote.research.annotation_store import AnnotationStore, conflict
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
@@ -29,6 +29,11 @@ REMEDIATIONS = {
     f"the current state, then retry; see {GUIDE_REF}",
     "ADDRESS_NOT_FOUND": "check the id or path: `expnote discuss topic show "
     "--json`, `decision list --status all`, `rulings --all`, `round list`",
+    "AMBIGUOUS": "pass the DOC id or the full file path, or the full "
+    "annotation address such as DOC-0042/ANN-1, instead of the short form",
+    "ADDRESS_NEEDS_SCOPE": "write the full address, for example "
+    "DOC-0042/ANN-1 or topic:<topic>/ANN-3, or give the document/topic "
+    "context the short ANN-1 needs",
     "NOT_FOUND": "check the id with `expnote discuss rulings --all --json`",
     "USAGE_BAD_OPTION": "see `expnote discuss <command> --help` and the respond "
     f"file reference in {GUIDE_REF}",
@@ -149,6 +154,76 @@ REMEDIATIONS = {
     "user has to do; put the detail in a published document and link it",
 }
 REMEDIATION_FALLBACK = f"see `expnote discuss --help` and {GUIDE_REF}"
+
+# Document kinds: discussion docs belong to a topic; Overview docs are the
+# vault documents (plan/evidence/result/analysis) with a NULL topic. Every
+# topic projection filters on these, never on ``topic_id is None`` groups.
+DISCUSSION_DOC_KINDS = ("summary", "report", "note")
+OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
+
+
+def _row_get(row, key):
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return row.get(key) if isinstance(row, dict) else None
+
+
+def _is_discussion_doc(doc):
+    return (
+        doc is not None
+        and _row_get(doc, "doc_kind") in DISCUSSION_DOC_KINDS
+        and _row_get(doc, "topic_id") is not None
+    )
+
+
+def _is_overview_doc(doc):
+    return doc is not None and _row_get(doc, "doc_kind") in OVERVIEW_DOC_KINDS
+
+
+def annotation_address_fields(row, *, context_scope=None):
+    """The address fields appended to an annotation payload, in fixed order:
+    address, label, scope, localNo, legacyId. ``label`` is short inside its
+    own scope (``context_scope``) and the full address elsewhere."""
+    scope = annotation_address.scope_of(row)
+    local_no = _row_get(row, "local_no")
+    legacy = _row_get(row, "id")
+    if local_no is None:
+        return {
+            "address": legacy,
+            "label": legacy,
+            "scope": {"kind": scope.kind, "id": scope.id},
+            "localNo": None,
+            "legacyId": legacy,
+        }
+    return {
+        "address": annotation_address.render_address(
+            scope.kind, scope.id, int(local_no)
+        ),
+        "label": annotation_address.label_for(row, context_scope=context_scope),
+        "scope": {"kind": scope.kind, "id": scope.id},
+        "localNo": int(local_no),
+        "legacyId": legacy,
+    }
+
+
+def refuse_overview_doc(store, doc_or_id, action="this"):
+    """Refuse `action` on an Overview doc (CONFLICT). A doc row or a DOC id."""
+    doc = doc_or_id
+    if isinstance(doc_or_id, str):
+        doc = store.get("discussion_docs", doc_or_id)
+    if _is_overview_doc(doc):
+        raise ResearchError(
+            "CONFLICT",
+            f"{action} is refused for an Overview document "
+            f"({_row_get(doc, 'doc_id')}, {_row_get(doc, 'doc_kind')}); "
+            "Overview documents are annotated where they live, not through "
+            "discussions",
+            exit_code=5,
+            remediation="use `methodology doc show <ref> --annotations` on the "
+            "document, or work in the discussion topic",
+        )
+    return doc
 
 
 def with_remediation(error):
@@ -892,7 +967,14 @@ def seq_names(doc):
     return {f"{int(doc['seq']):02d}", str(int(doc["seq"]))}
 
 
-def annotation_index(text, store, *, strict=True):
+ANN_REF = re.compile(r"\[\[((?:[^\s/\]]+/)?ANN-\d+)\]\]")
+
+
+def annotation_index(text, store, *, strict=True, scope=None):
+    """``[[...]]`` references in `text`, resolved once through
+    annotation_address (an explicit address, a legacy id, or a bare local
+    number inside `scope`). Each entry keeps the internal `annotation_id`
+    and gains its canonical `address` (and `label` in `scope`)."""
     section = []
     mapping = []
     for line in text.splitlines():
@@ -900,14 +982,19 @@ def annotation_index(text, store, *, strict=True):
         if heading:
             level = len(heading[1])
             section = section[: level - 1] + [heading[2]]
-        for ident in re.findall(r"\[\[(ANN-\d+)\]\]", line):
+        for ident in ANN_REF.findall(line):
             try:
-                ann = store.get("annotations", ident)
+                ann = annotation_address.resolve_annotation(store, ident, scope=scope)
             except ResearchError:
                 if strict:
                     raise
                 mapping.append(
-                    {"annotation_id": ident, "section": list(section), "missing": True}
+                    {
+                        "annotation_id": ident,
+                        "section": list(section),
+                        "address": ident,
+                        "missing": True,
+                    }
                 )
                 continue
             if ann["visibility"] != "published":
@@ -918,7 +1005,15 @@ def annotation_index(text, store, *, strict=True):
                         exit_code=5,
                     )
                 continue
-            mapping.append({"annotation_id": ident, "section": list(section)})
+            fields = annotation_address_fields(ann, context_scope=scope)
+            mapping.append(
+                {
+                    "annotation_id": ann["id"],
+                    "section": list(section),
+                    "address": fields["address"],
+                    "label": fields["label"],
+                }
+            )
     return mapping
 
 
@@ -1012,7 +1107,10 @@ def publish(
         with AnnotationStore.open_for_preview(project) as store:
             store.get("discussion_topics", round_id)
             if kind == "summary":
-                annotation_index(raw.decode("utf-8"), store)
+                annotation_index(
+                    raw.decode("utf-8"), store,
+                    scope=annotation_address.scope_for_topic(round_id),
+                )
         return CommandResult(
             {"round": round_id, "kind": kind, "sha256": digest(raw), "dryRun": True},
             exit_code=4,
@@ -1047,7 +1145,10 @@ def publish(
                 ]
                 if summaries:
                     doc_id = summaries[0]["doc_id"]
-                index = annotation_index(raw.decode("utf-8"), store)
+                index = annotation_index(
+                    raw.decode("utf-8"), store,
+                    scope=annotation_address.scope_for_topic(round_id),
+                )
             else:
                 index = []
             provenance = dict(
@@ -1097,7 +1198,7 @@ def publish(
                     # Its own file would be this one: the document is not
                     # created over a file expnote did not write.
                     raise conflict("an untracked file is already at that path")
-                doc_id = f"DOC-{len(docs) + 1:04d}"
+                doc_id = store.allocate_doc_id()
                 sha = store_text(store, raw)
                 doc = store.create_doc(
                     doc_id,
@@ -1246,7 +1347,11 @@ def export_round(
     changes = []
     with AnnotationStore.open_for_preview(project) as store:
         store.get("discussion_topics", round_id)
-        docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == round_id]
+        docs = [
+            d
+            for d in store.rows("discussion_docs")
+            if d["topic_id"] == round_id and d["doc_kind"] in DISCUSSION_DOC_KINDS
+        ]
         payloads = {}
         for doc in docs:
             source = file_path(context.resolved, doc["file_key"])
@@ -1266,19 +1371,25 @@ def export_round(
                         if a["doc_id"] == doc["doc_id"]
                         and a["version_seq"] == version["version_seq"]
                     ]
-                    payloads[
-                        f"_annotations/{doc['doc_id']}_v{version['version_seq']}.md"
-                    ] = "".join(
-                        f"## {a['id']}\n\nAnchor: "
-                        f"{json.dumps(a['anchor'], ensure_ascii=False)}"
-                        f"\n\n{a['body']}\n\n"
-                        + "".join(
+                    doc_scope = annotation_address.scope_for_doc(doc["doc_id"])
+                    entries = []
+                    for a in anns:
+                        label = annotation_address.label_for(
+                            a, context_scope=doc_scope
+                        )
+                        replies = "".join(
                             f"### Reply {r['reply_id']} ({r['author_id']})\n\n"
                             f"{r['body']}\n\n"
                             for r in a["replies"]
                         )
-                        for a in anns
-                    ).encode()
+                        entries.append(
+                            f"## {label}\n\nAnchor: "
+                            f"{json.dumps(a['anchor'], ensure_ascii=False)}"
+                            f"\n\n{a['body']}\n\n{replies}"
+                        )
+                    payloads[
+                        f"_annotations/{doc['doc_id']}_v{version['version_seq']}.md"
+                    ] = "".join(entries).encode()
         if include_annotations:
             payloads["_expnote/FEEDBACK.md"] = feedback_markdown(store, round_id)
             payloads["_annotations/annotations.jsonl"] = annotation_export.export_bytes(
@@ -1382,7 +1493,7 @@ def with_external_edit_warnings(store, context, topic, data):
     """Add a warning per topic file changed outside expnote to command output."""
     warnings = data.setdefault("_warnings", [])
     for doc in sorted(store.rows("discussion_docs"), key=lambda d: d["doc_id"]):
-        if doc["topic_id"] != topic:
+        if doc["topic_id"] != topic or doc["doc_kind"] not in DISCUSSION_DOC_KINDS:
             continue
         state, detail = disk_state(context, doc)
         if state == "edited":
@@ -1548,11 +1659,20 @@ def health(context):
             text = texts.get(doc["current_sha256"])
             if text is not None:
                 try:
-                    annotation_index(text, store)
+                    annotation_index(
+                        text, store,
+                        scope=annotation_address.scope_for_doc(doc["doc_id"])
+                        if _is_overview_doc(doc)
+                        else None,
+                    )
                 except ResearchError as error:
                     findings.append(
                         ("DISCUSS_BROKEN_ANN_REF", doc["doc_id"], error.message)
                     )
+            if _is_overview_doc(doc):
+                # An Overview doc lives in the vault and changes there; a
+                # differing file is its normal state, not an external edit.
+                continue
             state, detail = disk_state(context, doc)
             if state == "unreadable":
                 findings.append(("DISCUSS_UNREADABLE", doc["doc_id"], detail))
@@ -1603,7 +1723,13 @@ def inbox(
                 if decisions and ann["decision_number"]
                 else None
             )
-            items.append({**ann, "decision": row})
+            items.append(
+                {
+                    **ann,
+                    "decision": row,
+                    **annotation_address_fields(ann),
+                }
+            )
     return items
 
 
@@ -1625,7 +1751,11 @@ def create_round(store, context, round_id, title):
 def round_details(store, context, round_id):
     row = store.get("discussion_topics", round_id)
     docs = sorted(
-        (d for d in store.rows("discussion_docs") if d["topic_id"] == round_id),
+        (
+            d
+            for d in store.rows("discussion_docs")
+            if d["topic_id"] == round_id and d["doc_kind"] in DISCUSSION_DOC_KINDS
+        ),
         key=seq_key,
     )
     annotations = inbox(store, context, "round", include_all=True, round_id=round_id)
@@ -2145,7 +2275,11 @@ def round_list(store, topic):
 
     flags = review_flags(store)
     delegated = delegated_flags(store)
-    docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == topic]
+    docs = [
+        d
+        for d in store.rows("discussion_docs")
+        if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
+    ]
     anns = {a["id"]: a for a in store.rows("annotations") if a["topic_id"] == topic}
     decisions = store.rows("user_decisions")
     out = []
@@ -2358,6 +2492,11 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
                     baseSha256=base_sha,
                     canonicalVersionSeq=doc["current_version_seq"],
                     superseded=is_superseded,
+                    docKind=doc["doc_kind"],
+                ),
+                **annotation_address_fields(
+                    ann,
+                    context_scope=annotation_address.scope_for_topic(topic),
                 ),
             }
         )
@@ -2442,22 +2581,14 @@ def relay_item(
     if kind not in ("comment", "approval"):
         raise ResearchError("USAGE_BAD_OPTION", "invalid relay kind", exit_code=2)
     row = open_round(store, topic)
-    number = (
-        max(
-            store.conn.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
-                "WHERE name='annotations'"
-            ).fetchone()[0],
-            store.conn.execute(
-                "SELECT COALESCE(MAX(number),0) FROM annotations"
-            ).fetchone()[0],
-        )
-        + 1
-    )
+    reserved = store.reserve_annotation("topic", topic)
     at = now_iso()
     ann = dict(
-        number=number,
-        id=f"ANN-{number:04d}",
+        number=reserved["number"],
+        id=reserved["id"],
+        scope_kind=reserved["scope_kind"],
+        scope_id=reserved["scope_id"],
+        local_no=reserved["local_no"],
         topic_id=topic,
         target=about or f"topic:{topic}",
         round_no=row["round_no"],
@@ -2482,6 +2613,7 @@ def relay_item(
     store.ack(reader, [ann["id"]])
     if adds is not None:
         queue_review(store, ann["id"], adds)
+    ann.update(annotation_address_fields(ann))
     return ann
 
 
@@ -2506,18 +2638,24 @@ def find_document(docs, ref, topic=None):
     if not isinstance(ref, str) or RULING_REF.fullmatch(ref) or MAP_REF.fullmatch(ref):
         return None, None
     name, _, section = ref.partition(" §")
-    doc = next(
-        (
-            d
-            for d in docs
-            if (topic is None or d["topic_id"] == topic)
-            and (
-                name in seq_names(d) | {d["doc_id"], d["file_key"]}
-                or d["file_key"].endswith("/" + name)
-            )
-        ),
-        None,
-    )
+
+    def matches(d):
+        # Overview docs (NULL topic, plan/evidence/result/analysis kinds)
+        # are never picked here, also with no topic given: a bare seq or a
+        # DOC id must name a discussion document.
+        if (
+            _row_get(d, "topic_id") is None
+            or _row_get(d, "doc_kind") not in DISCUSSION_DOC_KINDS
+        ):
+            return False
+        if topic is not None and d["topic_id"] != topic:
+            return False
+        names = {d["doc_id"], d["file_key"]}
+        if d.get("seq") is not None:
+            names |= seq_names(d)
+        return name in names or d["file_key"].endswith("/" + name)
+
+    doc = next((d for d in docs if matches(d)), None)
     return doc, section or None
 
 
@@ -2646,9 +2784,15 @@ GUIDE = "docs/guides/discussion-agent-guide.md"
 
 
 def _user_word_basis(store, topic, ident):
-    """A user-origin annotation that may serve as basis for a user-only effect."""
-    ann = store.get("annotations", ident)
-    if ann["topic_id"] != topic:
+    """A user-origin annotation that may serve as basis for a user-only effect.
+
+    `ident` may be a full address or a legacy id; a bare local number
+    resolves in the topic's scope. An Overview annotation (NULL topic) is
+    never a basis here: ``None != topic`` must not admit it when no topic
+    is given either."""
+    scope = annotation_address.scope_for_topic(topic) if topic else None
+    ann = annotation_address.resolve_annotation(store, ident, scope=scope)
+    if topic is None or ann["topic_id"] is None or ann["topic_id"] != topic:
         raise conflict("basis belongs to another topic")
     if ann["visibility"] != "published":
         raise ResearchError(
@@ -2855,8 +2999,10 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
     if payload.get("brief") is not None:
         brief = turn.brief_body(payload["brief"])
     for entry in payload.get("settle", []):
-        ann = store.get("annotations", entry["id"])
-        if ann["topic_id"] != topic:
+        ann = annotation_address.resolve_annotation(
+            store, entry["id"], scope=annotation_address.scope_for_topic(topic)
+        )
+        if ann["topic_id"] is None or ann["topic_id"] != topic:
             raise conflict("settle target belongs to another topic")
         if (
             entry.get("expected_rev") is not None
@@ -2922,8 +3068,10 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
         if not isinstance(ack, list):
             raise conflict("ack must be upto or a list of annotation IDs")
         for ann_id in ack:
-            ann = store.get("annotations", ann_id)
-            if ann["topic_id"] != topic:
+            ann = annotation_address.resolve_annotation(
+                store, ann_id, scope=annotation_address.scope_for_topic(topic)
+            )
+            if ann["topic_id"] is None or ann["topic_id"] != topic:
                 raise conflict("ack target belongs to another topic")
     round_options = payload.get("round", {})
     if not isinstance(round_options, dict) or set(round_options) - {
@@ -3000,7 +3148,11 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
 
     def basis_item(value):
         match = re.fullmatch(r"relayed\[(\d+)\]", value or "")
-        return relayed[int(match[1])] if match else store.get("annotations", value)
+        if match:
+            return relayed[int(match[1])]
+        return annotation_address.resolve_annotation(
+            store, value, scope=annotation_address.scope_for_topic(topic)
+        )
 
     def word_basis(basis_ref):
         """The user's words a ruling or a term rests on: {id, quote, source}."""
@@ -3072,9 +3224,12 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
                 round_no=current["round_no"],
             )["id"]
         )
+    settled_ids = []
     for entry in payload.get("settle", []):
         basis = basis_item(entry["basis"])
-        ann = store.get("annotations", entry["id"])
+        ann = annotation_address.resolve_annotation(
+            store, entry["id"], scope=annotation_address.scope_for_topic(topic)
+        )
         store.status(
             ann["id"],
             expected_version=ann["version"],
@@ -3082,6 +3237,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
             status_by="agent",
             basis=basis["id"],
         )
+        settled_ids.append(ann["id"])
     added_decisions = []
     added_views = []
     for entry in payload.get("decisions", []):
@@ -3223,7 +3379,14 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
             records.ack_answers_upto(store, reader, topic, cursor_val)
             glossary.ack_upto(store, reader, topic, cursor_val)
         else:
-            store.ack(reader, ack, upto_rev=cursor_val)
+            ack_ids = [
+                annotation_address.resolve_annotation(
+                    store, ann_id,
+                    scope=annotation_address.scope_for_topic(topic),
+                )["id"]
+                for ann_id in ack
+            ]
+            store.ack(reader, ack_ids, upto_rev=cursor_val)
     methodology_written = rm.apply(store, context, topic, payload, agent)
     closed = None
     closed_on_words = False
@@ -3262,7 +3425,7 @@ def _respond_apply(store, context, topic, reader, payload, decisions, agent=None
             "relayed": [r["id"] for r in relayed],
             "replies": replies,
             "questions": questions,
-            "settled": [e["id"] for e in payload.get("settle", [])],
+            "settled": settled_ids,
             "decisions": added_decisions,
             "rulings": new_rulings,
             "glossary": [{"id": t["id"], "status": t["status"]} for t in terms],
@@ -3370,7 +3533,9 @@ def publish_paths(
         / store.get("discussion_topics", topic)["folder_rel"]
     ).resolve()
     existing_docs = [
-        d for d in store.rows("discussion_docs") if d["topic_id"] == topic
+        d
+        for d in store.rows("discussion_docs")
+        if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     ]
     taken_seqs = {seq_key(d) for d in existing_docs}
     round_summary = next(
@@ -3572,7 +3737,7 @@ def publish_paths(
             )
         else:
             doc = dict(
-                doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
+                doc_id=store.allocate_doc_id(),
                 topic_id=topic,
                 doc_kind=item["kind"],
                 slug=meta["slug"],
@@ -3609,7 +3774,7 @@ def publish_paths(
     }
 
 
-DOC_KINDS = ("summary", "report", "note")
+DOC_KINDS = DISCUSSION_DOC_KINDS
 
 
 def doc_new(
@@ -3634,7 +3799,7 @@ def doc_new(
     seq = (
         max(
             (int(d["seq"] or 0) for d in store.rows("discussion_docs")
-             if d["topic_id"] == topic),
+             if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS),
             default=0,
         )
         + 1
@@ -3846,6 +4011,10 @@ def plan_doc_export(store, context, doc_id, *, version=None, dest=None, force=Fa
     from pathlib import Path
 
     doc = store.get("discussion_docs", doc_id)
+    # An Overview doc is the vault file itself: writing its recorded text
+    # back over it (also to its own path, through a symlink, or forced)
+    # would clobber the user's note. Refused before any destination check.
+    refuse_overview_doc(store, doc, "doc export")
     seq = version or doc["current_version_seq"]
     selected = next(
         (v for v in versions(store, doc_id) if v["version_seq"] == seq), None
@@ -4190,7 +4359,10 @@ def find(store, context, topic, terms, include_versions=False):
             },
         )
     for doc in store.rows("discussion_docs"):
-        if doc["topic_id"] != topic:
+        if (
+            doc["topic_id"] != topic
+            or doc["doc_kind"] not in DISCUSSION_DOC_KINDS
+        ):
             continue
         versions = [
             v
@@ -4274,6 +4446,9 @@ def find(store, context, topic, terms, include_versions=False):
                     "topic": topic,
                     "annId": ann["id"],
                 }
+            ),
+            **annotation_address_fields(
+                ann, context_scope=annotation_address.scope_for_topic(topic)
             ),
         )
         add("feedback", ann["body"], status=ann["status"], **location)
@@ -4418,7 +4593,11 @@ def plan_import(store, context, source, topic, title=None, mapping=None):
             f"{source.name} --apply (topic folders sit directly under "
             f"{discuss_root})",
         )
-    existing = [d for d in store.rows("discussion_docs") if d["topic_id"] == topic]
+    existing = [
+        d
+        for d in store.rows("discussion_docs")
+        if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
+    ]
     used = {seq_key(d) for d in existing}
     documents = []
     for path in files:
@@ -4710,7 +4889,7 @@ def apply_import(store, context, plan, created):
             )
         author = entry["author"]
         doc = dict(
-            doc_id=f"DOC-{len(store.rows('discussion_docs')) + 1:04d}",
+            doc_id=store.allocate_doc_id(),
             topic_id=topic,
             doc_kind=entry["kind"],
             slug=author["slug"],
@@ -4738,15 +4917,16 @@ def apply_import(store, context, plan, created):
         )
         store.event("doc", doc["doc_id"], "import", None, doc)
         for passage in entry["passages"]:
-            number = (
-                max((a["number"] for a in store.rows("annotations")), default=0) + 1
-            )
+            reserved = store.reserve_annotation("doc", doc["doc_id"])
             anchor = passage["anchor"]
             anchor["source"].update(path=doc["file_key"], versionSeq=1, sha256=sha)
             at = now_iso()
             ann = dict(
-                number=number,
-                id=f"ANN-{number:04d}",
+                number=reserved["number"],
+                id=reserved["id"],
+                scope_kind=reserved["scope_kind"],
+                scope_id=reserved["scope_id"],
+                local_no=reserved["local_no"],
                 topic_id=topic,
                 doc_id=doc["doc_id"],
                 version_seq=1,
@@ -4855,9 +5035,11 @@ def feedback_markdown(store, topic_id, *, level=1) -> bytes:
             if ann.get("handled_at")
             else ""
         )
+        fields = annotation_address_fields(ann)
         parts.append(
-            f"{mark}# {ann['id']}\n\nOrigin: {ann['origin']}{attribution}; "
-            f"author_type: {ann['author_type']}; status: {ann['status']}{handled}\n\n"
+            f"{mark}# {fields['address']}\n\nOrigin: {ann['origin']}{attribution}; "
+            f"author_type: {ann['author_type']}; status: {ann['status']}{handled}\n"
+            f"Address: {fields['address']} · id: {ann['id']}\n\n"
         )
         parts.append(ann["body"] + "\n\n")
         if line_start != "" or line_end != "":
@@ -5954,6 +6136,10 @@ def apply_discussions_root(context, store, plan):
             shutil.move(move["source"], move["destination"])
             done.append(move)
         for doc in store.rows("discussion_docs"):
+            if _is_overview_doc(doc):
+                # Overview docs keep their vault paths; a discussions root
+                # move never re-keys them.
+                continue
             old_path = file_path(context.resolved, doc["file_key"])
             new_path = None
             for move in plan["moves"]:

@@ -360,6 +360,10 @@ def _topic_files(store, context) -> dict[str, bytes]:
     """Every topic file: the current version, all versions, the annotations."""
     files: dict[str, bytes] = {}
     for doc in _documents(store):
+        if doc["topic_id"] is None:
+            # Overview docs (plan/evidence/result/analysis) are not topic
+            # files; they ride in archive.jsonl / records.jsonl.
+            continue
         topic = _safe_name(doc["topic_id"], "a topic id")
         files[f"{TOPICS_DIR}/{topic}/{_doc_name(doc)}"] = _doc_bytes(
             store, context, doc["current_sha256"], doc["doc_id"]
@@ -1640,7 +1644,7 @@ def _legacy_rows(files: dict[str, bytes]) -> dict[str, list[dict]]:
 # ---- restoring -----------------------------------------------------------------------
 
 
-SEEDED_TABLES = frozenset(V13_SEEDED_TABLES)
+SEEDED_TABLES = frozenset((*V13_SEEDED_TABLES, "counters"))
 
 
 def _held(store, *, own_migration=False) -> list[str]:

@@ -24,7 +24,6 @@ from expnote.research.methodology_views import (
     agreement_item,
     decision_card,
     decision_shown,
-    document_records,
     question_card,
     queue_counts,
     queue_items,
@@ -40,7 +39,6 @@ from expnote.research.render import (
     locate_anchor_in_html,
     render_discussion,
     section_headings,
-    translate_legacy_anchors,
 )
 from expnote.research.writeback import WriteContext
 
@@ -115,6 +113,36 @@ def annotation_payloads(store, rows):
     """`annotation` for many rows with their replies loaded in one query."""
     grouped = replies_by_annotation(store, [row["id"] for row in rows])
     return [annotation(store, row, grouped.get(row["id"], [])) for row in rows]
+
+
+# The Overview document write actions (`overview-annotate`,
+# `overview-record-version`, documents router) are refused on adopted
+# projects by methodology_adopt.RETIRED_ENDPOINTS alone -- the single
+# source the mutate pipeline consults (F5).
+
+
+def _overview_doc_kinds():
+    from expnote.research.document_model import OVERVIEW_DOC_KINDS
+
+    return OVERVIEW_DOC_KINDS
+
+
+def _is_overview_annotation(store, ann):
+    """True for an annotation whose document is an Overview doc (its topic
+    is NULL); topic-scoped rows are never Overview rows."""
+    if ann.get("topic_id") is None:
+        return True
+    if ann.get("doc_id"):
+        try:
+            doc = store.get("discussion_docs", ann["doc_id"])
+        except ResearchError:
+            return False
+        return doc.get("doc_kind") in _overview_doc_kinds()
+    return False
+
+
+def _refuse_overview_batch(doc):
+    discussions.refuse_overview_doc(None, doc, action="review batches")
 
 
 def pending_relays(store):
@@ -2610,349 +2638,25 @@ def methodology_router(service):
     return router
 
 
-def router_for(service):
-    from expnote.research.web_routes import _bad_value, _expected_version, _guarded, _ok
+def _overview_view(project_id, context):
+    """A view for an Overview write: reuse the index as-is, building it
+    only when it does not exist yet."""
+    from expnote.research.view import open_view
 
-    router = APIRouter(prefix="/api/research/projects/{project_id}/discussions")
+    try:
+        return open_view(project_id, context=context, refresh=False)
+    except ResearchError as error:
+        if error.code != "INDEX_MISSING":
+            raise
+        return open_view(project_id, context=context, refresh=True)
 
-    @router.get("")
-    @_guarded("discussions")
-    def rounds(project_id: str):
-        context = open_project(project_id)
-        with _preview_store(project_id) as store:
-            return _ok(
-                "discussions",
-                {
-                    "rounds": [
-                        round_summary_payload(store, context, r["topic_id"])
-                        for r in store.rows("discussion_topics")
-                    ]
-                },
-            )
 
-    @router.get("/topics/{round_id}")
-    @router.get("/rounds/{round_id}")
-    @_guarded("discussions round")
-    def round_detail(project_id: str, round_id: str):
-        context = open_project(project_id)
-        with _preview_store(project_id) as store:
-            row = round_payload(store, context, round_id)
-            # The published batches of the topic's documents and their state.
-            row["batches"] = batch_views(store, [d["doc_id"] for d in row["docs"]])
-            versions_by_doc = discussions.versions_map(
-                store, [d["doc_id"] for d in row["docs"]]
-            )
-            for doc in row["docs"]:
-                vers = versions_by_doc[doc["doc_id"]]
-                doc["provenance"] = next(
-                    (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
-                    vers[-1],
-                )
-            with service.view(project_id, context=context) as view:
-                TopicMarkup(view).topic(row)
-            return _ok("discussions round", row)
-
-    @router.get("/topics/{topic_id}/map")
-    @_guarded("discussion map")
-    def map_detail(project_id: str, topic_id: str, since_round: int | None = None):
-        context = open_project(project_id)
-        with _preview_store(project_id) as store:
-            row = discussions.map_read(
-                store, context, topic_id, since_round=since_round
-            )
-            with service.view(project_id, context=context) as view:
-                TopicMarkup(view).map(row)
-            return _ok("discussion map", row)
-
-    @router.get("/topics/{topic_id}/diagrams")
-    @_guarded("discussion diagrams")
-    def topic_diagrams(project_id: str, topic_id: str):
-        with _preview_store(project_id) as store:
-            return _ok(
-                "discussion diagrams",
-                {"diagrams": discussions.diagram_list(store, topic_id)},
-            )
-
-    @router.post("/topics/{topic_id}/map/{node_id}/comment")
-    async def map_comment(
-        project_id: str, topic_id: str, node_id: str, request: Request
-    ):
-        from expnote.research.errors import ResearchError
-
-        try:
-            return await mutate(request, project_id, "map-comment", (topic_id, node_id))
-        except ResearchError as error:
-            return _fail("discussion map comment", error)
-
-    @router.post("/topics/{topic_id}/decisions/{decision_id}/answer")
-    async def decision_answer(
-        project_id: str, topic_id: str, decision_id: str, request: Request
-    ):
-        from expnote.research.errors import ResearchError
-
-        try:
-            return await mutate(
-                request, project_id, "decision-answer", (topic_id, decision_id)
-            )
-        except ResearchError as error:
-            return _fail("discussion decision answer", error)
-
-    @router.post("/topics/{topic_id}/decisions/{decision_id}/ask-back")
-    async def decision_ask_back(
-        project_id: str, topic_id: str, decision_id: str, request: Request
-    ):
-        from expnote.research.errors import ResearchError
-
-        try:
-            return await mutate(
-                request, project_id, "ask-back", (topic_id, decision_id)
-            )
-        except ResearchError as error:
-            return _fail("discussion decision ask-back", error)
-
-    @router.post("/topics/{topic_id}/rounds/{round_no}/promote")
-    async def promote(project_id: str, topic_id: str, round_no: str, request: Request):
-        from expnote.research.errors import ResearchError
-
-        try:
-            return await mutate(request, project_id, "promote", (topic_id, round_no))
-        except ResearchError as error:
-            return _fail("discussion promote", error)
-
-    @router.post("/topics/{topic_id}/map/{node_id}/rule")
-    async def map_rule(project_id: str, topic_id: str, node_id: str, request: Request):
-        from expnote.research.errors import ResearchError
-
-        try:
-            return await mutate(request, project_id, "map-rule", (topic_id, node_id))
-        except ResearchError as error:
-            return _fail("discussion map rule", error)
-
-    @router.get("/topics/{topic_id}/find")
-    @_guarded("discussion find")
-    def find(project_id: str, topic_id: str, q: str = "", versions: int = 0):
-        if versions not in (0, 1):
-            raise _bad_value("versions must be 0 or 1")
-        with _preview_store(project_id) as store:
-            store.get("discussion_topics", topic_id)
-            hits = discussions.find(
-                store, open_project(project_id), topic_id, q, bool(versions)
-            )
-            if hits:
-                with service.view(project_id) as view:
-                    markup = TopicMarkup(view)
-                    for hit in hits:
-                        markup.fields(hit, markup.block, "excerpt")
-            return _ok("discussion find", {"hits": hits})
-
-    @router.get("/docs/{doc_id}")
-    @_guarded("discussion document")
-    def document(
-        project_id: str,
-        doc_id: str,
-        version: int | None = None,
-        section: str | None = None,
-    ):
-        # Read-only preview (`_preview_store`): a legacy-schema store is
-        # migrated in memory, so the payload is the migrated one without
-        # this GET writing anything, and the project context opened here is
-        # reused for the records and the view below.
-        context = open_project(project_id)
-        with _preview_store(project_id) as store:
-            doc = store.get("discussion_docs", doc_id)
-            history = discussions.versions(store, doc_id)
-            seq = version or doc["current_version_seq"]
-            selected = next((v for v in history if v["version_seq"] == seq), None)
-            if selected is None:
-                from expnote.research.web_routes import _not_found
-
-                raise _not_found("document version not found")
-            text = discussions.doc_text(store, selected["sha256"], project_id)
-            # The annotations of the version shown; an archived one is marked
-            # (`archived`), shown in place and read-only.
-            archive = ArchiveIndex(store)
-            all_annotations = store.rows("annotations")
-            ann_rows = [
-                a
-                for a in all_annotations
-                if a["doc_id"] == doc_id and a["version_seq"] == seq
-            ]
-            previous = next((v for v in history if v["version_seq"] == seq - 1), None)
-            topic_docs = {
-                d["doc_id"]: d
-                for d in store.rows("discussion_docs")
-                if d["topic_id"] == doc["topic_id"]
-            }
-            carried_rows = []
-            for a in all_annotations:
-                if (
-                    a["visibility"] != "published"
-                    or a["status"] not in ("open", "needs_research")
-                    or a.get("confirmation") == "corrected"
-                    or a["doc_id"] not in topic_docs
-                ):
-                    continue
-                own = a["doc_id"] == doc_id
-                if own:
-                    include = a["version_seq"] < seq or (
-                        a["origin"] == "external_edit"
-                        and a["version_seq"] != seq
-                        and seq == doc["current_version_seq"]
-                    )
-                else:
-                    include = topic_docs[a["doc_id"]]["created_at"] < doc["created_at"]
-                if include:
-                    carried_rows.append((a, own))
-            grouped_replies = replies_by_annotation(
-                store,
-                [a["id"] for a in ann_rows] + [a["id"] for a, _own in carried_rows],
-            )
-            anns = [
-                dict(
-                    annotation(store, a, grouped_replies.get(a["id"], [])),
-                    archived=a["id"] in archive.ids,
-                )
-                for a in ann_rows
-            ]
-            carried = [
-                dict(
-                    annotation(store, a, grouped_replies.get(a["id"], [])),
-                    versionSeq=a["version_seq"],
-                    docId=a["doc_id"],
-                    fromThisDocument=own,
-                )
-                for a, own in carried_rows
-            ]
-            banner = (
-                None
-                if previous is None
-                else {
-                    "versionSeq": seq - 1,
-                    "sha256": previous["sha256"],
-                    "annotationCount": previous["annotation_count"],
-                    "openCount": sum(a["fromThisDocument"] for a in carried),
-                }
-            )
-            batches = [
-                b
-                for b in store.rows("review_batches")
-                if b["doc_id"] == doc_id
-                and b["version_seq"] == seq
-                and b["status"] == "draft"
-            ]
-            published_batches = batch_views(store, [doc_id], seq)
-            records = document_records(store, context, doc_id, seq, text)
-            with service.view(project_id, context=context) as view:
-                rendered = render_discussion(text, view, store)
-                # Section positions are read from the render just made:
-                # `?section=` and the linked decisions below it cost no
-                # extra Markdown render of `text`.
-                linked = [
-                    archive.mark(d, d["id"])
-                    for d in linked_decisions(store, doc_id, text, html=rendered)
-                ]
-                where = None
-                if section:
-                    # `?section=` names a heading (a bare title or number) or an
-                    # anchor as a source gives it ('§...' or a quoted phrase).
-                    anchor = (
-                        section
-                        if section.startswith(("\u00a7", '"'))
-                        else "\u00a7" + section
-                    )
-                    where = {
-                        "anchor": section,
-                        **locate_anchor_in_html(rendered, anchor),
-                    }
-                def _is_legacy_text_anchor(ann):
-                    anchor = ann.get("anchor") or {}
-                    if not isinstance(anchor, dict):
-                        return False
-                    try:
-                        layout = int(anchor.get("anchorLayout", 1))
-                    except (TypeError, ValueError):
-                        layout = 1
-                    if layout >= 2:
-                        return False
-                    return bool(anchor.get("exact")) or isinstance(
-                        anchor.get("startOffset", anchor.get("start")), (int, float)
-                    )
-
-                if any(_is_legacy_text_anchor(a) for a in anns):
-                    legacy_rendered = render_discussion(
-                        text, view, store, normalize_lists=False
-                    )
-                    if legacy_rendered != rendered:
-                        mapped = translate_legacy_anchors(
-                            legacy_rendered,
-                            rendered,
-                            [(a.get("anchor") or {}) for a in anns],
-                        )
-                        for ann, resolved in zip(anns, mapped, strict=True):
-                            if resolved is not None:
-                                ann["resolvedAnchor"] = resolved
-                markup = TopicMarkup(view)
-                for item in anns + carried:
-                    markup.annotation(item)
-                for item in linked:
-                    markup.decision(item)
-                for item in [doc, *topic_docs.values()]:
-                    markup.fields(item, markup.label, "title")
-            return _ok(
-                "discussion document",
-                {
-                    **doc,
-                    "round_id": doc["topic_id"],
-                    "html": rendered,
-                    "anchorLayout": 2,
-                    "project_id": project_id,
-                    "topic_docs": list(topic_docs.values()),
-                    "versionSeq": seq,
-                    "sha256": selected["sha256"],
-                    "provenance": selected,
-                    "versions": history,
-                    "previousVersionBanner": banner,
-                    "annotationIndex": discussions.annotation_index(
-                        text, store, strict=False
-                    ),
-                    "annotations": anns,
-                    "activeDraftBatch": batches[0] if batches else None,
-                    # The options of the publish dialog, in order, and the
-                    # published batches of this version with their state.
-                    "batchActions": dialog_actions(store),
-                    "batches": published_batches,
-                    "carriedOpen": carried,
-                    # Decisions whose link names this document: shown and
-                    # answered at the section the link names.
-                    "decisions": linked,
-                    # Methodology Decisions and Questions that cite this
-                    # document, each with the heading it is placed at.
-                    "records": records,
-                    # Where `?section=` points in the shown version, or None.
-                    "sectionTarget": where,
-                },
-            )
-
-    @router.get("/docs/{doc_id}/diff")
-    @_guarded("discussion diff")
-    def diff(project_id: str, doc_id: str, request: Request):
-        with _preview_store(project_id) as store:
-            try:
-                a, b = (
-                    int(request.query_params[k]) if k in request.query_params else None
-                    for k in ("from", "to")
-                )
-            except ValueError:
-                raise _bad_value("versions must be integers") from None
-            result = discussions.diff(project_id, store, doc_id, a, b)
-            return _ok(
-                "discussion diff",
-                {
-                    **result,
-                    "split": result["hunks"],
-                    "versions": discussions.versions(store, doc_id),
-                },
-            )
+def _make_mutate(service):
+    """The single discussion write pipeline: authorize_write -> adoption
+    refusal -> body parse -> `_write` (audit) -> invalidate. Both the
+    discussions router and the Overview documents router register their
+    write routes through the mutate it returns."""
+    from expnote.research.web_routes import _bad_value, _expected_version, _ok
 
     async def mutate(request, project_id, action, ident):
         service.authorize_write(request)
@@ -2985,12 +2689,9 @@ def router_for(service):
                     text = body.get("body")
                     if not isinstance(text, str) or not text.strip():
                         raise _bad_value("nonempty body required")
-                    n = store.conn.execute(
-                        "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
-                    ).fetchone()[0]
+                    reserved = store.reserve_annotation("topic", topic)
                     row = dict(
-                        number=n,
-                        id=f"ANN-{n:04d}",
+                        **reserved,
                         topic_id=topic,
                         target=f"map:{node_id}",
                         round_no=current["round_no"],
@@ -3106,6 +2807,38 @@ def router_for(service):
                     ],
                 )
                 return {"decision": row}
+            if action in {"overview-annotate", "overview-record-version"}:
+                from expnote.research.annotation_address import scope_for_doc
+                from expnote.research.document_model import (
+                    load_document,
+                    serialize_annotation,
+                )
+
+                kind, doc_ident = ident
+                expected_sha = body.get("expectedSha256")
+                if not isinstance(expected_sha, str) or not expected_sha:
+                    raise _bad_value("expectedSha256 is required")
+                with _overview_view(project_id, context) as view:
+                    doc = load_document(view, kind, doc_ident, store=store)
+                    if action == "overview-record-version":
+                        return doc.record_version(
+                            store, expected_sha256=expected_sha
+                        )
+                    created = doc.create_annotation(
+                        store,
+                        body=body.get("body"),
+                        anchor=body.get("anchor"),
+                        expected_sha256=expected_sha,
+                        kind=body.get("kind") or "comment",
+                    )
+                return {
+                    "annotation": serialize_annotation(
+                        store,
+                        created,
+                        context_scope=scope_for_doc(created["doc_id"]),
+                    ),
+                    "docId": created["doc_id"],
+                }
             if action == "round-close":
                 return page_round_close(store, ident, body)
             if action == "promote":
@@ -3330,13 +3063,10 @@ def router_for(service):
                         if not matches:
                             raise _bad_value("invalid topic/round target")
                         round_no = matches[0]["round_no"]
-                    n = store.conn.execute(
-                        "SELECT COALESCE(MAX(number),0)+1 FROM annotations"
-                    ).fetchone()[0]
+                    reserved = store.reserve_annotation("topic", topic)
                     at = now_iso()
                     row = dict(
-                        number=n,
-                        id=f"ANN-{n:04d}",
+                        **reserved,
                         topic_id=topic,
                         target=target,
                         round_no=round_no,
@@ -3427,6 +3157,7 @@ def router_for(service):
                 )
             if action == "drafts":
                 doc = store.get("discussion_docs", ident)
+                _refuse_overview_batch(doc)
                 selected = store._doc(
                     ident, body.get("expectedSha256"), allow_historical=True
                 )
@@ -3483,6 +3214,7 @@ def router_for(service):
                     )
                 batch = store.get("review_batches", ident)
                 doc = store.get("discussion_docs", batch["doc_id"])
+                _refuse_overview_batch(doc)
                 text = discussions.doc_text(
                     store, batch["version_sha256"], project_id
                 )
@@ -3525,6 +3257,14 @@ def router_for(service):
                     approved_by="user",
                 )
             ann = store.get("annotations", ident)
+            if action == "decide" and _is_overview_annotation(store, ann):
+                if ann.get("doc_id"):
+                    discussions.refuse_overview_doc(
+                        store, ann["doc_id"], action="decide"
+                    )
+                raise conflict(
+                    "decide is not available for Overview annotations"
+                )
             expected = _expected_version(body)
             if (
                 action in {"reply", "status", "decide"}
@@ -3645,7 +3385,13 @@ def router_for(service):
         use_two_store = action in {"decide", "map-rule", "confirmations", "confirm-all"}
         try:
             result = _write(
-                project_id, True, change, actor="gui", two_store=use_two_store
+                project_id,
+                True,
+                change,
+                actor="gui",
+                two_store=use_two_store,
+                projections=action
+                not in {"overview-annotate", "overview-record-version"},
             )
         except sqlite3.IntegrityError as error:
             discussions.translate_integrity(error)
@@ -3690,6 +3436,191 @@ def router_for(service):
                         )
         service.invalidate(project_id)
         return _ok("discussion " + action, result.data, warnings=result.warnings)
+
+    return mutate
+
+
+def router_for(service):
+    from expnote.research.web_routes import _bad_value, _guarded, _ok
+
+    router = APIRouter(prefix="/api/research/projects/{project_id}/discussions")
+
+    @router.get("")
+    @_guarded("discussions")
+    def rounds(project_id: str):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            return _ok(
+                "discussions",
+                {
+                    "rounds": [
+                        round_summary_payload(store, context, r["topic_id"])
+                        for r in store.rows("discussion_topics")
+                    ]
+                },
+            )
+
+    @router.get("/topics/{round_id}")
+    @router.get("/rounds/{round_id}")
+    @_guarded("discussions round")
+    def round_detail(project_id: str, round_id: str):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            row = round_payload(store, context, round_id)
+            # The published batches of the topic's documents and their state.
+            row["batches"] = batch_views(store, [d["doc_id"] for d in row["docs"]])
+            versions_by_doc = discussions.versions_map(
+                store, [d["doc_id"] for d in row["docs"]]
+            )
+            for doc in row["docs"]:
+                vers = versions_by_doc[doc["doc_id"]]
+                doc["provenance"] = next(
+                    (v for v in vers if v["version_seq"] == doc["current_version_seq"]),
+                    vers[-1],
+                )
+            with service.view(project_id, context=context) as view:
+                TopicMarkup(view).topic(row)
+            return _ok("discussions round", row)
+
+    @router.get("/topics/{topic_id}/map")
+    @_guarded("discussion map")
+    def map_detail(project_id: str, topic_id: str, since_round: int | None = None):
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            row = discussions.map_read(
+                store, context, topic_id, since_round=since_round
+            )
+            with service.view(project_id, context=context) as view:
+                TopicMarkup(view).map(row)
+            return _ok("discussion map", row)
+
+    @router.get("/topics/{topic_id}/diagrams")
+    @_guarded("discussion diagrams")
+    def topic_diagrams(project_id: str, topic_id: str):
+        with _preview_store(project_id) as store:
+            return _ok(
+                "discussion diagrams",
+                {"diagrams": discussions.diagram_list(store, topic_id)},
+            )
+
+    @router.post("/topics/{topic_id}/map/{node_id}/comment")
+    async def map_comment(
+        project_id: str, topic_id: str, node_id: str, request: Request
+    ):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(request, project_id, "map-comment", (topic_id, node_id))
+        except ResearchError as error:
+            return _fail("discussion map comment", error)
+
+    @router.post("/topics/{topic_id}/decisions/{decision_id}/answer")
+    async def decision_answer(
+        project_id: str, topic_id: str, decision_id: str, request: Request
+    ):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(
+                request, project_id, "decision-answer", (topic_id, decision_id)
+            )
+        except ResearchError as error:
+            return _fail("discussion decision answer", error)
+
+    @router.post("/topics/{topic_id}/decisions/{decision_id}/ask-back")
+    async def decision_ask_back(
+        project_id: str, topic_id: str, decision_id: str, request: Request
+    ):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(
+                request, project_id, "ask-back", (topic_id, decision_id)
+            )
+        except ResearchError as error:
+            return _fail("discussion decision ask-back", error)
+
+    @router.post("/topics/{topic_id}/rounds/{round_no}/promote")
+    async def promote(project_id: str, topic_id: str, round_no: str, request: Request):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(request, project_id, "promote", (topic_id, round_no))
+        except ResearchError as error:
+            return _fail("discussion promote", error)
+
+    @router.post("/topics/{topic_id}/map/{node_id}/rule")
+    async def map_rule(project_id: str, topic_id: str, node_id: str, request: Request):
+        from expnote.research.errors import ResearchError
+
+        try:
+            return await mutate(request, project_id, "map-rule", (topic_id, node_id))
+        except ResearchError as error:
+            return _fail("discussion map rule", error)
+
+    @router.get("/topics/{topic_id}/find")
+    @_guarded("discussion find")
+    def find(project_id: str, topic_id: str, q: str = "", versions: int = 0):
+        if versions not in (0, 1):
+            raise _bad_value("versions must be 0 or 1")
+        with _preview_store(project_id) as store:
+            store.get("discussion_topics", topic_id)
+            hits = discussions.find(
+                store, open_project(project_id), topic_id, q, bool(versions)
+            )
+            if hits:
+                with service.view(project_id) as view:
+                    markup = TopicMarkup(view)
+                    for hit in hits:
+                        markup.fields(hit, markup.block, "excerpt")
+            return _ok("discussion find", {"hits": hits})
+
+    @router.get("/docs/{doc_id}")
+    @_guarded("discussion document")
+    def document(
+        project_id: str,
+        doc_id: str,
+        version: int | None = None,
+        section: str | None = None,
+    ):
+        # Read-only preview (`_preview_store`): a legacy-schema store is
+        # migrated in memory, so the payload is the migrated one without
+        # this GET writing anything. The payload (versions, annotations,
+        # carried-open, markup, legacy anchors, sectionTarget, cards) is
+        # MethodologyDoc's; see document_model.
+        from expnote.research.document_model import load_document
+
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            with service.view(project_id, context=context) as view:
+                doc = load_document(view, "methodology", doc_id, store=store)
+                return _ok(
+                    "discussion document",
+                    doc.document_payload(store, version=version, section=section),
+                )
+
+    @router.get("/docs/{doc_id}/diff")
+    @_guarded("discussion diff")
+    def diff(project_id: str, doc_id: str, request: Request):
+        with _preview_store(project_id) as store:
+            try:
+                a, b = (
+                    int(request.query_params[k]) if k in request.query_params else None
+                    for k in ("from", "to")
+                )
+            except ValueError:
+                raise _bad_value("versions must be integers") from None
+            result = discussions.diff(project_id, store, doc_id, a, b)
+            return _ok(
+                "discussion diff",
+                {
+                    **result,
+                    "split": result["hunks"],
+                    "versions": discussions.versions(store, doc_id),
+                },
+            )
+
+    mutate = _make_mutate(service)
 
     def register(path, method, action):
         async def endpoint(project_id: str, ident: str, request: Request):
@@ -3750,4 +3681,69 @@ def router_for(service):
         ("/glossary/{ident}/retire", "POST", "glossary-retire"),
     ]:
         register(path, method, action)
+    return router
+
+
+def documents_router(service):
+    """Overview document routes under `{P}/documents`, where `{P}` is
+    `/api/research/projects/{project_id}`. Writes go through the one
+    mutate pipeline (`_make_mutate`); the diff is read-only. Paths keep
+    internal route idents — addresses never travel in URL paths."""
+    from expnote.research.document_model import load_document
+    from expnote.research.web_routes import _bad_value, _guarded, _ok
+
+    router = APIRouter(prefix="/api/research/projects/{project_id}/documents")
+    mutate = _make_mutate(service)
+
+    async def _overview_write(request, project_id, action, kind, ident):
+        try:
+            return await mutate(request, project_id, action, (kind, ident))
+        except ResearchError as error:
+            return _fail("discussion " + action, error)
+
+    @router.post("/{kind}/{ident}/annotations")
+    async def overview_annotate(
+        project_id: str, kind: str, ident: str, request: Request
+    ):
+        return await _overview_write(
+            request,
+            project_id,
+            "overview-annotate",
+            kind,
+            ident,
+        )
+
+    @router.post("/{kind}/{ident}/versions")
+    async def overview_record_version(
+        project_id: str, kind: str, ident: str, request: Request
+    ):
+        return await _overview_write(
+            request, project_id, "overview-record-version", kind, ident
+        )
+
+    @router.get("/{kind}/{ident}/diff")
+    @_guarded("document diff")
+    def overview_diff(project_id: str, kind: str, ident: str, request: Request):
+        params = request.query_params
+        if "from" not in params:
+            raise _bad_value("from (a version number) is required")
+        try:
+            from_seq = int(params["from"])
+        except ValueError:
+            raise _bad_value("from must be a version number") from None
+        to = params.get("to", "current")
+        if to != "current":
+            try:
+                to = int(to)
+            except ValueError:
+                raise _bad_value("to must be a version number or current") from None
+        sha = params.get("sha")
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            with service.view(project_id, context=context) as view:
+                doc = load_document(view, kind, ident, store=store)
+                return _ok(
+                    "document diff", doc.diff_payload(store, from_seq, to, sha)
+                )
+
     return router

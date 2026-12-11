@@ -572,7 +572,7 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
             for t in ("annotations", "user_decisions", "annotation_replies", "meta")
         }
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == "15"
         assert store.migrated
         for table in ("annotations", "user_decisions", "annotation_replies"):
             rows = [

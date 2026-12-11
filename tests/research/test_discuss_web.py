@@ -511,3 +511,20 @@ def test_topic_web_rulings_accept_wikilink_targets_and_non_methodology_layer(tmp
     assert detail["last_ruling_date"] == "2026-12-02"
     assert [r["id"] for r in detail["rounds"][0]["rulings"]] == ["D-001"]
     assert ("research", 1) in [tuple(x) for x in detail["linked_decisions"]]
+
+
+def test_topic_comment_uses_scoped_allocator(tmp_path):
+    # The hand-rolled MAX(number)+1 sites now reserve through
+    # store.reserve_annotation("topic", topic): the row carries its scope.
+    client, headers, *_ = world(tmp_path)
+    response = client.post(
+        P + "/topics/20261207_round/comments",
+        headers=headers,
+        json={"body": "a topic note", "target": "topic", "kind": "comment"},
+    )
+    assert response.status_code == 200, response.text
+    ann = response.json()["data"]["annotation"]
+    assert ann["scope_kind"] == "topic"
+    assert ann["scope_id"] == "20261207_round"
+    assert ann["local_no"] >= 1
+    assert ann["id"] == f"ANN-{ann['number']:04d}"

@@ -1209,6 +1209,68 @@ a.hit-title:hover { color: var(--accent); }
   .discussion-reader.is-outline-hidden > .annotation-panel { grid-column: 2; }
 }
 .discussion-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
+
+/* ---- shared doc reader (doc-page.js: plan/evidence/result/analysis/methodology) ----
+   The base class emits discussion-reader/doc-reader and discussion-main/doc-main
+   together; these rules key on the generic doc- classes and the base outline
+   (no discuss- prefix), mirroring the discussion-reader layout above. */
+.doc-reader { display: grid; gap: 1.5rem; min-width: 0; }
+.doc-main { min-width: 0; }
+.doc-outline-toggle { grid-column: 1 / -1; justify-self: end; }
+.doc-version-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 14px; }
+.doc-version-toolbar select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 4px 8px; max-width: 100%; }
+.doc-diff-slot:not(:empty) { flex-basis: 100%; margin-top: 4px; }
+.doc-record-error:empty, .doc-diff-error:empty { display: none; }
+.doc-record-version-slot { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (min-width: 1100px) {
+  .doc-reader { grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem); align-items: start; }
+  .doc-reader > .outline-side { display: none; }
+  .doc-reader > .discussion-main { grid-column: 1; }
+  .doc-reader > .annotation-panel { grid-column: 2; float: none; width: auto; position: sticky; bottom: auto; top: calc(var(--bar-h) + 1rem); max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; overflow-x: hidden; }
+}
+@media (min-width: 1180px) {
+  .doc-reader { grid-template-columns: 210px minmax(0, 1fr) minmax(17rem, 23rem); }
+  .doc-reader > .outline-side { display: block; grid-column: 1; position: sticky; top: calc(var(--bar-h) + 1rem); max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; padding-right: 8px; }
+  .doc-reader > .outline-side h2 { font-size: .95rem; margin: 0 0 8px; }
+  .doc-reader > .discussion-main { grid-column: 2; }
+  .doc-reader > .annotation-panel { grid-column: 3; }
+  .doc-reader .outline-fold { display: none; }
+}
+.doc-reader.is-outline-hidden > .outline-side { display: none; }
+@media (min-width: 1180px) {
+  .doc-reader.is-outline-hidden { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem); }
+  .doc-reader.is-outline-hidden > .discussion-main { grid-column: 1; }
+  .doc-reader.is-outline-hidden > .annotation-panel { grid-column: 2; }
+}
+.doc-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
+/* Plan: the context rail joins the reader grid (appended by extraPanels). */
+@media (min-width: 1100px) and (max-width: 1799.98px) {
+  .plan-page .doc-reader { grid-template-columns: minmax(0, 1fr) clamp(440px, 36%, 560px); }
+  .plan-page .doc-reader > .discussion-main { grid-column: 1; }
+  .plan-page .doc-reader > .rail { grid-column: 2; }
+  .plan-page .doc-reader > .annotation-panel { grid-column: 2; }
+}
+@media (min-width: 1800px) {
+  .plan-page .doc-reader { grid-template-columns: 210px minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); }
+  .plan-page .doc-reader > .outline-side { grid-column: 1; }
+  .plan-page .doc-reader > .discussion-main { grid-column: 2; }
+  .plan-page .doc-reader > .annotation-panel { grid-column: 3; }
+  .plan-page .doc-reader > .rail { grid-column: 4; }
+  .plan-page .doc-reader.is-outline-hidden { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); }
+  .plan-page .doc-reader.is-outline-hidden > .discussion-main { grid-column: 1; }
+  .plan-page .doc-reader.is-outline-hidden > .annotation-panel { grid-column: 2; }
+  .plan-page .doc-reader.is-outline-hidden > .rail { grid-column: 3; }
+}
+@media (max-width: 1099.98px) {
+  .plan-page .doc-reader > .rail { order: -1; }
+}
+/* Evidence sections below the body, inside the reading column. */
+.ev-page .doc-main > .fold { margin-top: 14px; }
+/* Result/analysis aside sections below the reader. */
+.overview-doc-aside { display: grid; gap: 14px; margin-top: 18px; min-width: 0; }
+@media (min-width: 1100px) {
+  .overview-doc-aside { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
+}
 .annotation-queue { padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--ground); display: grid; gap: 8px; }
 .annotation-queue.has-drafts { border-color: var(--accent); background: var(--tint); }
 .annotation-queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

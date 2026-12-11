@@ -77,6 +77,7 @@
   "ann.queue.archivedSuffix": " · {count} 条已归档（只读）",
   "ann.queue.draftsHeading": "草稿中：{count} 条批注",
   "ann.queue.hint": "划选正文或公式，或双击公式、单元格添加草稿。",
+  "ann.queue.openLine": "{open}/{total} 未闭环",
   "ann.queue.publishButton": "文档批注完成（发布 {count} 条批注）",
   "ann.queue.publishedHeading": "已发布的批注批次",
   "ann.queue.publishedToast": "已发布 {count} 条批注",

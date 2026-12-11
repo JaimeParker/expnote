@@ -644,5 +644,20 @@ globalThis.ExpnoteI18n.register("core", "zh", {
   "core.diag.todo.decision-proposed": "{ref} 已提议，等待用户处理",
   "core.diag.todo.ev-unlabelled": "证据页面 {ref} 尚未标注，需要用户填写标签",
   "core.diag.todo.plan-awaiting-approval": "草案计划 {ref} 等待决策：{decisions}",
-  "core.diag.storage.conflicts": "请先解决冲突，再重新预览。"
+  "core.diag.storage.conflicts": "请先解决冲突，再重新预览。",
+  "core.doc.contents": "目录",
+  "core.doc.contentsAria": "目录",
+  "core.doc.showContents": "显示目录",
+  "core.doc.hideContents": "隐藏目录",
+  "core.doc.versionLabel": "版本 ",
+  "core.doc.versionAria": "版本",
+  "core.doc.versionCurrent": "v{seq}（当前）",
+  "core.doc.versionHistorical": "v{seq}（历史，只读）",
+  "core.doc.versionExternal": { "other": "v{seq}（你的直接编辑 · {count} 条）" },
+  "core.doc.versionAnnotations": { "other": " · {count} 条批注" },
+  "core.doc.currentNotRecorded": "当前正文 · 未记录",
+  "core.doc.annotationsStayOnVersion": "批注保留在其所在版本：",
+  "core.doc.versionWithAnnotations": { "other": "v{seq}（{count} 条批注）" },
+  "core.doc.diffButton": "比较版本（Diff）",
+  "core.doc.recordVersion": "记录此版本"
 });

@@ -44,6 +44,13 @@ expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
 用户读文档时划出一句话并写一条笔记，每条这样的笔记就是一条批注（`ANN-`），锚定在
 它被写下时的那个版本上——批注是历史，不是会跟着正文漂移的覆盖层。
 
+批注的标准名称是它的**地址**：文档上的写作 `DOC-0042/ANN-1`，没有文档时写作
+`topic:<topic_id>/ANN-3`（话题作用域）。这个数字是每个作用域内的局部计数；裸的旧编号
+（`ANN-0171`）是内部键，仍然可以解析。概览页面（计划、证据、结果、分析）遵循同样规则：
+它们注册为文档，当前正文版本只在写入时记录——在页面上创建批注（`methodology doc annotate`，
+保存即发布）或显式运行 `methodology doc record`——读取时永不记录。agent 用
+`methodology doc show <ref> --annotations` 读取其批注；这些批注上禁止 `decide`。
+
 用户发布批注时，页面会问**这批批注要做什么**，并给出配置好的选项：
 
 | 选项 key | 要求 agent 交付什么 |

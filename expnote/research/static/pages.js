@@ -12,14 +12,15 @@ import {
   decisionHref,
   decisionRow,
   deliverablesList,
-  evDetail,
+  evDetailParts,
   kindPhrase,
   labels,
   projectName,
   runRef,
   todoRow,
 } from "/research/detail.js";
-import { openDecisionAction, planCloseAction, resReviewPanel, todoAddForm } from "/research/actions.js";
+import { openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
+import { AnnotatableDocPage } from "/research/doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
 import { LISTS } from "/research/lists.js";
@@ -29,6 +30,7 @@ import {
   chip,
   clear,
   commandBlock,
+  documentHref,
   emptyState,
   h,
   icon,
@@ -654,63 +656,184 @@ function executionChecklist(P, workflow) {
   ]);
 }
 
-async function planPage(ctx) {
-  const { api } = ctx;
-  const P = ctx.project;
-  const plan = ctx.arg;
-  const [shown, bundle] = await withLanes(ctx, Promise.all([api(`${base(P)}/plans/${enc(plan)}`), api(`${base(P)}/plans/${enc(plan)}/bundle`)]));
-  const s = shown.data;
-  const b = bundle.data;
-  const info = s.plan;
-  const keyState = { index: 0, step: () => {} };
-  const proseBox = prose(s.html, "plan-prose");
-  const items = outlineOf(proseBox, P, info.id);
-  const here = route.plan(P, info.id);
-  const warnings = (bundle.warnings || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("code", null, w.code), " ", w.message)));
-  const sideOutline = items.length ? h("nav", { class: "outline-side", "aria-label": tt("core.pages.contents") }, h("h2", null, tt("core.pages.contents")), outlineLinks(items, here)) : h("div", { class: "outline-side" });
-  const foldOutline = items.length ? h("details", { class: "outline-fold" }, h("summary", null, tt("core.pages.contents"), " ", h("span", { class: "count" }, String(items.length))), outlineLinks(items, here)) : null;
-  const node = h(
-    "div",
-    { class: "page plan-page" },
-    h(
-      "div",
-      { class: "plan-head" },
-      h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx))),
-      h("h1", { class: "plan-h1", "data-lane": laneAttr(info.id) }, h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "pid" }, info.id), " ", h("span", { class: "ptitle" }, plainTitle(info))),
+// ---- annotatable Overview leaves (PlanDocPage/EvidenceDocPage/ResultDocPage/AnalysisDocPage) ----
+// Thin subclasses of the shared AnnotatableDocPage: each leaf fetches its
+// existing route with ?annotations=1[&version=N], writes creates and
+// record-version to /projects/{p}/documents/{kind}/{ident}/… (follow-ups
+// stay on the discussions routes), and diffs through the documents diff
+// route. The shared base owns the single prose mount, outline/scroll-spy,
+// the version selector (incl. the unrecorded-current entry and the
+// Record-this-version button) and the annotator attach.
+function annotationParams(ctx) {
+  const params = { annotations: "1" };
+  const v = ctx.params?.get?.("v");
+  if (v) params.version = v;
+  return params;
+}
+
+// Wrap the shared reader in the review-reader shell (image viewer dock +
+// shortcut). reviewReader moves the reader into the wrapper, so capture
+// the reader's slot first and insert the wrapper there.
+function wrapInReviewReader(reader, shortcut) {
+  const parent = reader.parent;
+  if (!parent) return reviewReader(reader, shortcut);
+  const index = parent.childNodes.indexOf(reader);
+  const wrapped = reviewReader(reader, shortcut);
+  const ref = parent.childNodes[index] || null;
+  if (ref) parent.insertBefore(wrapped, ref);
+  else parent.append(wrapped);
+  return wrapped;
+}
+
+class OverviewDocPage extends AnnotatableDocPage {
+  static docKind = "";
+  kindOf() { return this.constructor.docKind; }
+  identOf() { return this.ctx.arg; }
+  writeBase() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
+  createPath() { return "annotations"; }
+  createBodyExtra() { return { kind: "comment" }; }
+  hrefBase(env) { return "#"; } // eslint-disable-line no-unused-vars
+  hrefForVersion(seq, env) {
+    const baseHref = this.hrefBase(env);
+    return seq === "current" ? baseHref : `${baseHref}?v=${enc(seq)}`;
+  }
+  diffAdapter(env) {
+    const ann = this.annotationOf(env);
+    const kind = this.kindOf(), ident = this.identOf();
+    return {
+      cacheKey: `${kind}/${ident}`,
+      offerCurrent: this.currentRecordedOf(env) === false,
+      currentSha: ann.sha256 || env?.sha256 || "",
+      hrefForVersion: (seq) => (seq === "current" ? this.hrefForVersion("current", env) : this.hrefForVersion(Number(seq), env)),
+      fetchDiff: async (from, to) => {
+        const params = { from, to };
+        if (to === "current") params.sha = ann.sha256 || env?.sha256 || "";
+        return (await this.ctx.api(`/projects/${enc(this.ctx.project)}/documents/${enc(kind)}/${enc(ident)}/diff`, params)).data;
+      },
+    };
+  }
+  annotatorHrefFor(ref, env) {
+    if (ref?.kind !== "doc") return null;
+    const docs = env?.topic_docs || this.annotationOf(env).topic_docs || [];
+    const doc = docs.find((x) => x.doc_id === ref.docId);
+    if (!doc || !["plan", "evidence", "result", "analysis"].includes(doc.doc_kind || doc.docKind)) return null;
+    const href = documentHref(this.ctx.project, doc);
+    return ref.section ? `${href}${href.includes("?") ? "&" : "?"}section=${enc(ref.section)}` : href;
+  }
+  // Fetch the leaf route once (annotations=1); a seed env from the notePage
+  // type probe is consumed by the first non-bypass load only, so reloads
+  // after writes always refetch.
+  async fetchVia(path, cacheMode) {
+    if (this.opts.seedEnv && !this._seedUsed && cacheMode !== "bypass") {
+      this._seedUsed = true;
+      return this.opts.seedEnv;
+    }
+    const res = await this.ctx.api(path, annotationParams(this.ctx), { cacheMode });
+    return res?.data ?? res;
+  }
+}
+
+export class PlanDocPage extends OverviewDocPage {
+  static docKind = "plan";
+  constructor(ctx, opts = {}) {
+    super(ctx, opts);
+    this.keyState = { index: 0, step: () => {} };
+    this.bundle = null;
+    this.bundleWarnings = [];
+  }
+  hrefBase(env) { return route.plan(this.ctx.project, env?.plan?.id || this.ctx.arg); }
+  titleOf(env) { return env?.plan?.id || this.ctx.arg; }
+  pageClass() { return "plan-page"; }
+  proseClass() { return "plan-prose"; }
+  hereHref(env) { return this.hrefBase(env); }
+  async fetch(cacheMode) {
+    const P = this.ctx.project, plan = this.ctx.arg;
+    const shownPromise = this.fetchVia(`${base(P)}/plans/${enc(plan)}`, cacheMode);
+    const bundlePromise = this.ctx.api(`${base(P)}/plans/${enc(plan)}/bundle`, {}, { cacheMode });
+    const [shown, bundle] = await withLanes(this.ctx, Promise.all([shownPromise, bundlePromise]));
+    this.bundle = bundle.data;
+    this.bundleWarnings = bundle.warnings || [];
+    return shown;
+  }
+  header(env) {
+    const P = this.ctx.project;
+    const info = env.plan;
+    const warnings = (this.bundleWarnings || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("code", null, w.code), " ", w.message)));
+    return [
       h(
         "div",
-        { class: "meta-line" },
-        h("span", { class: "pair" }, statusChip("plan", info.status)),
-        info.owner ? pair(tt("core.pages.ownerPair"), info.owner) : null,
-        info.reopenedOn ? h("span", { class: "pair reopened" }, tt("core.pages.reopenedOn", { date: info.reopenedOn })) : null,
-        h("span", { class: "muted", title: info.path }, tt("core.common.checksum", { sha: short(info.sha256) })),
-        info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
+        { class: "plan-head" },
+        h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx))),
+        h("h1", { class: "plan-h1", "data-lane": laneAttr(info.id) }, h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "pid" }, info.id), " ", h("span", { class: "ptitle" }, plainTitle(info))),
+        h(
+          "div",
+          { class: "meta-line" },
+          h("span", { class: "pair" }, statusChip("plan", info.status)),
+          info.owner ? pair(tt("core.pages.ownerPair"), info.owner) : null,
+          info.reopenedOn ? h("span", { class: "pair reopened" }, tt("core.pages.reopenedOn", { date: info.reopenedOn })) : null,
+          h("span", { class: "muted", title: info.path }, tt("core.common.checksum", { sha: short(info.sha256) })),
+          info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
+        ),
+        this.bundle ? lifecycleRail(this.ctx, env, this.bundle) : null,
+        h("div", { class: "actions", "data-slot": "page-actions" }, planCloseAction(this.ctx, info)),
       ),
-      lifecycleRail(ctx, s, b),
-      h("div", { class: "actions", "data-slot": "page-actions" }, planCloseAction(ctx, info)),
-    ),
-    warnings,
-    s.approvedRevision ? h("p", { class: "muted" },
-      link(`#/p/${enc(P)}/revision/${enc(s.approvedRevision)}`,
-        s.revisionOrigin === "imported-baseline" ? tt("core.pages.importedBaseline") : tt("core.pages.approvedRevision")),
-      s.sourceChanged ? tt("core.pages.obsidianChanges") : null,
-    ) : null,
-    (s.submissions || []).map((item) => section(
-      tt("core.pages.submittedRevision", { rev: short(item.revision) }),
-      h("div", null, link(route.decision(P, item.decision), item.decision), prose(item.html)),
-      { open: false },
-    )),
-    executionChecklist(P, info.workflow),
-    h(
-      "div",
-      { class: "plan-grid" },
-      sideOutline,
-      contextRail(ctx, s, b, keyState),
-      h("article", { class: "plan-main" }, foldOutline, proseBox),
-    ),
-  );
-  wireOutline(node, items);
-  return { node, title: info.id, keys: { "[": () => (keyState.step(-1), true), "]": () => (keyState.step(1), true) } };
+      warnings,
+      env.approvedRevision ? h("p", { class: "muted" },
+        link(`#/p/${enc(P)}/revision/${enc(env.approvedRevision)}`,
+          env.revisionOrigin === "imported-baseline" ? tt("core.pages.importedBaseline") : tt("core.pages.approvedRevision")),
+        env.sourceChanged ? tt("core.pages.obsidianChanges") : null,
+      ) : null,
+      (env.submissions || []).map((item) => section(
+        tt("core.pages.submittedRevision", { rev: short(item.revision) }),
+        h("div", null, link(route.decision(P, item.decision), item.decision), prose(item.html)),
+        { open: false },
+      )),
+      executionChecklist(P, info.workflow),
+    ];
+  }
+  extraPanels(env, { reader }) {
+    if (!this.bundle) return null;
+    reader.append(contextRail(this.ctx, env, this.bundle, this.keyState));
+    return null;
+  }
+}
+
+async function planPage(ctx) {
+  const page = new PlanDocPage(ctx, { onToast: (m, o) => toast(m, o) });
+  const { node, title } = await page.start();
+  return { node, title, keys: { "[": () => (page.keyState.step(-1), true), "]": () => (page.keyState.step(1), true) }, page };
+}
+
+export class EvidenceDocPage extends OverviewDocPage {
+  static docKind = "evidence";
+  hrefBase(env) { return route.ev(this.ctx.project, env?.ev?.stem || this.ctx.arg); }
+  htmlOf(env) { return env?.ev?.html || ""; }
+  titleOf(env) { return env?.ev?.stem || this.ctx.arg; }
+  pageClass() { return "full-detail ev-page"; }
+  hereHref(env) { return this.hrefBase(env); }
+  async fetch(cacheMode) {
+    return this.fetchVia(`${base(this.ctx.project)}/ev/${enc(this.ctx.arg)}`, cacheMode);
+  }
+  partsOf(env) {
+    if (!this._evParts || this._evPartsEnv !== env) {
+      this._evParts = evDetailParts(this.ctx, env);
+      this._evPartsEnv = env;
+    }
+    return this._evParts;
+  }
+  header(env) {
+    const P = this.ctx.project;
+    return [
+      h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: env.ev.stem }), tt("core.pages.tabEvidence"))),
+      this.partsOf(env).head,
+    ];
+  }
+  extraPanels(env, { reader, main }) {
+    const { sections, labelSection } = this.partsOf(env);
+    for (const s of sections) if (s) main.append(s);
+    wrapInReviewReader(reader, { target: labelSection, label: tt("core.detail.goToLabels") });
+    return null;
+  }
 }
 
 const laneAttr = (id) => String(laneOf(id));
@@ -755,10 +878,9 @@ async function decisionPage(ctx) {
 }
 
 async function evPage(ctx) {
-  const P = ctx.project;
-  const body = await withLanes(ctx, ctx.api(`${base(P)}/ev/${enc(ctx.arg)}`));
-  const node = h("div", { class: "page full-detail" }, h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: body.data.ev.stem }), tt("core.pages.tabEvidence"))), evDetail(ctx, body.data));
-  return { node, title: body.data.ev.stem };
+  const page = new EvidenceDocPage(ctx, { onToast: (m, o) => toast(m, o) });
+  const { node, title } = await page.start();
+  return { node, title, page };
 }
 
 // ---- NOTE ------------------------------------------------------------------------------------------------
@@ -776,16 +898,85 @@ function resReviewRecord(fm) {
   return rows.some(([, v]) => v) ? kv(rows) : null;
 }
 
-async function notePage(ctx) {
-  const { api } = ctx;
+// ---- annotatable notes (result / analysis) --------------------------------------------------
+
+class NoteDocPage extends OverviewDocPage {
+  htmlOf(env) { return env?.html || ""; }
+  titleOf(env) { return env?.note?.title || env?.note?.stem || this.ctx.arg; }
+  pageClass() { return "note-page"; }
+  hereHref(env) { return route.note(this.ctx.project, env?.note?.stem || this.ctx.arg); }
+  hrefBase(env) { return this.hereHref(env); }
+  async fetch(cacheMode) {
+    return this.fetchVia(`${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`, cacheMode);
+  }
+  header(env) {
+    const n = env.note;
+    const here = this.hereHref(env);
+    return [
+      pageHead({
+        crumbs: crumbsTo(this.ctx),
+        title: n.title || n.stem,
+        chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
+        meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
+      }),
+      env.revisionHtml ? h("div", { class: "meta-line" },
+        tt("core.pages.obsidianSource"),
+        link(here + "?review=1", tt("core.pages.reviewVersion")),
+        env.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
+      ) : null,
+      env.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
+      env.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(env.entityHref, tt("core.pages.openStructuredView")))) : null,
+    ];
+  }
+  extraPanels(env, { reader }) {
+    const P = this.ctx.project;
+    const n = env.note;
+    const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
+    const aside = h("aside", { class: "note-aside overview-doc-aside" },
+      reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
+      env.history?.length ? section(tt("core.pages.previousRevisions"), env.history.map((revision) =>
+        h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
+      n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
+        link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
+      section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
+      section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
+    );
+    if (this.kindOf() === "result") {
+      let shortcut = null;
+      if (this._reviewPanel) shortcut = { target: this._reviewPanel, label: tt("core.pages.goToReview") };
+      else if (env.revisionHtml && n.status === "first-read") shortcut = { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
+      wrapInReviewReader(reader, shortcut);
+    }
+    return aside;
+  }
+}
+
+export class ResultDocPage extends NoteDocPage {
+  static docKind = "result";
+  placeCards(env) {
+    const panel = !env.revisionHtml ? resReviewPanel(this.ctx, env.note) : null;
+    this._reviewPanel = panel;
+    return panel;
+  }
+}
+
+export class AnalysisDocPage extends NoteDocPage {
+  static docKind = "analysis";
+}
+
+const isAnnotatableNote = (data) => ["result", "research-analysis", "research-guide"].includes(data?.note?.type);
+
+// The legacy note rendering (plain notes, and a result's ?review=1 view):
+// one prose mount of the fetched html, the review panel/record and the
+// aside sections. Annotatable notes go through NoteDocPage instead.
+function legacyNoteView(ctx, data) {
   const P = ctx.project;
-  const body = await api(`${base(P)}/note/${enc(ctx.arg)}`);
-  const n = body.data.note;
-  const showingReview = ctx.params.has("review") && Boolean(body.data.revisionHtml);
-  const proseBox = prose(showingReview ? body.data.revisionHtml : body.data.html);
+  const n = data.note;
+  const showingReview = ctx.params?.has?.("review") && Boolean(data.revisionHtml);
+  const proseBox = prose(showingReview ? data.revisionHtml : data.html);
   const items = outlineOf(proseBox, P, n.stem);
   const here = route.note(P, n.stem);
-  const reviewPanel = !body.data.revisionHtml || showingReview ? resReviewPanel(ctx, n) : null;
+  const reviewPanel = !data.revisionHtml || showingReview ? resReviewPanel(ctx, n) : null;
   const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
   const note = h(
     "div",
@@ -795,19 +986,19 @@ async function notePage(ctx) {
       "aside",
       { class: "note-aside" },
       reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
-      body.data.history?.length ? section(tt("core.pages.previousRevisions"), body.data.history.map((revision) =>
+      data.history?.length ? section(tt("core.pages.previousRevisions"), data.history.map((revision) =>
         h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
       n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
         link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
       items.length ? section(tt("core.pages.contents"), outlineLinks(items, here), { count: items.length, open: items.length < 16, foldKey: "note.outline" }) : null,
-      section(tt("core.pages.linkedFrom"), body.data.backlinks.length ? h("ul", { class: "related" }, body.data.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: body.data.backlinks.length, open: false }),
+      section(tt("core.pages.linkedFrom"), data.backlinks.length ? h("ul", { class: "related" }, data.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: data.backlinks.length, open: false }),
       section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
     ),
   );
   const reviewHref = here + "?review=1";
   let shortcut = null;
   if (reviewPanel) shortcut = { target: reviewPanel, label: tt("core.pages.goToReview") };
-  else if (!showingReview && body.data.revisionHtml && n.status === "first-read") {
+  else if (!showingReview && data.revisionHtml && n.status === "first-read") {
     shortcut = { href: reviewHref, label: tt("core.pages.reviewVersion") };
   }
   const node = h(
@@ -819,16 +1010,47 @@ async function notePage(ctx) {
       chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
       meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
     }),
-    body.data.revisionHtml ? h("div", { class: "meta-line" },
+    data.revisionHtml ? h("div", { class: "meta-line" },
       showingReview ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),
       link(showingReview ? here : reviewHref, showingReview ? tt("core.pages.currentSource") : tt("core.pages.reviewVersion")),
-      body.data.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
+      data.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
     ) : null,
-    body.data.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
-    body.data.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(body.data.entityHref, tt("core.pages.openStructuredView")))) : null,
+    data.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
+    data.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(data.entityHref, tt("core.pages.openStructuredView")))) : null,
     ["result", "evidence"].includes(n.type) ? reviewReader(note, shortcut) : note,
   );
   return { node, title: n.title || n.stem };
+}
+
+
+
+async function notePage(ctx) {
+  const P = ctx.project;
+  const onToast = (m, o) => toast(m, o);
+  if (ctx.params?.has?.("review")) {
+    // The review view is read-only (D6): fetch without annotations=1. Only
+    // when there is no submitted revision to show does the annotatable
+    // source view take over.
+    const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`);
+    const data = body.data;
+    if (data.revisionHtml || !isAnnotatableNote(data)) return legacyNoteView(ctx, data);
+    const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
+    const page = new PageClass(ctx, { onToast });
+    const { node, title } = await page.start();
+    return { node, title, page };
+  }
+  // Probe with annotations=1: an annotatable note (result/analysis) mounts
+  // its leaf class on this same payload; a plain note carries no annotation
+  // block and renders exactly as before.
+  const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`, { annotations: "1" });
+  const data = body.data;
+  if (data?.annotation && isAnnotatableNote(data)) {
+    const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
+    const page = new PageClass(ctx, { onToast, seedEnv: data });
+    const { node, title } = await page.start();
+    return { node, title, page };
+  }
+  return legacyNoteView(ctx, data);
 }
 
 async function revisionPage(ctx) {
@@ -915,9 +1137,40 @@ function methodologyRoute(ctx) {
   return methodologyPage(ctx);
 }
 
+// A doc-scoped Overview annotation's record page hands its reader to the
+// annotation's document page: replaceState to the kind-aware doc href the
+// record view resolved, then render that page (plan/ev/note/methodology
+// doc) with the same ctx. Any other record renders as before.
+function pageForDocHref(ctx, href) {
+  const raw = String(href).split("#").pop();
+  const [pathPart, query = ""] = raw.split("?");
+  const parts = pathPart.split("/").filter(Boolean).map((part) => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
+  const params = new URLSearchParams(query);
+  const kind = parts[2];
+  const arg = parts.slice(3).join("/");
+  const subCtx = { ...ctx, params, arg };
+  if (kind === "plan") return planPage(subCtx);
+  if (kind === "ev") return evPage(subCtx);
+  if (kind === "note") return notePage(subCtx);
+  if (kind === "methodology" && parts[3] === "doc") return discussionsPage({ ...subCtx, kind: "document", arg: parts.slice(4).join("/") });
+  return null;
+}
+
+async function methodologyRecordRoute(ctx) {
+  const view = await methodologyRecordPage(ctx);
+  const href = view?.docHref;
+  if (!href) return view;
+  try { window.history?.replaceState?.(null, "", href); } catch { /* headless */ }
+  const target = pageForDocHref(ctx, href);
+  if (!target) return view;
+  try { return await target; } catch { return view; }
+}
+
 export const PAGES = {
   methodology: methodologyRoute,
-  m: methodologyRecordPage,
+  m: methodologyRecordRoute,
   record: recordPage,
   revision: revisionPage,
   home: indexPage,

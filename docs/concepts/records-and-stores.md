@@ -62,7 +62,7 @@ expnote mints short, readable ids and never reuses one.
 | `<PROJECT>-DEC-0001` | plan-execution decision | `expnote decision new` with the profile's `decisions.id_prefix` |
 | `RUL-0001`, `DSN-0001`, `QST-0001`, `FND-0001`, `RSK-0001` | methodology records | the methodology store |
 | `WA-0001`, `TERM-0001` | working agreement, glossary term | the methodology store |
-| `DOC-0001`, `ANN-0001`, `BAT-0001` | document, annotation, batch | the methodology store |
+| `DOC-0001`, `DOC-0001/ANN-1`, `ANN-0001`, `BAT-0001` | document, annotation address, annotation (legacy id), batch | the methodology store |
 | `<topic>#1` | round of a discussion topic | `methodology round open` |
 | `run00001`, `t2p-ppo-s1` | run | you, or the workspace |
 

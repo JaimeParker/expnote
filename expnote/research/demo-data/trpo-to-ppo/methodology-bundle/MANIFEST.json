@@ -1,11 +1,11 @@
 {
   "counts": {
-    "documentVersions": 4,
-    "documents": 3,
+    "documentVersions": 5,
+    "documents": 4,
     "recordsByKind": {
-      "annotation": 2,
+      "annotation": 4,
       "decision": 2,
-      "document": 3,
+      "document": 4,
       "finding": 4,
       "plan": 2,
       "question": 2,
@@ -21,7 +21,7 @@
       "decision_answers": 1,
       "decision_options": 4,
       "discussion_rounds": 2,
-      "doc_texts": 4,
+      "doc_texts": 5,
       "findings": 4,
       "glossary_terms": 3,
       "links": 25,
@@ -31,7 +31,7 @@
       "questions": 2,
       "record_aliases": 0,
       "record_events": 56,
-      "records": 21,
+      "records": 24,
       "review_marks": 1,
       "risks": 1,
       "ruling_texts": 3,
@@ -45,11 +45,11 @@
   "exportedAt": "2026-01-20T00:00:00Z",
   "files": {
     "METHODOLOGY.md": "a410e89f466691cf572acef52234bc8162e46e36f14054af9f57b6170e15a77d",
-    "archive/archive.jsonl": "dff6b1f7844160b99e0c71aea89a118a241367e35449470ab5ee7e3631213432",
-    "records.jsonl": "c5dcfcd8f7c31db6a89e14ddc61d7ed6bb9f3a3cf94d89b8c864661ab2ed9abf",
+    "archive/archive.jsonl": "de4e69beaff341612e380e6328a5e192f245e47eb09ae2ed937f8685fcd01199",
+    "records.jsonl": "4587cf9d43c1ec7f626f18e52be64d6c6ef1de3a7695bb1a4228db5d9a65b2ff",
     "topics/20260105_trpo-to-ppo/01_update-rule.md": "630f9a0fe93929ae35bf5f26dad92ad10fc89369709867bc43894413da897f0c",
     "topics/20260105_trpo-to-ppo/02_summary.md": "ffcdf51cf8e3774bbf0dd8739d841bfaf69135158e234afea757464f33460789",
-    "topics/20260105_trpo-to-ppo/annotations.jsonl": "6d0b452c2b3a8da56115d8baf0faf7afbc656132c66c1d2bb83d83535097495c",
+    "topics/20260105_trpo-to-ppo/annotations.jsonl": "11fd0778d282a035c094cca320f9106e2b5502efef077c948cf071468a74c67b",
     "topics/20260105_trpo-to-ppo/versions/01_update-rule.v1.md": "b55ce5d66c381a41d2f94ef7a8dadd5644b956807832a4e905ada25124a08dbc",
     "topics/20260105_trpo-to-ppo/versions/01_update-rule.v2.md": "630f9a0fe93929ae35bf5f26dad92ad10fc89369709867bc43894413da897f0c",
     "topics/20260105_trpo-to-ppo/versions/02_summary.v1.md": "ffcdf51cf8e3774bbf0dd8739d841bfaf69135158e234afea757464f33460789",
@@ -57,5 +57,5 @@
     "topics/20260119_clip-vs-kl/annotations.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "topics/20260119_clip-vs-kl/versions/01_literature.v1.md": "f8a2fdc0bab669e1e8053f7289bdc329704f3642c96f6873ac09a39cfca3735e"
   },
-  "schemaVersion": 14
+  "schemaVersion": 15
 }

@@ -298,6 +298,41 @@ METHODOLOGY_GUIDE = {
             "ack only what you processed.",
         ],
     },
+    "annotationAddresses": {
+        "address": "The canonical user/agent-facing name of an annotation "
+        "is its address: DOC-0042/ANN-1 for a document-scoped annotation, "
+        "topic:<topic_id>/ANN-3 for a topic-scoped one (no document: a "
+        "round, map, decision-question or topic target). ANN-1 is the "
+        "per-scope local number; ANN-0171 is the legacy internal id and "
+        "still resolves everywhere it resolved before.",
+        "shortForm": "A bare ANN-1 names a local number and resolves only "
+        "inside a context scope: pass --doc DOC-0042 (or --doc "
+        "topic:<topic_id>) to the command. Without a context it is "
+        "ADDRESS_NEEDS_SCOPE (exit 3, details.candidates names the full "
+        "addresses). Every ANN argument accepts an address, resolved "
+        "once to the internal id: status, reply, link-decision, decide, "
+        "ack, review confirm|flag (targets), respond fields (to, "
+        "settle[].id, ack, relayed, basis) and methodology show.",
+        "jsonFields": "Annotation objects in --json (doc show "
+        "--annotations, show, status/reply/decide results) append "
+        "address, label, scope ({kind, id}), localNo and "
+        "legacyId, in that fixed order. `label` is the short ANN-1 "
+        "inside its own document/topic, the full address elsewhere; "
+        "`id` stays the internal legacy id.",
+        "overview": "Overview documents (plan, evidence, result, analysis) "
+        "are annotated in the Web UI or with `methodology doc annotate "
+        "<ref> --body-file F --anchor-json {...} --expected-sha <sha> "
+        "[--kind comment|agent_question] [--as user|agent --model ...] "
+        "--apply` (publish-on-save: no drafts, no batches, no agent "
+        "delivery; creating one records the current body version when "
+        "needed). `methodology doc record <ref> --apply` registers the "
+        "document (DOC id, note_uid or path) and records its current "
+        "body version explicitly (dry-run default, exit 4; idempotent). "
+        "Agents read Overview annotations with `methodology doc show "
+        "<ref> --annotations`. `decide` is refused on Overview "
+        "annotations; reply/status work as for methodology annotations. "
+        "Reading never records a version.",
+    },
     "userAuthorization": {
         "principle": "Only the user performs the user's acts. The agent "
         "transcribes the user's own words; it never invents them.",
@@ -427,6 +462,11 @@ def render_methodology_guide() -> str:
     lines.append("")
     lines.append("Annotated document workflow:")
     lines += [f"- {step}" for step in guide["annotatedWorkflow"]["steps"]]
+    lines.append("")
+    lines.append("Annotation addresses:")
+    addresses = guide["annotationAddresses"]
+    for key in ("address", "shortForm", "jsonFields", "overview"):
+        lines.append(f"- {key}: {addresses[key]}")
     lines.append("")
     lines.append("User authorization:")
     auth = guide["userAuthorization"]

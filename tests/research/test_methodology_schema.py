@@ -626,14 +626,14 @@ def test_restore_replace_is_refused_once_methodology_rows_exist(v13):
 # ------------------------------------------------------------ opening a store
 
 
-def test_fresh_and_memory_stores_are_v14():
+def test_fresh_and_memory_stores_are_current():
     with AnnotationStore.memory() as mem:
-        assert mem.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "14"
+        assert mem.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert mem.conn.execute("SELECT count(*) FROM link_rules").fetchone()[0] == len(
             st.LINK_RULES
         )
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert set(st.V13_TABLES) <= set(tables(store.conn))
         assert not store.migrated
     assert not list(store_path("mockid").parent.glob("*.bak"))
@@ -646,10 +646,11 @@ def test_open_migrates_and_keeps_the_v12_backup():
     seeded.conn.close()
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
-        assert store.migrated and store.meta_get("schema_version") == "14"
+        assert store.migrated
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
     notices = st.drain_migration_notices()
     assert [n["code"] for n in notices] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
     ]
     backup = path.with_name("annotations.sqlite.v12.bak")
     assert f"backup written to {backup}" in notices[0]["message"]
@@ -702,7 +703,7 @@ def test_interrupted_migration_leaves_v12_and_keeps_the_backup(monkeypatch):
         )
     monkeypatch.setattr(st, "_v13_backfill_texts", backfill)
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert store.conn.execute("SELECT count(*) FROM doc_texts").fetchone()[0] == 3
         assert (
             store.conn.execute(
@@ -747,7 +748,7 @@ def test_concurrent_opens_migrate_once(monkeypatch):
     assert not errors
     # Only the opener that migrated reports it.
     assert [n["code"] for n in st.drain_migration_notices()] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
     ]
     with closing(sqlite3.connect(path)) as conn:
         assert (
@@ -770,7 +771,7 @@ def test_preview_migrates_in_memory_without_reading_texts():
     make_v12(path).conn.close()
     with AnnotationStore.open_for_preview("mockid") as preview:
         mem = st.migrated_copy(preview)
-        assert mem.meta_get("schema_version") == "14"
+        assert mem.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert mem.conn.execute("SELECT count(*) FROM records").fetchone()[0] == 5
         assert mem.conn.execute("SELECT count(*) FROM doc_texts").fetchone()[0] == 0
         assert mem.meta_get("v13_missing_texts") is None
@@ -1397,7 +1398,7 @@ def test_a_store_with_the_earlier_guards_gains_the_kind_table_guards():
         assert set(st.V13_GUARD_TRIGGERS) | {"record_events_key_fixed"} <= triggers(
             store.conn
         )
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert snapshot(store.conn) == rows
         with pytest.raises(sqlite3.IntegrityError, match="never replaced"):
             store.conn.execute(
@@ -1457,7 +1458,7 @@ def _texts(path, digest):
 
 def _open_and_read():
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         return store.conn.execute("SELECT count(*) FROM discussion_topics").fetchone()[
             0
         ]
@@ -1583,7 +1584,7 @@ def test_a_reader_skips_the_text_backfill_while_another_connection_writes():
     try:
         started = time.monotonic()
         with AnnotationStore.open("mockid") as store:
-            assert store.meta_get("schema_version") == "14"
+            assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert time.monotonic() - started < 3
         assert stored() == 0
     finally:
@@ -1629,6 +1630,7 @@ def test_backfill_reads_only_regular_files(tmp_path):
         "STORE_MIGRATION_INCOMPLETE",
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED",
     ]
     # A regular file is still read.
     assert st._regular_file_bytes(revisions / f"{sha(TEXTS[2])}.md") == TEXTS[2]
@@ -1648,7 +1650,7 @@ def test_repaired_revision_file_gets_its_text_on_open():
     codes = [n["code"] for n in st.drain_migration_notices()]
     assert codes == [
         "STORE_MIGRATED", "STORE_MIGRATION_INCOMPLETE",
-        "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
     ]
     # Still missing: later opens stay silent.
     with AnnotationStore.open("mockid"):
@@ -1784,7 +1786,7 @@ def test_notice_says_the_backup_was_kept_when_it_existed():
         assert store.migrated
     notices = st.drain_migration_notices()
     assert [n["code"] for n in notices] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
     ]
     assert f"backup kept at {backup}" in notices[0]["message"]
     assert "written" not in notices[0]["message"]
@@ -1807,6 +1809,186 @@ def test_no_notice_when_another_process_migrated_meanwhile(monkeypatch):
     monkeypatch.setattr(st, "_write_backup", raced)
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "14"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert not store.migrated
     assert "STORE_MIGRATED" not in [n["code"] for n in st.drain_migration_notices()]
+
+
+# ------------------------------------------------------------ schema v15
+
+
+def make_v14(path):
+    """A v14 store: make_v12's rows plus a third DOC-0001 annotation, one on
+    DOC-0002 and a topic-scoped approval; one deleted draft tail so the
+    sqlite_sequence high-water sits above MAX(number)."""
+    store = make_v12(path)
+    st._migrate_v12_to_v13(store, record_event=False)
+    st._migrate_v13_to_v14(store, record_event=False, seed_exemptions=False)
+    a, _b, c = (sha(t) for t in TEXTS)
+    del a
+    b = sha(TEXTS[1])
+    with store.transaction():
+        store.add_annotation(
+            "DOC-0001", expected_version=b, body="Third", anchor={"exact": "Third"}
+        )
+        store.add_annotation(
+            "DOC-0002", expected_version=c, body="Beta one", anchor={"exact": "Beta"}
+        )
+        store.approve(
+            "20260101_alpha",
+            summary="Approved placeholder",
+            annotation_ids=[],
+            approved_by="user",
+        )
+        batch = store.create_batch("DOC-0001", expected_version=b, author_id="user")
+        tail = store.add_annotation(
+            "DOC-0001",
+            expected_version=b,
+            body="Tail draft",
+            anchor={},
+            batch_id=batch["batch_id"],
+        )
+        store.delete_draft(tail["id"], expected_version=1)
+    return store
+
+
+def _ann_triggers(conn):
+    return {
+        name: sql
+        for name, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND tbl_name='annotations' AND sql IS NOT NULL"
+        )
+    }
+
+
+def test_v14_to_v15_backfill_backup_triggers_and_sequence(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    seeded = make_v14(path)
+    assert seeded.meta_get("schema_version") == "14"
+    before_triggers = _ann_triggers(seeded.conn)
+    before_count = seeded.conn.execute("SELECT count(*) FROM annotations").fetchone()[0]
+    seq_before = seeded.conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name='annotations'"
+    ).fetchone()[0]
+    max_number = seeded.conn.execute(
+        "SELECT MAX(number) FROM annotations"
+    ).fetchone()[0]
+    assert seq_before > max_number  # the deleted tail draft
+    seeded.conn.close()
+    st.drain_migration_notices()
+
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "15"
+        rows = store.rows("annotations")
+        assert len(rows) == before_count
+        by_scope = {}
+        for row in sorted(rows, key=lambda r: r["number"]):
+            by_scope.setdefault((row["scope_kind"], row["scope_id"]), []).append(
+                row["local_no"]
+            )
+        # Local numbers are 1..n in global number order within each scope.
+        for locals_ in by_scope.values():
+            assert locals_ == list(range(1, len(locals_) + 1))
+        assert by_scope[("doc", "DOC-0001")] == [1, 2, 3]
+        assert by_scope[("doc", "DOC-0002")] == [1]
+        assert by_scope[("topic", "20260101_alpha")] == [1]
+        counters = {
+            r["name"]: r["next_no"] for r in store.rows("counters")
+        }
+        assert counters["ann:doc:DOC-0001"] == 4
+        assert counters["ann:doc:DOC-0002"] == 2
+        assert counters["ann:topic:20260101_alpha"] == 2
+        assert counters["doc"] == 3
+        # The deleted tail's number is never re-issued.
+        seq_after = store.conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='annotations'"
+        ).fetchone()[0]
+        assert seq_after >= seq_before
+        with store.transaction():
+            reserved = store.reserve_annotation("doc", "DOC-0001")
+        assert reserved["number"] > seq_before
+        assert reserved["local_no"] == 4
+        # Every v14 trigger name survives; only the three intended bodies
+        # changed, plus the new v15 consistency guards.
+        after_triggers = _ann_triggers(store.conn)
+        assert set(before_triggers) <= set(after_triggers)
+        changed = {
+            name
+            for name in before_triggers
+            if before_triggers[name] != after_triggers[name]
+        }
+        assert changed == {
+            "annotations_published_immutable",
+            "annotations_agent_settle_requires_basis",
+            "annotations_insert_agent_settle_requires_basis",
+        }
+        assert "b.scope_kind=NEW.scope_kind" in after_triggers[
+            "annotations_agent_settle_requires_basis"
+        ]
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    backup = path.with_name("annotations.sqlite.v14.bak")
+    assert st._backup_version(backup) == 14
+    with closing(sqlite3.connect(f"file:{backup}?mode=ro", uri=True)) as conn:
+        count = conn.execute("SELECT count(*) FROM annotations").fetchone()[0]
+        assert count == before_count
+    notices = st.drain_migration_notices()
+    assert any(n["code"] == "STORE_MIGRATED" for n in notices)
+
+
+def test_v15_constraints_and_idempotence(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v14(path).conn.close()
+    with AnnotationStore.open("mockid") as store:
+        assert st._migrate_v14_to_v15(store) is False
+        assert store.meta_get("schema_version") == "15"
+        anns = store.rows("annotations")
+        a_doc1 = next(a for a in anns if a["scope_kind"] == "doc")
+        seq = store.conn.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name='annotations'"
+        ).fetchone()[0]
+        base = {
+            "number": seq + 100,
+            "id": f"ANN-{seq + 100:04d}",
+            "doc_id": "DOC-0001",
+            "version_seq": a_doc1["version_seq"],
+            "version_sha256": a_doc1["version_sha256"],
+            "topic_id": a_doc1["topic_id"],
+            "target": "doc",
+            "scope_kind": "doc",
+            "scope_id": "DOC-0001",
+            "local_no": 99,
+            "kind": "comment",
+            "visibility": "published",
+            "status": "open",
+            "anchor_json": "{}",
+            "body": "constraint probe",
+            "author_type": "user",
+            "author_id": "user",
+            "created_at": AT,
+            "updated_at": AT,
+        }
+
+        def fails(**changes):
+            with pytest.raises(sqlite3.IntegrityError):
+                store.conn.execute(
+                    "INSERT INTO annotations ({}) VALUES ({})".format(
+                        ",".join(base), ",".join("?" for _ in base)
+                    ),
+                    tuple({**base, **changes}.values()),
+                )
+
+        fails(local_no=a_doc1["local_no"])  # duplicate within the scope
+        fails(scope_id="DOC-0002")  # scope_id must be the doc_id
+        fails(topic_id="20260102_beta")  # topic must equal the doc's topic
+        fails(version_sha256="0" * 64)  # sha must match the version row
+        fails(target="round:1")  # a non-doc target is topic-scoped only
+        fails(doc_id=None, version_seq=None, version_sha256=None, topic_id=None)
+        # Scope columns are immutable even for a draft.
+        draft = next(a for a in anns if a["visibility"] == "draft")
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(
+                "UPDATE annotations SET local_no=local_no+50 WHERE id=?", (draft["id"],)
+            )

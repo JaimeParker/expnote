@@ -26,8 +26,12 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 PROJECT = "ppo"
 BASE = f"/api/research/projects/{PROJECT}"
 _ID_TOKEN = re.compile(
-    r"\b(?:PLAN|PPO-DEC|DSN|RUL|QST|FND|RSK|TERM|DOC|ANN|BAT|BR)-\d+\b"
+    r"\b(?:(?:PLAN|PPO-DEC|DSN|RUL|QST|FND|RSK|TERM|DOC|BAT|BR)-\d+|ANN-\d{4,})\b"
 )
+# Scoped annotation addresses (`DOC-0004/ANN-1`, `topic:<id>/ANN-3`): the
+# local number is only unique inside its scope, so it must never be
+# collected as a bare `ANN-1` id (the legacy spelling is `ANN-\d{4,}`).
+_SCOPED_ANN = re.compile(r"\b(DOC-\d+|topic:[^\s\"'/]+)/ANN-(\d+)\b")
 _MEDIA_NAME = re.compile(r"^[\w][\w.\-]*\.(?:svg|png|jpe?g|gif|webp)$")
 _MEDIA_URL = re.compile(
     r"/api/research/projects/[^/\s\"']+/(?:image|attachment)/([^\s\"'?#]+)"
@@ -41,6 +45,11 @@ _TMP_MD = re.compile(r"/tmp/[^\"]+?\.md")
 _TMP_ANY = re.compile(r"/tmp/\S+")
 _CHARTS_RE = re.compile(r"^/api/docs/([^/]+)/charts$")
 _DOC_RE = re.compile(r"^/api/research/projects/ppo/discussions/docs/([^/]+)$")
+_OVERVIEW_RES = (
+    (re.compile(r"^/api/research/projects/ppo/plans/([^/]+)$"), "plans"),
+    (re.compile(r"^/api/research/projects/ppo/ev/([^/]+)$"), "ev"),
+    (re.compile(r"^/api/research/projects/ppo/note/([^/]+)$"), "note"),
+)
 _REVISION_RE = re.compile(r"^/api/research/projects/ppo/revision/([^/]+)$")
 _REDACTED = "demo-home"
 
@@ -171,6 +180,8 @@ class _Found:
         self.run_topic_ids: set[str] = set()
         self.charts: set[tuple[str, str]] = set()
         self.assets: set[str] = set()
+        # (scope, address) pairs: scope is a DOC id or `topic:<topic_id>`.
+        self.ann_addrs: set[tuple[str, str]] = set()
 
 
 def _collect(payload, src_key: str, found: _Found) -> None:
@@ -204,6 +215,8 @@ def _collect(payload, src_key: str, found: _Found) -> None:
             return
         if not isinstance(node, str):
             return
+        for scope, local in _SCOPED_ANN.findall(node):
+            found.ann_addrs.add((scope, f"{scope}/ANN-{local}"))
         found.ids.update(_ID_TOKEN.findall(node))
         found.ids.update(re.findall(r"\bRES-[A-Z]+-\d+\b", node))
         for name in _MEDIA_URL.findall(node):
@@ -247,6 +260,7 @@ def _expand(found: _Found, queued: set[str], enqueue) -> None:
         if ident.startswith("PLAN-"):
             once("plan", ident, f"{BASE}/plans/{enc}")
             once("plan-bundle", ident, f"{BASE}/plans/{enc}/bundle")
+            once("plan-annotated", ident, f"{BASE}/plans/{enc}?annotations=1")
         if ident.startswith("PPO-DEC-"):
             once("decision", ident, f"{BASE}/decisions/{enc}")
         if ident.startswith("DSN-"):
@@ -262,6 +276,9 @@ def _expand(found: _Found, queued: set[str], enqueue) -> None:
         once("record-stem", stem, f"{BASE}/record/{enc}")
         if stem.startswith("EV--"):
             once("ev-detail", stem, f"{BASE}/ev/{enc}")
+            once("ev-annotated", stem, f"{BASE}/ev/{enc}?annotations=1")
+        if stem.startswith("RES--"):
+            once("result-annotated", stem, f"{BASE}/note/{enc}?annotations=1")
     for topic in sorted(found.topics):
         enc = quote(topic, safe="")
         once("topic", topic, f"{BASE}/discussions/topics/{enc}")
@@ -309,6 +326,24 @@ def _expand(found: _Found, queued: set[str], enqueue) -> None:
         once("run-topic", topic_id, f"/api/topics/{quote(topic_id, safe='')}/runs")
     for asset in sorted(found.assets):
         once("doc-asset", asset, asset)
+    # Scoped annotations are crawled through the page that owns their
+    # scope, keyed by (scope, address). The URL carries no `ann=`
+    # parameter, so every annotation of one document shares a single
+    # fetch of that page (the crawl's seen-set dedupes by URL); the
+    # per-version pages are added by `_expand_payload`.
+    for scope, address in sorted(found.ann_addrs):
+        if scope.startswith("DOC-"):
+            page = f"{BASE}/discussions/docs/{quote(scope, safe='')}"
+        else:
+            topic = scope.removeprefix("topic:")
+            page = f"{BASE}/discussions/topics/{quote(topic, safe='')}"
+        marker = f"ann-page:{scope}:{address}"
+        if marker not in queued:
+            queued.add(marker)
+            fetch_marker = f"ann-fetch:{page}"
+            if fetch_marker not in queued:
+                queued.add(fetch_marker)
+                enqueue(page)
 
 
 def _expand_payload(
@@ -331,8 +366,9 @@ def _expand_payload(
             marker = f"doc-version:{doc_id}:{seq}"
             if marker not in queued:
                 queued.add(marker)
-                enc_doc = quote(doc_id, safe="")
-                enqueue(f"{BASE}/discussions/docs/{enc_doc}?version={seq}")
+                url = f"{BASE}/discussions/docs/{quote(doc_id, safe='')}?version={seq}"
+                queued.add(f"ann-fetch:{url}")
+                enqueue(url)
         for src_seq in sorted(set(seqs)):
             for dst_seq in sorted(set(seqs)):
                 if src_seq == dst_seq:
@@ -344,6 +380,83 @@ def _expand_payload(
                         f"{BASE}/discussions/docs/{quote(doc_id, safe='')}"
                         f"/diff?from={src_seq}&to={dst_seq}"
                     )
+        # Annotations ride on their version's page: keyed by (doc,
+        # address), but the URL is the shared version page, so the
+        # crawl fetches each version's HTML once, not once per
+        # annotation. The seen-set in `_crawl` drops the duplicates.
+        ann_rows = [
+            row
+            for rows in (data.get("annotations"), data.get("carriedOpen"))
+            for row in (rows or [])
+            if isinstance(row, dict) and row.get("address")
+        ]
+        for row in ann_rows:
+            seq = row.get("version_seq")
+            if seq is None:
+                continue
+            marker = f"ann-page:{doc_id}:{row['address']}:{seq}"
+            if marker not in queued:
+                queued.add(marker)
+                url = (
+                    f"{BASE}/discussions/docs/{quote(doc_id, safe='')}"
+                    f"?version={seq}"
+                )
+                fetch_marker = f"ann-fetch:{url}"
+                if fetch_marker not in queued:
+                    queued.add(fetch_marker)
+                    enqueue(url)
+    for overview_re, route_prefix in _OVERVIEW_RES:
+        match = overview_re.match(path)
+        if not match or not isinstance(payload, dict):
+            continue
+        data = payload.get("data") or {}
+        block = data.get("annotation") if isinstance(data, dict) else None
+        if not isinstance(block, dict):
+            continue
+        # Page identity comes from the fetched route itself; the block
+        # supplies the kind (result vs analysis on the note route) and
+        # the recorded versions.
+        ident = unquote(match.group(1))
+        kind = block.get("kind") or "plan"
+        page = f"{BASE}/{route_prefix}/{quote(ident, safe='')}"
+        seqs = {
+            str(v["version_seq"])
+            for v in block.get("versions", [])
+            if isinstance(v, dict) and "version_seq" in v
+        }
+        shown_sha = block.get("sha256")
+        for seq in sorted(seqs):
+            marker = f"overview-version:{kind}:{ident}:{seq}"
+            if marker not in queued:
+                queued.add(marker)
+                url = f"{page}?annotations=1&version={seq}"
+                queued.add(f"ann-fetch:{url}")
+                enqueue(url)
+            if shown_sha:
+                dmarker = f"overview-diff:{kind}:{ident}:{seq}:current"
+                if dmarker not in queued:
+                    queued.add(dmarker)
+                    enqueue(
+                        f"{BASE}/documents"
+                        f"/{quote(str(kind), safe='')}/{quote(ident, safe='')}/diff"
+                        f"?from={seq}&to=current&sha={shown_sha}"
+                    )
+        for row in block.get("annotations", []) or []:
+            if not isinstance(row, dict) or not row.get("address"):
+                continue
+            seq = row.get("version_seq")
+            if seq is None:
+                seq = block.get("versionSeq")
+            if seq is None:
+                continue
+            marker = f"ann-page:{block.get('docId')}:{row['address']}:{seq}"
+            if marker not in queued:
+                queued.add(marker)
+                url = f"{page}?annotations=1&version={seq}"
+                fetch_marker = f"ann-fetch:{url}"
+                if fetch_marker not in queued:
+                    queued.add(fetch_marker)
+                    enqueue(url)
     revision_match = _REVISION_RE.match(path)
     if revision_match and isinstance(payload, dict):
         data = payload.get("data") or {}

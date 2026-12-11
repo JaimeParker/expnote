@@ -718,18 +718,42 @@ def strip_frontmatter(text: str) -> str:
     return body if fm_text is not None else text
 
 
-def _engine(
-    view: ProjectView, run_app: bool, cells: bool = False, *, source=None, archived=None
+def _make_engine(
+    view: ProjectView,
+    run_app: bool = False,
+    cells: bool = False,
+    *,
+    source=None,
+    archived=None,
+    inline: bool = False,
+    allow_links: bool = True,
+    resolver: LinkResolver | None = None,
 ) -> markdown.Markdown:
+    """The one Markdown engine construction, shared by `_engine`,
+    `TopicRenderer` and the inline fragments. Inline engines carry only the
+    Obsidian extension (plus the one-paragraph block processor) and never
+    the block extensions; a caller may pass a shared `resolver` so a
+    renderer's engines reuse one link cache, as `TopicRenderer` does."""
+    if resolver is None:
+        resolver = LinkResolver(view, run_app, source=source, archived=archived)
+    if inline:
+        engine = markdown.Markdown(
+            extensions=[
+                ObsidianExtension(resolver, inline=True, allow_links=allow_links)
+            ],
+            output_format="html",
+        )
+        engine.parser.blockprocessors.register(
+            InlineParagraph(engine.parser), "inline_paragraph", 100
+        )
+        return engine
     return markdown.Markdown(
         extensions=[
             "fenced_code",
             "sane_lists",
             "tables",
             "toc",
-            ObsidianExtension(
-                LinkResolver(view, run_app, source=source, archived=archived), cells
-            ),
+            ObsidianExtension(resolver, cells),
         ],
         extension_configs={
             "toc": {"slugify": slugify_unicode, "anchorlink": False},
@@ -737,6 +761,12 @@ def _engine(
         },
         output_format="html",
     )
+
+
+def _engine(
+    view: ProjectView, run_app: bool, cells: bool = False, *, source=None, archived=None
+) -> markdown.Markdown:
+    return _make_engine(view, run_app, cells, source=source, archived=archived)
 
 
 def render_markdown(
@@ -762,17 +792,7 @@ def render_topic_inline(
     text: str, view: ProjectView, *, allow_links: bool = True
 ) -> str:
     """Render a phrasing fragment for a title, link label or control."""
-    engine = markdown.Markdown(
-        extensions=[
-            ObsidianExtension(
-                LinkResolver(view, False), inline=True, allow_links=allow_links
-            )
-        ],
-        output_format="html",
-    )
-    engine.parser.blockprocessors.register(
-        InlineParagraph(engine.parser), "inline_paragraph", 100
-    )
+    engine = _make_engine(view, False, inline=True, allow_links=allow_links)
     return engine.convert(text).removeprefix("<p>").removesuffix("</p>")
 
 
@@ -781,36 +801,15 @@ class TopicRenderer:
 
     def __init__(self, view: ProjectView):
         resolver = LinkResolver(view, False)
-        self._block_engine = markdown.Markdown(
-            extensions=[
-                "fenced_code",
-                "sane_lists",
-                "tables",
-                "toc",
-                ObsidianExtension(resolver, False),
-            ],
-            extension_configs={
-                "toc": {"slugify": slugify_unicode, "anchorlink": False},
-                "tables": {"use_align_attribute": True},
-            },
-            output_format="html",
-        )
+        self._block_engine = _make_engine(view, False, resolver=resolver)
         self._block_engine.preprocessors.register(
             NormalizeTopicLists(self._block_engine), "topic_lists", 24
         )
-        self._inline_engine = markdown.Markdown(
-            extensions=[ObsidianExtension(resolver, inline=True, allow_links=True)],
-            output_format="html",
+        self._inline_engine = _make_engine(
+            view, False, inline=True, allow_links=True, resolver=resolver
         )
-        self._inline_engine.parser.blockprocessors.register(
-            InlineParagraph(self._inline_engine.parser), "inline_paragraph", 100
-        )
-        self._label_engine = markdown.Markdown(
-            extensions=[ObsidianExtension(resolver, inline=True, allow_links=False)],
-            output_format="html",
-        )
-        self._label_engine.parser.blockprocessors.register(
-            InlineParagraph(self._label_engine.parser), "inline_paragraph", 100
+        self._label_engine = _make_engine(
+            view, False, inline=True, allow_links=False, resolver=resolver
         )
 
     def block(self, text: str, *, frontmatter: bool = False) -> str:
@@ -893,38 +892,125 @@ class AnnotateMetadata(Treeprocessor):
 
 
 class AnnotationReference(InlineProcessor):
-    def __init__(self, store, project):
-        super().__init__(r"\[\[(ANN-\d+)\]\]")
-        self.store, self.project = store, project
+    """`[[...]]` annotation references in every spelling the address grammar
+    accepts: a full scoped address (`[[DOC-0042/ANN-1]]`,
+    `[[topic:<id>/ANN-3]]`, `<note_uid>/ANN-1`), a bare local number in the
+    rendered document's scope (`[[ANN-1]]`, via `context_scope`), and the
+    legacy global id (`[[ANN-0171]]`). The pattern only finds `[[...]]`
+    tokens; `annotation_address.parse_address` decides what is inside, and
+    anything that is not an annotation address falls through to the
+    wikilink pattern (priority 186). Resolved references emit the scoped
+    label text plus `data-address`, with a href chosen by the target
+document's kind."""
 
-    def handleMatch(self, m, data):  # noqa: N802
+    def __init__(self, store, project, *, context_scope=None):
+        super().__init__(r"\[\[([^\[\]\n]+?)\]\]")
+        self.store, self.project = store, project
+        self.context_scope = context_scope
+
+    def _resolve(self, inside):
+        from expnote.research.annotation_address import (
+            parse_address,
+            resolve_annotation,
+        )
         from expnote.research.errors import ResearchError
 
         try:
-            ann = self.store.get("annotations", m[1])
+            parsed = parse_address(inside)
         except ResearchError:
-            ann = None
-        if ann is None or ann["visibility"] != "published":
+            return False, None  # not an annotation address: wikilink territory
+        if self.store is None:
+            return False, None
+        if not hasattr(self.store, "conn"):
+            # A minimal store (unit stubs) only knows the legacy global id.
+            try:
+                return True, self.store.get(
+                    "annotations", parsed.legacy_id or parsed.raw
+                )
+            except ResearchError:
+                return True, None
+        try:
+            row = resolve_annotation(
+                self.store,
+                inside,
+                scope=self.context_scope,
+                published=True,
+            )
+        except ResearchError:
+            return True, None
+        return True, row
+
+    def _doc_row(self, doc_id):
+        if self.store is None or doc_id is None:
+            return None
+        try:
+            return self.store.get("discussion_docs", doc_id)
+        except Exception:  # noqa: BLE001 - a stub/unknown store just loses the kind
+            return None
+
+    def _href(self, ann, address):
+        if not ann.get("doc_id"):
+            return page_url(self.project, "m", ann["id"])
+        row = self._doc_row(ann["doc_id"])
+        kind = row.get("doc_kind") if row else None
+        query = f"?v={ann.get('version_seq')}&ann={quote(address, safe='')}"
+        if kind in ("plan", "evidence", "result", "analysis"):
+            if kind == "plan":
+                ident = (row.get("note_uid") or "") if row else ""
+                ident = ident or ann["doc_id"]
+                # The plan page is addressed by its business id; when the
+                # row carries none, the DOC id is what a caller can use.
+                return page_url(self.project, "plan", ident) + query
+            stem = ""
+            if row and row.get("file_key"):
+                stem = PurePosixPath(str(row["file_key"])).name
+                stem = stem[:-3] if stem.endswith(".md") else stem
+            if kind in ("result", "analysis"):
+                return page_url(self.project, "note", stem or ann["doc_id"]) + query
+            return page_url(self.project, "ev", stem or ann["doc_id"]) + query
+        return (
+            page_url(self.project, "methodology", "doc", ann["doc_id"]) + query
+        )
+
+    def handleMatch(self, m, data):  # noqa: N802
+        from expnote.research.annotation_address import (
+            label_for,
+            render_address,
+            scope_of,
+        )
+
+        inside = m[1].strip()
+        is_annotation, ann = self._resolve(inside)
+        if not is_annotation:
+            return None, None, None
+        if ann is None or ann.get("visibility") != "published":
             el = etree.Element("span", {"class": "annotation-reference broken"})
             el.text = f"[[{m[1]}]]"
             return el, m.start(), m.end()
-        el = etree.Element("span", {"class": "annotation-reference"})
-        if ann["doc_id"]:
-            href = (
-                page_url(self.project, "methodology", "doc", ann["doc_id"])
-                + f"?v={ann['version_seq']}&ann={ann['id']}"
-            )
+        try:
+            scope = scope_of(ann)
+            local_no = ann.get("local_no")
+        except Exception:  # noqa: BLE001 - legacy-shaped rows fall back to the id
+            scope, local_no = None, None
+        if scope is not None and local_no is not None:
+            address = render_address(scope.kind, scope.id, int(local_no))
         else:
-            href = page_url(self.project, "m", ann["id"])
-        a = etree.SubElement(el, "a", {"href": href})
-        a.text = ann["id"]
+            address = ann["id"]
+        label = label_for(ann, context_scope=self.context_scope)
+        el = etree.Element(
+            "span", {"class": "annotation-reference", "data-address": address}
+        )
+        a = etree.SubElement(
+            el, "a", {"href": self._href(ann, address), "data-address": address}
+        )
+        a.text = label
         for cls, text in [
             ("quote", json.loads(ann["anchor_json"]).get("exact", "")),
             ("body", ann["body"]),
             ("status", ann["status"]),
         ]:
             etree.SubElement(el, "span", {"class": cls}).text = text
-        if ann["decision_number"]:
+        if ann.get("decision_number"):
             etree.SubElement(
                 el,
                 "a",
@@ -937,13 +1023,29 @@ class AnnotationReference(InlineProcessor):
         return el, m.start(), m.end()
 
 
-def render_discussion(text, view, store, *, normalize_lists=True):
-    engine = _engine(view, False)
+def render_discussion(
+    text,
+    view,
+    store,
+    *,
+    normalize_lists=True,
+    run_app=False,
+    source=None,
+    archived=None,
+    context_scope=None,
+):
+    """Render a version body with annotation anchors and `[[...]]`
+    references. `run_app`/`source`/`archived` keep the plain-render
+    semantics of `render_markdown` for Overview bodies, whose caller
+    renders the leaf body once with annotate markup instead of twice."""
+    engine = _engine(view, run_app, source=source, archived=archived)
     if normalize_lists:
         engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     engine.treeprocessors.register(AnnotateMetadata(engine), "annotation_metadata", 1)
     engine.inlinePatterns.register(
-        AnnotationReference(store, view.project_id), "annotation_reference", 190
+        AnnotationReference(store, view.project_id, context_scope=context_scope),
+        "annotation_reference",
+        190,
     )
     return engine.convert(strip_frontmatter(text))
 

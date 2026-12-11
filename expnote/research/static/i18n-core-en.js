@@ -644,5 +644,20 @@ globalThis.ExpnoteI18n.register("core", "en", {
   "core.diag.todo.decision-proposed": "{ref} is proposed and waits for the user",
   "core.diag.todo.ev-unlabelled": "Evidence page {ref} is not labelled yet and needs the user's labels",
   "core.diag.todo.plan-awaiting-approval": "Draft plan {ref} waits for a decision: {decisions}",
-  "core.diag.storage.conflicts": "Resolve the conflicts and preview again."
+  "core.diag.storage.conflicts": "Resolve the conflicts and preview again.",
+  "core.doc.contents": "Contents",
+  "core.doc.contentsAria": "Contents",
+  "core.doc.showContents": "Show contents",
+  "core.doc.hideContents": "Hide contents",
+  "core.doc.versionLabel": "Version ",
+  "core.doc.versionAria": "Version",
+  "core.doc.versionCurrent": "v{seq} (current)",
+  "core.doc.versionHistorical": "v{seq} (historical, read-only)",
+  "core.doc.versionExternal": { "one": "v{seq} (your direct edit · {count} annotation)", "other": "v{seq} (your direct edit · {count} annotations)" },
+  "core.doc.versionAnnotations": { "one": " · {count} annotation", "other": " · {count} annotations" },
+  "core.doc.currentNotRecorded": "current body · not recorded",
+  "core.doc.annotationsStayOnVersion": "Annotations stay on the version they were made on: ",
+  "core.doc.versionWithAnnotations": { "one": "v{seq} ({count} annotation)", "other": "v{seq} ({count} annotations)" },
+  "core.doc.diffButton": "Compare versions (Diff)",
+  "core.doc.recordVersion": "Record this version"
 });

@@ -1,3 +1,18 @@
 {
+  "core.doc.annotationsStayOnVersion": "批注保留在其所在版本：",
+  "core.doc.contents": "目录 Contents",
+  "core.doc.contentsAria": "目录",
+  "core.doc.currentNotRecorded": "当前正文 · 未记录",
+  "core.doc.diffButton": "比较版本（Diff）",
+  "core.doc.hideContents": "隐藏目录",
+  "core.doc.recordVersion": "记录此版本",
+  "core.doc.showContents": "显示目录",
+  "core.doc.versionAnnotations": " · {count} 条批注",
+  "core.doc.versionAria": "版本",
+  "core.doc.versionCurrent": "v{seq} (当前)",
+  "core.doc.versionExternal": "v{seq} (你的直接编辑 · {count} 条)",
+  "core.doc.versionHistorical": "v{seq} (历史只读)",
+  "core.doc.versionLabel": "版本 ",
+  "core.doc.versionWithAnnotations": "v{seq}（{count} 条批注）",
   "core.math.error": "{message}"
 }

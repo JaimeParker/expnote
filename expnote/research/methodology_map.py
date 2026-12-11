@@ -30,6 +30,7 @@ LAYERS = ("ruling", "decision", "question", "risk", "plan", "finding")
 # node's detail, not drawn.
 _NOT_DRAWN = {"raised-in"}
 _TITLE_LIMIT = 120
+DISCUSSION_DOC_KINDS = ("summary", "report", "note")
 
 
 def _short(text):
@@ -104,11 +105,21 @@ def _exempt_plans(store):
 
 def _topic_of(store, kind, ident):
     """The topic a `raised-in` target belongs to: a topic itself, or the topic
-    of a document or an annotation; None otherwise."""
+    of a document or an annotation; None otherwise. An Overview document
+    (plan/evidence/result/analysis, NULL topic) and an annotation on one
+    have no topic: the node simply has no group, never a crash or a
+    ``topic:None`` group."""
     if kind == "topic":
         return ident
+    if kind == "document":
+        row = store.conn.execute(
+            "SELECT topic_id, doc_kind FROM discussion_docs WHERE doc_id=?",
+            (ident,),
+        ).fetchone()
+        if row is None or row[1] not in DISCUSSION_DOC_KINDS:
+            return None
+        return row[0] or None
     table, column = {
-        "document": ("discussion_docs", "doc_id"),
         "annotation": ("annotations", "id"),
     }.get(kind, (None, None))
     if table is None:

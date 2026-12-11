@@ -245,7 +245,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -703,6 +703,7 @@ TABLES = (
     "glossary_terms",
     "glossary_cursors",
     "review_delegation",
+    "counters",
 )
 KEYS = dict(
     zip(
@@ -736,6 +737,7 @@ KEYS = dict(
             "id",
             "reader_id",
             "number",
+            "name",
         ),
         strict=True,
     )
@@ -783,7 +785,9 @@ CREATE TRIGGER annotations_agent_settle_requires_basis BEFORE
 UPDATE OF status, status_by, status_basis ON annotations
 WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
 (NEW.status_basis IS NULL OR NOT EXISTS (SELECT 1 FROM annotations
-b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+b WHERE b.id=NEW.status_basis AND (
+(NEW.topic_id IS NOT NULL AND b.topic_id=NEW.topic_id)
+OR (NEW.topic_id IS NULL AND b.scope_kind=NEW.scope_kind AND b.scope_id=NEW.scope_id))
 AND b.visibility='published' AND b.confirmation!='corrected'
 AND b.origin IN ('ui','external_edit','relayed','import')))
 BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
@@ -799,7 +803,9 @@ WHEN NEW.status IN ('settled','dismissed') AND NEW.status_by='agent' AND
 AND NEW.confirmation!='corrected'
 AND NEW.origin IN ('ui','external_edit','relayed','import'))
 OR EXISTS (SELECT 1 FROM annotations
-b WHERE b.id=NEW.status_basis AND b.topic_id=NEW.topic_id
+b WHERE b.id=NEW.status_basis AND (
+(NEW.topic_id IS NOT NULL AND b.topic_id=NEW.topic_id)
+OR (NEW.topic_id IS NULL AND b.scope_kind=NEW.scope_kind AND b.scope_id=NEW.scope_id))
 AND b.visibility='published' AND b.confirmation!='corrected'
 AND b.origin IN ('ui','external_edit','relayed','import'))))
 BEGIN SELECT RAISE(ABORT, 'agent cannot settle or dismiss without a user-origin basis');
@@ -1206,6 +1212,9 @@ def readonly_snapshot(path):
             raise _unreadable_store_error(error) from error
 
 
+OVERVIEW_KINDS = ("plan", "evidence", "result", "analysis")
+
+
 class AnnotationStore:
     # True on an in-memory copy that `migrated_copy` moved past schema 13: its
     # `plan_exemptions` table was created empty, not seeded.
@@ -1233,6 +1242,7 @@ class AnnotationStore:
         _migrate_v11_to_v12(store, record_event=False)
         _migrate_v12_to_v13(store, record_event=False)
         _migrate_v13_to_v14(store, record_event=False)
+        _migrate_v14_to_v15(store, record_event=False)
         return store
 
     @classmethod
@@ -1268,6 +1278,7 @@ class AnnotationStore:
             _migrate_v13_to_v14(
                 store, record_event=False, seed_exemptions=seed_plan_exemptions
             )
+            _migrate_v14_to_v15(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1308,11 +1319,14 @@ class AnnotationStore:
             "SELECT sql FROM sqlite_master WHERE type='trigger' "
             "AND name='annotations_insert_agent_settle_requires_basis'"
         ).fetchone()
-        need_update_trig = trig and "UPDATE OF status, status_by, status_basis" not in (
-            trig[0] or ""
+        need_update_trig = trig and (
+            "UPDATE OF status, status_by, status_basis" not in (trig[0] or "")
+            or "b.scope_kind=NEW.scope_kind" not in (trig[0] or "")
         )
         need_insert_trig = (
-            not insert_trig or "NEW.status_basis=NEW.id" not in (insert_trig[0] or "")
+            not insert_trig
+            or "NEW.status_basis=NEW.id" not in (insert_trig[0] or "")
+            or "b.scope_kind=NEW.scope_kind" not in (insert_trig[0] or "")
         )
         if need_update_trig or need_insert_trig:
             with store.transaction():
@@ -1328,6 +1342,7 @@ class AnnotationStore:
                     )
                     store.conn.execute(INSERT_BASIS_TRIGGER_SQL)
         _ensure_guards(store)
+        _backfill_scopes_at_open(store)
         backfill_doc_texts(store)
         mark_instructions_since(store)
         return store
@@ -1411,6 +1426,8 @@ class AnnotationStore:
         if table not in TABLES:
             raise ValueError(table)
         columns = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+        if table == "annotations":
+            self._fill_annotation_scope(values, columns)
         if not set(values) <= columns:
             raise ValueError("unknown columns")
         return self.conn.execute(
@@ -1418,6 +1435,57 @@ class AnnotationStore:
             f"({','.join('?' for _ in values)})",
             tuple(values.values()),
         )
+
+    def _fill_annotation_scope(self, row, columns):
+        """Fill a v15 annotation row that arrives without scope fields.
+
+        This is the single choke point every writer (converted or not)
+        passes through: a row missing scope_kind/scope_id/local_no gets
+        its scope derived from doc_id/topic_id and its local number
+        reserved from `counters`, mutating the caller's dict. A caller
+        that already reserved (add_annotation/ingest/approve, the
+        restore normaliser) passes complete fields and is untouched.
+        On a pre-v15 schema (no scope columns, no counters) this is a
+        no-op, so the legacy migrations that insert through here keep
+        working.
+        """
+        if not {"scope_kind", "scope_id", "local_no"} <= columns:
+            return
+        tables = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "counters" not in tables:
+            return
+        if (
+            row.get("scope_kind")
+            and row.get("scope_id")
+            and row.get("local_no") is not None
+        ):
+            return
+        doc_id, topic_id = row.get("doc_id"), row.get("topic_id")
+        kind, ident = row.get("scope_kind"), row.get("scope_id")
+        if not kind:
+            if row.get("target", "doc") == "doc" and doc_id:
+                kind, ident = "doc", ident or doc_id
+            elif topic_id:
+                kind, ident = "topic", ident or topic_id
+            elif doc_id:
+                kind, ident = "doc", ident or doc_id
+            else:
+                raise ValueError("annotation row needs doc_id or topic_id")
+        if not ident:
+            ident = doc_id if kind == "doc" else topic_id
+        row["scope_kind"], row["scope_id"] = kind, ident
+        if row.get("local_no") is None:
+            reserved = self.reserve_annotation(kind, ident)
+            row["local_no"] = reserved["local_no"]
+            if row.get("number") is None:
+                row["number"] = reserved["number"]
+            if not row.get("id"):
+                row["id"] = reserved["id"]
 
     def event(self, entity, ident, action, before, after, actor=None):
         self.insert(
@@ -1593,8 +1661,309 @@ class AnnotationStore:
             return {**doc, "current_sha256": sha, "current_version_seq": historical[0]}
         return doc
 
+    # -- schema v15: counters, allocators, Overview doc registry --------
+
+    def _seed_counter(self, name, minimum_next):
+        self.conn.execute(
+            "INSERT INTO counters(name, next_no) VALUES (?,?) "
+            "ON CONFLICT(name) DO UPDATE SET "
+            "next_no=MAX(next_no, excluded.next_no)",
+            (name, int(minimum_next)),
+        )
+
+    def _take_counter(self, name, seed_next):
+        self._seed_counter(name, seed_next)
+        self.conn.execute(
+            "UPDATE counters SET next_no=next_no+1 WHERE name=?", (name,)
+        )
+        return int(
+            self.conn.execute(
+                "SELECT next_no FROM counters WHERE name=?", (name,)
+            ).fetchone()[0]
+        ) - 1
+
+    def reserve_annotation(self, scope_kind, scope_id):
+        """The next (number, id, local_no) of one scope. Caller holds a
+        transaction. The per-scope counter only moves forward, so a
+        deleted draft's local number is never reused; the global number
+        stays max(sqlite_sequence, MAX(number)) + 1 as before."""
+        if scope_kind not in ("doc", "topic"):
+            raise ValueError(scope_kind)
+        if not str(scope_id or "").strip():
+            raise ValueError("a scope id is required")
+        seed = int(
+            self.conn.execute(
+                "SELECT COALESCE(MAX(local_no),0)+1 FROM annotations "
+                "WHERE scope_kind=? AND scope_id=?",
+                (scope_kind, scope_id),
+            ).fetchone()[0]
+        )
+        local_no = self._take_counter(f"ann:{scope_kind}:{scope_id}", seed)
+        number = (
+            max(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                    "WHERE name='annotations'"
+                ).fetchone()[0],
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0],
+            )
+            + 1
+        )
+        return {
+            "number": number,
+            "id": f"ANN-{number:04d}",
+            "local_no": local_no,
+            "scope_kind": scope_kind,
+            "scope_id": scope_id,
+        }
+
+    def _annotation_identity(self, scope_kind, scope_id):
+        """reserve_annotation on a v15 schema; the legacy global number
+        alone before it (the v1->v2 migration and pre-v15 fixtures call
+        add_annotation/ingest/approve on stores without scope columns).
+        Scope keys are present only on v15, so rows built from this dict
+        insert unchanged on either schema."""
+        cols = _columns(self.conn, "annotations")
+        tables = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if {"scope_kind", "scope_id", "local_no"} <= cols and "counters" in tables:
+            return self.reserve_annotation(scope_kind, scope_id)
+        number = (
+            max(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
+                    "WHERE name='annotations'"
+                ).fetchone()[0],
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0],
+            )
+            + 1
+        )
+        return {"number": number, "id": f"ANN-{number:04d}"}
+
+    def allocate_doc_id(self):
+        """The next DOC-nnnn from the shared `doc` counter (one namespace
+        for discussion and Overview docs). Caller holds a transaction."""
+        seed = 1
+        for (doc_id,) in self.conn.execute(
+            "SELECT doc_id FROM discussion_docs WHERE doc_id LIKE 'DOC-%'"
+        ).fetchall():
+            suffix = str(doc_id)[4:]
+            if suffix.isdigit():
+                seed = max(seed, int(suffix) + 1)
+        return f"DOC-{self._take_counter('doc', seed):04d}"
+
+    def doc_for_ref(self, ref, *, kind=None):
+        """Read-only lookup of a registered doc by note_uid, DOC id,
+        file_key or slug/stem. None when absent or ambiguous."""
+        if ref is None or not str(ref).strip():
+            return None
+        from expnote.research.annotation_address import _find_doc
+
+        row, _ambiguous = _find_doc(self, ref, kind=kind)
+        return row
+
+    def ensure_doc(
+        self, kind, *, file_key, title, slug, note_uid=None, disk_sha256=""
+    ):
+        """Register (or relink) an Overview doc. In the caller's write
+        transaction. Relinking happens only by a note_uid that names
+        exactly one live doc of this kind, or by an exact file_key;
+        an ambiguous note_uid or stem is refused, never guessed."""
+        if kind not in OVERVIEW_KINDS:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                f"not an Overview doc kind: {kind!r}",
+                exit_code=2,
+            )
+        if not str(file_key or "").strip():
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "a file_key is required", exit_code=2
+            )
+        docs = list(self.rows("discussion_docs"))
+        existing = None
+        if note_uid:
+            hits = [
+                d
+                for d in docs
+                if d.get("note_uid") == note_uid and d["doc_kind"] == kind
+            ]
+            # More than one hit (archived copies share a note_uid) cannot
+            # relink: fall through to file_key/create. An address alias
+            # over such a uid is AMBIGUOUS at resolution time instead.
+            if len(hits) == 1:
+                existing = hits[0]
+        if existing is None:
+            by_file = [d for d in docs if d["file_key"] == file_key]
+            if by_file:
+                existing = by_file[0]
+                if existing["doc_kind"] != kind:
+                    raise conflict(
+                        f"{file_key} is already registered as "
+                        f"{existing['doc_id']} ({existing['doc_kind']})"
+                    )
+        if existing is None:
+            stem = Path(file_key).stem
+            stem_hits = [
+                d
+                for d in docs
+                if d["doc_kind"] == kind
+                and (d["slug"] == slug or Path(d["file_key"]).stem == stem)
+            ]
+            if len(stem_hits) > 1:
+                raise ResearchError(
+                    "AMBIGUOUS",
+                    f"the stem of {file_key!r} matches {len(stem_hits)} documents",
+                    exit_code=5,
+                    remediation="pass the full file path",
+                    details={"candidates": [d["doc_id"] for d in stem_hits]},
+                )
+            at = now_iso()
+            row = dict(
+                doc_id=self.allocate_doc_id(),
+                topic_id=None,
+                doc_kind=kind,
+                slug=slug,
+                title=title,
+                file_key=file_key,
+                seq=0,
+                sub_seq=0,
+                round_no=None,
+                disk_sha256=disk_sha256 or "",
+                current_version_seq=0,
+                current_sha256="",
+                created_at=at,
+                updated_at=at,
+                version=1,
+                note_uid=note_uid,
+            )
+            self.insert("discussion_docs", row)
+            self.event("doc", row["doc_id"], "create", None, row)
+            return self.get("discussion_docs", row["doc_id"])
+        changes = {}
+        if existing["file_key"] != file_key:
+            clash = [d for d in docs if d["file_key"] == file_key]
+            if clash:
+                raise ResearchError(
+                    "CONFLICT",
+                    f"{file_key} is already registered as {clash[0]['doc_id']}; "
+                    f"{existing['doc_id']} cannot relink to it",
+                    exit_code=5,
+                    details={"candidates": [existing["doc_id"], clash[0]["doc_id"]]},
+                )
+            changes["file_key"] = file_key
+        for field, value in (
+            ("slug", slug),
+            ("title", title),
+            ("note_uid", note_uid),
+            ("disk_sha256", disk_sha256 or None),
+        ):
+            if value and existing.get(field) != value:
+                changes[field] = value
+        if not changes:
+            return existing
+        at = now_iso()
+        assignments = ",".join(f"{field}=?" for field in changes)
+        self.conn.execute(
+            f"UPDATE discussion_docs SET {assignments},updated_at=?,version=version+1 "
+            "WHERE doc_id=?",
+            (*changes.values(), at, existing["doc_id"]),
+        )
+        new = self.get("discussion_docs", existing["doc_id"])
+        self.event("doc", existing["doc_id"], "relink", existing, new)
+        return new
+
+    def ensure_version(self, doc, *, sha256, text, disk_sha256=None):
+        """Record `text` as a version of `doc` unless its sha is already
+        recorded for the doc. One version row per distinct sha per doc:
+        a known sha returns its versionSeq (created False) and never
+        moves the current pointer. New versions are
+        source='external_snapshot', author_type='system', round_no NULL.
+        Returns {"versionSeq", "sha256", "created"}."""
+        doc_id = doc["doc_id"] if isinstance(doc, dict) else doc
+        current = self.get("discussion_docs", doc_id)
+        raw = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        known = [
+            r[0]
+            for r in self.conn.execute(
+                "SELECT version_seq FROM doc_versions WHERE doc_id=? AND sha256=? "
+                "ORDER BY version_seq",
+                (doc_id, sha256),
+            ).fetchall()
+        ]
+        if known:
+            if disk_sha256 is not None and disk_sha256 != current.get("disk_sha256"):
+                self.conn.execute(
+                    "UPDATE discussion_docs SET disk_sha256=? WHERE doc_id=?",
+                    (disk_sha256, doc_id),
+                )
+            seq = (
+                current["current_version_seq"]
+                if current["current_sha256"] == sha256
+                else known[-1]
+            )
+            return {"versionSeq": int(seq), "sha256": sha256, "created": False}
+        self.conn.execute(
+            "INSERT INTO doc_texts(sha256, body, size, stored_at) "
+            "SELECT ?,?,?,? WHERE NOT EXISTS "
+            "(SELECT 1 FROM doc_texts WHERE sha256=?)",
+            (sha256, raw, len(raw), now_iso(), sha256),
+        )
+        new_seq = int(
+            self.conn.execute(
+                "SELECT COALESCE(MAX(version_seq),0)+1 FROM doc_versions "
+                "WHERE doc_id=?",
+                (doc_id,),
+            ).fetchone()[0]
+        )
+        at = now_iso()
+        new = {
+            **current,
+            "current_sha256": sha256,
+            "current_version_seq": new_seq,
+            "disk_sha256": disk_sha256
+            if disk_sha256 is not None
+            else current.get("disk_sha256", ""),
+            "version": current["version"] + 1,
+            "updated_at": at,
+        }
+        self.conn.execute(
+            "UPDATE discussion_docs SET current_sha256=?, current_version_seq=?, "
+            "disk_sha256=?, version=?, updated_at=? WHERE doc_id=?",
+            (
+                sha256,
+                new_seq,
+                new["disk_sha256"],
+                new["version"],
+                at,
+                doc_id,
+            ),
+        )
+        self._version(
+            new,
+            sha256,
+            current["current_sha256"] or None,
+            author_type="system",
+            source="external_snapshot",
+            change_note="",
+            round_no=None,
+        )
+        self.event("doc", doc_id, "rewrite", current, new)
+        return {"versionSeq": new_seq, "sha256": sha256, "created": True}
+
     def create_batch(self, doc_id, *, expected_version, author_id):
         doc = self._doc(doc_id, expected_version, allow_historical=True)
+        if doc.get("doc_kind") in OVERVIEW_KINDS:
+            raise conflict(
+                "review batches are not available for Overview documents"
+            )
         n = self.conn.execute("SELECT COUNT(*) FROM review_batches").fetchone()[0] + 1
         row = dict(
             batch_id=f"BAT-{n:04d}",
@@ -1652,25 +2021,19 @@ class AnnotationStore:
                 "draft",
             ):
                 raise conflict("batch is not a draft on this version")
-        n = (
-            max(
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
-                    "WHERE name='annotations'"
-                ).fetchone()[0],
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(number),0) FROM annotations"
-                ).fetchone()[0],
-            )
-            + 1
-        )
+        reserved = self._annotation_identity("doc", doc_id)
         published = batch_id is None
         at = now_iso()
         row = dict(
             topic_id=doc["topic_id"],
             origin="ui" if author_type == "user" else "agent",
-            number=n,
-            id=f"ANN-{n:04d}",
+            number=reserved["number"],
+            id=reserved["id"],
+            **{
+                k: reserved[k]
+                for k in ("scope_kind", "scope_id", "local_no")
+                if k in reserved
+            },
             doc_id=doc_id,
             version_seq=doc["current_version_seq"],
             version_sha256=expected_version,
@@ -1755,22 +2118,16 @@ class AnnotationStore:
             "baseVersionSeq": resolved_base_seq,
             "baseSha256": base_sha,
         }
-        n = (
-            max(
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
-                    "WHERE name='annotations'"
-                ).fetchone()[0],
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(number),0) FROM annotations"
-                ).fetchone()[0],
-            )
-            + 1
-        )
+        reserved = self._annotation_identity("doc", doc_id)
         at = now_iso()
         row = dict(
-            number=n,
-            id=f"ANN-{n:04d}",
+            number=reserved["number"],
+            id=reserved["id"],
+            **{
+                k: reserved[k]
+                for k in ("scope_kind", "scope_id", "local_no")
+                if k in reserved
+            },
             topic_id=base_doc["topic_id"],
             doc_id=doc_id,
             version_seq=resolved_edited_seq,
@@ -1978,18 +2335,7 @@ class AnnotationStore:
         for ident in annotation_ids:
             if self.get("annotations", ident)["topic_id"] != round_id:
                 raise conflict("annotation belongs to another topic")
-        n = (
-            max(
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence "
-                    "WHERE name='annotations'"
-                ).fetchone()[0],
-                self.conn.execute(
-                    "SELECT COALESCE(MAX(number),0) FROM annotations"
-                ).fetchone()[0],
-            )
-            + 1
-        )
+        reserved = self._annotation_identity("topic", round_id)
         at = created_at or now_iso()
         anchor = {}
         if annotation_ids:
@@ -2001,8 +2347,13 @@ class AnnotationStore:
         else:
             body_text = summary
         row = dict(
-            number=n,
-            id=f"ANN-{n:04d}",
+            number=reserved["number"],
+            id=reserved["id"],
+            **{
+                k: reserved[k]
+                for k in ("scope_kind", "scope_id", "local_no")
+                if k in reserved
+            },
             topic_id=round_id,
             target="topic",
             round_no=(
@@ -3764,8 +4115,25 @@ def _ensure_guards(store):
     later open (returns False).
     """
     conn = store.conn
-    guards = (*V13_GUARDS, *V14_GUARDS)
-    triggers = (*V13_GUARD_TRIGGERS, *V14_GUARD_TRIGGERS)
+    # Guards are installed only once the store has reached the version
+    # that introduced them: the v15 guards reference columns/tables of
+    # the v15 rebuild, so installing them on a pre-v15 store (e.g. one
+    # whose version was rolled back for a migration test) breaks that
+    # rebuild's DROP/RENAME.
+    version = int(store.meta_get("schema_version") or 1)
+    guard_groups = [
+        group
+        for minimum, group in (
+            (13, (V13_GUARDS, V13_GUARD_TRIGGERS)),
+            (14, (V14_GUARDS, V14_GUARD_TRIGGERS)),
+            (15, (V15_GUARDS, V15_GUARD_TRIGGERS)),
+        )
+        if version >= minimum
+    ]
+    guards = tuple(
+        statement for statements, _ in guard_groups for statement in statements
+    )
+    triggers = tuple(name for _, names in guard_groups for name in names)
     names = ",".join("?" for _ in triggers)
     present = conn.execute(
         "SELECT count(*) FROM sqlite_master "
@@ -4016,6 +4384,423 @@ def drain_migration_notices():
     return notices
 
 
+V15_ANNOTATION_COLUMNS = (
+    "number", "id", "doc_id", "version_seq", "version_sha256", "topic_id",
+    "target", "scope_kind", "scope_id", "local_no", "origin", "confirmation",
+    "recorded_by", "corrects", "edit_json", "ingest_key", "user_rev",
+    "status_by", "status_basis", "round_no", "batch_id", "kind", "visibility",
+    "status", "anchor_json", "body", "author_type", "author_id",
+    "author_model", "decision_scope", "decision_number", "created_at",
+    "updated_at", "published_at", "version", "attribution", "user_attributed",
+    "handled_at", "handled_by",
+)
+V15_DOC_COLUMNS = (
+    "doc_id", "topic_id", "doc_kind", "slug", "title", "file_key", "seq",
+    "sub_seq", "round_no", "disk_sha256", "current_version_seq",
+    "current_sha256", "created_at", "updated_at", "version", "note_uid",
+)
+V15_DOCS_DDL = """CREATE TABLE discussion_docs_v15(
+    doc_id TEXT PRIMARY KEY,
+    topic_id TEXT REFERENCES discussion_topics(topic_id),
+    doc_kind TEXT NOT NULL CHECK(doc_kind IN ('summary','report','note',
+        'plan','evidence','result','analysis')),
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file_key TEXT NOT NULL UNIQUE,
+    seq INTEGER NOT NULL,
+    sub_seq INTEGER NOT NULL DEFAULT 0,
+    round_no INTEGER,
+    disk_sha256 TEXT NOT NULL,
+    current_version_seq INTEGER NOT NULL,
+    current_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    note_uid TEXT,
+    UNIQUE(topic_id, seq, sub_seq),
+    CHECK((doc_kind IN ('summary','report','note')) = (topic_id IS NOT NULL)))"""
+V15_COUNTERS_DDL = """CREATE TABLE IF NOT EXISTS counters(
+    name TEXT NOT NULL PRIMARY KEY CHECK(length(trim(name)) > 0),
+    next_no INTEGER NOT NULL CHECK(next_no >= 1))"""
+V15_ANNOTATIONS_DDL = """CREATE TABLE annotations_v15(
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    doc_id TEXT REFERENCES discussion_docs(doc_id),
+    version_seq INTEGER,
+    version_sha256 TEXT,
+    topic_id TEXT REFERENCES discussion_topics(topic_id),
+    target TEXT NOT NULL DEFAULT 'doc',
+    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('doc','topic')),
+    scope_id TEXT NOT NULL CHECK(length(trim(scope_id)) > 0),
+    local_no INTEGER NOT NULL CHECK(local_no >= 1),
+    origin TEXT NOT NULL DEFAULT 'ui' CHECK(origin IN
+    ('ui','external_edit','relayed','import','agent')),
+    confirmation TEXT NOT NULL DEFAULT 'n/a' CHECK(confirmation
+IN ('n/a','unconfirmed','confirmed','corrected')),
+    recorded_by TEXT, corrects TEXT, edit_json TEXT, ingest_key TEXT UNIQUE,
+    user_rev INTEGER NOT NULL DEFAULT 1,
+    status_by TEXT NOT NULL DEFAULT 'user' CHECK(status_by IN ('user','agent')),
+    status_basis TEXT, round_no INTEGER,
+    batch_id TEXT REFERENCES review_batches(batch_id),
+    kind TEXT NOT NULL CHECK(kind IN ('comment', 'edit_suggestion',
+'agent_question', 'approval')),
+    visibility TEXT NOT NULL CHECK(visibility IN ('draft', 'published')),
+    status TEXT NOT NULL CHECK(status IN (
+        'draft', 'open', 'needs_research', 'answered', 'settled', 'dismissed'
+    )),
+    anchor_json TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent')),
+    author_id TEXT NOT NULL,
+    author_model TEXT,
+    decision_scope TEXT CHECK(decision_scope IS NULL OR decision_scope IN ('research',
+    'engineering')),
+    decision_number INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    attribution TEXT CHECK(attribution IS NULL OR attribution IN ('marked','assumed')),
+    user_attributed TEXT, handled_at TEXT, handled_by TEXT,
+    CHECK ((target='doc' AND doc_id IS NOT NULL AND version_seq
+IS NOT NULL AND version_sha256 IS NOT NULL) OR (target!='doc'
+AND doc_id IS NULL AND version_seq IS NULL AND version_sha256
+IS NULL)),
+    CHECK (kind='edit_suggestion' OR length(trim(body)) > 0),
+    CHECK ((scope_kind='doc') = (doc_id IS NOT NULL)),
+    CHECK (scope_id = CASE WHEN doc_id IS NOT NULL THEN doc_id ELSE topic_id END),
+    CHECK (doc_id IS NOT NULL OR topic_id IS NOT NULL),
+    CHECK (target='doc' OR scope_kind='topic'),
+    UNIQUE (scope_kind, scope_id, local_no),
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+)"""
+V15_PUBLISHED_IMMUTABLE_SQL = """CREATE TRIGGER annotations_published_immutable
+BEFORE UPDATE OF id,
+    doc_id,
+    version_seq,
+    version_sha256,
+    scope_kind,
+    scope_id,
+    local_no,
+    kind,
+    anchor_json,
+    body,
+    author_type,
+    author_id,
+    author_model,
+    created_at
+ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation text and anchor are immutable');
+END"""
+CHANGED_TRIGGERS_V15 = frozenset(
+    {
+        "annotations_published_immutable",
+        "annotations_agent_settle_requires_basis",
+        "annotations_insert_agent_settle_requires_basis",
+    }
+)
+V15_GUARDS = (
+    """CREATE TRIGGER IF NOT EXISTS annotations_scope_immutable
+BEFORE UPDATE OF scope_kind, scope_id, local_no ON annotations
+WHEN NEW.scope_kind IS NOT OLD.scope_kind
+    OR NEW.scope_id IS NOT OLD.scope_id
+    OR NEW.local_no IS NOT OLD.local_no
+BEGIN SELECT RAISE(ABORT, 'annotation scope is immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_doc_topic_match_i
+BEFORE INSERT ON annotations
+WHEN NEW.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM discussion_docs d
+    WHERE d.doc_id=NEW.doc_id AND d.topic_id IS NEW.topic_id)
+BEGIN SELECT RAISE(ABORT, 'annotation topic_id must match its document'); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_doc_topic_match_u
+BEFORE UPDATE OF doc_id, topic_id ON annotations
+WHEN NEW.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM discussion_docs d
+    WHERE d.doc_id=NEW.doc_id AND d.topic_id IS NEW.topic_id)
+BEGIN SELECT RAISE(ABORT, 'annotation topic_id must match its document'); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_version_sha_match_i
+BEFORE INSERT ON annotations
+WHEN NEW.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM doc_versions v
+    WHERE v.doc_id=NEW.doc_id AND v.version_seq=NEW.version_seq
+    AND v.sha256=NEW.version_sha256)
+BEGIN SELECT RAISE(ABORT, 'annotation version_sha256 must match its version'); END""",
+    """CREATE TRIGGER IF NOT EXISTS annotations_version_sha_match_u
+BEFORE UPDATE OF doc_id, version_seq, version_sha256 ON annotations
+WHEN NEW.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM doc_versions v
+    WHERE v.doc_id=NEW.doc_id AND v.version_seq=NEW.version_seq
+    AND v.sha256=NEW.version_sha256)
+BEGIN SELECT RAISE(ABORT, 'annotation version_sha256 must match its version'); END""",
+    """CREATE TRIGGER IF NOT EXISTS counters_no_delete BEFORE DELETE ON counters
+BEGIN SELECT RAISE(ABORT, 'counters only move forward'); END""",
+    """CREATE TRIGGER IF NOT EXISTS counters_forward_only
+BEFORE UPDATE OF next_no ON counters
+WHEN NEW.next_no < OLD.next_no
+BEGIN SELECT RAISE(ABORT, 'counters only move forward'); END""",
+)
+V15_GUARD_TRIGGERS = tuple(statement.split()[5] for statement in V15_GUARDS)
+
+
+def _migrate_v14_to_v15(store, *, record_event=True):
+    """Rebuild annotations and discussion_docs for doc-scoped numbering.
+
+    Trigger carry-over: every trigger on the rebuilt tables is recreated
+    from sqlite_master verbatim except the three in CHANGED_TRIGGERS_V15
+    (published-immutable gains the scope columns; the two basis triggers
+    gain the same-scope arm for NULL-topic Overview annotations). The
+    sqlite_sequence high-water of annotations is preserved across the
+    rebuild. Local numbers are backfilled in Python ordered by `number`
+    within each scope, and `counters` is seeded from them.
+    """
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 15:
+                return False
+            seq_row = conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='annotations'"
+            ).fetchone()
+            seq_high = int(seq_row[0]) if seq_row else 0
+            # Drop every trigger on -- or referencing -- the rebuilt
+            # tables before DROP/RENAME: a trigger left behind (above
+            # all a v15 guard installed by an earlier open of a store
+            # since rolled back below v15) makes the rename fail with
+            # "no such table: main.discussion_docs". They are recreated
+            # verbatim below, once both tables exist again.
+            import re as _re
+
+            dropped_triggers = [
+                (name, sql)
+                for name, tbl_name, sql in conn.execute(
+                    "SELECT name, tbl_name, sql FROM sqlite_master "
+                    "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+                )
+                if tbl_name in ("discussion_docs", "annotations")
+                or _re.search(r"\b(?:discussion_docs|annotations)\b", sql or "", _re.I)
+            ]
+            for trigger_name, _statement in dropped_triggers:
+                conn.execute(f'DROP TRIGGER IF EXISTS "{trigger_name}"')
+            docs_indexes = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name='discussion_docs' AND sql IS NOT NULL "
+                    "ORDER BY name"
+                )
+            ]
+            # discussion_docs: widened kinds, nullable topic, note_uid.
+            conn.execute(V15_DOCS_DDL)
+            old_doc_cols = [
+                r[1] for r in conn.execute("PRAGMA table_info(discussion_docs)")
+            ]
+            doc_copy = [c for c in old_doc_cols if c in V15_DOC_COLUMNS]
+            conn.execute(
+                f"INSERT INTO discussion_docs_v15 ({','.join(doc_copy)}) "
+                f"SELECT {','.join(doc_copy)} FROM discussion_docs"
+            )
+            conn.execute("DROP TABLE discussion_docs")
+            conn.execute("ALTER TABLE discussion_docs_v15 RENAME TO discussion_docs")
+            for statement in docs_indexes:
+                conn.execute(statement)
+            # counters
+            conn.execute(V15_COUNTERS_DDL)
+            # annotations: backfill scopes in Python, ordered by number.
+            old_ann_cols = [
+                r[1] for r in conn.execute("PRAGMA table_info(annotations)")
+            ]
+            rows = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM annotations ORDER BY number")
+            ]
+            per_scope = {}
+            scope_by_number = {}
+            for row in rows:
+                if row.get("doc_id") is not None:
+                    key = ("doc", row["doc_id"])
+                else:
+                    key = ("topic", row["topic_id"])
+                per_scope[key] = per_scope.get(key, 0) + 1
+                scope_by_number[row["number"]] = (*key, per_scope[key])
+            conn.execute(V15_ANNOTATIONS_DDL)
+            copy_cols = [c for c in old_ann_cols if c in V15_ANNOTATION_COLUMNS]
+            value_cols = copy_cols + [
+                c
+                for c in ("scope_kind", "scope_id", "local_no")
+                if c not in copy_cols
+            ]
+            # A store rolled back below v15 already carries scope
+            # columns: keep their (authoritative) values, filling only
+            # gaps from the backfill computed above.
+            merged_rows = []
+            for row in rows:
+                computed = dict(
+                    zip(
+                        ("scope_kind", "scope_id", "local_no"),
+                        scope_by_number[row["number"]],
+                        strict=True,
+                    )
+                )
+                merged = {
+                    c: computed[c]
+                    if c in computed and row.get(c) is None
+                    else row.get(c)
+                    for c in value_cols
+                }
+                merged_rows.append(tuple(merged[c] for c in value_cols))
+            conn.executemany(
+                f"INSERT INTO annotations_v15 ({','.join(value_cols)}) VALUES "
+                f"({','.join('?' for _ in value_cols)})",
+                merged_rows,
+            )
+            conn.execute("DROP TABLE annotations")
+            conn.execute("ALTER TABLE annotations_v15 RENAME TO annotations")
+            conn.execute(
+                "CREATE INDEX idx_annotations_doc_ver ON annotations(doc_id, "
+                "version_seq, visibility, status)"
+            )
+            conn.execute(
+                "CREATE INDEX idx_annotations_batch ON annotations(batch_id)"
+            )
+            conn.execute(
+                "CREATE INDEX idx_annotations_scope ON annotations(scope_kind, "
+                "scope_id, status)"
+            )
+            for trigger_name, statement in dropped_triggers:
+                if trigger_name not in CHANGED_TRIGGERS_V15:
+                    conn.execute(statement)
+            conn.execute(V15_PUBLISHED_IMMUTABLE_SQL)
+            conn.execute(BASIS_TRIGGER_SQL)
+            conn.execute(INSERT_BASIS_TRIGGER_SQL)
+            for statement in V15_GUARDS:
+                conn.execute(statement)
+            # Seed counters from the backfilled data.
+            for (scope_kind, scope_id), highest in sorted(per_scope.items()):
+                store._seed_counter(f"ann:{scope_kind}:{scope_id}", highest + 1)
+            doc_seed = 1
+            for (doc_id,) in conn.execute(
+                "SELECT doc_id FROM discussion_docs WHERE doc_id LIKE 'DOC-%'"
+            ).fetchall():
+                suffix = str(doc_id)[4:]
+                if suffix.isdigit():
+                    doc_seed = max(doc_seed, int(suffix) + 1)
+            store._seed_counter("doc", doc_seed)
+            # Preserve the AUTOINCREMENT high-water across the rebuild.
+            max_number = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(number),0) FROM annotations"
+                ).fetchone()[0]
+            )
+            restored_seq = max(seq_high, max_number)
+            changed = conn.execute(
+                "UPDATE sqlite_sequence SET seq=? WHERE name='annotations'",
+                (restored_seq,),
+            )
+            if changed.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO sqlite_sequence(name, seq) VALUES('annotations', ?)",
+                    (restored_seq,),
+                )
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            store.meta_set("schema_version", "15")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 14},
+                    {"schema_version": 15},
+                )
+        return True
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def backfill_annotation_scopes(store):
+    """Assign scopes/local numbers to any annotation row missing them and
+    seed/raise counters to max(used)+1 per scope. Deterministic (ordered
+    by `number`), writes no events (restore byte-identity), and assumes
+    the caller holds the transaction (or autocommit). A no-op on a
+    pre-v15 schema. Returns how many rows were assigned."""
+    conn = store.conn
+    tables = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "counters" not in tables or "annotations" not in tables:
+        return 0
+    cols = _columns(conn, "annotations")
+    if not {"scope_kind", "scope_id", "local_no"} <= cols:
+        return 0
+    counters = dict(
+        conn.execute("SELECT name, next_no FROM counters").fetchall()
+    )
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT number, doc_id, topic_id, scope_kind, scope_id, local_no "
+            "FROM annotations ORDER BY number"
+        )
+    ]
+    per_scope = {}
+    for row in rows:
+        if row["scope_kind"] and row["scope_id"] and row["local_no"] is not None:
+            key = (row["scope_kind"], row["scope_id"])
+            per_scope[key] = max(per_scope.get(key, 0), int(row["local_no"]))
+    assigned = 0
+    for row in rows:
+        if row["scope_kind"] and row["scope_id"] and row["local_no"] is not None:
+            continue
+        kind = row["scope_kind"] or ("doc" if row["doc_id"] else "topic")
+        ident = row["scope_id"] or (row["doc_id"] if kind == "doc" else row["topic_id"])
+        key = (kind, ident)
+        floor = counters.get(f"ann:{kind}:{ident}", 1) - 1
+        local_no = max(per_scope.get(key, 0), floor) + 1
+        per_scope[key] = local_no
+        conn.execute(
+            "UPDATE annotations SET scope_kind=?, scope_id=?, local_no=? "
+            "WHERE number=?",
+            (kind, ident, local_no, row["number"]),
+        )
+        assigned += 1
+    for (kind, ident), highest in sorted(per_scope.items()):
+        store._seed_counter(f"ann:{kind}:{ident}", highest + 1)
+    return assigned
+
+
+def _scopes_need_backfill(store):
+    conn = store.conn
+    tables = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "counters" not in tables or "annotations" not in tables:
+        return False
+    if not {"scope_kind", "scope_id", "local_no"} <= _columns(conn, "annotations"):
+        return False
+    if conn.execute(
+        "SELECT 1 FROM annotations WHERE scope_kind IS NULL OR scope_id IS NULL "
+        "OR local_no IS NULL LIMIT 1"
+    ).fetchone():
+        return True
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM annotations a WHERE NOT EXISTS "
+            "(SELECT 1 FROM counters c WHERE c.name='ann:' || a.scope_kind || ':' "
+            "|| a.scope_id AND c.next_no > a.local_no) LIMIT 1"
+        ).fetchone()
+    )
+
+
+def _backfill_scopes_at_open(store):
+    if str(store.path) == ":memory:":
+        return
+    if _scopes_need_backfill(store):
+        _write_if_free(store.conn, lambda: backfill_annotation_scopes(store))
+
+
 MIGRATIONS = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
@@ -4030,4 +4815,5 @@ MIGRATIONS = {
     11: _migrate_v11_to_v12,
     12: _migrate_v12_to_v13,
     13: _migrate_v13_to_v14,
+    14: _migrate_v14_to_v15,
 }

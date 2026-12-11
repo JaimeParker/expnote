@@ -144,6 +144,20 @@
 : 针对某个文档版本的一条意见，由用户或 agent 写下，带回复串。批注留在它写下的那个
   版本上。
 
+**批注地址（Annotation address）**
+: 批注的标准名称：文档作用域的批注写作 `DOC-0042/ANN-1`，没有文档（轮次、地图、
+  决策问题或话题目标）而归属话题的写作 `topic:<topic_id>/ANN-3`。斜杠后的数字是
+  每个作用域内的局部编号；单独的 `ANN-1` 只在上下文作用域内解析（`--doc DOC-0042`），
+  否则报 `ADDRESS_NEEDS_SCOPE`（退出码 3）。裸的旧编号 `ANN-0171` 是内部主键（不变），
+  仍然处处可解析；`--json` 的批注对象按固定顺序追加 `address`、`label`、`scope`、
+  `localNo`、`legacyId`。
+
+**概览文档（Overview document）**
+: 计划、证据、结果或分析页面，首次批注或记录时注册为文档（`DOC-…`）。其版本只在写入
+  时记录（`doc record`，或创建批注时记录当前正文；保存即发布，没有草稿或批次）。
+  agent 用 `methodology doc annotate` 批注，用 `methodology doc show <ref> --annotations`
+  读取其批注；其批注上禁止 `decide`。
+
 **归档条目（Archive record）**
 : 采用新模式之前的条目（旧 Ruling、`DQ-` Decision、主题地图、roadmap、主决策），
   采用之后保持只读。读命令会显示它并给出 `"archived": true`；写入它为 `ARCHIVED`。

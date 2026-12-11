@@ -1,0 +1,1199 @@
+"""The annotatable-document model: one body selector per document kind.
+
+Hierarchy: ``BaseDoc -> VersionedDoc -> AnnotatableDoc`` with leaves
+``MethodologyDoc`` (the existing discussion documents; topic markup,
+carried-open annotations, legacy anchors, section targeting and
+decision/record cards stay methodology-only) and ``OverviewDoc`` (shared
+plan/evidence/result/analysis behaviour: registry, publish-on-save
+recording) specialised by ``PlanDoc``, ``EvidenceDoc``, ``ResultDoc`` and
+``AnalysisDoc`` (vault notes typed ``research-analysis``/``research-guide``).
+
+Frozen API (wave-2 contract)::
+
+    load_document(view, kind, ident) -> BaseDoc
+    doc.body() / doc.body_sha256()
+    doc.annotation_payload(store, *, version=None)
+    doc.record_version(store, *, expected_sha256)
+    doc.create_annotation(store, *, body, anchor, expected_sha256, ...)
+    doc.capabilities()
+
+Classes are thin and request-bound: they never open their own connections
+and never cache across requests. The caller holds the store transaction
+for writes. A CLI obtains a view with `view_for_project` (or the existing
+`open_view`) and a store with `AnnotationStore.open`, e.g.::
+
+    with view_for_project(pid) as view:
+        doc = load_document(view, "plan", "PLAN-900A")
+        with AnnotationStore.open(pid) as store, store.transaction():
+            doc.record_version(store, expected_sha256=doc.body_sha256())
+
+``load_document`` also accepts an optional ``store=`` keyword: with one, a
+methodology document (whose row lives only in the annotation store) and an
+Overview document addressed by its ``DOC-`` id resolve immediately.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import re
+from urllib.parse import quote
+
+from expnote.db import now_iso
+from expnote.research import annotation_address, discussions, entities
+from expnote.research.annotation_store import (
+    annotation_awaiting,
+    conflict,
+    dump,
+)
+from expnote.research.errors import ResearchError
+from expnote.research.render import LinkResolver, page_url
+from expnote.research.storage_paths import file_key as storage_file_key
+from expnote.research.textkit import fold
+from expnote.research.view import ProjectView, open_view
+
+try:  # T2 defines the kind tuples in discussions.py; fall back until then.
+    from expnote.research.discussions import (
+        DISCUSSION_DOC_KINDS,
+        OVERVIEW_DOC_KINDS,
+    )
+except ImportError:  # pragma: no cover - exercised only before T2 lands
+    DISCUSSION_DOC_KINDS = ("summary", "report", "note")
+    OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
+
+ANALYSIS_TYPES = ("research-analysis", "research-guide")
+ANNOTATION_KINDS = ("comment", "edit_suggestion", "agent_question", "approval")
+
+
+def _bad_value(message):
+    return ResearchError("USAGE_BAD_VALUE", message, exit_code=2)
+
+
+def _not_found(message):
+    return ResearchError("NOT_FOUND", message, exit_code=3)
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def view_for_project(project_id, *, refresh=True):
+    """A `ProjectView` for `project_id`; the caller owns (and closes) it.
+
+    This is how the CLI obtains the `view` that `load_document` takes:
+    ``with view_for_project(pid) as view: doc = load_document(...)``.
+    """
+    return open_view(project_id, refresh=refresh)
+
+
+def _replies_by_annotation(store, annotation_ids):
+    ids = [ident for ident in dict.fromkeys(annotation_ids) if ident]
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    grouped: dict[str, list] = {}
+    for reply in store.conn.execute(
+        f"SELECT * FROM annotation_replies WHERE annotation_id IN ({marks}) "
+        "ORDER BY rowid",
+        ids,
+    ):
+        row = dict(reply)
+        grouped.setdefault(row["annotation_id"], []).append(row)
+    return grouped
+
+
+def _scope_string(scope):
+    """The payload spelling of a scope: ``DOC-0042`` or ``topic:<id>``."""
+    if scope is None:
+        return None
+    if scope.kind == "doc":
+        return scope.id
+    return f"topic:{scope.id}"
+
+
+def serialize_annotation(store, row, replies=None, *, context_scope=None):
+    """One annotation payload row: the stored row plus `awaiting`, the
+    parsed `anchor`, its `replies`, and the address fields the frontend
+    reads (`address`, `label`, `scope`, `localNo`, `legacyId`). `id` stays
+    the internal global id. `label` is server-computed with the page's
+    scope: bare `ANN-<local>` inside its own scope, the full address
+    elsewhere."""
+    if replies is None:
+        replies = _replies_by_annotation(store, [row["id"]]).get(row["id"], [])
+    out = {
+        **row,
+        "awaiting": annotation_awaiting(row, replies),
+        "anchor": json.loads(row["anchor_json"]) if row.get("anchor_json") else {},
+        "replies": replies,
+    }
+    try:
+        out.update(
+            discussions.annotation_address_fields(row, context_scope=context_scope)
+        )
+    except Exception:  # noqa: BLE001 - a row without scope identity keeps its id
+        local_no = row.get("local_no")
+        out["localNo"] = int(local_no) if local_no is not None else None
+        out["legacyId"] = row["id"]
+        out["scope"] = None
+        out["address"] = row["id"]
+        out["label"] = row["id"]
+    return out
+
+
+def serialize_annotations(store, rows, *, context_scope=None):
+    """`serialize_annotation` for many rows, replies loaded in one query."""
+    grouped = _replies_by_annotation(store, [row["id"] for row in rows])
+    return [
+        serialize_annotation(
+            store, row, grouped.get(row["id"], []), context_scope=context_scope
+        )
+        for row in rows
+    ]
+
+
+def _core_payload(
+    *,
+    kind,
+    doc_id,
+    registered,
+    scope,
+    sha256,
+    version_seq,
+    matched_version_seq,
+    latest_recorded_sha,
+    current_recorded,
+    versions,
+    annotations,
+    carried_open,
+    active_draft_batch,
+    batches,
+    batch_actions,
+    topic_docs,
+    capabilities,
+    project_id,
+):
+    return {
+        "kind": kind,
+        "docId": doc_id,
+        "registered": registered,
+        "scope": {"kind": scope.kind, "id": scope.id} if scope else None,
+        "addressPrefix": _scope_string(scope),
+        "sha256": sha256,
+        "versionSeq": version_seq,
+        "matchedVersionSeq": matched_version_seq,
+        "latestRecordedSha": latest_recorded_sha,
+        "currentRecorded": current_recorded,
+        "versions": versions,
+        "annotations": annotations,
+        "carriedOpen": carried_open,
+        "activeDraftBatch": active_draft_batch,
+        "batches": batches,
+        "batchActions": batch_actions,
+        "topic_docs": topic_docs,
+        "capabilities": capabilities,
+        "project_id": project_id,
+    }
+
+
+class BaseDoc:
+    """One document of a project, resolved against a `ProjectView`."""
+
+    kind = "base"
+
+    def __init__(self, view, ident, *, store=None):
+        self.view: ProjectView = view
+        self.ident = str(ident)
+        self.store = store
+        self.project_id = view.project_id if view is not None else None
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        raise NotImplementedError
+
+    # -- the one body selector -------------------------------------------
+    def body(self) -> str:
+        raise NotImplementedError
+
+    def body_sha256(self) -> str:
+        return _sha256(self.body())
+
+    def render(self, text, store=None):
+        from expnote.research.render import render_markdown
+
+        return render_markdown(text, self.view)
+
+    def outline(self, text=None):
+        return []
+
+    def header(self):
+        return {"kind": self.kind, "ident": self.ident, "title": self.title()}
+
+    def extra_panels(self):
+        return {}
+
+    def title(self):
+        return self.ident
+
+    def slug(self):
+        return self.ident
+
+    def note_uid(self):
+        return None
+
+    def source_locator(self):
+        return self.ident
+
+    def page_href(self, version=None, ann=None):
+        return "#"
+
+    def _href(self, *parts, version=None, ann=None):
+        href = page_url(self.project_id, *[str(p) for p in parts])
+        query = []
+        if version is not None:
+            query.append(f"v={quote(str(version), safe='')}")
+        if ann is not None:
+            query.append(f"ann={quote(str(ann), safe='')}")
+        return href + ("?" + "&".join(query) if query else "")
+
+
+class VersionedDoc(BaseDoc):
+    """A document with recorded versions in the annotation store."""
+
+    def registered_doc(self, store):
+        """The `discussion_docs` row for this document, or None (read-only)."""
+        raise NotImplementedError
+
+    def doc_id_for(self, store):
+        row = self.registered_doc(store)
+        return row["doc_id"] if row else None
+
+    def versions(self, store):
+        doc_id = self.doc_id_for(store)
+        if doc_id is None:
+            return []
+        return discussions.versions(store, doc_id)
+
+    def version_row(self, store, seq):
+        row = next(
+            (v for v in self.versions(store) if v["version_seq"] == seq), None
+        )
+        if row is None:
+            raise _not_found(f"version {seq} not found")
+        return row
+
+    def version_text(self, store, seq):
+        row = self.version_row(store, seq)
+        return discussions.doc_text(store, row["sha256"], self.project_id)
+
+    def selected(self, store, version=None):
+        """The version row the payload shows (default: matched/current)."""
+        history = self.versions(store)
+        if version is not None:
+            return self.version_row(store, version), history
+        return (history[-1] if history else None), history
+
+    def diff_payload(self, store, from_seq, to, sha=None):
+        """`{unified, split, hunks, versions}` for v`from_seq` -> `to`.
+
+        `to` is a version number or the string ``"current"`` (the live body
+        of the leaf selector); with ``"current"`` the `sha` query value, when
+        given, must still be the shown body's sha or the diff is refused as
+        stale. Read-only: never records anything.
+        """
+        doc_id = self.doc_id_for(store)
+        if doc_id is None:
+            raise _not_found("document is not registered")
+        history = discussions.versions(store, doc_id)
+        by_seq = {v["version_seq"]: v for v in history}
+        if from_seq not in by_seq:
+            raise _not_found("version not found")
+        if to == "current":
+            after_text = self.body()
+            if sha is not None and sha != _sha256(after_text):
+                raise conflict("the shown body changed; reload before diffing")
+            before_text = discussions.doc_text(
+                store, by_seq[from_seq]["sha256"], self.project_id
+            )
+            result = _diff_texts(before_text, after_text, f"v{from_seq}", "current")
+            to_value = "current"
+        else:
+            to_seq = int(to)
+            result = discussions.diff(self.project_id, store, doc_id, from_seq, to_seq)
+            to_value = to_seq
+        return {
+            **result,
+            "split": result["hunks"],
+            "versions": history,
+            "from": from_seq,
+            "to": to_value,
+        }
+
+
+def _diff_texts(before, after, from_label, to_label):
+    """Same `{unified, hunks}` shape as `discussions.diff`."""
+    before_lines = before.splitlines(keepends=True)
+    after_lines = after.splitlines(keepends=True)
+    hunks = []
+    for group in difflib.SequenceMatcher(
+        None, before_lines, after_lines
+    ).get_grouped_opcodes(3):
+        hunks.append(
+            [
+                {
+                    "tag": tag,
+                    "oldStart": i,
+                    "oldEnd": j,
+                    "newStart": k,
+                    "newEnd": end,
+                    "oldLines": before_lines[i:j],
+                    "newLines": after_lines[k:end],
+                }
+                for tag, i, j, k, end in group
+            ]
+        )
+    return {
+        "unified": "".join(
+            difflib.unified_diff(
+                before_lines,
+                after_lines,
+                fromfile=from_label,
+                tofile=to_label,
+                lineterm="",
+            )
+        ),
+        "hunks": hunks,
+    }
+
+
+class AnnotatableDoc(VersionedDoc):
+    """A versioned document that carries annotations."""
+
+    def annotation_payload(self, store, *, version=None) -> dict:
+        raise NotImplementedError
+
+    def capabilities(self):
+        return {
+            "annotate": False,
+            "batches": False,
+            "decide": False,
+            "recordVersion": False,
+            "readonlyReason": "not annotatable",
+        }
+
+    def record_version(self, store, *, expected_sha256):
+        raise _bad_value(f"{self.kind} documents do not record versions")
+
+    def create_annotation(
+        self,
+        store,
+        *,
+        body,
+        anchor,
+        expected_sha256,
+        kind="comment",
+        author_type="user",
+        author_id="gui",
+        author_model=None,
+        origin="ui",
+    ):
+        raise _bad_value(f"{self.kind} documents do not accept annotations here")
+
+
+def load_document(view, kind, ident, *, store=None):
+    """Resolve one document of `kind` (`methodology`, `plan`, `evidence`,
+    `result`, `analysis`) by `ident`. Raises ResearchError NOT_FOUND /
+    AMBIGUOUS. An optional `store` resolves methodology rows and Overview
+    documents addressed by DOC id."""
+    classes = {
+        "methodology": MethodologyDoc,
+        "plan": PlanDoc,
+        "evidence": EvidenceDoc,
+        "result": ResultDoc,
+        "analysis": AnalysisDoc,
+    }
+    cls = classes.get(kind)
+    if cls is None:
+        raise _bad_value(f"unknown document kind: {kind!r}")
+    if (
+        store is not None
+        and kind != "methodology"
+        and re.fullmatch(r"DOC-\d+", str(ident).strip(), re.IGNORECASE)
+    ):
+        row = store.doc_for_ref(ident, kind=kind)
+        if row is None:
+            raise _not_found(f"no {kind} document: {ident}")
+        note = next(
+            (
+                n
+                for n in view.snapshot.notes
+                if row.get("file_key")
+                in (_note_file_keys(view, n))
+            ),
+            None,
+        )
+        if note is None:
+            raise _not_found(f"no {kind} document: {ident}")
+        return cls(view, ident, store=store, note=note, doc_row=row)
+    return cls.resolve(view, ident, store=store)
+
+
+def _note_file_keys(view, note):
+    """The file_key spellings that name `note`: the storage_paths key
+    (current) and the bare vault-relative path (rows registered before
+    the file_key standardisation)."""
+    keys = []
+    try:
+        keys.append(storage_file_key(view.context.resolved, note.path))
+    except Exception:  # noqa: BLE001 - a stub view keeps the legacy form
+        pass
+    keys.append(view.vault_rel(note))
+    return keys
+
+
+class MethodologyDoc(AnnotatableDoc):
+    """An existing discussion document. Version selection, text, annotation
+    queries and serialisation come from the shared base; carried-open
+    computation, topic markup, legacy anchors, `sectionTarget` and the
+    decision/record cards stay here (see `document_payload`)."""
+
+    kind = "methodology"
+
+    def __init__(self, view, ident, *, store=None, doc_row=None):
+        super().__init__(view, ident, store=store)
+        self._doc_row_cache = doc_row
+        self.doc_id = (
+            annotation_address.scope_for_doc(ident).id
+            if str(ident).upper().startswith("DOC-")
+            else str(ident)
+        )
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        doc = cls(view, ident, store=store)
+        if store is not None:
+            doc._doc_row_cache = store.get("discussion_docs", doc.doc_id)
+        return doc
+
+    def _row(self, store):
+        if self._doc_row_cache is None:
+            self._doc_row_cache = store.get("discussion_docs", self.doc_id)
+        return self._doc_row_cache
+
+    def registered_doc(self, store):
+        try:
+            return self._row(store)
+        except ResearchError:
+            return None
+
+    def doc_id_for(self, store):
+        return self.doc_id
+
+    def title(self):
+        row = self._doc_row_cache
+        return row["title"] if row else self.doc_id
+
+    def source_locator(self):
+        return self.doc_id
+
+    def page_href(self, version=None, ann=None):
+        return self._href("methodology", "doc", self.doc_id, version=version, ann=ann)
+
+    def body(self):
+        if self.store is None:
+            raise _bad_value(
+                "a methodology document's body needs its annotation store"
+            )
+        row = self._row(self.store)
+        return discussions.doc_text(
+            self.store, row["current_sha256"], self.project_id
+        )
+
+    def capabilities(self):
+        return {
+            "annotate": True,
+            "batches": True,
+            "decide": True,
+            "recordVersion": False,
+            "readonlyReason": None,
+        }
+
+    def record_version(self, store, *, expected_sha256):
+        row = self._row(store)
+        if expected_sha256 != row["current_sha256"]:
+            raise conflict("document SHA changed; reload before recording")
+        return {
+            "docId": self.doc_id,
+            "versionSeq": int(row["current_version_seq"]),
+            "sha256": row["current_sha256"],
+            "created": False,
+        }
+
+    def _topic_docs(self, store, doc):
+        # NULL-topic docs (Overview rows) never group together: with no real
+        # topic there is no sibling set at all.
+        if doc.get("topic_id") is None:
+            return {}
+        return {
+            d["doc_id"]: d
+            for d in store.rows("discussion_docs")
+            if d.get("topic_id") == doc["topic_id"]
+            and d.get("doc_kind") in DISCUSSION_DOC_KINDS
+        }
+
+    def _carried_rows(self, store, doc, seq, topic_docs):
+        if not topic_docs:
+            return []
+        carried = []
+        for a in store.rows("annotations"):
+            if (
+                a.get("visibility") != "published"
+                or a.get("status") not in ("open", "needs_research")
+                or a.get("confirmation") == "corrected"
+                or a.get("doc_id") not in topic_docs
+            ):
+                continue
+            own = a["doc_id"] == self.doc_id
+            if own:
+                include = a["version_seq"] < seq or (
+                    a.get("origin") == "external_edit"
+                    and a["version_seq"] != seq
+                    and seq == doc["current_version_seq"]
+                )
+            else:
+                include = topic_docs[a["doc_id"]]["created_at"] < doc["created_at"]
+            if include:
+                carried.append((a, own))
+        return carried
+
+    def annotation_payload(self, store, *, version=None):
+        doc = self._row(store)
+        history = discussions.versions(store, self.doc_id)
+        seq = version or int(doc["current_version_seq"])
+        selected = next((v for v in history if v["version_seq"] == seq), None)
+        if selected is None:
+            raise _not_found("document version not found")
+        ann_rows = [
+            a
+            for a in store.rows("annotations")
+            if a.get("doc_id") == self.doc_id and a.get("version_seq") == seq
+        ]
+        topic_docs = self._topic_docs(store, doc)
+        carried_rows = self._carried_rows(store, doc, seq, topic_docs)
+        context_scope = annotation_address.scope_for_doc(self.doc_id)
+        anns = serialize_annotations(store, ann_rows, context_scope=context_scope)
+        carried = []
+        carried_serialised = serialize_annotations(
+            store, [a for a, _ in carried_rows], context_scope=context_scope
+        )
+        for (a, own), serialised in zip(carried_rows, carried_serialised, strict=True):
+            carried.append(
+                {
+                    **serialised,
+                    "versionSeq": a["version_seq"],
+                    "docId": a["doc_id"],
+                    "fromThisDocument": own,
+                }
+            )
+        return _core_payload(
+            kind=self.kind,
+            doc_id=self.doc_id,
+            registered=True,
+            scope=context_scope,
+            sha256=selected["sha256"],
+            version_seq=int(seq),
+            matched_version_seq=int(seq),
+            latest_recorded_sha=history[-1]["sha256"] if history else None,
+            current_recorded=True,
+            versions=history,
+            annotations=anns,
+            carried_open=carried,
+            active_draft_batch=None,
+            batches=[],
+            batch_actions=[],
+            topic_docs=list(topic_docs.values()),
+            capabilities=self.capabilities(),
+            project_id=self.project_id,
+        )
+
+    def document_payload(self, store, *, version=None, section=None):
+        """The full legacy discussion-document payload (superset of what
+        `discuss_web.document()` returned): the shared core above plus the
+        rendered HTML, topic markup, batches, legacy-anchor translation,
+        `sectionTarget`, linked decisions and citing records."""
+        from expnote.research import discuss_web
+        from expnote.research.methodology_views import document_records
+        from expnote.research.render import (
+            locate_anchor_in_html,
+            render_discussion,
+            translate_legacy_anchors,
+        )
+
+        doc = self._row(store)
+        core = self.annotation_payload(store, version=version)
+        seq = core["versionSeq"]
+        history = core["versions"]
+        selected = next(v for v in history if v["version_seq"] == seq)
+        text = discussions.doc_text(store, selected["sha256"], self.project_id)
+        archive = discuss_web.ArchiveIndex(store)
+        anns = [
+            {**a, "archived": a["id"] in archive.ids} for a in core["annotations"]
+        ]
+        carried = core["carriedOpen"]
+        previous = next((v for v in history if v["version_seq"] == seq - 1), None)
+        banner = (
+            None
+            if previous is None
+            else {
+                "versionSeq": seq - 1,
+                "sha256": previous["sha256"],
+                "annotationCount": previous["annotation_count"],
+                "openCount": sum(a["fromThisDocument"] for a in carried),
+            }
+        )
+        batches = [
+            b
+            for b in store.rows("review_batches")
+            if b.get("doc_id") == self.doc_id
+            and b.get("version_seq") == seq
+            and b.get("status") == "draft"
+        ]
+        published_batches = discuss_web.batch_views(store, [self.doc_id], seq)
+        records = document_records(store, self.view.context, self.doc_id, seq, text)
+        topic_docs = {d["doc_id"]: d for d in core["topic_docs"]}
+        rendered = render_discussion(
+            text,
+            self.view,
+            store,
+            context_scope=annotation_address.scope_for_doc(self.doc_id),
+        )
+        linked = [
+            archive.mark(d, d["id"])
+            for d in discuss_web.linked_decisions(
+                store, self.doc_id, text, html=rendered
+            )
+        ]
+        where = None
+        if section:
+            anchor = (
+                section
+                if section.startswith(("\u00a7", '"'))
+                else "\u00a7" + section
+            )
+            where = {
+                "anchor": section,
+                **locate_anchor_in_html(rendered, anchor),
+            }
+
+        def _is_legacy_text_anchor(ann):
+            anchor = ann.get("anchor") or {}
+            if not isinstance(anchor, dict):
+                return False
+            try:
+                layout = int(anchor.get("anchorLayout", 1))
+            except (TypeError, ValueError):
+                layout = 1
+            if layout >= 2:
+                return False
+            return bool(anchor.get("exact")) or isinstance(
+                anchor.get("startOffset", anchor.get("start")), (int, float)
+            )
+
+        if any(_is_legacy_text_anchor(a) for a in anns):
+            legacy_rendered = render_discussion(
+                text, self.view, store, normalize_lists=False,
+                context_scope=annotation_address.scope_for_doc(self.doc_id),
+            )
+            if legacy_rendered != rendered:
+                mapped = translate_legacy_anchors(
+                    legacy_rendered,
+                    rendered,
+                    [(a.get("anchor") or {}) for a in anns],
+                )
+                for ann, resolved in zip(anns, mapped, strict=True):
+                    if resolved is not None:
+                        ann["resolvedAnchor"] = resolved
+        markup = discuss_web.TopicMarkup(self.view)
+        for item in anns + carried:
+            markup.annotation(item)
+        for item in linked:
+            markup.decision(item)
+        for item in [doc, *topic_docs.values()]:
+            markup.fields(item, markup.label, "title")
+        return {
+            **doc,
+            **core,
+            "round_id": doc.get("topic_id"),
+            "html": rendered,
+            "anchorLayout": 2,
+            "topic_docs": core["topic_docs"],
+            "versionSeq": seq,
+            "sha256": selected["sha256"],
+            "provenance": selected,
+            "versions": history,
+            "previousVersionBanner": banner,
+            "annotationIndex": discussions.annotation_index(
+                text, store, strict=False
+            ),
+            "annotations": anns,
+            "activeDraftBatch": batches[0] if batches else None,
+            "batchActions": discuss_web.dialog_actions(store),
+            "batches": published_batches,
+            "carriedOpen": carried,
+            "decisions": linked,
+            "records": records,
+            "sectionTarget": where,
+        }
+
+
+class OverviewDoc(AnnotatableDoc):
+    """Shared Overview behaviour (plan/evidence/result/analysis): the doc
+    registers lazily in the annotation store (`ensure_doc`), versions record
+    only on write (`ensure_version`), annotations publish on save with a
+    NULL topic, and `decide`/batches are refused by capability. Reads never
+    write: `registered_doc` is a read-only lookup."""
+
+    def __init__(self, view, ident, *, store=None, note=None, doc_row=None):
+        super().__init__(view, ident, store=store)
+        self.note = note
+        self._doc_row_hint = doc_row
+
+    # -- registry ---------------------------------------------------------
+    def registered_doc(self, store):
+        if self._doc_row_hint is not None:
+            return self._doc_row_hint
+        if store is None:
+            return None
+        for ref in (
+            self.source_locator(),
+            self._legacy_locator(),
+            self.note_uid(),
+            self.slug(),
+        ):
+            if not ref:
+                continue
+            row = store.doc_for_ref(ref, kind=self.kind)
+            if row is not None and row.get("doc_kind") == self.kind:
+                return row
+        return None
+
+    def ensure_registered(self, store):
+        """Register (or relink) this document. Caller holds a write tx."""
+        existing = self.registered_doc(store)
+        if existing is not None and existing.get("file_key") == self.source_locator():
+            # Still let ensure_doc relink by note_uid when it applies.
+            if self.note_uid() is None:
+                return existing
+        return store.ensure_doc(
+            self.kind,
+            file_key=self.source_locator(),
+            title=self.title(),
+            slug=self.slug(),
+            note_uid=self.note_uid(),
+            disk_sha256=self._disk_sha256(),
+        )
+
+    def _disk_sha256(self):
+        note = self.note
+        if note is None:
+            return ""
+        try:
+            return self.view.file_sha256(note.rel) or ""
+        except Exception:  # noqa: BLE001 - a stub view in unit tests
+            return ""
+
+    # -- shared leaf facts --------------------------------------------------
+    def title(self):
+        note = self.note
+        if note is None:
+            return self.ident
+        value = note.get("title")
+        return str(value) if value else note.stem
+
+    def slug(self):
+        return self.note.stem if self.note is not None else self.ident
+
+    def _legacy_locator(self):
+        if self.note is None:
+            return None
+        try:
+            return self.view.vault_rel(self.note)
+        except Exception:  # noqa: BLE001 - a stub view
+            return None
+
+    def source_locator(self):
+        # The discussion_docs.file_key spelling (storage_paths.file_key:
+        # `@vault/…`, `@discuss/…` or material-relative), so doctor and
+        # doc_for_ref resolve a registered Overview doc to its note.
+        if self.note is not None:
+            try:
+                return storage_file_key(
+                    self.view.context.resolved, self.note.path
+                )
+            except Exception:  # noqa: BLE001 - a stub view in unit tests
+                return self._legacy_locator() or self.ident
+        return self.ident
+
+    def outline(self, text=None):
+        if self.note is None:
+            return []
+        return entities.outline(self.note)
+
+    # -- capabilities / payload ---------------------------------------------
+    def capabilities(self):
+        return {
+            "annotate": True,
+            "batches": False,
+            "decide": False,
+            "recordVersion": True,
+            "readonlyReason": None,
+        }
+
+    def annotation_payload(self, store, *, version=None):
+        registered = self.registered_doc(store)
+        doc_id = registered["doc_id"] if registered else None
+        history = discussions.versions(store, doc_id) if doc_id else []
+        by_sha = {v["sha256"]: v["version_seq"] for v in history}
+        current_text = self.body()
+        current_sha = _sha256(current_text)
+        if version is not None:
+            selected = next(
+                (v for v in history if v["version_seq"] == version), None
+            )
+            if selected is None:
+                raise _not_found("document version not found")
+            shown_sha = selected["sha256"]
+            version_seq = int(version)
+            matched_seq = int(version)
+        else:
+            shown_sha = current_sha
+            matched_seq = by_sha.get(current_sha)
+            version_seq = matched_seq
+        current_recorded = current_sha in by_sha
+        readonly = shown_sha != current_sha
+        ann_rows = []
+        if doc_id is not None and matched_seq is not None:
+            ann_rows = [
+                a
+                for a in store.rows("annotations")
+                if a.get("doc_id") == doc_id and a.get("version_seq") == matched_seq
+            ]
+            ann_rows.sort(key=lambda a: (a.get("local_no") or 0, a.get("number") or 0))
+        context_scope = (
+            annotation_address.scope_for_doc(doc_id) if doc_id else None
+        )
+        caps = self.capabilities()
+        if readonly:
+            caps = {
+                **caps,
+                "annotate": False,
+                "recordVersion": False,
+                "readonlyReason": "historical version",
+            }
+        return _core_payload(
+            kind=self.kind,
+            doc_id=doc_id,
+            registered=registered is not None,
+            scope=context_scope,
+            sha256=shown_sha,
+            version_seq=version_seq,
+            matched_version_seq=matched_seq,
+            latest_recorded_sha=history[-1]["sha256"] if history else None,
+            current_recorded=current_recorded,
+            versions=history,
+            annotations=serialize_annotations(
+                store, ann_rows, context_scope=context_scope
+            ),
+            carried_open=[],
+            active_draft_batch=None,
+            batches=[],
+            batch_actions=[],
+            topic_docs=[],
+            capabilities=caps,
+            project_id=self.project_id,
+        )
+
+    def shown_text(self, store, version=None):
+        """The text a page shows: the live body, or recorded v`version`."""
+        if version is None:
+            return self.body()
+        return self.version_text(store, version)
+
+    # -- writes (caller holds the transaction) --------------------------------
+    def record_version(self, store, *, expected_sha256):
+        text = self.body()
+        sha = _sha256(text)
+        if expected_sha256 != sha:
+            raise conflict("document body changed; reload before recording")
+        doc = self.ensure_registered(store)
+        recorded = store.ensure_version(
+            doc, sha256=sha, text=text, disk_sha256=self._disk_sha256() or None
+        )
+        return {
+            "docId": doc["doc_id"],
+            "versionSeq": recorded["versionSeq"],
+            "sha256": recorded["sha256"],
+            "created": recorded["created"],
+        }
+
+    def create_annotation(
+        self,
+        store,
+        *,
+        body,
+        anchor,
+        expected_sha256,
+        kind="comment",
+        author_type="user",
+        author_id="gui",
+        author_model=None,
+        origin="ui",
+    ):
+        if not isinstance(body, str) or not body.strip():
+            raise _bad_value("nonempty body required")
+        if not isinstance(anchor, dict):
+            raise _bad_value("anchor must be an object")
+        if kind not in ANNOTATION_KINDS:
+            raise _bad_value(f"kind must be one of {ANNOTATION_KINDS}")
+        text = self.body()
+        sha = _sha256(text)
+        if expected_sha256 != sha:
+            raise conflict("document body changed; reload before annotating")
+        doc = self.ensure_registered(store)
+        recorded = store.ensure_version(
+            doc, sha256=sha, text=text, disk_sha256=self._disk_sha256() or None
+        )
+        located = {
+            **anchor,
+            "path": self.source_locator(),
+            "versionSeq": recorded["versionSeq"],
+            "sha256": sha,
+        }
+        anchor_full = {
+            **located,
+            "source": discussions.source_locate(text, located),
+        }
+        reserved = store.reserve_annotation("doc", doc["doc_id"])
+        at = now_iso()
+        row = dict(
+            reserved,
+            topic_id=None,
+            target="doc",
+            doc_id=doc["doc_id"],
+            version_seq=recorded["versionSeq"],
+            version_sha256=sha,
+            batch_id=None,
+            round_no=None,
+            kind=kind,
+            origin=origin,
+            visibility="published",
+            status="open",
+            user_rev=store.next_user_rev(),
+            anchor_json=dump(anchor_full),
+            body=body,
+            author_type=author_type,
+            author_id=author_id,
+            author_model=author_model,
+            decision_scope=None,
+            decision_number=None,
+            created_at=at,
+            updated_at=at,
+            published_at=at,
+            version=1,
+        )
+        store.insert("annotations", row)
+        store.event("annotation", row["id"], "create", None, row)
+        return store.get("annotations", row["id"])
+
+
+def _wrap_lookup(error, not_found_code):
+    """Map a lookup error onto the frozen NOT_FOUND/AMBIGUOUS codes."""
+    if error.code == "AMBIGUOUS_ID" or error.code.startswith("AMBIGUOUS"):
+        return ResearchError(
+            "AMBIGUOUS", error.message, exit_code=5, details=error.details
+        )
+    if error.code == not_found_code or error.code.endswith("NOT_FOUND"):
+        return ResearchError(
+            "NOT_FOUND", error.message, exit_code=3, details=error.details
+        )
+    return error
+
+
+class PlanDoc(OverviewDoc):
+    """Body selector (final plan §1.5): in a split layout the index note
+    body for the plan's vault path when present, else the effective
+    `find_plan` body; otherwise `find_plan().body` — the same selector the
+    plan route uses today."""
+
+    kind = "plan"
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        try:
+            note = entities.find_plan(view, ident)
+        except ResearchError as error:
+            raise _wrap_lookup(error, "PLAN_NOT_FOUND") from error
+        return cls(view, note.get("id") or ident, store=store, note=note)
+
+    def note_uid(self):
+        if self.note is None or not self.note.get("id"):
+            return None
+        return str(self.note.get("id"))
+
+    def body(self):
+        if self.view.context.entry.layout == "split":
+            row = self.view.conn.execute(
+                "SELECT n.body FROM notes n JOIN files f ON n.file_id=f.id "
+                "WHERE f.rel=?",
+                (self.view.vault_rel(self.note),),
+            ).fetchone()
+            if row:
+                return row["body"]
+        return self.note.body
+
+    def page_href(self, version=None, ann=None):
+        ident = self.note_uid() or self.ident
+        return self._href("plan", ident, version=version, ann=ann)
+
+
+class EvidenceDoc(OverviewDoc):
+    """Body selector §1.5: the source note body (`virtual_note` skips the
+    overlay for evidence)."""
+
+    kind = "evidence"
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        try:
+            note = entities.find_by_id(view, "evidence", ident)
+        except ResearchError as error:
+            raise _wrap_lookup(error, "NOT_FOUND") from error
+        return cls(view, note.stem, store=store, note=note)
+
+    def body(self):
+        return self.note.body
+
+    def page_href(self, version=None, ann=None):
+        stem = self.note.stem if self.note else self.ident
+        return self._href("ev", stem, version=version, ann=ann)
+
+
+class _IndexedNoteDoc(OverviewDoc):
+    """Result/analysis leaves: resolve through the index note rows, exactly
+    as `note_page` does (`LinkResolver.row` + the stored body)."""
+
+    @classmethod
+    def _candidates(cls, view, ident):
+        resolver = LinkResolver(view, False)
+        row = resolver.row(ident)
+        return resolver, row
+
+    def _stored_body(self):
+        resolver, row = self._candidates(self.view, self.ident)
+        if row is None:
+            return self.note.body if self.note is not None else ""
+        stored = self.view.conn.execute(
+            "SELECT body FROM notes WHERE file_id = ?", (row["file_id"],)
+        ).fetchone()
+        return stored["body"] if stored else self.note.body
+
+    def _effective_note(self):
+        return self.note
+
+
+class ResultDoc(_IndexedNoteDoc):
+    """Body selector §1.5: `stored.body`, the default source-body view only
+    (`?review=1` is not annotatable and never reaches this selector)."""
+
+    kind = "result"
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        try:
+            note = entities.find_by_id(view, "result", ident)
+        except ResearchError as error:
+            raise _wrap_lookup(error, "NOT_FOUND") from error
+        return cls(view, note.stem, store=store, note=note)
+
+    def note_uid(self):
+        if self.note is None:
+            return None
+        value = self.note.get("id") or self.note.get("record_id")
+        return str(value) if value else None
+
+    def body(self):
+        return self._stored_body()
+
+    def page_href(self, version=None, ann=None):
+        stem = self.note.stem if self.note else self.ident
+        return self._href("note", stem, version=version, ann=ann)
+
+
+class AnalysisDoc(_IndexedNoteDoc):
+    """Vault analysis notes (`type: research-analysis` / `research-guide`).
+    Body selector §1.5: the index `_current` body, vault-owned first — the
+    `note_page` rule. Runs-workspace bundle analysis docs are a different
+    thing entirely and are out of scope (D4)."""
+
+    kind = "analysis"
+
+    @classmethod
+    def resolve(cls, view, ident, *, store=None):
+        wanted = fold(str(ident))
+        hits = []
+        for note in view.snapshot.notes:
+            if note.type not in ANALYSIS_TYPES:
+                continue
+            if (
+                note.cstem == wanted
+                or view.vault_rel(note) == str(ident)
+                or note.rel == str(ident)
+            ):
+                hits.append(note)
+        if not hits:
+            # Fall back to the stem resolver (aliases), then check its type.
+            resolver = LinkResolver(view, False)
+            row = resolver.row(str(ident))
+            if row is not None and row["type"] in ANALYSIS_TYPES:
+                effective = next(
+                    (
+                        n
+                        for n in view.snapshot.notes
+                        if view.vault_rel(n) == row["rel"]
+                    ),
+                    None,
+                )
+                if effective is not None:
+                    hits = [effective]
+        if not hits:
+            raise _not_found(f"no analysis note named {ident!r}")
+        distinct = {view.vault_rel(n) for n in hits}
+        if len(distinct) > 1:
+            raise ResearchError(
+                "AMBIGUOUS",
+                f"{ident!r} matches {len(distinct)} analysis notes",
+                exit_code=5,
+                details={"candidates": sorted(distinct)},
+            )
+        return cls(view, hits[0].stem, store=store, note=hits[0])
+
+    def body(self):
+        resolver, row = self._candidates(self.view, self.ident)
+        effective = self._effective_note()
+        vault_owned = bool(
+            effective
+            and effective.path.is_relative_to(self.view.context.resolved.vault_root)
+        )
+        if vault_owned or row is None:
+            if row is not None:
+                stored = self.view.conn.execute(
+                    "SELECT body FROM notes WHERE file_id = ?", (row["file_id"],)
+                ).fetchone()
+                if stored:
+                    return stored["body"]
+            return effective.body if effective is not None else ""
+        return effective.body if effective is not None else self._stored_body()
+
+    def page_href(self, version=None, ann=None):
+        stem = self.note.stem if self.note else self.ident
+        return self._href("note", stem, version=version, ann=ann)

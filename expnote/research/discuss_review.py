@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from expnote.research import annotation_address
 from expnote.research import discuss_records as records
 from expnote.research.errors import ResearchError
 
@@ -79,17 +80,38 @@ def ruling_for(context, store, ref, rulings=None):
     )
 
 
+def _ann_fields(ann):
+    """Address fields appended to a review card, in fixed order."""
+    scope = annotation_address.scope_of(ann)
+    local_no = ann.get("local_no") if isinstance(ann, dict) else None
+    return {
+        "address": annotation_address.render_address(
+            scope.kind, scope.id, int(local_no)
+        )
+        if local_no is not None
+        else ann.get("id"),
+        "label": annotation_address.label_for(ann),
+        "scope": {"kind": scope.kind, "id": scope.id},
+        "localNo": int(local_no) if local_no is not None else None,
+        "legacyId": ann.get("id"),
+    }
+
+
 def resolve_target(context, store, ref, rulings=None):
     """Canonical review target of `ref`.
 
-    Accepted: relayed words `ANN-0001`; a decision question `DQ-0007` or
+    Accepted: relayed words `ANN-0001`, a full annotation address such as
+    `DOC-0042/ANN-1` (resolved once to the internal id, which is what the
+    confirmations and flags store); a decision question `DQ-0007` or
     `dq:DQ-0007` (its relayed answer); a ruling as `decision:<scope>:<n>`, its
-    id (`TOY-DEC-0001`), `#N`, `D-N` or its number.
+    id (`TOY-DEC-0001`), `#N`, `D-N` or its number. A bare local `ANN-1`
+    with no document context raises ADDRESS_NEEDS_SCOPE.
     """
     text = str(ref).strip()
-    if re.fullmatch(r"ANN-\d+", text):
-        store.get("annotations", text)
-        return text
+    if re.fullmatch(r"ANN-\d+", text, re.IGNORECASE) or re.search(
+        r"/ANN-\d+$", text, re.IGNORECASE
+    ):
+        return annotation_address.resolve_annotation(store, text)["id"]
     match = re.fullmatch(r"(?:dq:)?(DQ-\d+)", text)
     if match:
         store.get("user_decisions", match[1])
@@ -134,6 +156,7 @@ def pending_card(context, store, target, *, reviewable=None):
             quote=ann["body"],
             needsReview=target in flags,
             adds=(notes.get(target) or {}).get("adds"),
+            **_ann_fields(ann),
         )
     if target.startswith("dq:"):
         row = store.get("user_decisions", target[3:])
@@ -193,19 +216,26 @@ def review_list(context, store, topic=None):
             if card["target"] in seen:
                 continue
             seen.add(card["target"])
-            items.append(
-                dict(
-                    target=card["target"],
-                    id=card.get("id") or card["target"],
-                    kind=card["queueKind"],
-                    topic=card.get("topic") or card.get("topic_id") or tid,
-                    statement=card.get("decided") or card.get("body"),
-                    quote=card.get("quote"),
-                    adds=card.get("adds"),
-                    mergedRelay=card.get("mergedRelay"),
-                    mergedAnswer=card.get("mergedAnswer"),
-                )
+            item = dict(
+                target=card["target"],
+                id=card.get("id") or card["target"],
+                kind=card["queueKind"],
+                topic=card.get("topic") or card.get("topic_id") or tid,
+                statement=card.get("decided") or card.get("body"),
+                quote=card.get("quote"),
+                adds=card.get("adds"),
+                mergedRelay=card.get("mergedRelay"),
+                mergedAnswer=card.get("mergedAnswer"),
             )
+            if str(card["target"]).startswith("ANN-"):
+                try:
+                    ann = store.get("annotations", card["target"])
+                except ResearchError:
+                    ann = None
+                if ann is not None:
+                    for key, value in _ann_fields(ann).items():
+                        item.setdefault(key, value)
+            items.append(item)
     return items
 
 
@@ -262,6 +292,7 @@ def delegated_items(context, store, topic=None, *, queue=None):
                 if close
                 else ann["body"],
                 quote=ann["body"],
+                **_ann_fields(ann),
             )
         elif target.startswith("dq:"):
             row = answers.get(target[3:])

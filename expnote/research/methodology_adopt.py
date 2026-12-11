@@ -143,6 +143,13 @@ RETIRED_ENDPOINTS = {
     "its batch is delivered (`methodology batch deliver`).",
     "attribute": "Attribution marks are retired; the user's words are recorded "
     "with each act on the methodology page.",
+    # Overview annotation actions (new with doc-scoped annotations): an
+    # adopted project's refusal list is per action, so both are refused
+    # here like every other retired page write.
+    "overview-annotate": "Overview annotations are not offered on an adopted "
+    "project; annotate the document where it lives.",
+    "overview-record-version": "Recording an Overview version is not offered "
+    "on an adopted project.",
 }
 
 MAP_SHORT = re.compile(r"(?:map:)?(N\d+)$")
