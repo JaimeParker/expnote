@@ -199,7 +199,8 @@ const ctx = {
     return {data};
   },
 };
-const topic = (await discussionsPage(ctx)).node;
+const topicView = await discussionsPage(ctx);
+const topic = topicView.node;
 const checkFormulas = (surface, expected) => {
   for (const tex of expected) {
     const matches = surface.byClass('math').filter(n => n.getAttribute('data-tex') === tex);
@@ -209,6 +210,21 @@ const checkFormulas = (surface, expected) => {
 };
 await settle();
 checkFormulas(topic.byTag('h1')[0], ['H']);
+// The cockpit topic page: a head with instruments, status lights, then a numbered index beside
+// one reading column that opens with what needs the user; no style attribute (CSP).
+assert.equal(topic.byClass('pfd').length, 1);
+// The rounds and documents gauges always; "raised here" only from a server that sends `raised`.
+assert.deepEqual(topic.byClass('pfd')[0].byClass('gauge').map(g => g.getAttribute('class').split(' ').pop()), ['topic-gauge-round', 'topic-gauge-docs']);
+const topicLights = topic.byClass('topic-lights')[0].byClass('ann-cell');
+const lightKeys = topicLights.map(c => c.getAttribute('data-key'));
+for (const key of ['decide', 'batches', 'confirm', 'agent']) assert.ok(lightKeys.includes(key), `light ${key}: ${lightKeys}`);
+assert.ok(topicLights.every(c => c.byClass('led').length === 1));
+const indexKeys = topic.byClass('sec-index-item').map(b => b.getAttribute('data-section'));
+assert.deepEqual(indexKeys.slice(0, 4), ['now', 'brief', 'rounds', 'documents']);
+for (const key of indexKeys) assert.equal(topic.query(e => e.getAttribute('id') === `sec-${key}`).length, 1, `section ${key}`);
+assert.ok(topic.byClass('sec-main')[0].byClass('panel')[0].getAttribute('class').includes('topic-now-panel'));
+assert.equal(typeof topicView.dispose, 'function');
+assertSafe(topic);
 checkFormulas(topic.byClass('discuss-brief-panel')[0], ['b_f','b_p']);
 assert.match(topic.byClass('discuss-brief-older')[0].textContent, /Server-rendered brief/);
 assert.ok(!formulas(topic).includes('b_u'));
@@ -221,7 +237,10 @@ assert.equal(topic.byClass('discuss-undecided-panel')[0].byClass('discuss-decisi
 const fallback = topic.byClass('discuss-undecided-panel')[0].byClass('discuss-decision-question')[1];
 assert.match(fallback.textContent, /^Waiting /);
 assert.match(fallback.getAttribute('class'), /discussion-verbatim/);
-checkFormulas(topic.byClass('discuss-rounds-panel')[0], ['t_o','t_c','S','T','U']);
+// Round cards name their documents by number; the titles (and their formulas) are in the table.
+checkFormulas(topic.byClass('discuss-rounds-panel')[0], ['t_o','t_c']);
+assert.deepEqual(topic.byClass('discuss-round-doc-item').map(a => a.getAttribute('title')).slice(0, 3),
+  ['Summary $S$', 'Report $T$', 'Note $U$']);
 checkFormulas(topic.byClass('discuss-docs-panel')[0], ['S','T','U']);
 // Taken away (spec 15 A10): the confirm queue, agent questions, the map, feedback, approvals.
 for (const tex of ['q_x','q_b','g_q','m_c','f_b','f_h','p_s','l_t']) assert.ok(!formulas(topic).includes(tex), tex);

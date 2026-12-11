@@ -303,7 +303,7 @@ result confirmed and warns `LOOP.REVIEW_MARK_MISSING`.
 ## Layer 4 — Web UI and the built-in sample
 
 ```bash
-expnote web [--workspace <name>] [--host 127.0.0.1] [--port 8765] [--open|--no-open] [--detach] [--no-research] [--demo]
+expnote web [--workspace <name>] [--host 127.0.0.1] [--port 8765] [--open|--no-open] [--detach] [--restart] [--no-research] [--demo]
 expnote demo init   [--dir PATH] [--json]
 expnote demo reset  [--dir PATH] [--json]
 expnote demo remove [--dir PATH] [--json]
@@ -312,6 +312,11 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 
 `expnote web` serves the run registry at `/` and the research GUI at `/research/`.
 `--demo` materializes the sample first and serves it.
+
+`--detach` starts the server in the background and remembers its arguments per
+port (in `<data home>/web-servers.json`). `--restart` stops the expnote server
+on that port, if one is running, and starts a new detached one, reusing the
+remembered host, workspace and `--no-research` unless they are given again.
 
 The built-in sample is a synthetic TRPO-to-PPO project with a local Markdown
 research folder, a run

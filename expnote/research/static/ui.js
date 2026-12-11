@@ -133,6 +133,7 @@ export const route = {
   methodologyRecord: (p, id) => `#/p/${enc(p)}/m/${enc(id)}`,
   home: () => "#/",
   project: (p, query) => `#/p/${enc(p)}${qs(query)}`,
+  plans: (p, query) => `#/p/${enc(p)}/plans${qs(query)}`,
   plan: (p, id) => `#/p/${enc(p)}/plan/${enc(id)}`,
   decisions: (p, query) => `#/p/${enc(p)}/decisions${qs(query)}`,
   engineeringDecisions: (p, query) => `#/p/${enc(p)}/engineering-decisions${qs(query)}`,
@@ -301,6 +302,138 @@ export function annunciator(cells, { className = "" } = {}) {
       ),
     ),
   );
+}
+
+// ---- cockpit page parts -------------------------------------------------------------------------
+// A primary display (the page head with its instruments), instruments, and a numbered section
+// index beside one reading column that follows the reader. Used by the Methodology page, a
+// methodology topic and the project Overview.
+
+// A measured value goes through the CSSOM: the CSP refuses `style` attributes.
+export const withStyle = (el, prop, value) => {
+  el.style?.setProperty?.(prop, value);
+  return el;
+};
+
+// One instrument: a caption, a value (with `of`, "value/of"), and optionally a ring (`share`
+// 0..1), a segment bar (`segments`: [{weight, lane | tone, key}]) and a note under it.
+export function gauge({ label, value, of, share, segments, note, className = "" }) {
+  const shown = h("div", { class: "gauge-value num" }, String(value ?? 0), of !== undefined && of !== null ? h("small", null, `/${of}`) : null);
+  const ring = share !== undefined && share !== null
+    ? withStyle(h("span", { class: "ring", role: "img", "aria-label": of !== undefined && of !== null ? `${value}/${of}` : String(value) }), "--share", Math.max(0, Math.min(1, Number(share) || 0)).toFixed(3))
+    : null;
+  const bar = Array.isArray(segments) && segments.some((s) => s.weight > 0)
+    ? h("div", { class: "segments", "aria-hidden": "true" }, segments.filter((s) => s.weight > 0).map((s) =>
+        withStyle(h("i", { "data-key": s.key ?? null, "data-lane": s.lane ?? null, "data-tone": s.tone ?? null }), "flex-grow", String(s.weight))))
+    : null;
+  return h(
+    "div",
+    { class: `gauge ${className}`.trim() },
+    h("div", { class: "gauge-label" }, label),
+    ring ? h("div", { class: "gauge-row" }, ring, shown) : shown,
+    bar,
+    note ? h("div", { class: "gauge-note" }, note) : null,
+  );
+}
+
+// The primary display: the page head on the left, the instruments on the right.
+export function pfd(head, instruments = [], { className = "" } = {}) {
+  const list = instruments.filter(Boolean);
+  return h("section", { class: `pfd ${className}`.trim() }, head, list.length ? h("div", { class: "instruments" }, list) : null);
+}
+
+// Bring a part of the page into view; a closed fold opens. Hash links would change the route,
+// so the page scrolls itself. Focus moves there too, so the next Tab goes on from what the
+// reader asked for.
+export function jumpTo(target, block = "start") {
+  if (!target) return;
+  if (target.tagName === "DETAILS") target.setAttribute("open", "");
+  const still = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  target.scrollIntoView?.({ behavior: still ? "auto" : "smooth", block });
+  const summary = target.tagName === "DETAILS" ? (target.children ? [...target.children] : []).find((c) => c.tagName === "SUMMARY") : null;
+  const focus = summary || target;
+  if (!summary && !focus.hasAttribute?.("tabindex")) focus.setAttribute("tabindex", "-1");
+  focus.focus?.({ preventScroll: true });
+}
+
+// Scroll-spy: the index marks the section the reader is in, the last one whose top has passed
+// a reading line under the sticky bars; at the very bottom, the last one in view. Above the
+// first section nothing is marked. Measured on scroll and resize (one frame at a time), so the
+// line holds on any viewport; `disconnect` removes the listeners.
+export function followSections(nav, entries) {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function" || typeof window.requestAnimationFrame !== "function") return null;
+  const items = nav.querySelectorAll ? [...nav.querySelectorAll(".sec-index-item:not(.sec-index-sub)")] : [];
+  let frame = 0;
+  const top = (el) => el.getBoundingClientRect().top;
+  const mark = () => {
+    frame = 0;
+    if (!nav.isConnected) {
+      stop();
+      return;
+    }
+    const view = window.innerHeight || 0;
+    const line = 72 + Math.min(view * 0.25, 200);
+    let current = null;
+    for (const e of entries) if (top(e.el) <= line) current = e;
+    const root = document.documentElement;
+    if (root && view + window.scrollY >= root.scrollHeight - 2) {
+      const seen = entries.filter((e) => top(e.el) < view);
+      if (seen.length) current = seen[seen.length - 1];
+    }
+    for (const b of items) {
+      if (current && b.getAttribute("data-section") === current.key) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    }
+  };
+  const later = () => {
+    if (!frame) frame = window.requestAnimationFrame(mark);
+  };
+  function stop() {
+    window.removeEventListener("scroll", later);
+    window.removeEventListener("resize", later);
+    if (frame) window.cancelAnimationFrame?.(frame);
+    frame = 0;
+  }
+  window.addEventListener("scroll", later, { passive: true });
+  window.addEventListener("resize", later, { passive: true });
+  later();
+  return { disconnect: stop };
+}
+
+// Mark a part of the page as a section the index can reach.
+export function asSection(el, key) {
+  if (!el) return null;
+  el.setAttribute("id", `sec-${key}`);
+  el.setAttribute("data-section", key);
+  return el;
+}
+
+// A numbered, sticky section index beside one reading column. `entries`: [{key, el, label,
+// count, subs: [{key, label, count, lane, el}]}] in reading order (`el` already in `main`);
+// `ariaKey` names the index for a screen reader (live i18n). Returns {node, nav, follow()}:
+// call `follow()` once the node is on the page; it returns the scroll-spy (or null).
+export function sectionShell(entries, main, { ariaKey }) {
+  const present = entries.filter((e) => e.el);
+  const item = (e, i) =>
+    h(
+      "button",
+      { type: "button", class: "sec-index-item", "data-section": e.key, onclick: () => jumpTo(e.el) },
+      h("span", { class: "sec-index-no num", "aria-hidden": "true" }, String(i + 1).padStart(2, "0")),
+      h("span", { class: "sec-index-label" }, e.label),
+      h("span", { class: "sec-index-count num" }, e.count === undefined || e.count === null ? "" : String(e.count)),
+    );
+  const sub = (s) =>
+    h(
+      "button",
+      { type: "button", class: "sec-index-item sec-index-sub", "data-sub": s.key, onclick: () => jumpTo(s.el) },
+      h("i", { class: "sec-swatch", "aria-hidden": "true", "data-lane": s.lane ?? null }),
+      h("span", { class: "sec-index-label" }, s.label),
+      h("span", { class: "sec-index-count num" }, s.count === undefined || s.count === null ? "" : String(s.count)),
+    );
+  const nav = h("nav", { class: "sec-index", "aria-label": ariaKey ? t(ariaKey) : null }, present.map((e, i) => [item(e, i), (e.subs || []).filter((s) => s.el).map(sub)]));
+  if (ariaKey) bind(nav, "aria-label", (api) => api.t(ariaKey));
+  const node = h("div", { class: "sec-shell" }, nav, h("div", { class: "sec-main" }, main));
+  return { node, nav, follow: () => followSections(nav, present) };
 }
 
 export function statusChip(kind, value, display) {

@@ -1,6 +1,6 @@
-// Overview lanes start: PAGES.project with a deferred ctx.lanesReady starts
-// its four API calls before lanesReady resolves, and a legacy ctx without
-// lanesReady works identically. planLanes draws once at the real width when
+// Plans lanes start: the plans dashboard (PAGES.plans) with a deferred
+// ctx.lanesReady starts its four API calls before lanesReady resolves, and a
+// legacy ctx without lanesReady works identically. planLanes draws once at the real width when
 // ResizeObserver exists, and falls back to the 1200 draw when it does not.
 import assert from 'node:assert/strict';
 const dom = (await import('./dom_shim.mjs')).installDom();
@@ -50,7 +50,7 @@ const state = { homeLayout: 'default', projects: [{ id: 'mockid', name: 'Proj' }
   const lanesReady = new Promise((r) => { resolveLanes = r; });
   const ctx = { project: 'mockid', params: new URLSearchParams(), api: fakeApi(calls), state, lanesReady };
   let settled = false;
-  const pending = PAGES.project(ctx).then((view) => { settled = true; return view; });
+  const pending = PAGES.plans(ctx).then((view) => { settled = true; return view; });
   await settle();
   assert.deepEqual(calls, [
     '/projects/mockid/home',
@@ -74,7 +74,7 @@ const state = { homeLayout: 'default', projects: [{ id: 'mockid', name: 'Proj' }
 {
   const calls = [];
   const ctx = { project: 'mockid', params: new URLSearchParams(), api: fakeApi(calls), state };
-  const { node } = await PAGES.project(ctx);
+  const { node } = await PAGES.plans(ctx);
   assert.equal(calls.length, 4);
   assert.ok(node.byClass('lanes-scroll')[0]);
   assert.ok(node.byClass('plans-panel')[0]);

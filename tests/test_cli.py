@@ -728,11 +728,8 @@ def test_web_detach_refuses_a_port_in_use_and_says_how_to_restart(
     assert calls == []  # nothing spawned
     assert "started in background" not in result.output
     assert f"port {port} is already in use" in result.output
+    assert f"expnote web --restart --port {port}" in result.output
     assert f"ss -ltnp 'sport = :{port}'" in result.output
-    assert (
-        f"expnote web --workspace-dir {state_dir} --host 127.0.0.1 "
-        f"--port {port} --detach --no-open"
-    ) in result.output
 
 
 def test_init_records_default_and_custom_docs_dir(tmp_path):

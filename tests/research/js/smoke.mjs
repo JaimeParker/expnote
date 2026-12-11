@@ -18,8 +18,9 @@ const decisions = (await api(`${P}/decisions`)).data.decisions;
 const evs = (await api(`${P}/ev`)).data.ev.map((e) => e.stem);
 const routes = [
   ["home", "#/"],
-  ["project", `#/p/${enc(project)}`],
-  ["project-filtered", `#/p/${enc(project)}?status=closed`],
+  ["overview", `#/p/${enc(project)}`],
+  ["plans", `#/p/${enc(project)}/plans`],
+  ["plans-filtered", `#/p/${enc(project)}/plans?status=closed`],
   ["decisions", `#/p/${enc(project)}/decisions`],
   ["decisions-layer", `#/p/${enc(project)}/decisions?layer=${enc(decisions[0]?.layer || "")}`],
   ["ev-list", `#/p/${enc(project)}/ev`],
@@ -90,6 +91,40 @@ const afterFetch = async () => {
   for (let i = 0; i < 200 && main.byClass("skeleton").length; i++) await new Promise((r) => setTimeout(r, 10));
   await new Promise((r) => setTimeout(r, 20));
 };
+
+// ---- the project routes: the Overview home, and the plans dashboard at /plans ----------------------
+const navLinks = () => dom.ids.topnav.byTag("a");
+const navState = () => navLinks().map((a) => `${a.textContent}${a.getAttribute("aria-current") === "page" ? "*" : ""}`).join(",");
+check("both project pages are registered: Overview and the plans dashboard", typeof PAGES.overview === "function" && typeof PAGES.plans === "function" && PAGES.project === undefined, Object.keys(PAGES).join(","));
+await go(`#/p/${enc(project)}`);
+await afterFetch();
+check("#/p/<project> renders the Overview", main.byClass("project-overview").length === 1 && main.byClass("plans-panel").length === 0, main.textContent.slice(0, 200));
+{
+  // The cockpit Overview: the head with three instruments, the status lights, what waits on
+  // the user, recent activity, the four systems and the agent's TODOs; no inline style (CSP).
+  const ov = main.byClass("project-overview")[0];
+  const cells = ov ? ov.byClass("ov-lights")[0]?.byClass("ann-cell") || [] : [];
+  const keys = cells.map((c) => c.getAttribute("data-key"));
+  check("the Overview has a title and three instruments", ov && ov.byTag("h1").length === 1 && ov.byClass("gauge").length === 3, ov && ov.byClass("gauge").length);
+  check("the Overview's lights cover waiting, plans, agent, labels, checks and the index",
+    ["waiting", "activePlans", "agentTodos", "toLabel", "checks", "index"].every((k) => keys.includes(k)) && cells.every((c) => c.byClass("led").length === 1), keys.join(","));
+  check("the Overview has the waiting, activity and agent cards and the systems",
+    ["ov-waiting", "ov-activity", "ov-agent"].every((c) => ov.byClass(c).length === 1) && ov.byClass("ov-systems")[0]?.byClass("ov-card").length >= 3,
+    ov && ov.byClass("ov-card").length);
+  check("the Overview carries no style attribute", ov && ov.query((n) => n.getAttribute && n.getAttribute("style") !== null).length === 0);
+}
+check("the top nav is Overview then Plans, and the Overview is current", navLinks().slice(0, 2).map((a) => a.textContent).join(">") === "Overview>Plans" && navState().startsWith("Overview*,Plans,"), navState());
+await go(`#/p/${enc(project)}/plans`);
+await afterFetch();
+check("#/p/<project>/plans renders the plans dashboard", main.byClass("overview-grid").length === 1 && main.byClass("plans-panel").length === 1, main.textContent.slice(0, 200));
+check("the plans dashboard marks Plans in the top nav", navState().startsWith("Overview,Plans*,"), navState());
+await go(`#/p/${enc(project)}/plans?status=closed`);
+await afterFetch();
+const showAll = main.byClass("filter-note")[0] ? main.byClass("filter-note")[0].byTag("a")[0] : null;
+check("the status filter's Show all link stays on the plans list", showAll && (showAll.getAttribute("href") || "").endsWith(`/p/${enc(project)}/plans`), showAll && showAll.getAttribute("href"));
+await go(`#/p/${enc(project)}/plan/${enc(plans[0])}`);
+await afterFetch();
+check("a plan page marks Plans in the top nav", navState().startsWith("Overview,Plans*,"), navState());
 
 const scientificTable = dataTable({
   header: ["Run", "Score", "Remark", "Baseline"],
@@ -434,9 +469,9 @@ await go(`#/p/${enc(project)}/todos?sel=${enc("derived:deviation-open:D-99")}`);
 await afterFetch();
 check("a selection that no longer exists falls back instead of showing an error", main.byClass("error-box").length === 0);
 
-await go(`#/p/${enc(project)}`);
+await go(`#/p/${enc(project)}/plans`);
 await afterFetch();
-check("overview Waiting panel has Add TODO and ticks", main.byClass("waiting-panel")[0] && buttonLike(main.byClass("waiting-panel")[0], "Add TODO") && main.byClass("waiting-panel")[0].byClass("todo-tick").length >= 1);
+check("the plans page Waiting panel has Add TODO and ticks", main.byClass("waiting-panel")[0] && buttonLike(main.byClass("waiting-panel")[0], "Add TODO") && main.byClass("waiting-panel")[0].byClass("todo-tick").length >= 1);
 
 // ---- plan rail: tab bodies, "Waiting on you", failing-check notice (the plan payloads are faked) ----
 const fakes = { bundle: null, show: null };
@@ -458,20 +493,49 @@ const agentItem = { id: "d1", kind: "deviation-open", owner: "agent", severity: 
 const failFinding = { level: "FAIL", code: "EV.PARSE", where: "evidence/x.md", message: "cannot parse the page" };
 const rail = () => main.byClass("rail")[0];
 const railText = () => (rail() ? rail().textContent : "");
-const loadRail = async (patchBundle) => {
+const loadRail = async (patchBundle, patchShow = readyGates) => {
   fakes.bundle = patchBundle;
-  fakes.show = readyGates;
+  fakes.show = patchShow;
   await go(`#/p/${enc(project)}/plan/${enc(railPlan)}`);
   await afterFetch();
+};
+const fixtureRailData = {
+  openItems: [userItem, agentItem],
+  deviations: [],
+  findings: { fail: 1, warn: 0, items: [failFinding] },
 };
 await loadRail((data) => {
   data.runs = [{ id: "RUN-1", topic: "a run topic", status: "done", citedBy: ["x"], result: "r" }];
   data.analysisDocs = [{ title: "An analysis", oneLine: "o", linkedRuns: ["RUN-1"] }];
   data.related = [{ type: "note", stem: "rel-note", title: "A related note", status: "ok", oneLine: "l" }];
-  data.openItems = [userItem, agentItem];
-  data.findings = { fail: 1, warn: 0, items: [failFinding] };
+  Object.assign(data, fixtureRailData);
 });
 check("the plan rail renders", rail(), main.textContent);
+const lightRow = () => rail().byClass("plan-lights")[0];
+const lightCells = () => lightRow().byClass("ann-cell");
+const lightCell = (key) => lightCells().find((cell) => cell.getAttribute("data-key") === key);
+const lightCount = (key) => Number(lightCell(key).byClass("ann-count")[0].textContent);
+const fixtureMine = fixtureRailData.openItems.filter((item) => item.owner === "user");
+const fixtureFails = fixtureRailData.findings.items.filter((finding) => finding.level === "FAIL");
+const fixtureWarns = fixtureRailData.findings.items.filter((finding) => finding.level === "WARN");
+const fixtureIssueCount = fixtureRailData.openItems.length + fixtureRailData.deviations.length;
+check("plan status lights have the four cells in order", lightCells().map((cell) => cell.getAttribute("data-key")).join(",") === "waiting,gate,checks,issues");
+check("plan light tones and counts match the plan data",
+  lightCell("waiting").getAttribute("data-tone") === (fixtureMine.length ? "warn" : "off") && lightCount("waiting") === fixtureMine.length &&
+  lightCell("gate").getAttribute("data-tone") === (fixtureFails.length ? "warn" : "ok") && lightCount("gate") === 0 &&
+  lightCell("checks").getAttribute("data-tone") === (fixtureFails.length ? "bad" : fixtureWarns.length ? "warn" : "off") &&
+  lightCount("checks") === fixtureFails.length + fixtureWarns.length &&
+  lightCell("issues").getAttribute("data-tone") === (fixtureIssueCount ? "info" : "off") && lightCount("issues") === fixtureIssueCount,
+  lightCells().map((cell) => `${cell.getAttribute("data-key")}:${cell.getAttribute("data-tone")}/${cell.byClass("ann-count")[0].textContent}`).join(" "));
+check("lights are buttons only when their targets exist",
+  lightCell("waiting").tagName === "BUTTON" && lightCell("gate").tagName === "BUTTON" &&
+  lightCell("checks").tagName === "BUTTON" && lightCell("issues").tagName === "BUTTON");
+lightCell("checks").dispatch("click");
+const issuesTab = main.byClass("tab").find((tab) => tab.getAttribute("id") === "tab-issues");
+check("the Checks light opens the Issues tab", issuesTab && issuesTab.getAttribute("aria-selected") === "true", issuesTab && issuesTab.getAttribute("aria-selected"));
+let railHasInlineStyle = false;
+walk(rail(), (node) => { if (node.nodeType === 1 && node.hasAttribute("style")) railHasInlineStyle = true; });
+check("the plan rail contains no inline style attributes", !railHasInlineStyle);
 const bodies = {};
 for (const tab of main.byClass("tab")) {
   tab.dispatch("click");
@@ -495,10 +559,39 @@ if (showIssues) {
 
 await loadRail((data) => {
   data.openItems = [agentItem];
+  data.deviations = [];
   data.findings = { fail: 0, warn: 1, items: [{ ...failFinding, level: "WARN" }] };
+}, (data) => {
+  data.gates = { next: [{ to: "running", ok: true, unmet: [] }, { to: "withdrawn", ok: true, unmet: [] }], currentUnmet: [] };
 });
 check("no user item: no Waiting on you block", main.byClass("rail-waiting").length === 0 && !railText().includes("Waiting on you"), railText());
 check("a WARN finding is not a failing check", !railText().includes("failing check") && railText().includes("ready") && !railText().includes("ready, but"), railText());
+check("empty waiting target is not a button", lightCell("waiting").tagName === "DIV" && lightCell("waiting").getAttribute("data-tone") === "off" && lightCount("waiting") === 0);
+await loadRail((data) => {
+  data.openItems = [agentItem];
+  data.deviations = [];
+  data.findings = { fail: 0, warn: 1, items: [{ ...failFinding, level: "WARN" }] };
+}, (data) => {
+  data.gates = { next: [{ to: "running", ok: false, unmet: [{ code: "LIFE.TRANSITION", message: "blocked" }] }], currentUnmet: [] };
+});
+check("blocked next gate is amber and counts unmet requirements", lightCell("gate").getAttribute("data-tone") === "warn" && lightCount("gate") === 1);
+check("WARN findings make Checks amber", lightCell("checks").getAttribute("data-tone") === "warn" && lightCount("checks") === 1);
+await loadRail((data) => {
+  data.openItems = [];
+  data.deviations = [];
+  data.findings = { fail: 0, warn: 0, items: [] };
+}, (data) => {
+  data.gates = { next: [{ to: "running", ok: true, unmet: [] }], currentUnmet: [{ code: "LIFE.PAST", message: "past gate" }] };
+});
+check("past-gate unmet requirements make the gate light red", lightCell("gate").getAttribute("data-tone") === "bad" && lightCount("gate") === 1);
+await loadRail((data) => {
+  data.openItems = [];
+  data.deviations = [];
+  data.findings = { fail: 0, warn: 0, items: [] };
+}, (data) => {
+  data.gates = { next: [{ to: "withdrawn", ok: true, unmet: [] }], currentUnmet: [] };
+});
+check("no forward gate leaves its light off", lightCell("gate").getAttribute("data-tone") === "off" && lightCount("gate") === 0);
 fakes.bundle = null;
 fakes.show = null;
 
@@ -516,7 +609,8 @@ const shown = actions.toast("Decision #9 approved", { journal: "/data/journal/x.
 check("toast names the action and the journal path", shown.textContent.includes("Decision #9 approved") && shown.textContent.includes("/data/journal/x.orig"));
 
 // User layout state is shared across tabs and saved through the same local API.
-await go(`#/p/${enc(project)}`);
+// The home layout the setting drives is the plans dashboard's.
+await go(`#/p/${enc(project)}/plans`);
 const settingsButton = dom.ids.settingsButton;
 settingsButton.dispatch("click");
 const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
@@ -657,7 +751,7 @@ if (appearance) {
   const problemsBefore = problems.length;
   switchTo("en");
   check("live switch to en updates html lang, switcher and nav in place",
-    dom.root.getAttribute("lang") === "en" && langSwitch.value === "en" && navLabels()[0] === "Overview" && navLabels().includes("Decisions"),
+    dom.root.getAttribute("lang") === "en" && langSwitch.value === "en" && navLabels()[0] === "Overview" && navLabels()[1] === "Plans" && navLabels().includes("Decisions"),
     `${dom.root.getAttribute("lang")} ${langSwitch.value} ${navLabels().join(",")}`);
   check("the Runs link carries the explicit lang", (dom.ids.runsLink.getAttribute("href") || "").includes("lang=en"), dom.ids.runsLink.getAttribute("href"));
   const settingsLanguage = dom.ids.settingsControls.query((n) => n.getAttribute("id") === "settings-language")[0];
@@ -669,11 +763,11 @@ if (appearance) {
   switchTo("en");
   switchTo("zh");
   check("live switch to zh updates html lang, nav and settings in place",
-    dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh" && navLabels()[0] === "总览" && navLabels().includes("决策") && dom.ids.settingsButton.textContent === "设置",
+    dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh" && navLabels()[0] === "总览" && navLabels()[1] === "计划" && navLabels().includes("决策") && dom.ids.settingsButton.textContent === "设置",
     `${dom.root.getAttribute("lang")} ${navLabels().join(",")} ${dom.ids.settingsButton.textContent}`);
   switchTo("mixed");
   check("live switch back to mixed restores the overlay labels",
-    dom.root.getAttribute("lang") === "en" && langSwitch.value === "mixed" && navLabels()[0] === "Overview" && dom.ids.settingsButton.textContent === "Settings",
+    dom.root.getAttribute("lang") === "en" && langSwitch.value === "mixed" && navLabels()[0] === "Overview" && navLabels()[1] === "Plans" && dom.ids.settingsButton.textContent === "Settings",
     `${dom.root.getAttribute("lang")} ${navLabels().join(",")}`);
   // Full live switch: the page body (and document.title) re-render in the new
   // language without losing the templated Runs-link base.
@@ -718,6 +812,7 @@ if (appearance) {
 }
 
 for (const c of checks.filter((c) => !c.ok)) problems.push(`check failed: ${c.name} ${c.detail}`);
-const failures = results.filter((r) => (r.errors.length && r.name !== "bad-route") || (!r.h1 && r.name !== "bad-route"));
+const needsH1 = (name) => name !== "bad-route";
+const failures = results.filter((r) => (r.errors.length && r.name !== "bad-route") || (!r.h1 && needsH1(r.name)));
 console.log(JSON.stringify({ pages: results.length, failures, problems, checks: checks.length, results }, null, 0));
 process.exit(failures.length || problems.length ? 1 : 0);

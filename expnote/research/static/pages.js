@@ -1,4 +1,4 @@
-import { formatUiText, has, parts, t as tt } from "/research/i18n-research.js";
+import { bind, formatUiText, has, parts, t as tt } from "/research/i18n-research.js";
 import { discussionsPage } from "/research/discussions.js";
 import { mapPage } from "/research/methodology-map.js";
 import { methodologyPage, queueCounts, recordPage as methodologyRecordPage, sourcePage } from "/research/methodology.js";
@@ -24,6 +24,7 @@ import { AnnotatableDocPage } from "/research/doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
 import { LISTS } from "/research/lists.js";
+import { overviewPage } from "/research/overview.js";
 import { storageControl } from "/research/storage.js";
 import {
   append,
@@ -34,9 +35,12 @@ import {
   emptyState,
   h,
   icon,
+  led,
   kv,
   laneOf,
   link,
+  annunciator,
+  jumpTo,
   pageHead,
   pair,
   panel,
@@ -97,7 +101,7 @@ function flagList(flags) {
 function projectSummary(ctx, project, home) {
   const P = project.id;
   const awaiting = home.decisions.awaiting;
-  const statusCounts = Object.entries(home.plans.byStatus).map(([status, n]) => h("a", { class: "status-count", href: route.project(P, { status }) }, statusChip("plan", status), " ", h("b", null, String(n))));
+  const statusCounts = Object.entries(home.plans.byStatus).map(([status, n]) => h("a", { class: "status-count", href: route.plans(P, { status }) }, statusChip("plan", status), " ", h("b", null, String(n))));
   const runs = home.runs.recent;
   return h(
     "article",
@@ -156,7 +160,9 @@ async function indexPage(ctx) {
   return { node, title: tt("core.pages.research"), titleFn: () => tt("core.pages.research") };
 }
 
-// ---- PROJECT OVERVIEW -------------------------------------------------------------------------------
+// ---- PLANS DASHBOARD -------------------------------------------------------------------------------
+// `#/p/<project>/plans`: what waits for the user, the plans, the methodology queue, the runs,
+// the decisions feed and the plan lanes. The project Overview (`#/p/<project>`) is overview.js.
 
 const ACTIVE_ORDER = ["awaiting-approval", "running", "approved", "read-out", "draft"];
 
@@ -188,7 +194,7 @@ function plansPanel(ctx, plans, wanted) {
   const active = ACTIVE_ORDER.flatMap((status) => plans.filter((p) => p.status === status));
   const finished = plans.filter((p) => !ACTIVE_ORDER.includes(p.status));
   const head = h("div", { class: "plan-row head" }, h("span", null, tt("core.pages.colPlan")), h("span", null, tt("core.pages.colStatus")), h("span", null, tt("core.pages.colResult")), h("span", { class: "n" }, "EV"), h("span", { class: "n" }, tt("core.pages.decisions")));
-  const note = wanted ? h("p", { class: "small filter-note" }, ...parts("core.pages.showingPlans", { status: statusChip("plan", wanted) }), link(route.project(P), tt("core.pages.showAll"))) : null;
+  const note = wanted ? h("p", { class: "small filter-note" }, ...parts("core.pages.showingPlans", { status: statusChip("plan", wanted) }), link(route.plans(P), tt("core.pages.showAll"))) : null;
   return panel(
     tt("core.pages.plans"),
     [
@@ -461,13 +467,15 @@ function lifecycleRail(ctx, shown, bundle) {
 function nextStep(ctx, gates, failCount, showIssues) {
   const forward = gates.next.filter((n) => !["superseded", "withdrawn"].includes(n.to));
   const side = gates.next.filter((n) => ["superseded", "withdrawn"].includes(n.to));
-  const row = (n) =>
-    h(
+  const row = (n) => {
+    const tone = n.ok ? (failCount ? "warn" : "ok") : "warn";
+    return h(
       "div",
-      { class: "gate", "data-tone": n.ok ? (failCount ? "warn" : "ok") : "bad" },
-      h("div", { class: "gate-head" }, icon(n.ok ? "check" : "gate"), h("strong", null, tt("core.pages.toState", { state: has(`core.pages.step.${n.to}`) ? tt(`core.pages.step.${n.to}`) : n.to })), statusWord(n.ok ? (failCount ? "warn" : "ok") : "bad", n.ok ? (failCount ? tt("core.pages.readyBut", { checks: tt("core.pages.healthFailing", { count: failCount }) }) : tt("core.pages.ready")) : tt("core.pages.blockedBy", { count: n.unmet.length }))),
+      { class: "gate", "data-tone": tone },
+      h("div", { class: "gate-head" }, led(tone), h("strong", null, tt("core.pages.toState", { state: has(`core.pages.step.${n.to}`) ? tt(`core.pages.step.${n.to}`) : n.to })), statusWord(tone, n.ok ? (failCount ? tt("core.pages.readyBut", { checks: tt("core.pages.healthFailing", { count: failCount }) }) : tt("core.pages.ready")) : tt("core.pages.blockedBy", { count: n.unmet.length }))),
       n.unmet.length ? h("ul", null, n.unmet.map((u) => h("li", null, h("code", null, u.code), " ", formatUiText(u, "message")))) : null,
     );
+  };
   return h(
     "div",
     { class: "next-step" },
@@ -614,8 +622,41 @@ function contextRail(ctx, shown, b, keyState) {
   keyState.step = (delta) => activate((keyState.index + delta + tabs.length) % tabs.length);
   activate(keyState.index);
   const failCount = b.findings.items.filter((f) => f.level === "FAIL").length;
+  const warnCount = b.findings.items.filter((f) => f.level === "WARN").length;
+  const mine = b.openItems.filter((t) => t.owner === "user");
+  const issuesCount = b.openItems.length + b.deviations.length;
+  const forward = shown.gates.next.find((n) => !["superseded", "withdrawn"].includes(n.to));
+  const rail = h("aside", { class: "rail", "aria-label": tt("core.pages.planStatusAria") });
+  // A light leads to what it sums up, and keyboard focus goes with it.
+  const scrollTo = (selector) => () => jumpTo(rail.querySelector(selector), "nearest");
+  const showIssues = () => {
+    activate(issuesAt);
+    jumpTo(buttons[issuesAt], "nearest");
+  };
+  const liveLabel = (key) => {
+    const span = h("span", null);
+    bind(span, "text", (api) => api.t(key));
+    return span;
+  };
   const issuesAt = tabs.findIndex(([key]) => key === "issues");
-  return h("aside", { class: "rail", "aria-label": tt("core.pages.planStatusAria") }, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => activate(issuesAt)), strip, bodyBox);
+  const lights = annunciator([
+    { key: "waiting", label: liveLabel("core.pages.lights.waiting"), count: mine.length, tone: mine.length ? "warn" : "off", onSelect: mine.length ? scrollTo(".rail-waiting") : null },
+    {
+      key: "gate",
+      label: liveLabel("core.pages.lights.gate"),
+      count: shown.gates.currentUnmet.length ? shown.gates.currentUnmet.length : forward && !forward.ok ? forward.unmet.length : 0,
+      // As the gate row: a met gate with failing checks is "ready, but" (warn).
+      tone: shown.gates.currentUnmet.length ? "bad" : !forward ? "off" : forward.ok ? (failCount ? "warn" : "ok") : "warn",
+      onSelect: scrollTo(".next-step"),
+    },
+    // Every failing and warning check (the Issues tab lists them all); the worst sets the tone.
+    { key: "checks", label: liveLabel("core.pages.lights.checks"), count: failCount + warnCount, tone: failCount ? "bad" : warnCount ? "warn" : "off", onSelect: issuesAt >= 0 ? showIssues : null },
+    { key: "issues", label: liveLabel("core.pages.lights.issues"), count: issuesCount, tone: issuesCount ? "info" : "off", onSelect: issuesAt >= 0 ? showIssues : null },
+  ], { className: "plan-lights" });
+  lights.setAttribute("aria-label", tt("core.pages.lights.aria"));
+  bind(lights, "aria-label", (api) => api.t("core.pages.lights.aria"));
+  rail.append(lights, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => activate(issuesAt)), strip, bodyBox);
+  return rail;
 }
 
 function outlineOf(prosebox, project, plan) {
@@ -763,7 +804,7 @@ export class PlanDocPage extends OverviewDocPage {
       h(
         "div",
         { class: "plan-head" },
-        h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx))),
+        h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.plans(P), projectName(this.ctx))),
         h("h1", { class: "plan-h1", "data-lane": laneAttr(info.id) }, h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "pid" }, info.id), " ", h("span", { class: "ptitle" }, plainTitle(info))),
         h(
           "div",
@@ -1174,7 +1215,10 @@ export const PAGES = {
   record: recordPage,
   revision: revisionPage,
   home: indexPage,
-  project: projectPage,
+  // `#/p/<project>` is the Overview; the plans dashboard (waiting panel, plans, methodology,
+  // runs, decisions feed, lanes) is `#/p/<project>/plans`.
+  overview: overviewPage,
+  plans: projectPage,
   plan: planPage,
   decision: decisionPage,
   ev: (ctx) => (ctx.arg ? evPage(ctx) : LISTS.ev(ctx)),

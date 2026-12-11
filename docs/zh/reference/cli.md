@@ -290,7 +290,7 @@ Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO
 ## 第四层 —— Web UI 与内置示例
 
 ```bash
-expnote web [--workspace <name>] [--host 127.0.0.1] [--port 8765] [--open|--no-open] [--detach] [--no-research] [--demo]
+expnote web [--workspace <name>] [--host 127.0.0.1] [--port 8765] [--open|--no-open] [--detach] [--restart] [--no-research] [--demo]
 expnote demo init   [--dir PATH] [--json]
 expnote demo reset  [--dir PATH] [--json]
 expnote demo remove [--dir PATH] [--json]
@@ -299,6 +299,11 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 
 `expnote web` 在 `/` 提供运行登记界面，在 `/research/` 提供研究界面。`--demo` 会先
 写出示例项目再提供界面。
+
+`--detach` 在后台启动服务器，并按端口记住它的参数（写在
+`<data home>/web-servers.json`）。`--restart` 会停掉该端口上的 expnote 服务器
+（如果有），再用记住的 host、工作区和 `--no-research` 启动新的后台服务器；
+显式给出的参数优先。
 
 内置示例是一个合成的 TRPO 到 PPO 项目，包含一个本地 Markdown 研究文件夹、一个
 运行工作区、一个决策备份和

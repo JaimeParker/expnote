@@ -8,6 +8,7 @@ Run Registry 是 expnote 在 `/` 上提供的页面：一个 run 工作区的 SQ
 expnote web --workspace ppo-runs              # 打开浏览器，地址是 /
 expnote web --workspace ppo-runs --no-open    # 只打印地址
 expnote web --workspace ppo-runs --detach --no-open
+expnote web --restart                        # 停掉该端口的服务器，再重新启动
 ```
 
 除非传入 `--host` 或 `--port`，服务器绑定 `127.0.0.1:8765`。页面直接读 SQLite，

@@ -97,10 +97,19 @@ def test_every_page_renders_without_errors(server):
     report = json.loads(done.stdout)
     assert report["failures"] == [] and report["problems"] == [], done.stdout[:2000]
     names = {r["name"] for r in report["results"]}
-    assert {"home", "project", "decisions", "todos", "search", "health"} <= names
+    assert {
+        "home",
+        "overview",
+        "plans",
+        "plans-filtered",
+        "decisions",
+        "todos",
+        "search",
+        "health",
+    } <= names
     assert any(n.startswith("plan PLAN-900A") for n in names)
     assert any(n.startswith("ev ") for n in names)
-    assert report["pages"] >= 15
+    assert report["pages"] >= 16
     assert report["checks"] >= 70  # the write-action panels, errors and toasts
     by_name = {r["name"]: r for r in report["results"]}
     # master-detail pages render the selected item in the preview pane

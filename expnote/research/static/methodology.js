@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, annunciator, chip, clear, documentHref, emptyState, holdCard, led, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
+import {h, annunciator, asSection, chip, clear, documentHref, emptyState, gauge, holdCard, jumpTo, led, mutate, pageHead, panel, pfd, pressedButton, prose, route, sectionShell, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -232,17 +232,18 @@ function rulingCard(project, r, act) {
   );
 }
 
-function rulingsPanel(project, rulings, act) {
+// `setEls` (optional) collects each set's section by key, for the page index.
+function rulingsPanel(project, rulings, act, setEls = {}) {
   const sets = rulings?.sets || [];
   return panel(lab('meth.ruling.heading'),
     h('div', {class: 'm-rulings'},
-      sets.map((set, i) => h('section', {class: 'm-ruling-set', id: `m-set-${set.key}`, 'data-set': set.key, 'data-lane': String(i % 8)},
+      sets.map((set, i) => (setEls[set.key] = h('section', {class: 'm-ruling-set', id: `m-set-${set.key}`, 'data-set': set.key, 'data-lane': String(i % 8)},
         h('header', {class: 'm-set-head'},
           h('span', {class: 'm-set-badge num', 'aria-hidden': 'true'}, String(set.letter || '').toUpperCase()),
           h('h3', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
           h('span', {class: 'm-set-count num'}, lab('meth.ruling.setCount', {count: inForce(set)}))),
         (set.rulings || []).length ? set.rulings.map(r => rulingCard(project, r, act)) : h('p', {class: 'muted small'}, lab('meth.common.noneYet')),
-      )),
+      ))),
     ),
     {count: rulings?.inForce ?? undefined, className: 'm-rulings-panel'},
   );
@@ -495,28 +496,14 @@ function termItem(project, t, act) {
 function footer(project, d, act) {
   const agreements = d.agreements || [], terms = d.glossary || [];
   const proposed = list => list.filter(x => x.status === 'proposed').length;
-  const fold = (cls, titleKey, list, item, emptyKey) => h('details', {class: `m-fold ${cls}`, id: `m-sec-${cls.slice(2)}`, 'data-section': cls.slice(2)},
+  const fold = (cls, titleKey, list, item, emptyKey) => asSection(h('details', {class: `m-fold ${cls}`},
     h('summary', null, lab(titleKey), ' ', chip(String(list.length)), proposed(list) ? [' ', chipLab('meth.footer.proposedCount', 'warn', null, {count: proposed(list)})] : null),
-    list.length ? h('ul', {class: 'm-fold-list'}, list.map(x => item(project, x, act))) : h('p', {class: 'muted small'}, lab(emptyKey)));
+    list.length ? h('ul', {class: 'm-fold-list'}, list.map(x => item(project, x, act))) : h('p', {class: 'muted small'}, lab(emptyKey))), cls.slice(2));
   const parts = {
     agreements: Array.isArray(d.agreements) ? fold('m-agreements', 'meth.footer.agreementsTitle', agreements, agreementItem, 'meth.footer.agreementsEmpty') : null,
     glossary: Array.isArray(d.glossary) ? fold('m-glossary', 'meth.footer.glossaryTitle', terms, termItem, 'meth.footer.glossaryEmpty') : null,
   };
   return {node: h('section', {class: 'm-footer'}, parts.agreements, parts.glossary), ...parts};
-}
-
-// Bring a part of the page into view; a closed fold opens. Hash links would change the
-// route here, so the page scrolls itself.
-// Focus moves there too, so the next Tab goes on from what the reader asked for.
-function jumpTo(target, block = 'start') {
-  if (!target) return;
-  if (target.tagName === 'DETAILS') target.setAttribute('open', '');
-  const still = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-  target.scrollIntoView?.({behavior: still ? 'auto' : 'smooth', block});
-  const summary = target.tagName === 'DETAILS' ? (target.children ? [...target.children] : []).find(c => c.tagName === 'SUMMARY') : null;
-  const focus = summary || target;
-  if (!summary && !focus.hasAttribute?.('tabindex')) focus.setAttribute('tabindex', '-1');
-  focus.focus?.({preventScroll: true});
 }
 
 // ---- the queue (6.4) --------------------------------------------------------------------------
@@ -552,9 +539,6 @@ function decisionCounts(decisions) {
   return {open, review, decided, agent, closed: decided + agent, total: open + review + decided + agent};
 }
 
-// A measured value goes through the CSSOM: the page's CSP refuses `style` attributes.
-const withStyle = (el, prop, value) => { el.style?.setProperty?.(prop, value); return el; };
-
 // The instruments of the page head: what is closed, how the rulings spread over the sets, how
 // many topics are in a round. Each reads only counts the payload carries.
 function instruments(d, rulings, counts) {
@@ -562,23 +546,13 @@ function instruments(d, rulings, counts) {
   const topics = d.topics || [];
   const active = topics.filter(t => t.openRound).length;
   const batches = topics.reduce((n, t) => n + (Number(t.openBatches) || 0), 0);
-  const share = counts.total ? counts.closed / counts.total : 0;
-  const gauge = (key, cls, ...body) => h('div', {class: `m-gauge ${cls}`}, h('div', {class: 'm-gauge-label'}, lab(key)), ...body);
-  const of = (value, total) => h('div', {class: 'm-gauge-value num'}, String(value), h('small', null, `/${total}`));
-  return h('div', {class: 'm-instruments'},
-    gauge('meth.inst.decisionsClosed', 'm-gauge-closed',
-      h('div', {class: 'm-gauge-row'},
-        withStyle(h('span', {class: 'm-ring', role: 'img', 'aria-label': `${counts.closed}/${counts.total}`}), '--share', share.toFixed(3)),
-        of(counts.closed, counts.total))),
-    gauge('meth.inst.rulingsBySet', 'm-gauge-sets',
-      h('div', {class: 'm-gauge-value num'}, String(rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0))),
-      h('div', {class: 'm-segments', 'aria-hidden': 'true'}, sets.map((set, i) => inForce(set)
-        ? withStyle(h('i', {'data-set': set.key, 'data-lane': String(i % 8)}), 'flex-grow', String(inForce(set)))
-        : null))),
-    gauge('meth.inst.topicsActive', 'm-gauge-topics',
-      of(active, topics.length),
-      batches ? h('div', {class: 'm-gauge-note'}, lab('meth.inst.openBatches', {count: batches})) : null),
-  );
+  return [
+    gauge({label: lab('meth.inst.decisionsClosed'), value: counts.closed, of: counts.total, share: counts.total ? counts.closed / counts.total : 0, className: 'm-gauge-closed'}),
+    gauge({label: lab('meth.inst.rulingsBySet'), value: rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0),
+      segments: sets.map((set, i) => ({key: set.key, lane: String(i % 8), weight: inForce(set)})), className: 'm-gauge-sets'}),
+    gauge({label: lab('meth.inst.topicsActive'), value: active, of: topics.length,
+      note: batches ? lab('meth.inst.openBatches', {count: batches}) : null, className: 'm-gauge-topics'}),
+  ];
 }
 
 // The page's sections in reading order, with the key the index and the lights use.
@@ -587,67 +561,6 @@ const SECTION_LABELS = {
   decisions: 'meth.decision.heading', questions: 'meth.questions.heading', risks: 'meth.risks.heading',
   requestedPlans: 'meth.index.requestedPlans', agreements: 'meth.footer.agreementsTitle', glossary: 'meth.footer.glossaryTitle',
 };
-const section = (el, key) => {
-  if (!el) return null;
-  el.setAttribute('id', `m-sec-${key}`);
-  el.setAttribute('data-section', key);
-  return el;
-};
-
-function pageIndex(entries, sets) {
-  const item = (e, i) => h('button', {type: 'button', class: 'm-index-item', 'data-section': e.key, onclick: () => jumpTo(e.el)},
-    h('span', {class: 'm-index-no num', 'aria-hidden': 'true'}, String(i + 1).padStart(2, '0')),
-    h('span', {class: 'm-index-label'}, lab(SECTION_LABELS[e.key])),
-    h('span', {class: 'm-index-count num'}, String(e.count ?? '')));
-  const setItems = () => sets.map((set, i) => h('button', {type: 'button', class: 'm-index-item m-index-sub', 'data-set': set.key,
-    onclick: () => jumpTo(typeof document.getElementById === 'function' ? document.getElementById(`m-set-${set.key}`) : null)},
-    h('i', {class: 'm-swatch', 'aria-hidden': 'true', 'data-lane': String(i % 8)}),
-    h('span', {class: 'm-index-label'}, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
-    h('span', {class: 'm-index-count num'}, String(inForce(set)))));
-  const nav = h('nav', {class: 'm-index', 'aria-label': tx('meth.index.aria')},
-    entries.map((e, i) => [item(e, i), e.key === 'rulings' ? setItems() : null]));
-  bind(nav, 'aria-label', api => api.t('meth.index.aria'));
-  return nav;
-}
-
-// Scroll-spy: the index marks the section the reader is in, the last one whose top has passed
-// a reading line under the sticky bars; at the very bottom, the last one in view. Above the
-// first section nothing is marked. Measured on scroll and resize (one frame at a time), so the
-// line holds on any viewport; `disconnect` removes the listeners.
-function followSections(nav, entries) {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof window.requestAnimationFrame !== 'function') return null;
-  const items = nav.querySelectorAll ? [...nav.querySelectorAll('.m-index-item:not(.m-index-sub)')] : [];
-  let frame = 0;
-  const top = el => el.getBoundingClientRect().top;
-  const mark = () => {
-    frame = 0;
-    if (!nav.isConnected) { stop(); return; }
-    const view = window.innerHeight || 0;
-    const line = 72 + Math.min(view * 0.25, 200);
-    let current = null;
-    for (const e of entries) if (top(e.el) <= line) current = e;
-    const root = document.documentElement;
-    if (root && view + window.scrollY >= root.scrollHeight - 2) {
-      const seen = entries.filter(e => top(e.el) < view);
-      if (seen.length) current = seen[seen.length - 1];
-    }
-    for (const b of items) {
-      if (current && b.getAttribute('data-section') === current.key) b.setAttribute('aria-current', 'true');
-      else b.removeAttribute('aria-current');
-    }
-  };
-  const later = () => { if (!frame) frame = window.requestAnimationFrame(mark); };
-  function stop() {
-    window.removeEventListener('scroll', later);
-    window.removeEventListener('resize', later);
-    if (frame) window.cancelAnimationFrame?.(frame);
-    frame = 0;
-  }
-  window.addEventListener('scroll', later, {passive: true});
-  window.addEventListener('resize', later, {passive: true});
-  later();
-  return {disconnect: stop};
-}
 
 export async function methodologyPage(ctx) {
   const project = ctx.project, base = apiBase(project);
@@ -674,18 +587,21 @@ export async function methodologyPage(ctx) {
     // instruments) and the status lights on top, then every section in order. The working
     // agreements and the glossary close the column as folds.
     const foot = footer(project, d, act);
+    const setEls = {};
     const proposedOf = list => (Array.isArray(list) ? list.filter(x => x.status === 'proposed').length : 0);
     const entries = [
-      {key: 'queue', el: queue ? section(queuePanel(project, queue), 'queue') : null, count: waiting},
-      {key: 'topics', el: section(topicsPanel(project, d.topics || []), 'topics'), count: (d.topics || []).length},
-      {key: 'rulings', el: section(rulingsPanel(project, rulings, act), 'rulings'), count: inForceCount},
-      {key: 'decisions', el: section(decisionsPanel(project, d.decisions, act), 'decisions'), count: counts.total},
-      {key: 'questions', el: section(questionsPanel(project, questions), 'questions'), count: questions.length},
-      {key: 'risks', el: section(risksPanel(project, risks), 'risks'), count: risks.length},
-      {key: 'requestedPlans', el: section(requestedPlansPanel(project, plans), 'requestedPlans'), count: (plans || []).length},
+      {key: 'queue', el: queue ? asSection(queuePanel(project, queue), 'queue') : null, count: waiting},
+      {key: 'topics', el: asSection(topicsPanel(project, d.topics || []), 'topics'), count: (d.topics || []).length},
+      {key: 'rulings', el: asSection(rulingsPanel(project, rulings, act, setEls), 'rulings'), count: inForceCount,
+        subs: sets.map((set, i) => ({key: set.key, lane: String(i % 8), count: inForce(set), el: setEls[set.key],
+          label: h('span', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key)}))},
+      {key: 'decisions', el: asSection(decisionsPanel(project, d.decisions, act), 'decisions'), count: counts.total},
+      {key: 'questions', el: asSection(questionsPanel(project, questions), 'questions'), count: questions.length},
+      {key: 'risks', el: asSection(risksPanel(project, risks), 'risks'), count: risks.length},
+      {key: 'requestedPlans', el: asSection(requestedPlansPanel(project, plans), 'requestedPlans'), count: (plans || []).length},
       {key: 'agreements', el: foot.agreements, count: (d.agreements || []).length},
       {key: 'glossary', el: foot.glossary, count: (d.glossary || []).length},
-    ].filter(e => e.el);
+    ].filter(e => e.el).map(e => ({...e, label: lab(SECTION_LABELS[e.key])}));
     // A light takes the reader to its section, and only when the section is on the page.
     const to = key => {
       const el = entries.find(e => e.key === key)?.el;
@@ -706,9 +622,9 @@ export async function methodologyPage(ctx) {
     ], {className: 'm-lights'});
     lights.setAttribute('aria-label', tx('meth.ann.aria'));
     bind(lights, 'aria-label', api => api.t('meth.ann.aria'));
-    const nav = pageIndex(entries, sets);
+    const shell = sectionShell(entries, [entries.filter(e => !['agreements', 'glossary'].includes(e.key)).map(e => e.el), foot.node], {ariaKey: 'meth.index.aria'});
     node.append(...[
-      h('section', {class: 'm-pfd'},
+      pfd(
         pageHead({
           crumbs: [{label: lab('meth.page.title')}],
           title: lab('meth.page.title'),
@@ -722,11 +638,9 @@ export async function methodologyPage(ctx) {
       lights,
       flash.node,
       rulings.overLimit ? h('p', {class: 'm-over-limit', role: 'note'}, lab('meth.page.overLimit', {count: rulings.inForce, limit: rulings.softLimit})) : null,
-      h('div', {class: 'm-shell'},
-        nav,
-        h('div', {class: 'm-main'}, entries.filter(e => !['agreements', 'glossary'].includes(e.key)).map(e => e.el), foot.node)),
+      shell.node,
     ].filter(Boolean));
-    spy = followSections(nav, entries);
+    spy = shell.follow();
     renderMath(node)?.catch?.(() => {});
   }
   await reload();

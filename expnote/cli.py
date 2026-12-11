@@ -6,12 +6,14 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +58,7 @@ from expnote.wandb_live import (
 )
 from expnote.workspace import (
     WorkspaceContext,
+    data_home,
     default_workspace_dir,
     list_workspaces,
     research_vault_overlapping,
@@ -4463,7 +4466,13 @@ def validate(
 def web(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    host: Annotated[str, typer.Option(help="Server host.")] = "127.0.0.1",
+    host: Annotated[
+        str | None,
+        typer.Option(
+            help="Server host (default: 127.0.0.1, or the remembered one with "
+            "--restart)."
+        ),
+    ] = None,
     port: Annotated[int, typer.Option(help="Server port.")] = 8765,
     open_browser: Annotated[
         bool, typer.Option("--open/--no-open", help="Open the web UI in a browser.")
@@ -4473,6 +4482,15 @@ def web(
         typer.Option(
             "--detach",
             help="Start the web UI in the background and return immediately.",
+        ),
+    ] = False,
+    restart: Annotated[
+        bool,
+        typer.Option(
+            "--restart",
+            help="Stop the expnote web server on --port (if any) and start a new "
+            "background one, reusing the arguments of the last detached start "
+            "on that port.",
         ),
     ] = False,
     no_research: Annotated[
@@ -4500,12 +4518,33 @@ def web(
         raise typer.BadParameter(
             "--demo cannot be combined with --workspace or --workspace-dir"
         )
+    if sample and restart:
+        raise typer.BadParameter("--demo cannot be combined with --restart")
     if sample:
         from expnote.research.demo import materialize_or_exit, metadata
 
         initialized = materialize_or_exit()
         workspace = metadata()["workspace"]
         typer.echo(f"expnote demo: {initialized['root']}")
+
+    if restart:
+        # A restart reuses the arguments of the last detached start on this
+        # port; anything given here wins.
+        detach = True
+        open_browser = False
+        remembered = _web_server_record(port)
+        if host is None:
+            host = remembered.get("host") or "127.0.0.1"
+        if workspace is None and workspace_dir is None:
+            workspace = remembered.get("workspace")
+            if workspace is None:
+                remembered_dir = remembered.get("workspace_dir")
+                if remembered_dir:
+                    workspace_dir = Path(remembered_dir)
+        if remembered.get("no_research"):
+            no_research = True
+    if host is None:
+        host = "127.0.0.1"
 
     # With no active workspace the server can still serve registered research projects.
     research_only = False
@@ -4522,29 +4561,36 @@ def web(
         # The detached child's bind error goes to /dev/null: refuse a busy
         # port here, or "started" would be printed for a server that exits.
         if _port_in_use(host, port):
-            restart = ["expnote", "web"]
-            if workspace is not None:
-                restart += ["--workspace", workspace]
-            elif workspace_dir is not None:
-                restart += ["--workspace-dir", str(workspace_dir)]
-            if no_research:
-                restart.append("--no-research")
-            restart += ["--host", host, "--port", str(port), "--detach", "--no-open"]
-            typer.echo(
-                f"expnote web: port {port} is already in use (an earlier "
-                "`expnote web` may still be running); nothing was started.\n"
-                "Stop the process listening on it (its pid: "
-                f"ss -ltnp 'sport = :{port}'), then restart:\n"
-                f"  kill <pid>\n  {shlex.join(restart)}",
-                err=True,
-            )
-            raise typer.Exit(1)
+            if restart:
+                stopped = _stop_web_server(host=host, port=port)
+                typer.echo(f"expnote web: stopped pid {stopped} on port {port}")
+            else:
+                typer.echo(
+                    f"expnote web: port {port} is already in use (an earlier "
+                    "`expnote web` may still be running); nothing was started.\n"
+                    f"Restart it with: expnote web --restart --port {port}\n"
+                    "If a non-expnote process holds the port, stop that one "
+                    f"instead (find it with: ss -ltnp 'sport = :{port}').",
+                    err=True,
+                )
+                raise typer.Exit(1)
+        recorded_dir = workspace_dir
+        if recorded_dir is None and workspace is None and not research_only:
+            recorded_dir = ctx.workspace_dir
         pid = _spawn_detached_web(
             workspace=workspace,
             workspace_dir=None if research_only else ctx.workspace_dir,
             host=host,
             port=port,
             open_browser=open_browser,
+            no_research=no_research,
+        )
+        _remember_web_server(
+            pid=pid,
+            host=host,
+            port=port,
+            workspace=workspace,
+            workspace_dir=recorded_dir,
             no_research=no_research,
         )
         typer.echo(f"expnote web started in background: {url} (pid {pid})")
@@ -4560,6 +4606,201 @@ def web(
     if open_browser and os.environ.get("EXPNOTE_NO_BROWSER") != "1":
         webbrowser.open(url)
     uvicorn.run(app_obj, host=host, port=port, log_level="info")
+
+
+def _web_servers_path() -> Path:
+    return data_home() / "web-servers.json"
+
+
+def _read_web_servers() -> dict[str, Any]:
+    try:
+        raw = json.loads(_web_servers_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _web_server_record(port: int) -> dict[str, Any]:
+    record = _read_web_servers().get(str(port))
+    return record if isinstance(record, dict) else {}
+
+
+def _remember_web_server(
+    *,
+    pid: int,
+    host: str,
+    port: int,
+    workspace: str | None,
+    workspace_dir: Path | None,
+    no_research: bool,
+) -> None:
+    """Record a detached start so `--restart` can reuse its arguments."""
+    path = _web_servers_path()
+    records = _read_web_servers()
+    records[str(port)] = {
+        "pid": int(pid),
+        "host": host,
+        "port": port,
+        "workspace": workspace,
+        "workspace_dir": None if workspace_dir is None else str(workspace_dir),
+        "no_research": bool(no_research),
+        "started_at": datetime.now(UTC).isoformat(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(records, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _process_args(pid: int) -> list[str] | None:
+    """The argv of pid (/proc on Linux, `ps` elsewhere); None if unreadable."""
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return None
+        return [arg.decode("utf-8", "replace") for arg in raw.split(b"\0") if arg]
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "args=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        return None
+    return shlex.split(out) if out else None
+
+
+def _is_expnote_web_server(pid: int) -> bool:
+    args = _process_args(pid)
+    if not args:
+        return False
+    return any("expnote" in arg for arg in args) and "web" in args
+
+
+def _listening_pid(port: int) -> int | None:
+    """The pid that LISTENs on port, from /proc (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    inodes: set[str] = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = Path(f"/proc/net/{name}").read_text(
+                encoding="ascii", errors="replace"
+            ).splitlines()
+        except OSError:
+            continue
+        for line in lines[1:]:
+            fields = line.split()
+            if len(fields) < 10 or fields[3] != "0A":
+                continue
+            try:
+                local_port = int(fields[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if local_port == port:
+                inodes.add(fields[9])
+    if not inodes:
+        return None
+    candidates: list[int] = []
+    try:
+        proc_entries = list(Path("/proc").iterdir())
+    except OSError:
+        return None
+    for entry in proc_entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            fds = list((entry / "fd").iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                pid = int(entry.name)
+                if pid not in candidates:
+                    candidates.append(pid)
+                break
+    for pid in candidates:
+        if _is_expnote_web_server(pid):
+            return pid
+    return candidates[0] if candidates else None
+
+
+def _terminate_process(pid: int) -> None:
+    os.kill(pid, signal.SIGTERM)
+
+
+def _stop_web_server(*, host: str, port: int) -> int:
+    """Stop the expnote web server on port and return the pid that was stopped."""
+    # The port's owner when the system shows it (Linux); otherwise the recorded
+    # pid, only while it is still an expnote web server (a pid can be reused).
+    pid = _listening_pid(port)
+    if pid is None:
+        recorded = _web_server_record(port).get("pid")
+        if (
+            isinstance(recorded, int)
+            and _pid_alive(recorded)
+            and _is_expnote_web_server(recorded)
+        ):
+            pid = recorded
+    manual_hint = f"ss -ltnp 'sport = :{port}'"
+    if pid is None:
+        typer.echo(
+            f"expnote web: cannot find the process listening on port {port}; "
+            "nothing was stopped or started.\n"
+            f"Find it with: {manual_hint}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if not _is_expnote_web_server(pid):
+        typer.echo(
+            f"expnote web: pid {pid} on port {port} is not an expnote web "
+            "server; nothing was stopped or started.\n"
+            f"Stop it yourself if it is stale: {manual_hint}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    try:
+        _terminate_process(pid)
+    except OSError as exc:
+        typer.echo(
+            f"expnote web: could not stop pid {pid} on port {port} ({exc}); "
+            "nothing was started.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+    for _ in range(50):
+        if not _port_in_use(host, port):
+            return pid
+        time.sleep(0.2)
+    typer.echo(
+        f"expnote web: pid {pid} was sent SIGTERM but port {port} is still in "
+        "use; nothing new was started.",
+        err=True,
+    )
+    raise typer.Exit(1)
 
 
 def _port_in_use(host: str, port: int) -> bool:

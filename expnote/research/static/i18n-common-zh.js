@@ -10,6 +10,7 @@ globalThis.ExpnoteI18n.register("common", "zh", {
   "common.nav.research": "科研层",
   "common.nav.runs": "运行记录",
   "common.nav.overview": "总览",
+  "common.nav.plans": "计划",
   "common.nav.methodology": "方法论",
   "common.nav.decisions": "决策",
   "common.nav.evidence": "证据",

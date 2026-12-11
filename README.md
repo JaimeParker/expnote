@@ -300,6 +300,9 @@ To start it in the background and return to the shell immediately:
 expnote web --workspace stackcube-demo --detach --no-open
 ```
 
+A detached start remembers its arguments per port; `expnote web --restart`
+stops that server and starts it again with the same arguments.
+
 The Web UI shows MOCs, topics, runs, benchmark matrices, and MOC-level
 analysis documents. It defaults to
 `127.0.0.1`; pass `--host 0.0.0.0` only when you explicitly want LAN access.

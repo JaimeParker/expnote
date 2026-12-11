@@ -38,7 +38,9 @@ export function writeHash(hash, { push = false } = {}) {
 // new hash each one is shown at: `discussions` is the methodology page, `discuss/<topic>`
 // its topic page (`tab` dropped), `discuss-doc/<DOC>` its document page; a document link
 // that named a decision (`dq`) opens that record, and a `#ANN-n` fragment (the old link to
-// an annotation) opens the annotation's record page. Null for any other hash.
+// an annotation) opens the annotation's record page. The plans dashboard was the project
+// home before the Overview: a project hash with its filter (`?status=`) opens Plans with it.
+// Null for any other hash.
 export function redirectHash(hash) {
   if (!hash || !hash.startsWith("#/")) return null;
   const cut = hash.indexOf("#", 1);
@@ -53,6 +55,7 @@ export function redirectHash(hash) {
     const text = params.toString();
     return text ? `?${text}` : "";
   };
+  if (!kind && params.has("status")) return `${base}/plans${query()}`;
   if (kind === "discussions" || (kind === "discuss" && !id)) return `${base}/methodology`;
   const annotation = /^[A-Za-z][A-Za-z0-9_-]*-\d+$/.test(fragment) ? fragment : null;
   if (annotation && (kind === "discuss" || kind === "discuss-doc") && id) return `${base}/m/${enc(annotation)}`;

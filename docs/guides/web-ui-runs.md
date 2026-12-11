@@ -9,10 +9,15 @@ controls and charts. The Research Web UI lives beside it at `/research/`
 expnote web --workspace ppo-runs              # opens a browser at /
 expnote web --workspace ppo-runs --no-open    # print the address only
 expnote web --workspace ppo-runs --detach --no-open
+expnote web --restart                        # stop this port's server, start it again
 ```
 
 The server binds `127.0.0.1:8765` unless you pass `--host` or `--port`. A page
 reads SQLite; nothing is projected into Markdown while you browse.
+
+A detached start remembers its arguments per port. `--restart` stops the
+expnote server on `--port` and starts it again with the remembered workspace,
+host and `--no-research`; arguments you pass win.
 
 :::{note}
 Every location named below is a hash route. Changing the hash does

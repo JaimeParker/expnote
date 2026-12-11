@@ -1,6 +1,7 @@
 // The end of an agent turn on the page (TURN_PAYLOAD): the "Latest from the agent" panel at
-// the top of a topic, decision threads and "Ask back". The topic page shows no "needs you"
-// counts, no "Mark as handled" and no tabs: the user's queue is the methodology page's
+// the top of a topic, decision threads and "Ask back". The topic page opens with what needs
+// the user here; the brief carries no "needs you" counts, and there is no "Mark as handled"
+// and no tabs (the cross-topic queue is the methodology page's)
 // (spec 6.4, 15 A10). Also with the new fields removed (an older server): the page still
 // renders, without the new pieces.
 import assert from 'node:assert/strict';
@@ -26,10 +27,14 @@ async function page(payload){
 const d=topic.data;
 let node=await page(topic);
 
-// The panel is at the top: the first panel of the page.
+// "Needs you" opens the page (what the user has to do here), then the agent's latest brief.
 const panels=node.byClass('panel');
-assert.ok((panels[0].attrs.class||'').includes('discuss-brief-panel'),'brief panel first');
-const brief=panels[0];
+assert.ok((panels[0].attrs.class||'').includes('topic-now-panel'),'needs-you panel first');
+assert.ok((panels[1].attrs.class||'').includes('discuss-brief-panel'),'brief panel second');
+const nowIds=panels[0].byClass('topic-now-id').map((e)=>e.textContent);
+for(const id of expect.needs)assert.ok(nowIds.includes(id),`needs-you lists ${id}`);
+for(const id of expect.waiting)assert.ok(!nowIds.includes(id),`needs-you leaves out ${id} (the agent's turn)`);
+const brief=panels[1];
 const [latest,older]=d.briefs;
 assert.equal(brief.byClass('discuss-brief')[0].getAttribute('data-brief'),latest.id);
 assert.ok(brief.byTag('h2')[0].textContent.startsWith('Latest from the agent · '+latest.at.slice(0,10)));
@@ -80,20 +85,20 @@ assert.equal(node.byClass('discuss-brief-panel').length,0);
 assert.equal(node.byClass('discuss-decisions-waiting').length,0);
 assert.ok(node.byClass('discuss-undecided-panel').length===1);
 
-// Project home: the user's queue as counts; a server older than the queue sends one line
-// per topic with the latest brief and the "needs you" count.
+// The plans dashboard: the user's queue as counts; a server older than the queue sends one
+// line per topic with the latest brief and the "needs you" count.
 const api=async(path)=>{
   const name=path.split('?')[0].split('/').pop();
   assert.ok(home[name],`unexpected request ${path}`);
   return home[name];
 };
 const ctx={project:'mockid',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'mockid',name:'Invented Project'}]}};
-let homeNode=(await PAGES.project(ctx)).node;
+let homeNode=(await PAGES.plans(ctx)).node;
 assert.equal(homeNode.byClass('method-brief').length,0);
 assert.equal(homeNode.byClass('m-home-queue').length,1);
 const noQueue=clone(home);
 delete noQueue.home.data.methodology.queue;
-homeNode=(await PAGES.project({...ctx,api:async(path)=>noQueue[path.split('?')[0].split('/').pop()]})).node;
+homeNode=(await PAGES.plans({...ctx,api:async(path)=>noQueue[path.split('?')[0].split('/').pop()]})).node;
 const entry=home.home.data.methodology.topics[0];
 const line=homeNode.byClass('method-brief')[0];
 assert.ok(line.textContent.startsWith('latest from the agent'),line.textContent);
@@ -104,5 +109,5 @@ assert.ok(homeNode.byClass('method-agent')[0].textContent.includes(`${entry.wait
 const oldHome=clone(noQueue);
 for(const t of oldHome.home.data.methodology.topics){delete t.latestBrief;delete t.needsYou;delete t.waitingForAgent;}
 const oldCtx={...ctx,api:async(path)=>oldHome[path.split('?')[0].split('/').pop()]};
-assert.equal((await PAGES.project(oldCtx)).node.byClass('method-brief').length,0);
+assert.equal((await PAGES.plans(oldCtx)).node.byClass('method-brief').length,0);
 console.log('ok');

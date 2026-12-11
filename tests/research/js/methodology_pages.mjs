@@ -1,5 +1,5 @@
-// The methodology pages (spec 6.1-6.4) from API payloads (PAGES_PAYLOAD): the project
-// home's Methodology section, the methodology page, a topic page, a document page, a
+// The methodology pages (spec 6.1-6.4) from API payloads (PAGES_PAYLOAD): the plans
+// dashboard's Methodology section, the methodology page, a topic page, a document page, a
 // record's page and a markdown source; the bodies every act sends; a stale card is
 // reloaded, never sent again; old hashes move to the new routes. Each page renders the
 // payload as this server sends it and with the newer keys removed (an older server).
@@ -19,6 +19,9 @@ const button=(root,act,option)=>root.query((e)=>e.tagName==='BUTTON'&&e.getAttri
 
 // ---- old hashes (6.1)
 assert.equal(redirectHash('#/p/mockid/discussions'),'#/p/mockid/methodology');
+// The plans dashboard was the project home: its filtered hash opens Plans; the bare hash stays.
+assert.equal(redirectHash('#/p/mockid?status=closed'),'#/p/mockid/plans?status=closed');
+assert.equal(redirectHash('#/p/mockid'),null);
 assert.equal(redirectHash('#/p/mockid/discuss/toy?tab=map'),'#/p/mockid/methodology/topic/toy');
 assert.equal(redirectHash('#/p/mockid/discuss/toy?tab=map&ref=11'),'#/p/mockid/methodology/topic/toy?ref=11');
 assert.equal(redirectHash('#/p/mockid/discuss-doc/DOC-0001?v=2&ann=ANN-0003&diff=1'),'#/p/mockid/methodology/doc/DOC-0001?v=2&ann=ANN-0003&diff=1');
@@ -30,7 +33,7 @@ assert.equal(redirectHash('#/p/mockid/discuss-doc/DOC-0001#ANN-0002'),'#/p/mocki
 assert.equal(redirectHash('#/p/mockid/discuss/toy#section'),'#/p/mockid/methodology/topic/toy','another fragment is dropped');
 for(const fresh of ['#/p/mockid/methodology','#/p/mockid/methodology/topic/toy','#/p/mockid/m/DSN-0001','#/p/mockid/decision/3','#/','#section'])assert.equal(redirectHash(fresh),null,fresh);
 
-// ---- the project home: three counts with links (6.4)
+// ---- the plans dashboard: three counts with links (6.4)
 async function home(payload){
   const api=async(path)=>{
     const name=path.split('?')[0].split('/').pop();
@@ -38,7 +41,7 @@ async function home(payload){
     return payload[name];
   };
   const ctx={project:'mockid',params:new URLSearchParams(),api,state:{homeLayout:'default',projects:[{id:'mockid',name:'Invented Project'}]}};
-  return (await PAGES.project(ctx)).node;
+  return (await PAGES.plans(ctx)).node;
 }
 let node=await home(bodies);
 safe(node);
@@ -129,14 +132,14 @@ for(const id of ids.olds){
   assert.equal(tone('decisions'),dec.open.length+dec.review.length?'warn':(total?'ok':'off'));
   // The index: the sections in reading order, each one on the page under its key; the ruling
   // sets under Rulings, each in its own lane colour.
-  const idx=node.byClass('m-index')[0];
-  const keys=idx.byClass('m-index-item').filter((b)=>!b.attrs.class.includes('m-index-sub')).map((b)=>b.getAttribute('data-section'));
+  const idx=node.byClass('sec-index')[0];
+  const keys=idx.byClass('sec-index-item').filter((b)=>!b.attrs.class.includes('sec-index-sub')).map((b)=>b.getAttribute('data-section'));
   const expected=['queue','topics','rulings','decisions','questions','risks',
     ...((page.requestedPlans||[]).length?['requestedPlans']:[]),
     ...(Array.isArray(page.agreements)?['agreements']:[]),...(Array.isArray(page.glossary)?['glossary']:[])];
   assert.deepEqual(keys,expected);
-  for(const key of keys)assert.equal(byAttr(node,'data-section',key).filter((e)=>e.getAttribute('id')===`m-sec-${key}`).length,1,key);
-  assert.deepEqual(idx.byClass('m-index-sub').map((b)=>b.getAttribute('data-set')),page.rulings.sets.map((s)=>s.key));
+  for(const key of keys)assert.equal(byAttr(node,'data-section',key).filter((e)=>e.getAttribute('id')===`sec-${key}`).length,1,key);
+  assert.deepEqual(idx.byClass('sec-index-sub').map((b)=>b.getAttribute('data-sub')),page.rulings.sets.map((s)=>s.key));
   node.byClass('m-ruling-set').forEach((s,i)=>assert.equal(s.getAttribute('data-lane'),String(i%8)));
   // The page's CSP refuses style attributes: nothing on the page carries one.
   assert.equal(node.query((e)=>e.getAttribute&&e.getAttribute('style')!==null).length,0,'no inline style');
@@ -151,9 +154,9 @@ for(const id of ids.olds){
   const dec=page.decisions;
   const closed=(dec.agentDefault||[]).length+dec.decided.reduce((k,g)=>k+g.decisions.length,0);
   const total=closed+dec.open.length+dec.review.length;
-  assert.equal(measured.byClass('m-ring')[0].style['--share'],(total?closed/total:0).toFixed(3));
+  assert.equal(measured.byClass('ring')[0].style['--share'],(total?closed/total:0).toFixed(3));
   const weights=page.rulings.sets.map((s)=>(s.rulings||[]).filter((r)=>!r.draft).length).filter(Boolean).map(String);
-  assert.deepEqual(measured.byClass('m-segments')[0].byTag('i').map((i)=>i.style['flex-grow']),weights);
+  assert.deepEqual(measured.byClass('segments')[0].byTag('i').map((i)=>i.style['flex-grow']),weights);
 }
 // A light whose section is not on the page is no button: no requested plans, no panel.
 {

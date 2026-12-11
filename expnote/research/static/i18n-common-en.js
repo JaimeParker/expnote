@@ -10,6 +10,7 @@ globalThis.ExpnoteI18n.register("common", "en", {
   "common.nav.research": "Research",
   "common.nav.runs": "Runs",
   "common.nav.overview": "Overview",
+  "common.nav.plans": "Plans",
   "common.nav.methodology": "Methodology",
   "common.nav.decisions": "Decisions",
   "common.nav.evidence": "Evidence",

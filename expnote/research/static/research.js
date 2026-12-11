@@ -195,7 +195,7 @@ function resolveRoute({ parts, params }) {
   const kind = parts[2];
   const arg = parts.slice(3).join("/");
   const ctx = { project, params, arg };
-  if (!kind) return { kind: "project", page: PAGES.project, ctx };
+  if (!kind) return { kind: "project", page: PAGES.overview, ctx };
   const page = PAGES[kind];
   return page ? { kind, page, ctx } : null;
 }
@@ -355,7 +355,10 @@ function renderSwitcher() {
 }
 
 const SECTIONS = [
+  // Overview is the bare project route only; the plans dashboard is its own section, and a
+  // single plan (`plan/<id>`) belongs to Plans.
   ["common.nav.overview", (p) => route.project(p), []],
+  ["common.nav.plans", (p) => route.plans(p), ["plans", "plan"]],
   ["common.nav.methodology", (p) => route.methodology(p), ["methodology", "m"]],
   ["common.nav.decisions", (p) => route.decisions(p), ["decisions", "engineering-decisions", "decision"]],
   ["common.nav.evidence", (p) => route.evList(p), ["ev"]],
@@ -376,7 +379,7 @@ function updateChrome({ parts }) {
   const current = parts[2] || "";
   let activeLink = null;
   for (const [labelKey, href, kinds] of SECTIONS) {
-    const active = kinds.length ? kinds.includes(current) : current === "" || current === "plan";
+    const active = kinds.length ? kinds.includes(current) : current === "";
     const anchor = h("a", { href: href(project), "aria-current": active ? "page" : null }, t(labelKey));
     bind(anchor, "text", (api) => api.t(labelKey));
     if (active) activeLink = anchor;
@@ -385,7 +388,12 @@ function updateChrome({ parts }) {
   // On a narrow screen the tabs scroll: keep the current one in view and fade the cut edge.
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      if (activeLink) topnav.scrollLeft = Math.max(0, (activeLink.offsetLeft || 0) - 16);
+      // Scroll only as far as needed to show the current tab (offsetLeft counts from the page,
+      // not from the nav, so measure against the nav's own box).
+      if (activeLink && activeLink.getBoundingClientRect && topnav.getBoundingClientRect) {
+        const nav = topnav.getBoundingClientRect(), tab = activeLink.getBoundingClientRect();
+        if (tab.left < nav.left || tab.right > nav.right) topnav.scrollLeft += tab.left - nav.left - 16;
+      }
       markTabOverflow();
     });
   }

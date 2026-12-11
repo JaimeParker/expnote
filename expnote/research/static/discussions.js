@@ -1,5 +1,5 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
@@ -108,7 +108,8 @@ export function threadView(dq){
 // as the user's work. Older briefs are folded. An older server sends no `briefs`.
 // `counts: false` leaves out the "needs you" and "waiting" lines (the topic page: the
 // user's queue is the methodology page's).
-export function briefPanel(d,{url,docHref,counts=true}){
+// `clamp`: the latest brief shows its first few blocks, with a button for the rest.
+export function briefPanel(d,{url,docHref,counts=true,clamp=false}){
   if(!Array.isArray(d.briefs))return null;
   const [latest,...older]=d.briefs;
   const needs=d.needs_you||{decisions:[],toConfirm:0,questions:0,count:0};
@@ -133,6 +134,26 @@ export function briefPanel(d,{url,docHref,counts=true}){
   const waitingLine=waitingCount
     ?bindText(h('p',{class:'discuss-brief-waiting small muted','data-waiting':String(waitingCount)}),()=>t('disc.brief.waiting',{items:[(waiting.decisions||[]).join(', '),waiting.items?t('disc.brief.feedbackItems',{count:waiting.items}):''].filter(Boolean).join('; ')}))
     :null;
+  // The body is cut at a block boundary: the first blocks show, the rest wait in a `hidden`
+  // container (out of view and out of the tab order) behind a disclosure button.
+  const KEEP=3;
+  const clamped=el=>{
+    const blocks=[...(el.children||[])];
+    if(blocks.length<=KEEP)return el;
+    const rest=h('div',{class:'discuss-brief-rest'});
+    rest.setAttribute('id',`brief-rest-${latest.id}`);
+    rest.setAttribute('hidden','');
+    rest.append(...blocks.slice(KEEP));
+    el.append(rest);
+    const more=h('button',{type:'button',class:'btn small ghost discuss-brief-more','aria-expanded':'false','aria-controls':`brief-rest-${latest.id}`,onclick:()=>{
+      const open=more.getAttribute('aria-expanded')!=='true';
+      more.setAttribute('aria-expanded',open?'true':'false');
+      if(open)rest.removeAttribute('hidden');else rest.setAttribute('hidden','');
+      more.textContent=t(open?'disc.brief.showLess':'disc.brief.showAll');
+    }},t('disc.brief.showAll'));
+    bind(more,'text',()=>t(more.getAttribute('aria-expanded')==='true'?'disc.brief.showLess':'disc.brief.showAll'));
+    return h('div',{class:'discuss-brief-main'},el,more);
+  };
   const olderFold=older.length
     ?h('details',{class:'discuss-brief-older'},bindText(h('summary',null),'disc.brief.earlier',{count:older.length}),
         older.map(b=>h('article',{class:'discuss-brief is-older','data-brief':b.id},
@@ -145,13 +166,15 @@ export function briefPanel(d,{url,docHref,counts=true}){
       latest
         ?h('article',{class:'discuss-brief','data-brief':latest.id},
             h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}`,latest.round?[' · ',locSpan('disc.brief.round',{round:latest.round})]:null),
-            body(latest),docs(latest))
+            clamp?clamped(body(latest)):body(latest),docs(latest))
         :bindText(h('p',{class:'muted small'}),'disc.brief.none'),
       counts?needsLine:null,counts?waitingLine:null,olderFold,
     ),
     {count:counts?needs.count:undefined,tone:counts&&needs.count?'warn':undefined,className:'discuss-brief-panel'},
   );
 }
+// A document's number as the topic counts it (01, 02, 03.1).
+const docNo=doc=>`${String(doc.seq ?? '').padStart(2,'0')}${doc.sub_seq?`.${doc.sub_seq}`:''}`;
 const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.author_type,p.dispatcher,p.created_at].filter(Boolean).join(' · ');};
 // One line naming a decision: its summary, or the first line of its question (cut at 120
 // characters) when it has none or the server sends no summary.
@@ -532,14 +555,22 @@ export async function discussionsPage(ctx) {
     const pendingActs = new Set();
     const mermaidState = {};
     let mermaidControl = null;
+    // The section index's scroll-spy; a rebuild or leaving the page lets go of it.
+    let spy = null;
+    // Set when the router replaces this view: a render still in flight (an act's refresh)
+    // then neither rebuilds the detached page nor moves the next page's scroll.
+    let disposed = false;
 
     async function renderTopic(silent = false) {
+      if (disposed) return;
       const token = ++renderGen;
       const savedScroll = silent ? (window.scrollY || 0) : 0;
       const d = (await ctx.api(base + '/topics/' + enc(ctx.arg))).data;
-      if (token !== renderGen) return;
+      if (disposed || token !== renderGen) return;
       mermaidControl?.destroy?.();
+      spy?.disconnect?.();
       clear(node);
+      node.setAttribute('class', 'discussion-page cockpit-page topic-page');
 
       const docs = [...(d.docs || [])].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
       const rounds = d.rounds || [];
@@ -638,8 +669,9 @@ export async function discussionsPage(ctx) {
         r.open_note ? h('div', {class:'discuss-round-note'}, locSpan('disc.round.topicLabel'), mdBlock(r.openNoteHtml,r.open_note)) : null,
         r.close_note ? mdBlock(r.closeNoteHtml,r.close_note,'discuss-round-note') : null,
         closeWordsView(r.closeWords),
+        // A round names its documents by number; the titles are listed once, in Documents.
         (r.docs || []).length
-          ? h('div', {class:'discuss-round-docs'}, (r.docs || []).map(doc => h('div', {class:'discuss-round-doc-item'}, chip(doc.doc_kind), docLink(doc))))
+          ? h('div', {class:'discuss-round-docs'}, (r.docs || []).map(doc => h('a', {class:'discuss-round-doc-item num', href:documentHref(ctx.project,doc), title:doc.title || '', 'data-kind':doc.doc_kind || ''}, docNo(doc))))
           : null,
         r.status === 'closed' && (r.docs || []).some(doc => doc.doc_kind === 'summary')
           ? bindText(bind(h('button', {
@@ -658,14 +690,14 @@ export async function discussionsPage(ctx) {
         {count:rounds.length, className:'discuss-rounds-panel'},
       );
 
-      // ---- Documents, by seq.
+      // ---- Documents, by seq. Who wrote one is a quiet line under its title.
       const docsPanel = panel(locSpan('disc.docs.title'),
-        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colModelAuthor'), ''], docs.map(doc => [
-          h('span', {class:'num'}, String(doc.seq ?? '').padStart(2, '0')),
+        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colUpdated'), ''], docs.map(doc => [
+          h('span', {class:'num'}, docNo(doc)),
           chip(doc.doc_kind),
-          docLink(doc),
+          h('div', {class:'discuss-doc-title'}, docLink(doc), provenance(doc) ? h('span', {class:'discuss-doc-by', title:provenance(doc)}, provenance(doc)) : null),
           chip(`v${doc.current_version_seq}`),
-          provenance(doc) || '—',
+          h('span', {class:'date'}, String(doc.updated_at || doc.created_at || '').slice(0, 10) || '—'),
           doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,
         ]), {className:'discuss-docs-table', empty:locSpan('disc.docs.empty')}),
         {count:docs.length, className:'discuss-docs-panel'},
@@ -817,20 +849,106 @@ export async function discussionsPage(ctx) {
           )
         : null;
 
-      const head = h('div', {class:'discuss-workbench-head'},
+      // ---- What waits for the user here, in one place: decisions raised in this topic that
+      // are open or under review, proposed ruling texts, batches waiting for an instruction
+      // (`uninstructed`; an `open` batch waits for the agent), decision questions from before
+      // the methodology model, the agent's questions to the user, and what the agent relayed
+      // for confirmation. Each row leads to where it is done.
+      const raisedDecisions = (raised?.decisions || []).filter(x => x.status === 'open' || x.status === 'review');
+      const proposedTexts = (raised?.rulingTexts || []).filter(x => x.status === 'proposed');
+      const approvedTexts = (raised?.rulingTexts || []).filter(x => x.status === 'approved');
+      const instructBatches = liveBatches.filter(b => b.state === 'uninstructed');
+      const agentQuestions = Number(d.needs_you?.questions) || 0;
+      const unconfirmed = Number(d.unconfirmed_count) || 0;
+      const waitingAgent = d.waiting_for_agent || {decisions:[], items:0};
+      const agentTurn = (waitingAgent.decisions || []).length + (Number(waitingAgent.items) || 0);
+      const nowRow = (tone, idNode, text, tagKey) => h('li', {class:'topic-now-row', 'data-tone':tone}, led(tone), h('span', {class:'topic-now-id num'}, idNode), h('span', {class:'topic-now-text'}, text), tagKey ? locChip(tagKey, null, tone === 'warn' ? 'warn' : 'muted') : null);
+      const nowRows = [
+        ...raisedDecisions.map(x => nowRow('warn', rid(x.id), mathNodes(x.title || ''), 'disc.now.decide')),
+        ...proposedTexts.map(x => nowRow('warn', bind(h('a', {class:'num', href:`${route.methodology(ctx.project)}?anchor=${enc(x.ruling)}`}, x.label ? `${x.label} ${x.ruling}` : x.ruling),'title',()=>L('disc.raised.rulingLinkTitle')), mathNodes(x.title || x.body || ''), 'disc.now.approveText')),
+        // The link is the topic route with an anchor (a new tab opens the page there); a plain
+        // click stays on this page and jumps.
+        ...needsDecisions.map(x => nowRow('warn', h('a', {class:'num', href:`${route.methodologyTopic(ctx.project, ctx.arg)}?anchor=${enc(x.id)}`, onclick:e => {
+          if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          e.preventDefault?.(); jumpTo(document.getElementById?.(x.id), 'center');
+        }}, x.id), decisionLine(x), 'disc.now.decide')),
+        ...instructBatches.map(b => nowRow('warn', h('a', {class:'num', href:documentHref(ctx.project, {doc_id:b.docId})}, b.batchId || b.docId || ''), locSpan('disc.now.batchLine', {doc:b.docId || '', count:(b.annotations || []).length}), 'disc.now.instruct')),
+        agentQuestions ? nowRow('warn', locSpan('disc.now.questionsId'), locSpan('disc.brief.agentQuestions', {count:agentQuestions}), 'disc.now.answer') : null,
+        unconfirmed ? nowRow('warn', locSpan('disc.now.unconfirmedId'), locSpan('disc.now.unconfirmed', {count:unconfirmed}), 'disc.now.confirm') : null,
+      ].filter(Boolean);
+      const nowCount = nowRows.length - (unconfirmed ? 1 : 0) + unconfirmed - (agentQuestions ? 1 : 0) + agentQuestions;
+      const nowPanel = panel(locSpan('disc.now.title'),
+        [
+          nowRows.length ? h('ul', {class:'topic-now'}, nowRows) : bindText(h('p', {class:'muted small topic-now-empty'}), 'disc.now.empty'),
+          agentTurn ? bindText(h('p', {class:'small muted topic-now-agent'}), () => t('disc.brief.waiting', {items:[(waitingAgent.decisions || []).join(', '), waitingAgent.items ? t('disc.brief.feedbackItems', {count:waitingAgent.items}) : ''].filter(Boolean).join('; ')})) : null,
+        ],
+        {count:nowCount, tone:nowCount ? 'warn' : undefined, className:'topic-now-panel'},
+      );
+
+      const brief = briefPanel(d, {url, docHref: id => documentHref(ctx.project, {doc_id: id}), counts:false, clamp:true});
+      const entries = [
+        {key:'now', el:asSection(nowPanel, 'now'), count:nowCount, label:locSpan('disc.now.title')},
+        {key:'brief', el:asSection(brief, 'brief'), count:(d.briefs || []).length || null, label:locSpan('disc.index.brief')},
+        {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:locSpan('disc.rounds.title')},
+        {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:locSpan('disc.docs.title')},
+        {key:'raised', el:asSection(raisedPanel, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:locSpan('disc.raised.title')},
+        {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, label:locSpan('disc.batches.title')},
+        {key:'undecided', el:asSection(undecidedPanel, 'undecided'), count:needsDecisions.length, label:locSpan('disc.undecided.title')},
+        {key:'glossary', el:asSection(glossary, 'glossary'), count:Array.isArray(d.glossary) ? d.glossary.filter(x => x.status === 'proposed').length : null, label:locSpan('disc.glossary.title')},
+        {key:'find', el:asSection(findPanel, 'find'), count:null, label:locSpan('disc.find.title')},
+        {key:'legacy', el:asSection(legacy, 'legacy'), count:null, label:locSpan('disc.index.legacy')},
+      ].filter(e => e.el);
+      // A light leads to its section, and only when that section is on the page.
+      const to = key => { const el = entries.find(e => e.key === key)?.el; return el ? () => jumpTo(el) : null; };
+      const lit = (n, tone) => (n ? tone : 'off');
+      const openAnnotations = Number(d.open_annotation_count) || 0;
+      const drafts = Number(d.draft_count) || 0;
+      const decide = raisedDecisions.length + needsDecisions.length;
+      const lights = annunciator([
+        {key:'decide', label:locSpan('disc.ann.decide'), count:decide, tone:lit(decide, 'warn'), onSelect:to('now')},
+        raised ? {key:'texts', label:locSpan('disc.ann.texts'), count:proposedTexts.length, tone:lit(proposedTexts.length, 'warn'), onSelect:proposedTexts.length ? to('now') : null} : null,
+        {key:'batches', label:locSpan('disc.ann.batches'), count:instructBatches.length, tone:lit(instructBatches.length, 'warn'), onSelect:to('batches')},
+        {key:'confirm', label:locSpan('disc.ann.confirm'), count:unconfirmed, tone:lit(unconfirmed, 'warn'), onSelect:unconfirmed ? to('now') : null},
+        {key:'annotations', label:locSpan('disc.ann.annotations'), count:openAnnotations, tone:lit(openAnnotations, 'info'), onSelect:to('documents')},
+        {key:'agent', label:locSpan('disc.ann.agent'), count:agentTurn, tone:lit(agentTurn, 'info'), onSelect:to('now')},
+        {key:'drafts', label:locSpan('disc.ann.drafts'), count:drafts, tone:lit(drafts, 'info'), onSelect:null},
+        raised ? {key:'rulings', label:locSpan('disc.ann.rulings'), count:approvedTexts.length, tone:lit(approvedTexts.length, 'ok'), onSelect:to('raised')} : null,
+      ], {className:'topic-lights'});
+      lights.setAttribute('aria-label', t('disc.ann.aria'));
+      bind(lights, 'aria-label', () => t('disc.ann.aria'));
+
+      // Instruments: the open round, the documents by kind, the records raised here.
+      const kinds = docs.reduce((m, doc) => (m[doc.doc_kind] = (m[doc.doc_kind] || 0) + 1, m), {});
+      const day = iso => String(iso || '').slice(0, 10);
+      const instruments = [
+        openRound
+          ? gauge({label:locSpan('disc.inst.round', {round:openRound.round_no}), value:(openRound.docs || []).length, of:null,
+              note:locSpan('disc.inst.roundNote', {date:day(openRound.opened_at), count:Array.isArray(openRound.replies) ? openRound.replies.length : (Number(openRound.replies) || 0)}), className:'topic-gauge-round'})
+          : gauge({label:locSpan('disc.inst.rounds'), value:rounds.length, className:'topic-gauge-round'}),
+        gauge({label:locSpan('disc.inst.documents'), value:docs.length,
+          segments:Object.entries(kinds).map(([kind, n], i) => ({key:kind, lane:String(i % 8), weight:n})),
+          note:locSpan('disc.inst.documentsNote', {reports:kinds.report || 0, summaries:kinds.summary || 0}), className:'topic-gauge-docs'}),
+        raised
+          ? gauge({label:locSpan('disc.inst.raised'), value:(raised.rulingTexts || []).length + (raised.decisions || []).length,
+              note:locSpan('disc.inst.raisedNote', {rulings:(raised.rulingTexts || []).length, decisions:(raised.decisions || []).length}), className:'topic-gauge-raised'})
+          : null,
+      ];
+
+      const head = pfd(
         pageHead({
           crumbs: [...crumbs, {label:ctx.arg}],
           title: mdInline(d.titleHtml,d.title),
-          chips: [status(d.status), openRound ? locChip('disc.topic.openRoundChip',{round:openRound.round_no},'info') : null],
-          meta: [locChip('disc.topic.documentsChip',{count:docs.length},'muted'), locChip('disc.topic.roundsChip',{count:rounds.length},'muted')],
+          chips: [status(d.status), openRound ? locChip('disc.topic.openRoundChip',{round:openRound.round_no},'warn') : null],
+          meta: [locChip('disc.topic.documentsChip',{count:docs.length},'muted'), locChip('disc.topic.roundsChip',{count:rounds.length},'muted'), d.topic?.created_at ? h('span', {class:'small muted'}, locSpan('disc.topic.since', {date:day(d.topic.created_at)})) : null],
         }),
-        error,
-        noticeBox,
-        briefPanel(d, {url, docHref: id => documentHref(ctx.project, {doc_id: id}), counts:false}),
+        instruments,
+        {className:'discuss-workbench-head'},
       );
-      node.append(...[head, roundsPanel, docsPanel, raisedPanel, batchPanel, undecidedPanel, glossary, findPanel, legacy].filter(Boolean));
+      const shell = sectionShell(entries, entries.map(e => e.el), {ariaKey:'disc.index.aria'});
+      node.append(...[head, lights, error, noticeBox, shell.node].filter(Boolean));
+      spy = shell.follow();
       renderMath(node);
-      if (silent && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
+      if (silent && node.isConnected !== false && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
     }
 
     // Esc leaves the diagram's full screen (the only full-screen view on the page).
@@ -850,6 +968,7 @@ export async function discussionsPage(ctx) {
     }
 
     await renderTopic(false);
+    return {node, title:t('disc.page.methodologyTitle',{arg:ctx.arg}), dispose:() => { disposed = true; renderGen += 1; spy?.disconnect?.(); abort?.abort(); }};
   } else if(ctx.kind==='document') {
     const page = new MethodologyDocPage(ctx, {onToast: (m, o) => notify(m, o)});
     const {node: docNode} = await page.start();
