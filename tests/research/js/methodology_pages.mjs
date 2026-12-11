@@ -98,6 +98,91 @@ for(const id of ids.olds){
   assert.equal(retire.query((e)=>e.tagName==='BUTTON').length,0,'no buttons on a merged retire text');
   assert.equal(retire.byClass('m-merged-into')[0].textContent,`随 ${ids.merge} 的合并一起批准`);
 }
+// The cockpit head: each status light counts what the payload carries, and its tone says
+// red a warning, amber waiting for the user, an advisory, green settled, dark nothing.
+{
+  const cells=node.byClass('ann-cell');
+  const cell=(key)=>cells.find((c)=>c.getAttribute('data-key')===key);
+  const n=(key)=>Number(cell(key).byClass('ann-count')[0].textContent);
+  const tone=(key)=>cell(key).getAttribute('data-tone');
+  // A light is a button exactly when the section it counts is on the page.
+  const sectionOf={waiting:'queue',proposed:(page.agreements||[]).some((a)=>a.status==='proposed')||!Array.isArray(page.glossary)?'agreements':'glossary'};
+  for(const c of cells){
+    const key=c.getAttribute('data-key');
+    const there=byAttr(node,'data-section',sectionOf[key]||key).length>0;
+    assert.equal(c.tagName,there?'BUTTON':'DIV',key);
+  }
+  // The state is said in words too, not by colour alone.
+  for(const c of cells)assert.equal(c.query((e)=>e.getAttribute&&e.getAttribute('data-tone-word')!==null)[0].getAttribute('data-tone-word'),c.getAttribute('data-tone'));
+  assert.equal(n('waiting'),page.queue.count);
+  assert.equal(tone('waiting'),page.queue.count?'warn':'off');
+  const proposed=[...(page.agreements||[]),...(page.glossary||[])].filter((x)=>x.status==='proposed').length;
+  assert.equal(n('proposed'),proposed);
+  assert.equal(tone('proposed'),proposed?'warn':'off');
+  assert.equal(n('risks'),page.risks.length);
+  assert.equal(tone('risks'),page.risks.some((r)=>r.status==='realized')?'bad':(page.risks.length?'info':'off'));
+  assert.equal(n('questions'),page.questions.length);
+  assert.equal(tone('questions'),page.questions.length?'info':'off');
+  const dec=page.decisions;
+  const total=dec.open.length+dec.review.length+(dec.agentDefault||[]).length+dec.decided.reduce((k,g)=>k+g.decisions.length,0);
+  assert.equal(n('decisions'),total);
+  assert.equal(tone('decisions'),dec.open.length+dec.review.length?'warn':(total?'ok':'off'));
+  // The index: the sections in reading order, each one on the page under its key; the ruling
+  // sets under Rulings, each in its own lane colour.
+  const idx=node.byClass('m-index')[0];
+  const keys=idx.byClass('m-index-item').filter((b)=>!b.attrs.class.includes('m-index-sub')).map((b)=>b.getAttribute('data-section'));
+  const expected=['queue','topics','rulings','decisions','questions','risks',
+    ...((page.requestedPlans||[]).length?['requestedPlans']:[]),
+    ...(Array.isArray(page.agreements)?['agreements']:[]),...(Array.isArray(page.glossary)?['glossary']:[])];
+  assert.deepEqual(keys,expected);
+  for(const key of keys)assert.equal(byAttr(node,'data-section',key).filter((e)=>e.getAttribute('id')===`m-sec-${key}`).length,1,key);
+  assert.deepEqual(idx.byClass('m-index-sub').map((b)=>b.getAttribute('data-set')),page.rulings.sets.map((s)=>s.key));
+  node.byClass('m-ruling-set').forEach((s,i)=>assert.equal(s.getAttribute('data-lane'),String(i%8)));
+  // The page's CSP refuses style attributes: nothing on the page carries one.
+  assert.equal(node.query((e)=>e.getAttribute&&e.getAttribute('style')!==null).length,0,'no inline style');
+}
+// The instruments' measures go through the CSSOM (the CSP refuses style attributes): the ring
+// holds the closed share, each set's segment its weight in rulings in force.
+{
+  const make=document.createElement;
+  document.createElement=(tag)=>{const el=make.call(document,tag);el.style.setProperty=(k,v)=>{el.style[k]=v;};return el;};
+  let measured;
+  try{measured=await fresh();}finally{document.createElement=make;}
+  const dec=page.decisions;
+  const closed=(dec.agentDefault||[]).length+dec.decided.reduce((k,g)=>k+g.decisions.length,0);
+  const total=closed+dec.open.length+dec.review.length;
+  assert.equal(measured.byClass('m-ring')[0].style['--share'],(total?closed/total:0).toFixed(3));
+  const weights=page.rulings.sets.map((s)=>(s.rulings||[]).filter((r)=>!r.draft).length).filter(Boolean).map(String);
+  assert.deepEqual(measured.byClass('m-segments')[0].byTag('i').map((i)=>i.style['flex-grow']),weights);
+}
+// A light whose section is not on the page is no button: no requested plans, no panel.
+{
+  const none=clone(P.page);
+  none.data.requestedPlans=[];
+  const view=await PAGES.methodology({...ctx,api:async()=>clone(none)});
+  const cell=view.node.byClass('ann-cell').find((c)=>c.getAttribute('data-key')==='requestedPlans');
+  assert.equal(cell.tagName,'DIV');
+  assert.equal(cell.getAttribute('data-tone'),'off');
+  assert.equal(typeof view.dispose,'function','the page lets go of its window listeners');
+  view.dispose();
+}
+// A decided option whose text only repeats its label is said once.
+{
+  const same=clone(P.page);
+  const group=same.data.decisions.decided.find((g)=>(g.decisions||[]).length);
+  const d=group.decisions[0];
+  d.chosen={label:'Same words',text:'Same words'};
+  const one=await fresh(same);
+  const summary=byAttr(one,'data-decision',d.id)[0].byTag('summary')[0].textContent;
+  assert.equal(summary.split('Same words').length-1,1,summary);
+  node=await fresh();
+}
+{
+  const {led}=await import('/research/ui.js');
+  assert.equal(led('warn').getAttribute('data-tone'),'warn');
+  assert.equal(led('nonsense').getAttribute('data-tone'),'off','an unknown tone is a dark light');
+  assert.equal(led().getAttribute('aria-hidden'),'true');
+}
 const mergeData=page.rulings.sets[0].rulings.find((r)=>r.id===ids.merge);
 button(merge,'approve').dispatch('click');
 await settle();

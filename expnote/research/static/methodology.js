@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, chip, clear, documentHref, emptyState, holdCard, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
+import {h, annunciator, chip, clear, documentHref, emptyState, holdCard, led, mutate, pageHead, panel, pressedButton, prose, route, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -224,9 +224,8 @@ function rulingCard(project, r, act) {
   return h('article', {class: `m-ruling${r.draft ? ' is-draft' : ''}${p ? ' has-pending' : ''}`, id: r.id, 'data-ruling': r.id},
     h('div', {class: 'm-ruling-head'},
       h('span', {class: 'num m-label'}, r.label || ''), ' ',
-      h('strong', null, words(r.title)), ' ',
+      h('span', {class: 'm-title'}, h('strong', null, words(r.title)), r.draft ? [' ', chipLab('meth.ruling.draftChip', 'muted')] : null), ' ',
       idLink(project, r.id),
-      r.draft ? chipLab('meth.ruling.draftChip', 'muted') : null,
     ),
     r.text !== null && r.text !== undefined ? para(r.text, 'm-ruling-text') : null,
     pending,
@@ -237,14 +236,20 @@ function rulingsPanel(project, rulings, act) {
   const sets = rulings?.sets || [];
   return panel(lab('meth.ruling.heading'),
     h('div', {class: 'm-rulings'},
-      sets.map(set => h('section', {class: 'm-ruling-set', 'data-set': set.key},
-        h('h3', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
+      sets.map((set, i) => h('section', {class: 'm-ruling-set', id: `m-set-${set.key}`, 'data-set': set.key, 'data-lane': String(i % 8)},
+        h('header', {class: 'm-set-head'},
+          h('span', {class: 'm-set-badge num', 'aria-hidden': 'true'}, String(set.letter || '').toUpperCase()),
+          h('h3', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
+          h('span', {class: 'm-set-count num'}, lab('meth.ruling.setCount', {count: inForce(set)}))),
         (set.rulings || []).length ? set.rulings.map(r => rulingCard(project, r, act)) : h('p', {class: 'muted small'}, lab('meth.common.noneYet')),
       )),
     ),
     {count: rulings?.inForce ?? undefined, className: 'm-rulings-panel'},
   );
 }
+
+// The rulings of a set that are in force (a draft is not yet).
+const inForce = set => (set.rulings || []).filter(r => !r.draft).length;
 
 // ---- Decisions --------------------------------------------------------------------------------
 
@@ -259,7 +264,8 @@ export function decisionShown(d) {
   };
 }
 
-const optionLine = o => [h('strong', null, words(o.label)), o.text ? [' — ', words(o.text)] : null];
+// An option whose text only repeats its label is said once.
+const optionLine = o => [h('strong', null, words(o.label)), o.text && plainText(o.text) !== plainText(o.label) ? [' — ', words(o.text)] : null];
 
 function optionList(d) {
   return h('ol', {class: 'm-options'}, (d.options || []).map(o => h('li', {'data-option': o.label, class: d.chosen?.label === o.label ? 'is-chosen' : null},
@@ -285,7 +291,7 @@ function decisionContext(project, d) {
 }
 
 function decisionHead(project, d, extra) {
-  return h('div', {class: 'm-decision-head'}, idLink(project, d.id), ' ', h('strong', null, words(d.title)), extra || null);
+  return h('div', {class: 'm-decision-head'}, led('warn'), idLink(project, d.id), ' ', h('strong', null, words(d.title)), extra || null);
 }
 
 export function openDecision(project, d, act) {
@@ -327,7 +333,7 @@ export function reviewDecision(project, d, act) {
 function decidedDecision(project, d, act) {
   const field = wordsField(d.id, 'meth.words.summary.optional');
   return h('details', {class: 'm-decision is-decided', id: d.id, 'data-decision': d.id},
-    h('summary', null, idLink(project, d.id), ' ', words(d.title), ' → ', d.chosen ? optionLine(d.chosen) : '—', d.decidedBy === 'agent-default' ? [' ', chipLab('meth.decision.agentDecidedChip', 'muted')] : null),
+    h('summary', null, led(d.decidedBy === 'agent-default' ? 'off' : 'ok'), idLink(project, d.id), ' ', words(d.title), ' → ', d.chosen ? optionLine(d.chosen) : '—', d.decidedBy === 'agent-default' ? [' ', chipLab('meth.decision.agentDecidedChip', 'muted')] : null),
     h('div', {class: 'm-decided-body'},
       para(d.question, 'm-question small'),
       d.methodRef ? h('p', {class: 'small'}, lab('meth.decision.methodRef'), words(d.methodRef)) : null,
@@ -368,7 +374,7 @@ function decisionsPanel(project, decisions, act) {
 
 export function questionItem(project, q) {
   return h('li', {id: q.id, 'data-question': q.id},
-    idLink(project, q.id), ' ', words(q.text),
+    led('info'), idLink(project, q.id), ' ', words(q.text),
     raisedLine(project, q.raisedIn),
     (q.findings || []).length ? h('div', {class: 'm-findings'}, q.findings.map(f => findingView(project, f))) : null,
     sourceList(project, q.sources),
@@ -388,7 +394,7 @@ function risksPanel(project, risks) {
   return panel(lab('meth.risks.heading'),
     risks.length
       ? h('ul', {class: 'm-risks'}, risks.map(r => h('li', {id: r.id, 'data-risk': r.id},
-          h('div', {class: 'chips'}, idLink(project, r.id), r.status === 'realized' ? chipLab('meth.risks.realizedChip', 'warn') : chipLab('meth.risks.openChip', 'info')),
+          h('div', {class: 'chips'}, led(r.status === 'realized' ? 'bad' : 'info'), idLink(project, r.id), r.status === 'realized' ? chipLab('meth.risks.realizedChip', 'warn') : chipLab('meth.risks.openChip', 'info')),
           para(r.statement, 'm-statement'),
           r.fallback ? h('p', {class: 'small'}, lab('meth.risks.fallbackLabel'), words(r.fallback)) : null,
           r.statusNote ? h('p', {class: 'small muted'}, words(r.statusNote)) : null,
@@ -489,13 +495,28 @@ function termItem(project, t, act) {
 function footer(project, d, act) {
   const agreements = d.agreements || [], terms = d.glossary || [];
   const proposed = list => list.filter(x => x.status === 'proposed').length;
-  const fold = (cls, titleKey, list, item, emptyKey) => h('details', {class: `m-fold ${cls}`},
+  const fold = (cls, titleKey, list, item, emptyKey) => h('details', {class: `m-fold ${cls}`, id: `m-sec-${cls.slice(2)}`, 'data-section': cls.slice(2)},
     h('summary', null, lab(titleKey), ' ', chip(String(list.length)), proposed(list) ? [' ', chipLab('meth.footer.proposedCount', 'warn', null, {count: proposed(list)})] : null),
     list.length ? h('ul', {class: 'm-fold-list'}, list.map(x => item(project, x, act))) : h('p', {class: 'muted small'}, lab(emptyKey)));
-  return h('section', {class: 'm-footer'},
-    Array.isArray(d.agreements) ? fold('m-agreements', 'meth.footer.agreementsTitle', agreements, agreementItem, 'meth.footer.agreementsEmpty') : null,
-    Array.isArray(d.glossary) ? fold('m-glossary', 'meth.footer.glossaryTitle', terms, termItem, 'meth.footer.glossaryEmpty') : null,
-  );
+  const parts = {
+    agreements: Array.isArray(d.agreements) ? fold('m-agreements', 'meth.footer.agreementsTitle', agreements, agreementItem, 'meth.footer.agreementsEmpty') : null,
+    glossary: Array.isArray(d.glossary) ? fold('m-glossary', 'meth.footer.glossaryTitle', terms, termItem, 'meth.footer.glossaryEmpty') : null,
+  };
+  return {node: h('section', {class: 'm-footer'}, parts.agreements, parts.glossary), ...parts};
+}
+
+// Bring a part of the page into view; a closed fold opens. Hash links would change the
+// route here, so the page scrolls itself.
+// Focus moves there too, so the next Tab goes on from what the reader asked for.
+function jumpTo(target, block = 'start') {
+  if (!target) return;
+  if (target.tagName === 'DETAILS') target.setAttribute('open', '');
+  const still = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  target.scrollIntoView?.({behavior: still ? 'auto' : 'smooth', block});
+  const summary = target.tagName === 'DETAILS' ? (target.children ? [...target.children] : []).find(c => c.tagName === 'SUMMARY') : null;
+  const focus = summary || target;
+  if (!summary && !focus.hasAttribute?.('tabindex')) focus.setAttribute('tabindex', '-1');
+  focus.focus?.({preventScroll: true});
 }
 
 // ---- the queue (6.4) --------------------------------------------------------------------------
@@ -506,10 +527,7 @@ function queuePanel(project, queue) {
   const items = queue.items || [];
   const jump = id => e => {
     const target = typeof document.getElementById === 'function' ? document.getElementById(id) : null;
-    if (!target) return;
-    e.preventDefault?.();
-    if (target.tagName === 'DETAILS') target.setAttribute('open', '');
-    target.scrollIntoView?.({behavior: 'smooth', block: 'center'});
+    if (target) { e.preventDefault?.(); jumpTo(target, 'center'); }
   };
   return panel(lab('meth.queue.heading'),
     items.length
@@ -525,50 +543,194 @@ function queuePanel(project, queue) {
 
 // ---- the page ---------------------------------------------------------------------------------
 
+// How many decisions sit in each state; `agentDefault` and the user's `decided` groups are
+// disjoint lists.
+function decisionCounts(decisions) {
+  const p = decisions || {};
+  const open = (p.open || []).length, review = (p.review || []).length, agent = (p.agentDefault || []).length;
+  const decided = (p.decided || []).reduce((n, g) => n + (g.decisions || []).length, 0);
+  return {open, review, decided, agent, closed: decided + agent, total: open + review + decided + agent};
+}
+
+// A measured value goes through the CSSOM: the page's CSP refuses `style` attributes.
+const withStyle = (el, prop, value) => { el.style?.setProperty?.(prop, value); return el; };
+
+// The instruments of the page head: what is closed, how the rulings spread over the sets, how
+// many topics are in a round. Each reads only counts the payload carries.
+function instruments(d, rulings, counts) {
+  const sets = rulings.sets || [];
+  const topics = d.topics || [];
+  const active = topics.filter(t => t.openRound).length;
+  const batches = topics.reduce((n, t) => n + (Number(t.openBatches) || 0), 0);
+  const share = counts.total ? counts.closed / counts.total : 0;
+  const gauge = (key, cls, ...body) => h('div', {class: `m-gauge ${cls}`}, h('div', {class: 'm-gauge-label'}, lab(key)), ...body);
+  const of = (value, total) => h('div', {class: 'm-gauge-value num'}, String(value), h('small', null, `/${total}`));
+  return h('div', {class: 'm-instruments'},
+    gauge('meth.inst.decisionsClosed', 'm-gauge-closed',
+      h('div', {class: 'm-gauge-row'},
+        withStyle(h('span', {class: 'm-ring', role: 'img', 'aria-label': `${counts.closed}/${counts.total}`}), '--share', share.toFixed(3)),
+        of(counts.closed, counts.total))),
+    gauge('meth.inst.rulingsBySet', 'm-gauge-sets',
+      h('div', {class: 'm-gauge-value num'}, String(rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0))),
+      h('div', {class: 'm-segments', 'aria-hidden': 'true'}, sets.map((set, i) => inForce(set)
+        ? withStyle(h('i', {'data-set': set.key, 'data-lane': String(i % 8)}), 'flex-grow', String(inForce(set)))
+        : null))),
+    gauge('meth.inst.topicsActive', 'm-gauge-topics',
+      of(active, topics.length),
+      batches ? h('div', {class: 'm-gauge-note'}, lab('meth.inst.openBatches', {count: batches})) : null),
+  );
+}
+
+// The page's sections in reading order, with the key the index and the lights use.
+const SECTION_LABELS = {
+  queue: 'meth.queue.heading', topics: 'meth.topics.heading', rulings: 'meth.ruling.heading',
+  decisions: 'meth.decision.heading', questions: 'meth.questions.heading', risks: 'meth.risks.heading',
+  requestedPlans: 'meth.index.requestedPlans', agreements: 'meth.footer.agreementsTitle', glossary: 'meth.footer.glossaryTitle',
+};
+const section = (el, key) => {
+  if (!el) return null;
+  el.setAttribute('id', `m-sec-${key}`);
+  el.setAttribute('data-section', key);
+  return el;
+};
+
+function pageIndex(entries, sets) {
+  const item = (e, i) => h('button', {type: 'button', class: 'm-index-item', 'data-section': e.key, onclick: () => jumpTo(e.el)},
+    h('span', {class: 'm-index-no num', 'aria-hidden': 'true'}, String(i + 1).padStart(2, '0')),
+    h('span', {class: 'm-index-label'}, lab(SECTION_LABELS[e.key])),
+    h('span', {class: 'm-index-count num'}, String(e.count ?? '')));
+  const setItems = () => sets.map((set, i) => h('button', {type: 'button', class: 'm-index-item m-index-sub', 'data-set': set.key,
+    onclick: () => jumpTo(typeof document.getElementById === 'function' ? document.getElementById(`m-set-${set.key}`) : null)},
+    h('i', {class: 'm-swatch', 'aria-hidden': 'true', 'data-lane': String(i % 8)}),
+    h('span', {class: 'm-index-label'}, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
+    h('span', {class: 'm-index-count num'}, String(inForce(set)))));
+  const nav = h('nav', {class: 'm-index', 'aria-label': tx('meth.index.aria')},
+    entries.map((e, i) => [item(e, i), e.key === 'rulings' ? setItems() : null]));
+  bind(nav, 'aria-label', api => api.t('meth.index.aria'));
+  return nav;
+}
+
+// Scroll-spy: the index marks the section the reader is in, the last one whose top has passed
+// a reading line under the sticky bars; at the very bottom, the last one in view. Above the
+// first section nothing is marked. Measured on scroll and resize (one frame at a time), so the
+// line holds on any viewport; `disconnect` removes the listeners.
+function followSections(nav, entries) {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof window.requestAnimationFrame !== 'function') return null;
+  const items = nav.querySelectorAll ? [...nav.querySelectorAll('.m-index-item:not(.m-index-sub)')] : [];
+  let frame = 0;
+  const top = el => el.getBoundingClientRect().top;
+  const mark = () => {
+    frame = 0;
+    if (!nav.isConnected) { stop(); return; }
+    const view = window.innerHeight || 0;
+    const line = 72 + Math.min(view * 0.25, 200);
+    let current = null;
+    for (const e of entries) if (top(e.el) <= line) current = e;
+    const root = document.documentElement;
+    if (root && view + window.scrollY >= root.scrollHeight - 2) {
+      const seen = entries.filter(e => top(e.el) < view);
+      if (seen.length) current = seen[seen.length - 1];
+    }
+    for (const b of items) {
+      if (current && b.getAttribute('data-section') === current.key) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    }
+  };
+  const later = () => { if (!frame) frame = window.requestAnimationFrame(mark); };
+  function stop() {
+    window.removeEventListener('scroll', later);
+    window.removeEventListener('resize', later);
+    if (frame) window.cancelAnimationFrame?.(frame);
+    frame = 0;
+  }
+  window.addEventListener('scroll', later, {passive: true});
+  window.addEventListener('resize', later, {passive: true});
+  later();
+  return {disconnect: stop};
+}
+
 export async function methodologyPage(ctx) {
   const project = ctx.project, base = apiBase(project);
   const node = h('div', {class: 'methodology-page'});
   const flash = flashBox();
+  let spy = null;
   const reload = async () => {
     const d = (await ctx.api(base)).data;
     build(d);
   };
   const act = actor(ctx, base, reload, flash);
   function build(d) {
+    spy?.disconnect?.();
     clear(node);
     const queue = d.queue || null;
     const rulings = d.rulings || {sets: []};
-    // The page-level panels sit in columns (m-col-left / m-col-mid / m-col-right) inside
-    // `.m-grid`, which the stylesheet lays out by viewport width. Topics sits full width at
-    // row 1 of `.m-grid`, above the three columns; below 1100px the columns collapse to one
-    // column and the CSS `order` restores the reading order. `.m-footer` (working agreements
-    // and the glossary) is a direct child of the page, full width as the bottom band after
-    // `.m-grid`.
-    const left = h('div', {class: 'm-col-left'},
-      queue ? queuePanel(project, queue) : null,
-      questionsPanel(project, d.questions || []),
-      risksPanel(project, d.risks || []),
-      requestedPlansPanel(project, d.requestedPlans),
-    );
-    const mid = h('div', {class: 'm-col-mid'}, rulingsPanel(project, rulings, act));
-    const right = h('div', {class: 'm-col-right'}, decisionsPanel(project, d.decisions, act));
-    const grid = h('div', {class: 'm-grid'}, topicsPanel(project, d.topics || []), left, mid, right);
+    const sets = rulings.sets || [];
+    const counts = decisionCounts(d.decisions);
+    const questions = d.questions || [], risks = d.risks || [];
+    const plans = Array.isArray(d.requestedPlans) ? d.requestedPlans : null;
+    const waiting = queue ? (queue.count ?? (queue.items || []).length) : 0;
+    const inForceCount = rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0);
+    // The page is one reading column beside a sticky index: the primary display (title and
+    // instruments) and the status lights on top, then every section in order. The working
+    // agreements and the glossary close the column as folds.
+    const foot = footer(project, d, act);
+    const proposedOf = list => (Array.isArray(list) ? list.filter(x => x.status === 'proposed').length : 0);
+    const entries = [
+      {key: 'queue', el: queue ? section(queuePanel(project, queue), 'queue') : null, count: waiting},
+      {key: 'topics', el: section(topicsPanel(project, d.topics || []), 'topics'), count: (d.topics || []).length},
+      {key: 'rulings', el: section(rulingsPanel(project, rulings, act), 'rulings'), count: inForceCount},
+      {key: 'decisions', el: section(decisionsPanel(project, d.decisions, act), 'decisions'), count: counts.total},
+      {key: 'questions', el: section(questionsPanel(project, questions), 'questions'), count: questions.length},
+      {key: 'risks', el: section(risksPanel(project, risks), 'risks'), count: risks.length},
+      {key: 'requestedPlans', el: section(requestedPlansPanel(project, plans), 'requestedPlans'), count: (plans || []).length},
+      {key: 'agreements', el: foot.agreements, count: (d.agreements || []).length},
+      {key: 'glossary', el: foot.glossary, count: (d.glossary || []).length},
+    ].filter(e => e.el);
+    // A light takes the reader to its section, and only when the section is on the page.
+    const to = key => {
+      const el = entries.find(e => e.key === key)?.el;
+      return el ? () => jumpTo(el) : null;
+    };
+    const proposed = proposedOf(d.agreements) + proposedOf(d.glossary);
+    const lit = (n, tone) => (n ? tone : 'off');
+    const lights = annunciator([
+      queue ? {key: 'waiting', label: lab('meth.ann.waiting'), count: waiting, tone: lit(waiting, 'warn'), onSelect: to('queue')} : null,
+      Array.isArray(d.agreements) || Array.isArray(d.glossary)
+        ? {key: 'proposed', label: lab('meth.ann.proposed'), count: proposed, tone: lit(proposed, 'warn'), onSelect: to(proposedOf(d.agreements) || !Array.isArray(d.glossary) ? 'agreements' : 'glossary')}
+        : null,
+      {key: 'risks', label: lab('meth.ann.risks'), count: risks.length, tone: risks.some(r => r.status === 'realized') ? 'bad' : lit(risks.length, 'info'), onSelect: to('risks')},
+      {key: 'questions', label: lab('meth.ann.questions'), count: questions.length, tone: lit(questions.length, 'info'), onSelect: to('questions')},
+      plans ? {key: 'requestedPlans', label: lab('meth.ann.requestedPlans'), count: plans.length, tone: lit(plans.length, 'info'), onSelect: to('requestedPlans')} : null,
+      {key: 'rulings', label: lab('meth.ann.rulings'), count: inForceCount, tone: rulings.overLimit ? 'warn' : lit(inForceCount, 'ok'), onSelect: to('rulings')},
+      {key: 'decisions', label: lab('meth.ann.decisions'), count: counts.total, tone: counts.open + counts.review ? 'warn' : lit(counts.total, 'ok'), onSelect: to('decisions')},
+    ], {className: 'm-lights'});
+    lights.setAttribute('aria-label', tx('meth.ann.aria'));
+    bind(lights, 'aria-label', api => api.t('meth.ann.aria'));
+    const nav = pageIndex(entries, sets);
     node.append(...[
-      pageHead({
-        crumbs: [{label: lab('meth.page.title')}],
-        title: lab('meth.page.title'),
-        chips: [queue ? chipLab('meth.page.waitingChip', queue.count ? 'warn' : 'ok', null, {count: queue.count}) : null, d.adopted === false ? chipLab('meth.page.notAdoptedChip', 'muted') : null],
-      }),
+      h('section', {class: 'm-pfd'},
+        pageHead({
+          crumbs: [{label: lab('meth.page.title')}],
+          title: lab('meth.page.title'),
+          chips: [queue ? chipLab('meth.page.waitingChip', queue.count ? 'warn' : 'ok', null, {count: queue.count}) : null, d.adopted === false ? chipLab('meth.page.notAdoptedChip', 'muted') : null],
+          meta: [
+            h('span', {class: 'm-summary'}, lab('meth.page.summary', {count: inForceCount, sets: sets.length})),
+            h('span', {class: 'm-map-link'}, h('a', {href: `#/p/${enc(project)}/methodology/map`}, lab('meth.page.mapLink'))),
+          ],
+        }),
+        instruments(d, rulings, counts)),
+      lights,
       flash.node,
       rulings.overLimit ? h('p', {class: 'm-over-limit', role: 'note'}, lab('meth.page.overLimit', {count: rulings.inForce, limit: rulings.softLimit})) : null,
-      h('p', {class: 'm-map-link small'}, h('a', {href: `#/p/${enc(project)}/methodology/map`}, lab('meth.page.mapLink'))),
-      grid,
-      footer(project, d, act),
+      h('div', {class: 'm-shell'},
+        nav,
+        h('div', {class: 'm-main'}, entries.filter(e => !['agreements', 'glossary'].includes(e.key)).map(e => e.el), foot.node)),
     ].filter(Boolean));
+    spy = followSections(nav, entries);
     renderMath(node)?.catch?.(() => {});
   }
   await reload();
-  return {node, title: tx('meth.page.title'), titleFn: () => tx('meth.page.title')};
+  return {node, title: tx('meth.page.title'), titleFn: () => tx('meth.page.title'), dispose: () => spy?.disconnect?.()};
 }
 
 // ---- a record's own page ----------------------------------------------------------------------

@@ -269,6 +269,7 @@ async function show({ silent = false } = {}) {
   const token = ++navigation;
   if (!silent) {
     activeAbort?.abort();
+    nav.view?.dispose?.();
     nav.view = null;
   }
   const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -305,6 +306,8 @@ async function show({ silent = false } = {}) {
     });
     if (token !== navigation) return;
     clear(main).append(view.node);
+    // A view may hold listeners on the window; the one it replaces lets go of them.
+    if (nav.view && nav.view !== view) nav.view.dispose?.();
     nav.view = view;
     nav.baseKey = baseOf(hash);
     setTitle("page", view.titleFn || view.title);

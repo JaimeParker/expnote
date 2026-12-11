@@ -156,6 +156,38 @@ button { font: inherit; color: inherit; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tone); flex: none; }
 .status[data-tone="ok"] { --tone: var(--green); }
 .status[data-tone="info"] { --tone: var(--accent); }
+
+/* ---- status lights (ui.js `led`, `annunciator`): a cockpit's annunciator panel ----
+   Red a warning, amber waiting for the user, accent an advisory, green settled, dark nothing
+   to say. Only a lit light glows; in the dark theme the glow reads like a lamp. */
+.led {
+  --led: var(--muted); display: inline-block; flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%;
+  background: var(--led); box-shadow: 0 0 0 3px color-mix(in srgb, var(--led) 22%, transparent); vertical-align: .08em;
+}
+.led[data-tone="bad"], .ann-cell[data-tone="bad"] { --led: var(--red); }
+.led[data-tone="warn"], .ann-cell[data-tone="warn"] { --led: var(--amber); }
+.led[data-tone="info"], .ann-cell[data-tone="info"] { --led: var(--accent); }
+.led[data-tone="ok"], .ann-cell[data-tone="ok"] { --led: var(--green); }
+.led[data-tone="off"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--muted) 70%, transparent); }
+:root[data-theme="dark"] .led:not([data-tone="off"]) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--led) 20%, transparent), 0 0 9px color-mix(in srgb, var(--led) 60%, transparent);
+}
+.annunciator { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: 10px; }
+.ann-cell {
+  --led: var(--muted); display: flex; align-items: center; gap: 10px; min-inline-size: 0; padding: 10px 14px;
+  border: 1px solid var(--rule); border-radius: 12px; background: var(--panel); color: var(--ink); font: inherit; text-align: start;
+}
+button.ann-cell { cursor: pointer; transition: border-color .12s, background-color .12s; }
+button.ann-cell:hover { border-color: color-mix(in srgb, var(--led) 55%, var(--rule)); }
+button.ann-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ann-label { min-inline-size: 0; font: 600 .7rem/1.25 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; overflow-wrap: anywhere; }
+.ann-count { margin-inline-start: auto; font: 600 1.35rem/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+/* Lit text is the lamp's colour deepened toward the ink, so small captions keep their contrast. */
+.ann-cell:is([data-tone="bad"], [data-tone="warn"]) {
+  color: color-mix(in srgb, var(--led) 70%, var(--ink)); border-color: color-mix(in srgb, var(--led) 45%, var(--rule)); background: color-mix(in srgb, var(--led) 8%, var(--panel));
+}
+.ann-cell[data-tone="off"] { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { button.ann-cell { transition: none; } }
 .status[data-tone="violet"] { --tone: var(--violet); }
 .status[data-tone="warn"] { --tone: var(--amber); color: var(--amber); }
 .status[data-tone="bad"] { --tone: var(--red); color: var(--red); }
@@ -594,17 +626,18 @@ a:hover .lane-label { text-decoration: underline; }
 .queue-body { padding: 0 0 10px 14px; }
 
 @media (min-width: 1100px) {
-  .col-left, .col-mid, .col-right { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  .overview-grid .col-left, .overview-grid .col-mid, .overview-grid .col-right { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .overview-grid .col-left > :last-child, .overview-grid .col-mid > :last-child, .overview-grid .col-right > :last-child { flex-grow: 1; }
   .overview-grid > .lanes-panel { grid-column: 1 / -1; grid-row: 1; order: 0; }
 }
 @media (min-width: 1100px) and (max-width: 1799.98px) {
-  .overview-grid { grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); align-items: start; }
+  .overview-grid { grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); align-items: stretch; }
   .col-left { grid-column: 1; grid-row: 2 / span 2; }
   .col-mid { grid-column: 2; grid-row: 2; }
   .col-right { grid-column: 2; grid-row: 3; }
 }
 @media (min-width: 1800px) {
-  .overview-grid { grid-template-columns: 380px minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; }
+  .overview-grid { grid-template-columns: 380px minmax(0, 1.25fr) minmax(0, 1fr); align-items: stretch; }
   .lane-label { font-size: 15px; }
   .lane-status, .axis-label { font-size: 13px; }
 }
@@ -1681,66 +1714,157 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-card.is-archived { opacity: .85; }
 .discussion-version-notes { margin: 0; }
 
-/* ---- methodology page: page-level columns, like the project overview ---- */
-.methodology-page:not(.gmap-page) { gap: 24px; }
-.methodology-page:not(.gmap-page) .m-map-link { margin: -12px 0 -8px; }
-.methodology-page:not(.gmap-page) .m-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
-/* One column: the wrappers vanish so each panel is a grid item and `order` is the reading order. */
-.methodology-page:not(.gmap-page) .m-col-left,
-.methodology-page:not(.gmap-page) .m-col-mid,
-.methodology-page:not(.gmap-page) .m-col-right { display: contents; }
-.methodology-page:not(.gmap-page) .m-topics-panel { order: 1; }
-.methodology-page:not(.gmap-page) .m-queue-panel { order: 2; }
-.methodology-page:not(.gmap-page) .m-rulings-panel { order: 3; }
-.methodology-page:not(.gmap-page) .m-decisions-panel { order: 4; }
-.methodology-page:not(.gmap-page) .m-questions-panel { order: 5; }
-.methodology-page:not(.gmap-page) .m-risks-panel { order: 6; }
-.methodology-page:not(.gmap-page) .m-requested-plans-panel { order: 7; }
-/* A 320-380px rail and the columns beside it never push the page wider than the viewport. */
-.methodology-page:not(.gmap-page) .m-grid > *,
-.methodology-page:not(.gmap-page) .m-col-left > *,
-.methodology-page:not(.gmap-page) .m-col-mid > *,
-.methodology-page:not(.gmap-page) .m-col-right > * { min-width: 0; }
-.methodology-page:not(.gmap-page) .m-ruling-head,
-.methodology-page:not(.gmap-page) .m-decision-head,
-.methodology-page:not(.gmap-page) .m-queue > li,
-.methodology-page:not(.gmap-page) .m-questions > li,
-.methodology-page:not(.gmap-page) .m-risks > li,
-.methodology-page:not(.gmap-page) .m-fold-list > li,
-.methodology-page:not(.gmap-page) .m-requested-plans > li { overflow-wrap: anywhere; }
-/* The queue in the rail: one row per item, a rule between them, the id and the title wrap. */
-.methodology-page:not(.gmap-page) .m-queue { gap: 0; }
-.methodology-page:not(.gmap-page) .m-queue > li { padding: 7px 0; border-block-end: 1px solid var(--rule); }
-.methodology-page:not(.gmap-page) .m-queue > li:first-child { padding-block-start: 0; }
-.methodology-page:not(.gmap-page) .m-queue > li:last-child { border-block-end: 0; padding-block-end: 0; }
+/* ---- methodology page: primary display, status lights, index and one reading column ----
+   Top: the title with its instruments (a primary flight display), then the annunciator row.
+   Below: a sticky index beside one column of sections in reading order, so no column ends
+   early and leaves a hole beside the others. Narrow screens: the index is a strip on top. */
+.methodology-page:not(.gmap-page) { gap: 16px; inline-size: 100%; max-inline-size: 100rem; margin-inline: auto; }
+.methodology-page:not(.gmap-page) > .m-flash { margin: 0; }
+.m-pfd {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; align-items: end; padding: 20px 24px;
+  border: 1px solid var(--rule); border-radius: 16px; background: linear-gradient(180deg, var(--panel), color-mix(in srgb, var(--ground) 50%, var(--panel)));
+}
+.m-pfd .page-head { margin: 0; min-inline-size: 0; }
+.m-pfd .page-head > .actions:empty { display: none; }
+.m-pfd .meta-line { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); }
+/* The waiting chip is the master caution: a lit amber pill. */
+.m-pfd .title-row .chip[data-tone="warn"] {
+  display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px 3px 9px; border-color: transparent; border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 14%, transparent); font-weight: 600;
+}
+.m-pfd .title-row .chip[data-tone="warn"]::before {
+  content: ""; inline-size: 7px; block-size: 7px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+}
+.m-instruments { display: flex; flex-wrap: wrap; gap: 12px; }
+.m-gauge {
+  display: grid; gap: 8px; align-content: start; min-inline-size: 9.5rem; max-inline-size: 15rem; padding: 11px 14px;
+  border: 1px solid var(--rule); border-radius: 12px; background: var(--panel);
+}
+.m-gauge-label { font: 600 .66rem/1.3 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.m-gauge-row { display: flex; align-items: center; gap: 12px; }
+.m-gauge-value { font: 600 1.6rem/1.1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-gauge-value small { margin-inline-start: 2px; font-size: .8rem; font-weight: 500; color: var(--muted); }
+.m-gauge-note { font-size: var(--font-small); color: var(--muted); }
+.m-ring {
+  --share: 0; flex: none; inline-size: 40px; block-size: 40px; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--share) * 1turn), var(--rule) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
+}
+.m-segments { display: flex; gap: 3px; min-inline-size: 8rem; }
+.m-segments > i { display: block; flex-basis: 0; min-inline-size: 6px; block-size: 6px; border-radius: 3px; }
 
+.m-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 32px; align-items: start; }
+.m-main { display: grid; gap: 28px; min-inline-size: 0; }
+/* Below 1100px the top bar scrolls away: the index strip sticks to the top, the sections clear it. */
+.m-main [data-section], .m-ruling-set { scroll-margin-block-start: 64px; }
+.m-index {
+  position: sticky; inset-block-start: 0; z-index: 5; display: flex; gap: 2px; padding: 6px 0;
+  overflow-x: auto; scrollbar-width: none; background: var(--ground); border-block-end: 1px solid var(--rule);
+}
+.m-index-item {
+  display: inline-grid; grid-template-columns: auto auto auto; align-items: center; gap: 8px; padding: 6px 10px;
+  flex: none; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: .9rem;
+  text-align: start; white-space: nowrap; cursor: pointer;
+}
+.m-index-item:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.m-index-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A section reached from the index or a light takes the focus; say where it landed. */
+.m-main [tabindex="-1"]:focus { outline: none; }
+.m-main [tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 14px; }
+.m-index-item[aria-current="true"] { color: var(--ink); font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.m-index-no { font: .7rem var(--font-mono); opacity: .7; }
+.m-index-item[aria-current="true"] .m-index-no { color: var(--accent); opacity: 1; }
+.m-index-label { min-inline-size: 0; }
+.m-index-count { font: .75rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-index-sub { display: none; }
+.m-swatch, .m-segments > i { background: var(--lane, var(--accent)); }
+.m-swatch { display: block; inline-size: 8px; block-size: 8px; border-radius: 2px; }
+@media (min-width: 1300px) { .m-pfd { grid-template-columns: minmax(0, 1fr) auto; } }
 @media (min-width: 1100px) {
-  .methodology-page:not(.gmap-page) .m-col-left,
-  .methodology-page:not(.gmap-page) .m-col-mid,
-  .methodology-page:not(.gmap-page) .m-col-right { display: grid; gap: 16px; align-content: start; min-width: 0; }
-  .methodology-page:not(.gmap-page) .m-queue-panel,
-  .methodology-page:not(.gmap-page) .m-rulings-panel,
-  .methodology-page:not(.gmap-page) .m-decisions-panel,
-  .methodology-page:not(.gmap-page) .m-questions-panel,
-  .methodology-page:not(.gmap-page) .m-risks-panel,
-  .methodology-page:not(.gmap-page) .m-requested-plans-panel,
-  .methodology-page:not(.gmap-page) .m-topics-panel { order: 0; }
-  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; min-width: 0; }
+  .m-shell { grid-template-columns: 15rem minmax(0, 1fr); }
+  .m-main [data-section], .m-ruling-set { scroll-margin-block-start: calc(var(--bar-h) + 16px); }
+  .m-index {
+    flex-direction: column; inset-block-start: calc(var(--bar-h) + 16px); max-block-size: calc(100dvh - var(--bar-h) - 32px);
+    overflow: auto; padding: 0; background: none; border: 0;
+  }
+  .m-index-item { display: grid; grid-template-columns: 1.7rem minmax(0, 1fr) auto; white-space: normal; }
+  .m-index-sub { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; padding-inline-start: 2.4rem; font-size: .84rem; }
 }
-@media (min-width: 1100px) and (max-width: 1599.98px) {
-  .methodology-page:not(.gmap-page) .m-grid { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
-  .methodology-page:not(.gmap-page) .m-col-left { grid-column: 1; grid-row: 2 / span 2; }
-  .methodology-page:not(.gmap-page) .m-col-mid { grid-column: 2; grid-row: 2; }
-  .methodology-page:not(.gmap-page) .m-col-right { grid-column: 2; grid-row: 3; }
-  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; grid-row: 1; }
+
+/* Sections: a heading, a hairline to the count, then the content as an inset group. */
+.m-main > .panel { background: none; border: 0; border-radius: 0; }
+.m-main > .panel > .panel-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; padding: 0 0 10px; }
+.m-main > .panel > .panel-head h2 { margin: 0; font-size: 1.25rem; letter-spacing: -.01em; }
+.m-main > .panel > .panel-head::after { content: ""; flex: 1; order: 1; block-size: 1px; min-inline-size: 1rem; background: var(--rule); }
+.m-main > .panel > .panel-head > .count { order: 2; margin: 0; font: 600 .78rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-main > .panel > .panel-body { padding: 4px var(--panel-inline-pad); border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); }
+.m-main > :is(.m-rulings-panel, .m-decisions-panel) > .panel-body { padding: 0; border: 0; border-radius: 0; background: none; }
+.m-main > .panel > .panel-body > p.muted { margin: 0; padding: 10px 0; }
+/* Master caution on the queue: its group carries an amber edge while anything waits. */
+.m-main > .m-queue-panel:has(> .panel-head > .count[data-tone="warn"]) > .panel-body { border-inline-start: 3px solid var(--amber); }
+.methodology-page:not(.gmap-page) .m-queue > li { padding: 9px 0; border-block-end: 1px solid color-mix(in srgb, var(--rule) 55%, transparent); }
+.methodology-page:not(.gmap-page) .m-queue > li:last-child { border-block-end: 0; }
+.methodology-page:not(.gmap-page) :is(.m-ruling-head, .m-decision-head, .m-queue > li, .m-questions > li, .m-risks > li, .m-fold-list > li, .m-requested-plans > li) { overflow-wrap: anywhere; }
+
+/* Ruling sets: a lettered badge in the set's lane colour, one row per ruling (key, title and
+   text, id). */
+.m-ruling-set { overflow: hidden; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); }
+.m-ruling-set + .m-ruling-set { margin-top: 12px; }
+.m-set-head {
+  display: flex; align-items: center; gap: 10px; padding: 9px 16px;
+  border-block-end: 1px solid var(--rule); background: color-mix(in srgb, var(--ground) 55%, var(--panel));
 }
-@media (min-width: 1600px) {
-  .methodology-page:not(.gmap-page) .m-grid { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1.05fr) minmax(0, 1fr); }
-  .methodology-page:not(.gmap-page) .m-col-left { grid-column: 1; grid-row: 2; }
-  .methodology-page:not(.gmap-page) .m-col-mid { grid-column: 2; grid-row: 2; }
-  .methodology-page:not(.gmap-page) .m-col-right { grid-column: 3; grid-row: 2; }
-  .methodology-page:not(.gmap-page) .m-grid > .m-topics-panel { grid-column: 1 / -1; grid-row: 1; }
+.m-ruling-set .m-set-head h3 { margin: 0; font-size: .95rem; }
+.m-set-badge {
+  display: grid; place-items: center; flex: none; inline-size: 22px; block-size: 22px; border-radius: 6px;
+  background: var(--lane, var(--accent)); color: #fff; font: 700 .75rem var(--font-mono);
 }
+:root[data-theme="dark"] .m-set-badge { color: var(--ground); }
+.m-set-count { margin-inline-start: auto; font: 600 .68rem var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.m-ruling-set > p.muted { margin: 0; padding: 11px 16px; }
+.methodology-page:not(.gmap-page) .m-ruling-set > .m-ruling {
+  display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; column-gap: 14px; margin: 0; padding: 11px 16px;
+  border: 0; border-block-start: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); border-radius: 0; background: none;
+}
+.methodology-page:not(.gmap-page) .m-ruling-set > .m-set-head + .m-ruling { border-block-start: 0; }
+.methodology-page:not(.gmap-page) .m-ruling-set > .m-ruling:hover { background: color-mix(in srgb, var(--lane, var(--accent)) 5%, var(--panel)); box-shadow: inset 3px 0 0 var(--lane, var(--accent)); }
+.methodology-page:not(.gmap-page) .m-ruling-set > .m-ruling.has-pending { box-shadow: inset 3px 0 0 var(--amber); }
+.methodology-page:not(.gmap-page) .m-ruling-set > .m-ruling.is-draft { border-block-start-style: dashed; }
+.m-ruling-set > .m-ruling > .m-ruling-head { display: contents; }
+.m-ruling-set > .m-ruling > .m-ruling-head > .m-label { grid-column: 1; min-width: 0; padding-top: 2px; font: 600 .78rem var(--font-mono); color: var(--muted); }
+.m-ruling-set > .m-ruling > .m-ruling-head > .m-title { grid-column: 2; min-width: 0; font-weight: 600; }
+.m-ruling-set > .m-ruling > .m-ruling-head > .m-id { grid-column: 3; padding-top: 2px; font: .75rem var(--font-mono); color: var(--muted); white-space: nowrap; }
+.m-ruling-set > .m-ruling > :not(.m-ruling-head) { grid-column: 2 / -1; min-width: 0; }
+.methodology-page:not(.gmap-page) .m-ruling-set .m-ruling-text { margin: 3px 0 0; color: var(--muted); font-size: .94em; line-height: 1.6; }
+
+/* Decisions: each state is a group with a caption bar; a decided row leads with its light
+   (green the user's, dark an agent default), an open or reviewed card with an amber one. */
+.m-decisions > section { padding: 0 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); }
+.m-decisions > section + section { margin-top: 12px; }
+.methodology-page:not(.gmap-page) .m-decisions > section > h3 {
+  margin: 0 -16px; padding: 9px 16px; border-block-end: 1px solid var(--rule); border-start-start-radius: 13px; border-start-end-radius: 13px;
+  background: color-mix(in srgb, var(--ground) 55%, var(--panel)); font: 600 .7rem/1.3 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+}
+.m-decisions > section > p.muted { margin: 0; padding: 11px 0; }
+.m-decisions > section > .m-decision:is(.is-open, .is-review) { margin: 12px 0; border-radius: 10px; background: var(--ground); }
+.m-decision-head > .led { align-self: center; margin-inline-end: 4px; }
+.m-decisions > section > .m-decided-group { margin: 0 -16px; border-block-start: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); }
+.m-decisions > section > h3 + .m-decided-group { border-block-start: 0; }
+.m-decided-group > summary { padding: 10px 16px; font-weight: 600; }
+.methodology-page:not(.gmap-page) :is(.m-decided-group, .m-decisions-agent) > .m-decision.is-decided {
+  margin: 0; padding: 9px 16px; border: 0; border-block-start: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); border-radius: 0; background: none;
+}
+.methodology-page:not(.gmap-page) .m-decided-group > .m-decision.is-decided { padding-inline-start: 34px; }
+.methodology-page:not(.gmap-page) .m-decisions-agent > .m-decision.is-decided { margin-inline: -16px; }
+.methodology-page:not(.gmap-page) .m-decisions-agent > h3 + .m-decision.is-decided { border-block-start: 0; }
+.m-decision.is-decided > summary { list-style: none; }
+.m-decision.is-decided > summary::-webkit-details-marker { display: none; }
+.m-decision.is-decided > summary > .led { margin-inline-end: 10px; }
+.m-decision.is-decided > summary:hover { color: var(--ink); }
+.m-decision.is-decided[open] > summary > .led { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+.m-questions > li > .led, .m-risks > li > .chips > .led { align-self: center; margin-inline-end: 8px; }
 
 /* ---- methodology page: the footer band (working agreements and the glossary) ----
    `.m-footer` is a direct child of the page, after `.m-grid`: a full-width bottom band. Closed,
@@ -1748,12 +1872,12 @@ a.hit-title:hover { color: var(--accent); }
    band to one full-width column so the open ledger never leaves a half-empty void beside it. */
 .methodology-page:not(.gmap-page) .m-footer:empty { display: none; }
 .methodology-page:not(.gmap-page) .m-footer {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start;
-  padding-block-start: 16px; border-block-start: 1px solid var(--rule);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start;
 }
-/* Master Caution: an agent-proposed item in the band tints its top hairline. */
-.methodology-page:not(.gmap-page) .m-footer:has(.m-fold .chip[data-tone="warn"]) {
-  border-block-start-color: color-mix(in srgb, var(--amber) 55%, var(--rule));
+.methodology-page:not(.gmap-page) .m-footer > .m-fold { border-radius: 14px; }
+/* Caution: a fold holding an agent-proposed item carries an amber edge. */
+.methodology-page:not(.gmap-page) .m-footer > .m-fold:has(> summary .chip[data-tone="warn"]) {
+  border-inline-start: 3px solid var(--amber);
 }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold { padding: 0; min-width: 0; }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary {
@@ -1827,8 +1951,6 @@ a.hit-title:hover { color: var(--accent); }
 .methodology-page:not(.gmap-page) .m-questions > li > a.m-id {
   display: inline-block; min-inline-size: 5.2em; margin-inline-end: 6px;
 }
-.methodology-page:not(.gmap-page) .panel-head { justify-content: space-between; }
-.methodology-page:not(.gmap-page) .panel-head > .count { margin-inline-start: auto; }
 /* Topics: the slug column stays left, every measured column reads right-aligned in tabular figures. */
 .methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(1) { width: 1%; white-space: nowrap; }
 .methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(n+3) {
@@ -1848,14 +1970,6 @@ a.hit-title:hover { color: var(--accent); }
 /* Softer rules between rows inside a panel; the panel edge stays the stronger line. */
 .methodology-page:not(.gmap-page) :is(.m-queue, .m-questions, .m-risks, .m-fold-list) > li {
   border-block-end-color: color-mix(in srgb, var(--rule) 55%, transparent);
-}
-/* The decided and agent-decided groups are captions under the open decisions, not headings. */
-.methodology-page:not(.gmap-page) .m-decisions > :is(.m-decisions-decided, .m-decisions-agent) > h3 {
-  font-size: var(--font-small); font-weight: 600; color: var(--muted); letter-spacing: .04em;
-}
-/* One Master Caution accent on the page: the queue rail, when it has anything in it. */
-.methodology-page:not(.gmap-page) .m-queue-panel:has(> .panel-head > .count[data-tone="warn"]) {
-  border-inline-start: 3px solid var(--amber);
 }
 
 /* ---- Generated methodology map ---- */

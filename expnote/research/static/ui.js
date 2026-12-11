@@ -266,6 +266,43 @@ export function statusWord(tone, text, extra = {}) {
   return h("span", { class: "status", "data-tone": tone, ...extra }, String(text));
 }
 
+// Status lights, after a cockpit's annunciator panel. A light's colour carries the state:
+// `bad` (red) a warning, `warn` (amber) something waiting for the user, `info` an advisory
+// that needs no act yet, `ok` (green) settled, `off` nothing to report (the dark cockpit:
+// a light is lit only when it has something to say).
+export const LED_TONES = ["bad", "warn", "info", "ok", "off"];
+
+export function led(tone = "off", extra = {}) {
+  return h("span", { class: "led", "data-tone": LED_TONES.includes(tone) ? tone : "off", "aria-hidden": "true", ...extra });
+}
+
+// A light's state in words, for a reader who does not see the colour.
+function toneWord(tone) {
+  const span = h("span", { class: "sr-only", "data-tone-word": tone }, ` ${t(`common.light.${tone}`)} `);
+  bind(span, "text", (api) => ` ${api.t(`common.light.${tone}`)} `);
+  return span;
+}
+
+// A row of annunciator cells: a light, a caption and a count each. `cells` are
+// `{key, label, count, tone, onSelect}`; `label` is text or a node (a live i18n span); a cell
+// with `onSelect` is a button that takes the reader to what it counts.
+export function annunciator(cells, { className = "" } = {}) {
+  return h(
+    "div",
+    { class: `annunciator ${className}`.trim(), role: "group" },
+    cells.filter(Boolean).map((c) =>
+      h(
+        c.onSelect ? "button" : "div",
+        { class: "ann-cell", type: c.onSelect ? "button" : null, "data-tone": LED_TONES.includes(c.tone) ? c.tone : "off", "data-key": c.key || null, onclick: c.onSelect || null },
+        led(c.tone),
+        h("span", { class: "ann-label" }, c.label),
+        toneWord(LED_TONES.includes(c.tone) ? c.tone : "off"),
+        h("span", { class: "ann-count num" }, String(c.count ?? 0)),
+      ),
+    ),
+  );
+}
+
 export function statusChip(kind, value, display) {
   if (value === null || value === undefined || value === "") {
     const none = statusWord("muted", t("common.none"));
