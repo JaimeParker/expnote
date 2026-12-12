@@ -115,11 +115,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from expnote.db import now_iso
+from expnote.research import annotation_outcomes as _outcomes
 from expnote.research.annotation_store import (
     CATEGORY_ACTIONS,
     DEFAULT_ANNOTATION_CATEGORY,
     REQUEST_ACTION,
     RESERVED_ACTION_ROWS,
+    check_annotation_category,
+    check_annotation_intent,
 )
 from expnote.research.errors import ResearchError
 from expnote.research.glossary import term_key
@@ -2803,6 +2806,31 @@ def answer_decision(store, rec_id, option, *, by, reasons=""):
         )
 
 
+def request_decision_options(store, rec_id, *, by):
+    """Record user feedback on an open Decision and leave its choice pending."""
+    actor, words = _user_only(by, "requests more decision options")
+    if not _filled(words.quote):
+        raise _words_required(
+            "requesting more decision options needs the user's feedback"
+        )
+    with write(store):
+        before = _decision(store, rec_id)
+        _state(before, ("open",), "requesting more options")
+        _check_act(words, "request-options")
+        _check_record(store, words, rec_id)
+        words_id = record_words(store, words)
+        after = _bump(store, "method_decisions", rec_id)
+        _event(
+            store,
+            rec_id,
+            "request-options",
+            actor,
+            words_id=words_id,
+            before=before,
+            after=after,
+        )
+
+
 def default_decision(store, rec_id, option, *, method_ref, reasons, by):
     """An agent decides a minor design point by following a published method.
 
@@ -4290,7 +4318,8 @@ def batch_view(store, batch_id):
         if row is None
         else _shown_action_label(store, row["words_id"], row["action_key"])
     )
-    return {
+    request = None if row is None else _request_of(row)
+    view = {
         "batchId": batch_id,
         "docId": batch["doc_id"],
         "versionSeq": batch["version_seq"],
@@ -4320,9 +4349,15 @@ def batch_view(store, batch_id):
         "closedAt": None if row is None else row["closed_at"],
         # The publish dialog's request ({"rewrite", "research", "note"}),
         # null for every batch instructed with an option or a category.
-        "request": None if row is None else _request_of(row),
+        "request": request,
         "annotations": [a["id"] for a in batch_annotations(store, batch_id)],
     }
+    # A new selected batch (`request.perItem`) is delivered per annotation;
+    # the flag is shown only while it holds, so legacy views are unchanged.
+    if request is not None and request.get("perItem") is True:
+        view["perItem"] = True
+        view["progress"] = _batch_progress(store, batch_id)
+    return view
 
 
 def _request_of(row):
@@ -4463,23 +4498,12 @@ def publish_batch(store, batch_id, *, expected_version, action, instruction=None
         return {"batch": batch_view(store, batch_id), "settled": settled}
 
 
-def _next_batch_id(store):
-    """The next free BAT- number (batches are never deleted by a command, but
-    a store can be edited by hand)."""
-    highest = 0
-    for (batch_id,) in store.conn.execute("SELECT batch_id FROM review_batches"):
-        suffix = str(batch_id).removeprefix("BAT-")
-        if suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"BAT-{highest + 1:04d}"
-
-
 def _split_batch(store, batch, ann_ids):
     """A new draft batch on the same version for `ann_ids`, which move into
     it; the caller publishes it. `batch` is the row the annotations leave."""
     at = now_iso()
     row = dict(
-        batch_id=_next_batch_id(store),
+        batch_id=store.next_batch_id(),
         doc_id=batch["doc_id"],
         version_seq=batch["version_seq"],
         version_sha256=batch["version_sha256"],
@@ -4645,7 +4669,73 @@ def request_summary(request):
     return " + ".join(asked) or "read only"
 
 
-def publish_request(store, batch_id, *, expected_version, request, counts):
+SELECTION_KEYS = ("id", "expectedVersion", "body", "intent", "category")
+
+
+def _check_selection(selection):
+    """The shape of a publish selection (workflow v2 B): a nonempty list of
+    {id, expectedVersion, body?, intent?, category?}, no id twice. An
+    explicit empty list is refused here (`BATCH_SELECTION_EMPTY`): it must
+    never fall back to publishing the whole batch. `intent: None` clears an
+    intent; an absent `category` keeps the draft's. Membership in the batch
+    and each item's version are checked inside the publish transaction."""
+    if not isinstance(selection, list):
+        raise _usage(
+            "a selection is a list of {id, expectedVersion, body, intent, category}",
+            'send selection: [{"id": "ANN-...", "expectedVersion": 2}]',
+        )
+    if not selection:
+        raise _usage(
+            "the selection is empty; nothing is published",
+            "tick at least one annotation, or publish without a selection "
+            "to send the whole batch",
+            code="BATCH_SELECTION_EMPTY",
+        )
+    items = []
+    seen = set()
+    for raw in selection:
+        if not isinstance(raw, dict):
+            raise _usage("a selection item is {id, expectedVersion, ...}")
+        unknown = sorted(set(raw) - set(SELECTION_KEYS))
+        if unknown:
+            raise _usage(
+                "a selection item has id, expectedVersion, body, intent and "
+                f"category, not {unknown[0]!r}"
+            )
+        ident = raw.get("id")
+        if not isinstance(ident, str) or not ident:
+            raise _usage("a selection item needs the annotation's id")
+        if ident in seen:
+            raise _usage(
+                f"{ident} is selected twice",
+                "select each annotation once",
+                code="BATCH_SELECTION_DUPLICATE",
+            )
+        seen.add(ident)
+        version = raw.get("expectedVersion")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise _usage(
+                f"{ident}'s expectedVersion is the annotation version the "
+                "page read",
+                "reload the page and select again",
+                code="USAGE_MISSING_OPTION",
+            )
+        item = {"id": ident, "expectedVersion": version}
+        if "body" in raw:
+            if not isinstance(raw["body"], str) or not raw["body"].strip():
+                raise _usage(f"{ident}'s selected body is nonempty text")
+            item["body"] = raw["body"]
+        if "intent" in raw:
+            item["intent"] = check_annotation_intent(raw["intent"])
+        if "category" in raw and raw["category"] is not None:
+            item["category"] = check_annotation_category(raw["category"])
+        items.append(item)
+    return items
+
+
+def publish_request(  # fmt: skip
+    store, batch_id, *, expected_version, request, counts, selection=None
+):
     """The page publishes a draft batch with the publish request: `counts` is
     what the page shows, {send, notes} -- `send` being the drafts whose
     category is not `note` -- and it must equal the batch's own counts
@@ -4660,6 +4750,19 @@ def publish_request(store, batch_id, *, expected_version, request, counts):
     form a batch of their own, closed at once as the user's own notes. Each
     click is stored as the user's words (`kind='page'`) with the page's own
     summary of what it asked. Returns {batches: [batch_view...], settled: [ids]}.
+
+    `selection` (workflow v2 B) is optional: omitted, the whole batch
+    publishes as above. Given, only the selected drafts publish -- the
+    `send` ones as one `request:send` batch stored with `perItem: true` in
+    its request, the `note` ones (category after any per-item edit) as
+    their own notes batch -- and the unselected drafts stay in this draft
+    batch, its version bumped by the split. An explicit empty selection is
+    refused. Each item's `body`/`intent`/`category` edit is applied in the
+    same transaction (the whole publish rolls back on any conflict), and
+    `counts` then counts the SELECTION after those edits (`send` selected
+    non-notes, `notes` selected notes). When drafts remain, the result also
+    carries `remaining`:
+    this batch's view, with the version the next publish must expect.
     """
     request = check_request(request)
     if not isinstance(counts, dict):
@@ -4677,14 +4780,45 @@ def publish_request(store, batch_id, *, expected_version, request, counts):
     unknown = sorted(set(counts) - {"send", "notes"})
     if unknown:
         raise _usage(f"counts counts send and notes, not {unknown[0]!r}")
+    items = None if selection is None else _check_selection(selection)
     with write(store):
         batch = _batch(store, batch_id)
         _refuse_overview_batch(store, batch, "publishing a batch")
         if batch["status"] != "draft":
             raise _conflict(f"{batch_id} is already published")
         rows = batch_annotations(store, batch_id)
-        note_ids = [r["id"] for r in rows if annotation_category(r) == "note"]
-        actual = {"send": len(rows) - len(note_ids), "notes": len(note_ids)}
+        by_id = {r["id"]: r for r in rows}
+        items_by_id = {}
+        if items is not None:
+            items_by_id = {item["id"]: item for item in items}
+            changed = [
+                ident for ident, item in items_by_id.items()
+                if ident not in by_id or by_id[ident]["visibility"] != "draft"
+                or by_id[ident]["version"] != item["expectedVersion"]
+            ]
+            if changed:
+                raise ResearchError(
+                    "BATCH_SELECTION_CHANGED",
+                    f"Drafts changed in {batch_id}: {', '.join(changed)}",
+                    exit_code=5, details={"changed": changed},
+                    remediation="reload the page and review the changed drafts",
+                )
+
+        def effective_category(row):
+            item = items_by_id.get(row["id"])
+            if item is not None and "category" in item:
+                return item["category"]
+            return annotation_category(row)
+
+        if items is None:
+            chosen = rows
+        else:
+            chosen = [r for r in rows if r["id"] in items_by_id]
+        send_ids = [
+            r["id"] for r in chosen if effective_category(r) != "note"
+        ]
+        note_ids = [r["id"] for r in chosen if effective_category(r) == "note"]
+        actual = {"send": len(send_ids), "notes": len(note_ids)}
         # Counts first: a draft added, deleted or recategorised after the page
         # loaded changes the version too, but BATCH_DRAFTS_CHANGED is what the
         # page understands.
@@ -4713,19 +4847,67 @@ def publish_request(store, batch_id, *, expected_version, request, counts):
                 "an annotation whose category is not note",
             )
         store._check(batch, expected_version)
+        if items is not None:
+            # Every selected item at the version the page read, then its
+            # dialog edits -- all in this transaction, so a conflict rolls
+            # the whole publish (and every edit with it) back.
+            for item in items:
+                row = by_id[item["id"]]
+                new_body = item.get("body", row["body"])
+                new_intent = (
+                    item["intent"] if "intent" in item else row.get("intent")
+                )
+                new_category = item.get("category", annotation_category(row))
+                if new_category == "note":
+                    new_intent = None
+                if (
+                    new_body == row["body"]
+                    and new_intent == row.get("intent")
+                    and new_category == annotation_category(row)
+                ):
+                    continue
+                store.conn.execute(
+                    "UPDATE annotations SET body=?,intent=?,category=?,"
+                    "updated_at=?,version=version+1 WHERE id=?",
+                    (new_body, new_intent, new_category, now_iso(), item["id"]),
+                )
+                store.event(
+                    "annotation",
+                    item["id"],
+                    "edit-draft",
+                    row,
+                    store.get("annotations", item["id"]),
+                )
         topic = store.conn.execute(
             "SELECT topic_id FROM discussion_docs WHERE doc_id=?", (batch["doc_id"],)
         ).fetchone()[0]
-        # The notes move to a batch of their own first (the send drafts keep
-        # this row) so neither set is republished.
-        notes_target = None
+        # Each group publishes as its own batch. When nothing is left
+        # behind the first group keeps this batch row (the old behaviour:
+        # the send drafts, or the notes when only notes publish); with a
+        # selection that leaves drafts behind, every selected group splits
+        # off and those drafts stay in this batch.
+        unselected = [
+            r["id"] for r in rows if r["id"] not in items_by_id
+        ] if items is not None else []
+        groups = []
+        if send_ids:
+            groups.append(("send", send_ids))
         if note_ids:
-            notes_target = (
-                batch if not actual["send"] else _split_batch(store, batch, note_ids)
+            groups.append(("note", note_ids))
+        targets = {}
+        for index, (name, ids) in enumerate(groups):
+            if index == 0 and not unselected:
+                targets[name] = batch
+            else:
+                targets[name] = _split_batch(store, batch, ids)
+        if unselected:
+            store.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (batch_id,),
             )
         settled = []
         asked = []
-        if actual["send"]:
+        if send_ids:
             summary = request_summary(request)
             description = (
                 f"Publish {_plural(actual['send'], 'annotation')}: {summary}"
@@ -4739,18 +4921,24 @@ def publish_request(store, batch_id, *, expected_version, request, counts):
                 topic=topic,
             )
             words_id = record_words(store, words)
-            store.publish_batch(batch_id, expected_version=batch["version"])
+            target_id = targets["send"]["batch_id"]
+            store.publish_batch(
+                target_id, expected_version=_batch(store, target_id)["version"]
+            )
+            stored_request = (
+                {**request, "perItem": True} if items is not None else request
+            )
             settled += _instruct(
                 store,
-                _batch(store, batch_id),
+                _batch(store, target_id),
                 _action(store, REQUEST_ACTION, enabled=False),
                 "",
                 words_id,
                 "web",
-                request=request,
+                request=stored_request,
             )
-            asked.append(batch_id)
-        if notes_target is not None:
+            asked.append(target_id)
+        if note_ids:
             key = CATEGORY_ACTIONS["note"]
             summary = CATEGORY_SUMMARY["note"].format(count=actual["notes"])
             words = page_words(
@@ -4763,22 +4951,143 @@ def publish_request(store, batch_id, *, expected_version, request, counts):
                 topic=topic,
             )
             words_id = record_words(store, words)
+            target_id = targets["note"]["batch_id"]
             store.publish_batch(
-                notes_target["batch_id"], expected_version=notes_target["version"]
+                target_id, expected_version=_batch(store, target_id)["version"]
             )
             settled += _instruct(
                 store,
-                _batch(store, notes_target["batch_id"]),
+                _batch(store, target_id),
                 _action(store, key, enabled=False),
                 "",
                 words_id,
                 "web",
             )
-            asked.append(notes_target["batch_id"])
-        return {
+            asked.append(target_id)
+        result = {
             "batches": [batch_view(store, b) for b in asked],
             "settled": settled,
         }
+        if unselected:
+            result["remaining"] = batch_view(store, batch_id)
+            result["remaining"]["version"] = _batch(store, batch_id)["version"]
+        return result
+
+
+def send_draft_now(
+    store,
+    ann_id,
+    *,
+    expected_version,
+    expected_batch_version=None,
+    expected_sha256,
+    body=None,
+    intent="question",
+    anchor=None,
+):
+    """Send one existing draft to the agent at once, as an `ask` (workflow
+    v2 A): the draft keeps its id, anchor and number, leaves its draft
+    batch (the batch version moves; an emptied batch is removed), and
+    becomes a published, open ask carrying `intent` (only `question` --
+    a revision or research sent at once goes as a one-item publish
+    request, not an ask). `expected_version` is the annotation's,
+    `expected_batch_version` its draft batch's and `expected_sha256` the
+    document version the draft was written on; any mismatch is a conflict
+    and nothing is written, so a retried submit never delivers twice
+    (the second attempt finds the annotation published, at a new version).
+    A `body` replaces the draft's text (the edited wording); an `anchor`
+    (a dict, its `source` already resolved by the caller) replaces its
+    anchor. A note (`category='note'`) is never sent this way: recategorise
+    it explicitly first. Returns the annotation row.
+    """
+    intent = check_annotation_intent(intent) or "question"
+    if intent != "question":
+        raise _usage(
+            f"sending a draft now asks a question, not intent {intent!r}",
+            "send it as a one-item publish selection with that intent, or "
+            "choose intent 'question' here",
+        )
+    if body is not None and (not isinstance(body, str) or not body.strip()):
+        raise _usage("send-now body is the question's nonempty text")
+    if anchor is not None and not isinstance(anchor, dict):
+        raise _usage("send-now anchor is an object")
+    with write(store):
+        ann = store.get("annotations", ann_id)
+        store._check(ann, expected_version)
+        if ann["visibility"] != "draft":
+            raise _conflict(
+                f"{ann_id} is already published; only a draft can be sent now"
+            )
+        if ann.get("intent") in ("revision", "research"):
+            raise _conflict("Publish this request or change its intent first")
+        if annotation_category(ann) == "note":
+            raise _conflict(
+                f"{ann_id} is a note; a note is never sent to the agent",
+                "change its category to a sendable one first, then send it",
+            )
+        if expected_sha256 != ann.get("version_sha256"):
+            raise _conflict(
+                "the document version this draft was written on has changed",
+                "reload the page and send again",
+            )
+        batch = None
+        batch_id = ann.get("batch_id")
+        if batch_id:
+            batch = _batch(store, batch_id)
+            _refuse_overview_batch(store, batch, "sending a draft now")
+            if batch["status"] != "draft":
+                raise _conflict(f"{batch_id} is already published")
+            if expected_batch_version is None:
+                raise _usage(
+                    "sending a draft now needs expectedBatchVersion",
+                    "send the draft batch's version with the request",
+                    code="USAGE_MISSING_OPTION",
+                )
+            store._check(batch, expected_batch_version)
+            if (batch["doc_id"], batch["version_seq"], batch["version_sha256"]) != (
+                ann.get("doc_id"),
+                ann.get("version_seq"),
+                ann.get("version_sha256"),
+            ):
+                raise _conflict("the draft's batch is not on its document version")
+        at = now_iso()
+        store.conn.execute(
+            "UPDATE annotations SET visibility='published',status='open',ask=1,"
+            "category='read',"
+            "intent=?,body=?,anchor_json=COALESCE(?,anchor_json),batch_id=NULL,"
+            "user_rev=?,published_at=?,updated_at=?,version=version+1 WHERE id=?",
+            (
+                intent,
+                ann["body"] if body is None else body,
+                None if anchor is None else _json(anchor),
+                store.next_user_rev(),
+                at,
+                at,
+                ann_id,
+            ),
+        )
+        new = store.get("annotations", ann_id)
+        store.event("annotation", ann_id, "send-now", ann, new)
+        if batch is not None:
+            remaining = store.conn.execute(
+                "SELECT COUNT(*) FROM annotations WHERE batch_id=?", (batch_id,)
+            ).fetchone()[0]
+            if remaining:
+                store.conn.execute(
+                    "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                    (batch_id,),
+                )
+            else:
+                number = batch_id.removeprefix("BAT-")
+                if number.isdigit():
+                    store._seed_counter("batch", int(number) + 1)
+                store.event(
+                    "batch", batch_id, "send-now", batch, {"deleted": True}
+                )
+                store.conn.execute(
+                    "DELETE FROM review_batches WHERE batch_id=?", (batch_id,)
+                )
+        return new
 
 
 def _relayed_instruction(action, words, instruction):
@@ -4930,6 +5239,14 @@ def open_instruction(store, batch_id, kind):
     return batch, row, action
 
 
+def _with_outcome_hint(view, commands):
+    """A per-item batch's printed commands carry the outcome each
+    annotation needs input; the legacy shapes are unchanged."""
+    if view.get("perItem"):
+        return [f"{command} --outcome <addr>=<kind>" for command in commands]
+    return commands
+
+
 def delivery_commands(view, project=None):
     """The commands that deliver one open instruction, as `batch_view` shows
     it: what its request or its category asks for, and every other kind a
@@ -4968,21 +5285,27 @@ def delivery_commands(view, project=None):
         if not asked:
             # Neither box ticked: the annotations are for the agent to read.
             asked.append(ack)
-        return [*asked, records]
+        return _with_outcome_hint(view, [*asked, records])
     category = view.get("category")
     if category is not None:
-        return {
-            "read": [ack],
-            "dispatch": [publish, new_doc, records],
-            "revise": [publish],
-        }.get(category, [])
+        return _with_outcome_hint(
+            view,
+            {
+                "read": [ack],
+                "dispatch": [publish, new_doc, records],
+                "revise": [publish],
+            }.get(category, []),
+        )
     delivers = (view.get("action") or {}).get("delivers")
-    return {
-        "version": [publish],
-        "document": [new_doc],
-        "any": [publish, new_doc, records],
-        "ack": [ack],
-    }.get(delivers, [])
+    return _with_outcome_hint(
+        view,
+        {
+            "version": [publish],
+            "document": [new_doc],
+            "any": [publish, new_doc, records],
+            "ack": [ack],
+        }.get(delivers, []),
+    )
 
 
 def close_commands(view, project=None):
@@ -5012,8 +5335,381 @@ def _changed_since(store, rec_id, at):
     )
 
 
+def _per_item_batch(instruction):
+    """Whether an instruction row is a new selected batch (`request.perItem`):
+    delivered with one outcome per annotation, never by bulk ack."""
+    request = _request_of(instruction) if instruction else None
+    return bool(request) and request.get("perItem") is True
+
+
+def _ann_per_item(store, ann):
+    """Whether an annotation belongs to a `perItem` batch."""
+    batch_id = ann.get("batch_id") if hasattr(ann, "get") else None
+    if not batch_id:
+        return False
+    try:
+        return _per_item_batch(instruction_row(store, batch_id))
+    except Exception:  # noqa: BLE001 - a store without batch tables
+        return False
+
+
+def _table_exists(store, name):
+    return (
+        store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _plan_exists(store, plan_id):
+    """Whether a plan id names something that exists: a record, or a row
+    of `plan_links` when that table is present."""
+    if store.conn.execute(
+        "SELECT 1 FROM records WHERE rec_id=?", (plan_id,)
+    ).fetchone() is not None:
+        return True
+    if _table_exists(store, "plan_links"):
+        return (
+            store.conn.execute(
+                "SELECT 1 FROM plan_links WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            is not None
+        )
+    return False
+
+
+def _has_agent_reply(store, ann_id):
+    """Only a reply after the latest user question can answer it.
+
+    Reply IDs preserve order even when both posts share a timestamp.
+    """
+    last = store.conn.execute(
+        "SELECT author_type FROM annotation_replies WHERE annotation_id=? "
+        "ORDER BY reply_id DESC LIMIT 1", (ann_id,),
+    ).fetchone()
+    return last is not None and last[0] == "agent"
+
+
+def _fulfilling_since_user(store, ann, outcomes=None):
+    """Current evidence for the latest user revision of this thread."""
+    if outcomes is None:
+        outcomes = _outcomes.outcomes_by_annotation(
+            store, [ann["id"]], current_only=True
+        )[ann["id"]]
+    return _outcomes.fulfilling_outcomes(outcomes, _outcomes.intent_of(ann))
+
+
+def _delivered_pending_ids(store, anns):
+    """Ids of annotations already agent-delivered and pending the user:
+    status `answered` with a fulfilling outcome since the last user reply
+    (incremental progress made by reply, awaiting batch closure)."""
+    out = set()
+    for ann in anns:
+        if ann.get("status") != "answered":
+            continue
+        if _fulfilling_since_user(store, ann):
+            out.add(ann["id"])
+    return out
+
+
+def _batch_progress(store, batch_id):
+    """A per-item batch's delivery progress, separating the agent's
+    delivery from the user's resolution: {total, delivered, userResolved,
+    pendingUserConfirmation, awaitingAgent}. `delivered` counts annotations
+    with a fulfilling outcome not superseded by a user follow-up (including
+    ones the user has since resolved); `userResolved` the items the user
+    settled/dismissed, including those withdrawn before delivery.
+    `pendingUserConfirmation` counts the delivered rest,
+    waiting on the user; `awaitingAgent` the remainder."""
+    anns = [
+        a
+        for a in batch_annotations(store, batch_id)
+        if a.get("visibility") == "published"
+        and a.get("confirmation") != "corrected"
+    ]
+    anns = [a for a in anns if not _archived(store, a["id"])]
+    by_id = _outcomes.outcomes_by_annotation(
+        store, [a["id"] for a in anns], current_only=True
+    )
+    delivered = resolved = pending = awaiting = 0
+    for ann in anns:
+        fulfilling = _fulfilling_since_user(store, ann, by_id.get(ann["id"], []))
+        is_delivered = bool(fulfilling) and ann.get("status") in (
+            "answered",
+            "settled",
+            "dismissed",
+        )
+        if is_delivered:
+            delivered += 1
+        if ann["status"] in ("settled", "dismissed"):
+            resolved += int(ann.get("status_by") == "user")
+        elif is_delivered:
+            pending += 1
+        else:
+            awaiting += 1
+    return {
+        "total": len(anns),
+        "delivered": delivered,
+        "userResolved": resolved,
+        "pendingUserConfirmation": pending,
+        "awaitingAgent": awaiting,
+    }
+
+
+def _outcome_row(store, doc_id, version_seq):
+    return store.conn.execute(
+        "SELECT v.version_seq, v.created_at, d.topic_id, d.created_at AS "
+        "doc_created FROM doc_versions v JOIN discussion_docs d "
+        "ON d.doc_id=v.doc_id WHERE v.doc_id=? AND v.version_seq=?",
+        (doc_id, version_seq),
+    ).fetchone()
+
+
+def _check_outcome_target(  # fmt: skip
+    store, batch, batch_topic, since, kind, target, *, fulfilling
+):
+    """A mismatch message for an outcome target. A fulfilling target must be
+    the delivery's own result: a version of the topic published after the
+    batch (a `version` instruction only its own document), or a record of
+    `DELIVERED_KINDS` an agent made or changed after the batch. A
+    non-fulfilling target (an answer naming the version it speaks of) is
+    only checked to exist in the topic."""
+    if target.get("docId"):
+        found = _outcome_row(store, target["docId"], target.get("versionSeq"))
+        if found is None:
+            return (
+                f"no version {target.get('versionSeq')} of {target['docId']} "
+                "for the outcome target"
+            )
+        if found["topic_id"] != batch_topic:
+            return f"{target['docId']} is not a document of topic {batch_topic}"
+        if kind == "revised" and (
+            target["docId"] != batch["doc_id"]
+            or target["versionSeq"] <= batch["version_seq"]
+        ):
+            return "a revision must name a newer version of the annotated document"
+        if fulfilling and found["created_at"] < since:
+            return (
+                f"{target['docId']} v{target['versionSeq']} was published "
+                f"before {batch['batch_id']}"
+            )
+    if target.get("recordId"):
+        if fulfilling:
+            found_kind = _kind(store, target["recordId"])
+            if found_kind not in DELIVERED_KINDS:
+                return (
+                    f"{target['recordId']} is a {found_kind}, not a record "
+                    "an outcome can name as its result"
+                )
+            if not _changed_since(store, target["recordId"], since):
+                return (
+                    f"{target['recordId']} was not made or changed by an "
+                    f"agent after {batch['batch_id']}"
+                )
+        else:
+            _kind(store, target["recordId"])
+    if target.get("planId") and not _plan_exists(store, target["planId"]):
+        return f"no plan {target['planId']} for the outcome target"
+    return None
+
+
+def _validate_batch_outcomes(
+    store,
+    batch,
+    batch_topic,
+    since,
+    kind,
+    doc,
+    version,
+    records,
+    outcomes,
+    default_note,
+    per_item=False,
+):
+    """Normalise a per-item delivery's outcomes: one per annotation the
+    delivery must still cover (published, unsettled, unarchived, and not
+    already delivered incrementally by a reply), each fulfilling its intent
+    or recording `needs_review`. Returns [{annotation_id, kind, note,
+    target, fulfilled, settle, pending_user}] in batch order, plus a
+    `duplicate` entry for an outcome naming an already-delivered item
+    (accepted so a later closure need not re-record its evidence).
+
+    A fulfilling outcome on a workflow-v2 annotation (explicit intent or
+    a per-item batch) is `pending_user`: the delivery marks it `answered`
+    awaiting the user's confirmation and never settles it. Only a legacy
+    annotation `settle`s on delivery. A question's `answered` outcome
+    needs answer text of its own -- an individual outcome note or an
+    existing agent reply: a bulk `--ack`/`--note` (or the derived-kind
+    default) cannot masquerade as its answer."""
+    from expnote.research.annotation_address import resolve_annotation
+
+    anns = batch_annotations(store, batch["batch_id"])
+    _pending = _delivered_pending_ids(store, anns)
+    already = {
+        a["id"]
+        for a in anns
+        if a["id"] in _pending and _outcomes.is_workflow_v2(a, per_item)
+    }
+    required = {}
+    for ann in anns:
+        if (
+            ann["visibility"] != "published"
+            or ann["status"] in ("settled", "dismissed")
+            or ann.get("confirmation") == "corrected"
+            or _archived(store, ann["id"])
+            or ann["id"] in already
+        ):
+            continue
+        required[ann["id"]] = ann
+    if not isinstance(outcomes, (list, tuple)):
+        raise _usage("a delivery's outcomes are a list, one per annotation")
+    by_id = {}
+    for item in outcomes:
+        if not isinstance(item, dict):
+            raise _usage("each outcome is {annotation, kind?, note?, target?}")
+        ref = (
+            item.get("annotation")
+            or item.get("annotation_id")
+            or item.get("id")
+            or item.get("addr")
+            or item.get("address")
+        )
+        if not isinstance(ref, str) or not ref.strip():
+            raise _usage("each outcome names its annotation (id or address)")
+        ann = resolve_annotation(store, ref.strip())
+        if ann["id"] not in required and ann["id"] not in already:
+            raise _batch_error(
+                "OUTCOME_ANNOTATION_MISMATCH",
+                f"{ref} is not an annotation {batch['batch_id']} still "
+                "awaits a delivery outcome for (settled, archived or "
+                "another batch's)",
+            )
+        if ann["id"] in by_id:
+            raise _batch_error(
+                "OUTCOME_DUPLICATE", f"{ann['id']} has two outcomes in one delivery"
+            )
+        by_id[ann["id"]] = item
+    missing = [ann_id for ann_id in required if ann_id not in by_id]
+    if missing:
+        raise ResearchError(
+            "BATCH_OUTCOMES_INCOMPLETE",
+            f"{batch['batch_id']} is delivered per annotation; no outcome "
+            f"was given for {', '.join(missing)}",
+            exit_code=5,
+            remediation="give one outcome per annotation (--outcome <addr>=<kind> "
+            "or --outcomes-file); needs_review records why an item cannot "
+            "be done",
+            details={"missing": missing},
+        )
+    checked = []
+    for ann_id, ann in required.items():
+        item = by_id[ann_id]
+        intent = _outcomes.intent_of(ann)
+        okind = item.get("kind")
+        if okind is None or okind == "":
+            okind = _outcomes.kind_for_intent(intent, kind)
+            if okind is None:
+                raise _batch_error(
+                    "OUTCOME_KIND_MISMATCH",
+                    f"{ann_id} ({intent}) cannot be fulfilled by a {kind} "
+                    "delivery; give its outcome explicitly, or needs_review",
+                )
+        okind = _outcomes.check_kind(okind)
+        fulfilled = okind != "needs_review"
+        workflow_v2 = _outcomes.is_workflow_v2(ann, per_item)
+        if fulfilled and okind not in _outcomes.FULFILLING[intent]:
+            raise _batch_error(
+                "OUTCOME_KIND_MISMATCH",
+                f"{ann_id} asks for a {intent}; a {okind} outcome does not "
+                f"fulfil it ({', '.join(_outcomes.FULFILLING[intent])} "
+                "fulfil it, needs_review records why it cannot be done)",
+                "deliver what the intent asks for, or record needs_review "
+                "with the reason and leave the decision to the user",
+            )
+        target = _outcomes.check_target(item.get("target"))
+        if kind in ("version", "document"):
+            if okind == "revised":
+                if not target:
+                    target = {"docId": doc, "versionSeq": version}
+                elif (target.get("docId"), target.get("versionSeq")) != (doc, version):
+                    raise _batch_error(
+                        "OUTCOME_TARGET_MISMATCH",
+                        f"{ann_id}'s revised outcome names "
+                        f"{target.get('docId')} v{target.get('versionSeq')}, not "
+                        f"the delivered {doc} v{version}",
+                    )
+            elif okind == "researched" and not target:
+                target = {"docId": doc, "versionSeq": version}
+            # `answered`/`linked` get no auto target: the delivered version
+            # is not, by itself, the answer (or a bare link to it).
+        elif kind == "records" and okind == "researched" and not target:
+            target = {"recordId": records[0]}
+        target = _outcomes.check_target(target, okind)
+        individual_note = item.get("note")
+        if (
+            intent == "question"
+            and okind == "answered"
+            and not _filled(individual_note)
+            and not _has_agent_reply(store, ann_id)
+        ):
+            raise _batch_error(
+                "OUTCOME_ANSWER_REQUIRED",
+                f"{ann_id} is a question; an answered outcome needs its "
+                "answer text (an individual --outcome-note, or an existing "
+                "agent reply), not the delivery's bulk note or a derived "
+                "default",
+                "pass --outcome-note <addr>=<the answer>, reply first, or "
+                "record needs_review with the reason",
+            )
+        note_text = individual_note
+        if not _filled(note_text):
+            note_text = default_note
+        if not _filled(note_text):
+            raise _usage(
+                f"the outcome for {ann_id} needs its note",
+                "pass --note, or a note per outcome",
+                code="USAGE_EMPTY_TEXT",
+            )
+        mismatch = _check_outcome_target(
+            store, batch, batch_topic, since, okind, target, fulfilling=fulfilled
+        )
+        if mismatch:
+            raise _batch_error("OUTCOME_TARGET_MISMATCH", mismatch)
+        checked.append(
+            {
+                "annotation_id": ann_id,
+                "kind": okind,
+                "note": str(note_text).strip(),
+                "target": target,
+                "intent": intent,
+                "fulfilled": fulfilled,
+                # Legacy fulfilment settles; workflow-v2 fulfilment is an
+                # agent delivery pending the user's confirmation.
+                "settle": fulfilled and not workflow_v2,
+                "pending_user": fulfilled and workflow_v2,
+            }
+        )
+    for ann in anns:
+        if ann["id"] in already and ann["id"] in by_id:
+            checked.append(
+                {
+                    "annotation_id": ann["id"],
+                    "kind": by_id[ann["id"]].get("kind") or "answered",
+                    "note": "",
+                    "target": {},
+                    "intent": _outcomes.intent_of(ann),
+                    "fulfilled": True,
+                    "settle": False,
+                    "pending_user": True,
+                    "duplicate": True,
+                }
+            )
+    return checked
+
+
 def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
-                  note="", topic=None, ack=False):  # fmt: skip
+                  note="", topic=None, ack=False, outcomes=None):  # fmt: skip
     """The agent delivers what an open instruction asks for, which closes it
     and settles the batch's open annotations (status_by agent, each its own
     basis; archived ones are not changed).
@@ -5029,7 +5725,27 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
     delivery, required with records and with `ack`. A delivery of another
     kind than the instruction asks for is BATCH_DELIVERY_MISMATCH. `topic`,
     when given, is the topic the caller acts in (`respond --topic`): a batch
-    of another topic is BATCH_DELIVERY_MISMATCH."""
+    of another topic is BATCH_DELIVERY_MISMATCH.
+
+    `outcomes` delivers per annotation ({annotation, kind?, note?, target?}
+    per item; the kind defaults to the one the delivery fulfils for the
+    annotation's intent). A batch published with `request.perItem` must be
+    delivered with outcomes covering every annotation it still awaits: a
+    bulk delivery without them is BATCH_PER_ITEM_REQUIRED, so an `ack` can
+    never cover an undelivered question, revision or research item. Each
+    outcome fulfils its intent (`annotation_outcomes.FULFILLING`) or records
+    `needs_review` (the agent cannot do it; the annotation stays open and
+    reappears in `inbox` under `followUps`). A fulfilled workflow-v2
+    annotation (per-item batch or explicit intent) is marked `answered`,
+    pending the user's confirmation -- agent delivery never settles it;
+    `delivered`/`pendingUserConfirmation` in the result name those ids and
+    `batch` carries `progress` (delivered vs user-resolved). An item
+    already delivered incrementally by a reply needs no second outcome:
+    naming it again is accepted without duplicating its evidence, and
+    once every remaining item is so delivered the batch closes with no
+    new outcomes. A legacy batch delivered without outcomes (or with
+    outcomes on legacy annotations) keeps the old behaviour -- fulfilled
+    annotations settle, and it records none without outcomes."""
     actor = _agent_only(by, "delivering a batch")
     records = list(dict.fromkeys(records or ()))
     if ack and (records or doc is not None):
@@ -5112,6 +5828,41 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
             mismatch = f"{doc} v{version} was published before {batch_id}"
         if mismatch:
             raise _batch_error("BATCH_DELIVERY_MISMATCH", mismatch)
+        checked_outcomes = None
+        per_item = _per_item_batch(instruction)
+        if outcomes is not None:
+            fallback = (note or "").strip() or (
+                f"Delivered with {doc} v{version}"
+                if kind in ("version", "document")
+                else "Delivered."
+            )
+            checked_outcomes = _validate_batch_outcomes(
+                store, batch, batch_topic, since, kind, doc, version, records,
+                outcomes, fallback, per_item=per_item,
+            )  # fmt: skip
+        elif per_item:
+            _anns = [
+                a
+                for a in batch_annotations(store, batch_id)
+                if a.get("visibility") == "published"
+                and a.get("status") not in ("settled", "dismissed")
+                and a.get("confirmation") != "corrected"
+            ]
+            _awaiting = {
+                a["id"] for a in _anns if not _archived(store, a["id"])
+            }
+            if _awaiting <= _delivered_pending_ids(store, _anns):
+                # Every remaining item was delivered incrementally by
+                # reply; this delivery only closes the batch.
+                checked_outcomes = []
+            else:
+                raise _batch_error(
+                    "BATCH_PER_ITEM_REQUIRED",
+                    f"{batch_id} is delivered per annotation; a bulk {kind} "
+                    "delivery would cover items it has not fulfilled",
+                    "give one outcome per annotation (--outcome <addr>=<kind>, "
+                    "--outcomes-file), needs_review where an item cannot be done",
+                )
         at = now_iso()
         store.conn.execute(
             "UPDATE batch_instructions SET status='closed', delivered_doc=?, "
@@ -5127,16 +5878,82 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
                 batch_id,
             ),
         )
-        settled = _settle_batch(store, batch_id, "agent")
+        recorded = []
+        settled = []
+        delivered_pending = []
+        needs_review_ids = []
+        if checked_outcomes is not None:
+            for outcome in checked_outcomes:
+                if outcome.get("duplicate"):
+                    delivered_pending.append(outcome["annotation_id"])
+                    continue
+                recorded.append(
+                    _outcomes.record_outcome(
+                        store,
+                        outcome["annotation_id"],
+                        outcome["kind"],
+                        note=outcome["note"],
+                        target=outcome["target"],
+                        actor=actor,
+                    )
+                )
+                if not outcome["fulfilled"]:
+                    needs_review_ids.append(outcome["annotation_id"])
+                    continue
+                ann = store.get("annotations", outcome["annotation_id"])
+                if (
+                    ann["status"] in ("open", "needs_research", "answered")
+                    and ann.get("confirmation") != "corrected"
+                    and not _archived(store, ann["id"])
+                ):
+                    if outcome["pending_user"]:
+                        store.status(
+                            ann["id"],
+                            expected_version=ann["version"],
+                            status="answered",
+                            status_by="agent",
+                        )
+                        delivered_pending.append(ann["id"])
+                    else:
+                        store.status(
+                            ann["id"],
+                            expected_version=ann["version"],
+                            status="settled",
+                            status_by="agent",
+                            basis=ann["id"],
+                        )
+                        settled.append(ann["id"])
+        else:
+            settled = _settle_batch(store, batch_id, "agent")
         _event(
             store,
             batch_id,
             "deliver",
             actor,
             before=instruction,
-            after={**instruction_row(store, batch_id), "settled": settled},
+            after={
+                **instruction_row(store, batch_id),
+                "settled": settled,
+                **(
+                    {
+                        "delivered": delivered_pending,
+                        "pendingUserConfirmation": delivered_pending,
+                        "needsReview": needs_review_ids,
+                    }
+                    if checked_outcomes is not None
+                    else {}
+                ),
+                **({"outcomes": recorded} if recorded else {}),
+            },
         )
-        return {"batch": batch_view(store, batch_id), "settled": settled}
+        result = {"batch": batch_view(store, batch_id), "settled": settled}
+        if checked_outcomes is not None:
+            result["delivered"] = delivered_pending
+            result["pendingUserConfirmation"] = list(delivered_pending)
+            result["needsReview"] = needs_review_ids
+        if recorded:
+            result["outcomes"] = recorded
+        return result
 
 
 REPLY_STATUSES = ("answered", "settled")
@@ -5145,7 +5962,142 @@ REPLY_STATUSES = ("answered", "settled")
 USER_ORIGINS = ("ui", "external_edit", "relayed", "import")
 
 
-def reply_to_annotation(store, ref, *, body, by, status=None):
+def _reply_outcome(store, ann, intent, status, outcome, target, per_item=False):
+    """(kind, target, status) for a reply's recorded outcome. A plain reply
+    records `answered`; a fulfilling reply records the kind that fulfils
+    the intent (`revised`/`researched` name their target). Strict intent
+    checks apply to an explicit intent, an explicit outcome or a per-item
+    batch; a legacy annotation (intent derived from its category) settles
+    as before. A workflow-v2 annotation (explicit intent or per-item) is
+    never settled by the agent: a fulfilling reply maps to `answered`,
+    pending the user's confirmation, whatever --status was asked for."""
+    explicit = (
+        ann.get("intent") in _outcomes.INTENTS or outcome is not None or per_item
+    )
+    workflow_v2 = _outcomes.is_workflow_v2(ann, per_item)
+    if outcome is not None:
+        okind = _outcomes.check_kind(outcome)
+    elif status == "settled" and explicit and intent == "revision":
+        okind = "revised"
+    elif status == "settled" and explicit and intent == "research":
+        okind = "researched"
+    else:
+        okind = "answered"
+    otarget = _outcomes.check_target(target, okind)
+    if okind == "needs_review" and status is not None:
+        raise _batch_error(
+            "OUTCOME_KIND_MISMATCH",
+            "a needs_review outcome leaves the annotation open for the user; "
+            "it carries no answered/settled status",
+            "reply without --status and let the outcome record why",
+        )
+    if okind == "ack" and intent != "comment":
+        raise _batch_error(
+            "OUTCOME_KIND_MISMATCH",
+            f"{ann['id']} asks for a {intent}; confirming it was read "
+            "(ack) cannot fulfil it",
+            "answer it, deliver what it asks for, or record needs_review",
+        )
+    if okind in ("revised", "researched") and status == "answered" and not workflow_v2:
+        raise _batch_error(
+            "OUTCOME_KIND_MISMATCH",
+            f"a {okind} outcome fulfils the annotation; it cannot ride on "
+            "an answered status",
+            "settle the reply, or record answered",
+        )
+    if status == "settled" and okind not in _outcomes.FULFILLING[intent]:
+        if explicit or intent not in ("revision", "research"):
+            raise _batch_error(
+                "OUTCOME_KIND_MISMATCH",
+                f"{ann['id']} asks for a {intent}; a {okind} reply cannot "
+                f"settle it ({', '.join(_outcomes.FULFILLING[intent])} "
+                "fulfil it; needs_review leaves it open)",
+                "deliver what the intent asks for, or answer without settling",
+            )
+    fulfilled = okind in _outcomes.FULFILLING[intent]
+    if otarget.get("docId"):
+        found = _outcome_row(store, otarget["docId"], otarget.get("versionSeq"))
+        if found is None:
+            raise _batch_error(
+                "OUTCOME_TARGET_MISMATCH",
+                f"no version {otarget.get('versionSeq')} of "
+                f"{otarget['docId']} for the outcome target",
+            )
+        ann_topic = ann.get("topic_id")
+        if not ann_topic and ann.get("doc_id"):
+            own = _outcome_row(store, ann["doc_id"], ann.get("version_seq"))
+            ann_topic = own["topic_id"] if own else None
+        if ann_topic and found["topic_id"] != ann_topic:
+            raise _batch_error(
+                "OUTCOME_TARGET_MISMATCH",
+                f"{otarget['docId']} is not a document of topic {ann_topic}",
+            )
+        if okind == "revised":
+            if ann.get("doc_id") and otarget["docId"] != ann["doc_id"]:
+                raise _batch_error(
+                    "OUTCOME_TARGET_MISMATCH",
+                    f"a revised outcome for {ann['id']} must name a new "
+                    f"version of its own document {ann['doc_id']}, not "
+                    f"{otarget['docId']}",
+                    "name the revised version of the annotated document",
+                )
+            if ann.get("version_seq") is not None and (
+                otarget.get("versionSeq") or 0
+            ) <= ann["version_seq"]:
+                raise _batch_error(
+                    "OUTCOME_TARGET_MISMATCH",
+                    f"a revised outcome for {ann['id']} must name a version "
+                    f"newer than v{ann['version_seq']} (the annotated "
+                    f"version), not v{otarget.get('versionSeq')}",
+                    "publish the revision, then name its version",
+                )
+        if okind == "researched" and fulfilled and ann.get("created_at"):
+            if (found["created_at"] or "") < ann["created_at"]:
+                raise _batch_error(
+                    "OUTCOME_TARGET_MISMATCH",
+                    f"{otarget['docId']} v{otarget.get('versionSeq')} was "
+                    f"published before {ann['id']}; it cannot carry its "
+                    "research",
+                    "name the report written for this annotation, or "
+                    "record needs_review",
+                )
+    if otarget.get("recordId"):
+        found_kind = _kind(store, otarget["recordId"])
+        if fulfilled and found_kind not in DELIVERED_KINDS:
+            raise _batch_error(
+                "OUTCOME_TARGET_MISMATCH",
+                f"{otarget['recordId']} is a {found_kind}, not a record "
+                "an outcome can name as its result",
+            )
+        if (
+            okind == "researched"
+            and fulfilled
+            and ann.get("created_at")
+            and not _changed_since(store, otarget["recordId"], ann["created_at"])
+        ):
+            raise _batch_error(
+                "OUTCOME_TARGET_MISMATCH",
+                f"{otarget['recordId']} was not made or changed by an "
+                f"agent after {ann['id']}; it cannot carry its research",
+                "name the record written for this annotation, or record "
+                "needs_review",
+            )
+    if otarget.get("planId") and not _plan_exists(store, otarget["planId"]):
+        raise _batch_error(
+            "OUTCOME_TARGET_MISMATCH",
+            f"no plan {otarget['planId']} for the outcome target",
+        )
+    if okind == "needs_review":
+        status = None
+    elif workflow_v2 and fulfilled:
+        status = "answered"
+    elif okind in ("revised", "researched") and status is None:
+        status = "settled"
+    return okind, otarget, status
+
+
+def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
+                        target=None):  # fmt: skip
     """The agent's reply to a published annotation, by address or legacy id.
 
     The reply is append-only: it never changes the annotation's text. `status`
@@ -5155,7 +6107,26 @@ def reply_to_annotation(store, ref, *, body, by, status=None):
     A `read` batch whose annotations are all settled by replies closes: what
     it asked for (reading them) has been done.
 
-    Returns {annotation, reply, closedBatchIds}."""
+    Every agent reply also records an annotation outcome: `answered` for a
+    plain or answering reply, the fulfilling kind when it fulfils the
+    intent (`outcome` overrides it, with `target` naming a version, record
+    or plan; `needs_review` records why the annotation cannot be done and
+    settles nothing). A fulfilling reply to a revision/research annotation
+    needs the fulfilling outcome with its target -- a `revised` target must
+    be a newer version of the annotated document itself, and a bare
+    `linked` never fulfils a question or research; merely answering or
+    confirming it was read cannot fulfil it (OUTCOME_KIND_MISMATCH).
+
+    On a workflow-v2 annotation (explicit intent or per-item batch) a
+    fulfilling reply is incremental agent progress: it marks the
+    annotation `answered`, pending the user's confirmation, however
+    `--status` was asked, and a later batch delivery closes the batch
+    without re-recording that evidence. Only the user resolves it; their
+    follow-up requeues it. Legacy annotations without an explicit intent
+    settle on a reply as before.
+
+    Returns {annotation, reply, closedBatchIds, outcome,
+    pendingUserConfirmation}."""
     from expnote.research.annotation_address import resolve_annotation
 
     actor = _agent_only(by, "replying to an annotation")
@@ -5173,10 +6144,15 @@ def reply_to_annotation(store, ref, *, body, by, status=None):
         )
     with write(store):
         ann = resolve_annotation(store, ref, published=True)
+        per_item = _ann_per_item(store, ann)
         if status is None and ann.get("ask"):
             # A question the user asked while reading gets its answer: the ask
             # leaves the agent's list until the user replies again.
             status = "answered"
+        intent = _outcomes.intent_of(ann)
+        okind, otarget, status = _reply_outcome(
+            store, ann, intent, status, outcome, target, per_item=per_item
+        )
         if _archived(store, ann["id"]):
             raise ResearchError(
                 "ARCHIVED",
@@ -5203,6 +6179,31 @@ def reply_to_annotation(store, ref, *, body, by, status=None):
             status=status,
             basis=ann["id"] if status == "settled" else None,
         )
+        note = next(
+            (line.strip() for line in body.splitlines() if line.strip()), ""
+        )
+        recorded = None
+        if status == "answered" and okind in _outcomes.FULFILLING[intent]:
+            # Incremental progress already recorded with this evidence:
+            # the reply thread carries the new text, the outcome is not
+            # duplicated (a later batch closure reuses it as-is).
+            for prior in _fulfilling_since_user(store, ann):
+                if (
+                    prior.get("kind") == okind
+                    and prior.get("target") == otarget
+                    and prior.get("note") == note
+                ):
+                    recorded = prior
+                    break
+        if recorded is None:
+            recorded = _outcomes.record_outcome(
+                store,
+                ann["id"],
+                okind,
+                note=note,
+                target=otarget,
+                actor=actor,
+            )
         closed = []
         if status == "settled":
             batch_id = _close_read_batch(store, ann["id"], actor)
@@ -5211,6 +6212,12 @@ def reply_to_annotation(store, ref, *, body, by, status=None):
         return {
             "annotation": store.get("annotations", ann["id"]),
             "reply": reply,
+            "outcome": recorded,
+            "pendingUserConfirmation": bool(
+                status == "answered"
+                and _outcomes.is_workflow_v2(ann, per_item)
+                and okind in _outcomes.FULFILLING[intent]
+            ),
             "closedBatchIds": closed,
         }
 

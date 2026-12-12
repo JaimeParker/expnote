@@ -245,12 +245,18 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
 ANNOTATION_CATEGORIES = ("read", "dispatch", "revise", "note")
 DEFAULT_ANNOTATION_CATEGORY = "read"
+# The reader's chosen intent for an annotation (workflow v2): ordinary
+# feedback, a question for the agent, a revision, or research. Nullable:
+# a row written before v18 (or with no choice made) carries no intent, and
+# `note` is not an intent -- it stays the `category='note'` record-only
+# routing.
+ANNOTATION_INTENTS = ("comment", "question", "revision", "research")
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -709,6 +715,8 @@ TABLES = (
     "glossary_cursors",
     "review_delegation",
     "counters",
+    "annotation_outcomes",
+    "annotation_reads",
 )
 KEYS = dict(
     zip(
@@ -743,6 +751,8 @@ KEYS = dict(
             "reader_id",
             "number",
             "name",
+            "seq",
+            "annotation_id",
         ),
         strict=True,
     )
@@ -776,6 +786,26 @@ def check_annotation_category(category):
             "of the agent: read, dispatch, revise or note",
         )
     return category
+
+
+def check_annotation_intent(intent):
+    """An intent name from `ANNOTATION_INTENTS`; None stays None (no intent
+    chosen -- legacy rows and rows whose reader never picked one). An unknown
+    name is ANNOTATION_INTENT_UNKNOWN. `note` is never an intent: record-only
+    is `category='note'`."""
+    if intent is None:
+        return None
+    if intent not in ANNOTATION_INTENTS:
+        raise ResearchError(
+            "ANNOTATION_INTENT_UNKNOWN",
+            f"intent is one of {', '.join(ANNOTATION_INTENTS)}, not "
+            f"{intent!r}",
+            exit_code=2,
+            remediation="pick the intent that says what the annotation is for: "
+            "comment, question, revision or research (a record-only note is "
+            "category=note, not an intent)",
+        )
+    return intent
 
 
 def annotation_awaiting(ann, replies):
@@ -1267,6 +1297,7 @@ class AnnotationStore:
         _migrate_v14_to_v15(store, record_event=False)
         _migrate_v15_to_v16(store, record_event=False)
         _migrate_v16_to_v17(store, record_event=False)
+        _migrate_v17_to_v18(store, record_event=False)
         return store
 
     @classmethod
@@ -1305,6 +1336,7 @@ class AnnotationStore:
             _migrate_v14_to_v15(store, record_event=False)
             _migrate_v15_to_v16(store, record_event=False)
             _migrate_v16_to_v17(store, record_event=False)
+            _migrate_v17_to_v18(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1454,10 +1486,11 @@ class AnnotationStore:
         columns = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
         if table == "annotations":
             self._fill_annotation_scope(values, columns)
-            for column in ("category", "ask"):
+            for column in ("category", "ask", "intent"):
                 if column not in columns:
-                    # A pre-v16/v17 schema has no category/ask; the step adds
-                    # it with its default, so a stored legacy row needs none.
+                    # A pre-v16/v17/v18 schema has no category/ask/intent; the
+                    # step adds it with its default, so a stored legacy row
+                    # needs none.
                     values.pop(column, None)
         if not set(values) <= columns:
             raise ValueError("unknown columns")
@@ -1989,15 +2022,40 @@ class AnnotationStore:
         self.event("doc", doc_id, "rewrite", current, new)
         return {"versionSeq": new_seq, "sha256": sha256, "created": True}
 
-    def create_batch(self, doc_id, *, expected_version, author_id):
+    def _stored_version(self, doc, version_seq, sha):
+        found = self.conn.execute(
+            "SELECT 1 FROM doc_versions WHERE doc_id=? AND version_seq=? AND sha256=?",
+            (doc["doc_id"], version_seq, sha),
+        ).fetchone()
+        if found is None:
+            raise conflict("no stored version of this text at that number")
+        return {**doc, "current_version_seq": version_seq}
+
+    def next_batch_id(self):
+        # Send-now can retire a batch. Never recycle a retired address.
+        highest = 0
+        if int(self.meta_get("schema_version") or 1) >= 18:
+            row = self.conn.execute(
+                "SELECT next_no FROM counters WHERE name='batch'"
+            ).fetchone()
+            if row:
+                highest = row[0] - 1
+        for (ident,) in self.conn.execute("SELECT batch_id FROM review_batches"):
+            number = ident.removeprefix("BAT-")
+            if number.isdigit():
+                highest = max(highest, int(number))
+        return f"BAT-{highest + 1:04d}"
+
+    def create_batch(self, doc_id, *, expected_version, author_id, version_seq=None):
         doc = self._doc(doc_id, expected_version, allow_historical=True)
         if doc.get("doc_kind") in OVERVIEW_KINDS:
             raise conflict(
                 "review batches are not available for Overview documents"
             )
-        n = self.conn.execute("SELECT COUNT(*) FROM review_batches").fetchone()[0] + 1
+        if version_seq is not None:
+            doc = self._stored_version(doc, version_seq, expected_version)
         row = dict(
-            batch_id=f"BAT-{n:04d}",
+            batch_id=self.next_batch_id(),
             doc_id=doc_id,
             version_seq=doc["current_version_seq"],
             version_sha256=expected_version,
@@ -2044,6 +2102,7 @@ class AnnotationStore:
         round_no=None,
         category=None,
         ask=False,
+        intent=None,
         version_seq=None,
     ):
         """One annotation on `doc_id`'s `expected_version`: a draft in the
@@ -2054,19 +2113,18 @@ class AnnotationStore:
         without it, the latest version of that text is annotated."""
         doc = self._doc(doc_id, expected_version, allow_historical=True)
         if version_seq is not None:
-            found = self.conn.execute(
-                "SELECT 1 FROM doc_versions WHERE doc_id=? AND version_seq=? "
-                "AND sha256=?",
-                (doc_id, version_seq, expected_version),
-            ).fetchone()
-            if found is None:
-                raise conflict("no stored version of this text at that number")
-            doc = {**doc, "current_version_seq": version_seq}
+            doc = self._stored_version(doc, version_seq, expected_version)
         if batch_id:
             batch = self.get("review_batches", batch_id)
-            if (batch["doc_id"], batch["version_sha256"], batch["status"]) != (
+            if (
+                batch["doc_id"],
+                batch["version_sha256"],
+                batch["version_seq"],
+                batch["status"],
+            ) != (
                 doc_id,
                 expected_version,
+                doc["current_version_seq"],
                 "draft",
             ):
                 raise conflict("batch is not a draft on this version")
@@ -2103,6 +2161,7 @@ class AnnotationStore:
             author_model=author_model,
             category=check_annotation_category(category),
             ask=1 if ask and not batch_id else 0,
+            intent=None if category == "note" else check_annotation_intent(intent),
             decision_scope=None,
             decision_number=None,
             created_at=at,
@@ -2435,24 +2494,30 @@ class AnnotationStore:
         self.event("annotation", row["id"], "approve", None, row)
         return row
 
-    def edit_draft(self, ann_id, *, expected_version, body, anchor, category=None):
-        """A draft's body, anchor and (when given) category; a published
-        annotation is immutable, category included."""
+    def edit_draft(
+        self, ann_id, *, expected_version, body, anchor, category=None, intent=None
+    ):
+        """A draft's body, anchor and (when given) category and intent; a
+        published annotation is immutable, category and intent included.
+        Notes clear intent. Otherwise None preserves the existing intent."""
         old = self.get("annotations", ann_id)
         self._check(old, expected_version)
         if old["visibility"] != "draft":
             raise conflict("only drafts can be edited")
+        category = check_annotation_category(
+            category if category is not None else old.get("category")
+        )
+        intent = check_annotation_intent(
+            intent if intent is not None else old.get("intent")
+        )
         self.conn.execute(
-            "UPDATE annotations SET body=?,anchor_json=?,category=?,updated_at=?,"
-            "version=version+1 WHERE id=?",
+            "UPDATE annotations SET body=?,anchor_json=?,category=?,intent=?,"
+            "updated_at=?,version=version+1 WHERE id=?",
             (
                 body,
                 dump(anchor),
-                check_annotation_category(
-                    category
-                    if category is not None
-                    else old.get("category")
-                ),
+                category,
+                None if category == "note" else intent,
                 now_iso(),
                 ann_id,
             ),
@@ -5087,6 +5152,64 @@ def _migrate_v16_to_v17(store, *, record_event=True):
     return True
 
 
+V18_INTENT_COLUMN = (
+    "intent TEXT CHECK(intent IS NULL OR intent IN "
+    "('comment','question','revision','research'))"
+)
+V18_PUBLISHED_IMMUTABLE_SQL = V17_PUBLISHED_IMMUTABLE_SQL.replace(
+    "    category,\n    ask,\n    created_at",
+    "    category,\n    ask,\n    intent,\n    created_at",
+)
+# Per-annotation delivery outcomes (workflow v2 C) and the reader's per-
+# thread read progress (workflow v2 D): `annotation_outcomes.seq` is the
+# stable append order parallel to `annotation_replies.reply_id`;
+# `annotation_reads.reply_seq` is the last reply the reader actually saw.
+V18_TABLES_SQL = """CREATE TABLE IF NOT EXISTS annotation_outcomes(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    annotation_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    note TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    user_rev INTEGER);
+CREATE INDEX IF NOT EXISTS idx_outcomes_ann ON annotation_outcomes(annotation_id, seq);
+CREATE TABLE IF NOT EXISTS annotation_reads(
+    annotation_id TEXT PRIMARY KEY,
+    reply_seq INTEGER NOT NULL);"""
+
+
+def _migrate_v17_to_v18(store, *, record_event=True):
+    """The annotation intent and the outcome/read tables (workflow v2).
+
+    Additive only: `annotations.intent` (nullable; a legacy row reads NULL,
+    no intent is backfilled from its category or the `ask` flag), the two
+    new tables C and D append to/read from, and `intent` joining the
+    published-immutable trigger (a published annotation's intent never
+    changes, like its category and `ask`)."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 18:
+            return False
+        if "intent" not in _columns(conn, "annotations"):
+            conn.execute(f"ALTER TABLE annotations ADD COLUMN {V18_INTENT_COLUMN}")
+        _execute_schema(conn, V18_TABLES_SQL)
+        conn.execute("DROP TRIGGER IF EXISTS annotations_published_immutable")
+        conn.execute(V18_PUBLISHED_IMMUTABLE_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "18")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 17},
+                {"schema_version": 18},
+            )
+    return True
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -5187,4 +5310,5 @@ MIGRATIONS = {
     14: _migrate_v14_to_v15,
     15: _migrate_v15_to_v16,
     16: _migrate_v16_to_v17,
+    17: _migrate_v17_to_v18,
 }

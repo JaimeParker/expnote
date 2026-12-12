@@ -1054,3 +1054,15 @@ dom.setToken('tok123');
   console.log('abandoned/destroyed page mount retry stops passed');
 }
 console.log('ok');
+
+{
+  const root = new Element_('section'), preview = new Element_('div'), field = new Element_('input');
+  preview.setAttribute('class', 'annotation-links-preview');
+  field.value = 'edited title';
+  preview.append(field);
+  root.append(preview);
+  assert.equal(hasUnsentInput(root), true);
+  assert.equal(unsentHolder(root).textarea, field);
+  preview.hidden = true;
+  assert.equal(hasUnsentInput(root), false);
+}

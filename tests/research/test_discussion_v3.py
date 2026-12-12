@@ -1202,21 +1202,10 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 14 and "annotations.sqlite.v2.bak" in notices[0]["message"]
-    assert path.with_name("annotations.sqlite.v2.bak").is_file()
-    assert path.with_name("annotations.sqlite.v3.bak").is_file()
-    assert path.with_name("annotations.sqlite.v4.bak").is_file()
-    assert path.with_name("annotations.sqlite.v5.bak").is_file()
-    assert path.with_name("annotations.sqlite.v6.bak").is_file()
-    assert path.with_name("annotations.sqlite.v7.bak").is_file()
-    assert path.with_name("annotations.sqlite.v8.bak").is_file()
-    assert path.with_name("annotations.sqlite.v9.bak").is_file()
-    assert path.with_name("annotations.sqlite.v10.bak").is_file()
-    assert path.with_name("annotations.sqlite.v11.bak").is_file()
-    assert path.with_name("annotations.sqlite.v12.bak").is_file()
-    assert path.with_name("annotations.sqlite.v13.bak").is_file()
-    assert path.with_name("annotations.sqlite.v14.bak").is_file()
-    assert path.with_name("annotations.sqlite.v15.bak").is_file()
+    assert len(notices) == SCHEMA_VERSION - 2
+    for version, notice in enumerate(notices, start=2):
+        backup = path.with_name(f"annotations.sqlite.v{version}.bak")
+        assert backup.is_file() and backup.name in notice["message"]
     with AnnotationStore.open("mockid") as store:
         assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         doc = store.get("discussion_docs", "DOC-0001")

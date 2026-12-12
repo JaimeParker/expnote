@@ -299,6 +299,12 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
   assert.equal(apiCalls, 2, 'reopen with the original pair hits the memoized payload');
   assert.equal(boxOf().byClass('add').length, 1);
   boxOf().destroy?.();
+  boxOf().remove();
+  ctx.params = new URLSearchParams('diff=1&from=1');
+  await diffView(ctx, {...doc, versionSeq: 3}, parent);
+  assert.equal(boxOf().byTag('select')[0].value, '1', 'compare with the original annotation version');
+  assert.equal(apiCalls, 2, 'v1 to v3 is already cached');
+  boxOf().destroy?.();
   parent.remove();
 }
 

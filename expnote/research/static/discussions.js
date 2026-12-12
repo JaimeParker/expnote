@@ -1,6 +1,7 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
 import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
+import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {fetchJson} from '/research/request.js';
@@ -926,6 +927,7 @@ export async function discussionsPage(ctx) {
         {count:nowCount, tone:nowCount ? 'warn' : undefined, className:'topic-now-panel'},
       );
 
+      const activity = annotationActivityPanel({project: ctx.project, activity: d.annotationActivity});
       const brief = briefPanel(d, {url, docHref: id => documentHref(ctx.project, {doc_id: id}), counts:false, clamp:true});
       const entries = [
         {key:'now', el:asSection(nowPanel, 'now'), count:nowCount, label:locSpan('disc.now.title')},
@@ -933,6 +935,7 @@ export async function discussionsPage(ctx) {
         {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:locSpan('disc.rounds.title')},
         {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:locSpan('disc.docs.title')},
         {key:'raised', el:asSection(raisedPanel, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:locSpan('disc.raised.title')},
+        {key:'activity', el:asSection(activity, 'activity'), label:locSpan('ann.activity.aria')},
         {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, label:locSpan('disc.batches.title')},
         {key:'undecided', el:asSection(undecidedPanel, 'undecided'), count:needsDecisions.length, label:locSpan('disc.undecided.title')},
         {key:'glossary', el:asSection(glossary, 'glossary'), count:Array.isArray(d.glossary) ? d.glossary.filter(x => x.status === 'proposed').length : null, label:locSpan('disc.glossary.title')},

@@ -427,6 +427,7 @@ def test_decision_answer_keep_change_reopen(world):
     options = [
         {"label": "a", "description": "Placeholder option a", "act": "a"},
         {"label": "b", "description": "Placeholder option b", "act": "b"},
+        {"label": "None of the above", "act": "request-options"},
     ]
     assert stored(words) == (["b"], "Which placeholder?", options, "B, plainly.")
     fnd = finding_against(world, rec)
@@ -452,6 +453,58 @@ def test_decision_answer_keep_change_reopen(world):
     assert reopened.json()["data"]["decision"]["status"] == "open"
     assert stored(page_words()[-1])[0] == ["reopen"]
     assert len(page_words()) == 4
+
+
+def test_decision_requests_other_options_with_verbatim_feedback(world):
+    old = decision(world, answer="a", title="Current decision")
+    rec = decision(world, supersedes=[old])
+    path = f"/decisions/{rec}/request-options"
+    shown = shown_decision(world, rec)
+    before = tally()
+    for body in ({"shown": shown}, {"shown": shown, "words": " \n "}):
+        response = world.post(path, body)
+        assert response.status_code == 422, response.text
+    assert tally() == before
+
+    typed = "  Both options miss the constraint.\nPlease include C.  "
+    response = world.post(path, {"shown": shown, "words": typed})
+    assert response.status_code == 200, response.text
+    card = find(world.page(), rec)
+    assert card["status"] == "open"
+    assert card["chosen"] is None
+    assert [(o["label"], o["text"]) for o in card["options"]] == OPTIONS
+    assert card["optionFeedback"] == typed
+    assert find(world.page(), old)["status"] == "decided"
+    listed = run("decisions", "--status", "open")["data"]["decisions"]
+    assert next(d for d in listed if d["id"] == rec)["optionFeedback"] == typed
+
+    data = run("show", rec, "--record")["data"]
+    event = data["history"][-1]
+    assert event["action"] == "request-options"
+    (words,) = [w for w in data["words"] if w["wordsId"] == event["wordsId"]]
+    assert words["selected"] == ["None of the above"]
+    assert words["quote"] == typed
+    assert data["record"]["answers"] == []
+
+    saved = tally()
+    duplicate = world.post(path, {"shown": shown, "words": typed})
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["error"]["code"] == "PAGE_STALE"
+    assert tally() == saved
+
+    # An independently authored option can use the same label. The built-in
+    # act and that option remain distinct in both the request and the audit.
+    with world.store() as s:
+        ms.add_option(
+            s, rec, label="None of the above", text="Try C instead.", by=AGENT
+        )
+    updated = shown_decision(world, rec)
+    retry = world.post(path, {"shown": updated, "words": "Please offer D."})
+    assert retry.status_code == 200, retry.text
+    selected, _, options, _ = stored(page_words()[-1])
+    assert [(o["label"], o["act"]) for o in options if o["label"] in selected] == [
+        ("None of the above (built-in)", "request-options")
+    ]
 
 
 def test_will_supersede_must_be_shown(world):

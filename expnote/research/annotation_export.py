@@ -36,6 +36,18 @@ RESTORE_PARTIAL = {
 }
 
 
+WORKFLOW_TABLES = ("annotation_reads", "annotation_outcomes")
+
+
+def _present_tables(store) -> set[str]:
+    return {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+
+
 def restore_warnings() -> list[dict]:
     """The warning `restore-store` reports with every restore of this JSONL."""
     return [dict(RESTORE_PARTIAL)]
@@ -60,12 +72,7 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
         for b in store.rows("review_batches")
         if b["status"] == "published"
     }
-    present = {
-        r[0]
-        for r in store.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )
-    }
+    present = _present_tables(store)
     for table in TABLES:
         if table not in present:
             continue
@@ -76,8 +83,9 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
                 if table == "review_batches" and row["batch_id"] not in batches:
                     continue
                 if (
-                    table in ("annotation_replies", "reader_cursors")
-                    and row["annotation_id"] not in published
+                    table
+                    in ("annotation_replies", "reader_cursors", *WORKFLOW_TABLES)
+                    and row.get("annotation_id") not in published
                 ):
                     continue
                 if table == "annotation_events":
@@ -141,6 +149,13 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
             "reply": replies,
             "topic": {round_id},
             "cursor": anns,
+            "read": anns,
+            "outcome": {
+                str(r["seq"])
+                for r in records
+                if r["recordType"] == "annotation_outcomes"
+                and r.get("annotation_id") in anns
+            },
         }
         records = [
             r
@@ -159,7 +174,13 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
 
 
 def parse_export(data: bytes) -> dict[str, list[dict]]:
-    records = {table: [] for table in (*TABLES, "round_approvals")}
+    # A v17 backup names neither workflow table (and its annotation rows
+    # carry no `intent`); both start empty here, so it parses unchanged
+    # into a v18 store. A record type this build does not know is still
+    # refused below (KeyError -> EXPORT_INVALID), never silently dropped.
+    records = {
+        table: [] for table in (*TABLES, "round_approvals")
+    }
     try:
         for line in data.decode("utf-8").split("\n"):
             if not line.strip():
@@ -306,6 +327,29 @@ def restore_rows(store, records, *, replace=False, checked=False):
                     "user-origin basis",
                     exit_code=5,
                 )
+    # Workflow rows name an annotation the backup must carry (in a
+    # `replace` their target can only be a restored row; otherwise a row
+    # already in the store counts too). The v18 columns may or may not
+    # declare a foreign key, so the check is made here, before any row is
+    # written, rather than left to whatever the schema happened to say.
+    known_annotations = set(by_id)
+    if not replace:
+        present = _present_tables(store)
+        if "annotations" in present:
+            known_annotations.update(
+                r[0]
+                for r in store.conn.execute("SELECT id FROM annotations")
+            )
+    for table in WORKFLOW_TABLES:
+        for row in records.get(table, []) or []:
+            if row.get("annotation_id") not in known_annotations:
+                raise ResearchError(
+                    "BUNDLE_INVALID",
+                    f"a {table} row names annotation "
+                    f"{row.get('annotation_id')!r}, which the backup does "
+                    "not carry",
+                    exit_code=5,
+                )
     held = methodology_rows(store) if replace else []
     if held:
         raise ResearchError(
@@ -352,20 +396,29 @@ def restore_rows(store, records, *, replace=False, checked=False):
             "SELECT sql FROM sqlite_master WHERE name='annotations_no_delete_published'"
         ).fetchone()[0]
         store.conn.execute("DROP TRIGGER annotations_no_delete_published")
-        present_tables = {
-            r[0]
-            for r in store.conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
+        present_tables = _present_tables(store)
         for table in reversed(TABLES):
             if table in present_tables:
                 store.conn.execute(f"DELETE FROM {table}")
         store.conn.execute(trigger)
         if counter_trigger:
             store.conn.execute(counter_trigger)
+    present = _present_tables(store)
     for table in TABLES:
-        rows = records[table]
+        # A v17 backup (or a records dict built by hand) has no workflow
+        # keys; a missing key is an empty table, never a KeyError. Rows
+        # for a table the target schema does not have are refused by
+        # _insert_row, not silently dropped.
+        rows = records.get(table, []) or []
+        if table not in present and rows:
+            raise ResearchError(
+                "BUNDLE_INVALID",
+                f"the backup carries {table} rows but the target schema "
+                "has no such table",
+                exit_code=5,
+            )
+        if table not in present:
+            continue
         if table == "annotations":
             _restore_annotations(store, rows)
             continue
@@ -422,11 +475,10 @@ def _hold_batches_as_history(store) -> None:
 
 
 def _insert_row(store, table, row) -> None:
-    """One row through `store.insert`; a column the schema lacks is a
-    structured error, not an uncaught SQLite failure."""
+    """Report invalid columns and constraint violations as bundle errors."""
     try:
         store.insert(table, row)
-    except ValueError as error:
+    except (ValueError, sqlite3.IntegrityError) as error:
         raise ResearchError(
             "BUNDLE_INVALID",
             f"a {table} row does not match the schema: {error}",
@@ -505,10 +557,23 @@ def _restore_sequences(store, rows) -> None:
 
 def _upgrade_records(records):
     if not any("folder_rel" in r for r in records.get("discussion_rounds", [])):
+        # The modern path: rows pass through unchanged (a v17 annotation
+        # row simply has no `intent`; a v18 row keeps its own), and every
+        # known table is present in the result, workflow tables included.
         return {
-            **{t: records.get(t, []) for t in TABLES},
+            **{t: records.get(t, []) or [] for t in TABLES},
             "sqlite_sequence": records.get("sqlite_sequence", []),
         }
+    if any(records.get(t) for t in WORKFLOW_TABLES):
+        # A v1 backup predates the workflow tables by many versions; rows
+        # for them in such a backup are not a v1 backup at all, and are
+        # refused rather than dropped by the legacy upgrade below.
+        raise ResearchError(
+            "BUNDLE_INVALID",
+            "a pre-v2 backup cannot carry annotation_reads or "
+            "annotation_outcomes rows",
+            exit_code=5,
+        )
     from pathlib import Path
 
     from expnote.research.annotation_store import (
@@ -560,7 +625,12 @@ def _upgrade_records(records):
         }
         return {
             **{
-                t: (legacy.rows(t) if t in legacy_tables else []) for t in TABLES
+                t: (
+                    legacy.rows(t)
+                    if t in TABLES and t in legacy_tables
+                    else []
+                )
+                for t in TABLES
             },
             "sqlite_sequence": records.get("sqlite_sequence", []),
         }

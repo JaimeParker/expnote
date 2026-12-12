@@ -680,6 +680,10 @@ def _annotated_html_and_payload(
     with _preview_store(view.project_id) as store:
         doc = load_document(view, kind, ident, store=store)
         payload = doc.annotation_payload(store, version=version)
+        if kind == "plan":
+            from expnote.research.annotation_links import sources_for
+
+            payload["annotationSources"] = sources_for(store, "planId", ident)
         text = doc.shown_text(store, version)
         scope = scope_for_doc(payload["docId"]) if payload["docId"] else None
         html = render_discussion(

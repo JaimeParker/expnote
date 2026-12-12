@@ -1,3 +1,4 @@
+import { annotationSourceLinks } from "/research/annotation-activity.js";
 import { bind, formatUiText, has, parts, t as tt } from "/research/i18n-research.js";
 import { discussionsPage } from "/research/discussions.js";
 import { mapPage } from "/research/methodology-map.js";
@@ -832,6 +833,7 @@ export class PlanDocPage extends OverviewDocPage {
           h("span", { class: "muted", title: info.path }, tt("core.common.checksum", { sha: short(info.sha256) })),
           info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
         ),
+        annotationSourceLinks(P, env.annotation?.annotationSources),
         bundle ? lifecycleRail(this.ctx, env, bundle) : null,
         h("div", { class: "actions", "data-slot": "page-actions" }, planCloseAction(this.ctx, info)),
       ),

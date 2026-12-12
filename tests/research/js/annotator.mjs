@@ -54,7 +54,19 @@ const {discussionsPage}=await import('/research/discussions.js');
 const docs=['summary','report','note'].map((doc_kind,i)=>({seq:i+1,doc_kind,doc_id:`doc-${i}`,title:`Document ${i}`,current_version_seq:2,provenance:{author_model:'Model',dispatcher:'main'}}));
 const round={title:'Review',status:'open',docs,annotations:[{id:'ANN-0001',kind:'agent_question',status:'open',doc_id:'doc-1',version_seq:1,body:'Full question?',anchor:{exact:'Quote'}}],approvals:[{approved_by:'user',created_at:'today',summary:'Approved'}],linked_decisions:[['methodology',1]]};
 const ctx={project:'test',arg:'round',kind:'round',params:new URLSearchParams(),api:async()=>({data:round})};
+round.batches = [{batchId:'BAT-1',state:'open',annotations:[]}];
+round.annotationActivity = {unread:[],awaiting:[],review:[],researched:[]};
 const view=(await discussionsPage(ctx)).node;
+assert.equal(view.byClass('annotation-activity-panel').length, 1);
+const activitySection = view.byClass('sec-main')[0].byClass('annotation-activity-panel')[0];
+assert.equal(activitySection.getAttribute('id'), 'sec-activity');
+const items = view.byClass('sec-index-item');
+const batchIndex = items.findIndex(el => el.getAttribute('data-section') === 'batches');
+assert.equal(items[batchIndex-1].getAttribute('data-section'), 'activity');
+let jumped = false;
+activitySection.scrollIntoView = () => { jumped = true; };
+items[batchIndex-1].dispatch('click');
+assert.ok(jumped, 'the topic index jumps to annotation activity');
 // The topic page lists every document by seq; agent questions and round approvals are
 // no longer shown (spec 15 A10).
 const listed=view.byClass('discuss-docs-table')[0];
@@ -65,8 +77,9 @@ assert.doesNotMatch(toHtml(view),/\[object (?:Object|HTMLElement)\]/);
 const listing=(await discussionsPage({...ctx,kind:'list',api:async()=>({data:{rounds:[{round_id:'round',title:'Review',status:'open',doc_count:3,draft_count:1,latest_summary_version:2,open_annotation_count:1,unanswered_agent_questions:1}]}})})).node;
 assert.equal(listing.byTag('table').length,1);
 assert.doesNotMatch(toHtml(listing),/\[object (?:Object|HTMLElement)\]/);
-const documentView=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[]}})})).node;
+const documentView=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],annotationActivity:round.annotationActivity,round_id:'round',versionSeq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[]}})})).node;
 assert.equal(documentView.byClass('discussion-annotation-index').length,0);
+assert.equal(documentView.byClass('annotation-activity-panel').length,0);
 const indexed=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:1,current_version_seq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[{annotation_id:'ANN-0001',section:['Answer']}]}})})).node;
 assert.equal(indexed.byClass('discussion-annotation-index').length,1);
 assert.equal(indexed.byClass('discussion-archived').length,1);
@@ -361,9 +374,9 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const checksOf = d => d.byTag('input').filter(i => i.getAttribute('type') === 'checkbox');
   const posted = {};
   const expectedSummary = {
-    en: '1 annotation to send · 1 note for yourself',
-    zh: '1 条批注将发送 · 1 条仅自己记录的笔记',
-    mixed: '1 条批注将发送 · 1 条仅自己记录的笔记',
+    en: '1 annotation to send · 1 note to archive',
+    zh: '1 条批注将发送 · 1 条笔记待归档',
+    mixed: '1 条批注将发送 · 1 条笔记待归档',
   };
   for (const lang of ['en', 'zh', 'mixed']) {
     setLang(lang);
@@ -409,7 +422,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   setLang('en');
   assert.equal(live.parent, document.body, 'dialog not closed by language switch');
   assert.match(live.textContent, /Publish these annotations/);
-  assert.match(live.textContent, /2 annotations to send · 1 note for yourself/);
+  assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);
   assert.match(submitBtn(live).textContent, /Publish 3 annotations/);
   assert.equal(checksOf(live)[0].checked, true, 'rewrite checked survives switch to en');
@@ -454,7 +467,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(composer.hidden, false, 'composer stays open');
   assert.equal(cInput.value, 'keep this draft text');
   assert.equal(cCategory.value, 'note', 'category survives language switch');
-  assert.deepEqual(cCategory.byTag('option').map(o => o.textContent), ['Annotation', 'Note for myself']);
+  assert.deepEqual(cCategory.byTag('option').map(o => o.textContent), ['Annotation', 'Note (record only)']);
   assert.match(composer.textContent, /Add an annotation draft/);
   assert.equal(cInput.getAttribute('placeholder'), 'Enter the annotation…');
   setLang('mixed');
@@ -462,7 +475,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(cCategory.value, 'note');
   composer.byTag('button').find(b => b.textContent === '保存草稿').dispatch('click');
   await settle2(); await settle2();
-  assert.deepEqual(cWrites, [['annotations/ANN-9100', {body:'keep this draft text', anchor:{exact:'composer body'}, expectedSha256:'x', expectedVersion:2, category:'note'}, 'PATCH']]);
+  assert.deepEqual(cWrites, [['annotations/ANN-9100', {body:'keep this draft text', anchor:{exact:'composer body'}, expectedSha256:'x', expectedVersion:2, category:'note', intent:null}, 'PATCH']]);
   console.log('category summary localization, byte-identical publish payloads, live composer/dialog switching passed');
 }
 
@@ -610,7 +623,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const draftSel = catCards[0].byClass('annotation-category-select')[0];
   assert.ok(draftSel, 'draft category select');
   assert.deepEqual(draftSel.byTag('option').map(o => o.getAttribute('value')), ['read', 'note']);
-  assert.deepEqual(draftSel.byTag('option').map(o => o.textContent), ['Annotation', 'Note for myself']);
+  assert.deepEqual(draftSel.byTag('option').map(o => o.textContent), ['Annotation', 'Note (record only)']);
   assert.equal(draftSel.value, 'read', 'stored dispatch shows as Annotation');
   assert.equal(catCards[1].byClass('annotation-category-select')[0].value, 'read');
   assert.equal(draftSel.getAttribute('aria-label'), 'Annotation category');
@@ -623,13 +636,15 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   catComposerSel.value = 'note';
   catComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
   await settleC(); await settleC();
-  assert.deepEqual(catWrites, [['docs/DOC-C/drafts', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note'}, 'POST']]);
+  // The intent rides with the category: plain feedback by default, and
+  // none at all for a note (a note is record-only).
+  assert.deepEqual(catWrites, [['docs/DOC-C/drafts', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note', intent:null}, 'POST']]);
   catWrites.length = 0;
   // Changing a draft card's select PATCHes only expectedVersion + category.
   draftSel.value = 'note';
   draftSel.dispatch('change');
   await settleC(); await settleC();
-  assert.deepEqual(catWrites, [['annotations/ANN-C1', {expectedVersion:5, category:'note'}, 'PATCH']]);
+  assert.deepEqual(catWrites, [['annotations/ANN-C1', {expectedVersion:5, category:'note', intent:null}, 'PATCH']]);
   // No style attributes anywhere in the new UI.
   walk(catPanel, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
   walk(catComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
@@ -738,7 +753,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   askBtnEl.dispatch('click');
   askBtnEl.dispatch('click'); // a second click while the first is in flight
   await settleA(); await settleA();
-  assert.deepEqual(askWrites, [['docs/DOC-ASK/asks', {expectedSha256:'sha-ask', versionSeq:4, anchor:null, body:'What does this proof assume?'}, 'POST']], 'Ask now posts {expectedSha256, versionSeq, anchor, body}');
+  assert.deepEqual(askWrites, [['docs/DOC-ASK/asks', {expectedSha256:'sha-ask', versionSeq:4, anchor:null, body:'What does this proof assume?', intent:'question'}, 'POST']], 'Ask now posts {expectedSha256, versionSeq, anchor, body, intent}');
   assert.deepEqual(toasts, ['Asked — the agent can see it now; ask it in the terminal to answer']);
   // Editing an existing draft hides Ask now (draft-only).
   askCards[3].byTag('button').find(b => b.textContent === 'Edit').dispatch('click');
@@ -758,7 +773,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   nbComposer.byTag('textarea')[0].value = 'nb question';
   nbAsk.dispatch('click');
   await settleA(); await settleA();
-  assert.deepEqual(nbWrites, [['docs/DOC-NB/asks', {expectedSha256:'sha-nb', anchor:null, body:'nb question'}, 'POST']]);
+  assert.deepEqual(nbWrites, [['docs/DOC-NB/asks', {expectedSha256:'sha-nb', anchor:null, body:'nb question', intent:'question'}, 'POST']]);
   assert.ok(!('versionSeq' in nbWrites[0][1]), 'Ask now omits versionSeq when the page data has none');
   // A non-numeric versionSeq is omitted too (the typeof guard).
   const strWrites = [];
@@ -772,7 +787,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   strComposer.byTag('textarea')[0].value = 'str question';
   strAsk.dispatch('click');
   await settleA(); await settleA();
-  assert.deepEqual(strWrites, [['docs/DOC-STR/asks', {expectedSha256:'sha-str', anchor:null, body:'str question'}, 'POST']]);
+  assert.deepEqual(strWrites, [['docs/DOC-STR/asks', {expectedSha256:'sha-str', anchor:null, body:'str question', intent:'question'}, 'POST']]);
   assert.ok(!('versionSeq' in strWrites[0][1]), 'Ask now omits a non-numeric versionSeq');
   // Read-only: no Ask now.
   const roRoot = el('article', el('p', new Text_('ro body')));

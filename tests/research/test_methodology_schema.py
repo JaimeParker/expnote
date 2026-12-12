@@ -653,9 +653,7 @@ def test_open_migrates_and_keeps_the_v12_backup():
         "STORE_MIGRATED",
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
+        *(["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 14)),
     ]
     backup = path.with_name("annotations.sqlite.v12.bak")
     assert f"backup written to {backup}" in notices[0]["message"]
@@ -756,9 +754,7 @@ def test_concurrent_opens_migrate_once(monkeypatch):
         "STORE_MIGRATED",
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
+        *(["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 14)),
     ]
     with closing(sqlite3.connect(path)) as conn:
         assert (
@@ -1640,9 +1636,7 @@ def test_backfill_reads_only_regular_files(tmp_path):
         "STORE_MIGRATION_INCOMPLETE",
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
+        *(["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 14)),
     ]
     # A regular file is still read.
     assert st._regular_file_bytes(revisions / f"{sha(TEXTS[2])}.md") == TEXTS[2]
@@ -1662,8 +1656,8 @@ def test_repaired_revision_file_gets_its_text_on_open():
     codes = [n["code"] for n in st.drain_migration_notices()]
     assert codes == [
         "STORE_MIGRATED", "STORE_MIGRATION_INCOMPLETE",
-        "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
-        "STORE_MIGRATED", "STORE_MIGRATED",
+        "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY",
+        *(["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 14)),
     ]
     # Still missing: later opens stay silent.
     with AnnotationStore.open("mockid"):
@@ -1802,9 +1796,7 @@ def test_notice_says_the_backup_was_kept_when_it_existed():
         "STORE_MIGRATED",
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
+        *(["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 14)),
     ]
     assert f"backup kept at {backup}" in notices[0]["message"]
     assert "written" not in notices[0]["message"]
@@ -2121,7 +2113,7 @@ def test_v15_to_v16_adds_categories_and_the_reserved_rows(tmp_path, monkeypatch)
         before_triggers = _batch_triggers(before)
         assert len(before_triggers) == 2
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "17"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         columns = {r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")}
         assert "category" in columns
         # Existing rows read the default.
@@ -2181,7 +2173,7 @@ def test_v15_to_v16_adds_categories_and_the_reserved_rows(tmp_path, monkeypatch)
         assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert path.with_name("annotations.sqlite.v15.bak").exists()
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED", "STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 15)
     assert "schema 15" in notices[0]["message"]
 
 
@@ -2222,7 +2214,7 @@ def test_a_unique_ordinal_index_keeps_every_reserved_row(tmp_path, monkeypatch):
         )
         conn.commit()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "17"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         reserved = [
             dict(r)
             for r in store.conn.execute(
@@ -2290,7 +2282,7 @@ def test_a_trigger_name_with_a_quote_survives_the_rebuild(tmp_path, monkeypatch)
         )
         conn.commit()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "17"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert store.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
             ('batch_actions_odd"name',),
@@ -2395,7 +2387,7 @@ def test_v16_to_v17_adds_asks_and_the_publish_request(tmp_path, monkeypatch):
             tuple(r) for r in before.execute("SELECT id, body FROM annotations")
         ]
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "17"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         assert "ask" in {
             r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")
         }
@@ -2442,7 +2434,7 @@ def test_v16_to_v17_adds_asks_and_the_publish_request(tmp_path, monkeypatch):
         assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert path.with_name("annotations.sqlite.v16.bak").exists()
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 16)
     assert "schema 16" in notices[0]["message"]
 
 
@@ -2502,7 +2494,7 @@ def test_the_v17_step_keeps_a_user_option_keyed_request(tmp_path, monkeypatch):
     from expnote.research import methodology_store as ms
 
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "17"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         rows = {
             r["action_key"]: dict(r)
             for r in store.conn.execute("SELECT * FROM batch_actions")

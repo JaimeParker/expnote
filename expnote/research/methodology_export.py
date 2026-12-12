@@ -134,8 +134,15 @@ RESTORE_ORDER = (
 META_OF_OPEN = ("schema_version", INSTRUCTIONS_SINCE)
 LOCAL_META = frozenset(("schema_version", "export_sha256"))
 LOCAL_META_PREFIXES = ("promote_sha256:",)
-# Sort keys of the topics' annotations files.
-NOTES_TABLES = ("annotations", "annotation_replies", "review_batches")
+# Sort keys of the topics' annotations files. The workflow tables ride
+# with the annotation they name, between its replies and its batch.
+WORKFLOW_TABLES = annotation_export.WORKFLOW_TABLES
+NOTES_TABLES = (
+    "annotations",
+    "annotation_replies",
+    *WORKFLOW_TABLES,
+    "review_batches",
+)
 
 RULING_SETS = ms.RULING_SETS
 RULING_SET_TITLES = {
@@ -422,6 +429,8 @@ def _annotations_files(store) -> dict[str, bytes]:
             if kind == "annotations" and row.get("topic_id") == topic:
                 picked.append(row)
             elif kind == "annotation_replies" and row.get("annotation_id") in anns:
+                picked.append(row)
+            elif kind in WORKFLOW_TABLES and row.get("annotation_id") in anns:
                 picked.append(row)
             elif kind == "review_batches" and row.get("doc_id") in docs:
                 picked.append(row)
@@ -1569,10 +1578,16 @@ def _schema():
 
 
 def _record_tables():
-    """Tables carried by records.jsonl, apart from meta."""
+    """Tables carried by records.jsonl, apart from meta.
+
+    The workflow tables are never carried here: they ride in the archive
+    (`archive/archive.jsonl`, through `annotation_export`) with the
+    annotation they name, so a
+    bundle carries each such row exactly once.
+    """
     return tuple(
         table for table in _schema()
-        if table not in ("meta", "link_rules")
+        if table not in ("meta", "link_rules", *WORKFLOW_TABLES)
         and (table not in TABLES or table in LEGACY_EXTRA)
     )
 

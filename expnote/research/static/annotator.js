@@ -1,4 +1,4 @@
-import { h, chip, emptyState, mdBlock } from '/research/ui.js';
+import { h, chip, emptyState, mdBlock, store } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
 import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
 
@@ -32,6 +32,21 @@ export const ANNOTATION_CATEGORIES = ['read', 'dispatch', 'revise', 'note'];
 // (`dispatch`/`revise` from an older publish, or none at all) is sent to the
 // agent, so it reads as the plain annotation `read`.
 export const DRAFT_CATEGORIES = ['read', 'note'];
+// The reader's intent for an annotation (workflow v2): plain feedback, a
+// question for the agent, a revision, or research. Record-only is not an
+// intent: it is the `note` category. A row written before intents existed
+// (or one whose reader never chose) carries none and reads as null.
+export const ANNOTATION_INTENTS = ['comment', 'question', 'revision', 'research'];
+export function intentOf(input) {
+  const v = typeof input === 'string' ? input : (input?.intent ?? input?.value);
+  return ANNOTATION_INTENTS.includes(v) ? v : null;
+}
+// What a create/update write sends as `intent`: a note has none, anything
+// else defaults to plain feedback (the design's default intent).
+export function intentForWrite(input, category) {
+  if (category === 'note') return null;
+  return intentOf(input) ?? 'comment';
+}
 export function categoryOf(input) {
   const v = typeof input === 'string' ? input : (input?.category ?? input?.value);
   return ANNOTATION_CATEGORIES.includes(v) ? v : 'read';
@@ -54,8 +69,13 @@ function categoryTone(c) {
   const cat = categoryOf(c);
   return cat === 'dispatch' ? 'warn' : cat === 'revise' ? 'accent' : cat === 'note' ? 'muted' : 'info';
 }
-function setSelectValue(sel, value) {
-  const v = draftCategoryOf(value);
+function intentTone(intent) {
+  return intent === 'question' ? 'warn' : intent === 'revision' ? 'accent' : intent === 'research' ? 'info' : 'muted';
+}
+// One select over a fixed vocabulary: the value is normalized on the way in
+// and on the way out, and the option labels follow the language live.
+function setSelectValue(sel, value, normalize = draftCategoryOf) {
+  const v = normalize(value);
   if (sel) sel.value = v;
   for (const opt of sel?.byTag?.('option') || []) {
     const on = opt.getAttribute?.('value') === v;
@@ -64,21 +84,27 @@ function setSelectValue(sel, value) {
   }
   return v;
 }
-function selectValue(sel) {
-  if (sel?.value && DRAFT_CATEGORIES.includes(sel.value)) return sel.value;
+function selectValue(sel, allowed = DRAFT_CATEGORIES, normalize = draftCategoryOf) {
+  if (sel?.value && allowed.includes(sel.value)) return sel.value;
   const opt = (sel?.byTag?.('option') || []).find(o => o.getAttribute?.('selected') !== null || o.selected);
-  return draftCategoryOf(opt?.getAttribute?.('value'));
+  return normalize(opt?.getAttribute?.('value'));
 }
-function categorySelect(current, onchange) {
+function choiceSelect(className, labelPrefix, ariaKey, options, current, normalize, onchange) {
   let sel = null;
-  sel = h('select', {class:'annotation-category-select', onchange: onchange ? e => onchange(e, sel) : null}, DRAFT_CATEGORIES.map(c => {
-    const opt = h('option', {value:c}, enumLabel('ann.draftCategory', c));
-    bind(opt, 'text', () => enumLabel('ann.draftCategory', c));
+  sel = h('select', {class:className, onchange: onchange ? e => onchange(e, sel) : null}, options.map(v => {
+    const opt = h('option', {value:v}, enumLabel(labelPrefix, v));
+    bind(opt, 'text', () => enumLabel(labelPrefix, v));
     return opt;
   }));
-  bind(sel, 'aria-label', () => t('ann.category.aria'));
-  setSelectValue(sel, current);
+  bind(sel, 'aria-label', () => t(ariaKey));
+  setSelectValue(sel, current, normalize);
   return sel;
+}
+function categorySelect(current, onchange) {
+  return choiceSelect('annotation-category-select', 'ann.draftCategory', 'ann.category.aria', DRAFT_CATEGORIES, current, draftCategoryOf, onchange);
+}
+function intentSelect(current, onchange) {
+  return choiceSelect('annotation-intent-select', 'ann.intent', 'ann.intent.aria', ANNOTATION_INTENTS, current, v => intentOf(v) ?? 'comment', onchange);
 }
 // Stock batch actions (methodology_data/batch_actions.json): the visible label is
 // localized only when all four stock fields match; a customized action stays verbatim.
@@ -107,6 +133,11 @@ function setHidden(el, hide) {
   el.hidden = Boolean(hide);
   if (hide) el.setAttribute('hidden', '');
   else el.removeAttribute('hidden');
+}
+// A presence attribute: `''` when on, absent when off (never "null").
+function setFlag(el, name, on) {
+  if (!el) return;
+  if (on) el.setAttribute(name, ''); else el.removeAttribute(name);
 }
 
 // Optional trailing `adapter` (see resolveAnnotatorAdapter): `hrefFor(ref)`
@@ -403,47 +434,139 @@ function normalizePublishCounts(input) {
 // dialog's own language with the server's words under it; Esc closes the
 // dialog and takes it out of the page. `countsInput` is {send, notes}
 // (see publishCounts); the older {category: n} object still works.
-export function publishDialog(countsInput, onPublish, onCancel) {
-  const counts = normalizePublishCounts(countsInput);
-  const total = counts.send + counts.notes;
-  // Nothing is sent when only notes are published: the request form would
-  // have nowhere to go, so it is replaced by a line saying so (and the
-  // posted request stays empty).
-  const notesOnly = total > 0 && counts.send === 0;
-  const dialog = h('dialog', {class:'panel batch-publish-dialog'});
+//
+// Review mode (workflow v2 B): `drafts` is given, and the dialog lists the
+// batch's drafts one by one — a tick each, the quoted passage, the body
+// (editable), the intent, and the notes set apart. Only the ticked drafts
+// are published; what stays unticked waits in its draft batch. `onPublish`
+// then also gets `selection: [{id, expectedVersion, body, intent,
+// category}]` for the ticked ones only (notes included), with the edits
+// made here, and `counts` counting that selection. Edits of unticked
+// drafts are never written; the dialog says so before publishing them.
+// Dialog edits are only in this dialog: Cancel writes nothing at all.
+export function publishDialog(countsInput, onPublish, onCancel, drafts=null, context={}) {
+  const review = Array.isArray(drafts);
+  // Review mode keeps the batch's drafts as rows the user ticks, edits and
+  // routes; nothing here writes until onPublish runs (Cancel writes nothing).
+  const rows = review ? drafts.map(d => ({
+    ann: d,
+    checked: categoryOf(d) !== 'note',
+    body: String(d?.body ?? ''),
+    intent: intentOf(d) ?? 'comment',
+    // Untouched, a row keeps what it stores: an older `dispatch`/`revise`
+    // draft stays that, and a row written before intents existed keeps no
+    // intent (nothing is inferred for it).
+    category: categoryOf(d),
+    intentTouched: false,
+    categoryTouched: false,
+  })) : [];
+  const fixedCounts = review ? {send: 0, notes: 0} : normalizePublishCounts(countsInput);
+  const liveCounts = () => {
+    if (!review) return fixedCounts;
+    let send = 0, notes = 0;
+    for (const r of rows) { if (!r.checked) continue; if (r.category === 'note') notes += 1; else send += 1; }
+    return {send, notes};
+  };
+  const totalOf = () => { const c = liveCounts(); return c.send + c.notes; };
+  const notesOnly = () => totalOf() > 0 && liveCounts().send === 0;
+  const dialog = h('dialog', {class:`panel batch-publish-dialog${review ? ' is-review' : ''}`});
   bind(dialog, 'aria-label', () => t('ann.publish.dialogAria'));
   const error = h('p', {class:'annotation-error', role:'alert'});
+  // The unticked-edits warning has its own class (not `annotation-error`),
+  // so the page's one error line keeps its meaning and its selector.
+  const warn = h('p', {class:'batch-publish-unselected-edits', role:'alert'});
   let busy = false;
   let lastError = null; // {refusal:error}
+  let lastWarn = null; // {key, params}
   const renderError = () => {
     error.textContent = '';
     if (!lastError) return;
-    if (lastError.key) error.textContent = t(lastError.key);
+    if (lastError.key) error.textContent = t(lastError.key, lastError.params);
     else { const {lead, detail} = publishRefusal(lastError.refusal); error.append(lead, h('br'), h('span', {class:'small muted'}, detail)); }
   };
+  const renderWarn = () => {
+    warn.textContent = '';
+    if (lastWarn) warn.textContent = t(lastWarn.key, lastWarn.params);
+  };
+  // The request goes to the agent only when something is sent: publishing
+  // notes alone asks nothing, so the request stays empty.
+  const requestOf = () => notesOnly()
+    ? {rewrite:false, research:false, note:''}
+    : {rewrite:Boolean(rewriteCheck.checked), research:Boolean(researchCheck.checked), note:String(noteInput.value || '').trim()};
+  // The selection: the ticked rows only, notes included, each at the
+  // version the page read and with the edits made here. An explicit empty
+  // selection is refused by the server; it never falls back to everything.
+  // A row the dialog did not touch keeps exactly what it stores: an older
+  // `dispatch`/`revise` draft stays that, and a row written before intents
+  // existed keeps no intent.
+  const selectionOf = () => rows.filter(r => r.checked).map(r => ({
+    id: r.ann.id,
+    expectedVersion: r.ann.version,
+    body: r.body,
+    intent: r.category === 'note' ? null : (r.intentTouched ? r.intent : intentOf(r.ann)),
+    category: r.categoryTouched ? r.category : categoryOf(r.ann),
+  }));
+  const editedUnselected = () => rows.filter(r => !r.checked && (
+    r.body !== String(r.ann?.body ?? '')
+    || (r.intentTouched && r.intent !== (intentOf(r.ann) ?? 'comment'))
+    || (r.categoryTouched && r.category !== categoryOf(r.ann))));
+  // An unticked row is not published, so its edits would be lost: say so
+  // as soon as it happens (and keep saying it), rather than at submit.
+  const syncWarn = () => {
+    const stale = review ? editedUnselected() : [];
+    lastWarn = stale.length ? {key:'ann.publish.unselectedEdits', params:{count: stale.length}} : null;
+    renderWarn();
+  };
+  // A ticked row with no text cannot be published (the server refuses it);
+  // the dialog says which row instead of posting.
+  const blankSelected = () => rows.filter(r => r.checked && !r.body.trim());
+  const refresh = () => {
+    const n = totalOf();
+    if (busy || !n) submit.setAttribute('disabled', ''); else submit.removeAttribute('disabled');
+    if (busy) submit.setAttribute('aria-busy', 'true'); else submit.removeAttribute('aria-busy');
+    // The wording follows the selection, not only the language: the bound
+    // readers below re-run on a language switch, this runs on every tick.
+    const c = liveCounts();
+    const next = {summary: `${t('ann.publish.sendLine', {count: c.send})} · ${t('ann.publish.notesLine', {count: c.notes})}`, submit: t('ann.publish.submit', {count: n})};
+    if (summaryLine.textContent !== next.summary) summaryLine.textContent = next.summary;
+    if (submit.textContent !== next.submit) submit.textContent = next.submit;
+  };
   const submit = bindText(h('button', {type:'button', class:'btn primary small', onclick: async () => {
-    if (busy || !total) return;
+    if (busy || !totalOf()) return;
     lastError = null; renderError();
+    if (review) {
+      syncWarn();
+      const blank = blankSelected();
+      if (blank.length) {
+        lastError = {key:'ann.publish.bodyEmpty', params:{id: blank[0].ann.label || blank[0].ann.id}};
+        renderError();
+        return;
+      }
+    }
     busy = true; refresh();
     try {
-      await onPublish?.({request: notesOnly ? {rewrite:false, research:false, note:''} : {rewrite:Boolean(rewriteCheck.checked), research:Boolean(researchCheck.checked), note:String(noteInput.value || '').trim()}, counts:{...counts}});
+      await onPublish?.({
+        request: requestOf(),
+        counts: {...liveCounts()},
+        ...(review ? {selection: selectionOf()} : {}),
+      });
     } catch (e) {
       lastError = {refusal:e}; renderError();
     } finally {
       busy = false; refresh();
     }
-  }}, ''), () => t('ann.publish.submit', {count: total}));
-  const refresh = () => {
-    if (busy || !total) submit.setAttribute('disabled', ''); else submit.removeAttribute('disabled');
-    if (busy) submit.setAttribute('aria-busy', 'true'); else submit.removeAttribute('aria-busy');
-  };
+  }}, ''), () => t('ann.publish.submit', {count: totalOf()}));
   const heading = bindText(h('h2', null), 'ann.publish.summaryHeading');
+  const versionLine = review && Number.isFinite(context?.versionSeq)
+    ? h('p', {class:'muted small batch-publish-version-line'}, `v${context.versionSeq}`)
+    : null;
   const summaryLine = h('p', {class:'muted small batch-publish-summary-line'});
-  bind(summaryLine, 'text', () => `${t('ann.publish.sendLine', {count: counts.send})} · ${t('ann.publish.notesLine', {count: counts.notes})}`);
+  bind(summaryLine, 'text', () => { const c = liveCounts(); return `${t('ann.publish.sendLine', {count: c.send})} · ${t('ann.publish.notesLine', {count: c.notes})}`; });
   const cancelBtn = bindText(h('button', {type:'button', class:'btn small', onclick: () => onCancel?.()}), 'ann.publish.cancel');
   const ackHint = bindText(h('p', {class:'muted small batch-publish-ack-hint'}), 'ann.publish.ackHint');
   const refreshHint = () => {
-    setHidden(ackHint, Boolean(rewriteCheck.checked || researchCheck.checked || String(noteInput.value || '').trim()));
+    const hasSpecificRequest = rows.some(r => r.checked && r.category !== 'note' && r.intent !== 'comment');
+    setHidden(ackHint, Boolean(hasSpecificRequest || rewriteCheck.checked || researchCheck.checked || String(noteInput.value || '').trim()));
   };
   const rewriteCheck = h('input', {type:'checkbox', class:'batch-publish-request-check', onchange: refreshHint});
   const researchCheck = h('input', {type:'checkbox', class:'batch-publish-request-check', onchange: refreshHint});
@@ -465,17 +588,116 @@ export function publishDialog(countsInput, onPublish, onCancel) {
     ackHint,
   );
   const notesOnlyLine = bindText(h('p', {class:'muted small batch-publish-notes-only'}), 'ann.publish.notesOnly');
-  const empty = total ? null : bindText(h('p', {class:'muted'}), 'ann.publish.noDrafts');
+  const emptyLine = bindText(h('p', {class:'muted batch-publish-empty'}), review ? 'ann.publish.selectionEmpty' : 'ann.publish.noDrafts');
+  // The form slot holds exactly one of the three: something sent -> the
+  // request form; only notes -> the line saying nothing is sent; nothing
+  // to publish -> the line saying so. An unused form is not in the page at
+  // all (no stray controls, and the tab order stays what it was).
+  const bodySlot = h('div', {class:'batch-publish-body-slot'});
+  let shownBody = null;
+  const syncBody = () => {
+    const n = totalOf();
+    const next = !n ? emptyLine : notesOnly() ? notesOnlyLine : requestForm;
+    if (next === shownBody) return;
+    if (shownBody) bodySlot.removeChild(shownBody);
+    bodySlot.append(next);
+    shownBody = next;
+  };
+  // Review mode: the batch's drafts one by one, the notes set apart. A row
+  // keeps its draft's stored values until the user changes one.
+  let reviewTree = null;
+  if (review) {
+    const sendList = h('ul', {class:'batch-publish-items'});
+    const noteList = h('ul', {class:'batch-publish-items'});
+    const noteSection = h('section', {class:'batch-publish-notes'},
+      bindText(h('h3', null), 'ann.publish.notesHeading'),
+      bindText(h('p', {class:'muted small batch-publish-notes-hint'}, null), 'ann.publish.notesHint'),
+      noteList,
+    );
+    const sendSection = h('section', {class:'batch-publish-sends'},
+      bindText(h('h3', null), 'ann.publish.sendsHeading'),
+      sendList,
+    );
+    const sync = () => {
+      for (const r of rows) {
+        // An unticked row stays visible and editable -- it is simply not
+        // published, and can be ticked again. Nothing is hidden but the
+        // intent of a note (a note carries none).
+        setFlag(r.el, 'data-selected', r.checked);
+        setHidden(r.intentEl, r.category === 'note');
+        r.el.setAttribute('data-category', r.category);
+        setFlag(r.el, 'data-note', r.category === 'note');
+      }
+      setHidden(sendSection, !sendList.children.length);
+      setHidden(noteSection, !noteList.children.length);
+      refresh();
+      syncBody();
+      refreshHint();
+      syncWarn();
+    };
+    for (const r of rows) {
+      const name = r.ann.label || r.ann.id;
+      const check = h('input', {type:'checkbox', class:'batch-publish-select', onchange: e => {
+        r.checked = Boolean(e.target.checked);
+        sync();
+      }});
+      if (r.checked) check.setAttribute('checked', '');
+      bind(check, 'aria-label', () => t('ann.publish.selectAria', {id: name}));
+      const body = h('textarea', {class:'batch-publish-item-body', oninput: e => {
+        r.body = String(e.target.value ?? '');
+        syncWarn();
+      }});
+      body.value = r.body;
+      bind(body, 'aria-label', () => t('ann.publish.bodyAria', {id: name}));
+      r.intentEl = intentSelect(r.intent, (e, sel) => {
+        r.intent = selectValue(sel, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment');
+        r.intentTouched = true;
+        refreshHint();
+        syncWarn();
+      });
+      const category = categorySelect(r.category, (e, sel) => {
+        r.category = draftCategoryOf(selectValue(sel));
+        r.categoryTouched = true;
+        // A note is record-only: it carries no intent. Turning one back
+        // into a sendable annotation restores plain feedback.
+        if (r.category === 'note') { r.intent = 'comment'; r.intentTouched = true; }
+        const destination = r.category === 'note' ? noteList : sendList;
+        destination.append(r.el);
+        sel.focus?.({preventScroll:true});
+        setSelectValue(r.intentEl, r.intent, v => intentOf(v) ?? 'comment');
+        sync();
+      });
+      const quote = r.ann?.anchor?.exact
+        ? h('blockquote', {class:'annotation-quote-preview batch-publish-item-quote'}, String(r.ann.anchor.exact))
+        : null;
+      const section = sectionLabelOf(r.ann);
+      r.el = h('li', {class:'batch-publish-item', 'data-ann-id': r.ann.id, 'data-category': r.category, 'data-note': r.category === 'note' ? '' : null, 'data-selected': r.checked ? '' : null},        h('div', {class:'batch-publish-item-head'},
+          h('label', {class:'batch-publish-item-check'}, check, h('span', {class:'num batch-publish-item-id'}, name)),
+          section ? h('span', {class:'muted small batch-publish-item-section'}, section) : null,
+        ),
+        quote,
+        body,
+        h('div', {class:'batch-publish-item-routing'}, category, r.intentEl),
+      );
+      (r.category === 'note' ? noteList : sendList).append(r.el);
+    }
+    reviewTree = h('div', {class:'batch-publish-review'}, sendSection, noteSection);
+    sync();
+  }
   // Live language switch: bound texts relabel themselves and the checkbox
   // states / note text are untouched; only a shown refusal (whose lead is
   // in the dialog's language) needs a re-render.
-  const unsubscribe = onLangChange(() => renderError());
+  const unsubscribe = onLangChange(() => { renderError(); renderWarn(); });
   refresh();
   refreshHint();
+  syncBody();
   dialog.append(
     heading,
+    versionLine,
     summaryLine,
-    total ? (notesOnly ? notesOnlyLine : requestForm) : empty,
+    reviewTree,
+    bodySlot,
+    warn,
     error,
     h('div', {class:'actions'},
       submit,
@@ -484,6 +706,12 @@ export function publishDialog(countsInput, onPublish, onCancel) {
   );
   dialog.addEventListener('close', () => { unsubscribe(); dialog.remove(); onCancel?.(); });
   return dialog;
+}
+// The section a draft was made under, as one line of text ('' when unknown).
+function sectionLabelOf(ann) {
+  const path = ann?.anchor?.sectionPath;
+  if (!Array.isArray(path) || !path.length) return '';
+  return path.map(String).filter(Boolean).join(' › ');
 }
 
 // What a published batch asks of the agent, as the page says it.
@@ -499,7 +727,7 @@ export function batchState(batch) {
       const parts=[];
       if(batch.request.rewrite)parts.push(t('ann.publish.rewrite'));
       if(batch.request.research)parts.push(t('ann.publish.research'));
-      const handed=t('ann.batchState.open',{action:parts.length?parts.join(' + '):t('ann.batchState.readAcknowledge')});
+      const handed=t('ann.batchState.open',{action:parts.length?parts.join(' + '):t(batch.request.perItem ? 'ann.batchState.perItem' : 'ann.batchState.readAcknowledge')});
       const note=String(batch.request.note||'').trim();
       return note?`${handed} · ${t('ann.batchState.requestNote',{note})}`:handed;
     }
@@ -529,6 +757,7 @@ export function batchList(batches, project, adapter=null) {
     return h('li',{'data-batch':batch.batchId,'data-state':batch.state},
       h('span',{class:'num'},batch.batchId),' ',
       stateEl,
+      batch.progress ? bindText(h('p', {class:'small num annotation-progress'}), 'ann.batchState.progress', batch.progress) : null,
       batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
     );
   }));
@@ -602,6 +831,51 @@ function findById(root, id) {
   return null;
 }
 
+// ---- workflow v2 A: folding and sending an existing draft ------------------
+// The expanded threads of this document, remembered per project/document/
+// version/ANN. A refresh (or a reply arriving) must never open or close a
+// thread by itself: only the user does, and the user's choice survives the
+// swap that rebuilds the panel.
+const FOLD_STORE_KEY = 'annotationFoldState';
+function foldStateKey(data, ann) {
+  return [data?.project_id || '', data?.doc_id || '', data?.versionSeq ?? '', ann?.id || ''].join('|');
+}
+function readFoldState() {
+  const saved = store.get(FOLD_STORE_KEY, {});
+  return saved && typeof saved === 'object' ? saved : {};
+}
+function rememberedFold(key) {
+  const value = readFoldState()[key];
+  return value === true || value === false ? value : null;
+}
+function rememberFold(key, open) {
+  const saved = {...readFoldState(), [key]: Boolean(open)};
+  // Keep the store small: only the most recent entries are ever needed.
+  const keys = Object.keys(saved);
+  if (keys.length > 400) for (const old of keys.slice(0, keys.length - 400)) delete saved[old];
+  store.set(FOLD_STORE_KEY, saved);
+}
+// A published annotation's thread is folded unless something asks for it
+// open: the user expanded it, or it is an agent question still waiting for
+// the user's answer. History stays folded.
+function defaultFoldOpen(ann) {
+  return ann.kind === 'agent_question' && ann.status === 'open';
+}
+// The first line of the annotation, for the folded row.
+function foldPreview(ann) {
+  const text = String(ann?.body ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+}
+// A thread a reader can send at once: a draft of the active batch, not a
+// note (a note is record-only until it is explicitly recategorised).
+function canSendDraftNow(data, ann) {
+  return Boolean(data?.activeDraftBatch?.batch_id)
+    && ann?.visibility === 'draft'
+    && ann?.batch_id === data.activeDraftBatch.batch_id
+    && draftCategoryOf(ann) !== 'note'
+    && !['revision', 'research'].includes(intentOf(ann));
+}
+
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null, adapter=null) {
   const A = resolveAnnotatorAdapter(data, adapter);
   const writeForAnn = (ann, action) => A.writeFor(ann, action) || write;
@@ -662,6 +936,21 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // A category only exists where batches do: the Overview path without
   // batches publishes open annotations as `read` and would discard it.
   const composerCategory=A.supportsBatches ? categorySelect('read') : null;
+  // The intent rides with the category: where there are no batches (the
+  // Overview path) neither is stored, so neither is offered.
+  const composerIntent=A.supportsBatches ? intentSelect('comment') : null;
+  // "仅记录": the note is not handed to the agent, and whoever can read the
+  // document's annotations -- agent included -- can still read it. Saying so
+  // here, next to the choice, is the whole point of the option.
+  const noteHint=bindText(h('p',{class:'muted small annotation-note-hint'}),'ann.note.hint');
+  const syncComposerRouting=()=>{
+    const isNote=Boolean(composerCategory) && selectValue(composerCategory)==='note';
+    setHidden(noteHint, !isNote);
+    // A note is record-only: it carries no intent, so the select goes with it.
+    setHidden(composerIntent, isNote);
+  };
+  composerCategory?.addEventListener?.('change',syncComposerRouting);
+  syncComposerRouting();
   bind(input,'aria-label',()=>t('ann.composer.inputAria')); bind(input,'placeholder',()=>t('ann.composer.placeholder'));
   async function act(fn, okMsg=null) {
     try {
@@ -724,8 +1013,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   const save=()=>act(async()=>{
     if(!input.value.trim()) return;
     const category=A.supportsBatches ? selectValue(composerCategory) : undefined;
-    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version,...(A.supportsBatches ? {category} : {})},'PATCH');
-    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...(A.supportsBatches ? {category} : {}),...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
+    const intent=A.supportsBatches ? intentForWrite(selectValue(composerIntent, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment'), category) : undefined;
+    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version,...(A.supportsBatches ? {category, intent} : {})},'PATCH');
+    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...(A.supportsBatches ? {category, intent} : {}),...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
     close();
     // Toast now that the write has landed: the reload may be held by an
     // unrelated unsent reply, and the toast must not wait for the swap.
@@ -737,40 +1027,50 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // existing draft stays draft-only, so it hides while editing. Reloading
   // after the post lands the new published card in the panel.
   const canAsk=!readonly && A.capabilities.annotate !== false && Boolean(A.askPath);
+  // "仅记录" is record-only: nothing is sent to the agent, so Ask now is
+  // not offered while the note is chosen (changing the choice back brings
+  // it back). The editor and the server both refuse to send a note.
+  const askBlocked=()=>!canAsk || Boolean(editing) || selectValue(composerCategory)==='note'
+    || ['revision', 'research'].includes(intentOf(composerIntent));
+  const syncAsk=()=>setHidden(askBtn, askBlocked());
+  composerIntent?.addEventListener?.('change',syncAsk);
+  composerCategory?.addEventListener?.('change',syncAsk);
   // One question per click: a second click while the first post is in
   // flight would publish the same question twice.
   let asking=false;
   const askNow=()=>asking ? undefined : act(async()=>{
-    if(!input.value.trim() || editing) return;
+    if(!input.value.trim() || askBlocked()) return;
     asking=true; askBtn.setAttribute('disabled','');
     try {
-      await (A.askWrite || write)(A.askPath,{expectedSha256:data.sha256,...(typeof data.versionSeq==='number' ? {versionSeq:data.versionSeq} : {}),anchor,body:input.value},'POST');
+      await (A.askWrite || write)(A.askPath,{expectedSha256:data.sha256,...(typeof data.versionSeq==='number' ? {versionSeq:data.versionSeq} : {}),anchor,body:input.value,intent:'question'},'POST');
       close();
       onToast?.(t('ann.ask.sentToast'));
       await reload();
     } finally { asking=false; askBtn.removeAttribute('disabled'); }
   });
   const askBtn=bindText(h('button',{type:'button',class:'btn small annotation-ask-now',onclick:askNow}),'ann.composer.askNow');
-  setHidden(askBtn,!canAsk);
+  syncAsk();
   input.addEventListener('keydown',e=>composerKey(e,save,close));
-  composer.append(bindText(h('h3',null),'ann.composer.heading'),quotePreview,input,composerCategory,bindText(h('p',{class:'muted small'}),'ann.composer.hint'),h('div',{class:'actions'},askBtn,bindText(h('button',{type:'button',class:'btn primary small',onclick:save}),'ann.composer.saveDraft'),bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),error);
+  composer.append(bindText(h('h3',null),'ann.composer.heading'),quotePreview,input,composerCategory,composerIntent,noteHint,bindText(h('p',{class:'muted small'}),'ann.composer.hint'),h('div',{class:'actions'},askBtn,bindText(h('button',{type:'button',class:'btn primary small',onclick:save}),'ann.composer.saveDraft'),bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),error);
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
   const targetAnchor = ann => ann?.resolvedAnchor || ann?.anchor;
-  function open(a,ann=null) {
+  function open(a,ann=null,{asDraft=false}={}) {
     // Measure the trigger before hiding it: the composer anchors next to it.
     const fRect=floating.hidden?null:floating.getBoundingClientRect();
-    anchor=a; editing=ann; error.textContent='';
+    anchor=a; editing=asDraft ? null : ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
     input.value=ann?.body || '';
     setSelectValue(composerCategory, ann);
-    setHidden(askBtn, !canAsk || Boolean(ann));
+    setSelectValue(composerIntent, ann, v => intentOf(v) ?? 'comment');
+    syncComposerRouting();
     const range=resolveAnn(ann?.resolvedAnchor||a);
     const rRect=range?.getBoundingClientRect?.();
     const rect=(fRect&&fRect.width&&fRect.height)?fRect:(rRect&&rRect.width&&rRect.height)?rRect:{left:24,top:80,bottom:80};
     setHidden(floating,true);
     setHidden(composer,false);
+    syncAsk();
     const width=composer.offsetWidth||360, height=composer.offsetHeight||220;
     composer.style.left=`${Math.max(8,Math.min(innerWidth-width-8,rect.left||24))}px`;
     const below=(rect.bottom??rect.top??80)+8;
@@ -871,6 +1171,75 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // stored category says nothing, so their cards carry no category chip.
   const requestBatchIds = new Set((data.batches || []).filter(b => b?.request).map(b => b.batchId));
   const activeDrafts = data.activeDraftBatch ? drafts.filter(a => a.batch_id === data.activeDraftBatch.batch_id) : [];
+  // "转为提问并发送" (workflow v2 A): an existing draft becomes a published
+  // ask in one atomic write, through the same prefix as its edits. It
+  // keeps its number, anchor and (optionally edited) body, leaves its draft
+  // batch, and the batch version moves -- so the conversion is checked
+  // against the document version, the draft and the batch the page read,
+  // and a retried submit can never deliver twice. A note is never sent
+  // this way (it has no send button until it is explicitly recategorised).
+  const canSendNow = ann => canSendDraftNow(data, ann);
+  // C/D's `annotation-activity.js` is loaded once, lazily, and only for a
+  // published methodology card: it mounts the cockpit lights on the card
+  // itself (outside the folded thread body). A tree without the module
+  // (an older static export) simply shows no lights; nothing else changes.
+  // The module is the only thing that knows when the card stops being
+  // current, so a failed import is swallowed and a mount error must not
+  // take the card down.
+  let activityModule = null;
+  let activityLoading = null;
+  const loadActivity = () => {
+    if (activityModule) return Promise.resolve(activityModule);
+    if (!activityLoading) {
+      activityLoading = import('/research/annotation-activity.js')
+        .then(mod => { activityModule = mod; return mod; })
+        .catch(() => null);
+    }
+    return activityLoading;
+  };
+  const mountActivity = (ann, card, onMounted) => {
+    if (!A.supportsBatches || readonly) return;
+    loadActivity().then(mod => {
+      if (!mod?.mountAnnotationActivity) return;
+      try {
+        mod.mountAnnotationActivity({
+          ann,
+          card,
+          data,
+          adapter: A,
+          signal: abort.signal,
+          write: (path, body, method = 'POST') => writeForAnn(ann, 'activity')(path, body, method),
+          reload,
+          onToast,
+        });
+      } catch { /* a broken light panel must not take the card down */ }
+      try { onMounted?.(); } catch { /* headless */ }
+    });
+  };
+  const sendNowButton = ann => {
+    // One conversion per click: a second click while the first is in
+    // flight would ask the server to convert an already published ask.
+    let sending = false;
+    const btn = bindText(h('button', {type:'button', class:'btn small annotation-send-now'}, ''), 'ann.card.sendNow');
+    btn.addEventListener('click', () => {
+      if (sending) return;
+      sending = true; btn.setAttribute('disabled', '');
+      act(async () => {
+        try {
+          await writeForAnn(ann, 'send-now')(A.annPath(ann, 'send-now'), {
+            expectedVersion: ann.version,
+            expectedBatchVersion: data.activeDraftBatch.version,
+            expectedSha256: ann.version_sha256 ?? data.sha256,
+            body: ann.body,
+            intent: 'question',
+          }, 'POST');
+          onToast?.(t('ann.card.sendNowToast'));
+          await reload();
+        } finally { sending = false; btn.removeAttribute('disabled'); }
+      });
+    });
+    return btn;
+  };
   // Archived annotations (an adopted project's old ones) are history: shown in place,
   // read-only, and not counted as open.
   const isOpen = a => !a.archived && !['settled','dismissed'].includes(a.status);
@@ -890,12 +1259,14 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
             class:'btn primary small',
             onclick: () => {
               const shut=()=>{dialog.close?.();dialog.remove();};
+              // Review mode: the batch's drafts one by one. The published
+              // count is what was ticked, not the batch size.
               const dialog=publishDialog(publishCounts(activeDrafts), async choice => {
                 await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version, ...choice});
                 shut();
-                onToast?.(t('ann.queue.publishedToast',{count:activeDrafts.length}));
+                onToast?.(t('ann.queue.publishedToast',{count:(choice.counts?.send||0)+(choice.counts?.notes||0)}));
                 await reload();
-              }, shut);
+              }, shut, activeDrafts, {versionSeq:data.activeDraftBatch.versionSeq ?? data.versionSeq});
               document.body.append(dialog);
               dialog.showModal?.();
             },
@@ -985,10 +1356,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
       ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
         : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null,
+      // The reader's intent, when one was chosen (an older row has none).
+      intentOf(ann) && categoryOf(ann) !== 'note' ? boundChip('ann.intent', intentOf(ann), intentTone(intentOf(ann))) : null,
       ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null,
     );
     card.append(head);
-    if (ann.body) card.append(mdBlock(ann.bodyHtml, ann.body));
+    const foldQuestion = A.supportsBatches && ann.ask && !ann.archived && ann.visibility === 'published';
+    if (ann.body && !foldQuestion) card.append(mdBlock(ann.bodyHtml, ann.body));
 
     if (ann.kind === 'edit_suggestion' && (ann.edit || ann.edit_json)) {
       const edit = ann.edit || (typeof ann.edit_json === 'string' ? JSON.parse(ann.edit_json) : ann.edit_json);
@@ -1024,15 +1398,33 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       }
     }
     if (!readonly && !ann.archived && ann.visibility === 'draft') {
-      actions.append(
-        ...(A.supportsBatches ? [categorySelect(ann, (e, sel) => {
-          const category = draftCategoryOf(selectValue(sel));
+      // A note is record-only and carries no intent, so the intent select
+      // is not offered for one; changing the category keeps the two in step.
+      let intentSel = null;
+      const syncIntentVisibility = category => { if (intentSel) setHidden(intentSel, category === 'note'); };
+      const categorySel = A.supportsBatches ? categorySelect(ann, (e, sel) => {
+        const category = draftCategoryOf(selectValue(sel));
+        syncIntentVisibility(category);
+        return act(async () => {
+          await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, category, intent: intentForWrite(ann, category)}, 'PATCH');
+          await reload();
+        }, t('ann.category.updatedToast', {category: enumLabel('ann.draftCategory', category)}));
+      }) : null;
+      if (A.supportsBatches) {
+        intentSel = intentSelect(ann, (e, sel) => {
+          const intent = selectValue(sel, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment');
           return act(async () => {
-            await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, category}, 'PATCH');
+            await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, intent}, 'PATCH');
             await reload();
-          }, t('ann.category.updatedToast', {category: enumLabel('ann.draftCategory', category)}));
-        })] : []),
+          }, t('ann.intent.updatedToast', {intent: enumLabel('ann.intent', intent)}));
+        });
+        syncIntentVisibility(draftCategoryOf(ann));
+      }
+      actions.append(
+        ...(categorySel ? [categorySel] : []),
+        ...(intentSel ? [intentSel] : []),
         bindText(h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}),'ann.card.edit'),
+        ...(A.supportsBatches && canSendNow(ann) ? [sendNowButton(ann)] : []),
         bindText(h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
           await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
           await reload();
@@ -1048,14 +1440,23 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
     const replyProject = data.project_id || globalThis.location?.hash.split('/')[2] || '';
     const replyDocs = data.topic_docs || [data];
-    const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, replyProject, replyDocs, null, adapter));
+    const renderReply = r => h('li', {'data-reply-id':r.reply_id ?? null}, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, replyProject, replyDocs, null, adapter));
 
-    if (ann.visibility === 'published' && ann.archived) {
+    const recordOnly = A.supportsBatches && categoryOf(ann) === 'note';
+    if (ann.visibility === 'published' && (ann.archived || recordOnly)) {
+      if (recordOnly && !readonly && targetAnchor(ann) && A.capabilities.annotate !== false) {
+        actions.append(bindText(h('button', {
+          type:'button', class:'btn small',
+          onclick: () => open(targetAnchor(ann), ann, {asDraft:true}),
+        }), 'ann.note.quoteDraft'));
+      }
       card.append(actions, locateNote);
       const replies = ann.replies || [];
       if (replies.length) {
         card.append(h('ul', {class:'annotation-replies'}, replies.map(renderReply)));
       }
+      // An archived thread is history: it waits for nobody, so it has no
+      // fold row, no follow-up box and no lights.
     } else if (ann.visibility === 'published') {
       const statusSel = h('select', {
         class:'annotation-status-select',
@@ -1101,17 +1502,91 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       bind(decideBtn,'text',()=>t('ann.decide.button'));
 
       if (A.supportsDecide) actions.append(statusSel, decideBtn); else actions.append(statusSel);
+
+      const replies = ann.replies || [];
+      const unread = Number.isFinite(ann.unreadCount) ? Math.max(0, Math.floor(ann.unreadCount)) : 0;
+      // The thread is one fold (workflow v2 A): the folded row shows the
+      // ANN, the question's first line, the reply count, the unread mark
+      // and the status; expanding shows the conversation in time order and
+      // the follow-up box. Only the user opens or closes it: the state is
+      // remembered per project/document/version/ANN, so neither a refresh
+      // nor a reply arriving moves it. The fold only hides; the nodes stay
+      // in the card, so a typed reply and the focus survive a reload.
+      const foldKey = foldStateKey(data, ann);
+      const remembered = rememberedFold(foldKey);
+      const startOpen = remembered === null ? defaultFoldOpen(ann) : remembered;
+      const fold = h('details', {
+        class:'annotation-thread',
+        'data-unread': unread ? String(unread) : null,
+        open: startOpen ? true : null,
+      });
+      const setOpen = open => {
+        try { fold.open = open; } catch { /* headless */ }
+        if (open) fold.setAttribute?.('open', ''); else fold.removeAttribute?.('open');
+      };
+      setOpen(startOpen);
+      const unreadChip = locChip('ann.thread.unread', {count: unread}, 'warn');
+      const replyCount = h('span', {class:'muted small num annotation-thread-count'});
+      bind(replyCount, 'text', () => t('ann.thread.replies', {count: replies.length}));
+      fold.append(
+        h('summary', {class:'annotation-thread-summary'},
+          h('span', {class:'num annotation-thread-id'}, A.labelFor(ann)),
+          h('span', {class:'annotation-thread-preview'}, foldPreview(ann)),
+          replyCount,
+          unread ? unreadChip : null,
+          ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
+        ),
+      );
+      const threadBody = h('div', {class:'annotation-thread-body'});
+      if (foldQuestion && ann.body) {
+        addClassToken(card, 'annotation-ask-thread');
+        threadBody.append(mdBlock(ann.bodyHtml, ann.body));
+      }
+      fold.append(threadBody);
+      // Reading progress belongs to the reader, not to the fold: an
+      // expanded thread is content the reader opened, so the card says so
+      // (D's module decides what to do with it). Nothing here writes,
+      // marks read, scrolls or replaces a node.
+      const emitThreadOpen = () => {
+        const detail = {ann, card, data, adapter: A};
+        try {
+          // A real browser takes the DOM event; the test shim only has
+          // `dispatch(type, event)`, which carries the same detail.
+          if (typeof card.dispatchEvent === 'function') card.dispatchEvent(new CustomEvent('annotation-thread-open', {bubbles: true, detail}));
+          else card.dispatch?.('annotation-thread-open', {bubbles: true, detail});
+        } catch { /* headless */ }
+      };
+      let announcedOpen = false;
+      const announceIfOpen = () => {
+        if (fold.open !== true || announcedOpen) return;
+        announcedOpen = true;
+        emitThreadOpen();
+      };
+      fold.addEventListener('toggle', () => {
+        rememberFold(foldKey, fold.open === true);
+        // Re-opening announces again; the first announcement of an
+        // already-expanded thread waits for the module to be listening.
+        if (fold.open !== true) { announcedOpen = false; return; }
+        announceIfOpen();
+      });
+      // C/D's cockpit lights (unread replies, waiting for the agent, ...)
+      // mount on the card, OUTSIDE the folded body, so they stay visible
+      // whether the thread is folded or not. The module is loaded lazily
+      // and its absence is not an error: an older static tree simply has
+      // no lights. A thread that is already expanded is announced once
+      // the module is listening.
+      mountActivity(ann, card, announceIfOpen);
+
       card.append(actions, locateNote);
       if (ann.ask && ann.awaiting === 'agent') {
         card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
       }
 
-      const replies = ann.replies || [];
       if (replies.length) {
         if (replies.length > 2) {
           const earlier = replies.slice(0, -2);
           const recent = replies.slice(-2);
-          card.append(
+          threadBody.append(
             h('details', {class:'annotation-replies-earlier'},
               bindText(h('summary', {class:'muted small'}),'ann.reply.earlier',{count:earlier.length}),
               h('ul', {class:'annotation-replies'}, earlier.map(renderReply)),
@@ -1119,7 +1594,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
             h('ul', {class:'annotation-replies'}, recent.map(renderReply)),
           );
         } else {
-          card.append(h('ul', {class:'annotation-replies'}, replies.map(renderReply)));
+          threadBody.append(h('ul', {class:'annotation-replies'}, replies.map(renderReply)));
         }
       }
 
@@ -1152,7 +1627,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           }),
         }, ''),'ann.reply.button'),
       ));
-      card.append(replyFold);
+      threadBody.append(replyFold);
+      if (A.supportsBatches) card.append(fold);
+      else card.append(...Array.from(threadBody.childNodes));
     } else {
       card.append(actions, locateNote);
     }

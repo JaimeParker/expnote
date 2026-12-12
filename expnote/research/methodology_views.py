@@ -608,7 +608,7 @@ def _ask_section(anchor):
     return str(path[-1]) if isinstance(path, list) and path else None
 
 
-def ask_payload(row, replies, *, full=False):
+def ask_payload(row, replies, *, full=False, store=None):
     """One ask: an annotation the user published at once with a question.
 
     The slim shape is what `inbox` (and `methodology doc show --annotations`)
@@ -637,16 +637,33 @@ def ask_payload(row, replies, *, full=False):
             for r in replies
         ],
     }
+    from expnote.research import annotation_outcomes
+
+    outcomes = (
+        annotation_outcomes.outcomes_by_annotation(store, [row.get("id")])[
+            row.get("id")
+        ]
+        if store is not None
+        else []
+    )
+    explicit = row.get("intent") in annotation_outcomes.INTENTS
     if full:
         out.update(
             {
                 "id": row.get("id"),
                 "status": row.get("status"),
                 "category": row.get("category") or "read",
+                "intent": annotation_outcomes.intent_of(row),
+                "outcomes": outcomes,
                 "anchor": anchor,
                 "replies": replies,
             }
         )
+    elif explicit or outcomes:
+        # The slim shape stays as it was for a plain ask; an intent or a
+        # recorded outcome is new information an agent must see.
+        out["intent"] = annotation_outcomes.intent_of(row)
+        out["outcomes"] = outcomes
     return out
 
 
@@ -728,7 +745,7 @@ def _replies_of(store, ann_id):
     ]
 
 
-def _annotation_payload(store, context, row, doc, text_for):
+def _annotation_payload(store, context, row, doc, text_for, outcomes):
     """One annotation as a clean, parsed payload: the stored anchor JSON is
     parsed and its location resolved in the text of the version it cites,
     so a reader never has to parse `anchor_json` (or any JSON string) by
@@ -780,6 +797,7 @@ def _annotation_payload(store, context, row, doc, text_for):
         else None
     )
     fields = annotation_address_fields(row, context_scope=context_scope)
+    from expnote.research import annotation_outcomes
     from expnote.research.methodology_store import annotation_category
 
     return {
@@ -790,6 +808,10 @@ def _annotation_payload(store, context, row, doc, text_for):
         "visibility": row.get("visibility"),
         "batchId": row.get("batch_id"),
         "category": annotation_category(row),
+        "intent": None
+        if annotation_category(row) == "note"
+        else annotation_outcomes.intent_of(row),
+        "outcomes": outcomes[row["id"]],
         "ask": bool(row.get("ask")),
         "author": row.get("author_model") or row.get("author_id"),
         "authorType": row.get("author_type"),
@@ -863,11 +885,17 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         and r.get("status") in ("open", "needs_research")
         and r.get("confirmation") != "corrected"
     ]
+    from expnote.research import annotation_outcomes
+
+    outcomes = annotation_outcomes.outcomes_by_annotation(
+        store, [r["id"] for r in selected + carried]
+    )
     annotations = [
-        _annotation_payload(store, context, r, doc, text_for) for r in selected
+        _annotation_payload(store, context, r, doc, text_for, outcomes)
+        for r in selected
     ]
     carried_open = [
-        _annotation_payload(store, context, r, doc, text_for) for r in carried
+        _annotation_payload(store, context, r, doc, text_for, outcomes) for r in carried
     ]
     from expnote.research import annotation_address
     from expnote.research.discussions import annotation_address_fields
@@ -918,7 +946,7 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
     # are left out unless `--all-versions` names every version.
     archived = _archived_ids(store)
     asks = [
-        ask_payload(r, _replies_of(store, r["id"]), full=True)
+        ask_payload(r, _replies_of(store, r["id"]), full=True, store=store)
         for r in asked
         if r["id"] not in archived
         and (all_versions or r.get("version_seq") == seq)

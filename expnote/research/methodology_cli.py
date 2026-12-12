@@ -46,7 +46,12 @@ from urllib.parse import quote
 import typer
 
 from expnote.research import annotation_address as aa
-from expnote.research import discuss_cli, methodology_export, methodology_plan_cli
+from expnote.research import (
+    annotation_outcomes,
+    discuss_cli,
+    methodology_export,
+    methodology_plan_cli,
+)
 from expnote.research import methodology_store as ms
 from expnote.research.annotation_store import AnnotationStore, migrated_copy
 from expnote.research.checks import RULING_SOFT_LIMIT, methodology_warnings
@@ -213,6 +218,87 @@ def _audit_agent(value):
 
 def _many(values):
     return [v for v in values or () if v is not None]
+
+
+def _outcomes_arg(outcomes, outcomes_file, outcome_notes):
+    """The per-item outcomes of a delivery, or None when none was given
+    (a legacy batch then delivers the old way). `--outcome <addr>=<kind>`
+    repeats per annotation (the kind may be omitted after `=`), `--outcome-
+    note <addr>=<text>` overrides one note, and `--outcomes-file` takes a
+    JSON list of {annotation, kind?, note?, target?} (or {outcomes: [...]});
+    the note defaults to the delivery's --note in the store."""
+    notes = {}
+    for raw in outcome_notes or ():
+        ref, sep, note = raw.partition("=")
+        if not sep or not ref.strip():
+            raise _usage(
+                "--outcome-note is <addr>=<text>",
+                "--outcome-note DOC-0042/ANN-1=Read and answered.",
+            )
+        notes[ref.strip()] = note
+    if not outcomes and not outcomes_file:
+        if notes:
+            raise _usage("--outcome-note needs --outcome or --outcomes-file")
+        return None
+    items = []
+    for raw in outcomes or ():
+        ref, _, kind = raw.partition("=")
+        ref = ref.strip()
+        if not ref:
+            raise _usage(
+                "--outcome is <addr>=<kind>", "--outcome DOC-0042/ANN-1=answered"
+            )
+        item = {"annotation": ref}
+        if kind.strip():
+            item["kind"] = annotation_outcomes.check_kind(kind.strip())
+        items.append(item)
+    if outcomes_file:
+        try:
+            data = json.loads(discuss_cli._bytes(outcomes_file).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise _usage(
+                f"--outcomes-file {outcomes_file}: {error}",
+                "a JSON list of {annotation, kind?, note?, target?}",
+            ) from error
+        if isinstance(data, dict):
+            data = data.get("outcomes")
+        if not isinstance(data, list):
+            raise _usage(
+                "--outcomes-file is a JSON list of outcomes, or {outcomes: [...]}"
+            )
+        for entry in data:
+            if not isinstance(entry, dict):
+                raise _usage("each outcome in --outcomes-file is an object")
+            ref = (
+                entry.get("annotation")
+                or entry.get("annotation_id")
+                or entry.get("id")
+                or entry.get("addr")
+                or entry.get("address")
+            )
+            if not isinstance(ref, str) or not ref.strip():
+                raise _usage("each outcome in --outcomes-file names its annotation")
+            unknown = set(entry) - {
+                "annotation", "annotation_id", "id", "addr", "address",
+                "kind", "note", "target",
+            }  # fmt: skip
+            if unknown:
+                raise _usage(
+                    f"an outcome has annotation, kind, note and target; "
+                    f"not {sorted(unknown)}"
+                )
+            item = {"annotation": ref.strip()}
+            if entry.get("kind"):
+                item["kind"] = annotation_outcomes.check_kind(entry["kind"])
+            if entry.get("note") is not None:
+                item["note"] = entry["note"]
+            if entry.get("target") is not None:
+                item["target"] = entry["target"]
+            items.append(item)
+    for item in items:
+        if item["annotation"] in notes:
+            item["note"] = notes[item["annotation"]]
+    return items
 
 
 def _read_file(path, option):
@@ -644,7 +730,7 @@ def _standing(store, d):
 def decision_view(store, rec_id):
     d = ms.decision(store, rec_id)
     chosen = next((o for o in d["options"] if o["option_id"] == d["chosen"]), None)
-    return {
+    view = {
         "id": d["rec_id"],
         "title": d["title"],
         "question": d["question"],
@@ -671,6 +757,16 @@ def decision_view(store, rec_id):
         if d["status"] in ("open", "review")
         else [],
     }
+    if d["status"] == "open":
+        feedback = store.conn.execute(
+            "SELECT w.quote FROM record_events e JOIN user_words w "
+            "ON w.words_id=e.words_id WHERE e.rec_id=? AND e.action='request-options' "
+            "ORDER BY e.seq DESC LIMIT 1",
+            (rec_id,),
+        ).fetchone()
+        if feedback is not None:
+            view["optionFeedback"] = feedback["quote"]
+    return view
 
 
 def _linked(store, rec_id, rel, side="out"):
@@ -950,8 +1046,9 @@ def decisions_list(
 ):
     """Methodology Decisions: status, who decided, chosen option, options,
     standing of migrated words, open review marks, willSupersede, the user's
-    words, sources, findings, plans, raisedIn, dependsOn, supersedes and
-    topic. --doc/--section: only the Decisions citing that document/section."""
+    words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic,
+    and any optionFeedback on an open Decision. --doc/--section: only the
+    Decisions citing that document/section."""
 
     def action(store, context):
         from expnote.research import methodology_views as mv
@@ -3042,6 +3139,17 @@ def doc_new(
         None, "--round", help="An existing round of the topic (default: the open one)."
     ),
     note: str = typer.Option("", "--note", help="Change note of the first version."),
+    outcomes: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--outcome",
+        help="With --for-batch on a per-item batch: <addr>=<kind> per annotation.",
+    ),
+    outcomes_file: str | None = typer.Option(
+        None, "--outcomes-file", help="JSON list of per-item outcomes."
+    ),
+    outcome_notes: ManyOption = typer.Option(  # noqa: B008
+        None, "--outcome-note", help="One outcome's note: <addr>=<text>."
+    ),
     for_batch: str | None = ForBatchOption,
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -3081,6 +3189,7 @@ def doc_new(
                 doc=data["document"]["doc_id"],
                 version=data["document"]["current_version_seq"],
                 note=note,
+                outcomes=_outcomes_arg(outcomes, outcomes_file, outcome_notes),
             )
         return data
 
@@ -3096,6 +3205,17 @@ def doc_publish(
     note: str = typer.Option("", "--note", help="One line for the change record."),
     force_unread: bool = typer.Option(
         False, "--force-unread", help="Publish although feedback on it is unread."
+    ),
+    outcomes: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--outcome",
+        help="With --for-batch on a per-item batch: <addr>=<kind> per annotation.",
+    ),
+    outcomes_file: str | None = typer.Option(
+        None, "--outcomes-file", help="JSON list of per-item outcomes."
+    ),
+    outcome_notes: ManyOption = typer.Option(  # noqa: B008
+        None, "--outcome-note", help="One outcome's note: <addr>=<text>."
     ),
     for_batch: str | None = ForBatchOption,
     project: ProjectOption = None,
@@ -3132,6 +3252,7 @@ def doc_publish(
                 doc=data["document"]["doc_id"],
                 version=data["document"]["current_version_seq"],
                 note=note,
+                outcomes=_outcomes_arg(outcomes, outcomes_file, outcome_notes),
             )
         return data
 
@@ -3848,12 +3969,14 @@ def _batch_topic(store, batch, topic):
     return found
 
 
-def _annotation_view(ann):
+def _annotation_view(ann, outcomes=None):
     anchor = _parse_json(ann["anchor_json"]) or {}
     return {
         "id": ann["id"],
         "status": ann["status"],
         "category": ms.annotation_category(ann),
+        "intent": annotation_outcomes.intent_of(ann),
+        "outcomes": outcomes or [],
         "ask": bool(ann.get("ask")),
         "body": ann["body"],
         "exact": anchor.get("exact"),
@@ -3864,24 +3987,28 @@ def _annotation_view(ann):
 
 def _batch_entry(store, batch_id, project=None):
     view = ms.batch_view(store, batch_id)
-    view["annotations"] = [
-        _annotation_view(a) for a in ms.batch_annotations(store, batch_id)
-    ]
+    anns = ms.batch_annotations(store, batch_id)
+    by_id = annotation_outcomes.outcomes_by_annotation(store, [a["id"] for a in anns])
+    view["annotations"] = [_annotation_view(a, by_id[a["id"]]) for a in anns]
     if view["wordsId"] is not None:
         view["words"] = _words(store, [view["wordsId"]])
     view.update(_rewrite_asks(store, view, project))
     return view
 
 
-def _slim_annotation(ann):
+def _slim_annotation(ann, outcomes=None, with_intent=False, with_status=False):
     """One annotation of a batch, as `inbox` gives it: its address, where it
-    sits (section and lines), what the user quoted and wrote."""
+    sits (section and lines), what the user quoted and wrote. `intent` and
+    `outcomes` ride along only when the annotation carries an explicit
+    intent or recorded outcomes (or the batch is per-item), so a legacy
+    batch's slim shape is unchanged. A per-item batch also carries
+    `status` (`answered` = agent-delivered, pending the user)."""
     anchor = _parse_json(ann["anchor_json"]) or {}
     source = anchor.get("source") if isinstance(anchor, dict) else None
     source = source if isinstance(source, dict) else {}
     start = source.get("lineStart")
     path = anchor.get("sectionPath") if isinstance(anchor, dict) else None
-    return {
+    item = {
         "addr": _annotation_address(ann),
         # A row stored before the anchor was checked may hold any value here:
         # only a nonempty list of headings names a section (`None` otherwise).
@@ -3890,6 +4017,12 @@ def _slim_annotation(ann):
         "quote": anchor.get("exact") if isinstance(anchor, dict) else None,
         "body": ann["body"],
     }
+    if with_intent or outcomes:
+        item["intent"] = annotation_outcomes.intent_of(ann)
+        item["outcomes"] = outcomes or []
+    if with_status:
+        item["status"] = ann.get("status")
+    return item
 
 
 def _annotation_address(ann):
@@ -3900,6 +4033,23 @@ def _annotation_address(ann):
 
 def _one_line(text):
     return " ".join(str(text).split())
+
+
+def _slim_annotations(store, batch_id, view=None):
+    """A batch's annotations slim, with intent/outcomes where they belong:
+    a per-item batch, an explicit intent, or recorded outcomes."""
+    anns = ms.batch_annotations(store, batch_id)
+    by_id = annotation_outcomes.outcomes_by_annotation(store, [a["id"] for a in anns])
+    per_item = bool(view and view.get("perItem"))
+    return [
+        _slim_annotation(
+            a,
+            by_id[a["id"]],
+            with_intent=per_item or a.get("intent") in annotation_outcomes.INTENTS,
+            with_status=per_item,
+        )
+        for a in anns
+    ]
 
 
 def _slim_batch_entry(store, batch_id, project=None):
@@ -3923,10 +4073,11 @@ def _slim_batch_entry(store, batch_id, project=None):
             else view["category"]
             or (None if view["action"] is None else view["action"]["label"])
         ),
-        "annotations": [
-            _slim_annotation(a) for a in ms.batch_annotations(store, batch_id)
-        ],
+        "annotations": _slim_annotations(store, batch_id, view),
     }
+    if view.get("progress") is not None:
+        entry["progress"] = view["progress"]
+        entry["perItem"] = True
     instruction = view["instruction"]
     if instruction is not None and instruction.strip():
         entry["instruction"] = instruction
@@ -3966,6 +4117,75 @@ def _rewrite_asks(store, view, project=None):
     }
 
 
+def _reply_command(addr, project=None):
+    flag = "" if not project else f" --project {project}"
+    return (
+        f"expnote methodology reply {addr}{flag} --body-file <file> "
+        "--agent <model> --apply"
+    )
+
+
+def _follow_up_entries(store, project=None, full=False):
+    """Closed batches whose annotations are open again: the delivery is
+    kept as history, and the follow-up (the user's new reply, or an item
+    delivered as `needs_review`) waits as a linked to-do. Slim entries
+    carry each annotation's status, intent, outcomes and reply command.
+    An `answered` annotation is agent-delivered and pending the USER: it
+    is never a follow-up for the agent (only `open`/`needs_research`
+    items are), and a user follow-up requeues it here."""
+    if store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='batch_instructions'"
+    ).fetchone() is None:
+        return []
+    archived = (
+        {r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")}
+        if store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_marks'"
+        ).fetchone()
+        else set()
+    )
+    out = []
+    for (batch_id,) in store.conn.execute(
+        "SELECT batch_id FROM review_batches WHERE status='published' "
+        "ORDER BY published_at, batch_id"
+    ):
+        row = ms.instruction_row(store, batch_id)
+        if row is None or row["status"] != "closed":
+            continue
+        anns = [
+            a
+            for a in ms.batch_annotations(store, batch_id)
+            if a["visibility"] == "published"
+            and a["status"] in ("open", "needs_research")
+            and a.get("confirmation") != "corrected"
+            and a["id"] not in archived
+        ]
+        if not anns:
+            continue
+        if full:
+            entry = _batch_entry(store, batch_id, project)
+            wanted = {a["id"] for a in anns}
+            entry["annotations"] = [
+                item for item in entry["annotations"] if item["id"] in wanted
+            ]
+        else:
+            entry = _slim_batch_entry(store, batch_id, project)
+            entry.pop("close", None)
+            by_id = annotation_outcomes.outcomes_by_annotation(
+                store, [a["id"] for a in anns]
+            )
+            items = []
+            for ann in anns:
+                item = _slim_annotation(ann, by_id[ann["id"]], with_intent=True)
+                item["status"] = ann["status"]
+                item["reply"] = _reply_command(item["addr"], project)
+                items.append(item)
+            entry["annotations"] = items
+        out.append(entry)
+    return out
+
+
 def inbox_data(store, since=0, full=False, project=None):
     """What waits for the agent at the start of a turn: the open instructions
     of published batches, the batches published without one after
@@ -3999,7 +4219,7 @@ def inbox_data(store, since=0, full=False, project=None):
         elif row["status"] == "open":
             batches.append(entry(store, batch["batch_id"], project))
     asks = [
-        mv.ask_payload(row, replies, full=full)
+        mv.ask_payload(row, replies, full=full, store=store)
         for row, replies in mv.open_asks(store)
     ]
     answers = []
@@ -4021,6 +4241,7 @@ def inbox_data(store, since=0, full=False, project=None):
     return {
         "asks": asks,
         "batches": batches,
+        "followUps": _follow_up_entries(store, project, full=full),
         "uninstructed": waiting,
         "instructionsSince": ms.instructions_since(store),
         "answers": answers,
@@ -4090,6 +4311,25 @@ def _inbox_text(data, project=None):
                 lines.append(
                     f"    asks on this version: {asks['count']} ({asks['show']})"
                 )
+    follow_ups = data.get("followUps") or []
+    if follow_ups:
+        lines.append("follow-ups (delivered batches, open again):")
+        for item in follow_ups:
+            name = item.get("batch") or item.get("batchId")
+            lines.append(
+                f"  {name} ({item.get('doc') or item.get('docId')} "
+                f"v{item.get('version') or item.get('versionSeq')}): "
+                f"{len(item.get('annotations') or [])} annotation(s)"
+            )
+            for ann in item.get("annotations") or []:
+                addr = ann.get("addr") or ann.get("id")
+                intent = ann.get("intent")
+                lines.append(
+                    f"    {addr}" + (f" ({intent})" if intent else "")
+                    + f": {_one_line(str(ann.get('body') or ''))}"
+                )
+                if ann.get("reply"):
+                    lines.append(f"    reply: {ann['reply']}")
     lines.append(
         f"answers: {len(data.get('answers') or [])}; "
         f"cursor {data.get('cursor')} ({data.get('cursorKind')})"
@@ -4200,6 +4440,21 @@ def batch_deliver(
     note: str = typer.Option(
         "", "--note", help="One line: what was done (your text, stored as such)."
     ),
+    outcomes: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--outcome",
+        help="Per annotation: <addr>=<kind> (repeatable; kind ack, answered, "
+        "revised, researched, needs_review or linked; empty kind derives it). "
+        "Required for a per-item batch.",
+    ),
+    outcomes_file: str | None = typer.Option(
+        None,
+        "--outcomes-file",
+        help="JSON list of {annotation, kind?, note?, target?} outcomes.",
+    ),
+    outcome_notes: ManyOption = typer.Option(  # noqa: B008
+        None, "--outcome-note", help="One outcome's note: <addr>=<text> (repeatable)."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -4207,7 +4462,12 @@ def batch_deliver(
 ):
     """Deliver a free instruction (`any`) with records; the batch closes and
     its annotations are settled. A `read` batch is acknowledged with --ack.
-    A document is delivered with `doc publish` or `doc new` and --for-batch."""
+    A document is delivered with `doc publish` or `doc new` and --for-batch.
+    A per-item batch (`perItem`) is delivered with one --outcome per
+    annotation: a bulk ack over it is refused, and a fulfilling outcome
+    marks its annotation `answered` pending the user's confirmation (not
+    settled); a question's answer needs its own --outcome-note (or an
+    existing reply), never the bulk --note alone."""
 
     def action(store, context, by):
         return ms.deliver_batch(
@@ -4217,6 +4477,7 @@ def batch_deliver(
             records=_many(records),
             note=note,
             ack=ack,
+            outcomes=_outcomes_arg(outcomes, outcomes_file, outcome_notes),
         )
 
     _write_cmd("batch deliver", as_json, project, apply, agent, action)
@@ -4332,23 +4593,66 @@ def reply(
         help="answered or settled: also move the annotation (settling needs a "
         "basis, the user's annotation itself).",
     ),
+    outcome: str | None = typer.Option(
+        None,
+        "--outcome",
+        help="The recorded outcome kind (ack, answered, revised, researched, "
+        "needs_review, linked); default: answered, or the fulfilling kind "
+        "when settling. On a workflow-v2 annotation a fulfilling reply "
+        "marks it answered pending the user, never settled.",
+    ),
+    outcome_doc: str | None = typer.Option(
+        None, "--outcome-doc", help="Outcome target document (DOC-...)."
+    ),
+    outcome_version: int | None = typer.Option(
+        None, "--outcome-version", help="Outcome target version number."
+    ),
+    outcome_record: str | None = typer.Option(
+        None, "--outcome-record", help="Outcome target record (RUL-/DSN-/...)."
+    ),
+    outcome_plan: str | None = typer.Option(
+        None, "--outcome-plan", help="Outcome target plan id."
+    ),
+    outcome_section: str | None = typer.Option(
+        None, "--outcome-section", help="Outcome target section heading."
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
     """Reply to a published annotation with Markdown (and LaTeX); the reply is
-    append-only. `--status settled` also settles it (a `read` batch closes when
-    all its annotations are settled). Previews by default (exit 4)."""
+    append-only. `--status settled` settles a legacy annotation (a `read`
+    batch closes when all its annotations are settled); on a workflow-v2
+    annotation (explicit intent or per-item batch) a fulfilling reply marks
+    it `answered` pending the user's confirmation instead, and can be
+    recorded incrementally before the batch is delivered. The reply records
+    an outcome (a `revised` target must be a newer version of the annotated
+    document; a bare `linked` never fulfils a question or research);
+    `--outcome needs_review` (no --status) records why it cannot be done.
+    Previews by default (exit 4)."""
 
     def action(store, context, by):
         body = discuss_cli._bytes(body_file)
+        target = {
+            key: value
+            for key, value in (
+                ("docId", outcome_doc),
+                ("versionSeq", outcome_version),
+                ("recordId", outcome_record),
+                ("planId", outcome_plan),
+                ("section", outcome_section),
+            )
+            if value is not None
+        }
         return ms.reply_to_annotation(
             store,
             address,
             body=discuss_cli._utf8(body, body_file),
             by=by,
             status=status,
+            outcome=outcome,
+            target=target or None,
         )
 
     _write_cmd("reply", as_json, project, apply, agent, action)

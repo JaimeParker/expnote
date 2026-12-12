@@ -9,7 +9,16 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    "script", ["annotator.mjs", "discussion_math.mjs", "overview_page.mjs"]
+    "script",
+    [
+        "annotator.mjs",
+        "annotation_workflow.mjs",
+        "annotation_workflow_absent.mjs",
+        "annotation_activity.mjs",
+        "annotation_links.mjs",
+        "discussion_math.mjs",
+        "overview_page.mjs",
+    ],
 )
 def test_annotator_dom_contract(script):
     if not shutil.which("node"):

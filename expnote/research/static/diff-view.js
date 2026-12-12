@@ -72,6 +72,9 @@ export async function diffView(ctx,doc,parent,adapter=null) {
   const from=select('disc.diff.fromAria'),to=select('disc.diff.toAria',{includeCurrent:offerCurrent});
   const buttons=['unified','split'].map(value=>{ const b=h('button',{class:'btn',type:'button','aria-pressed':value===layout,onclick:()=>{layout=value;for(const [i,button] of buttons.entries())button.setAttribute('aria-pressed',['unified','split'][i]===layout);load();}},t(value==='unified'?'disc.diff.unified':'disc.diff.split')); bindText(b,value==='unified'?'disc.diff.unified':'disc.diff.split'); return b; });
   from.value=String(shownSeq!=null?Math.max(1,Number(shownSeq)-1):(seqs.length?seqs[seqs.length-1]:1));
+  const requestedFrom = Number(ctx.params?.get?.('from'));
+  if (ctx.params?.get?.('diff') === '1' && requestedFrom > 0 && requestedFrom < Number(shownSeq)
+      && seqs.some(seq => Number(seq) === requestedFrom)) from.value = String(requestedFrom);
   to.value=offerCurrent&&shownSeq==null?'current':String(shownSeq??seqs[seqs.length-1]??'current');
   const layoutBox=h('div',{class:'segmented'},buttons);
   bind(layoutBox,'aria-label',()=>t('disc.diff.layoutAria'));

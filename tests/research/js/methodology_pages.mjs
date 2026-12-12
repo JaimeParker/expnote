@@ -208,7 +208,7 @@ await settle();
 assert.equal(calls.posts.at(-1)[1].words,'Invented reason for rejecting.');
 assert.ok(calls.posts.at(-1)[1].shown,'with what the card showed');
 
-// The open Decision: "回答后将取代", one button per option, and "写一句再选".
+// The open Decision: the original choices and a built-in response with feedback.
 const decision=(id)=>byAttr(node,'data-decision',id)[0];
 const open=decision(ids.open);
 assert.equal(open.byClass('m-will-supersede')[0].textContent,`回答后将取代 ${ids.first}`);
@@ -225,6 +225,24 @@ typed.byTag('textarea')[0].value='Invented sentence typed.';
 button(decision(ids.open),'answer','a').dispatch('click');
 await settle();
 assert.deepEqual(calls.posts.at(-1)[1],{option:'a',shown:shownOpen,words:'Invented sentence typed.'});
+
+node=await fresh();
+const feedbackCard=decision(ids.open);
+const feedbackField=feedbackCard.byClass('m-words-field')[0];
+const other=button(feedbackCard,'request-options');
+assert.equal(other.textContent,'以上选项都不合适');
+other.dispatch('click');
+await settle();
+assert.equal(calls.posts.length,0,'selecting the built-in response requires words');
+assert.ok(feedbackField.hasAttribute('open'),'the button opens the existing words field');
+const feedback='  Neither option fits.\nPlease offer another.  ';
+feedbackField.byTag('textarea')[0].value=feedback;
+other.dispatch('click');
+await settle();
+assert.deepEqual(calls.posts.at(-1),[
+  `/projects/mockid/methodology/decisions/${ids.open}/request-options`,
+  {shown:shownOpen,words:feedback},
+]);
 
 // Under review: keep, change, reopen, each with the card's shown.
 node=await fresh();
@@ -582,6 +600,11 @@ async function actBodiesIn(lang) {
   await settle();
   posts.push(clone(calls.posts.at(-1)));
   node = await fresh();
+  decision(ids.open).byClass('m-words-field')[0].byTag('textarea')[0].value = 'Please offer another.';
+  button(decision(ids.open), 'request-options').dispatch('click');
+  await settle();
+  posts.push(clone(calls.posts.at(-1)));
+  node = await fresh();
   button(byAttr(node, 'data-agreement', ids.agreement)[0], 'approve').dispatch('click');
   await settle();
   posts.push(clone(calls.posts.at(-1)));
@@ -607,6 +630,7 @@ assert.deepEqual(node.byClass('m-ruling-set').map((s) => s.byTag('h3')[0].textCo
 assert.equal(button(card(ids.merge), 'approve').textContent, 'Approve');
 assert.equal(button(card(ids.merge), 'reject').textContent, 'Reject');
 assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, 'Write a sentence before choosing');
+assert.equal(button(decision(ids.open), 'request-options').textContent, 'None of the above');
 assert.equal(node.byClass('m-map-link')[0].textContent, 'Methodology map · generated mind map');
 const zhActs = await actBodiesIn('zh');
 node = zhActs.node;
@@ -615,6 +639,7 @@ assert.equal(node.byClass('m-decisions-panel')[0].byTag('h2')[0].textContent, '�
 assert.equal(node.byClass('m-queue-panel')[0].byTag('h2')[0].textContent, '待你处理');
 assert.equal(button(card(ids.merge), 'approve').textContent, '批准');
 assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, '写一句再选');
+assert.equal(button(decision(ids.open), 'request-options').textContent, '以上选项都不合适');
 assert.deepEqual(english.posts, mixedActs.posts, 'en acts send exactly what mixed sends');
 assert.deepEqual(zhActs.posts, mixedActs.posts, 'zh acts send exactly what mixed sends');
 assert.equal(JSON.stringify(english.posts), JSON.stringify(zhActs.posts), 'POST bodies are byte-identical across en/zh/mixed');

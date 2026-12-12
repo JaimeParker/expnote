@@ -265,6 +265,10 @@ export function unsentHolder(root, docEl) {
       if (textarea) return { kind: 'composer', composer, textarea };
     }
   }
+  for (const preview of qsaAll(root, '.annotation-links-preview').filter(isShown)) {
+    const textarea = qsaAll(preview, 'textarea, input')[0];
+    if (textarea) return {kind: 'composer', composer: preview, textarea};
+  }
   for (const textarea of qsaAll(root, 'textarea')) {
     const fold = textarea.closest?.('.annotation-reply-fold');
     if (fold && nonEmptyValue(textarea)) return { kind: 'reply', fold, textarea };
@@ -276,6 +280,7 @@ export function unsentHolder(root, docEl) {
 export function hasUnsentInput(root, docEl) {
   if (!root) return false;
   const d = docOf(root, docEl);
+  if (qsaAll(root, '.annotation-links-preview').some(isShown)) return true;
   const composers = d ? qsaAll(d?.body || d, '.annotation-composer') : [];
   if (composers.filter(isShown).some(c => qsaAll(c, 'textarea, input').some(nonEmptyValue))) return true;
   const composer = composers[0] || null;
@@ -863,6 +868,8 @@ export class DocPage {
             onclick: () => {
               const hNow = unsentHolder(this.node, d);
               if (!hNow) return;
+              const thread = hNow.textarea.closest?.('.annotation-thread');
+              if (thread) thread.open = true;
               if (hNow.kind === 'reply') {
                 try { hNow.fold.open = true; } catch { /* headless */ }
                 hNow.fold.setAttribute?.('open', '');
@@ -1304,7 +1311,10 @@ export class AnnotatableDocPage extends VersionedDocPage {
     const ann = this.annotationOf(env);
     return `docs/${ann.docId || ann.doc_id}/drafts`;
   }
-  createBodyExtra(body, env) { return {}; } // eslint-disable-line no-unused-vars
+  createBodyExtra(body, env) {
+    const seq = this.annotationOf(env)?.versionSeq;
+    return Number.isInteger(seq) ? {versionSeq: seq} : {};
+  }
   annPath(ann, action, env) { return `annotations/${ann.id}${action ? `/${action}` : ''}`; } // eslint-disable-line no-unused-vars
   // "Ask now" publishes straight away on the discussions docs route, even
   // on leaves whose creates go to another base (Overview documents):
@@ -1337,6 +1347,8 @@ export class AnnotatableDocPage extends VersionedDocPage {
       activeDraftBatch: ann.activeDraftBatch ?? env?.activeDraftBatch ?? null,
       batchActions: ann.batchActions || env?.batchActions || [],
       batches: ann.batches || env?.batches || [],
+      // Per-thread signals use the current document’s activity buckets.
+      annotationActivity: ann.annotationActivity ?? env?.annotationActivity ?? null,
       capabilities: this.capabilitiesOf(env),
     };
   }
@@ -1444,7 +1456,9 @@ export class AnnotatableDocPage extends VersionedDocPage {
       this._pendingAnchor = null;
       if (pendingAnchor) restoreScrollAnchor(pendingAnchor, content);
       const ann = this.ctx?.params?.get?.('ann');
-      if (ann) this.scrollToAnnotation(ann, env);
+      if (ann && this._locatedAnnotation !== ann) {
+        if (this.scrollToAnnotation(ann, env)) this._locatedAnnotation = ann;
+      }
     };
     setTimeout(attempt, 0);
   }

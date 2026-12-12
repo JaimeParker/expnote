@@ -7,6 +7,7 @@ import {h, annunciator, asSection, chip, clear, documentHref, emptyState, gauge,
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
+import {annotationSourceLinks} from '/research/annotation-activity.js';
 
 // A span whose text follows the current language live (presentation only; the span
 // holds no data that is ever sent back). `tx` formats a done/flash message for the
@@ -298,13 +299,34 @@ function decisionHead(project, d, extra) {
 export function openDecision(project, d, act) {
   const field = wordsField(d.id, 'meth.words.summary.beforeChoose');
   const answer = o => act(`decisions/${enc(d.id)}/answer`, withWords({option: o.label, shown: decisionShown(d)}, field), tx('meth.decision.done.answer', {id: d.id, label: o.label}));
+  const hint = h('p', {class: 'small muted', role: 'status', hidden: true}, lab('meth.decision.optionFeedbackRequired'));
+  field.node.append(hint);
+  const requestOptions = () => {
+    const typed = field.value();
+    if (typed === null) {
+      field.node.setAttribute('open', '');
+      hint.removeAttribute('hidden');
+      field.area.focus?.();
+      return;
+    }
+    hint.setAttribute('hidden', '');
+    field.area.blur?.();
+    return act(`decisions/${enc(d.id)}/request-options`, {shown: decisionShown(d), words: typed}, tx('meth.decision.done.requestOptions', {id: d.id}));
+  };
   return h('article', {class: 'm-decision is-open', id: d.id, 'data-decision': d.id},
     decisionHead(project, d),
     para(d.question, 'm-question'),
     optionList(d),
+    d.optionFeedback ? h('div', {class: 'm-words-item'},
+      h('p', {class: 'small muted'}, lab('meth.decision.optionFeedback')),
+      h('blockquote', {class: 'discussion-verbatim'}, words(d.optionFeedback)),
+    ) : null,
     supersedeLine(project, d),
     decisionContext(project, d),
-    h('div', {class: 'm-actions'}, (d.options || []).map(o => h('button', {type: 'button', class: `btn small${o.recommended ? ' primary' : ''}`, 'data-act': 'answer', 'data-option': o.label, onclick: () => answer(o)}, lab('meth.decision.answerBtn', {label: o.label})))),
+    h('div', {class: 'm-actions'},
+      (d.options || []).map(o => h('button', {type: 'button', class: `btn small${o.recommended ? ' primary' : ''}`, 'data-act': 'answer', 'data-option': o.label, onclick: () => answer(o)}, lab('meth.decision.answerBtn', {label: o.label}))),
+      h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'request-options', onclick: requestOptions}, lab('meth.decision.requestOptions')),
+    ),
     field.node,
   );
 }
@@ -873,6 +895,7 @@ export async function recordPage(ctx) {
       chips: [r.kind ? chipEnum('kind', r.kind, 'info') : null, status ? chipEnum('status', status) : null, r.via === 'alias' ? chipLab('meth.record.aliasChip', 'muted', null, {id: r.id}) : null],
       meta: [r.createdAt ? lab('meth.record.createdMeta', {date: day(r.createdAt)}) : null, r.createdBy ? lab('meth.record.bySuffix', {by: r.createdBy}) : null],
     }),
+    annotationSourceLinks(project, d.annotationSources),
     (d.supersededBy || []).length ? h('p', {class: 'm-superseded', role: 'note'}, lab('meth.record.supersededBy'), idLinks(project, d.supersededBy.map(x => x.id))) : null,
     // An archive record whose own body is empty has its content in the Archive panel: no panel
     // that would hold only a folded Fields list.

@@ -9,7 +9,7 @@ from functools import cache
 from fastapi import APIRouter, Request
 
 from expnote.db import now_iso
-from expnote.research import discussions
+from expnote.research import annotation_activity, discussions
 from expnote.research.annotation_store import (
     MIGRATIONS,
     SCHEMA_VERSION,
@@ -987,7 +987,11 @@ def _methodology_home_light(store, context):
             }
         )
     topics.sort(key=lambda t: t["updated"] or "", reverse=True)
-    return {"count": len(topics), "topics": topics, "queue": queue}
+    return {
+        "count": len(topics),
+        "topics": topics,
+        "queue": queue,
+    }
 
 
 def methodology_home(project_id, *, context=None):
@@ -995,7 +999,11 @@ def methodology_home(project_id, *, context=None):
     from expnote.research.annotation_store import store_path
 
     if not store_path(project_id).is_file():
-        return {"count": 0, "topics": [], "queue": dict(EMPTY_QUEUE)}
+        return {
+            "count": 0,
+            "topics": [],
+            "queue": dict(EMPTY_QUEUE),
+        }
     context = context or open_project(project_id)
     with _preview_store(project_id) as store:
         return _methodology_home_light(store, context)
@@ -1019,7 +1027,11 @@ def _methodology_home_full(project_id, *, context=None):
     from expnote.research.annotation_store import store_path
 
     if not store_path(project_id).is_file():
-        return {"count": 0, "topics": [], "queue": dict(EMPTY_QUEUE)}
+        return {
+            "count": 0,
+            "topics": [],
+            "queue": dict(EMPTY_QUEUE),
+        }
     context = context or open_project(project_id)
     topics = []
     with _preview_store(project_id) as store:
@@ -1068,7 +1080,11 @@ def _methodology_home_full(project_id, *, context=None):
                 }
             )
     topics.sort(key=lambda t: t["updated"] or "", reverse=True)
-    return {"count": len(topics), "topics": topics, "queue": queue}
+    return {
+        "count": len(topics),
+        "topics": topics,
+        "queue": queue,
+    }
 
 
 def reviewable_rulings(store, context):
@@ -1880,26 +1896,25 @@ def page_ruling(store, rec_id, body, act):
     return {"ruling": ruling_card(store, rec_id)}
 
 
-# The buttons a Decision card shows besides one per option, by status
-# (6.2): an open one is answered by its options alone.
+# The buttons a Decision card shows besides one per option, by status (6.2).
+REQUEST_OPTIONS_LABEL = "None of the above"
 DECISION_BUTTONS = {
-    "open": (),
-    "review": ("keep", "change", "reopen"),
-    "decided": ("reopen",),
+    "review": (("keep", "keep"), ("change", "change"), ("reopen", "reopen")),
+    "decided": (("reopen", "reopen"),),
 }
 
 
 def page_decision(store, context, rec_id, body, act):
     """Answer an open Decision (`answer`), keep or change the choice of one
-    under review (`keep`, `change`), or reopen a decided one (`reopen`), as
-    the page showed it. The Decisions the answer takes out of force
-    (`willSupersede`) must all be among those the page showed
+    under review (`keep`, `change`), reopen a decided one (`reopen`), or
+    leave feedback on an open one (`request-options`). The Decisions an answer
+    takes out of force (`willSupersede`) must all be among those the page showed
     (SUPERSEDE_NOT_SHOWN)."""
     from expnote.research import methodology_store as ms
 
     sent = _sent_shown(body)
     current = decision_shown(store, rec_id)
-    if act != "reopen":
+    if act in ("answer", "keep", "change"):
         shown_ids = sent.get("willSupersede") if isinstance(sent, dict) else None
         shown_ids = shown_ids if isinstance(shown_ids, list) else []
         missing = [i for i in current["willSupersede"] if i not in shown_ids]
@@ -1920,8 +1935,13 @@ def page_decision(store, context, rec_id, body, act):
                 ),
             )
     check_shown(sent, current, rec_id)
-    statuses = {"answer": ("open",), "keep": ("review",), "change": ("review",),
-                "reopen": ("decided", "review")}  # fmt: skip
+    statuses = {
+        "answer": ("open",),
+        "request-options": ("open",),
+        "keep": ("review",),
+        "change": ("review",),
+        "reopen": ("decided", "review"),
+    }
     if current["status"] not in statuses[act]:
         raise _page_error(
             "CONFLICT",
@@ -1940,10 +1960,11 @@ def page_decision(store, context, rec_id, body, act):
                 },
             ),
         )
+    labels = {o["label"] for o in current["options"]}
     option = None
     if act in ("answer", "change"):
         option = _text_field(body, "option", required=True)
-        if option not in [o["label"] for o in current["options"]]:
+        if option not in labels:
             raise _page_error(
                 "USAGE_BAD_VALUE",
                 f"{option!r} is not an option the page showed for {rec_id}",
@@ -1959,11 +1980,29 @@ def page_decision(store, context, rec_id, body, act):
             )
     elif act == "keep":
         option = current["chosen"]
+    typed = typed_words(body)
+    if act == "request-options" and typed is None:
+        raise _page_error(
+            "USAGE_EMPTY_TEXT",
+            "write a sentence explaining what the options are missing",
+            "fill in the words field",
+            2,
+            ui={"message": _ui("meth.decision.optionFeedbackRequired")},
+        )
+    request_label = REQUEST_OPTIONS_LABEL
+    extra_buttons = DECISION_BUTTONS.get(current["status"])
+    if extra_buttons is None:
+        # The audit must distinguish the built-in act from an authored option
+        # that happens to have the same label.
+        while request_label in labels:
+            request_label += " (built-in)"
+        extra_buttons = ((request_label, "request-options"),)
     buttons = {
         "answer": (option,),
         "keep": ("keep", option),
         "change": ("change", option),
         "reopen": ("reopen",),
+        "request-options": (request_label,),
     }[act]
     words = ms.page_words(
         buttons,
@@ -1971,13 +2010,15 @@ def page_decision(store, context, rec_id, body, act):
             {"label": o["label"], "description": o["text"], "act": o["label"]}
             for o in current["options"]
         ]
-        + _buttons(*((b, b) for b in DECISION_BUTTONS[current["status"]]))
+        + _buttons(*extra_buttons)
         + [{"label": i, "act": "supersedes"} for i in current["willSupersede"]],
         description=current["question"],
-        quote=typed_words(body),
+        quote=typed,
     )
     if act == "reopen":
         ms.reopen_decision(store, rec_id, by=words)
+    elif act == "request-options":
+        ms.request_decision_options(store, rec_id, by=words)
     else:
         ms.answer_decision(store, rec_id, option, by=words)
     return {"decision": decision_card(store, context, rec_id)}
@@ -2510,6 +2551,10 @@ def methodology_router(service):
         context = open_project(project_id)
         with _preview_store(project_id) as store:
             data = _views().show_record(store, context, ident)
+            if data["record"]["kind"] == "decision":
+                from expnote.research.annotation_links import sources_for
+
+                data["annotationSources"] = sources_for(store, "recordId", ident)
             if data["record"]["kind"] == "annotation":
                 # The page shows an annotation with its thread.
                 data["replies"] = [
@@ -2624,7 +2669,7 @@ def methodology_router(service):
             f"ruling {verb}",
             lambda s, c, b, i, v=verb: page_ruling(s, i, b, v),
         )
-    for verb in ("answer", "keep", "change", "reopen"):
+    for verb in ("answer", "keep", "change", "reopen", "request-options"):
         post(
             f"/decisions/{{ident}}/{verb}",
             f"decision {verb}",
@@ -2695,7 +2740,7 @@ def _make_mutate(service):
         # topic comment) is refused once the body is read.
         adopt.refuse_page_write(project_id, action, body)
 
-        if action in {"drafts", "asks", "publish"}:
+        if action in {"drafts", "asks", "publish", "send-now"}:
             discussions.prepare_store(open_project(project_id))
 
         def change(store, context, decisions=None):
@@ -3182,6 +3227,10 @@ def _make_mutate(service):
                     body["category"], str
                 ):
                     raise _bad_value("category must be text")
+                if body.get("intent") is not None and not isinstance(
+                    body["intent"], str
+                ):
+                    raise _bad_value("intent must be text")
                 selected = store._doc(
                     ident, body.get("expectedSha256"), allow_historical=True
                 )
@@ -3191,6 +3240,13 @@ def _make_mutate(service):
                     or not body["body"].strip()
                 ):
                     raise _bad_value("anchor and nonempty body required")
+                version_seq = body.get("versionSeq")
+                if version_seq is not None:
+                    if type(version_seq) is not int:
+                        raise _bad_value("versionSeq must be an integer")
+                    selected = store._stored_version(
+                        selected, version_seq, selected["current_sha256"]
+                    )
                 anchor = _check_anchor(body["anchor"])
                 batch = next(
                     (
@@ -3203,7 +3259,8 @@ def _make_mutate(service):
                     None,
                 )
                 batch = batch or store.create_batch(
-                    ident, expected_version=selected["current_sha256"], author_id="user"
+                    ident, expected_version=selected["current_sha256"],
+                    author_id="user", version_seq=version_seq,
                 )
                 ann_row = store.add_annotation(
                     ident,
@@ -3211,13 +3268,19 @@ def _make_mutate(service):
                     body=body["body"],
                     anchor=anchor,
                     batch_id=batch["batch_id"],
+                    version_seq=version_seq,
                     category=body.get("category"),
+                    intent=body.get("intent"),
                 )
                 return {
                     "annotation": ann_row,
                     "batch": store.get("review_batches", batch["batch_id"]),
                 }
             if action == "asks":
+                if body.get("category", "read") != "read" or body.get(
+                    "intent", "question"
+                ) != "question":
+                    raise _bad_value("Ask now accepts only a question")
                 # "Ask now": the user selects text and asks while reading, and
                 # the agent sees the question at once -- no draft, no batch.
                 doc = store.get("discussion_docs", ident)
@@ -3279,6 +3342,7 @@ def _make_mutate(service):
                     author_type="user",
                     author_id="user",
                     ask=True,
+                    intent="question",
                     version_seq=version_seq,
                 )
                 from expnote.research.annotation_address import scope_for_doc
@@ -3320,8 +3384,23 @@ def _make_mutate(service):
                 text = discussions.doc_text(
                     store, batch["version_sha256"], project_id
                 )
-                for ann in store.rows("annotations"):
-                    if ann["batch_id"] == ident and ann["visibility"] == "draft":
+                selected_ids = None
+                if "selection" in body:
+                    if body.get("request") is None or not isinstance(
+                        body["selection"], list
+                    ):
+                        raise _bad_value(
+                            "selection requires a request and a list of drafts"
+                        )
+                    selected_ids = {
+                        item["id"] for item in body["selection"]
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)
+                    }
+                for ann in store.conn.execute(
+                    "SELECT id, anchor_json FROM annotations "
+                    "WHERE batch_id=? AND visibility='draft'", (ident,)
+                ):
+                    if selected_ids is None or ann["id"] in selected_ids:
                         anchor = json.loads(ann["anchor_json"])
                         anchor["source"] = discussions.source_locate(
                             text,
@@ -3352,11 +3431,17 @@ def _make_mutate(service):
                         expected_version=_expected_version(body),
                         request=body["request"],
                         counts=body["counts"],
+                        selection=body.get("selection"),
                     )
-                    return {
+                    published_request = {
                         "batches": with_request["batches"],
                         "settled": with_request["settled"],
                     }
+                    if "remaining" in with_request:
+                        published_request["remaining"] = with_request[
+                            "remaining"
+                        ]
+                    return published_request
                 if body.get("byCategory"):
                     if not isinstance(body.get("byCategory"), bool):
                         raise _bad_value("byCategory must be true or false")
@@ -3394,6 +3479,29 @@ def _make_mutate(service):
                     annotation_ids=body.get("annotationIds", []),
                     approved_by="user",
                 )
+            if action == "read":
+                # Reader progress only: no expected version, no status or
+                # version change (see annotation_activity.mark_read).
+                return annotation_activity.mark_read(
+                    store, ident, body.get("replySeq"), actor="gui"
+                )
+            if action == "annotation-link":
+                # D3 research-object actions: one `linked` outcome on the
+                # original thread (see annotation_links.perform). The
+                # thread's status and version are preserved; only plan
+                # validation needs a vault view.
+                from expnote.research import annotation_links as links
+
+                if body.get("action") in ("create-plan", "link-plan"):
+                    with _overview_view(project_id, context) as view:
+                        return links.perform(
+                            store, ident, body, actor="gui", view=view,
+                            project_id=project_id,
+                        )
+                return links.perform(
+                    store, ident, body, actor="gui",
+                    project_id=project_id,
+                )
             ann = store.get("annotations", ident)
             if action == "decide" and _is_overview_annotation(store, ann):
                 if ann.get("doc_id"):
@@ -3419,14 +3527,74 @@ def _make_mutate(service):
                     body.get("category") is not None
                     and not isinstance(body["category"], str)
                 )
+                or (
+                    body.get("intent") is not None
+                    and not isinstance(body["intent"], str)
+                )
             ):
                 raise _bad_value(
-                    "body must be text, anchor an object and category text"
+                    "body must be text, anchor an object, category and intent text"
                 )
             if action == "edit" and "anchor" in body:
                 # A null `sectionPath` reads as absent; a non-list is refused.
                 body["anchor"] = _check_anchor(body["anchor"])
             store._check(ann, expected)
+            if action == "send-now":
+                # "Ask now" on an existing draft: one atomic conversion to
+                # a published ask, out of its draft batch. The anchor's
+                # `source` is resolved here, as for a fresh ask, so the
+                # agent gets the same located quote.
+                from expnote.research import methodology_store as ms
+
+                if body.get("body") is not None and (
+                    not isinstance(body["body"], str) or not body["body"].strip()
+                ):
+                    raise _bad_value("body must be nonempty text")
+                if body.get("intent") is not None and not isinstance(
+                    body["intent"], str
+                ):
+                    raise _bad_value("intent must be text")
+                expected_batch = body.get("expectedBatchVersion")
+                if expected_batch is not None and (
+                    not isinstance(expected_batch, int)
+                    or isinstance(expected_batch, bool)
+                ):
+                    raise _bad_value("expectedBatchVersion must be a number")
+                expected_sha = body.get("expectedSha256")
+                if not isinstance(expected_sha, str) or not expected_sha:
+                    raise _bad_value("expectedSha256 is required")
+                anchor = None
+                if ann.get("doc_id"):
+                    doc = store.get("discussion_docs", ann["doc_id"])
+                    _refuse_overview_batch(doc)
+                    anchor = {
+                        **json.loads(ann["anchor_json"]),
+                        "source": discussions.source_locate(
+                            discussions.doc_text(
+                                store, ann["version_sha256"], project_id
+                            ),
+                            {
+                                **json.loads(ann["anchor_json"]),
+                                "path": doc["file_key"],
+                                "versionSeq": ann["version_seq"],
+                                "sha256": ann["version_sha256"],
+                            },
+                        ),
+                    }
+                from expnote.research.annotation_address import scope_for_doc
+                from expnote.research.document_model import serialize_annotation
+
+                sent = ms.send_draft_now(
+                    store, ident, expected_version=expected,
+                    expected_batch_version=expected_batch,
+                    expected_sha256=expected_sha, body=body.get("body"),
+                    intent=body.get("intent", "question"), anchor=anchor,
+                )
+                return {
+                    "annotation": serialize_annotation(
+                        store, sent, context_scope=scope_for_doc(sent["doc_id"])
+                    )
+                }
             if action == "edit":
                 return store.edit_draft(
                     ident,
@@ -3434,6 +3602,7 @@ def _make_mutate(service):
                     body=body.get("body", ann["body"]),
                     anchor=body.get("anchor", json.loads(ann["anchor_json"])),
                     category=body.get("category"),
+                    intent=body.get("intent"),
                 )
             if action == "delete":
                 store.delete_draft(ident, expected_version=expected)
@@ -3614,6 +3783,9 @@ def router_for(service):
         context = open_project(project_id)
         with _preview_store(project_id) as store:
             row = round_payload(store, context, round_id)
+            row["annotationActivity"] = annotation_activity.activity(
+                store, topic_id=row["topic_id"]
+            )
             # The published batches of the topic's documents and their state.
             row["batches"] = batch_views(store, [d["doc_id"] for d in row["docs"]])
             versions_by_doc = discussions.versions_map(
@@ -3741,10 +3913,23 @@ def router_for(service):
         with _preview_store(project_id) as store:
             with service.view(project_id, context=context) as view:
                 doc = load_document(view, "methodology", doc_id, store=store)
-                return _ok(
-                    "discussion document",
-                    doc.document_payload(store, version=version, section=section),
+                payload = doc.document_payload(
+                    store, version=version, section=section
                 )
+                # Reader activity (workflow v2 D): per-row unread/outcomes
+                # plus the doc-scoped cockpit buckets. Grouped queries in
+                # `annotation_activity`; old versions stay navigable
+                # because summaries carry the annotation's own versionSeq.
+                annotation_activity.enrich_rows(
+                    store, payload.get("annotations") or []
+                )
+                annotation_activity.enrich_rows(
+                    store, payload.get("carriedOpen") or []
+                )
+                payload["annotationActivity"] = annotation_activity.activity(
+                    store, doc_id=payload.get("docId") or doc_id
+                )
+                return _ok("discussion document", payload)
 
     @router.get("/docs/{doc_id}/diff")
     @_guarded("discussion diff")
@@ -3811,10 +3996,13 @@ def router_for(service):
         ("/topics/{ident}/rounds/close", "POST", "round-close"),
         ("/docs/{ident}/drafts", "POST", "drafts"),
         ("/docs/{ident}/asks", "POST", "asks"),
+        ("/annotations/{ident}/send-now", "POST", "send-now"),
         ("/annotations/{ident}", "PATCH", "edit"),
         ("/annotations/{ident}", "DELETE", "delete"),
         ("/batches/{ident}/publish", "POST", "publish"),
         ("/annotations/{ident}/reply", "POST", "reply"),
+        ("/annotations/{ident}/read", "POST", "read"),
+        ("/annotations/{ident}/link", "POST", "annotation-link"),
         ("/annotations/{ident}/status", "POST", "status"),
         ("/annotations/{ident}/decide", "POST", "decide"),
         ("/annotations/{ident}/attribute", "POST", "attribute"),

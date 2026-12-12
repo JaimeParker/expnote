@@ -28,7 +28,7 @@ const check=dialog=>dialog.byClass('batch-publish-ack-hint')[0];
 let sent=[];
 let dialog=publishDialog({read:2,note:1},choice=>{sent.push(choice);});
 assert.deepEqual(dialog.byClass('batch-publish-summary-row'),[],'no per-category rows');
-assert.equal(dialog.byClass('batch-publish-summary-line')[0].textContent,'2 条批注将发送 · 1 条仅自己记录的笔记');
+assert.equal(dialog.byClass('batch-publish-summary-line')[0].textContent,'2 条批注将发送 · 1 条笔记待归档');
 assert.equal(checksOf(dialog).length,2);
 assert.deepEqual(dialog.byClass('batch-publish-request-option').map(l=>l.textContent),['改写当前文档','进行后续调研']);
 assert.equal(noteOf(dialog).getAttribute('aria-label'),'给 agent 的备注（可选）');
@@ -41,7 +41,7 @@ assert.deepEqual(sent,[{request:{rewrite:false,research:false,note:''},counts:{s
 
 // Checking a box or writing a note hides the hint; clearing both shows it again.
 dialog=publishDialog({send:5,notes:0},()=>{});
-assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent,/5 条批注将发送 · 0 条仅自己记录的笔记/);
+assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent,/5 条批注将发送 · 0 条笔记待归档/);
 assert.match(submitOf(dialog).textContent,/发布 5 条批注/);
 checksOf(dialog)[0].checked=true;checksOf(dialog)[0].dispatch('change');
 assert.equal(check(dialog).hidden,true,'hint hidden once a box is checked');
@@ -60,8 +60,8 @@ assert.equal(checksOf(dialog).length,0,'notes-only: no checkboxes');
 assert.equal(dialog.byTag('textarea').length,0,'notes-only: no note textarea');
 assert.equal(dialog.byClass('batch-publish-request-option').length,0,'notes-only: no request options');
 assert.equal(dialog.byClass('batch-publish-ack-hint').length,0,'notes-only: no ack hint');
-assert.equal(dialog.byClass('batch-publish-notes-only')[0].textContent,'只有自己记录的批注：不会发给 agent。','notes-only line');
-assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent,/0 条批注将发送 · 2 条仅自己记录的笔记/);
+assert.equal(dialog.byClass('batch-publish-notes-only')[0].textContent,'仅归档笔记，无需 agent 处理。','notes-only line');
+assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent,/0 条批注将发送 · 2 条笔记待归档/);
 assert.ok(!submitOf(dialog).hasAttribute('disabled'),'notes-only can still publish the notes');
 submitOf(dialog).dispatch('click');await settle();
 assert.deepEqual(sent,[{request:{rewrite:false,research:false,note:''},counts:{send:0,notes:2}}],'notes-only posts an empty request');
@@ -69,7 +69,7 @@ assert.deepEqual(sent,[{request:{rewrite:false,research:false,note:''},counts:{s
 dialog=publishDialog({note:1},()=>{});
 assert.equal(dialog.byTag('input').length,0,'notes-only via {note}: no checkboxes');
 assert.equal(dialog.byTag('textarea').length,0,'notes-only via {note}: no note textarea');
-assert.equal(dialog.byClass('batch-publish-notes-only')[0].textContent,'只有自己记录的批注：不会发给 agent。');
+assert.equal(dialog.byClass('batch-publish-notes-only')[0].textContent,'仅归档笔记，无需 agent 处理。');
 
 // No drafts: no form and the button cannot publish.
 dialog=publishDialog({},()=>{});
@@ -127,6 +127,7 @@ assert.deepEqual(order,['INPUT','INPUT','TEXTAREA','发布','取消']);
 
 // What a published batch shows (the stock action labels are still used here).
 const label=actions[0].label;
+assert.equal(batchState({state:'open',request:{perItem:true}}),'已交给 agent：逐条处理');
 assert.equal(batchState({state:'history'}),'发布于选项对话框之前');
 assert.equal(batchState({state:'notes',action:{key:'record-only',label:actions[3].label}}),'你的笔记');
 assert.equal(batchState({state:'open',action:{key:'free',label:'Free'},instruction:'Typed.'}),'已交给 agent：Free（Typed.）');
@@ -164,9 +165,13 @@ assert.match(panel.textContent,/发布于选项对话框之前/);
 panel.byTag('button').find(b=>/文档批注完成/.test(b.textContent)).dispatch('click');
 const opened=document.body.byClass('batch-publish-dialog').at(-1);
 assert.ok(opened,'dialog opened');
-assert.match(opened.byClass('batch-publish-summary-line')[0].textContent,/1 条批注将发送 · 0 条仅自己记录的笔记/);
+assert.match(opened.byClass('batch-publish-summary-line')[0].textContent,/1 条批注将发送 · 0 条笔记待归档/);
+// The page reviews the batch's drafts: the request and counts go with the
+// write, and so does the selection of the ticked rows (workflow v2 B).
+assert.deepEqual(opened.byClass('batch-publish-item').map(i=>i.getAttribute('data-ann-id')),['ANN-0001']);
 submitOf(opened).dispatch('click');await settle();
-assert.deepEqual(writes,[['batches/BAT-0009/publish',{expectedVersion:4,request:{rewrite:false,research:false,note:''},counts:{send:1,notes:0}}]]);
+assert.deepEqual(writes,[['batches/BAT-0009/publish',{expectedVersion:4,request:{rewrite:false,research:false,note:''},counts:{send:1,notes:0},
+  selection:[{id:'ANN-0001',expectedVersion:1,body:'Draft',intent:null,category:'read'}]}]]);
 console.log('batch publish dialog passed');
 
 // Two draft batches on one version: the button, the dialog summary and the
@@ -189,12 +194,27 @@ console.log('batch publish dialog passed');
   twoButton.dispatch('click');
   const twoDialog=document.body.byClass('batch-publish-dialog').at(-1);
   assert.ok(twoDialog,'dialog opened');
-  assert.match(twoDialog.byClass('batch-publish-summary-line')[0].textContent,/2 条批注将发送 · 1 条仅自己记录的笔记/,'summary counts only the active batch');
-  assert.match(submitOf(twoDialog).textContent,/发布 3 条批注/);
-  checksOf(twoDialog)[1].checked=true;checksOf(twoDialog)[1].dispatch('change');
-  noteOf(twoDialog).value='  做完回我一声  ';noteOf(twoDialog).dispatch('input');
+  // The summary counts the active batch's ticked rows: its two sendable
+  // drafts, with its note (and the other batch's drafts) left out.
+  assert.match(twoDialog.byClass('batch-publish-summary-line')[0].textContent,/2 条批注将发送 · 0 条笔记待归档/,'summary counts only the active batch');
+  // The note is listed apart and left unticked: 2 send, 0 notes.
+  assert.match(submitOf(twoDialog).textContent,/发布 2 条批注/);
+  const twoChecks=twoDialog.byClass('batch-publish-select');
+  // Rows are grouped: the sendable drafts first, the note apart and last.
+  assert.deepEqual(twoDialog.byClass('batch-publish-item').map(i=>i.getAttribute('data-ann-id')),['ANN-A2','ANN-A3','ANN-A1']);
+  assert.deepEqual(twoChecks.map(c=>c.hasAttribute('checked')),[true,true,false],'only the sendable drafts are ticked');
+  const twoRequest=twoDialog.byTag('input').filter(i=>i.getAttribute('type')==='checkbox'&&(i.getAttribute('class')||'').includes('batch-publish-request-check'));
+  twoRequest[1].checked=true;twoRequest[1].dispatch('change');
+  // In review mode the first textarea is a row's body; the request note is
+  // the one in the request form.
+  const twoNote=twoDialog.byClass('batch-publish-request-note')[0];
+  twoNote.value='  做完回我一声  ';twoNote.dispatch('input');
   submitOf(twoDialog).dispatch('click');await settle();
-  assert.deepEqual(twoWrites,[['batches/BAT-ACTIVE/publish',{expectedVersion:7,request:{rewrite:false,research:true,note:'做完回我一声'},counts:{send:2,notes:1}}]]);
+  assert.deepEqual(twoWrites,[['batches/BAT-ACTIVE/publish',{expectedVersion:7,request:{rewrite:false,research:true,note:'做完回我一声'},counts:{send:2,notes:0},
+    selection:[
+      {id:'ANN-A2',expectedVersion:1,body:'active plain',intent:null,category:'read'},
+      {id:'ANN-A3',expectedVersion:1,body:'active unknown',intent:null,category:'read'},
+    ]}]]);
   console.log('two draft batches: only the active batch is counted and posted');
 }
 
@@ -216,14 +236,14 @@ console.log('batch publish dialog passed');
   assert.equal(t('ann.category.read', {}, {lang:'zh'}), '交给 agent 阅读');
   assert.equal(t('ann.category.dispatch', {}, {lang:'zh'}), '派发 agent 做事');
   assert.equal(t('ann.category.revise', {}, {lang:'zh'}), '建议修改本文档');
-  assert.equal(t('ann.category.note', {}, {lang:'zh'}), '仅自己记录');
+  assert.equal(t('ann.category.note', {}, {lang:'zh'}), '仅记录');
   assert.equal(t('ann.draftCategory.read', {}, {lang:'en'}), 'Annotation');
   assert.equal(t('ann.draftCategory.read', {}, {lang:'zh'}), '批注');
-  assert.equal(t('ann.draftCategory.note', {}, {lang:'en'}), 'Note for myself');
+  assert.equal(t('ann.draftCategory.note', {}, {lang:'en'}), 'Note (record only)');
   assert.equal(t('ann.composer.askNow', {}, {lang:'zh'}), '立即提问');
-  assert.equal(t('ann.publish.notesOnly', {}, {lang:'en'}), 'Only notes for yourself: nothing is sent to the agent.');
-  assert.equal(t('ann.publish.notesOnly', {}, {lang:'zh'}), '只有自己记录的批注：不会发给 agent。');
-  assert.equal(t('ann.publish.notesOnly', {}, {lang:'mixed'}), '只有自己记录的批注：不会发给 agent。');
+  assert.equal(t('ann.publish.notesOnly', {}, {lang:'en'}), 'Notes only. No agent action requested.');
+  assert.equal(t('ann.publish.notesOnly', {}, {lang:'zh'}), '仅归档笔记，无需 agent 处理。');
+  assert.equal(t('ann.publish.notesOnly', {}, {lang:'mixed'}), '仅归档笔记，无需 agent 处理。');
   assert.equal(t('ann.ask.chip', {}, {lang:'en'}), 'ask');
   assert.equal(t('ann.ask.chip', {}, {lang:'zh'}), '提问');
 
@@ -272,7 +292,7 @@ console.log('batch publish dialog passed');
   setLang('en');
   assert.equal(live.parent, document.body);
   assert.match(live.textContent, /Publish these annotations/);
-  assert.match(live.textContent, /2 annotations to send · 1 note for yourself/);
+  assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);
   assert.match(live.textContent, /Do follow-up research/);
   assert.match(live.textContent, /Note to the agent \(optional\)/);
