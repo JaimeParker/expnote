@@ -7,6 +7,11 @@ export class Node_ {
     this.childNodes = [];
     this.parent = null;
   }
+  // Real DOM nodes expose parentNode; `parent` above is the shim's own
+  // storage. Tests asserting production code must use parentNode (or
+  // isConnected) so a `.parent` regression -- undefined on a real node --
+  // is what the test mirrors.
+  get parentNode() { return this.parent; }
   get firstChild() { return this.childNodes[0] || null; }
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
   get isConnected() {
@@ -102,7 +107,12 @@ export class Element_ extends Node_ {
     this.localName = tag.toLowerCase();
     this.attrs = {};
     this.raw = null;
-    this.style = {};
+    const styleProps = new Map();
+    this.style = {
+      setProperty: (k, v) => styleProps.set(String(k), String(v)),
+      getPropertyValue: (k) => styleProps.get(String(k)) || "",
+      removeProperty: (k) => { styleProps.delete(String(k)); return ""; },
+    };
     this.hidden = false;
     this.clientWidth = 0;
     this.clientHeight = 0;

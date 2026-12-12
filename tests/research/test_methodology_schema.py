@@ -241,7 +241,7 @@ def test_v12_fixture_migrates_with_row_counts(v12):
     assert [
         r[0]
         for r in conn.execute("SELECT action_key FROM batch_actions ORDER BY ordinal")
-    ] == ["rewrite", "research", "free", "record-only"]
+    ] == [row[0] for row in st.batch_actions()]
     assert [
         tuple(r)
         for r in conn.execute(
@@ -650,7 +650,12 @@ def test_open_migrates_and_keeps_the_v12_backup():
         assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
     notices = st.drain_migration_notices()
     assert [n["code"] for n in notices] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
     ]
     backup = path.with_name("annotations.sqlite.v12.bak")
     assert f"backup written to {backup}" in notices[0]["message"]
@@ -748,7 +753,12 @@ def test_concurrent_opens_migrate_once(monkeypatch):
     assert not errors
     # Only the opener that migrated reports it.
     assert [n["code"] for n in st.drain_migration_notices()] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
     ]
     with closing(sqlite3.connect(path)) as conn:
         assert (
@@ -1631,6 +1641,8 @@ def test_backfill_reads_only_regular_files(tmp_path):
         "STORE_MIGRATED",
         "LOOP.EXEMPTION_EMPTY",
         "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
     ]
     # A regular file is still read.
     assert st._regular_file_bytes(revisions / f"{sha(TEXTS[2])}.md") == TEXTS[2]
@@ -1651,6 +1663,7 @@ def test_repaired_revision_file_gets_its_text_on_open():
     assert codes == [
         "STORE_MIGRATED", "STORE_MIGRATION_INCOMPLETE",
         "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
+        "STORE_MIGRATED", "STORE_MIGRATED",
     ]
     # Still missing: later opens stay silent.
     with AnnotationStore.open("mockid"):
@@ -1786,7 +1799,12 @@ def test_notice_says_the_backup_was_kept_when_it_existed():
         assert store.migrated
     notices = st.drain_migration_notices()
     assert [n["code"] for n in notices] == [
-        "STORE_MIGRATED", "STORE_MIGRATED", "LOOP.EXEMPTION_EMPTY", "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "LOOP.EXEMPTION_EMPTY",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
+        "STORE_MIGRATED",
     ]
     assert f"backup kept at {backup}" in notices[0]["message"]
     assert "written" not in notices[0]["message"]
@@ -1880,7 +1898,7 @@ def test_v14_to_v15_backfill_backup_triggers_and_sequence(tmp_path, monkeypatch)
     st.drain_migration_notices()
 
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "15"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         rows = store.rows("annotations")
         assert len(rows) == before_count
         by_scope = {}
@@ -1943,7 +1961,7 @@ def test_v15_constraints_and_idempotence(tmp_path, monkeypatch):
     make_v14(path).conn.close()
     with AnnotationStore.open("mockid") as store:
         assert st._migrate_v14_to_v15(store) is False
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         anns = store.rows("annotations")
         a_doc1 = next(a for a in anns if a["scope_kind"] == "doc")
         seq = store.conn.execute(
@@ -1992,3 +2010,520 @@ def test_v15_constraints_and_idempotence(tmp_path, monkeypatch):
             store.conn.execute(
                 "UPDATE annotations SET local_no=local_no+50 WHERE id=?", (draft["id"],)
             )
+
+
+# ------------------------------------------------------------ schema v16
+
+# The batch_actions DDL a store created before v16 has: `delivers` without
+# `ack`. The v3 DDL in the current code already carries the widened CHECK, so
+# the fixture rebuilds the table to look like a real v15 store.
+V15_BATCH_ACTIONS_DDL = """CREATE TABLE batch_actions_v15(
+    action_key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    delivers TEXT NOT NULL CHECK(delivers IN ('version','document','any','none')),
+    needs_text INTEGER NOT NULL DEFAULT 0 CHECK(needs_text IN (0,1)),
+    ordinal INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)))"""
+
+
+def make_v15(path, *, label="A renamed rewrite option"):
+    """A v15 store: make_v14's rows migrated one version short of categories,
+    with the `rewrite` option renamed (a user's label the v16 step keeps).
+    It carries the original `delivers` CHECK (no `ack`), a populated
+    `batch_instructions` row referencing `batch_actions`, and a trigger on each
+    side of that reference, so the v16 rebuild has to preserve all three."""
+    store = make_v14(path)
+    st._migrate_v14_to_v15(store, record_event=False)
+    with store.transaction():
+        store.conn.execute(
+            "UPDATE batch_actions SET label=? WHERE action_key='rewrite'", (label,)
+        )
+        # A v15 store had no category and only the seed's four options; the
+        # reserved category rows come with the v16 step.
+        store.conn.execute(
+            "DELETE FROM batch_actions WHERE action_key LIKE 'category:%'"
+        )
+        store.conn.execute(V15_BATCH_ACTIONS_DDL)
+        columns = ",".join(st.BATCH_ACTION_COLUMNS)
+        store.conn.execute(
+            f"INSERT INTO batch_actions_v15({columns}) SELECT {columns} "
+            "FROM batch_actions"
+        )
+        store.conn.execute("DROP TABLE batch_actions")
+        store.conn.execute(
+            "ALTER TABLE batch_actions_v15 RENAME TO batch_actions"
+        )
+        batch_id = store.conn.execute(
+            "SELECT batch_id FROM review_batches ORDER BY batch_id LIMIT 1"
+        ).fetchone()[0]
+        words_id = store.conn.execute(
+            "SELECT COALESCE(MAX(words_id), 0) + 1 FROM user_words"
+        ).fetchone()[0]
+        store.conn.execute(
+            "INSERT INTO user_words(words_id, kind, quote, relayed_by, recorded_at) "
+            "VALUES(?, 'quote', ?, 'user', ?)",
+            (words_id, "A placeholder instruction.", "2026-01-01T00:00:00"),
+        )
+        store.conn.execute(
+            "INSERT INTO batch_instructions(batch_id, action_key, instruction, "
+            "words_id, created_at) VALUES(?, 'rewrite', ?, ?, ?)",
+            (
+                batch_id,
+                "A placeholder instruction.",
+                words_id,
+                "2026-01-01T00:00:00",
+            ),
+        )
+        store.conn.execute(
+            "CREATE TRIGGER batch_actions_probe AFTER UPDATE OF label ON "
+            "batch_actions BEGIN SELECT 1; END"
+        )
+        store.conn.execute(
+            "CREATE TRIGGER batch_instructions_probe BEFORE INSERT ON "
+            "batch_instructions WHEN NOT EXISTS (SELECT 1 FROM batch_actions "
+            "WHERE action_key=NEW.action_key) BEGIN SELECT RAISE(ABORT, "
+            "'unknown option'); END"
+        )
+    assert store.meta_get("schema_version") == "15"
+    columns = {r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")}
+    assert "category" not in columns
+    assert [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT action_key FROM batch_actions ORDER BY ordinal"
+        )
+    ] == ["rewrite", "research", "free", "record-only"]
+    check = store.conn.execute(
+        "SELECT sql FROM sqlite_master WHERE name='batch_actions'"
+    ).fetchone()[0]
+    assert "'ack'" not in check
+    store.conn.close()
+    st.drain_migration_notices()
+    return path
+
+
+def _batch_triggers(conn):
+    return {
+        name: sql
+        for name, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND name IN ('batch_actions_probe','batch_instructions_probe') "
+            "ORDER BY name"
+        )
+    }
+
+
+def test_v15_to_v16_adds_categories_and_the_reserved_rows(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with closing(sqlite3.connect(path)) as before:
+        before_triggers = _batch_triggers(before)
+        assert len(before_triggers) == 2
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "17"
+        columns = {r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")}
+        assert "category" in columns
+        # Existing rows read the default.
+        assert {row["category"] for row in store.rows("annotations")} == {"read"}
+        actions = [
+            dict(r)
+            for r in store.conn.execute(
+                f"SELECT {','.join(st.BATCH_ACTION_COLUMNS)} FROM batch_actions "
+                "ORDER BY ordinal"
+            )
+        ]
+        # The seed keeps its four options: the category keys and the publish
+        # request are reserved rows, never options of the dialog.
+        assert [
+            (a["action_key"], a["delivers"])
+            for a in actions
+            if a["action_key"] not in st.RESERVED_ACTION_ROWS
+        ] == [
+            ("rewrite", "version"),
+            ("research", "document"),
+            ("free", "any"),
+            ("record-only", "none"),
+        ]
+        # The category actions are reserved rows (the instruction's foreign key
+        # needs them) with the fixed deliveries, and the dialog never lists them.
+        assert {
+            a["action_key"]: a["delivers"]
+            for a in actions
+            if a["action_key"].startswith("category:")
+        } == {
+            key: row["delivers"] for key, row in st.CATEGORY_ACTION_ROWS.items()
+        }
+        # The user's renamed label survives the rebuild of batch_actions.
+        rewrite = next(a for a in actions if a["action_key"] == "rewrite")
+        assert rewrite["label"] == "A renamed rewrite option"
+        # The new `delivers` value works; an unknown one is still refused.
+        assert store.conn.execute(
+            "SELECT 1 FROM batch_actions WHERE action_key='category:read'"
+        ).fetchone()
+        with pytest.raises(sqlite3.IntegrityError):
+            store.conn.execute(
+                "UPDATE batch_actions SET delivers='somewhen' "
+                "WHERE action_key='category:read'"
+            )
+        trigger = store.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='annotations_published_immutable'"
+        ).fetchone()[0]
+        assert "category" in trigger
+        # The rebuild kept the triggers that touch or reference batch_actions,
+        # verbatim, and the instruction row that references it.
+        assert _batch_triggers(store.conn) == before_triggers
+        instruction = dict(
+            store.conn.execute("SELECT * FROM batch_instructions").fetchone()
+        )
+        assert instruction["action_key"] == "rewrite"
+        assert instruction["instruction"] == "A placeholder instruction."
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert path.with_name("annotations.sqlite.v15.bak").exists()
+    notices = st.drain_migration_notices()
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED", "STORE_MIGRATED"]
+    assert "schema 15" in notices[0]["message"]
+
+
+def test_v16_keeps_a_user_option_keyed_read(tmp_path, monkeypatch):
+    """A v15 store may already have a user-made `read` option with another
+    delivery; the migration keeps it, and the category uses a reserved key of
+    its own (so the user's option never changes what `read` authorizes)."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO batch_actions(action_key, label, delivers, needs_text, "
+            "ordinal, enabled) VALUES('read', 'Read a version', 'version', 0, 9, 1)"
+        )
+        conn.commit()
+    with AnnotationStore.open("mockid") as store:
+        row = dict(
+            store.conn.execute(
+                "SELECT * FROM batch_actions WHERE action_key='read'"
+            ).fetchone()
+        )
+        assert (row["label"], row["delivers"]) == ("Read a version", "version")
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_unique_ordinal_index_keeps_every_reserved_row(tmp_path, monkeypatch):
+    """A v15 store may carry a UNIQUE index on `batch_actions(ordinal)`; the
+    rebuild keeps it, so the reserved category rows need ordinals of their own
+    (a shared one left only `category:read`, and publishing a `note` later
+    failed its foreign key)."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "CREATE UNIQUE INDEX batch_actions_ordinal ON batch_actions(ordinal)"
+        )
+        conn.commit()
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "17"
+        reserved = [
+            dict(r)
+            for r in store.conn.execute(
+                "SELECT * FROM batch_actions ORDER BY ordinal"
+            )
+            if r["action_key"] in st.RESERVED_ACTION_ROWS
+        ]
+        assert {r["action_key"]: r["delivers"] for r in reserved} == {
+            key: row["delivers"] for key, row in st.RESERVED_ACTION_ROWS.items()
+        }
+        marks = ",".join("?" for _ in st.RESERVED_ACTION_ROWS)
+        assert len({r["ordinal"] for r in reserved}) == len(reserved) == 5
+        lowest = store.conn.execute(
+            f"SELECT MIN(ordinal) FROM batch_actions WHERE action_key NOT IN ({marks})",
+            tuple(st.RESERVED_ACTION_ROWS),
+        ).fetchone()[0]
+        assert max(r["ordinal"] for r in reserved) < lowest
+        # A category instruction has its foreign key target again.
+        with store.transaction():
+            store.conn.execute(
+                "UPDATE batch_instructions SET action_key='category:note'"
+            )
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_the_v16_step_rolls_back_without_every_reserved_row(tmp_path, monkeypatch):
+    """A reserved row the step cannot add leaves category publishing without
+    its foreign key target (here a UNIQUE index on `label` keeps `category:note`
+    out), so the step raises and everything it did rolls back."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "CREATE UNIQUE INDEX batch_actions_label ON batch_actions(label)"
+        )
+        conn.execute(
+            "UPDATE batch_actions SET label='note' WHERE action_key='rewrite'"
+        )
+        conn.commit()
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        store = AnnotationStore(conn, path)
+        with pytest.raises(sqlite3.IntegrityError, match="category:note"):
+            st._migrate_v15_to_v16(store, record_event=False)
+        assert store.meta_get("schema_version") == "15"
+        assert conn.execute(
+            "SELECT 1 FROM batch_actions WHERE action_key='category:note'"
+        ).fetchone() is None
+        # The rolled-back step left `annotations` as it was.
+        assert "category" not in {
+            r[1] for r in conn.execute("PRAGMA table_info(annotations)")
+        }
+
+
+def test_a_trigger_name_with_a_quote_survives_the_rebuild(tmp_path, monkeypatch):
+    """A trigger whose name holds a `"` is dropped and recreated: the name is
+    quoted as an identifier, its own quotes doubled."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            'CREATE TRIGGER "batch_actions_odd""name" AFTER UPDATE OF label ON '
+            "batch_actions BEGIN SELECT 1; END"
+        )
+        conn.commit()
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "17"
+        assert store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
+            ('batch_actions_odd"name',),
+        ).fetchone()
+
+
+def test_the_v16_step_restores_the_connections_pragmas(tmp_path, monkeypatch):
+    """The rebuild turns `foreign_keys` and `legacy_alter_table` off and puts
+    back exactly the values the connection had."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    for foreign_keys, legacy_alter_table in ((1, 1), (0, 0)):
+        with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+            store = AnnotationStore(conn, path)
+            conn.execute(f"PRAGMA foreign_keys={foreign_keys}")
+            conn.execute(f"PRAGMA legacy_alter_table={legacy_alter_table}")
+            store.meta_set("schema_version", "15")
+            assert st._migrate_v15_to_v16(store, record_event=False) is True
+            assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == foreign_keys
+            assert (
+                conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+                == legacy_alter_table
+            )
+
+
+def test_the_v16_step_is_idempotent(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with AnnotationStore.open("mockid") as store:
+        assert st._migrate_v15_to_v16(store) is False
+        before = [
+            tuple(r) for r in store.conn.execute("SELECT * FROM batch_actions")
+        ]
+        store.meta_set("schema_version", "15")
+        assert st._migrate_v15_to_v16(store) is True
+        assert [
+            tuple(r) for r in store.conn.execute("SELECT * FROM batch_actions")
+        ] == before
+        assert store.meta_get("schema_version") == "16"
+
+
+def test_a_v15_jsonl_backup_restores_every_row_as_read(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v15(path)
+    with AnnotationStore.read_snapshot("mockid") as old:
+        data = export_bytes(old)
+        # The JSONL carries the published rows only.
+        count = sum(
+            1 for row in old.rows("annotations") if row["visibility"] == "published"
+        )
+    assert count
+    assert b'"category"' not in data
+    with AnnotationStore.memory() as restored:
+        with restored.transaction():
+            restore_rows(restored, parse_export(data))
+        rows = restored.rows("annotations")
+        assert len(rows) == count
+        assert {row["category"] for row in rows} == {"read"}
+
+
+# ------------------------------------------------------------ schema v17
+
+
+def make_v16(path):
+    """A v16 store: make_v15's rows migrated one version short of the request,
+    so it carries published annotations, a draft batch with an instruction and
+    no `ask` / `request_json` columns."""
+    store = make_v14(path)
+    st._migrate_v14_to_v15(store, record_event=False)
+    st._migrate_v15_to_v16(store, record_event=False)
+    assert store.meta_get("schema_version") == "16"
+    store.conn.close()
+    st.drain_migration_notices()
+    return path
+
+
+def test_v16_to_v17_adds_asks_and_the_publish_request(tmp_path, monkeypatch):
+    """The v17 step is additive: `annotations.ask`, the instruction's
+    `request_json`, and the reserved `request` publish row, with every batch
+    the store already holds left exactly as it was."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v16(path)
+    with closing(sqlite3.connect(path)) as before:
+        assert "ask" not in {
+            r[1] for r in before.execute("PRAGMA table_info(annotations)")
+        }
+        assert "request_json" not in {
+            r[1] for r in before.execute("PRAGMA table_info(batch_instructions)")
+        }
+        batches = [
+            tuple(r)
+            for r in before.execute("SELECT batch_id, status FROM review_batches")
+        ]
+        instructions = [
+            tuple(r) for r in before.execute("SELECT * FROM batch_instructions")
+        ]
+        annotations = [
+            tuple(r) for r in before.execute("SELECT id, body FROM annotations")
+        ]
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "17"
+        assert "ask" in {
+            r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")
+        }
+        assert "request_json" in {
+            r[1] for r in store.conn.execute("PRAGMA table_info(batch_instructions)")
+        }
+        # Rows written before the step read `ask = 0`.
+        assert {row["ask"] for row in store.rows("annotations")} == {0}
+        # The reserved request row: any delivery closes it, and the dialog
+        # never lists it.
+        from expnote.research import methodology_store as ms
+
+        row = dict(
+            store.conn.execute(
+                "SELECT * FROM batch_actions WHERE action_key='request:send'"
+            ).fetchone()
+        )
+        assert row["delivers"] == "any" and row["needs_text"] == 0
+        assert ms.batch_actions(store, include_disabled=True)[0]["action_key"] == (
+            "rewrite"
+        )
+        assert "request:send" not in {
+            a["action_key"] for a in ms.batch_actions(store, include_disabled=True)
+        }
+        # A published annotation's `ask` is immutable like its text.
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            store.conn.execute("UPDATE annotations SET ask=1")
+        # The batches, instructions and annotations the store held are intact.
+        assert [
+            tuple(r)
+            for r in store.conn.execute(
+                "SELECT batch_id, status FROM review_batches ORDER BY batch_id"
+            )
+        ] == batches
+        assert [
+            tuple(r)[:6] for r in store.conn.execute(
+                "SELECT * FROM batch_instructions ORDER BY batch_id"
+            )
+        ] == [r[:6] for r in instructions]
+        assert [
+            tuple(r)
+            for r in store.conn.execute("SELECT id, body FROM annotations ORDER BY id")
+        ] == annotations
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert path.with_name("annotations.sqlite.v16.bak").exists()
+    notices = st.drain_migration_notices()
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert "schema 16" in notices[0]["message"]
+
+
+def test_the_v17_step_is_idempotent(tmp_path, monkeypatch):
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v16(path)
+    with AnnotationStore.open("mockid") as store:
+        assert st._migrate_v16_to_v17(store, record_event=False) is False
+        before = [
+            tuple(r) for r in store.conn.execute("SELECT * FROM batch_actions")
+        ]
+        store.meta_set("schema_version", "16")
+        assert st._migrate_v16_to_v17(store, record_event=False) is True
+        assert [
+            tuple(r) for r in store.conn.execute("SELECT * FROM batch_actions")
+        ] == before
+        assert store.meta_get("schema_version") == "17"
+
+
+def test_the_v17_step_keeps_a_user_option_keyed_request(tmp_path, monkeypatch):
+    """A v16 store may hold a user-made option keyed `request` (ACTION_KEY
+    allows it); the step keeps it as an ordinary option and adds the reserved
+    `request:send` row beside it, so the user's old batch keeps its own
+    delivery and a publish request can never take that key over."""
+    path = tmp_path / "annotations.sqlite"
+    monkeypatch.setattr(st, "store_path", lambda _project: path)
+    make_v16(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO batch_actions(action_key, label, delivers, needs_text, "
+            "ordinal, enabled) VALUES('request', 'Ask for a document', "
+            "'document', 0, 9, 1)"
+        )
+        batch_id = conn.execute(
+            "SELECT batch_id FROM review_batches ORDER BY batch_id LIMIT 1"
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE review_batches SET status='published', "
+            "published_at='2026-01-02T00:00:00' WHERE batch_id=?",
+            (batch_id,),
+        )
+        words_id = conn.execute(
+            "SELECT COALESCE(MAX(words_id), 0) + 1 FROM user_words"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO user_words(words_id, kind, quote, relayed_by, recorded_at) "
+            "VALUES(?, 'quote', ?, 'user', ?)",
+            (words_id, "Ask for a document.", "2026-01-01T00:00:00"),
+        )
+        conn.execute(
+            "INSERT INTO batch_instructions(batch_id, action_key, instruction, "
+            "words_id, created_at) VALUES(?, 'request', ?, ?, ?)",
+            (batch_id, "Ask for a document.", words_id, "2026-01-01T00:00:00"),
+        )
+        conn.commit()
+    from expnote.research import methodology_store as ms
+
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "17"
+        rows = {
+            r["action_key"]: dict(r)
+            for r in store.conn.execute("SELECT * FROM batch_actions")
+        }
+        # The user's option is untouched, its old batch keeps strict delivery.
+        assert rows["request"]["delivers"] == "document"
+        assert "request:send" in rows and rows["request:send"]["delivers"] == "any"
+        assert ms.batch_actions(store, include_disabled=True)[0]["action_key"] == (
+            "rewrite"
+        )
+        assert "request" in {
+            a["action_key"] for a in ms.batch_actions(store, include_disabled=True)
+        }
+        assert store.conn.execute(
+            "SELECT action_key FROM batch_instructions WHERE batch_id=?",
+            (batch_id,),
+        ).fetchone()[0] == "request"
+        with pytest.raises(ResearchError) as refused:
+            ms.open_instruction(store, batch_id, "ack")
+        assert refused.value.code == "BATCH_DELIVERY_MISMATCH"
+        assert ms.open_instruction(store, batch_id, "document")[2]["action_key"] == (
+            "request"
+        )
+        assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []

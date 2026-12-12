@@ -32,6 +32,7 @@ from expnote.research.annotation_store import (
     AnnotationStore,
     store_path,
 )
+from expnote.research.errors import ResearchError
 from expnote.research.writeback import project_state_dir
 from expnote.workspace import config_home
 
@@ -1047,6 +1048,69 @@ def test_agent_signatures_and_a_custom_batch_action_round_trip(rich, tmp_path):
         "export", "--project", project, "--dest", str(second),
         "--exported-at", EXPORTED_AT, "--apply",
     )
+    again = bundle_files(second)
+    for name, data in first.items():
+        assert again[name] == data, name
+
+
+def test_a_user_option_keyed_request_round_trips_beside_the_reserved_one(
+    rich, tmp_path
+):
+    """A v16 store may hold an option keyed `request` (an ordinary user key).
+    The bundle carries it as it was, the restore keeps it beside the reserved
+    `request:send` row, and the old batch keeps its own strict delivery: an
+    acknowledgement is not what it asks for."""
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        store.conn.execute(
+            "INSERT INTO batch_actions(action_key, label, delivers, needs_text, "
+            "ordinal, enabled) VALUES('request', 'Ask for a document', "
+            "'document', 0, 99, 1)"
+        )
+        batch = store.conn.execute(
+            "SELECT batch_id FROM review_batches WHERE batch_id NOT IN "
+            "(SELECT batch_id FROM batch_instructions) ORDER BY batch_id LIMIT 1"
+        ).fetchone()[0]
+        words_id = ms.record_words(
+            store,
+            ms.clicked("publish", quote="Ask for a document from these comments."),
+        )
+        store.conn.execute(
+            "INSERT INTO batch_instructions(batch_id, action_key, instruction, "
+            "words_id, status, created_at) VALUES(?,?,?,?,?,?)",
+            (batch, "request", "Ask for a document.", words_id, "open",
+             "2026-01-04T00:00:00"),
+        )  # fmt: skip
+    bundle, first = exported(tmp_path)
+    assert any(
+        row["action_key"] == "request" for row in records_of(bundle, "batch_actions")
+    )
+    project = second_project(tmp_path)
+    m("restore-export", str(bundle), "--project", project, "--apply")
+    with AnnotationStore.open(project) as store:
+        rows = {
+            r["action_key"]: dict(r)
+            for r in store.conn.execute(
+                "SELECT * FROM batch_actions "
+                "WHERE action_key IN ('request','request:send')"
+            )
+        }
+        assert rows["request"]["delivers"] == "document"
+        assert rows["request:send"]["delivers"] == "any"
+        assert store.conn.execute(
+            "SELECT action_key FROM batch_instructions WHERE batch_id=?", (batch,)
+        ).fetchone()[0] == "request"
+        with pytest.raises(ResearchError) as refused:
+            ms.open_instruction(store, batch, "ack")
+        assert refused.value.code == "BATCH_DELIVERY_MISMATCH"
+        assert ms.open_instruction(store, batch, "document")[2]["action_key"] == (
+            "request"
+        )
+    # The bundle exports back byte for byte.
+    second = tmp_path / "bundle-b"
+    m(
+        "export", "--project", project, "--dest", str(second),
+        "--exported-at", EXPORTED_AT, "--apply",
+    )  # fmt: skip
     again = bundle_files(second)
     for name, data in first.items():
         assert again[name] == data, name

@@ -10,7 +10,7 @@ const MATH = new RegExp([
   String.raw`(?<![\\\x60])(\x60+)(?!\x60)(?:(?!\n[ \t]*\n).)+?(?<!\x60)\1(?!\x60)`,
   String.raw`\\\\`,
   String.raw`(?<escapedDollar>\\\$)`,
-  String.raw`\$\$(?<block>(?:\\.|[^$\\])+?)\$\$`,
+  String.raw`\$\$(?<block>(?:\\.|[^$\\]|\$(?!\$))+?)\$\$`,
   String.raw`(?<!\$)\$(?=[^\p{White_Space}\x1c-\x1f$])(?<inline>(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?)(?<![\p{White_Space}\x1c-\x1f])\$(?!\p{Nd})`,
 ].join("|"), "gsu");
 

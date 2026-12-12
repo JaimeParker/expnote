@@ -82,6 +82,8 @@ REMEDIATIONS = {
     "store cannot be read, so the annotations backup is kept too: restore the "
     "decisions store from the backup `methodology adopt` wrote, then open the "
     "project again",
+    "ANNOTATION_CATEGORY_UNKNOWN": "pick the category that says what the "
+    "annotation asks of the agent: read, dispatch, revise or note",
     "USAGE_NOT_A_FILE": "pass a regular file (not a directory, FIFO or device)",
     "USAGE_NOT_UTF8": "save the file as UTF-8 text",
     "USAGE_DUPLICATE_KEY": "give each key of a mapping once in the file",
@@ -1305,6 +1307,14 @@ def diff(project, store, doc_id, from_version=None, to_version=None):
 
 
 def translate_integrity(error: sqlite3.IntegrityError):
+    if "archived" in str(error):
+        raise ResearchError(
+            "ARCHIVED",
+            "the store refused the write: this project is adopted into the new "
+            "model, and its old records are read-only archive",
+            exit_code=5,
+            remediation=REMEDIATIONS["ARCHIVED"],
+        ) from None
     raise conflict(str(error)) from None
 
 

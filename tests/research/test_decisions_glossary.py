@@ -16,7 +16,11 @@ import pytest
 from test_discussion_v3 import P, imported, topic_root, web
 from test_discussions import command, respond_fixture
 
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 
 OPTIONS = [
     {"label": "LRU", "description": "evict the least recently used entry"},
@@ -66,7 +70,7 @@ def test_v11_store_migrates_keeping_decisions(tmp_path):
         conn.row_factory = sqlite3.Row
         old = [dict(r) for r in conn.execute("SELECT * FROM user_decisions")]
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         assert store.migrated
         rows = store.rows("user_decisions")
         assert [{k: r[k] for k in old[0]} for r in rows] == old

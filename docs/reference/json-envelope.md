@@ -152,9 +152,15 @@ A field of the wrong type is `USAGE_BAD_OPTION` naming the field.
 
 ```yaml
 deliver:
-  - doc: {batch: BAT-0001, doc: DOC-0002, version: 3, note: "…"}
-  - records: {batch: BAT-0001, records: [FND-0004], note: "…"}
+  - {batch: BAT-0001, doc: DOC-0002, version: 3, note: "…"}
+  - {batch: BAT-0001, records: [FND-0004], note: "…"}
+  - {batch: BAT-0007, ack: true, note: "read both comments"}
 ```
+
+`ack: true` acknowledges an instruction that asks for a reading (`read`, or a
+publish request: any delivery kind closes a request, and `ack` is the one that
+only says it was read); `note` is the one line that is required with it, and it
+is refused with `records` or `doc`.
 
 ### Round and cursor
 

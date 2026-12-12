@@ -20,7 +20,11 @@ from test_discussions import command
 from writekit import run
 
 from expnote.research import methodology_adopt as adopt
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 from expnote.research.decision_store import DecisionStore, read_store
 from expnote.research.decision_store import store_path as decisions_path
 from expnote.research.errors import ResearchError
@@ -1129,13 +1133,15 @@ def test_the_guard_installer_updates_guards_without_bumping_the_version(tmp_path
     finally:
         conn.close()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
     names = {
         r["name"]
         for r in rows("SELECT name FROM sqlite_master WHERE type='trigger'")
     }
     assert {"archive_marks_immutable", "record_aliases_pinned_no_delete"} <= names
-    assert scalar("SELECT value FROM meta WHERE key='schema_version'") == "15"
+    assert scalar(
+        "SELECT value FROM meta WHERE key='schema_version'"
+    ) == str(SCHEMA_VERSION)
 
 
 def test_ruling_meta_replace_still_works_before_adopt(tmp_path):
@@ -1410,7 +1416,7 @@ def test_post_adopt_retired_keys_are_refused_by_presence(tmp_path):
         assert body["error"]["details"]["retired"] == key
 
 
-def test_post_adopt_page_approvals_replies_and_decides_are_retired(tmp_path):
+def test_post_adopt_page_approvals_and_decides_are_retired(tmp_path):
     adopted(tmp_path)
     client, headers = web()
     base = "/api/research/projects/mockid/discussions"
@@ -1419,7 +1425,6 @@ def test_post_adopt_page_approvals_replies_and_decides_are_retired(tmp_path):
         (f"{base}/rounds/{MAP_TOPIC}/approve", {}),
         (f"{base}/topics/{MAP_TOPIC}/comments", {"body": "Placeholder.",
                                                  "kind": "approval"}),
-        (f"{base}/annotations/{ann}/reply", {"body": "Placeholder."}),
         (f"{base}/annotations/{ann}/decide", {"decided": "Placeholder."}),
     ):
         answer = client.post(path, headers=headers, json=body)
@@ -1434,6 +1439,78 @@ def test_post_adopt_page_approvals_replies_and_decides_are_retired(tmp_path):
         json={"body": "A placeholder remark.", "kind": "comment"},
     )
     assert kept.status_code == 200, kept.text
+
+
+def test_an_adopted_projects_page_reply_box_works(tmp_path):
+    """Replies are not retired: the annotation's reply box writes on the page."""
+    adopted(tmp_path)
+    from expnote.research.annotation_address import render_address
+
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        ann = store.add_annotation(
+            "DOC-0001",
+            expected_version=store.get("discussion_docs", "DOC-0001")[
+                "current_sha256"
+            ],
+            body="A placeholder remark after adoption.",
+            anchor={},
+        )
+        address = render_address(ann["scope_kind"], ann["scope_id"], ann["local_no"])
+    client, headers = web()
+    base = "/api/research/projects/mockid/discussions"
+    answered = client.post(
+        f"{base}/annotations/{ann['id']}/reply",
+        headers=headers,
+        json={"expectedVersion": ann["version"], "body": "An answer **here**."},
+    )
+    assert answered.status_code == 200, answered.text
+    page = client.get(f"{base}/docs/DOC-0001").json()["data"]
+    (item,) = [a for a in page["annotations"] if a["address"] == address]
+    assert [r["body"] for r in item["replies"]] == ["An answer **here**."]
+    assert "<strong>here</strong>" in item["replies"][0]["bodyHtml"]
+    assert m("show", address)["data"]["replies"][0]["body"] == (
+        "An answer **here**."
+    )
+
+
+def test_an_archived_annotation_refuses_a_page_reply(tmp_path):
+    """A reply to an archived annotation is refused as ARCHIVED (not a raw
+    SQLite conflict), and nothing is appended."""
+    adopted(tmp_path)
+    ann = _archived_annotation()
+    version = scalar("SELECT version FROM annotations WHERE id=?", ann)
+    client, headers = web()
+    base = "/api/research/projects/mockid/discussions"
+    answer = client.post(
+        f"{base}/annotations/{ann}/reply",
+        headers=headers,
+        json={"expectedVersion": version, "body": "A placeholder answer."},
+    )
+    payload = answer.json()
+    assert payload["ok"] is False, payload
+    assert payload["error"]["code"] == "ARCHIVED", payload
+    assert payload["error"]["remediation"]
+    assert not rows(
+        "SELECT * FROM annotation_replies WHERE annotation_id=?", ann
+    )
+
+
+def test_an_archived_annotation_refuses_a_cli_reply(tmp_path):
+    adopted(tmp_path)
+    ann = _archived_annotation()
+    body = tmp_path / "reply.md"
+    body.write_text("A placeholder answer.\n", encoding="utf-8")
+    result = invoke(
+        "methodology", "reply", ann, "--body-file", str(body), "--agent", AGENT,
+        "--apply", "--json",
+    )  # fmt: skip
+    assert result.exit_code == 5, result.output
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "ARCHIVED", payload
+    assert payload["error"]["remediation"]
+    assert not rows(
+        "SELECT * FROM annotation_replies WHERE annotation_id=?", ann
+    )
 
 
 def test_post_adopt_overview_writes_are_retired(tmp_path):
@@ -1977,7 +2054,6 @@ def test_a_retired_page_endpoint_answers_with_its_sentence_over_http(tmp_path):
         "confirm-all": (f"/topics/{MAP_TOPIC}/confirm-all", {}),
         "confirmations": ("/confirmations", {}),
         "approve": (f"/rounds/{MAP_TOPIC}/approve", {}),
-        "reply": (f"/annotations/{ann}/reply", {"body": "Placeholder."}),
         "decide": (f"/annotations/{ann}/decide", {"decided": "Placeholder."}),
         "comments-approval": (
             f"/topics/{MAP_TOPIC}/comments",

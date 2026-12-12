@@ -51,13 +51,15 @@ EMBED_WIDTH = re.compile(r"\d{1,4}")
 TASK_LINE = re.compile(r"^(\s*(?:[-*+]|\d+\.)\s+)\[( |x|X)\](?=\s)", re.M)
 # Obsidian's math: `$$...$$` anywhere; `$x$` opens on a non-space, closes on a
 # non-space not followed by a digit, never across a blank line. `\$` is a dollar.
+# Only `$$` closes a display block, so lone `$`s inside it (e.g. `$n$` nested in
+# `\text{...}`) are content, not terminators; `\\`/`\$` stay escaped pairs.
 # Code spans come first so a `$` inside one is never math; a span opens only at the
 # start of a backtick run (possessive), so a long run cannot backtrack.
 MATH_RE = re.compile(
     r"(?P<code>(?<![\\`])(`++)(?:(?!\n[ \t]*\n).)+?(?<!`)\2(?!`))"
     r"|(?P<escaped>\\\\)"
     r"|(?P<dollar>\\\$)"
-    r"|\$\$(?P<block>(?:\\.|[^$\\])+?)\$\$"
+    r"|\$\$(?P<block>(?:\\.|[^$\\]|\$(?!\$))+?)\$\$"
     r"|(?<!\$)\$(?=[^\s$])"
     r"(?P<inline>(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?)(?<!\s)\$(?!\d)",
     re.S,

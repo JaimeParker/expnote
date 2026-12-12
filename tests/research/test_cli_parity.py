@@ -319,6 +319,7 @@ def test_guide_research_lists_methodology_entry_points():
     for kind in (
         "methodology-ruling-text", "methodology-decision-open",
         "methodology-decision-review", "methodology-batch",
+        "methodology-ask",
     ):
         assert kind in guide["derivedTodoKinds"], kind
 
@@ -581,6 +582,9 @@ def test_guide_methodology_text_and_json(capsys):
         "--annotations",
         "--allow-second-load",
         "2000",
+        "--full",
+        "asks",
+        "request",
     ):
         assert needle in text, needle
     guide_methodology(True)

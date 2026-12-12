@@ -733,6 +733,9 @@ class OverviewDocPage extends AnnotatableDocPage {
   writeBase() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
   createPath() { return "annotations"; }
   createBodyExtra() { return { kind: "comment" }; }
+  // Annotations here are published at once (no draft batches), so "Ask now"
+  // would add nothing; the discussions asks route refuses Overview docs.
+  askPath() { return null; }
   hrefBase(env) { return "#"; } // eslint-disable-line no-unused-vars
   hrefForVersion(seq, env) {
     const baseHref = this.hrefBase(env);
@@ -787,19 +790,33 @@ export class PlanDocPage extends OverviewDocPage {
   pageClass() { return "plan-page"; }
   proseClass() { return "plan-prose"; }
   hereHref(env) { return this.hrefBase(env); }
+  // The fetched bundle is staged against this load's generation and only
+  // committed to this.bundle at swap time (see extraPanels): a superseded
+  // load finishing late must not overwrite the fresh page's bundle.
+  _bundleOf() {
+    const s = this._fetchStage;
+    return s && s.gen === this.generation ? s.bundle : this.bundle;
+  }
+  _bundleWarningsOf() {
+    const s = this._fetchStage;
+    return s && s.gen === this.generation ? s.warnings : this.bundleWarnings;
+  }
   async fetch(cacheMode) {
     const P = this.ctx.project, plan = this.ctx.arg;
+    const gen = this.generation;
     const shownPromise = this.fetchVia(`${base(P)}/plans/${enc(plan)}`, cacheMode);
     const bundlePromise = this.ctx.api(`${base(P)}/plans/${enc(plan)}/bundle`, {}, { cacheMode });
     const [shown, bundle] = await withLanes(this.ctx, Promise.all([shownPromise, bundlePromise]));
-    this.bundle = bundle.data;
-    this.bundleWarnings = bundle.warnings || [];
+    if (gen === this.generation) {
+      this._fetchStage = { gen, bundle: bundle.data, warnings: bundle.warnings || [] };
+    }
     return shown;
   }
   header(env) {
     const P = this.ctx.project;
     const info = env.plan;
-    const warnings = (this.bundleWarnings || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("code", null, w.code), " ", w.message)));
+    const warnings = (this._bundleWarningsOf() || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("code", null, w.code), " ", w.message)));
+    const bundle = this._bundleOf();
     return [
       h(
         "div",
@@ -815,7 +832,7 @@ export class PlanDocPage extends OverviewDocPage {
           h("span", { class: "muted", title: info.path }, tt("core.common.checksum", { sha: short(info.sha256) })),
           info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
         ),
-        this.bundle ? lifecycleRail(this.ctx, env, this.bundle) : null,
+        bundle ? lifecycleRail(this.ctx, env, bundle) : null,
         h("div", { class: "actions", "data-slot": "page-actions" }, planCloseAction(this.ctx, info)),
       ),
       warnings,
@@ -833,8 +850,19 @@ export class PlanDocPage extends OverviewDocPage {
     ];
   }
   extraPanels(env, { reader }) {
-    if (!this.bundle) return null;
-    reader.append(contextRail(this.ctx, env, this.bundle, this.keyState));
+    const bundle = this._bundleOf();
+    if (!bundle) return null;
+    // Build into locals: contextRail rewires keyState.step onto its own
+    // rail, and a superseded render must never point the live page's
+    // keyboard tab switching at a detached rail. The staged fields commit
+    // onto keyState/bundle only through the swap-commit path, and only
+    // when this render is still current.
+    const keyState = { index: this.keyState?.index || 0, step: () => {} };
+    const rail = contextRail(this.ctx, env, bundle, keyState);
+    this._stagedKeyState = keyState;
+    this._stagedBundle = bundle;
+    this._stagedBundleWarnings = this._bundleWarningsOf();
+    reader.append(rail);
     return null;
   }
 }
@@ -842,7 +870,7 @@ export class PlanDocPage extends OverviewDocPage {
 async function planPage(ctx) {
   const page = new PlanDocPage(ctx, { onToast: (m, o) => toast(m, o) });
   const { node, title } = await page.start();
-  return { node, title, keys: { "[": () => (page.keyState.step(-1), true), "]": () => (page.keyState.step(1), true) }, page };
+  return { node, title, keys: { "[": () => (page.keyState.step(-1), true), "]": () => (page.keyState.step(1), true) }, page, dispose: () => page.destroy() };
 }
 
 export class EvidenceDocPage extends OverviewDocPage {
@@ -921,7 +949,7 @@ async function decisionPage(ctx) {
 async function evPage(ctx) {
   const page = new EvidenceDocPage(ctx, { onToast: (m, o) => toast(m, o) });
   const { node, title } = await page.start();
-  return { node, title, page };
+  return { node, title, page, dispose: () => page.destroy() };
 }
 
 // ---- NOTE ------------------------------------------------------------------------------------------------
@@ -1078,7 +1106,7 @@ async function notePage(ctx) {
     const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
     const page = new PageClass(ctx, { onToast });
     const { node, title } = await page.start();
-    return { node, title, page };
+    return { node, title, page, dispose: () => page.destroy() };
   }
   // Probe with annotations=1: an annotatable note (result/analysis) mounts
   // its leaf class on this same payload; a plain note carries no annotation
@@ -1089,7 +1117,7 @@ async function notePage(ctx) {
     const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
     const page = new PageClass(ctx, { onToast, seedEnv: data });
     const { node, title } = await page.start();
-    return { node, title, page };
+    return { node, title, page, dispose: () => page.destroy() };
   }
   return legacyNoteView(ctx, data);
 }

@@ -46,6 +46,7 @@ def world(tmp_path):
     "method,path",
     [
         ("POST", "docs/x/drafts"),
+        ("POST", "docs/x/asks"),
         ("PATCH", "annotations/x"),
         ("DELETE", "annotations/x"),
         ("POST", "batches/x/publish"),

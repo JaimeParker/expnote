@@ -51,16 +51,25 @@ expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
 保存即发布）或显式运行 `methodology doc record`——读取时永不记录。agent 用
 `methodology doc show <ref> --annotations` 读取其批注；这些批注上禁止 `decide`。
 
-用户发布批注时，页面会问**这批批注要做什么**，并给出配置好的选项：
+每条批注带一个**类别**，说明它要求 agent 做什么：`read`（默认，读它）、
+`dispatch`（正文就是交给 agent 做的活）、`revise`（改这份文档），或 `note`
+（只给用户自己的笔记）。发布之后类别不再改变。
 
-| 选项 key | 要求 agent 交付什么 |
-| --- | --- |
-| `rewrite` | 同一份文档的新版本 |
-| `research` | 再查一轮之后写一份新文档 |
-| `free` | 一句话指令，交付物不限 |
-| `record-only` | 什么都不用做：留下我的批注，不要交付 |
+用户发布批注时，页面按类别汇总并**逐类发布**：每个出现的类别各成一批，套用该类
+别对应的选项：
+
+| 类别 | 选项 key | 要求 agent 交付什么 |
+| --- | --- | --- |
+| `read` | `category:read` | 读完用 `batch deliver BAT --ack --note` 确认 |
+| `dispatch` | `category:dispatch` | 把批注里的事做掉：版本、新文档或记录 |
+| `revise` | `category:revise` | 同一份文档的新版本 |
+| `note` | `category:note` | 什么都不用做：留下我的批注，不要交付 |
+
+类别动作键是保留的、固定在代码里；发布对话框的选项是另一份数据，只服务于用它们
+指示的批次。
 
 - 选中的选项，连同用户的原话，成为这个批次的**指令**（`BAT-0001`）。
+  `research` 和 `free` 仍可用 `batch instruct` 用到未带指令的批次上。
 - 选项是项目自己的数据：`methodology batch-actions list` 打印它们，`batch-actions
   set`（用户动作）改标签、顺序，或某个选项是否需要输入文本；只要还有批次在用某个
   选项，改动该选项会被拒绝（`BATCH_ACTION_IN_USE`）。

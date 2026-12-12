@@ -68,7 +68,7 @@
 |---|---|
 | `methodology status` | 采用新模式的细节与各类条目计数，以及 `requestedPlans`（用户请求但尚无条目链接的计划） |
 | `methodology queue` | 用户的 methodology 队列：待批 Ruling 文本、开放 Decision、审阅中的 Decision（`{count, rulingTexts, openDecisions, reviewDecisions, items}`）；也出现在 `next --owner user` 中 |
-| `methodology inbox [--since N]` | 一轮工作开始时等待你处理的事项：开放的批注批指示、`uninstructed` 批注批、游标之后的用户回答、审阅项 |
+| `methodology inbox [--since N] [--full]` | 一轮工作开始时等待你处理的事项（精简形状）：用户尚未被回答的提问（`asks`）、开放的批注批指示（每批带 `request` 和结掉它的确切命令）、`uninstructed` 批注批、游标之后的用户回答、审阅项；`--full` 给出每批与每个提问的完整字段 |
 | `methodology decisions [--status --decided-by --doc --section --fields]` | Decision 的富卡片：状态、决定者、选定项、选项、迁移原话的效力、审阅标记、`willSupersede`、原话、来源、Finding、计划、raisedIn、dependsOn、supersedes、主题；`--doc`/`--section` 按引用的文档/章节筛选 |
 | `methodology questions [--status --doc --section --fields]`、`risks [--status --fields]`、`agreements [--all --fields]` | 其余条目类别的富卡片（Finding 与来源、raisedIn、用户原话） |
 | `revision <sha>` | 按哈希读取已发布版本的 `{sha, title, text, files}` |
@@ -77,7 +77,8 @@
 | `methodology ruling list [--all]` | 生效中的 Ruling 及其待批文本 |
 | `methodology glossary list [--topic --project-wide --all --format]` | 术语 |
 | `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态 |
-| `methodology batch-actions list [--all]` | 发布对话框的选项 |
+| `methodology batch-actions list [--all]` | 发布对话框的选项（按类别发布使用保留的 `category:read`、`category:dispatch`、`category:revise`、`category:note`，对话框从不列出它们） |
+| `methodology reply <address> --body-file F [--status answered\|settled]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；`--status settled` 同时把它结掉，`read` 批次的所有批注结掉后该批关闭 |
 | `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开；文档的条目视图增加 `records`（在章节处引用它的 Decision/Question），主题/文档/批注增加 `raised`，批注增加 `replies` |
 | `methodology trace <DSN> [--depth N]` | Decision 的原话、来源、支持与反对的 Finding、检验它的计划、依赖它的条目 |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | 由有效链接生成的思维导图；带 `--topic`/`--since-round` 时为归档的主题地图 |
@@ -214,12 +215,45 @@ expnote methodology promote --round N --apply
 ```bash
 expnote methodology batch instruct BAT-0001 --action rewrite --instruction "…" --apply --agent <model>
 expnote methodology batch deliver BAT-0001 --records DOC-0001 --note "…" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --ack --note "两条都读了" --apply --agent <model>
+expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --status settled --apply --agent <model>
 expnote methodology doc publish DOC-0002 --from draft-v3.md --for-batch BAT-0001 --apply --agent <model>
 expnote methodology batch-actions set rewrite --label "重写这一版" --delivers version --needs-text --ordinal 1 --apply --agent <model>
 ```
 
-默认动作：`rewrite`（交付新版本）、`research`（新文档）、`free`（一句话，任何交付）、
-`record-only`（不等待任何东西）。
+页面上按 **request** 发布：`POST …/batches/{id}/publish` 发送
+`{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`，
+返回 `{batches: [...], settled: [...]}`。`send` 草稿（类别不是 `note` 的草稿）合成
+**一批**已发布的批次，用保留的 `request:send` 动作作指示；它的 `batch_view.request` 是
+`{rewrite, research, note}`（备注去掉首尾空白），`category` 为 `null`。它接受任何
+交付方式 —— 版本（`doc publish --for-batch`）、新文档（`doc new --for-batch`）、
+记录（`batch deliver --records`）或确认（`batch deliver --ack --note`），所以两个框
+都不勾就是“只读一下”。`note` 草稿另成一批，作为用户的笔记在发布时即关闭（没有 send
+草稿时只有这一批；此时 request 不能要求任何事：没有 send 草稿却勾 rewrite、
+research 或留下 note 是 `USAGE_BAD_OPTION`，`422`）。计数过期会被拒绝（`BATCH_DRAFTS_CHANGED`；计数没变而只是正文被
+改过时是 `CONFLICT`）。页面仍可用 `{action, shownActions}` 发布，旧页面也仍可用
+`{expectedVersion, byCategory: true, counts: {"read": 2, "revise": 1}}`（每个出现的
+类别各成一批）。
+
+每个类别和 request 一样有固定动作，存在对话框从不列出的保留键下：`read` →
+`category:read`（用 `batch deliver --ack` 确认）、`dispatch` →
+`category:dispatch`（任意交付）、`revise` → `category:revise`（新版本）、`note` →
+`category:note`（不等待；发布时即关闭）。改名或改变某个对话框选项交付什么，只影响用
+那个选项发布的批次，永远不改变类别或 request 授权什么。可编辑选项保持默认：
+`rewrite`（新版本）、`research`（新文档）、`free`（一句话，任何交付）、
+`record-only`（不等待任何东西）；旧入口（`batch instruct`、`{action, shownActions}`
+发布和 `batch-actions set`）把保留键（`category:*`、`request:send`）当作未知动作拒绝
+（`BATCH_ACTION_UNKNOWN`）。用这些选项或 request 发布的批次，
+`batch_view.category` 为 `null`（页面显示那个选项当时保存的标签）。
+
+**提问（ask）** 是用户阅读时随手问的问题：`POST …/docs/{doc}/asks` 发送
+`{expectedSha256, anchor, body}`（可选 `versionSeq`：同一段文本存过多次时，指定提问所
+在的已存版本；不是该文本版本时是 `CONFLICT`），立即发布一条批注（`ask: true`，kind 为
+`comment`，状态 `open`，没有批次），页面允许在哪个版本批注就能在哪个版本提问。
+`methodology inbox` 把仍在等 agent 的提问列在 `asks` 下，`doc show DOC --annotations`
+把所显示版本上的每个未归档提问都单独列出（无论状态；其他版本要 `--all-versions`），
+`methodology reply` 回答它（默认 `--status answered`），于是它离开那个列表，直到用户
+再回一句。
 
 ### 采用新模式与装入
 
@@ -402,7 +436,8 @@ expnote methodology restore-store FILE --apply
 `roadmap`、`replies`、`questions`、`round.basis`、`glossary.basis`。退役的页面端点：
 `map-comment`、`map-rule`、`decision-answer`、`ask-back`、`main-statement`、
 `review-delegation`、`review-flag`、`confirm-all`、`confirmations`、`approve`、
-`reply`、`decide`、`comments-approval`、`handled`、`topic-handled`、`attribute`。
+`decide`、`comments-approval`、`handled`、`topic-handled`、`attribute`。回复没有退役：
+批注的回复框和 `methodology reply` 都会写入它。
 
 在已采用新模式的项目上，写操作命中归档行时返回 `ARCHIVED`（退出码 `5`），而不是
-原始的 SQLite 错误。
+原始的 SQLite 错误；页面回复框或 `methodology reply` 回复归档批注也一样。

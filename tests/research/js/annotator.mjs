@@ -343,7 +343,7 @@ const quotePreviews=triggerDom.body.byClass('annotation-quote-preview');
 assert.equal(quotePreviews.at(-1).textContent,'- first item');
 console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and legacy-preserving edit passed');
 
-// ---- i18n: stock batch labels localize only for exact stock tuples; payloads identical;
+// ---- i18n: category summary payloads identical; stock batch labels localize only for exact tuples;
 // live language switch with an open composer/dialog preserves state -------------------
 {
   const {readFileSync} = await import('node:fs');
@@ -351,26 +351,30 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const {setLang, getLang, t} = i18n;
   const seed = JSON.parse(readFileSync(new URL('../../../expnote/research/methodology_data/batch_actions.json', import.meta.url), 'utf8'));
   const stock = seed.map(r => ({key:r.action_key, label:r.label, delivers:r.delivers, needsText:Boolean(r.needs_text)}));
-  const {publishDialog: pub2} = await import('/research/annotator.js');
-  const radiosOf = d => d.byTag('input').filter(n => n.getAttribute('type') === 'radio');
-  const chooseKey = (d, key) => { for (const r of radiosOf(d)) r.checked = r.getAttribute('data-action') === key; radiosOf(d).find(r => r.getAttribute('data-action') === key).dispatch('change'); };
+  const {publishDialog: pub2, batchActionLabel} = await import('/research/annotator.js');
+  const rowsOf = d => d.byClass('batch-publish-summary-row');
   const submitBtn = d => d.byTag('button').find(b => /Publish|发布/.test(b.textContent));
   const settle2 = () => new Promise(r => setTimeout(r, 0));
 
-  // Stock labels localize in en/zh; the posted choice is byte-identical in all 3 modes.
+  // The request dialog splits send/notes and offers rewrite/research/note;
+  // the posted choice is byte-identical in all 3 modes.
+  const checksOf = d => d.byTag('input').filter(i => i.getAttribute('type') === 'checkbox');
   const posted = {};
+  const expectedSummary = {
+    en: '1 annotation to send · 1 note for yourself',
+    zh: '1 条批注将发送 · 1 条仅自己记录的笔记',
+    mixed: '1 条批注将发送 · 1 条仅自己记录的笔记',
+  };
   for (const lang of ['en', 'zh', 'mixed']) {
     setLang(lang);
     const sent = [];
-    const d = pub2(stock, 2, c => sent.push(c));
+    const d = pub2({send:1, notes:1}, c => sent.push(c));
     document.body.append(d);
-    if (lang === 'en') assert.match(d.textContent, /Rewrite the current document/);
-    if (lang === 'zh') assert.ok(d.textContent.includes(stock[0].label), 'zh stock label shown');
-    if (lang === 'mixed') assert.ok(d.textContent.includes(stock[0].label), 'mixed stock label shown');
-    chooseKey(d, 'free');
-    const box = d.byTag('textarea')[0];
-    assert.equal(box.getAttribute('aria-label'), lang === 'en' ? 'Write an instruction freely in one sentence' : stock[2].label);
-    box.value = '  Keep as typed.  '; box.dispatch('input');
+    assert.deepEqual(rowsOf(d), [], `${lang}: no per-category rows`);
+    assert.equal(checksOf(d).length, 2, lang);
+    assert.equal(d.byTag('textarea').length, 1, lang);
+    assert.ok(d.textContent.includes(expectedSummary[lang]), `${lang} summary line`);
+    assert.equal(d.byClass('batch-publish-ack-hint')[0].hidden, false, `${lang} ack hint shown when nothing checked`);
     submitBtn(d).dispatch('click'); await settle2();
     assert.equal(sent.length, 1, lang);
     posted[lang] = JSON.stringify(sent[0]);
@@ -378,50 +382,59 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   }
   assert.equal(posted.en, posted.zh);
   assert.equal(posted.zh, posted.mixed);
-  assert.deepEqual(JSON.parse(posted.en).shownActions, stock.map(a => ({key:a.key, label:a.label, needsText:a.needsText})));
+  assert.deepEqual(JSON.parse(posted.en), {request:{rewrite:false, research:false, note:''}, counts:{send:1, notes:1}});
 
-  // A customized label (or a changed delivers) stays verbatim in every mode.
+  // Stock batch labels (still used for published batches) localize only for
+  // exact stock tuples; a customized label stays verbatim in every mode.
   const custom = stock.map(a => a.key === 'rewrite' ? {...a, label:'My own rewrite label'} : a);
   const changedTuple = stock.map(a => a.key === 'research' ? {...a, delivers:'version'} : a);
   for (const lang of ['en', 'zh']) {
     setLang(lang);
-    const d = pub2(custom, 1, () => {});
-    document.body.append(d);
-    assert.ok(d.textContent.includes('My own rewrite label'), lang);
-    d.dispatch('close');
-    const d2 = pub2(changedTuple, 1, () => {});
-    document.body.append(d2);
-    assert.ok(d2.textContent.includes(stock[1].label), `${lang}: non-stock tuple stays verbatim`);
-    d2.dispatch('close');
+    assert.equal(batchActionLabel(custom[0]), 'My own rewrite label', lang);
+    assert.equal(batchActionLabel(changedTuple[1]), stock[1].label, `${lang}: non-stock tuple stays verbatim`);
+    if (lang === 'en') assert.equal(batchActionLabel(stock[0]), 'Rewrite the current document from the annotations (a new version of the same document)');
   }
 
-  // Live switch with the dialog open: radio + typed instruction survive, labels relocalize.
+  // Live switch with the dialog open: counts stay, chrome relocalizes, and
+  // the checkbox state and note text survive untouched.
   setLang('mixed');
-  const live = pub2(stock, 3, () => {});
+  const liveSent = [];
+  const live = pub2({send:2, notes:1}, c => liveSent.push(c));
   document.body.append(live);
-  chooseKey(live, 'free');
-  const liveBox = live.byTag('textarea')[0];
-  liveBox.value = 'instruction in progress'; liveBox.dispatch('input');
-  assert.deepEqual(radiosOf(live).filter(r => r.checked).map(r => r.getAttribute('data-action')), ['free']);
+  checksOf(live)[0].checked = true;
+  checksOf(live)[0].dispatch('change');
+  const liveNote = live.byTag('textarea')[0];
+  liveNote.value = 'keep this note';
+  liveNote.dispatch('input');
   setLang('en');
   assert.equal(live.parent, document.body, 'dialog not closed by language switch');
-  assert.equal(liveBox.value, 'instruction in progress');
-  assert.deepEqual(radiosOf(live).filter(r => r.checked).map(r => r.getAttribute('data-action')), ['free']);
-  assert.match(live.textContent, /What should the agent do/);
+  assert.match(live.textContent, /Publish these annotations/);
+  assert.match(live.textContent, /2 annotations to send · 1 note for yourself/);
+  assert.match(live.textContent, /Rewrite the current document/);
   assert.match(submitBtn(live).textContent, /Publish 3 annotations/);
+  assert.equal(checksOf(live)[0].checked, true, 'rewrite checked survives switch to en');
+  assert.ok(!checksOf(live)[1].checked, 'research unchecked survives switch to en');
+  assert.equal(liveNote.value, 'keep this note', 'note text survives switch to en');
+  assert.equal(live.byClass('batch-publish-ack-hint')[0].hidden, true, 'hint stays hidden once a box is checked');
   setLang('zh');
-  assert.equal(liveBox.value, 'instruction in progress');
-  assert.match(live.textContent, /这一批批注要 agent 做什么/);
+  assert.match(live.textContent, /发布这些批注/);
+  assert.match(live.textContent, /改写当前文档/);
+  assert.equal(checksOf(live)[0].checked, true, 'rewrite checked survives switch to zh');
+  assert.equal(liveNote.value, 'keep this note', 'note text survives switch to zh');
+  submitBtn(live).dispatch('click'); await settle2();
+  assert.deepEqual(liveSent, [{request:{rewrite:true, research:false, note:'keep this note'}, counts:{send:2, notes:1}}]);
   live.dispatch('close');
 
-  // Live switch with the annotation composer open: typed text survives.
+  // Live switch with the annotation composer open: typed text and the
+  // selected category survive; saving the edit sends its category.
   globalThis.getComputedStyle = globalThis.getComputedStyle || (() => ({display:'block',visibility:'visible',userSelect:'auto',overflow:'visible',overflowX:'visible',overflowY:'visible'}));
   setLang('mixed');
   const cRoot = el('article', el('p', new Text_('composer body')));
   cRoot.isConnected = true;
   const cHost = new Element_('div'); document.body.append(cHost, cRoot);
-  const cAnn = {id:'ANN-9100', kind:'comment', status:'open', version:2, visibility:'draft', origin:'ui', body:'draft body', anchor:{exact:'composer body'}, replies:[]};
-  const cPanel = annotate(cRoot, {doc_id:'DOC-9100', sha256:'x', annotations:[cAnn], activeDraftBatch:null, batchActions:stock}, async () => {}, async () => {}, false, cHost);
+  const cWrites = [];
+  const cAnn = {id:'ANN-9100', kind:'comment', status:'open', version:2, visibility:'draft', origin:'ui', body:'draft body', category:'dispatch', anchor:{exact:'composer body'}, replies:[]};
+  const cPanel = annotate(cRoot, {doc_id:'DOC-9100', sha256:'x', annotations:[cAnn], activeDraftBatch:null, batchActions:stock}, async (...args) => { cWrites.push(args); }, async () => {}, false, cHost);
   const editBtn = cPanel.byTag('button').find(n => n.textContent === '编辑');
   assert.ok(editBtn, 'draft edit button in mixed');
   editBtn.dispatch('click');
@@ -429,15 +442,28 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const composer = composers.at(-1);
   assert.ok(composer && !composer.hidden, 'composer open');
   const cInput = composer.byTag('textarea')[0];
+  const cCategory = composer.byClass('annotation-category-select')[0];
+  assert.ok(cCategory, 'composer category select');
+  assert.deepEqual(cCategory.byTag('option').map(o => o.getAttribute('value')), ['read', 'note'], 'draft select offers two categories');
+  assert.equal(cCategory.value, 'read', 'a stored dispatch draft shows as the plain annotation');
+  const cAsk = composer.byTag('button').find(b => b.textContent === '立即提问');
+  assert.ok(cAsk && cAsk.hidden, 'Ask now hidden while editing a draft');
   cInput.value = 'keep this draft text';
+  cCategory.value = 'note';
   setLang('en');
   assert.equal(composer.hidden, false, 'composer stays open');
   assert.equal(cInput.value, 'keep this draft text');
+  assert.equal(cCategory.value, 'note', 'category survives language switch');
+  assert.deepEqual(cCategory.byTag('option').map(o => o.textContent), ['Annotation', 'Note for myself']);
   assert.match(composer.textContent, /Add an annotation draft/);
   assert.equal(cInput.getAttribute('placeholder'), 'Enter the annotation…');
   setLang('mixed');
   assert.equal(cInput.value, 'keep this draft text');
-  console.log('stock localization, byte-identical publish payloads, live composer/dialog switching passed');
+  assert.equal(cCategory.value, 'note');
+  composer.byTag('button').find(b => b.textContent === '保存草稿').dispatch('click');
+  await settle2(); await settle2();
+  assert.deepEqual(cWrites, [['annotations/ANN-9100', {body:'keep this draft text', anchor:{exact:'composer body'}, expectedSha256:'x', expectedVersion:2, category:'note'}, 'PATCH']]);
+  console.log('category summary localization, byte-identical publish payloads, live composer/dialog switching passed');
 }
 
 // ---- Queue header never renders a reader function; chips/options localize live -------
@@ -548,4 +574,581 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.deepEqual(followWrites, [['annotations/ANN-0171/status', {expectedVersion:2, status:'settled'}]]);
   assert.deepEqual(writes, [], 'page write unused for follow-ups under an adapter writeFor');
   console.log('adapter defaults, labels/DOM ids, overview create+follow-up routing and capability gates passed');
+}
+
+// ---- Annotation categories: one draft chip, draft category select (PATCH),
+// published category chip, composer create sends its category -------------
+{
+  const {setLang} = await import('/research/i18n-research.js');
+  const settleC = () => new Promise(r => setTimeout(r, 0));
+  setLang('en');
+  const catWrites = [];
+  const catRoot = el('article', el('p', new Text_('category body')));
+  catRoot.isConnected = true;
+  const catHost = new Element_('div'); document.body.append(catHost, catRoot);
+  const catAnns = [
+    {id:'ANN-C1', kind:'comment', status:'draft', version:5, visibility:'draft', origin:'ui', body:'draft one', category:'dispatch', anchor:{exact:'category body'}, replies:[]},
+    {id:'ANN-C2', kind:'comment', status:'draft', version:3, visibility:'draft', origin:'ui', body:'draft two', anchor:{exact:'category body'}, replies:[]},
+    {id:'ANN-C3', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', body:'published one', category:'revise', anchor:{exact:'category body'}, replies:[]},
+    {id:'ANN-C4', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', body:'published two', anchor:{exact:'category body'}, replies:[], archived:true},
+  ];
+  const catPanel = annotate(catRoot, {doc_id:'DOC-C', sha256:'x', annotations:catAnns, activeDraftBatch:{batch_id:'BAT-C', version:1}, batchActions:[]}, async (...args) => { catWrites.push(args); }, async () => {}, false, catHost);
+  const catCards = catPanel.byClass('annotation-card');
+  assert.equal(catCards.length, 4);
+  // Exactly one "draft" chip on a draft card (no status chip for drafts).
+  for (const draftCard of catCards.slice(0, 2)) {
+    assert.equal(draftCard.byClass('chip').filter(ch => ch.textContent === 'draft').length, 1, 'one draft chip');
+  }
+  // Published cards show their category chip; a missing category defaults to read.
+  const pubChip = catCards[2].byClass('chip').find(ch => ch.textContent === 'revise');
+  assert.ok(pubChip, 'published category chip');
+  assert.equal(pubChip.getAttribute('data-tone'), 'accent');
+  assert.ok(catCards[3].byClass('chip').some(ch => ch.textContent === 'read'), 'archived published defaults to read chip');
+  assert.equal(catCards[2].byClass('annotation-category-select').length, 0, 'no category select on published');
+  // Draft category selects offer exactly two values; a stored `dispatch`
+  // draft shows as the plain annotation (read), as does a missing one.
+  const draftSel = catCards[0].byClass('annotation-category-select')[0];
+  assert.ok(draftSel, 'draft category select');
+  assert.deepEqual(draftSel.byTag('option').map(o => o.getAttribute('value')), ['read', 'note']);
+  assert.deepEqual(draftSel.byTag('option').map(o => o.textContent), ['Annotation', 'Note for myself']);
+  assert.equal(draftSel.value, 'read', 'stored dispatch shows as Annotation');
+  assert.equal(catCards[1].byClass('annotation-category-select')[0].value, 'read');
+  assert.equal(draftSel.getAttribute('aria-label'), 'Annotation category');
+  // The composer sends its selected category on create (default read).
+  const catComposer = document.body.byClass('annotation-composer').at(-1);
+  const catComposerSel = catComposer.byClass('annotation-category-select')[0];
+  assert.ok(catComposerSel, 'composer category select');
+  assert.equal(catComposerSel.value, 'read', 'composer defaults to read');
+  catComposer.byTag('textarea')[0].value = 'brand new draft';
+  catComposerSel.value = 'note';
+  catComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  await settleC(); await settleC();
+  assert.deepEqual(catWrites, [['docs/DOC-C/drafts', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note'}, 'POST']]);
+  catWrites.length = 0;
+  // Changing a draft card's select PATCHes only expectedVersion + category.
+  draftSel.value = 'note';
+  draftSel.dispatch('change');
+  await settleC(); await settleC();
+  assert.deepEqual(catWrites, [['annotations/ANN-C1', {expectedVersion:5, category:'note'}, 'PATCH']]);
+  // No style attributes anywhere in the new UI.
+  walk(catPanel, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+  walk(catComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+  setLang('mixed');
+  // A request batch's annotations carry no category chip; a category batch's keep it.
+  const reqRoot = el('article', el('p', new Text_('request body')));
+  reqRoot.isConnected = true;
+  const reqHost = new Element_('div'); document.body.append(reqHost, reqRoot);
+  const reqPanel = annotate(reqRoot, {doc_id:'DOC-R', sha256:'x', activeDraftBatch:null, batchActions:[],
+    batches:[{batchId:'BAT-R', state:'open', request:{rewrite:true, research:false, note:''}, annotations:['ANN-R1']},
+             {batchId:'BAT-K', state:'open', category:'revise', request:null, annotations:['ANN-R2']}],
+    annotations:[
+      {id:'ANN-R1', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', batch_id:'BAT-R', category:'read', body:'sent', anchor:{exact:'request body'}, replies:[]},
+      {id:'ANN-R2', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', batch_id:'BAT-K', category:'revise', body:'older', anchor:{exact:'request body'}, replies:[]},
+    ]}, async () => {}, async () => {}, false, reqHost);
+  const [reqCard, oldCard] = reqPanel.byClass('annotation-card');
+  assert.ok(!reqCard.byClass('chip').some(ch => ['read', 'dispatch', 'revise', 'note'].includes(ch.textContent)), 'no category chip on a request batch annotation');
+  assert.ok(oldCard.byClass('chip').some(ch => ch.textContent === 'revise'), 'a category batch annotation keeps its chip');
+  console.log('annotation categories: draft chip, card/composer selects and published chip passed');
+}
+
+// ---- Overview path (batches unsupported): no category select anywhere and
+// no `category` in the create/edit bodies, which would be discarded ----
+{
+  const {setLang} = await import('/research/i18n-research.js');
+  const settleO = () => new Promise(r => setTimeout(r, 0));
+  setLang('en');
+  const oWrites = [];
+  const oRoot = el('article', el('p', new Text_('overview body')));
+  oRoot.isConnected = true;
+  const oHost = new Element_('div'); document.body.append(oHost, oRoot);
+  const oAnns = [
+    {id:'ANN-O1', kind:'comment', status:'draft', version:3, visibility:'draft', origin:'ui', body:'overview draft', category:'note', anchor:{exact:'overview body'}, replies:[]},
+    {id:'ANN-O2', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', body:'overview published', category:'revise', anchor:{exact:'overview body'}, replies:[]},
+  ];
+  const oAdapter = {capabilities:{batches:false}, createPath:'annotations', createBodyExtra:{kind:'comment'}};
+  const oPanel = annotate(oRoot, {doc_id:'DOC-O', sha256:'sha', annotations:oAnns, activeDraftBatch:null, batchActions:[]}, async (...args) => { oWrites.push(args); }, async () => {}, false, oHost, null, oAdapter);
+  assert.equal(oPanel.byClass('annotation-category-select').length, 0, 'no category select on cards without batches');
+  const oCards = oPanel.byClass('annotation-card');
+  assert.ok(!oCards[1].byClass('chip').some(ch => ch.textContent === 'revise'), 'no category chip without batches');
+  const oComposer = document.body.byClass('annotation-composer').at(-1);
+  assert.ok(oComposer, 'composer present');
+  assert.equal(oComposer.byClass('annotation-category-select').length, 0, 'no composer category select without batches');
+  // Creating through the composer sends no category.
+  oComposer.byTag('textarea')[0].value = 'brand new overview draft';
+  oComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  await settleO(); await settleO();
+  assert.deepEqual(oWrites, [['annotations', {body:'brand new overview draft', anchor:null, expectedSha256:'sha', kind:'comment'}, 'POST']]);
+  assert.ok(!('category' in oWrites[0][1]), 'create body carries no category');
+  oWrites.length = 0;
+  // Editing the draft through the composer PATCHes without a category either.
+  const oEdit = oCards[0].byTag('button').find(n => n.textContent === 'Edit');
+  assert.ok(oEdit, 'draft edit button without batches');
+  oEdit.dispatch('click');
+  assert.equal(oComposer.hidden, false, 'composer open for edit');
+  oComposer.byTag('textarea')[0].value = 'overview draft edited';
+  oComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  await settleO(); await settleO();
+  assert.deepEqual(oWrites, [['annotations/ANN-O1', {body:'overview draft edited', anchor:{exact:'overview body'}, expectedSha256:'sha', expectedVersion:3}, 'PATCH']]);
+  assert.ok(!('category' in oWrites[0][1]), 'edit body carries no category');
+  setLang('mixed');
+  console.log('overview without batches: no category select and no category sent');
+}
+
+// ---- Ask now + ask cards: the composer posts a published ask at once
+// (also without batches support, never while editing a draft), and an
+// `ask: true` annotation shows the ask chip, replies and waiting line ----
+{
+  const {setLang} = await import('/research/i18n-research.js');
+  const settleA = () => new Promise(r => setTimeout(r, 0));
+  setLang('en');
+  const {resolveAnnotatorAdapter: resolveAsk} = await import('/research/annotator.js');
+  assert.equal(resolveAsk({doc_id:'DOC-0009', sha256:'x'}).askPath, 'docs/DOC-0009/asks', 'default ask path');
+  assert.equal(resolveAsk({doc_id:'DOC-0009', sha256:'x'}, {askPath:null}).askPath, null, 'adapter can hide Ask now');
+  const askWrites = [];
+  const toasts = [];
+  const askRoot = el('article', el('p', new Text_('ask body')));
+  askRoot.isConnected = true;
+  const askHost = new Element_('div'); document.body.append(askHost, askRoot);
+  const askAnns = [
+    {id:'ANN-ASK1', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', ask:true, awaiting:'agent', category:'dispatch', body:'Please check this claim', anchor:{exact:'ask body'}, replies:[{author_type:'agent', author_model:'Model', body:'Looking into it'}]},
+    {id:'ANN-ASK2', kind:'comment', status:'answered', version:2, visibility:'published', origin:'ui', ask:true, awaiting:'user', body:'Settled question', anchor:{exact:'ask body'}, replies:[]},
+    {id:'ANN-NORM1', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', awaiting:'agent', category:'revise', body:'Normal published', anchor:{exact:'ask body'}, replies:[]},
+    {id:'ANN-DRAFT1', kind:'comment', status:'draft', version:1, visibility:'draft', origin:'ui', body:'a draft', anchor:{exact:'ask body'}, replies:[]},
+  ];
+  const askPanel = annotate(askRoot, {doc_id:'DOC-ASK', sha256:'sha-ask', versionSeq:4, annotations:askAnns, activeDraftBatch:null, batchActions:[]}, async (...args) => { askWrites.push(args); }, async () => {}, false, askHost, m => toasts.push(m));
+  const askCards = askPanel.byClass('annotation-card');
+  const askCard = askCards[0];
+  assert.ok(askCard.byClass('chip').some(c => c.textContent === 'ask' && c.getAttribute('data-tone') === 'warn'), 'ask chip warns while awaiting the agent');
+  assert.ok(!askCard.byClass('chip').some(c => ['read', 'dispatch', 'revise', 'note'].includes(c.textContent)), 'no category chip on an ask card');
+  assert.match(askCard.textContent, /Looking into it/, 'ask replies render');
+  assert.equal(askCard.byClass('annotation-ask-waiting')[0]?.textContent, 'Waiting for the agent: ask it in the terminal', 'waiting line');
+  assert.equal(askCard.byTag('select').length, 1, 'status select on ask card');
+  assert.ok(askCard.byTag('textarea').length >= 1, 'reply box on ask card');
+  const askCard2 = askCards[1];
+  assert.ok(askCard2.byClass('chip').some(c => c.textContent === 'ask' && c.getAttribute('data-tone') === 'info'), 'ask chip is info once not awaiting the agent');
+  assert.equal(askCard2.byClass('annotation-ask-waiting').length, 0, 'no waiting line once answered');
+  assert.ok(askCards[2].byClass('chip').some(c => c.textContent === 'revise'), 'normal published card keeps its category chip');
+  assert.equal(askCards[2].byClass('annotation-ask-waiting').length, 0, 'no ask waiting line on ordinary feedback awaiting the agent');
+  // The composer shows Ask now for a new annotation and posts the ask.
+  const askComposer = document.body.byClass('annotation-composer').at(-1);
+  const askBtnEl = askComposer.byTag('button').find(b => b.textContent === 'Ask now');
+  assert.ok(askBtnEl, 'Ask now in the composer');
+  assert.equal(askBtnEl.hidden, false, 'Ask now shown for a new annotation');
+  askComposer.byTag('textarea')[0].value = 'What does this proof assume?';
+  askBtnEl.dispatch('click');
+  askBtnEl.dispatch('click'); // a second click while the first is in flight
+  await settleA(); await settleA();
+  assert.deepEqual(askWrites, [['docs/DOC-ASK/asks', {expectedSha256:'sha-ask', versionSeq:4, anchor:null, body:'What does this proof assume?'}, 'POST']], 'Ask now posts {expectedSha256, versionSeq, anchor, body}');
+  assert.deepEqual(toasts, ['Asked — the agent can see it now; ask it in the terminal to answer']);
+  // Editing an existing draft hides Ask now (draft-only).
+  askCards[3].byTag('button').find(b => b.textContent === 'Edit').dispatch('click');
+  assert.equal(askComposer.hidden, false, 'composer open for the edit');
+  assert.equal(askBtnEl.hidden, true, 'Ask now hidden while editing a draft');
+  askComposer.byTag('button').find(b => b.textContent === 'Cancel').dispatch('click');
+  assert.equal(askComposer.hidden, true, 'composer closed');
+  // Without batches support Ask now is still offered and posts the same way.
+  const nbWrites = [];
+  const nbRoot = el('article', el('p', new Text_('nb body')));
+  nbRoot.isConnected = true;
+  const nbHost = new Element_('div'); document.body.append(nbHost, nbRoot);
+  annotate(nbRoot, {doc_id:'DOC-NB', sha256:'sha-nb', annotations:[], capabilities:{batches:false}}, async (...args) => { nbWrites.push(args); }, async () => {}, false, nbHost, null, {capabilities:{batches:false}});
+  const nbComposer = document.body.byClass('annotation-composer').at(-1);
+  const nbAsk = nbComposer.byTag('button').find(b => b.textContent === 'Ask now');
+  assert.ok(nbAsk && nbAsk.hidden === false, 'Ask now shown when batches are unsupported');
+  nbComposer.byTag('textarea')[0].value = 'nb question';
+  nbAsk.dispatch('click');
+  await settleA(); await settleA();
+  assert.deepEqual(nbWrites, [['docs/DOC-NB/asks', {expectedSha256:'sha-nb', anchor:null, body:'nb question'}, 'POST']]);
+  assert.ok(!('versionSeq' in nbWrites[0][1]), 'Ask now omits versionSeq when the page data has none');
+  // A non-numeric versionSeq is omitted too (the typeof guard).
+  const strWrites = [];
+  const strRoot = el('article', el('p', new Text_('str body')));
+  strRoot.isConnected = true;
+  const strHost = new Element_('div'); document.body.append(strHost, strRoot);
+  annotate(strRoot, {doc_id:'DOC-STR', sha256:'sha-str', versionSeq:'4', annotations:[]}, async (...args) => { strWrites.push(args); }, async () => {}, false, strHost);
+  const strComposer = document.body.byClass('annotation-composer').at(-1);
+  const strAsk = strComposer.byTag('button').find(b => b.textContent === 'Ask now');
+  assert.ok(strAsk && strAsk.hidden === false, 'Ask now shown with a string versionSeq');
+  strComposer.byTag('textarea')[0].value = 'str question';
+  strAsk.dispatch('click');
+  await settleA(); await settleA();
+  assert.deepEqual(strWrites, [['docs/DOC-STR/asks', {expectedSha256:'sha-str', anchor:null, body:'str question'}, 'POST']]);
+  assert.ok(!('versionSeq' in strWrites[0][1]), 'Ask now omits a non-numeric versionSeq');
+  // Read-only: no Ask now.
+  const roRoot = el('article', el('p', new Text_('ro body')));
+  roRoot.isConnected = true;
+  annotate(roRoot, {doc_id:'DOC-RO', sha256:'sha-ro', annotations:[]}, async () => {}, async () => {}, true, new Element_('div'));
+  const roComposer = document.body.byClass('annotation-composer').at(-1);
+  const roAsk = roComposer.byTag('button').find(b => b.textContent === 'Ask now');
+  assert.ok(roAsk && roAsk.hidden === true, 'Ask now hidden when readonly');
+  // No style attributes anywhere in the ask UI.
+  walk(askPanel, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+  walk(askComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+  walk(nbComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
+  setLang('mixed');
+  console.log('ask cards, Ask now post/toast, editing and readonly hide it, batches-unsupported shows it passed');
+}
+
+// ---- Regression: a highlight over text+formula never enters KaTeX --------
+// A published annotation (the ask kind wears the same published highlight)
+// spanning inline math used to put CSS Highlight ranges on the text nodes
+// inside .katex; painting those fragments cut KaTeX's vlist-positioned
+// accents (\tilde lost its base letter). The formula must instead keep its
+// subtree untouched and carry only a paint class on the .math wrapper,
+// while the surrounding text keeps ordinary highlight ranges.
+{
+  const {splitRangeAroundFormulas} = await import('/research/annotator.js');
+  // Production matches() sees every class token; the shim override from the
+  // top of this file only matches a lone `math` class, which would stop
+  // recognising the wrapper once the highlight class is added to it.
+  Element_.prototype.matches = function (selector) {
+    return selector.split(',').some(s => s === '.math[data-display]'
+      ? (this.getAttribute('class') || '').split(/\s+/).includes('math') && this.hasAttribute?.('data-display')
+      : s === this.tagName.toLowerCase());
+  };
+  const baseGlyph = new Text_('a'), accentGlyph = new Text_('̃');
+  const katexSpan = el('span', el('span', el('span', el('span', accentGlyph), el('span', baseGlyph))));
+  katexSpan.setAttribute('class', 'katex');
+  const formulaEl = el('span', katexSpan);
+  formulaEl.setAttribute('class', 'math');
+  formulaEl.setAttribute('data-display', '0');
+  formulaEl.setAttribute('data-tex', '\\tilde a');
+  const beforeText = new Text_('得到 '), afterText = new Text_('，然后');
+  const kRoot = el('article', el('p', beforeText, formulaEl, afterText));
+  kRoot.isConnected = true;
+  const formulaNodesBefore = [];
+  walk(formulaEl, n => formulaNodesBefore.push(n));
+  const formulaTextsBefore = formulaNodesBefore.filter(n => n.nodeType === 3).map(n => n.data);
+  const exactK = '得到 \\tilde a，然后';
+  const insideFormula = node => { for (let n = node; n; n = n.parent) if (n === formulaEl) return true; return false; };
+  // Boundary-order model of kRoot: every (container, offset) boundary gets a
+  // monotonically increasing index, so `rangeIntersectsNode` below is a true
+  // interval-overlap check (endpoints outside a formula while the range
+  // spans one still counts as intersecting it).
+  const posIndex = new Map(), posIds = new WeakMap();
+  let nextPosId = 1;
+  const pidOf = n => { if (!posIds.has(n)) posIds.set(n, nextPosId++); return posIds.get(n); };
+  (function visitPos(n) {
+    if (n.nodeType === 3) { for (let o = 0; o <= n.data.length; o++) posIndex.set(`${pidOf(n)}:${o}`, posIndex.size); return; }
+    posIndex.set(`${pidOf(n)}:0`, posIndex.size);
+    n.childNodes.forEach((c, i) => { visitPos(c); posIndex.set(`${pidOf(n)}:${i + 1}`, posIndex.size); });
+  })(kRoot);
+  const posOf = (c, o) => posIndex.get(`${pidOf(c)}:${o}`);
+  const rangeIntersectsNode = (r, node) => {
+    const s = posOf(r.startContainer, r.startOffset), e = posOf(r.endContainer, r.endOffset);
+    if (s === undefined || e === undefined) return insideFormula(r.startContainer) || insideFormula(r.endContainer);
+    return s < posOf(node, node.childNodes.length) && e > posOf(node, 0);
+  };
+  const katexSpans = [];
+  walk(kRoot, n => { if (n.nodeType === 1 && (n.getAttribute('class') || '').split(/\s+/).includes('katex')) katexSpans.push(n); });
+  assert.equal(katexSpans.length, 1);
+  const assertNoKatexRanges = label => {
+    for (const [name, hl] of globalThis.CSS.highlights) {
+      for (const r of hl.ranges || []) {
+        assert.equal(insideFormula(r.startContainer), false, `${label}: ${name} start inside formula`);
+        assert.equal(insideFormula(r.endContainer), false, `${label}: ${name} end inside formula`);
+        for (const kx of katexSpans) assert.equal(rangeIntersectsNode(r, kx), false, `${label}: ${name} range intersects .katex`);
+      }
+    }
+  };
+  // Split alone: two text ranges flank the formula, none enters it.
+  const streamK = readDocumentText(kRoot);
+  assert.equal(streamK.text, `${exactK}\n`);
+  const fullK = resolveAnchorRange(kRoot, {exact: exactK}, streamK);
+  const splitK = splitRangeAroundFormulas(kRoot, fullK, streamK);
+  assert.deepEqual(splitK.formulas, [formulaEl]);
+  assert.equal(splitK.ranges.length, 2);
+  for (const seg of splitK.ranges) {
+    assert.equal(insideFormula(seg.startContainer), false);
+    assert.equal(insideFormula(seg.endContainer), false);
+    assert.equal(rangeIntersectsNode(seg, katexSpan), false, 'split segment must not intersect .katex');
+  }
+  // The unsplit range has both endpoints outside the formula yet spans it:
+  // the interval check must flag it (this is the paint-failure shape).
+  assert.equal(rangeIntersectsNode(fullK, katexSpan), true, 'unsplit range spans .katex');
+  assert.equal(splitK.ranges[0].startContainer, beforeText);
+  assert.equal(splitK.ranges[1].endContainer, afterText);
+  // A range covering only (part of) the formula yields no text range at all.
+  const atomicK = streamK.chunks.find(c => c.atomic);
+  const onlyK = splitRangeAroundFormulas(kRoot, restoreRange(kRoot, atomicK.start + 1, atomicK.end - 1, streamK), streamK);
+  assert.deepEqual(onlyK.ranges, []);
+  assert.deepEqual(onlyK.formulas, [formulaEl]);
+  // Through annotate(): the published highlight is the flanking ranges and
+  // the wrapper gains the paint class; the KaTeX subtree is byte-identical.
+  const kAnn = {id: 'ANN-K1', kind: 'comment', status: 'open', version: 1, visibility: 'published', origin: 'ui', ask: true, body: 'what is this?', anchor: {exact: exactK}, resolvedAnchor: {exact: exactK}, replies: []};
+  const kPanel = annotate(kRoot, {doc_id: 'DOC-K', sha256: 'x', annotations: [kAnn], activeDraftBatch: null, batchActions: []}, async () => {}, async () => {}, false, new Element_('div'));
+  const publishedK = globalThis.CSS.highlights.get('expnote-ann-published');
+  assert.ok(publishedK.ranges.length >= 2, 'published highlight keeps the non-formula text');
+  for (const seg of publishedK.ranges) {
+    assert.equal(insideFormula(seg.startContainer), false);
+    assert.equal(insideFormula(seg.endContainer), false);
+    assert.equal(rangeIntersectsNode(seg, katexSpan), false, 'published range must not intersect .katex');
+  }
+  assertNoKatexRanges('published');
+  // Sabotage self-check: adding the whole unsplit range alongside the split
+  // ones (the original paint failure) must trip the sweep; then restore.
+  globalThis.CSS.highlights.set('expnote-ann-published', new globalThis.Highlight(...publishedK.ranges, fullK));
+  assert.throws(() => assertNoKatexRanges('sabotaged'), /intersects \.katex/, 'sweep catches a whole range added alongside the split ones');
+  globalThis.CSS.highlights.set('expnote-ann-published', new globalThis.Highlight(...splitK.ranges));
+  assertNoKatexRanges('restored');
+  assert.ok((formulaEl.getAttribute('class') || '').split(/\s+/).includes('annotation-formula-published'));
+  const formulaNodesAfter = [];
+  walk(formulaEl, n => formulaNodesAfter.push(n));
+  assert.deepEqual(formulaNodesAfter, formulaNodesBefore, 'formula subtree unchanged by highlighting');
+  assert.deepEqual(formulaNodesAfter.filter(n => n.nodeType === 3).map(n => n.data), formulaTextsBefore);
+  assert.equal(formulaEl.childNodes.length, 1, 'no wrapper inserted inside the formula');
+  // Locate/flash over the same annotation: found, and the pulse highlight
+  // likewise stays out of the formula while marking its wrapper.
+  const kLocateNote = kPanel.byClass('annotation-locate-note')[0];
+  kPanel.byTag('button').find(n => n.textContent === '定位').dispatch('click');
+  assert.equal(kLocateNote.textContent, '');
+  assert.ok((formulaEl.getAttribute('class') || '').split(/\s+/).includes('annotation-formula-pulse'));
+  const pulseK = globalThis.CSS.highlights.get('expnote-ann-pulse');
+  for (const seg of pulseK.ranges) {
+    assert.equal(insideFormula(seg.startContainer), false);
+    assert.equal(insideFormula(seg.endContainer), false);
+    assert.equal(rangeIntersectsNode(seg, katexSpan), false, 'pulse range must not intersect .katex');
+  }
+  assertNoKatexRanges('after locate');
+  console.log('annotation highlight over inline KaTeX: no range inside .katex, formula subtree unchanged, locate works');
+}
+
+// ---- Pulse ownership + index observer ignoring formula-class toggles ----
+// A stale Locate timer must never clear a newer pulse (text ranges and
+// formula classes are set/cleared together), unmount must clear pending
+// timers, and a class mutation that only toggles annotation-formula-* on a
+// .math wrapper must not invalidate the canonical index (each invalidation
+// rebuilds it, re-reading computed styles per element) while real class or
+// character changes still must.
+{
+  const makeFormulaP = (before, tex, after) => {
+    const glyph = new Text_('glyph');
+    const kx = el('span', el('span', glyph));
+    kx.setAttribute('class', 'katex');
+    const f = el('span', kx);
+    f.setAttribute('class', 'math');
+    f.setAttribute('data-display', '0');
+    f.setAttribute('data-tex', tex);
+    const p = el('p', new Text_(before), f, new Text_(after));
+    return {p, f, exact: `${before}${tex}${after}`};
+  };
+  const partA = makeFormulaP('alpha ', 'x^2', ' beta');
+  const partB = makeFormulaP('gamma ', 'y^2', ' delta');
+  const pRoot = el('article', partA.p, partB.p);
+  pRoot.isConnected = true;
+  const moInstances = [];
+  const RealMO = globalThis.MutationObserver;
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; moInstances.push(this); }
+    observe(target, options) { this.target = target; this.options = options; }
+    disconnect() { this.disconnected = true; }
+  };
+  const realGCS = globalThis.getComputedStyle;
+  let styleReads = 0;
+  globalThis.getComputedStyle = (...args) => { styleReads++; return realGCS(...args); };
+  const realST = globalThis.setTimeout, realCT = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextTimer = 0;
+  globalThis.setTimeout = (cb, ms) => { const id = ++nextTimer; timers.set(id, {cb, ms}); return id; };
+  globalThis.clearTimeout = id => { timers.delete(id); };
+  try {
+    const annA = {id: 'ANN-PA', kind: 'comment', status: 'open', version: 1, visibility: 'published', origin: 'ui', body: 'a', anchor: {exact: partA.exact}, resolvedAnchor: {exact: partA.exact}, replies: []};
+    const annB = {id: 'ANN-PB', kind: 'comment', status: 'open', version: 1, visibility: 'published', origin: 'ui', body: 'b', anchor: {exact: partB.exact}, resolvedAnchor: {exact: partB.exact}, replies: []};
+    const pPanel = annotate(pRoot, {doc_id: 'DOC-P', sha256: 'x', annotations: [annA, annB], activeDraftBatch: null, batchActions: []}, async () => {}, async () => {}, false, new Element_('div'));
+    const hasCls = (node, cls) => (node.getAttribute('class') || '').split(/\s+/).includes(cls);
+    assert.ok(hasCls(partA.f, 'annotation-formula-published') && hasCls(partB.f, 'annotation-formula-published'));
+    const indexObs = moInstances.find(i => i.options?.attributes);
+    const disconnectObs = moInstances.find(i => i.options?.childList && !i.options?.attributes);
+    assert.ok(indexObs && disconnectObs, 'index and disconnect observers installed');
+    const cardsP = pPanel.byClass('annotation-card');
+    assert.equal(cardsP.length, 2);
+    // Only-pulse-class toggle on the wrapper: index must survive.
+    partA.f.setAttribute('class', 'math annotation-formula-published annotation-formula-pulse');
+    indexObs.cb([{type: 'attributes', attributeName: 'class', target: partA.f, oldValue: 'math annotation-formula-published'}]);
+    styleReads = 0;
+    cardsP[0].dispatch('pointerenter');
+    assert.equal(styleReads, 0, 'formula-only class toggle must not rebuild the index');
+    cardsP[0].dispatch('pointerleave');
+    // A real class change (non-formula token) must still invalidate.
+    partA.f.setAttribute('class', 'math annotation-formula-published something-else');
+    indexObs.cb([{type: 'attributes', attributeName: 'class', target: partA.f, oldValue: 'math annotation-formula-published annotation-formula-pulse'}]);
+    styleReads = 0;
+    cardsP[0].dispatch('pointerenter');
+    assert.ok(styleReads > 0, 'non-formula class change rebuilds the index');
+    cardsP[0].dispatch('pointerleave');
+    partA.f.setAttribute('class', 'math annotation-formula-published');
+    // Stale Locate timer: locate A, then B; firing A's timer must not clear B.
+    const locateBtns = pPanel.byTag('button').filter(n => n.textContent === '定位');
+    assert.equal(locateBtns.length, 2);
+    locateBtns[0].dispatch('click');
+    assert.ok(hasCls(partA.f, 'annotation-formula-pulse'));
+    const timerA = [...timers.values()].find(t => t.ms === 1800);
+    assert.ok(timerA, 'locate A scheduled a pulse timer');
+    locateBtns[1].dispatch('click');
+    assert.ok(hasCls(partB.f, 'annotation-formula-pulse'));
+    assert.equal(hasCls(partA.f, 'annotation-formula-pulse'), false);
+    timerA.cb();
+    assert.ok(hasCls(partB.f, 'annotation-formula-pulse'), 'stale timer must not clear newer pulse formula class');
+    assert.ok(globalThis.CSS.highlights.get('expnote-ann-pulse').ranges.length >= 2, 'stale timer must not clear newer pulse text ranges');
+    // Unmount clears pending timers so a reload cannot split the paint paths.
+    pRoot.isConnected = false;
+    disconnectObs.cb([]);
+    assert.equal([...timers.values()].filter(t => t.ms === 1800).length, 0, 'unmount clears the pulse timer');
+    assert.equal([...timers.values()].filter(t => t.ms === 1600).length, 0, 'unmount clears the locate-flash timer');
+  } finally {
+    globalThis.setTimeout = realST;
+    globalThis.clearTimeout = realCT;
+    globalThis.getComputedStyle = realGCS;
+    globalThis.MutationObserver = RealMO;
+    pRoot.isConnected = true;
+  }
+  console.log('pulse ownership, unmount timer clearing and formula-class observer filtering passed');
+}
+
+// ---- splitRangeAroundFormulas must not scan every chunk for every range --
+{
+  const {splitRangeAroundFormulas: splitPerf} = await import('/research/annotator.js');
+  const firstText = new Text_('x');
+  const bigRoot = el('article', el('p', firstText));
+  for (let i = 0; i < 10000; i++) bigRoot.appendChild(el('p', new Text_('chunk')));
+  bigRoot.isConnected = true;
+  const bigStream = readDocumentText(bigRoot);
+  assert.ok(bigStream.chunks.length >= 10001);
+  let visits = 0;
+  const proxied = new Proxy(bigStream.chunks, {
+    get(t, prop, recv) { if (/^\d+$/.test(String(prop))) visits++; return Reflect.get(t, prop, recv); },
+  });
+  const plainRange = {startContainer: firstText, startOffset: 0, endContainer: firstText, endOffset: 1};
+  visits = 0;
+  const plainOut = splitPerf(bigRoot, plainRange, {text: bigStream.text, chunks: proxied, byNode: bigStream.byNode});
+  assert.deepEqual(plainOut.formulas, []);
+  assert.equal(plainOut.ranges[0], plainRange, 'plain-text range passes through untouched');
+  assert.ok(visits < 500, `plain-text split visited ${visits} chunks (must be binary-search/windowed, not a full scan)`);
+  console.log(`splitRangeAroundFormulas plain-text chunk visits: ${visits} of ${bigStream.chunks.length}`);
+}
+
+// ---- CSS: formula highlight priority pulse > active > draft > published,
+//      and highlighted KaTeX glyphs forced to the highlight ink ------------
+{
+  const {readFileSync} = await import('node:fs');
+  const {join} = await import('node:path');
+  const cssPath = process.env.RESEARCH_STATIC ? join(process.env.RESEARCH_STATIC, 'research.css') : new URL('../../../expnote/research/static/research.css', import.meta.url).pathname;
+  const css = readFileSync(cssPath, 'utf8');
+  const wrapIdx = kind => css.indexOf(`.math.annotation-formula-${kind} {`);
+  const innerIdx = kind => css.indexOf(`.math.annotation-formula-${kind} :is(.katex`);
+  for (const [label, idxOf] of [['wrapper', wrapIdx], ['inner', innerIdx]]) {
+    const [pub, dr, act, pul] = ['published', 'draft', 'active', 'pulse'].map(idxOf);
+    assert.ok(pub >= 0 && dr >= 0 && act >= 0 && pul >= 0, `${label} formula rules present`);
+    assert.ok(pub < dr && dr < act && act < pul, `${label} priority order must be published < draft < active < pulse (got ${pub},${dr},${act},${pul})`);
+  }
+  const inkRule = css.match(/\.math\.annotation-formula-(?:active|draft|published|pulse)[^{]*\.katex[^{]*\{([^}]*)\}/g) || [];
+  assert.ok(inkRule.some(rule => /color:\s*#171717\s*!important/.test(rule)), 'highlighted formula glyphs forced to #171717 ink');
+  assert.ok(!inkRule.some(rule => /font-(size|weight)|margin|padding|letter-spacing|line-height/.test(rule)), 'ink rule must not change layout');
+  console.log('formula highlight CSS priority and forced ink passed');
+}
+
+// ---- reply send: clear only the sent text, keep later edits, toast early --
+{
+  const {setLang: setLangReply} = await import('/research/i18n-research.js');
+  setLangReply('en', {updateUrl: false, persist: false});
+  const settleR = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
+  const rRoot = el('article', el('p', new Text_('reply fixture body')));
+  rRoot.isConnected = true;
+  const rHost = new Element_('div');
+  document.body.append(rHost, rRoot);
+  let resolveWrite, rejectWrite, resolveReload;
+  const sentBodies = [];
+  const toastsR = [];
+  const panelR = annotate(rRoot, {doc_id: 'DOC-REPLY', sha256: 'sha-r', annotations: [
+    {id: 'ANN-REPLY1', kind: 'comment', status: 'open', version: 3, visibility: 'published', origin: 'ui', body: 'card body', anchor: {exact: 'reply fixture body'}, replies: []},
+  ]}, (path, body) => { sentBodies.push(body?.body); return new Promise((res, rej) => { resolveWrite = res; rejectWrite = rej; }); },
+    () => new Promise((res) => { resolveReload = res; }), false, rHost, m => toastsR.push(m), {capabilities: {batches: false}});
+  const cardR = panelR.byClass('annotation-card')[0];
+  const taR = cardR.byTag('textarea')[0];
+  const btnR = cardR.byTag('button').find(b => /Reply/.test(b.textContent));
+  assert.ok(btnR, 'reply send button present');
+  // Send, then edit while the POST is in flight: the edit is new unsent
+  // text and must survive the successful write; the toast fires as soon
+  // as the write lands, before the (still pending) reload settles.
+  taR.value = 'words that were sent';
+  btnR.dispatch('click');
+  await settleR();
+  assert.deepEqual(sentBodies, ['words that were sent'], 'reply body sent');
+  taR.value = 'edited after send';
+  resolveWrite({ok: true});
+  await settleR();
+  assert.equal(taR.value, 'edited after send', 'text typed after Send is kept after the write succeeds');
+  assert.ok(toastsR.includes('Reply sent'), 'success toast fired before the reload settled: ' + toastsR.join(','));
+  resolveReload();
+  await settleR();
+  // Unchanged box: cleared on success.
+  taR.value = 'second reply';
+  btnR.dispatch('click');
+  await settleR();
+  resolveWrite({ok: true});
+  await settleR();
+  assert.equal(taR.value, '', 'unchanged sent text is cleared');
+  assert.equal(toastsR.filter(m => m === 'Reply sent').length, 2, 'toast fired once per successful send');
+  resolveReload();
+  await settleR();
+  // Failure: text kept, no success toast.
+  taR.value = 'keep me on failure';
+  btnR.dispatch('click');
+  await settleR();
+  rejectWrite(new Error('boom'));
+  await settleR();
+  assert.equal(taR.value, 'keep me on failure', 'failed send keeps the reply text');
+  assert.equal(toastsR.filter(m => m === 'Reply sent').length, 2, 'no success toast on failure');
+  console.log('reply send: conditional clear, failure keeps text, early toast passed');
+}
+// ---- preserved follow-up: version adopted from the write response -------
+// While a preserved draft holds the swap (the reload never settles here),
+// a second reply and a status change from the SAME card must send the
+// version the previous write returned, not the card's original one; the
+// status toast fires right after the write, before the held reload.
+{
+  const {setLang: setLangV} = await import('/research/i18n-research.js');
+  setLangV('en', {updateUrl: false, persist: false});
+  const settleV = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
+  const vRoot = el('article', el('p', new Text_('version fixture body')));
+  vRoot.isConnected = true;
+  const vHost = new Element_('div');
+  document.body.append(vHost, vRoot);
+  const vCalls = [];
+  const vToasts = [];
+  const vAnn = {id: 'ANN-V1', kind: 'comment', status: 'open', version: 2, visibility: 'published', origin: 'ui', body: 'card body', anchor: {exact: 'version fixture body'}, replies: []};
+  const vPanel = annotate(vRoot, {doc_id: 'DOC-V', sha256: 'sha-v', annotations: [vAnn]},
+    (path, body) => { vCalls.push([path, {...body}]); return Promise.resolve({ok: true, data: {annotation: {version: body.expectedVersion + 1}}}); },
+    () => new Promise(() => {}), false, vHost, m => vToasts.push(m), {capabilities: {batches: false, decide: false}});
+  const vCard = vPanel.byClass('annotation-card')[0];
+  const vTa = vCard.byTag('textarea')[0];
+  const vBtn = vCard.byTag('button').find(b => /Reply/.test(b.textContent));
+  assert.ok(vBtn && vTa, 'version fixture reply controls present');
+  vTa.value = 'first follow-up';
+  vBtn.dispatch('click');
+  await settleV();
+  assert.equal(vCalls[0][1].expectedVersion, 2, 'first reply sends the card version');
+  assert.ok(vToasts.includes('Reply sent'), 'first reply toast fired while the reload is held');
+  vTa.value = 'second follow-up';
+  vBtn.dispatch('click');
+  await settleV();
+  assert.equal(vCalls[1][1].expectedVersion, 3, 'second reply from the same card sends the adopted version (no 409)');
+  assert.equal(vToasts.filter(m => m === 'Reply sent').length, 2, 'second reply toast fired');
+  const vSel = vCard.byClass('annotation-status-select')[0];
+  assert.ok(vSel, 'status select present');
+  vSel.value = 'settled';
+  vSel.dispatch('change');
+  await settleV();
+  assert.match(vCalls[2][0], /\/status$/, 'third write is the status write');
+  assert.equal(vCalls[2][1].expectedVersion, 4, 'status write sends the version adopted from the replies');
+  assert.ok(vToasts.some(m => /Status updated to settled/.test(m)), 'status toast fired right after the write, before the held reload: ' + vToasts.join(','));
+  // The toast names the status that was written, even if the select moved
+  // again before the response arrived.
+  vSel.value = 'answered';
+  vSel.dispatch('change');
+  vSel.value = 'dismissed';
+  await settleV();
+  assert.equal(vCalls[3][1].status, 'answered', 'the write sent the status chosen at change time');
+  assert.ok(vToasts.some(m => /Status updated to answered/.test(m)) && !vToasts.some(m => /Status updated to dismissed/.test(m)), 'toast names the written status: ' + vToasts.join(','));
+  console.log('preserved follow-up: adopted version for successive reply + status, early status toast passed');
 }

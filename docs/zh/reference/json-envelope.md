@@ -146,9 +146,14 @@
 
 ```yaml
 deliver:
-  - doc: {batch: BAT-0001, doc: DOC-0002, version: 3, note: "…"}
-  - records: {batch: BAT-0001, records: [FND-0004], note: "…"}
+  - {batch: BAT-0001, doc: DOC-0002, version: 3, note: "…"}
+  - {batch: BAT-0001, records: [FND-0004], note: "…"}
+  - {batch: BAT-0007, ack: true, note: "read both comments"}
 ```
+
+`ack: true` 确认一个只要求阅读的指示（`read`，或一个发布 request：任何交付类别都会
+关闭 request，而 `ack` 是那只说明「已读」的一种）；它必须带 `note` 一句话，与
+`records` 或 `doc` 同用会被拒绝。
 
 ### 轮次与游标
 

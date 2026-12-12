@@ -107,6 +107,12 @@ Exit `5` unless noted.
 | `BATCH_ACTION_REQUIRED` | exit `2`: no action chosen |
 | `BATCH_INSTRUCTION_REQUIRED` | exit `2`: the chosen action needs text |
 | `BATCH_SHOWN_REQUIRED` | exit `2`: the POST carries no `shownActions` |
+| `BATCH_DRAFTS_CHANGED` | publishing with counts that differ from the draft batch's (a draft was added, deleted or recategorised) |
+| `BATCH_REQUEST_REQUIRED` | exit `2`: the publish's `request` is not an object of `{rewrite, research, note}` (no `request` at all publishes the older `action` way) |
+| `USAGE_BAD_VALUE` | exit `2` / `422`: publishing with a `request` or `byCategory` carries no `counts` object (the page always sends one) |
+| `USAGE_BAD_OPTION` | exit `2` / `422`: the request names a key beyond `rewrite`, `research` and `note`, gives a flag that is not a boolean, or asks (`rewrite`, `research` or a note) with no `send` annotation to act on |
+| `ANNOTATION_CATEGORY_UNKNOWN` | exit `2`: a category that is not `read`, `dispatch`, `revise` or `note` |
+| `SETTLE_NEEDS_USER_BASIS` | exit `2`: a reply settles an annotation an agent wrote (an agent settles on the user's own annotation) |
 
 ## Page acts
 

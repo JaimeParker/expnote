@@ -209,3 +209,15 @@ def test_semantic_contracts_appear_in_help_or_guides():
     ):
         assert needle in corpus, needle
     assert "ev label show" in corpus  # FLOW.EVIDENCE_REVIEW remediation
+
+
+def test_the_methodology_guide_ask_reply_runs_as_printed():
+    """The guide's short ask-reply example carries the agent and `--apply`,
+    as the ask-reply commands in `inbox`, `todo list` and `next` do."""
+    from expnote.research.methodology_guide import METHODOLOGY_GUIDE
+
+    step = METHODOLOGY_GUIDE["annotatedWorkflow"]["steps"][2]
+    assert "methodology reply <addr> --body-file F --agent M --apply" in step
+    reply = METHODOLOGY_GUIDE["annotationCategories"]["reply"]
+    assert "methodology reply DOC-0042/ANN-1 --body-file F" in reply
+    assert "--agent M --apply" in reply

@@ -707,5 +707,7 @@ globalThis.ExpnoteI18n.register("core", "en", {
   "core.doc.annotationsStayOnVersion": "Annotations stay on the version they were made on: ",
   "core.doc.versionWithAnnotations": { "one": "v{seq} ({count} annotation)", "other": "v{seq} ({count} annotations)" },
   "core.doc.diffButton": "Compare versions (Diff)",
-  "core.doc.recordVersion": "Record this version"
+  "core.doc.recordVersion": "Record this version",
+  "core.doc.resizeOutline": "Resize contents column",
+  "core.doc.resizeAnnotations": "Resize annotations column"
 });

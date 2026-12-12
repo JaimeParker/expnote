@@ -25,7 +25,11 @@ from test_write_commands import confirm, new_decision
 
 from expnote.research import annotation_store as schema
 from expnote.research import discussions
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 from expnote.research.errors import ResearchError
 
 AGENT = "test-model"
@@ -72,19 +76,20 @@ def test_v14_migration(workflow, decision_store):
     before = decision_path.read_bytes() if decision_path.exists() else None
     with AnnotationStore.open_for_preview("mockid") as preview:
         with schema.migrated_copy(preview) as copy:
-            assert copy.meta_get("schema_version") == "15"
+            assert copy.meta_get("schema_version") == str(SCHEMA_VERSION)
             assert copy.conn.execute("SELECT * FROM plan_exemptions").fetchall() == []
     assert schema.drain_migration_notices() == []
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         assert {
             row[0] for row in store.conn.execute("SELECT note_id FROM plan_exemptions")
         } == set(workflow or ())
     # One STORE_MIGRATED per step: v13 -> v14 (with its exemption notice),
-    # then v14 -> v15.
+    # then v14 -> v15, then v15 -> v16.
     assert [n["code"] for n in schema.drain_migration_notices()] == [
         "STORE_MIGRATED",
         *([] if workflow else ["LOOP.EXEMPTION_EMPTY"]),
+        "STORE_MIGRATED",
         "STORE_MIGRATED",
     ]
     backup = Path(f"{path}.v13.bak")
@@ -540,7 +545,7 @@ def test_plan_words_schema_and_open_time_guards(existing_v14):
         if existing_v14:
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute("UPDATE plan_links SET words_id=?", (words_id,))
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
 
 
 def test_render_ignores_words_on_old_methodology_origin_rows():

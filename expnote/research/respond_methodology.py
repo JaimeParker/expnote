@@ -81,6 +81,7 @@ LINK_FIELDS = ({"src", "rel", "dst"}, {"note"})
 DELIVER_FIELDS = {
     "doc": ({"batch", "doc", "version"}, {"note"}),
     "records": ({"batch", "records", "note"}, set()),
+    "ack": ({"batch", "ack", "note"}, set()),
 }
 
 # The type of each scalar field the file gives: `text` a string, `id` a
@@ -374,13 +375,22 @@ def check_shapes(payload):
         where = f"deliver[{n}]"
         if not isinstance(item, dict):
             raise _bad(
-                f"{where} is {{batch, doc, version, note?}} or {{batch, records, note}}"
+                f"{where} is {{batch, doc, version, note?}}, {{batch, records, "
+                "note}} or {batch, ack: true, note}"
             )
-        shape = "records" if "records" in item else "doc"
+        shape = (
+            "ack"
+            if "ack" in item
+            else "records"
+            if "records" in item
+            else "doc"
+        )
         _fields(where, item, *DELIVER_FIELDS[shape])
         for field in ("batch", "doc", "note"):
             if field in item and not isinstance(item[field], str):
                 raise _bad(f"{where}: {field} is text")
+        if shape == "ack" and item["ack"] is not True:
+            raise _bad(f"{where}: ack is true")
         records = item.get("records")
         if shape == "records" and (
             not isinstance(records, list)
@@ -648,7 +658,16 @@ def apply(store, context, topic, payload, agent):
     delivered = []
     for n, item in enumerate(payload.get("deliver", [])):
         where = f"deliver[{n}]"
-        if "records" in item:
+        if item.get("ack") is True:
+            result = ms.deliver_batch(
+                store,
+                item["batch"],
+                by=agent,
+                ack=True,
+                note=item["note"],
+                topic=topic,
+            )
+        elif "records" in item:
             result = ms.deliver_batch(
                 store,
                 item["batch"],

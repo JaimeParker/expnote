@@ -53,6 +53,7 @@ NEXT_PRIORITY = (
     "methodology-decision-open",
     "methodology-decision-review",
     "methodology-batch",
+    "methodology-ask",
 )
 
 
@@ -752,6 +753,40 @@ def _derived_base(view: ProjectView) -> list[dict]:
     return base
 
 
+def ask_todos(view: ProjectView) -> list[dict]:
+    """The user's open asks: questions asked while reading that wait for the
+    agent, each with the exact command that answers it. Read live (never part
+    of the cached derived base: an ask comes and goes with each reply)."""
+    from expnote.research import methodology_views as mv
+    from expnote.research.annotation_store import AnnotationStore
+
+    items = []
+    with AnnotationStore.open_for_preview(view.project_id) as store:
+        for row, replies in mv.open_asks(store):
+            payload = mv.ask_payload(row, replies)
+            location = f"{payload['doc']} v{payload['version']}"
+            items.append(
+                _item(
+                    "methodology-ask",
+                    "agent",
+                    "WARN",
+                    payload["addr"],
+                    f"the user asked on {location}: {payload['body']}",
+                    "answer the user's question: "
+                    f"`expnote methodology reply {payload['addr']} "
+                    f"--body-file <file> --project {view.project_id} "
+                    "--agent <model> --apply` "
+                    "(it leaves the asks when you reply)",
+                    command=(
+                        f"expnote methodology reply {payload['addr']} "
+                        f"--body-file <file> --project {view.project_id} "
+                        "--agent <model> --apply"
+                    ),
+                )
+            )
+    return items
+
+
 def derived_todos(
     view: ProjectView, include_runs: bool = False
 ) -> tuple[list[dict], list[dict]]:
@@ -764,6 +799,7 @@ def derived_todos(
     if include_runs:
         stale, warnings = _stale_run_items(view)
         items += stale
+    items += ask_todos(view)
     return items, warnings
 
 
@@ -954,6 +990,11 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
             return flagged is None or target in flagged
 
         for ann in store.inbox("next", include_all=True):
+            # An ask is the user's question published at once: it is one
+            # `methodology-ask` item (with the reply command), never also
+            # generic discussion feedback.
+            if ann.get("ask"):
+                continue
             assignees = []
             if ann["confirmation"] == "unconfirmed" and waits(ann["id"]):
                 assignees.append("user")
@@ -1086,28 +1127,12 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                         command=queue_cmd,
                     )
                 )
+        from expnote.research.methodology_store import close_commands
+
         for batch in mv.pending_batches(store):
             batch_owner = "agent" if batch["state"] == "open" else "user"
             if batch["state"] == "open":
-                delivers = (batch.get("action") or {}).get("delivers")
-                if delivers == "document":
-                    delivery = (
-                        "`expnote methodology doc new --from <file> "
-                        f"--for-batch {batch['batchId']}`"
-                    )
-                elif delivers == "version":
-                    delivery = (
-                        "`expnote methodology doc publish <DOC_ID> "
-                        f"--from <file> --for-batch {batch['batchId']}`"
-                    )
-                elif delivers == "any":
-                    delivery = (
-                        "`expnote methodology doc publish/doc new "
-                        f"--for-batch {batch['batchId']}` or "
-                        f"`expnote methodology batch deliver {batch['batchId']}`"
-                    )
-                else:
-                    delivery = f"`expnote methodology batch deliver {batch['batchId']}`"
+                delivery = close_commands(batch, view.project_id)
                 items.append(
                     _item(
                         "methodology-batch",
@@ -1115,7 +1140,7 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                         "WARN",
                         batch["batchId"],
                         f"annotation batch on {batch['docId']}",
-                        f"deliver the instructed batch: {delivery} "
+                        f"deliver the instructed batch: `{delivery}` "
                         "(read it first with methodology inbox)",
                         command=(
                             f"expnote methodology inbox "

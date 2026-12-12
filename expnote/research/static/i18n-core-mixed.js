@@ -15,5 +15,7 @@ globalThis.ExpnoteI18n.register("core", "mixed", {
   "core.doc.annotationsStayOnVersion": "批注保留在其所在版本：",
   "core.doc.versionWithAnnotations": "v{seq}（{count} 条批注）",
   "core.doc.diffButton": "比较版本（Diff）",
-  "core.doc.recordVersion": "记录此版本"
+  "core.doc.recordVersion": "记录此版本",
+  "core.doc.resizeOutline": "调整目录列宽",
+  "core.doc.resizeAnnotations": "调整批注列宽"
 });

@@ -105,6 +105,12 @@
 | `BATCH_ACTION_REQUIRED` | 退出码 `2`：没有选择动作 |
 | `BATCH_INSTRUCTION_REQUIRED` | 退出码 `2`：所选动作需要文本 |
 | `BATCH_SHOWN_REQUIRED` | 退出码 `2`：POST 中没有 `shownActions` |
+| `BATCH_DRAFTS_CHANGED` | 发布时的计数与草稿批不符（草稿被增删或改了类别） |
+| `BATCH_REQUEST_REQUIRED` | 退出码 `2`：发布里的 `request` 不是 `{rewrite, research, note}` 对象（完全没有 `request` 时走旧的 `action` 方式） |
+| `USAGE_BAD_VALUE` | 退出码 `2` / `422`：带 `request` 或 `byCategory` 的发布没有 `counts` 对象（页面总会发一个） |
+| `USAGE_BAD_OPTION` | 退出码 `2` / `422`：request 里出现 `rewrite`、`research`、`note` 之外的键，标志不是布尔值，或没有任何 send 批注却要求（`rewrite`、`research` 或 note） |
+| `ANNOTATION_CATEGORY_UNKNOWN` | 退出码 `2`：类别不是 `read`、`dispatch`、`revise` 或 `note` |
+| `SETTLE_NEEDS_USER_BASIS` | 退出码 `2`：回复要结掉一条 agent 写的批注（agent 以用户的批注为依据结掉） |
 
 ## 页面动作
 

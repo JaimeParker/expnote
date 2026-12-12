@@ -1103,10 +1103,34 @@ a.hit-title:hover { color: var(--accent); }
 ::highlight(expnote-ann-draft) { background: #c4dfed; color: #171717; }
 ::highlight(expnote-ann-published) { background: #eadba8; color: #171717; }
 ::highlight(expnote-ann-pulse) { background: #f1a95a; color: #171717; }
+/* A formula inside an anchored range is marked on its .math wrapper, never
+   by a ::highlight range: KaTeX lays accents/bars/scripts out in separate
+   vlist rows, and highlight fragments on those text nodes cut the glyphs.
+   Background (and radius) only -- nothing here may change layout. */
+/* Priority pulse > active > draft > published, matching how the
+   ::highlight layers stack: when several classes land on one wrapper the
+   later rule wins at equal specificity, so order low-to-high here. */
+.math.annotation-formula-published { background: #eadba8; color: #171717; border-radius: .2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.math.annotation-formula-draft { background: #c4dfed; color: #171717; border-radius: .2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.math.annotation-formula-active { background: #f3ce68; color: #171717; border-radius: .2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.math.annotation-formula-pulse { background: #f1a95a; color: #171717; border-radius: .2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.math.annotation-formula-published :is(.katex, .katex-display) { background: #eadba8; border-radius: .2em; }
+.math.annotation-formula-draft :is(.katex, .katex-display) { background: #c4dfed; border-radius: .2em; }
+.math.annotation-formula-active :is(.katex, .katex-display) { background: #f3ce68; border-radius: .2em; }
+.math.annotation-formula-pulse :is(.katex, .katex-display) { background: #f1a95a; border-radius: .2em; }
+/* A highlighted formula loses its custom glyph colours while highlighted:
+   an explicit \color{white} glyph would otherwise sit near-invisible on
+   the pale highlight in dark mode. Colour only -- no layout change. */
+.math.annotation-formula-published .katex, .math.annotation-formula-published .katex *,
+.math.annotation-formula-draft .katex, .math.annotation-formula-draft .katex *,
+.math.annotation-formula-active .katex, .math.annotation-formula-active .katex *,
+.math.annotation-formula-pulse .katex, .math.annotation-formula-pulse .katex * { color: #171717 !important; }
 .discussion-alert { padding: 1rem; border: 2px solid var(--accent); margin-block: 1rem; }
 .annotation-trigger { position: fixed; z-index: 80; }
 .annotation-trigger[hidden], .annotation-composer[hidden] { display: none; }
 .annotation-panel { border: 1px solid var(--rule); padding: 1rem; }
+.annotation-updates-paused { margin: 0 0 .75rem; padding: .5rem .75rem; border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--panel); font-size: .875rem; }
+.annotation-updates-paused-btn { text-align: left; white-space: normal; }
 .annotation-card { border-block-start: 1px solid var(--rule); padding-block: 1rem; white-space: pre-wrap; }
 .annotation-panel textarea { width: 100%; min-height: 6rem; }
 .annotation-reference { display: inline-grid; border: 1px solid var(--rule); padding: .3rem; white-space: pre-wrap; }
@@ -1339,6 +1363,14 @@ a.hit-title:hover { color: var(--accent); }
   .doc-reader.is-outline-hidden > .discussion-main { grid-column: 1; }
   .doc-reader.is-outline-hidden > .annotation-panel { grid-column: 2; }
 }
+/* No outline in the document at all: like outline-hidden, reserve no
+   outline track (the empty .outline-side must not show as a blank column). */
+.doc-reader.is-no-outline > .outline-side, .doc-reader.is-no-outline > .discuss-outline-side { display: none; }
+@media (min-width: 1180px) {
+  .doc-reader.is-no-outline { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem); }
+  .doc-reader.is-no-outline > .discussion-main { grid-column: 1; }
+  .doc-reader.is-no-outline > .annotation-panel { grid-column: 2; }
+}
 .doc-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
 /* Plan: the context rail joins the reader grid (appended by extraPanels). */
 @media (min-width: 1100px) and (max-width: 1799.98px) {
@@ -1361,6 +1393,48 @@ a.hit-title:hover { color: var(--accent); }
 @media (max-width: 1099.98px) {
   .plan-page .doc-reader > .rail { order: -1; }
 }
+/* Resizable reader columns (methodology doc page only: the shared reader
+   gets `is-resizable` there, --reader-outline-w/--reader-annotations-w are
+   set through the CSSOM so no inline style attribute is needed). The two
+   12px tracks are the handles; gap is dropped in this mode. */
+.reader-resize-handle { display: none; }
+@media (min-width: 1100px) {
+  .doc-reader.is-resizable { gap: 0; grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable > .discussion-main { grid-column: 1; }
+  .doc-reader.is-resizable > .reader-resize-handle.is-annotations { display: block; grid-column: 2; }
+  .doc-reader.is-resizable > .annotation-panel { grid-column: 3; }
+}
+@media (min-width: 1180px) {
+  .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 210px) 12px minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable > .outline-side { grid-column: 1; }
+  .doc-reader.is-resizable > .reader-resize-handle.is-outline { display: block; grid-column: 2; }
+  .doc-reader.is-resizable > .discussion-main { grid-column: 3; }
+  .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 4; }
+  .doc-reader.is-resizable > .annotation-panel { grid-column: 5; }
+  .doc-reader.is-resizable.is-outline-hidden { grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable.is-outline-hidden > .discussion-main { grid-column: 1; }
+  .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-outline { display: none; }
+  .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-annotations { grid-column: 2; }
+  .doc-reader.is-resizable.is-outline-hidden > .annotation-panel { grid-column: 3; }
+  .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable.is-no-outline > .outline-side { display: none; }
+  .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-outline { display: none; }
+  .doc-reader.is-resizable.is-no-outline > .discussion-main { grid-column: 1; }
+  .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-annotations { grid-column: 2; }
+  .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 3; }
+}
+.reader-resize-handle { align-self: stretch; width: 12px; cursor: col-resize; touch-action: none; position: relative; background: transparent; }
+.reader-resize-handle[hidden] { display: none; }
+/* A hidden handle must never display: this out-specificities the desktop
+   `.doc-reader.is-resizable > .reader-resize-handle.is-outline { display:block }`. */
+.doc-reader.is-resizable > .reader-resize-handle.is-outline[hidden], .doc-reader.is-resizable > .reader-resize-handle.is-annotations[hidden] { display: none; }
+.reader-resize-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; margin-left: -0.5px; background: var(--rule); transition: background .15s ease, width .15s ease; }
+.reader-resize-handle:hover::after, .reader-resize-handle:focus-visible::after,
+.doc-reader.is-resizing > .reader-resize-handle.is-dragging::after,
+.doc-reader.is-resizing > .reader-resize-handle:focus::after { background: var(--accent); width: 3px; margin-left: -1.5px; }
+.reader-resize-handle:focus { outline: none; }
+.reader-resize-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.doc-reader.is-resizing, .doc-reader.is-resizing * { cursor: col-resize; user-select: none; }
 /* Evidence sections below the body, inside the reading column. */
 .ev-page .doc-main > .fold { margin-top: 14px; }
 /* Result/analysis aside sections below the reader. */
@@ -1380,12 +1454,15 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-card { white-space: normal; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--panel); transition: border-color .15s ease, background .15s ease; }
 .annotation-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
 .annotation-card.is-draft { border-inline-start: 3px solid var(--accent); }
+.annotation-card.is-ask { border-inline-start: 3px solid var(--amber); }
+.annotation-ask-waiting { margin: 6px 0 0; }
 .annotation-card.is-resolved { opacity: .72; }
 .annotation-card[hidden] { display: none; }
 .annotation-card-head { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
 .annotation-card-head h3 { flex-basis: 100%; margin: 0 0 2px; font-size: .92rem; }
 .annotation-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
-.annotation-status-select { font-size: var(--font-small); min-height: 28px; }
+.annotation-status-select, .annotation-category-select { font-size: var(--font-small); min-height: 28px; }
+.annotation-composer .annotation-category-select { margin-top: 8px; }
 .annotation-replies { list-style: none; border-inline-start: 2px solid var(--rule); padding-inline-start: 12px; margin: 10px 0 4px; }
 .annotation-replies > li { padding-block: 5px; }
 .annotation-replies > li > p { margin-block: 2px; }
@@ -1395,6 +1472,27 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-reply-fold > summary { cursor: pointer; font-size: var(--font-small); color: var(--accent); font-weight: 550; }
 .annotation-reply-box { display: grid; gap: 8px; margin-top: 8px; }
 .annotation-reply-box .btn { justify-self: end; }
+/* The panel, its list and its cards are grid items: without min-width: 0 they
+   take their min-content size, so a wide <pre>, KaTeX display or long URL
+   widened the card past the (overflow-x: hidden) panel and was clipped.
+   Let every level shrink, wrap long words/URLs, and scroll wide blocks
+   inside their own box instead. */
+.annotation-panel, .annotation-panel > *, .annotation-list, .annotation-list > *,
+.annotation-card, .annotation-replies, .annotation-replies > li { min-width: 0; max-width: 100%; }
+.annotation-panel :is(div, section, article, ul, ol, li, p, blockquote, figure, .prose) { min-width: 0; max-width: 100%; }
+.annotation-panel :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, .prose, .discuss-md) { overflow-wrap: anywhere; }
+.annotation-card { overflow-wrap: anywhere; }
+.annotation-panel :is(pre, .katex-display, .reading-table, .table-wrap) { max-width: 100%; overflow-x: auto; }
+.annotation-panel .math { max-width: 100%; }
+.annotation-panel :is(img, svg, video, canvas) { max-width: 100%; }
+.annotation-panel :is(code, a) { overflow-wrap: anywhere; }
+.annotation-panel pre code { overflow-wrap: normal; }
+.annotation-panel :is(select, input, textarea) { min-width: 0; max-width: 100%; }
+.annotation-panel table { max-width: 100%; }
+.annotation-card-actions > *, .annotation-card-head > * { min-width: 0; max-width: 100%; }
+/* Chips are nowrap everywhere else; in the panel a long reply-reference title
+   or author label must wrap inside the card instead of running past it. */
+.annotation-panel .chip { white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 .annotation-trigger {
   display: inline-flex;
   align-items: center;
@@ -1471,47 +1569,14 @@ a.hit-title:hover { color: var(--accent); }
   font-size: 1.15rem;
   line-height: 1.3;
 }
-.batch-publish-dialog .batch-action-options {
-  display: grid;
-  gap: 12px;
+.batch-publish-dialog .batch-publish-summary-line { margin: 0 0 12px; }
+.batch-publish-dialog .batch-publish-request-option { margin: 0 0 10px; }
+.batch-publish-dialog .batch-publish-request-note-field { margin-top: 2px; }
+.batch-publish-dialog .batch-publish-request-note {
+  font: inherit; font-size: 1rem; color: var(--ink); background: var(--ground); border: 1px solid var(--rule);
+  border-radius: var(--r-sm); padding: 6px 10px; min-height: 4.5rem; min-width: 0; width: 100%; resize: vertical;
 }
-.batch-publish-dialog .batch-action-option {
-  align-items: flex-start;
-  gap: 10px;
-  line-height: 1.5;
-  cursor: pointer;
-}
-.batch-publish-dialog .batch-action-option input[type="radio"] {
-  margin: 0.25em 0 0;
-  flex: none;
-  accent-color: var(--accent);
-}
-.batch-publish-dialog .batch-action-text {
-  display: grid;
-  gap: 8px;
-}
-.batch-publish-dialog .batch-action-text textarea {
-  display: block;
-  width: 100%;
-  min-height: 7.5rem;
-  padding: 10px 12px;
-  font: inherit;
-  line-height: 1.55;
-  color: var(--ink);
-  background: var(--ground);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-sm);
-  resize: vertical;
-}
-.batch-publish-dialog .batch-action-text textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-color: var(--accent);
-}
-.batch-publish-dialog .batch-action-text textarea:disabled {
-  opacity: .6;
-  cursor: not-allowed;
-}
+.batch-publish-dialog .batch-publish-ack-hint { margin: 10px 0 0; }
 .batch-publish-dialog .annotation-error:empty { display: none; }
 .batch-publish-dialog .annotation-error { margin: 12px 0 0; }
 .batch-publish-dialog .actions {

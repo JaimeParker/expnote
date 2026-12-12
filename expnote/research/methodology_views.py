@@ -577,6 +577,119 @@ def pending_batches(store):
     return out
 
 
+# ---- asks: a question the user asked while reading ---------------------------------
+
+
+def asks_supported(store):
+    """Whether the store has the v17 `ask` column (a read-only snapshot of an
+    older store does not)."""
+    return "ask" in _columns(store, "annotations") if _has_table(
+        store, "annotations"
+    ) else False
+
+
+def _columns(store, table):
+    return {r[1] for r in store.conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _ask_lines(anchor):
+    """The lines an annotation's stored source covers, or None."""
+    source = anchor.get("source") if isinstance(anchor, dict) else None
+    if not isinstance(source, dict):
+        return None
+    start = source.get("lineStart")
+    return None if start is None else [start, source.get("lineEnd", start)]
+
+
+def _ask_section(anchor):
+    """The most specific heading of the annotation's section path, or None (a
+    row stored before anchors were checked may hold any value there)."""
+    path = anchor.get("sectionPath") if isinstance(anchor, dict) else None
+    return str(path[-1]) if isinstance(path, list) and path else None
+
+
+def ask_payload(row, replies, *, full=False):
+    """One ask: an annotation the user published at once with a question.
+
+    The slim shape is what `inbox` (and `methodology doc show --annotations`)
+    give an agent: an address, where it sits, what the user quoted and asked,
+    and the thread so far. `full` adds the stored row's own fields."""
+    import json
+
+    from expnote.research.discussions import annotation_address_fields
+
+    try:
+        anchor = json.loads(row.get("anchor_json") or "{}")
+    except (TypeError, ValueError):
+        anchor = {}
+    if not isinstance(anchor, dict):
+        anchor = {}
+    out = {
+        "addr": annotation_address_fields(row)["address"],
+        "doc": row.get("doc_id"),
+        "version": row.get("version_seq"),
+        "section": _ask_section(anchor),
+        "lines": _ask_lines(anchor),
+        "quote": anchor.get("exact"),
+        "body": row.get("body"),
+        "replies": [
+            {"by": r["author_type"], "at": r["created_at"], "body": r["body"]}
+            for r in replies
+        ],
+    }
+    if full:
+        out.update(
+            {
+                "id": row.get("id"),
+                "status": row.get("status"),
+                "category": row.get("category") or "read",
+                "anchor": anchor,
+                "replies": replies,
+            }
+        )
+    return out
+
+
+def _archived_ids(store):
+    """The ids `archive_marks` holds (empty for a store before the archive)."""
+    if not _has_table(store, "archive_marks"):
+        return set()
+    return {r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")}
+
+
+def open_asks(store, *, doc_id=None):
+    """The asks that still wait for the agent, oldest first.
+
+    An ask is the user's question published at once (`ask: 1`): it waits while
+    `annotation_awaiting` says the agent owes it (the user's question, or the
+    user's reply after the agent's answer), and leaves as soon as the agent
+    replies -- until the user replies again, which puts it back."""
+    from expnote.research.annotation_store import annotation_awaiting
+
+    if not asks_supported(store):
+        return []
+    rows = [
+        dict(r)
+        for r in store.conn.execute(
+            "SELECT * FROM annotations WHERE ask=1 AND visibility='published' "
+            "AND doc_id IS NOT NULL"
+            + ("" if doc_id is None else " AND doc_id=?")
+            + " ORDER BY number",
+            () if doc_id is None else (doc_id,),
+        )
+    ]
+    archived = _archived_ids(store)
+    out = []
+    for row in rows:
+        if row["id"] in archived:
+            continue
+        replies = _replies_of(store, row["id"])
+        if annotation_awaiting(row, replies) != "agent":
+            continue
+        out.append((row, replies))
+    return out
+
+
 # ---- one-command annotated document retrieval ------------------------------------
 
 
@@ -667,6 +780,8 @@ def _annotation_payload(store, context, row, doc, text_for):
         else None
     )
     fields = annotation_address_fields(row, context_scope=context_scope)
+    from expnote.research.methodology_store import annotation_category
+
     return {
         "id": row.get("id"),
         "docId": row.get("doc_id"),
@@ -674,6 +789,8 @@ def _annotation_payload(store, context, row, doc, text_for):
         "status": row.get("status"),
         "visibility": row.get("visibility"),
         "batchId": row.get("batch_id"),
+        "category": annotation_category(row),
+        "ask": bool(row.get("ask")),
         "author": row.get("author_model") or row.get("author_id"),
         "authorType": row.get("author_type"),
         "authorId": row.get("author_id"),
@@ -732,6 +849,10 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         )
     ]
     published = [r for r in rows if r.get("visibility") == "published"]
+    # An ask is the user's question, answered on its own: it is listed apart
+    # and never among the annotations, the carried ones or a batch.
+    asked = [r for r in published if r.get("ask")]
+    published = [r for r in published if not r.get("ask")]
     selected = [
         r for r in published if all_versions or r.get("version_seq") == seq
     ]
@@ -791,6 +912,17 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
             else:
                 view.setdefault("words", [])
             batches.append(view)
+    # What `doc show --annotations` lists under `asks`: every non-archived ask
+    # on the shown version, whatever its status and its thread (the rewritten
+    # passages are the unclear ones, answered or not). Another version's asks
+    # are left out unless `--all-versions` names every version.
+    archived = _archived_ids(store)
+    asks = [
+        ask_payload(r, _replies_of(store, r["id"]), full=True)
+        for r in asked
+        if r["id"] not in archived
+        and (all_versions or r.get("version_seq") == seq)
+    ]
     return {
         **base,
         "markdown": raw_text,
@@ -798,6 +930,7 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         "versions": [_version_meta(v) for v in discussions.versions(store, doc_id)],
         "annotations": annotations,
         "carriedOpen": carried_open,
+        "asks": asks,
         "pendingDrafts": pending,
         "batches": batches,
         "records": document_records(store, context, doc_id, seq, raw_text),

@@ -71,7 +71,7 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 |---|---|
 | `methodology status` | adoption details and counts per record kind, plus `requestedPlans` (user-requested plans no record links yet) |
 | `methodology queue` | the user's queue: pending ruling texts, open Decisions, Decisions under review (`{count, rulingTexts, openDecisions, reviewDecisions, items}`); also in `next --owner user` |
-| `methodology inbox [--since N]` | what waits at the start of a turn: open batch instructions, `uninstructed` batches, user answers since the cursor, review items |
+| `methodology inbox [--since N] [--full]` | what waits at the start of a turn, in the slim shape: the user's open asks (`asks`), open batch instructions (each with its `request` or `action`, any `instruction` the user wrote, and the exact command that closes it), `uninstructed` batches, user answers since the cursor, review items; `--full` gives every field of each batch and ask |
 | `methodology decisions [--status --decided-by --doc --section --fields]` | rich Decision cards: status, decider, chosen option, options, standing, review marks, `willSupersede`, words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic; `--doc`/`--section` filter by citing document/section |
 | `methodology questions [--status --doc --section --fields]`, `risks [--status --fields]`, `agreements [--all --fields]` | the remaining record kinds as rich cards (findings/sources, raisedIn, the user's words) |
 | `revision <sha>` | a published revision's `{sha, title, text, files}` by hash |
@@ -80,7 +80,8 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 | `methodology ruling list [--all]` | Rulings in force and their pending texts |
 | `methodology glossary list [--topic --project-wide --all --format]` | glossary terms |
 | `methodology source list <id> [--all]` | a record's sources with their last check state |
-| `methodology batch-actions list [--all]` | the publish dialog's options |
+| `methodology batch-actions list [--all]` | the publish dialog's options (the reserved `category:read`, `category:dispatch`, `category:revise`, `category:note` and publish `request` actions are fixed in code and never listed) |
+| `methodology reply <address> --body-file F [--status answered\|settled]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; `--status settled` settles it, and a `read` batch closes when all its annotations are settled |
 | `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project; a document's record view adds `records` (section-anchored Decisions/Questions citing it), topic/document/annotation adds `raised`, an annotation adds `replies` |
 | `methodology trace <DSN> [--depth N]` | a Decision's words, sources, Findings for and against, plans that test it, dependents |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | the mind map from live links; `--topic`/`--since-round` gives the archived topic map |
@@ -222,12 +223,57 @@ EXPORT_FAILED`, and the close stands either way.
 ```bash
 expnote methodology batch instruct BAT-0001 --action rewrite --instruction "…" --apply --agent <model>
 expnote methodology batch deliver BAT-0001 --records DOC-0001 --note "…" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --ack --note "read both comments" --apply --agent <model>
+expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --status settled --apply --agent <model>
 expnote methodology doc publish DOC-0002 --from draft-v3.md --for-batch BAT-0001 --apply --agent <model>
 expnote methodology batch-actions set rewrite --label "Rewrite this version" --delivers version --needs-text --ordinal 1 --apply --agent <model>
 ```
 
-Default actions: `rewrite` (delivers a new version), `research` (a new document),
-`free` (one sentence, any delivery), `record-only` (nothing waits).
+On the page a batch is published with a **request**: `POST
+…/batches/{id}/publish` with `{expectedVersion, request: {rewrite, research,
+note}, counts: {send: 3, notes: 1}}` answers `{batches: [...], settled: [...]}`.
+The `send` drafts (every category but `note`) become **one** published batch
+instructed with the reserved `request:send` action; its `batch_view.request` is
+`{rewrite, research, note}` (the note trimmed) and its `category` is `null`. It
+accepts any delivery — a version (`doc publish --for-batch`), a new document
+(`doc new --for-batch`), records (`batch deliver --records`) or an
+acknowledgement (`batch deliver --ack --note`) — so ticking neither box means
+"just read these". The `note` drafts become a batch closed at once as the user's
+notes (only that batch when there are no send drafts, and then the request may
+not ask anything: `rewrite`, `research` or a non-empty note with no send draft is
+`USAGE_BAD_OPTION`, 422). Stale counts are refused
+(`BATCH_DRAFTS_CHANGED`; an edit that leaves the counts unchanged is
+`CONFLICT`). The page still publishes with `{action, shownActions}` and, from an
+older page, `{expectedVersion, byCategory: true, counts: {"read": 2, "revise":
+1}}` (one batch per category present).
+
+Each category, like the request, has a fixed action stored under a reserved key
+that the dialog never lists: `read` → `category:read` (acknowledged with `batch
+deliver --ack`), `dispatch` → `category:dispatch` (any delivery), `revise` →
+`category:revise` (a new version), `note` → `category:note` (nothing waits;
+closes at publishing). Renaming or changing what a dialog option delivers
+affects only batches instructed with that option; it never changes what a
+category or a request authorizes. The editable options keep their defaults:
+`rewrite` (a new version), `research` (a new document), `free` (one sentence,
+any delivery) and `record-only` (nothing waits); the legacy entry points (`batch
+instruct`, the `{action, shownActions}` publish and `batch-actions set`) refuse a
+reserved key (`category:*`, `request:send`) as an unknown action
+(`BATCH_ACTION_UNKNOWN`). `batch_view.category` is `null` for a batch published
+with one of these options or with a request (the page shows that option's saved
+label).
+
+An **ask** is a question the user asks while reading:
+`POST …/docs/{doc}/asks` with `{expectedSha256, anchor, body}` (`versionSeq`,
+the stored version asked on, is optional: it pins the ask when the same text is
+stored more than once, and a number that is not that text's version is
+`CONFLICT`) publishes one
+annotation at once (`ask: true`, kind `comment`, status `open`, no batch), on any
+version the page can annotate. `methodology inbox` lists the ones awaiting the
+agent under `asks`, `doc show DOC --annotations` lists every non-archived ask on
+the shown version apart (whatever its status; other versions need
+`--all-versions`), and `methodology reply`
+answers one (defaulting to `--status answered`) so it leaves that list until the
+user replies again.
 
 ### Adopting and loading a model
 
@@ -419,8 +465,10 @@ Retired `respond` keys: `rulings`, `decisions`, `relayed`, `settle`, `ack`, `map
 `roadmap`, `replies`, `questions`, `round.basis`, `glossary.basis`. Retired page
 endpoints: `map-comment`, `map-rule`, `decision-answer`, `ask-back`,
 `main-statement`, `review-delegation`, `review-flag`, `confirm-all`,
-`confirmations`, `approve`, `reply`, `decide`, `comments-approval`, `handled`,
-`topic-handled`, `attribute`.
+`confirmations`, `approve`, `decide`, `comments-approval`, `handled`,
+`topic-handled`, `attribute`. A reply is not retired: the annotation's reply
+box and `methodology reply` write it.
 
 A write on an adopted project that hits an archived row fails with `ARCHIVED`
-(exit `5`) instead of a raw SQLite error.
+(exit `5`) instead of a raw SQLite error, including a reply to an archived
+annotation from the page's reply box or `methodology reply`.

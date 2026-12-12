@@ -375,6 +375,8 @@ function notify(msg, opts) {
 // ?rec/sectionTarget/?dq landing.
 export class MethodologyDocPage extends AnnotatableDocPage {
   static outlineStoreKey = 'discuss.doc.outlineHidden';
+  // Draggable outline/main/annotations columns, shared across documents.
+  static resizableReaderStoreKey = 'methodology.readerWidths';
   constructor(ctx, opts = {}) {
     super(ctx, opts);
     this._flash = flashBox();
@@ -468,9 +470,13 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     this._decisionCards = decisionCards;
     this._recordSlots = recordSlots;
     const placed = placeCards(headings, items);
-    return placed.length || decisionCards.size || records.length
-      ? bind(h('section', {class: 'discuss-doc-decisions-top'}, this._flash.node, decisionError, placed), 'aria-label', () => t('disc.doc.decisionsAria'))
-      : null;
+    // The shared flash / aria-live node stays in the VISIBLE old tree
+    // while this reload is staged detached; beforeAnchorRestore (inside
+    // the swap, before the anchor restore) moves it into the swapped-in
+    // section so announcements are never lost mid-wait.
+    const section = bind(h('section', {class: 'discuss-doc-decisions-top'}, decisionError, placed), 'aria-label', () => t('disc.doc.decisionsAria'));
+    this._flashSlot = section;
+    return placed.length || decisionCards.size || records.length ? section : null;
   }
   extraPanels(d, {content}) {
     const out = [];
@@ -479,16 +485,34 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       bindText(h('span', null), 'disc.doc.archivedBanner', {version: d.versionSeq}),
       bindText(h('a', {class: 'btn small', href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id)}), 'disc.doc.backToLatest', {version: d.current_version_seq})));
     const prev = d.previousVersionBanner;
+    const toggleDiffOf = this._toggleDiff;
     if (!archived && prev?.openCount > 0) out.push(h('aside', {class: 'discussion-banner'},
       bindText(h('a', {href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id, `?v=${prev.versionSeq}`)}), () => t('disc.doc.prevBanner', {version: prev.versionSeq, count: prev.openCount})),
-      bindText(h('button', {type: 'button', class: 'btn small', onclick: () => this._toggleDiff?.()}), 'disc.doc.prevDiffButton', {from: prev.versionSeq, to: d.versionSeq})));
+      // Bind THIS tree's toggle at build time: during a staged reload
+      // this._toggleDiff is repointed at the detached staged slot, so a
+      // click on the live button must not look it up dynamically (it
+      // would open the compare into the invisible detached tree). The
+      // swap carries an open compare over via _pendingDiffOpen.
+      bindText(h('button', {type: 'button', class: 'btn small', onclick: () => toggleDiffOf?.()}), 'disc.doc.prevDiffButton', {from: prev.versionSeq, to: d.versionSeq})));
     if ((d.annotationIndex || []).length) out.push(panel(locSpan('disc.doc.annotationIndex'),
       bind(h('nav', null, h('ul', null, d.annotationIndex.map(a => h('li', null, h('a', {href: '#', onclick: e => { e.preventDefault(); const hs = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]; hs.find(x => x.textContent === a.section.at(-1))?.scrollIntoView(); }}, `${a.annotation_id} \u2192 ${a.section.join(' / ')}`))))), 'aria-label', () => t('disc.doc.annotationIndex')),
       {className: 'discussion-annotation-index'}));
     return out;
   }
+  // Runs inside the swap, before the scroll anchor is restored, so the
+  // flash node's height is already part of the layout being restored to.
+  beforeAnchorRestore() {
+    const flashNode = this._flash?.node;
+    if (flashNode && !this.node.contains?.(flashNode)) {
+      const slot = this._flashSlot && this.node.contains?.(this._flashSlot) ? this._flashSlot : null;
+      if (slot) slot.insertBefore ? slot.insertBefore(flashNode, slot.firstChild) : slot.append(flashNode);
+      else if (this.node.insertBefore) this.node.insertBefore(flashNode, this.node.firstChild);
+      else this.node.append(flashNode);
+    }
+  }
   afterMount(d, content) {
     super.afterMount(d, content);
+    this.beforeAnchorRestore();
     // Legacy class names the shared reader's CSS and older surfaces use.
     const addCls = (el, cls) => { if (!el) return; const cur = el.getAttribute?.('class') || ''; if (!cur.split(/\s+/).includes(cls)) el.setAttribute('class', `${cur} ${cls}`.trim()); };
     for (const el of this.node.querySelectorAll?.('.outline-side') || []) addCls(el, 'discuss-outline-side');
@@ -500,9 +524,26 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       || (this._first && Number.isInteger(at?.index) ? headingAt(this._headings, at.index) : null);
     this._focus = null;
     this._first = false;
-    if (land) setTimeout(() => { if (!this.destroyed) land.scrollIntoView?.(); }, 0);
+    // Landing scrolls wait for BOTH the prose math pass (capped) and
+    // the target to be CONNECTED: on a first load the router has not
+    // attached this page yet when the math settles, and scrolling a
+    // detached heading is a no-op that leaves the reader at the top.
+    // Never scroll a detached node (rAF loop, capped at 3s).
+    const waitConnected = async (el) => {
+      const deadline = Date.now() + 3000;
+      while (!this.destroyed && !el.isConnected && Date.now() < deadline) {
+        await new Promise(r => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(r) : setTimeout(r, 16)));
+      }
+      return !this.destroyed && el.isConnected;
+    };
+    const landWhenReady = (el, options) => {
+      const go = async () => { if (await waitConnected(el)) el.scrollIntoView?.(options); };
+      if (content?._mathReady?.then) Promise.race([content._mathReady, new Promise(r => setTimeout(r, 3000))]).then(go, go);
+      else go();
+    };
+    if (land) landWhenReady(land);
     const dqParam = this.ctx.params.get('dq'), target = dqParam && this._decisionCards.get(dqParam);
-    if (target) { setClass(target, 'is-highlighted', true); setTimeout(() => { if (!this.destroyed) target.scrollIntoView?.({behavior: 'smooth', block: 'center'}); }, 0); }
+    if (target) { setClass(target, 'is-highlighted', true); landWhenReady(target, {behavior: 'smooth', block: 'center'}); }
   }
   annotatorHrefFor(ref, env) {
     if (ref?.kind !== 'doc') return null;
@@ -972,7 +1013,9 @@ export async function discussionsPage(ctx) {
   } else if(ctx.kind==='document') {
     const page = new MethodologyDocPage(ctx, {onToast: (m, o) => notify(m, o)});
     const {node: docNode} = await page.start();
-    return {node: docNode, title: t('disc.crumb.methodology'), page};
+    // Route disposal destroys the page so a reload held in its math
+    // wait can neither swap nor scroll the page navigated to next.
+    return {node: docNode, title: t('disc.crumb.methodology'), page, dispose: () => page.destroy()};
   } else {
     const d=(await ctx.api(base)).data;
     const topics=d.topics||d.rounds;

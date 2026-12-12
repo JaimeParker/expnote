@@ -147,23 +147,64 @@ Carried-Forward feedback、*标为已处理*、轮次批准和 topic 评论表�
 版本选择器列出每个已存版本，diff 视图比较其中两个。批注留在它们被写下的那个版本上
 —— 那是历史，不会往前带。
 
-**发布批注会打开一个对话框。** 页面收集你的草稿，然后 “publish N annotations”
-问你希望 agent 做什么；选项来自 `methodology batch-actions`（最初的四个）：
+**发布批注会打开一个对话框。** 页面收集你的草稿；“publish N annotations” 随后给出
+两个勾选框 —— **rewrite**（agent 给这篇文档一个新版本）和 **research**（agent 在
+这个 topic 里写一份新文档）—— 以及给 agent 的**备注（note）**，并发送
+`{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`：
 
-| 选项 | 要求 |
-| --- | --- |
-| `rewrite` | 这篇文档的一个新版本 |
-| `research` | 该 topic 的一篇新文档 |
-| `free` | 你自己的一句话指示，交付形式可以是版本、文档或记录 |
-| `record-only` | 什么都不等：这一批就当作你的笔记保存 |
+- 类别不是 `note` 的草稿（**send** 草稿）合成**一批**已发布的批次，用这个 request
+  作指示。这一批接受任何交付方式，所以 agent 可以用 `doc publish --for-batch`
+  （rewrite）、`doc new --for-batch`（research）、`batch deliver --records` 或
+  `batch deliver --ack` 结掉它 —— 两个框都不勾就是“只读一下”；
+- `note` 草稿另成一批，作为**你的笔记**保存，发布时即关闭；
+- 只有笔记时，只创建笔记那一批，对话框的 request 控件也会隐藏：没有东西可发给
+  agent 时，勾 rewrite 或 research、或留下 note 都会被拒绝（`USAGE_BAD_OPTION`，
+  `422`）。
 
-必须选一项；`free` 还要在对话框里写下那句指示。取消或 Esc 关闭对话框且不发布。
-发布之后，这一批先显示 `已交给 agent：rewrite`，然后显示 `已交付：DOC-0004 v2`
-并链到那个版本；`record-only` 显示 `你的笔记`。在对话框存在之前发布的批次显示为
-历史。
+每条批注的**类别**表示这一条要求 agent 做什么（写在草稿上，发布之后不再变）：
 
-选项集合本身是数据（`methodology batch-actions set`，按用户的话）：可以改名、
-禁用，或设成必须填写文字。
+| 类别 | 要求 | 归入 |
+| --- | --- | --- |
+| `read`（默认） | 读它；agent 用 `batch deliver --ack` 确认 | send 批次 |
+| `dispatch` | 把批注正文描述的事做掉 | send 批次 |
+| `revise` | 这篇文档的一个新版本 | send 批次 |
+| `note` | 什么都不要求：作为你的笔记保存，发布时即关闭 | 自己的一批 |
+
+发布 request 和类别一样是保留的内部键（`request:send`），固定在代码里，也从不出现在
+发布对话框里：改名、禁用某个对话框选项，或让它必须填写文字，只影响用那个选项发布的
+批次，永远不改变某个 request 或类别授权什么。库里已有的、键为 `read` 或 `dispatch`
+的用户选项仍服务于它自己的批次，旧载荷（`{action, shownActions}`、
+`{byCategory: true, counts}`）也仍按原来的方式发布。
+
+每个草稿都带自己的类别（`POST …/drafts` 的 `category`，草稿阶段
+`PATCH …/annotations/{id}` 的 `{category, expectedVersion}`；发布之后不再变）。
+计数与草稿不再一致时拒绝（`BATCH_DRAFTS_CHANGED`，`409`），你重新加载页面再发布。
+计数没变、只是正文被改过时，返回的是版本冲突。发布的响应是
+`{batches: [...], settled: [...]}`，request 那一批带着它
+（`request: {rewrite, research, note}`；`category` 仍是 `null`）。这次点击按你的话
+记录：`Publish 3 annotations: rewrite + research; note: …`。
+
+取消或 Esc 关闭对话框且不发布。发布之后，每一批先显示 `已交给 agent：read` 或
+`已交给 agent：rewrite + research`，然后显示 `已交付：DOC-0004 v2` 并链到那个版本；
+笔记批次显示 `你的笔记`（`read` 批次被确认之后也显示 `你的笔记`）。在对话框存在之前
+发布的批次显示为历史。
+
+**随手提问（Ask now）。** 选中文字直接提问，不必发布任何东西：页面向
+`…/docs/{id}/asks` 发送 `{expectedSha256, anchor, body}`（页面知道版本时还带
+`versionSeq`，同一段文本存过多次时提问仍留在提问的那个版本上），把这条批注**立即发布**，
+带 `ask: true` —— 没有草稿、没有批次，状态 `open`。agent 下一次 `methodology
+inbox` 会在 `asks` 里看到它，用 `methodology reply` 回答（记为 answered，并从那个
+列表移出），你在讨论串里再回一句它又会回到列表；把它结掉就关闭了。页面允许你在哪个
+版本上批注，就可以在哪个版本上提问，旧版本也可以。它从不属于任何批次：
+`doc show --annotations` 把所显示版本上的提问单独列在 `asks` 里（无论是否已回答），
+`methodology inbox` 只列还在等 agent 的那些。
+
+agent 在回复框里回答一条批注（Markdown 与 LaTeX 会被渲染），或在命令行用
+`methodology reply DOC-0042/ANN-1 --body-file F`；用 `--status settled` 把它
+结掉——`read` 批次的所有批注都被结掉（或 dismissed）时该批关闭。类别对应的动作固定在
+代码里；发布对话框的选项是数据（`methodology batch-actions set`，按用户的话），
+服务于旧的发布路径：选项可以改名、禁用，或设成必须填写文字。按类别功能出现之前
+发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的标签。
 
 ## 关闭轮次与导出包
 

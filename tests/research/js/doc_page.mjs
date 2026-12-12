@@ -25,7 +25,8 @@ globalThis.MutationObserver = class { observe() {} disconnect() { this.disconnec
 globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', userSelect: 'auto', overflow: 'visible', overflowX: 'visible', overflowY: 'visible'});
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
-const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow} = await import('/research/doc-page.js');
+const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, captureScrollAnchor, restoreScrollAnchor, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState, fingerprintOf} = await import('/research/doc-page.js');
+const i18nApi = await import('/research/i18n-research.js');
 const {diffView} = await import('/research/diff-view.js');
 // ---- lifecycle: stale load discarded, one prose mount, observer cleanup --
 {
@@ -223,5 +224,833 @@ dom.setToken('tok123');
   const c3 = new Element_('div'); await diffView(ctx, currentDoc, c3, currentAdapter('aaa'));
   assert.equal(seen.length, 2, 'same sha hits the cache again');
   console.log('diff adapter cache isolation + to=current + split payload passed');
+}
+// ---- swap-after-math: detached reload, anchor restore, stale/timeout ----
+{
+  // Gate prose()'s math promise: a prototype accessor lets the test hold
+  // the pass open and release it on demand.
+  let gate = null;
+  Object.defineProperty(Element_.prototype, '_mathReady', {
+    configurable: true,
+    get() { return gate && gate.box === this ? gate.promise : this.__realMathReady; },
+    set(v) { this.__realMathReady = v; if (gate) gate.box = this; },
+  });
+  const armGate = () => {
+    let release;
+    gate = { box: null, promise: new Promise((r) => { release = r; }), release };
+    return gate;
+  };
+  // Rectangles by block index, switched by phase (capture vs restore).
+  let rectPhase = 'old';
+  const origRect = Element_.prototype.getBoundingClientRect;
+  Element_.prototype.getBoundingClientRect = function () {
+    const idx = this.getAttribute?.('data-block-idx');
+    // Phase by tree identity (marker text): the anchor is now captured
+    // at swap time from the OLD tree, so rects cannot switch globally.
+    const phase = (this.textContent || '').includes('first') ? 'old' : rectPhase;
+    // Sequential, non-overlapping: block 3 straddles the 56px sticky
+    // bar (bottom below it = visible), block 4 sits fully below it.
+    if (idx === '3') return phase === 'old' ? { top: -20, bottom: 70, left: 0, right: 0, width: 0, height: 90 } : { top: 120, bottom: 170, left: 0, right: 0, width: 0, height: 50 };
+    if (idx === '4') return phase === 'old' ? { top: 70, bottom: 120, left: 0, right: 0, width: 0, height: 50 } : { top: 180, bottom: 230, left: 0, right: 0, width: 0, height: 50 };
+    return origRect.call(this);
+  };
+  const scrollCalls = [];
+  globalThis.window.scrollTo = (arg) => { scrollCalls.push(arg); globalThis.scrollY = arg.top; };
+  const html = (marker) => `<p data-block-idx="3">${marker} three</p><p data-block-idx="4">${marker} four</p>`;
+  class GatePage extends DocPage {
+    async fetch() { return { title: 'T', html: html(this.marker) }; }
+  }
+  const ctx = { project: 'test', params: new URLSearchParams() };
+  // First load paints immediately even while math is still pending.
+  const page = new GatePage(ctx);
+  page.marker = 'first';
+  document.body.append(page.node);
+  const g0 = armGate();
+  await page.load();
+  assert.match(page.node.textContent, /first three/, 'first load paints without awaiting math');
+  assert.equal(scrollCalls.length, 0, 'first load does no scroll restore');
+  g0.release(); gate = null;
+  await settle();
+  // Reload: old content stays until the gate opens, then anchor restore.
+  globalThis.scrollY = 1000;
+  page.marker = 'second';
+  const g1 = armGate();
+  const reloading = page.load();
+  await settle(4);
+  assert.match(page.node.textContent, /first three/, 'old page stays mounted while math is pending');
+  assert.doesNotMatch(page.node.textContent, /second/);
+  assert.equal(scrollCalls.length, 0, 'no scroll before the swap');
+  // User scrolls during the wait: the anchor must be captured at swap
+  // time (scrollY 2000), not snapped back to the wait-start value.
+  globalThis.scrollY = 2000;
+  rectPhase = 'new';
+  g1.release();
+  await reloading;
+  gate = null;
+  assert.match(page.node.textContent, /second three/, 'new page swapped in after math');
+  assert.equal(scrollCalls.length, 1, 'exactly one scroll restore, after the swap');
+  assert.deepEqual(scrollCalls[0], { top: 2140, left: 0, behavior: 'instant' }, 'anchor captured at swap time (scrollY 2000 during wait); block 3 kept its offset (-20 -> 120)');
+  await settle();
+  // Superseded reload never swaps or scrolls.
+  rectPhase = 'old'; globalThis.scrollY = 500; scrollCalls.length = 0;
+  page.marker = 'third';
+  const g2 = armGate();
+  const staleLoad = page.load();
+  await settle(3);
+  page.marker = 'fourth';
+  const freshLoad = page.load();
+  await settle(3);
+  g2.release();
+  await Promise.all([staleLoad, freshLoad]);
+  gate = null;
+  assert.match(page.node.textContent, /fourth three/, 'fresh reload wins');
+  assert.doesNotMatch(page.node.textContent, /third three/, 'stale reload never swapped in');
+  assert.equal(scrollCalls.length, 1, 'only the fresh reload restored scroll');
+  // Destroyed page never swaps or scrolls.
+  rectPhase = 'old'; scrollCalls.length = 0;
+  page.marker = 'fifth';
+  const g3 = armGate();
+  const doomed = page.load();
+  await settle(3);
+  page.destroy();
+  g3.release();
+  await doomed;
+  gate = null;
+  assert.match(page.node.textContent, /fourth three/, 'destroyed page keeps its last tree');
+  assert.equal(scrollCalls.length, 0, 'destroyed page never scrolls');
+  console.log('swap-after-math: deferred swap, anchor restore, stale + destroyed guards passed');
+}
+// ---- anchor helpers + math timeout cap (unit) -----------------------------
+{
+  const mk = (idx, top, bottom) => {
+    const el = document.createElement('p');
+    el.setAttribute('data-block-idx', String(idx));
+    el.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top });
+    return el;
+  };
+  const oldTree = document.createElement('div');
+  oldTree.append(mk(1, -300, -260), mk(2, -50, -10), mk(3, 80, 140), mk(4, 200, 260));
+  globalThis.scrollY = 900;
+  const anchor = captureScrollAnchor(oldTree);
+  assert.equal(anchor.key.kind, 'block'); assert.equal(anchor.key.value, '3', 'first visible block below the fold-top (2 is fully above)'); assert.equal(anchor.key.pos, 2, 'anchor records its candidate ordinal'); assert.match(anchor.key.fp, /^0:[0-9a-f]+$/, 'empty text fingerprints as length+hash');
+  assert.equal(anchor.top, 80);
+  assert.equal(anchor.y, 900);
+  const newTree = document.createElement('div');
+  newTree.append(mk(3, 80, 140), mk(4, 200, 260));
+  const calls = [];
+  globalThis.window.scrollTo = (arg) => { calls.push(arg); globalThis.scrollY = arg.top; };
+  assert.equal(restoreScrollAnchor(anchor, newTree), true, 'anchor matched');
+  assert.deepEqual(calls.at(-1), { top: 900, left: 0, behavior: 'instant' }, 'same offset -> same scrollY');
+  assert.equal(restoreScrollAnchor({ y: 4242, key: { kind: 'block', value: '99' }, top: 10 }, newTree), false, 'unmatched anchor falls back');
+  assert.deepEqual(calls.at(-1), { top: 4242, left: 0, behavior: 'instant' }, 'numeric scrollY fallback');
+  // Timeout cap: a hung math promise still lets the caller proceed.
+  const t0 = Date.now();
+  await awaitMathWithTimeout(new Promise(() => {}), 25);
+  assert.ok(Date.now() - t0 < 1000, 'timeout cap resolves promptly');
+  await awaitMathWithTimeout(Promise.resolve(), 25);
+  await awaitMathWithTimeout(null);
+  console.log('anchor capture/restore + timeout cap passed');
+}
+// ---- review findings: fingerprint anchor + bar-hidden blocks ------------
+{
+  const mkT = (idx, top, bottom, text) => {
+    const el = document.createElement('p');
+    el.setAttribute('data-block-idx', String(idx));
+    el.textContent = text;
+    el.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top });
+    return el;
+  };
+  // A block crossing y=0 but ending above the 56px bar bottom is hidden.
+  const oldTree = document.createElement('div');
+  oldTree.append(mkT(7, -100, 40, 'hidden under the bar'), mkT(8, 80, 140, 'the anchored paragraph  text here'));
+  globalThis.scrollY = 900;
+  const anchor = captureScrollAnchor(oldTree);
+  assert.equal(anchor.key.value, '8', 'block hidden under the sticky bar is not the anchor');
+  assert.match(anchor.key.fp, /^\d+:[0-9a-f]+$/, 'anchor carries a full-text hash fingerprint');
+  assert.equal(anchor.key.fp, fingerprintOf(oldTree.childNodes[1]), 'fingerprint is over the full normalized block text');
+  // A paragraph inserted ABOVE shifts block indexes: idx 8 -> 9, same text.
+  const newTree = document.createElement('div');
+  newTree.append(mkT(3, 10, 60, 'inserted above'), mkT(9, 200, 260, 'the anchored   paragraph text here'));
+  const calls = [];
+  globalThis.window.scrollTo = (arg) => { calls.push(arg); globalThis.scrollY = arg.top; };
+  assert.equal(restoreScrollAnchor(anchor, newTree), true, 'fingerprint matched despite shifted idx');
+  assert.deepEqual(calls.at(-1), { top: 1020, left: 0, behavior: 'instant' }, 'fingerprint match kept the viewport offset (80 -> 200)');
+  console.log('fingerprint anchor (idx shift) + bar-hidden block passed');
+}
+// ---- review findings: detached route page never swaps/scrolls; widths first
+{
+  const order = [];
+  const scrolls = [];
+  globalThis.window.scrollTo = (arg) => { order.push('scroll'); scrolls.push(arg); globalThis.scrollY = arg.top; };
+  class ResizePage extends DocPage {
+    resizableReaderStoreKey() { return 'test.rw'; }
+    async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
+  }
+  const page = new ResizePage({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  await settle();
+  const origSync = page._syncReaderResize.bind(page);
+  page._syncReaderResize = (...a) => { order.push('widths'); return origSync(...a); };
+  // Gated reload: hold the math wait, detach the route node (navigated
+  // away), then release. The stale reload must not swap or scroll.
+  let release1;
+  const gate1 = new Promise(r => { release1 = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = gate1; return null; };
+  const doomed = page.load();
+  await settle(4);
+  document.body.removeChild(page.node);
+  release1();
+  await doomed;
+  assert.equal(scrolls.length, 0, 'detached (navigated-away) page never scrolls');
+  assert.match(page.node.textContent, /body three/);
+  page.destroy();
+  console.log('detached route page: no swap, no scroll passed');
+}
+// ---- review findings: stale reload leaves fresh handles working; widths before anchor
+{
+  const order = [];
+  const scrolls = [];
+  globalThis.window.scrollTo = (arg) => { order.push('scroll'); scrolls.push(arg); globalThis.scrollY = arg.top; };
+  class ResizePage extends DocPage {
+    resizableReaderStoreKey() { return 'test.rw2'; }
+    async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
+  }
+  const page = new ResizePage({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  await settle();
+  const origSync = page._syncReaderResize.bind(page);
+  page._syncReaderResize = (...a) => { order.push('widths'); return origSync(...a); };
+  // Widths are synced before the anchor restore scrolls (P2-4a).
+  order.length = 0; scrolls.length = 0;
+  await page.reload();
+  assert.ok(order.indexOf('widths') !== -1 && order.indexOf('scroll') !== -1, 'reload synced widths and restored scroll');
+  assert.ok(order.indexOf('widths') < order.indexOf('scroll'), `widths applied before anchor restore (${order.join(',')})`);
+  // Superseded reload A must not clobber fresh reload B's handles (P2-3).
+  let releaseA;
+  const gateA = new Promise(r => { releaseA = r; });
+  let first = true;
+  page.extraPanels = (env, slots) => { if (first) { first = false; slots.content._mathReady = gateA; } return null; };
+  globalThis.scrollY = 300;
+  const slowA = page.reload();
+  await settle(4);
+  await page.reload();
+  const fresh = page._readerHandles.annotations;
+  assert.ok(fresh, 'fresh annotations handle present');
+  const before = fresh.getAttribute('aria-valuenow');
+  releaseA();
+  await slowA;
+  assert.equal(page._readerHandles.annotations, fresh, 'stale reload did not restore old handle bookkeeping');
+  fresh.dispatch('keydown', { key: 'Home' });
+  assert.notEqual(fresh.getAttribute('aria-valuenow'), before, 'fresh handle still responds after stale reload released');
+  page.destroy();
+  console.log('stale reload keeps fresh handles working; widths-before-anchor passed');
+}
+// ---- unsent input defers the swap; clear/close releases it ----------------
+{
+  Element_.prototype.focus = function () { document.activeElement = this; };
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
+  const page = new OverviewPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  const foldNow = (id = 'ANN-0171') => {
+    const card = page.node.byClass('annotation-card').find(c => c.getAttribute('id') === id);
+    const fold = card.byClass('annotation-reply-fold')[0];
+    return { card, fold, ta: fold.byTag('textarea')[0] };
+  };
+  const gateReload = () => {
+    let rel;
+    const g = new Promise(r => { rel = r; });
+    page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+    return rel;
+  };
+  // Reply typed during the wait: swap waits, text stays in the live tree,
+  // and the swap follows once the box is cleared.
+  let release = gateReload();
+  let pending = page.reload();
+  await settle(4);
+  let cur = foldNow();
+  cur.fold.open = true;
+  cur.ta.value = 'typed while staged';
+  cur.ta.dispatch('input');
+  const contentBefore = page._content;
+  release();
+  await sleep(140);
+  assert.equal(page._content, contentBefore, 'swap deferred while reply text is unsent');
+  assert.equal(foldNow().ta.value, 'typed while staged', 'typed reply kept in the live tree');
+  assert.equal(hasUnsentInput(page.node), true, 'unsent reply detected');
+  cur = foldNow();
+  cur.ta.value = '';
+  cur.ta.dispatch('input');
+  await pending;
+  await settle(6);
+  assert.notEqual(page._content, contentBefore, 'swap happened after the reply was cleared');
+  assert.ok(!foldNow().ta.value, 'new reply box starts empty (nothing carried over)');
+  page.extraPanels = () => null;
+  // Composer typed during the wait: stays usable; closing it releases.
+  const composer = document.body.byClass('annotation-composer').at(-1);
+  composer.hidden = false;
+  composer.removeAttribute?.('hidden');
+  const composerTa = composer.byTag('textarea')[0];
+  composerTa.value = 'composer draft';
+  release = gateReload();
+  pending = page.reload();
+  await settle(4);
+  release();
+  await sleep(140);
+  const contentWithComposer = page._content;
+  assert.equal(page._content, contentWithComposer, 'swap deferred while composer has unsent text');
+  composer.hidden = true;
+  composer.setAttribute?.('hidden', '');
+  await pending;
+  await settle(6);
+  assert.notEqual(page._content, contentWithComposer, 'swap followed composer close');
+  page.extraPanels = () => null;
+  page.destroy();
+  console.log('unsent reply/composer defers swap; clear/close releases it passed');
+}
+// ---- lost focus: moved to the card summary only when actually lost -------
+{
+  const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
+  const page = new OverviewPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  const foldNow = (id = 'ANN-0171') => {
+    const card = page.node.byClass('annotation-card').find(c => c.getAttribute('id') === id);
+    const fold = card.byClass('annotation-reply-fold')[0];
+    return { card, fold, ta: fold.byTag('textarea')[0] };
+  };
+  // Focus on the reply submit button after a send: lands on the summary.
+  foldNow().fold.byTag('button')[0].focus();
+  assert.equal(document.activeElement.tagName, 'BUTTON');
+  await page.reload();
+  await settle(8);
+  assert.equal(document.activeElement.tagName, 'SUMMARY', 'lost focus moved to the card reply summary');
+  assert.equal(document.activeElement.closest('.annotation-card').getAttribute('data-ann-id'), 'ANN-0171', 'summary matched by annotation id');
+  // Focus moved outside the page during the wait: never stolen.
+  let release;
+  const g = new Promise(r => { release = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+  foldNow().fold.byTag('button')[0].focus();
+  const outside = document.createElement('button');
+  document.body.append(outside);
+  const pending = page.reload();
+  await settle(4);
+  outside.focus();
+  release();
+  await pending;
+  await settle(8);
+  assert.equal(document.activeElement, outside, 'focus that moved elsewhere is not stolen');
+  page.extraPanels = () => null;
+  document.body.removeChild(outside);
+  // <details> open/closed state is kept across the swap by stable key.
+  let cur = foldNow();
+  cur.fold.open = true;
+  cur.fold.setAttribute('open', '');
+  await page.reload();
+  await settle(6);
+  assert.equal(foldNow().fold.open, true, 'user-opened fold stays open');
+  cur = foldNow();
+  cur.fold.open = false;
+  cur.fold.removeAttribute('open');
+  await page.reload();
+  await settle(6);
+  assert.equal(foldNow().fold.open, false, 'user-closed fold stays closed');
+  // capture/apply round-trip on a bare tree.
+  const bare = document.createElement('div');
+  const d1 = document.createElement('details');
+  d1.setAttribute('class', 'outline-fold');
+  d1.setAttribute?.('open', '');
+  const sum = document.createElement('summary');
+  sum.textContent = 'Contents';
+  d1.append(sum);
+  bare.append(d1);
+  const state = captureDetailsState(bare);
+  const bare2 = document.createElement('div');
+  const d2 = document.createElement('details');
+  d2.setAttribute('class', 'outline-fold');
+  const sum2 = document.createElement('summary');
+  sum2.textContent = 'Contents';
+  d2.append(sum2);
+  bare2.append(d2);
+  applyDetailsState(bare2, state);
+  assert.equal(d2.open, true, 'details state applied by key on a fresh tree');
+  page.destroy();
+  console.log('lost-focus-to-summary only when lost; details state kept passed');
+}
+// ---- annotator mounts after a late attach (silent refresh) ----------------
+{
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
+  const page = new OverviewPage(ctx);
+  await page.load();
+  await sleep(70);
+  assert.equal(page.node.byClass('annotation-card').length, 0, 'no mount while the tree is detached');
+  document.body.append(page.node);
+  await sleep(90);
+  assert.deepEqual(page.node.byClass('annotation-card').map(c => c.getAttribute('id')), ['ANN-0171', 'ANN-0172'], 'annotator mounted after late attach');
+  document.body.removeChild(page.node);
+  page.destroy();
+  console.log('mount after late attach (silent refresh) passed');
+}
+// ---- stale render with a delayed async extraPanels touches nothing -------
+{
+  class ResizePage3 extends DocPage {
+    resizableReaderStoreKey() { return 'test.rw3'; }
+    async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
+  }
+  const page = new ResizePage3({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  await settle();
+  let release;
+  const gate = new Promise(r => { release = r; });
+  let first = true;
+  page.extraPanels = async () => { if (first) { first = false; await gate; } return null; };
+  const slow = page.reload();
+  await settle(4);
+  await page.reload();
+  const freshHandles = page._readerHandles.annotations;
+  const freshReader = page._reader;
+  const freshContent = page._content;
+  release();
+  await slow;
+  await settle();
+  assert.equal(page._readerHandles.annotations, freshHandles, 'stale async render did not touch _readerHandles');
+  assert.equal(page._reader, freshReader, 'stale async render did not touch _reader');
+  assert.equal(page._content, freshContent, 'stale async render did not touch _content');
+  const before = freshHandles.getAttribute('aria-valuenow');
+  freshHandles.dispatch('keydown', { key: 'Home' });
+  assert.notEqual(freshHandles.getAttribute('aria-valuenow'), before, 'fresh handle still works after stale release');
+  page.destroy();
+  console.log('stale render with async extraPanels never touches instance fields passed');
+}
+// ---- language change during staging restages (unbound labels switch) -----
+{
+  i18nApi.setLang('en', { updateUrl: false, persist: false });
+  class LangPage extends DocPage {
+    async fetch() { return { title: 'T', html: '<p>body</p>' }; }
+    header() {
+      const span = document.createElement('span');
+      span.textContent = i18nApi.t('core.doc.contents'); // unbound, like the breadcrumb
+      return span;
+    }
+  }
+  const page = new LangPage({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  let release;
+  const g = new Promise(r => { release = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+  const pending = page.reload();
+  await settle(4);
+  i18nApi.setLang('zh', { updateUrl: false, persist: false });
+  release();
+  await pending;
+  await settle(4);
+  const probe = page.node.byTag('span')[0];
+  assert.equal(probe.textContent, i18nApi.t('core.doc.contents'), 'staged tree restaged in the language current at swap');
+  assert.notEqual(probe.textContent, 'Contents', 'unbound label did not stay in the old language');
+  i18nApi.setLang('en', { updateUrl: false, persist: false });
+  page.destroy();
+  console.log('language change during staging restages passed');
+}
+// ---- fingerprint tie-break: identical duplicate near the old position ----
+{
+  const mkT = (idx, top, bottom, text) => {
+    const el = document.createElement('p');
+    el.setAttribute('data-block-idx', String(idx));
+    el.textContent = text;
+    el.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top });
+    return el;
+  };
+  const shared = 'A duplicate paragraph that appears twice in the document with enough words to share any prefix fingerprint entirely and then some more text follows here.';
+  const a = document.createElement('p'); a.textContent = shared + ' tail-a';
+  const b = document.createElement('p'); b.textContent = shared + ' tail-b';
+  assert.notEqual(fingerprintOf(a), fingerprintOf(b), 'full-text hash separates paragraphs sharing a long prefix');
+  // Old target is the 4th candidate (ordinal 3). The new tree inserts an
+  // identical duplicate at ordinal 1; the original sits at ordinal 3.
+  const oldTree = document.createElement('div');
+  oldTree.append(mkT(1, -300, -260, 'hidden one'), mkT(2, -100, 40, 'hidden two'), mkT(3, -40, 50, 'hidden three'), mkT(4, 80, 140, shared), mkT(5, 200, 260, 'after'));
+  globalThis.scrollY = 900;
+  const anchor = captureScrollAnchor(oldTree);
+  assert.equal(anchor.key.value, '4');
+  assert.equal(anchor.key.pos, 3);
+  const newTree = document.createElement('div');
+  newTree.append(mkT(1, -300, -260, 'hidden one'), mkT(2, 120, 180, shared), mkT(3, 200, 260, 'after'), mkT(4, 320, 380, shared));
+  const calls = [];
+  globalThis.window.scrollTo = (arg) => { calls.push(arg); globalThis.scrollY = arg.top; };
+  assert.equal(restoreScrollAnchor(anchor, newTree), true);
+  assert.deepEqual(calls.at(-1), { top: 1140, left: 0, behavior: 'instant' }, 'tie broken to the duplicate nearest the old position (320, not 120)');
+  console.log('fingerprint tie-break nearest old position passed');
+}
+// ---- flash-class shared nodes land before the anchor restore -------------
+{
+  const order = [];
+  globalThis.window.scrollTo = (arg) => { order.push('scroll'); globalThis.scrollY = arg.top; };
+  class FlashPage extends DocPage {
+    async fetch() { return { title: 'T', html: '<p data-block-idx="3">flash body three</p>' }; }
+    beforeAnchorRestore() { order.push('flash'); }
+  }
+  const page = new FlashPage({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  await settle();
+  globalThis.scrollY = 1000;
+  let release;
+  const g = new Promise(r => { release = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+  order.length = 0;
+  const pending = page.reload();
+  await settle(4);
+  release();
+  await pending;
+  assert.ok(order.includes('flash') && order.includes('scroll'), 'both placement and restore ran');
+  assert.ok(order.indexOf('flash') < order.indexOf('scroll'), `shared node placed before anchor restore (${order.join(',')})`);
+  page.destroy();
+  console.log('flash placed before anchor restore passed');
+}
+// ---- review findings: flash live region stays in the visible page --------
+{
+  const { MethodologyDocPage } = await import('/research/discussions.js');
+  const ctx = { project: 'test', params: new URLSearchParams(), api: async () => ({ data: {} }) };
+  const page = new MethodologyDocPage(ctx, {});
+  document.body.append(page.node);
+  page.node.append(page._flash.node); // old tree: live region visible
+  const content = document.createElement('div');
+  const env = { doc_id: 'DOC-0001', records: [], decisions: [], versionSeq: 1, current_version_seq: 1 };
+  page.placeCards(env, content);
+  assert.equal(page.node.contains(page._flash.node), true, 'staging placeCards does not move the live region into the detached tree');
+  assert.equal(page._flash.node.isConnected, true, 'live region stays connected during the wait');
+  // Inside the swap (old tree discarded, staged section attached),
+  // beforeAnchorRestore re-homes the node before the anchor restore.
+  page.node.replaceChildren();
+  page.node.append(page._flashSlot);
+  page.beforeAnchorRestore();
+  assert.equal(page.node.contains(page._flash.node), true, 'live region re-homed into the swapped-in page');
+  assert.equal(page._flashSlot.contains(page._flash.node), true, 'flash node placed inside its slot (final place)');
+  page.destroy();
+  console.log('flash live region stays connected during staging passed');
+}
+// ---- held swap shows a paused-status line; clicking it focuses the holder -
+{
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  Element_.prototype.focus = function () { document.activeElement = this; };
+  const sleepP = (ms) => new Promise(r => setTimeout(r, ms));
+  const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
+  const page = new OverviewPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  const foldNowP = () => {
+    const card = page.node.byClass('annotation-card').find(c => c.getAttribute('id') === 'ANN-0171');
+    const fold = card.byClass('annotation-reply-fold')[0];
+    return { card, fold, ta: fold.byTag('textarea')[0] };
+  };
+  const gateMathP = () => {
+    let rel;
+    const g = new Promise(r => { rel = r; });
+    page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+    return rel;
+  };
+  // Collapsed reply with a saved draft: swap held, line visible, click
+  // opens the fold and focuses the box; clearing releases and removes it.
+  let cur = foldNowP();
+  cur.fold.open = false;
+  cur.ta.value = 'collapsed draft text';
+  cur.ta.dispatch('input');
+  assert.equal(unsentHolder(page.node)?.kind, 'reply', 'collapsed reply is the holder');
+  let release = gateMathP();
+  let pending = page.reload();
+  await settle(4);
+  const contentHeld = page._content;
+  release();
+  await sleepP(160);
+  assert.equal(page._content, contentHeld, 'swap held by collapsed draft');
+  const panel = page.node.byClass('annotation-panel')[0];
+  const line = panel.byClass('annotation-updates-paused')[0];
+  assert.ok(line, 'paused-status line shown in the annotation panel');
+  assert.match(line.textContent, /Updates paused: you have an unsent reply/, 'reply paused wording (en): ' + line.textContent);
+  assert.equal(line.getAttribute('role'), 'status', 'polite status role');
+  assert.equal(line.getAttribute('aria-live'), 'polite', 'aria-live polite');
+  // The line is created once and never replaced while connected: the
+  // 50ms poll must not detach a focused button (real DOM nodes have no
+  // `.parent`; production code keys on parentNode / isConnected).
+  const pausedBtn = line.byClass('annotation-updates-paused-btn')[0];
+  assert.equal(line.parentNode, panel, 'paused line parentNode is the panel (real-DOM property)');
+  pausedBtn.focus();
+  assert.equal(document.activeElement, pausedBtn, 'paused button focused');
+  await sleepP(260);
+  assert.equal(page.node.byClass('annotation-panel')[0].byClass('annotation-updates-paused-btn')[0], pausedBtn, 'same paused button object after >250ms of poll ticks');
+  assert.equal(pausedBtn.isConnected, true, 'paused button still connected');
+  assert.equal(document.activeElement, pausedBtn, 'paused button keeps keyboard focus across poll ticks');
+  line.byClass('annotation-updates-paused-btn')[0].dispatch('click');
+  await settle(2);
+  assert.equal(foldNowP().fold.open, true, 'clicking the line opens the holding fold');
+  assert.equal(document.activeElement, foldNowP().ta, 'clicking the line focuses the reply box');
+  cur = foldNowP();
+  cur.ta.value = '';
+  cur.ta.dispatch('input');
+  await pending;
+  await settle(6);
+  assert.notEqual(page._content, contentHeld, 'swap followed clearing the draft');
+  assert.equal(page.node.byClass('annotation-updates-paused').length, 0, 'paused line removed when the swap happens');
+  page.extraPanels = () => null;
+  // Composer variant.
+  const composer = document.body.byClass('annotation-composer').at(-1);
+  composer.hidden = false;
+  composer.removeAttribute?.('hidden');
+  const composerTa = composer.byTag('textarea')[0];
+  composerTa.value = 'composer held text';
+  release = gateMathP();
+  pending = page.reload();
+  await settle(4);
+  release();
+  await sleepP(160);
+  const line2 = page.node.byClass('annotation-panel')[0]?.byClass('annotation-updates-paused')[0];
+  assert.ok(line2, 'composer paused line shown');
+  assert.match(line2.textContent, /unsent draft/, 'composer paused wording: ' + line2.textContent);
+  line2.byClass('annotation-updates-paused-btn')[0].dispatch('click');
+  await settle(2);
+  assert.equal(document.activeElement, composerTa, 'clicking the composer line focuses the composer');
+  composer.hidden = true;
+  composer.setAttribute?.('hidden', '');
+  await pending;
+  await settle(6);
+  assert.equal(page.node.byClass('annotation-updates-paused').length, 0, 'composer paused line removed after swap');
+  page.extraPanels = () => null;
+  page.destroy();
+  console.log('held swap paused-status line (reply + composer variants) passed');
+}
+// ---- language away-and-back during staging restages (en->zh->en) ---------
+{
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  let builds = 0;
+  class LangPage2 extends DocPage {
+    async fetch() { return { title: 'T', html: '<p>body</p>' }; }
+    header() {
+      builds += 1;
+      const unbound = document.createElement('span');
+      unbound.textContent = i18nApi.t('core.doc.contents');
+      const boundEl = document.createElement('span');
+      i18nApi.bind(boundEl, 'text', () => i18nApi.t('core.doc.contents'));
+      return [unbound, boundEl];
+    }
+  }
+  const page = new LangPage2({ project: 'test', params: new URLSearchParams() });
+  document.body.append(page.node);
+  await page.load();
+  const buildsAfterLoad = builds;
+  let release;
+  const g = new Promise(r => { release = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = g; return null; };
+  const pending = page.reload();
+  await settle(4);
+  i18nApi.setLang('zh', {updateUrl: false, persist: false});
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  release();
+  await pending;
+  await settle(4);
+  assert.ok(builds > buildsAfterLoad, `en->zh->en during staging restaged (header builds ${buildsAfterLoad} -> ${builds})`);
+  const spans = page.node.byTag('span');
+  assert.equal(spans[0].textContent, 'Contents', 'unbound label in the final (en) language');
+  assert.equal(spans[1].textContent, 'Contents', 'bound label live again after restage');
+  i18nApi.setLang('zh', {updateUrl: false, persist: false});
+  assert.equal(spans[1].textContent, i18nApi.t('core.doc.contents'), 'restaged bound label still updates on later switches');
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  page.extraPanels = () => null;
+  page.destroy();
+  console.log('language en->zh->en during staging restages passed');
+}
+// ---- Plan: superseded reload with delayed extraPanels never rewires keys -
+{
+  const {PlanDocPage} = await import('/research/pages.js');
+  const cloneP = (x) => JSON.parse(JSON.stringify(x));
+  const bundleP = {decisions: [], results: [], evidence: [], execPlans: [], runs: [], analysisDocs: [], related: [], openItems: [], deviations: [], findings: {items: []}};
+  let bundleSeq = 0;
+  const apiP = async (path) => {
+    if (path.endsWith('/bundle')) return {ok: true, data: {...cloneP(bundleP), _tag: ++bundleSeq}, warnings: []};
+    return {ok: true, data: {
+      plan: {id: 'PLAN-900A', title: 'PLAN-900A Demo', status: 'draft', sha256: 'abc123', path: 'plans/x.md', owner: null, reopenedOn: null, legacy: false, workflow: null},
+      frontmatter: {}, gates: {known: false, next: [], currentUnmet: []},
+      html: '<h2 id="s1">Section</h2><p>plan body words</p>', display: {},
+      annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid'},
+    }};
+  };
+  const ctxP = {project: 'mockid', arg: 'PLAN-900A', params: new URLSearchParams(), api: apiP, invalidateProject: async () => {}, state: {projects: [{id: 'mockid', name: 'Mock Project'}], features: {}}};
+  const page = new PlanDocPage(ctxP);
+  document.body.append(page.node);
+  await page.start();
+  await settle(6);
+  assert.equal(page.bundle?._tag, 1, 'first bundle committed at swap');
+  const realExtra = page.extraPanels.bind(page);
+  let releaseP;
+  const gateP = new Promise(r => { releaseP = r; });
+  let hookCalls = 0;
+  page.extraPanels = async (env, slots) => { if (++hookCalls === 1) await gateP; return realExtra(env, slots); };
+  const slowA = page.reload();
+  await settle(8);
+  assert.ok(hookCalls >= 1, 'stale Plan render is inside the delayed hook');
+  await page.reload();
+  await settle(6);
+  const freshKeyState = page.keyState;
+  const freshBundle = page.bundle;
+  assert.equal(freshBundle._tag, 3, 'fresh bundle committed');
+  const tabsLive = page.node.byClass('tab');
+  assert.ok(tabsLive.length > 1, 'live rail tabs present');
+  const indexBefore = freshKeyState.index;
+  releaseP();
+  await slowA;
+  await settle(4);
+  assert.equal(page.keyState, freshKeyState, 'stale extraPanels did not rewire keyState to the detached rail');
+  assert.equal(page.bundle, freshBundle, 'stale render did not overwrite the committed bundle');
+  page.keyState.step(1);
+  assert.equal(page.keyState.index, (indexBefore + 1) % tabsLive.length, 'keyboard step works on the live rail after the stale release');
+  assert.equal(tabsLive[page.keyState.index].getAttribute('aria-selected'), 'true', 'live tab selected by the step');
+  page.extraPanels = realExtra;
+  page.destroy();
+  console.log('Plan delayed-hook race: keyState/bundle commit only when current passed');
+}
+// ---- Plan tab pressed during the math wait survives the swap -----------
+{
+  const {PlanDocPage} = await import('/research/pages.js');
+  const bundleT = {decisions: [], results: [], evidence: [], execPlans: [], runs: [], analysisDocs: [], related: [], openItems: [], deviations: [], findings: {items: []}};
+  const apiT = async (path) => path.endsWith('/bundle')
+    ? {ok: true, data: JSON.parse(JSON.stringify(bundleT)), warnings: []}
+    : {ok: true, data: {
+        plan: {id: 'PLAN-901B', title: 'PLAN-901B Demo', status: 'draft', sha256: 'abc123', path: 'plans/y.md', owner: null, reopenedOn: null, legacy: false, workflow: null},
+        frontmatter: {}, gates: {known: false, next: [], currentUnmet: []},
+        html: '<h2 id="s1">Section</h2><p>plan tab body</p>', display: {},
+        annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid'},
+      }};
+  const ctxT = {project: 'mockid', arg: 'PLAN-901B', params: new URLSearchParams(), api: apiT, invalidateProject: async () => {}, state: {projects: [{id: 'mockid', name: 'Mock Project'}], features: {}}};
+  const page = new PlanDocPage(ctxT);
+  document.body.append(page.node);
+  await page.start();
+  await settle(6);
+  const realExtraT = page.extraPanels.bind(page);
+  let releaseT;
+  const gateT = new Promise(r => { releaseT = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = gateT; return realExtraT(env, slots); };
+  const pendingT = page.reload();
+  await settle(8);
+  page.keyState.step(1); // live rail: Decisions -> next tab, during the wait
+  const expectedT = page.keyState.index;
+  releaseT();
+  await pendingT;
+  await settle(6);
+  assert.equal(page.keyState.index, expectedT, 'committed keyState carries the tab index chosen during the wait');
+  const tabsT = page.node.byClass('tab');
+  assert.equal(tabsT[expectedT].getAttribute('aria-selected'), 'true', 'staged rail shows the carried tab selected');
+  page.extraPanels = realExtraT;
+  page.destroy();
+  console.log('Plan tab change during the wait is carried into the committed keyState passed');
+}
+// ---- compare opened during the wait is carried over the swap -----------
+{
+  const ctx = {project: 'test', params: new URLSearchParams(), invalidateProject: async () => {}};
+  const page = new OverviewPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  page._toggleDiff();
+  await settle(6);
+  assert.equal(page._diffSlot.byClass('discussion-diff').length, 1, 'live compare panel open before the reload');
+  let releaseD;
+  const gateD = new Promise(r => { releaseD = r; });
+  page.extraPanels = (env, slots) => { slots.content._mathReady = gateD; return null; };
+  const pendingD = page.reload();
+  await settle(8);
+  releaseD();
+  await pendingD;
+  await settle(8);
+  assert.equal(page.node.byClass('discussion-diff').length, 1, 'compare panel reopened in the swapped-in tree');
+  // A reload superseded by a newer one: the newer render starts while the
+  // first one's staging has already repointed this._diffSlot at its
+  // detached slot; the open live panel must still carry over.
+  let releaseA, releaseB;
+  const gateA = new Promise(r => { releaseA = r; });
+  const gateB = new Promise(r => { releaseB = r; });
+  let calls = 0;
+  page.extraPanels = (env, slots) => { slots.content._mathReady = ++calls === 1 ? gateA : gateB; return null; };
+  const pendingA = page.reload();
+  await settle(8);
+  const pendingB = page.reload();
+  await settle(8);
+  releaseB();
+  await pendingB;
+  await settle(8);
+  releaseA();
+  await pendingA;
+  await settle(8);
+  assert.equal(page.node.byClass('discussion-diff').length, 1, 'compare panel survives a superseded reload');
+  // (diffCalls may not grow: diffView serves the cached payload.)
+  page.extraPanels = () => null;
+  page.destroy();
+  console.log('compare opened during the wait carries over the swap passed');
+}
+// ---- anchor re-applied after the annotator panel mounts -----------------
+{
+  const ctx = {project: 'test', params: new URLSearchParams(), invalidateProject: async () => {}};
+  const page = new OverviewPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  const heading = page.node.byTag('h2')[0];
+  assert.ok(heading, 'anchor heading present');
+  const origRectA = Element_.prototype.getBoundingClientRect;
+  Element_.prototype.getBoundingClientRect = function () {
+    if (this.getAttribute?.('id') === 's1') return {top: 180, bottom: 220, left: 0, right: 0, width: 0, height: 40};
+    return origRectA.call(this);
+  };
+  const scrollCallsA = [];
+  globalThis.scrollY = 1000;
+  globalThis.scrollTo = (arg) => { scrollCallsA.push(arg); globalThis.scrollY = arg.top; };
+  if (globalThis.window) globalThis.window.scrollTo = globalThis.scrollTo;
+  page._pendingAnchor = {y: 999, key: {kind: 'id', value: 's1', fp: fingerprintOf(heading)}, top: 50};
+  page.mount(page.env, page._content);
+  await settle(8);
+  Element_.prototype.getBoundingClientRect = origRectA;
+  assert.equal(page._pendingAnchor, null, 'pending anchor consumed by the mount');
+  assert.ok(scrollCallsA.length >= 1, 'anchor restore ran after mount');
+  assert.equal(scrollCallsA.at(-1).top, 1130, 'anchor re-applied after panel mount: scrollY 1000 + (180 - 50)');
+  page.destroy();
+  console.log('scroll anchor re-applied once after annotator mount passed');
+}
+// ---- abandoned page mount retry stops (router moved on / destroyed) ------
+{
+  const {nav} = await import('/research/nav.js');
+  const sleepM = (ms) => new Promise(r => setTimeout(r, ms));
+  const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
+  const prevView = nav.view;
+  // Router moved on to another page while this one was still detached:
+  // the retry must stop permanently, not mount when the node appears.
+  const page = new OverviewPage(ctx);
+  await page.load();
+  await sleepM(50);
+  assert.equal(page.node.byClass('annotation-card').length, 0, 'no mount while detached');
+  nav.view = {node: document.createElement('div'), page: {}};
+  await sleepM(80);
+  nav.view = null;
+  document.body.append(page.node);
+  await sleepM(120);
+  assert.equal(page.node.byClass('annotation-card').length, 0, 'abandoned mount retry stopped after navigation');
+  document.body.removeChild(page.node);
+  page.destroy();
+  // Destroyed page: retry stops too.
+  const page2 = new OverviewPage(ctx);
+  await page2.load();
+  await sleepM(40);
+  page2.destroy();
+  document.body.append(page2.node);
+  await sleepM(100);
+  assert.equal(page2.node.byClass('annotation-card').length, 0, 'destroyed page never mounts');
+  document.body.removeChild(page2.node);
+  nav.view = prevView;
+  console.log('abandoned/destroyed page mount retry stops passed');
 }
 console.log('ok');

@@ -7,7 +7,7 @@ import pytest
 from test_discussions import command, respond_fixture
 from writekit import registered_vault
 
-from expnote.research.annotation_store import AnnotationStore
+from expnote.research.annotation_store import SCHEMA_VERSION, AnnotationStore
 from expnote.research.discussions import health, map_apply, map_read
 from expnote.research.errors import ResearchError
 from expnote.research.registry import open_project
@@ -151,7 +151,7 @@ def test_v2_migration(tmp_path):
         store.meta_set("preserved", "yes")
         path = store.path
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         assert store.meta_get("preserved") == "yes"
         assert store.rows("map_nodes") == []
     assert path.with_name(path.name + ".v2.bak").is_file()
@@ -388,11 +388,11 @@ def test_v11_migration_idempotent_and_preview(tmp_path):
         store.meta_set("schema_version", "10")
     with AnnotationStore.open_for_preview("mockid") as source:
         with migrated_copy(source) as preview:
-            assert preview.meta_get("schema_version") == "15"
+            assert preview.meta_get("schema_version") == str(SCHEMA_VERSION)
             assert preview.rows("map_nodes")[0]["missing_upstream"] == ""
         assert source.meta_get("schema_version") == "10"
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         with store.transaction():
             store.conn.execute("UPDATE map_nodes SET missing_upstream='keep'")
         _migrate_v10_to_v11(store)

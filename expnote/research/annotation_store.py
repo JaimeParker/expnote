@@ -245,7 +245,12 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 17
+# What an annotation's category asks of the agent: `read` (the agent reads it),
+# `dispatch` (its body is work for the agent), `revise` (revise the document),
+# `note` (the user's own note, nothing is asked).
+ANNOTATION_CATEGORIES = ("read", "dispatch", "revise", "note")
+DEFAULT_ANNOTATION_CATEGORY = "read"
 # The v3 DDL; fresh stores run the v3 -> v4 step after it, like existing stores.
 SCHEMA_SQL = r"""
 
@@ -756,6 +761,23 @@ def conflict(message):
     return ResearchError("CONFLICT", message, exit_code=5)
 
 
+def check_annotation_category(category):
+    """A category name from `ANNOTATION_CATEGORIES`; None reads as the
+    default (`read`). An unknown name is ANNOTATION_CATEGORY_UNKNOWN."""
+    if category is None:
+        return DEFAULT_ANNOTATION_CATEGORY
+    if category not in ANNOTATION_CATEGORIES:
+        raise ResearchError(
+            "ANNOTATION_CATEGORY_UNKNOWN",
+            f"category is one of {', '.join(ANNOTATION_CATEGORIES)}, not "
+            f"{category!r}",
+            exit_code=2,
+            remediation="pick the category that says what the annotation asks "
+            "of the agent: read, dispatch, revise or note",
+        )
+    return category
+
+
 def annotation_awaiting(ann, replies):
     """Single source of truth for whether an annotation owes agent or user action."""
     if ann.get("visibility") != "published":
@@ -1243,6 +1265,8 @@ class AnnotationStore:
         _migrate_v12_to_v13(store, record_event=False)
         _migrate_v13_to_v14(store, record_event=False)
         _migrate_v14_to_v15(store, record_event=False)
+        _migrate_v15_to_v16(store, record_event=False)
+        _migrate_v16_to_v17(store, record_event=False)
         return store
 
     @classmethod
@@ -1279,6 +1303,8 @@ class AnnotationStore:
                 store, record_event=False, seed_exemptions=seed_plan_exemptions
             )
             _migrate_v14_to_v15(store, record_event=False)
+            _migrate_v15_to_v16(store, record_event=False)
+            _migrate_v16_to_v17(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1428,6 +1454,11 @@ class AnnotationStore:
         columns = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
         if table == "annotations":
             self._fill_annotation_scope(values, columns)
+            for column in ("category", "ask"):
+                if column not in columns:
+                    # A pre-v16/v17 schema has no category/ask; the step adds
+                    # it with its default, so a stored legacy row needs none.
+                    values.pop(column, None)
         if not set(values) <= columns:
             raise ValueError("unknown columns")
         return self.conn.execute(
@@ -2011,8 +2042,26 @@ class AnnotationStore:
         author_id="user",
         author_model=None,
         round_no=None,
+        category=None,
+        ask=False,
+        version_seq=None,
     ):
+        """One annotation on `doc_id`'s `expected_version`: a draft in the
+        batch `batch_id`, or -- with no batch -- a published one at once
+        (`ask`: the user's question, which the agent sees without publishing
+        anything). `version_seq` names the stored version when the same text
+        is stored more than once (the page sends the one the user asked on);
+        without it, the latest version of that text is annotated."""
         doc = self._doc(doc_id, expected_version, allow_historical=True)
+        if version_seq is not None:
+            found = self.conn.execute(
+                "SELECT 1 FROM doc_versions WHERE doc_id=? AND version_seq=? "
+                "AND sha256=?",
+                (doc_id, version_seq, expected_version),
+            ).fetchone()
+            if found is None:
+                raise conflict("no stored version of this text at that number")
+            doc = {**doc, "current_version_seq": version_seq}
         if batch_id:
             batch = self.get("review_batches", batch_id)
             if (batch["doc_id"], batch["version_sha256"], batch["status"]) != (
@@ -2052,6 +2101,8 @@ class AnnotationStore:
             author_type=author_type,
             author_id=author_id,
             author_model=author_model,
+            category=check_annotation_category(category),
+            ask=1 if ask and not batch_id else 0,
             decision_scope=None,
             decision_number=None,
             created_at=at,
@@ -2210,7 +2261,11 @@ class AnnotationStore:
         refs=None,
         reader=None,
         round_no=None,
+        basis=None,
     ):
+        """Append a reply; `status` also sets the annotation's status, by the
+        reply's author. An agent settling needs `basis` (the user-origin
+        annotation it settles on, as `methodology_store._settle_batch` uses)."""
         if not isinstance(body, str) or not body.strip():
             raise ResearchError(
                 "USAGE_BAD_OPTION", "nonempty reply body required", exit_code=2
@@ -2250,6 +2305,7 @@ class AnnotationStore:
                 expected_version=expected_ann_version,
                 status=status,
                 status_by=author_type,
+                basis=basis,
             )
         else:
             new_rev = (
@@ -2379,15 +2435,27 @@ class AnnotationStore:
         self.event("annotation", row["id"], "approve", None, row)
         return row
 
-    def edit_draft(self, ann_id, *, expected_version, body, anchor):
+    def edit_draft(self, ann_id, *, expected_version, body, anchor, category=None):
+        """A draft's body, anchor and (when given) category; a published
+        annotation is immutable, category included."""
         old = self.get("annotations", ann_id)
         self._check(old, expected_version)
         if old["visibility"] != "draft":
             raise conflict("only drafts can be edited")
         self.conn.execute(
-            "UPDATE annotations SET body=?,anchor_json=?,updated_at=?,"
+            "UPDATE annotations SET body=?,anchor_json=?,category=?,updated_at=?,"
             "version=version+1 WHERE id=?",
-            (body, dump(anchor), now_iso(), ann_id),
+            (
+                body,
+                dump(anchor),
+                check_annotation_category(
+                    category
+                    if category is not None
+                    else old.get("category")
+                ),
+                now_iso(),
+                ann_id,
+            ),
         )
         if old.get("batch_id"):
             self.conn.execute(
@@ -2576,6 +2644,11 @@ def _raw_transaction(conn):
 
 def _columns(conn, table):
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _quote_ident(name):
+    """A SQLite identifier, quoted: an embedded `"` is doubled."""
+    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _migrate_v3_to_v4(store, *, record_event=True):
@@ -3422,10 +3495,14 @@ BEGIN SELECT RAISE(ABORT,
     updated_at TEXT NOT NULL,
     CHECK(status!='agreed' OR words_id IS NOT NULL))""",
     # Annotation batches: what the user asked the agent to do on publishing.
+    # `ack` (the reserved `category:read` row) belongs in the CHECK: the seeds
+    # here are the four editable options, and the v16 step widens an older
+    # store's narrower CHECK and adds the reserved category rows.
     """CREATE TABLE IF NOT EXISTS batch_actions(
     action_key TEXT PRIMARY KEY,
     label TEXT NOT NULL,
-    delivers TEXT NOT NULL CHECK(delivers IN ('version','document','any','none')),
+    delivers TEXT NOT NULL CHECK(delivers IN ('version','document','any','none',
+        'ack')),
     needs_text INTEGER NOT NULL DEFAULT 0 CHECK(needs_text IN (0,1)),
     ordinal INTEGER NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)))""",
@@ -3898,6 +3975,50 @@ BATCH_ACTION_COLUMNS = (
     "ordinal",
     "enabled",
 )
+
+# Publishing by category has fixed delivery rules, so its instructions use
+# reserved internal keys instead of the user's editable options. Keys outside
+# ACTION_KEY's alphabet can never be created or changed by `batch-actions set`;
+# the rows exist so `batch_instructions.action_key`'s foreign key holds, and
+# the dialog never lists them (their keys start with `category:`).
+CATEGORY_ACTIONS = {
+    "read": "category:read",
+    "dispatch": "category:dispatch",
+    "revise": "category:revise",
+    "note": "category:note",
+}
+CATEGORY_DELIVERIES = {
+    "read": "ack",
+    "dispatch": "any",
+    "revise": "version",
+    "note": "none",
+}
+CATEGORY_ACTION_ROWS = {
+    key: {
+        "action_key": key,
+        "label": name,
+        "delivers": CATEGORY_DELIVERIES[name],
+        "needs_text": 0,
+        "enabled": 1,
+    }
+    for name, key in CATEGORY_ACTIONS.items()
+}
+# Publishing with the request dialog (rewrite / research / a note) uses one
+# reserved row too: its instruction carries the request itself
+# (`batch_instructions.request_json`), and any delivery kind closes it. The
+# key has a colon, so it can never collide with a user's option (`ACTION_KEY`
+# in methodology_store: `[a-z][a-z0-9-]*`).
+REQUEST_ACTION = "request:send"
+REQUEST_ACTION_ROW = {
+    "action_key": REQUEST_ACTION,
+    "label": "request",
+    "delivers": "any",
+    "needs_text": 0,
+    "enabled": 1,
+}
+# Every reserved key: never an option of the dialog, never taken by a user's
+# option, its delivery rules fixed in code.
+RESERVED_ACTION_ROWS = {**CATEGORY_ACTION_ROWS, REQUEST_ACTION: REQUEST_ACTION_ROW}
 
 
 def batch_actions():
@@ -4501,6 +4622,8 @@ CHANGED_TRIGGERS_V15 = frozenset(
         "annotations_insert_agent_settle_requires_basis",
     }
 )
+
+
 V15_GUARDS = (
     """CREATE TRIGGER IF NOT EXISTS annotations_scope_immutable
 BEFORE UPDATE OF scope_kind, scope_id, local_no ON annotations
@@ -4580,7 +4703,7 @@ def _migrate_v14_to_v15(store, *, record_event=True):
                 or _re.search(r"\b(?:discussion_docs|annotations)\b", sql or "", _re.I)
             ]
             for trigger_name, _statement in dropped_triggers:
-                conn.execute(f'DROP TRIGGER IF EXISTS "{trigger_name}"')
+                conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(trigger_name)}")
             docs_indexes = [
                 r[0]
                 for r in conn.execute(
@@ -4718,6 +4841,252 @@ def _migrate_v14_to_v15(store, *, record_event=True):
         conn.execute("PRAGMA foreign_keys=ON")
 
 
+V16_CATEGORY_COLUMN = (
+    "category TEXT DEFAULT 'read' CHECK(category IS NULL OR category IN "
+    "('read','dispatch','revise','note'))"
+)
+# `delivers` gains `ack`: the reserved `category:read` row closes when the
+# agent acknowledges it.
+V16_BATCH_ACTIONS_DDL = """CREATE TABLE batch_actions_v16(
+    action_key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    delivers TEXT NOT NULL CHECK(delivers IN ('version','document','any','none',
+        'ack')),
+    needs_text INTEGER NOT NULL DEFAULT 0 CHECK(needs_text IN (0,1)),
+    ordinal INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)))"""
+V16_PUBLISHED_IMMUTABLE_SQL = """CREATE TRIGGER annotations_published_immutable
+BEFORE UPDATE OF id,
+    doc_id,
+    version_seq,
+    version_sha256,
+    scope_kind,
+    scope_id,
+    local_no,
+    kind,
+    anchor_json,
+    body,
+    author_type,
+    author_id,
+    author_model,
+    category,
+    created_at
+ON annotations
+WHEN OLD.visibility = 'published'
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation text and anchor are immutable');
+END"""
+
+
+def _migrate_v15_to_v16(store, *, record_event=True):
+    """The annotation's category, and the reserved category options.
+
+    `annotations.category` is additive and nullable with a default, so a row
+    written before this step (or restored from an old backup) reads `read`.
+    It joins the published-immutable trigger: a published annotation's
+    category never changes. `batch_actions.delivers` gains `ack` for the
+    reserved `category:read` row; a CHECK cannot be relaxed in place, so the
+    table is rebuilt keeping every row (a user's renamed label stays), the
+    seed file's rows and the reserved category rows are added with
+    `INSERT OR IGNORE`, and every trigger on -- or referencing --
+    `batch_actions` is recreated verbatim. The reserved rows take ordinals of
+    their own below every option (a store may keep a UNIQUE index on
+    `ordinal`, where one shared ordinal would drop three of them), and the
+    step raises -- rolling back -- when a reserved row cannot be added.
+    """
+    conn = store.conn
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    legacy_alter_table = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 16:
+                return False
+            if "category" not in _columns(conn, "annotations"):
+                conn.execute(
+                    f"ALTER TABLE annotations ADD COLUMN {V16_CATEGORY_COLUMN}"
+                )
+            # Triggers on -- or referencing -- batch_actions are dropped before
+            # the rebuild and recreated verbatim after it. A trigger left on
+            # batch_actions disappears with the old table, and one on another
+            # table (batch_instructions) that queries batch_actions makes the
+            # ALTER TABLE ... RENAME fail.
+            import re as _re
+
+            dropped_triggers = [
+                (name, sql)
+                for name, tbl_name, sql in conn.execute(
+                    "SELECT name, tbl_name, sql FROM sqlite_master "
+                    "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+                )
+                if tbl_name == "batch_actions"
+                or _re.search(r"\bbatch_actions\b", sql or "", _re.I)
+            ]
+            for trigger_name, _statement in dropped_triggers:
+                conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(trigger_name)}")
+            indexes = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name='batch_actions' AND sql IS NOT NULL"
+                )
+            ]
+            old_columns = [
+                r[1] for r in conn.execute("PRAGMA table_info(batch_actions)")
+            ]
+            conn.execute(V16_BATCH_ACTIONS_DDL)
+            kept = [c for c in old_columns if c in BATCH_ACTION_COLUMNS]
+            conn.execute(
+                f"INSERT INTO batch_actions_v16 ({','.join(kept)}) "
+                f"SELECT {','.join(kept)} FROM batch_actions"
+            )
+            conn.execute("DROP TABLE batch_actions")
+            conn.execute("ALTER TABLE batch_actions_v16 RENAME TO batch_actions")
+            for statement in indexes:
+                conn.execute(statement)
+            conn.executemany(
+                f"INSERT OR IGNORE INTO batch_actions({','.join(BATCH_ACTION_COLUMNS)})"
+                " VALUES(?,?,?,?,?,?)",
+                batch_actions(),
+            )
+            # The reserved rows sit below every option in use and each takes an
+            # ordinal of its own: a shared one would leave only the first of
+            # them in a store with a UNIQUE index on `ordinal`.
+            lowest = conn.execute(
+                "SELECT COALESCE(MIN(ordinal), 0) FROM batch_actions"
+            ).fetchone()[0]
+            conn.executemany(
+                f"INSERT OR IGNORE INTO batch_actions({','.join(BATCH_ACTION_COLUMNS)})"
+                " VALUES(?,?,?,?,?,?)",
+                [
+                    (
+                        key,
+                        row["label"],
+                        row["delivers"],
+                        row["needs_text"],
+                        lowest - len(CATEGORY_ACTION_ROWS) + index,
+                        row["enabled"],
+                    )
+                    for index, (key, row) in enumerate(CATEGORY_ACTION_ROWS.items())
+                ],
+            )
+            present = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT action_key FROM batch_actions WHERE action_key IN "
+                    f"({','.join('?' for _ in CATEGORY_ACTION_ROWS)})",
+                    tuple(CATEGORY_ACTION_ROWS),
+                )
+            }
+            if present != set(CATEGORY_ACTION_ROWS):
+                # Every category publish writes an instruction under its
+                # reserved key, whose foreign key needs the row: a store
+                # without all four cannot publish by category.
+                raise sqlite3.IntegrityError(
+                    "migration could not add the reserved category options: "
+                    + ", ".join(sorted(set(CATEGORY_ACTION_ROWS) - present))
+                )
+            for _trigger_name, statement in dropped_triggers:
+                conn.execute(statement)
+            conn.execute("DROP TRIGGER IF EXISTS annotations_published_immutable")
+            conn.execute(V16_PUBLISHED_IMMUTABLE_SQL)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            store.meta_set("schema_version", "16")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 15},
+                    {"schema_version": 16},
+                )
+        return True
+    finally:
+        conn.execute(f"PRAGMA legacy_alter_table={int(legacy_alter_table)}")
+        conn.execute(f"PRAGMA foreign_keys={int(foreign_keys)}")
+
+
+V17_ASK_COLUMN = "ask INTEGER NOT NULL DEFAULT 0"
+# The reserved `request:send` publish row: its instruction carries the request
+# itself, so no written text is needed and any delivery closes it.
+V17_REQUEST_COLUMN = "request_json TEXT"
+V17_PUBLISHED_IMMUTABLE_SQL = V16_PUBLISHED_IMMUTABLE_SQL.replace(
+    "    category,\n    created_at",
+    "    category,\n    ask,\n    created_at",
+)
+
+
+def _migrate_v16_to_v17(store, *, record_event=True):
+    """The “ask now” annotation, the publish request and its reserved row.
+
+    Three additive changes, no table is rebuilt: `annotations.ask` (a
+    published annotation the user asked a question with, so the agent sees it
+    at once instead of in a draft batch; it joins the published-immutable
+    trigger, a published annotation's `ask` never changes),
+    `batch_instructions.request_json` (the dialog's request:
+    {"rewrite": bool, "research": bool, "note": str}), and the reserved
+    `request:send` row of `batch_actions` the request instruction's foreign key
+    needs. The row takes an ordinal below every option, as the category rows
+    do (a store may keep a UNIQUE index on `ordinal`). A user's option keyed
+    `request` is left untouched as an ordinary option: the reserved key has a
+    colon, so the two can never name the same row.
+    """
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 17:
+            return False
+        if "ask" not in _columns(conn, "annotations"):
+            conn.execute(f"ALTER TABLE annotations ADD COLUMN {V17_ASK_COLUMN}")
+        if "request_json" not in _columns(conn, "batch_instructions"):
+            conn.execute(
+                f"ALTER TABLE batch_instructions ADD COLUMN {V17_REQUEST_COLUMN}"
+            )
+        row = RESERVED_ACTION_ROWS[REQUEST_ACTION]
+        if not conn.execute(
+            "SELECT 1 FROM batch_actions WHERE action_key=?",
+            (REQUEST_ACTION,),
+        ).fetchone():
+            lowest = conn.execute(
+                "SELECT COALESCE(MIN(ordinal), 0) FROM batch_actions"
+            ).fetchone()[0]
+            columns = ",".join(BATCH_ACTION_COLUMNS)
+            marks = ",".join("?" for _ in BATCH_ACTION_COLUMNS)
+            conn.execute(
+                f"INSERT OR IGNORE INTO batch_actions({columns}) VALUES({marks})",
+                (
+                    row["action_key"],
+                    row["label"],
+                    row["delivers"],
+                    row["needs_text"],
+                    lowest - 1,
+                    row["enabled"],
+                ),
+            )
+            if not conn.execute(
+                "SELECT 1 FROM batch_actions WHERE action_key=?",
+                (REQUEST_ACTION,),
+            ).fetchone():
+                raise sqlite3.IntegrityError(
+                    "migration could not add the reserved request option"
+                )
+        conn.execute("DROP TRIGGER IF EXISTS annotations_published_immutable")
+        conn.execute(V17_PUBLISHED_IMMUTABLE_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "17")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 16},
+                {"schema_version": 17},
+            )
+    return True
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -4816,4 +5185,6 @@ MIGRATIONS = {
     12: _migrate_v12_to_v13,
     13: _migrate_v13_to_v14,
     14: _migrate_v14_to_v15,
+    15: _migrate_v15_to_v16,
+    16: _migrate_v16_to_v17,
 }

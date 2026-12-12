@@ -123,6 +123,7 @@ def serialize_annotation(store, row, replies=None, *, context_scope=None):
         replies = _replies_by_annotation(store, [row["id"]]).get(row["id"], [])
     out = {
         **row,
+        "ask": bool(row.get("ask")),
         "awaiting": annotation_awaiting(row, replies),
         "anchor": json.loads(row["anchor_json"]) if row.get("anchor_json") else {},
         "replies": replies,

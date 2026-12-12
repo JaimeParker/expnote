@@ -135,10 +135,10 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
         resolve_annotation,
         scope_of,
     )
-    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.annotation_store import SCHEMA_VERSION, AnnotationStore
 
     with AnnotationStore.open("ppo") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         rows = {row["id"]: row for row in store.rows("annotations")}
         assert set(rows) == {"ANN-0001", "ANN-0002", "ANN-0003", "ANN-0004"}
         expected = {

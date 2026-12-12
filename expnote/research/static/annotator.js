@@ -27,6 +27,59 @@ function locChip(key, params, tone) {
   if (c) bind(c, 'text', () => t(key, typeof params === 'function' ? params() : params));
   return c;
 }
+export const ANNOTATION_CATEGORIES = ['read', 'dispatch', 'revise', 'note'];
+// The draft select offers only these two: every other stored category
+// (`dispatch`/`revise` from an older publish, or none at all) is sent to the
+// agent, so it reads as the plain annotation `read`.
+export const DRAFT_CATEGORIES = ['read', 'note'];
+export function categoryOf(input) {
+  const v = typeof input === 'string' ? input : (input?.category ?? input?.value);
+  return ANNOTATION_CATEGORIES.includes(v) ? v : 'read';
+}
+export function draftCategoryOf(input) {
+  const v = typeof input === 'string' ? input : (input?.category ?? input?.value);
+  return v === 'note' ? 'note' : 'read';
+}
+export function categoryCounts(drafts) {
+  const counts = {};
+  for (const d of drafts || []) {
+    const cat = categoryOf(d);
+    counts[cat] = (counts[cat] || 0) + 1;
+  }
+  const ordered = {};
+  for (const c of ANNOTATION_CATEGORIES) if (counts[c] > 0) ordered[c] = counts[c];
+  return ordered;
+}
+function categoryTone(c) {
+  const cat = categoryOf(c);
+  return cat === 'dispatch' ? 'warn' : cat === 'revise' ? 'accent' : cat === 'note' ? 'muted' : 'info';
+}
+function setSelectValue(sel, value) {
+  const v = draftCategoryOf(value);
+  if (sel) sel.value = v;
+  for (const opt of sel?.byTag?.('option') || []) {
+    const on = opt.getAttribute?.('value') === v;
+    if (on) opt.setAttribute?.('selected', ''); else opt.removeAttribute?.('selected');
+    opt.selected = on;
+  }
+  return v;
+}
+function selectValue(sel) {
+  if (sel?.value && DRAFT_CATEGORIES.includes(sel.value)) return sel.value;
+  const opt = (sel?.byTag?.('option') || []).find(o => o.getAttribute?.('selected') !== null || o.selected);
+  return draftCategoryOf(opt?.getAttribute?.('value'));
+}
+function categorySelect(current, onchange) {
+  let sel = null;
+  sel = h('select', {class:'annotation-category-select', onchange: onchange ? e => onchange(e, sel) : null}, DRAFT_CATEGORIES.map(c => {
+    const opt = h('option', {value:c}, enumLabel('ann.draftCategory', c));
+    bind(opt, 'text', () => enumLabel('ann.draftCategory', c));
+    return opt;
+  }));
+  bind(sel, 'aria-label', () => t('ann.category.aria'));
+  setSelectValue(sel, current);
+  return sel;
+}
 // Stock batch actions (methodology_data/batch_actions.json): the visible label is
 // localized only when all four stock fields match; a customized action stays verbatim.
 const STOCK_BATCH_ACTIONS = {
@@ -172,6 +225,98 @@ export function resolveAnchorRange(root, anchor, index = null) {
   }
   return restoreRange(root, best, best + exact.length, idx);
 }
+// Split a range for display highlighting: text outside formulas keeps a
+// CSS Highlight range, but no range may enter a rendered formula. KaTeX
+// builds its glyphs from absolutely/fractionally positioned vlist spans
+// (accents, bars, sub/superscripts live in separate rows), and painting a
+// ::highlight fragment on the text nodes inside .katex clips or shifts
+// those pieces (a \tilde accent loses its base glyph, a \bar is cut).
+// Formulas intersecting the range are returned whole instead, to be
+// marked by a class on the .math wrapper that only paints a background.
+export function splitRangeAroundFormulas(root, range, index = null) {
+  if (!range || !range.startContainer || !range.endContainer) return {ranges: [], formulas: []};
+  let idx = null;
+  try { idx = indexFor(root, index); } catch { return {ranges: [range], formulas: []}; }
+  const {chunks, byNode} = idx;
+  if (!chunks?.length || !byNode) return {ranges: [range], formulas: []};
+  const chunkOf = (node) => {
+    for (let n = node; n; n = n.parentElement || n.parent) {
+      if (byNode.has(n)) return chunks[byNode.get(n)];
+      if (n === root) break;
+    }
+    return null;
+  };
+  // First/last chunk under a node, stopping at the first hit instead of
+  // collecting every descendant chunk (element boundaries only need one).
+  const firstDescendantChunk = (node) => {
+    if (!node) return null;
+    if (byNode.has(node)) return chunks[byNode.get(node)];
+    for (const child of node.childNodes || []) { const found = firstDescendantChunk(child); if (found) return found; }
+    return null;
+  };
+  const lastDescendantChunk = (node) => {
+    if (!node) return null;
+    if (byNode.has(node)) return chunks[byNode.get(node)];
+    const children = node.childNodes || [];
+    for (let i = children.length - 1; i >= 0; i--) { const found = lastDescendantChunk(children[i]); if (found) return found; }
+    return null;
+  };
+  // Canonical offset of a range boundary. A boundary inside a formula
+  // (a text node in the KaTeX subtree, or the .math element itself from
+  // setStartBefore/setEndAfter) maps to the whole atomic chunk; an
+  // element boundary (selectNodeContents, before/after a child) maps to
+  // the first/last chunk on that side of it.
+  const boundaryOffset = (container, offset, isStart) => {
+    const direct = chunkOf(container);
+    if (direct) {
+      if (direct.atomic) return isStart ? direct.start : direct.end;
+      if (container.nodeType === 3) return direct.start + (offset || 0);
+    }
+    if (container.nodeType === 1) {
+      const children = container.childNodes || [];
+      if (isStart) {
+        for (let i = offset || 0; i < children.length; i++) { const found = firstDescendantChunk(children[i]); if (found) return found.start; }
+        const last = lastDescendantChunk(container);
+        return last ? last.end : null;
+      }
+      for (let i = Math.min(offset || 0, children.length) - 1; i >= 0; i--) { const found = lastDescendantChunk(children[i]); if (found) return found.end; }
+      const first = firstDescendantChunk(container);
+      return first ? first.start : null;
+    }
+    return null;
+  };
+  const start = boundaryOffset(range.startContainer, range.startOffset, true);
+  const end = boundaryOffset(range.endContainer, range.endOffset, false);
+  if (start === null || end === null || end <= start) return {ranges: [], formulas: []};
+  // Only the chunks this range actually covers can hold a formula: binary
+  // search to the first/last covered chunk, then walk that window. A short
+  // plain-text range touches O(log n + covered) chunks, not the document.
+  const loIdx = chunkAfter(chunks, start), hiIdx = chunkBefore(chunks, end);
+  if (loIdx >= chunks.length || hiIdx < loIdx) return {ranges: [], formulas: []};
+  const atomics = [];
+  for (let i = loIdx; i <= hiIdx; i++) { const c = chunks[i]; if (c && c.atomic) atomics.push(c); }
+  if (!atomics.length) return {ranges: [range], formulas: []};
+  const ranges = [];
+  let cursor = start;
+  for (const atomic of atomics) {
+    if (atomic.start > cursor) { const seg = restoreRange(root, cursor, Math.min(atomic.start, end), idx); if (seg) ranges.push(seg); }
+    cursor = Math.max(cursor, atomic.end);
+  }
+  if (cursor < end) { const seg = restoreRange(root, cursor, end, idx); if (seg) ranges.push(seg); }
+  return {ranges, formulas: atomics.map(c => c.node)};
+}
+function addClassToken(el, cls) {
+  if (!el || !cls) return;
+  if (el.classList?.add) { el.classList.add(cls); return; }
+  const cur = (el.getAttribute?.('class') || '').split(/\s+/).filter(Boolean);
+  if (!cur.includes(cls)) el.setAttribute?.('class', [...cur, cls].join(' '));
+}
+function removeClassToken(el, cls) {
+  if (!el || !cls) return;
+  if (el.classList?.remove) { el.classList.remove(cls); return; }
+  const cur = (el.getAttribute?.('class') || '').split(/\s+/).filter(t => t && t !== cls);
+  el.setAttribute?.('class', cur.join(' '));
+}
 export function captureSelection(root, range, index = null) {
   const idx = indexFor(root, index); const {text, chunks} = idx;
   // Slice the candidate chunks between the boundary containers (walking up to a
@@ -218,124 +363,155 @@ function statusTone(st) {
   return st==='settled'?'ok':st==='open'||st==='needs_research'?'info':st==='answered'?'warn':'muted';
 }
 
-// The publish dialog: one option of the project's batch actions must be picked
-// (built from `actions`, so a change of the option set changes the dialog); an
-// option with `needsText` takes the instruction typed beside it. `onPublish`
-// gets {action, instruction, shownActions}; the instruction is sent as typed.
-// While the request runs the button is disabled (one publish per press); a refusal
-// is said in the dialog's own language with the server's words under it; Esc closes
-// the dialog and takes it out of the page.
 export function publishRefusal(error) {
   const code=error?.code?`${error.code}: `:'';
   const text=error?.message||String(error);
   const lead=t(error?.code==='TIMEOUT'?'ann.publish.refusalTimeout':error?.status===409?'ann.publish.refusalStale':'ann.publish.refusalGeneric');
   return {lead,detail:`${code}${text}`};
 }
-export function publishDialog(actions, count, onPublish, onCancel) {
-  const dialog=h('dialog',{class:'panel batch-publish-dialog'});
-  bind(dialog,'aria-label',()=>t('ann.publish.dialogAria'));
-  const error=h('p',{class:'annotation-error',role:'alert'});
-  const texts=new Map();
-  const radios=new Map();
-  const labelSpans=new Map();
-  const byKey=new Map(actions.map(a=>[a.key,a]));
-  let busy=false;
-  let lastError=null; // {key} for a dialog-own message, or {refusal:error}
-  const renderError=()=>{
-    error.textContent='';
-    if(!lastError)return;
-    if(lastError.key)error.textContent=t(lastError.key);
-    else{const {lead,detail}=publishRefusal(lastError.refusal);error.append(lead,h('br'),h('span',{class:'small muted'},detail));}
+// The publish counts of a set of drafts: `send` is every draft whose
+// category is not `note` (the plain annotation, and older `dispatch`/
+// `revise` drafts, all go to the agent); `notes` are the `note` drafts.
+export function publishCounts(drafts) {
+  let send = 0, notes = 0;
+  for (const d of drafts || []) {
+    if (categoryOf(d) === 'note') notes += 1; else send += 1;
+  }
+  return {send, notes};
+}
+function normalizePublishCounts(input) {
+  if (input && ('send' in input || 'notes' in input)) {
+    const send = Number(input.send), notes = Number(input.notes);
+    return {send: Number.isFinite(send) && send > 0 ? send : 0, notes: Number.isFinite(notes) && notes > 0 ? notes : 0};
+  }
+  // The older per-category counts object: everything but `note` is sent.
+  let send = 0;
+  for (const c of ANNOTATION_CATEGORIES) {
+    if (c === 'note') continue;
+    const n = Number(input?.[c]);
+    if (Number.isFinite(n) && n > 0) send += n;
+  }
+  const notes = Number(input?.note);
+  return {send, notes: Number.isFinite(notes) && notes > 0 ? notes : 0};
+}
+// The publish dialog: the request form for the active draft batch — how
+// many go to the agent and how many stay notes, what the agent should do
+// with the sent ones (rewrite and/or follow-up research, or neither), and
+// an optional note. `onPublish` gets {request:{rewrite, research, note},
+// counts:{send, notes}} with the note trimmed. While the request runs the
+// button is disabled (one publish per press); a refusal is said in the
+// dialog's own language with the server's words under it; Esc closes the
+// dialog and takes it out of the page. `countsInput` is {send, notes}
+// (see publishCounts); the older {category: n} object still works.
+export function publishDialog(countsInput, onPublish, onCancel) {
+  const counts = normalizePublishCounts(countsInput);
+  const total = counts.send + counts.notes;
+  // Nothing is sent when only notes are published: the request form would
+  // have nowhere to go, so it is replaced by a line saying so (and the
+  // posted request stays empty).
+  const notesOnly = total > 0 && counts.send === 0;
+  const dialog = h('dialog', {class:'panel batch-publish-dialog'});
+  bind(dialog, 'aria-label', () => t('ann.publish.dialogAria'));
+  const error = h('p', {class:'annotation-error', role:'alert'});
+  let busy = false;
+  let lastError = null; // {refusal:error}
+  const renderError = () => {
+    error.textContent = '';
+    if (!lastError) return;
+    if (lastError.key) error.textContent = t(lastError.key);
+    else { const {lead, detail} = publishRefusal(lastError.refusal); error.append(lead, h('br'), h('span', {class:'small muted'}, detail)); }
   };
-  // The picked option is the checked radio; nothing else holds the choice.
-  const picked=()=>actions.find(a=>radios.get(a.key)?.checked);
-  const submit=h('button',{type:'button',class:'btn primary small',disabled:true,onclick:async()=>{
-    if(busy)return;
-    const action=picked();
-    if(!action){lastError={key:'ann.publish.chooseOne'};renderError();return;}
-    const instruction=action.needsText?(texts.get(action.key).value||''):'';
-    if(action.needsText&&!instruction.trim()){lastError={key:'ann.publish.needsInstruction'};renderError();return;}
-    lastError=null;renderError();
-    busy=true;refresh();
-    try{
-      await onPublish({action:action.key,...(action.needsText?{instruction}:{}),shownActions:actions.map(a=>({key:a.key,label:a.label,needsText:Boolean(a.needsText)}))});
-    }catch(e){
-      lastError={refusal:e};renderError();
-    }finally{
-      busy=false;refresh();
+  const submit = bindText(h('button', {type:'button', class:'btn primary small', onclick: async () => {
+    if (busy || !total) return;
+    lastError = null; renderError();
+    busy = true; refresh();
+    try {
+      await onPublish?.({request: notesOnly ? {rewrite:false, research:false, note:''} : {rewrite:Boolean(rewriteCheck.checked), research:Boolean(researchCheck.checked), note:String(noteInput.value || '').trim()}, counts:{...counts}});
+    } catch (e) {
+      lastError = {refusal:e}; renderError();
+    } finally {
+      busy = false; refresh();
     }
-  }},t('ann.publish.submit',{count}));
-  // The text box works only while its option is the checked one; its text
-  // stays in the box when another option is checked.
-  const refresh=()=>{
-    const action=picked();
-    for(const [key,box] of texts){
-      if(action?.key===key)box.removeAttribute('disabled');else box.setAttribute('disabled','');
-    }
-    const ready=Boolean(action)&&(!action.needsText||Boolean((texts.get(action.key).value||'').trim()));
-    if(ready&&!busy)submit.removeAttribute('disabled');else submit.setAttribute('disabled','');
-    if(busy)submit.setAttribute('aria-busy','true');else submit.removeAttribute('aria-busy');
+  }}, ''), () => t('ann.publish.submit', {count: total}));
+  const refresh = () => {
+    if (busy || !total) submit.setAttribute('disabled', ''); else submit.removeAttribute('disabled');
+    if (busy) submit.setAttribute('aria-busy', 'true'); else submit.removeAttribute('aria-busy');
   };
-  const check=key=>{
-    for(const [k,r] of radios)r.checked=k===key;
-    refresh();
+  const heading = bindText(h('h2', null), 'ann.publish.summaryHeading');
+  const summaryLine = h('p', {class:'muted small batch-publish-summary-line'});
+  bind(summaryLine, 'text', () => `${t('ann.publish.sendLine', {count: counts.send})} · ${t('ann.publish.notesLine', {count: counts.notes})}`);
+  const cancelBtn = bindText(h('button', {type:'button', class:'btn small', onclick: () => onCancel?.()}), 'ann.publish.cancel');
+  const ackHint = bindText(h('p', {class:'muted small batch-publish-ack-hint'}), 'ann.publish.ackHint');
+  const refreshHint = () => {
+    setHidden(ackHint, Boolean(rewriteCheck.checked || researchCheck.checked || String(noteInput.value || '').trim()));
   };
-  const heading=h('h2',null,t('ann.publish.heading'));
-  const cancelBtn=h('button',{type:'button',class:'btn small',onclick:()=>onCancel?.()},t('ann.publish.cancel'));
-  let noOptionsNode=null;
-  let optionsNode=null;
-  const options=actions.map(a=>{
-    const radio=h('input',{type:'radio',name:'batch-action',value:a.key,'data-action':a.key,onchange:()=>check(a.key),onclick:()=>check(a.key)});
-    radios.set(a.key,radio);
-    const labelSpan=h('span',null,batchActionLabel(a));
-    labelSpans.set(a.key,labelSpan);
-    const row=h('label',{class:'field check batch-action-option'},radio,labelSpan);
-    if(!a.needsText)return row;
-    const text=h('textarea',{'aria-label':batchActionLabel(a),'data-instruction':a.key,placeholder:t('ann.publish.instructionPlaceholder'),onfocus:()=>check(a.key),oninput:()=>check(a.key)});
-    texts.set(a.key,text);
-    return h('div',{class:'batch-action-text'},row,text);
-  });
-  // Live language switch: rewrite only the dialog's own chrome/labels. Radio
-  // checkedness, textarea text and caret, the submit enablement and any shown
-  // refusal are all preserved (the refusal detail stays the server's words).
-  const refreshTexts=()=>{
-    dialog.setAttribute('aria-label',t('ann.publish.dialogAria'));
-    heading.textContent=t('ann.publish.heading');
-    cancelBtn.textContent=t('ann.publish.cancel');
-    submit.textContent=t('ann.publish.submit',{count});
-    if(noOptionsNode)noOptionsNode.textContent=t('ann.publish.noOptions');
-    if(optionsNode)optionsNode.setAttribute('aria-label',t('ann.publish.optionsAria'));
-    for(const [key,span] of labelSpans)span.textContent=batchActionLabel(byKey.get(key));
-    for(const [key,box] of texts){box.setAttribute('aria-label',batchActionLabel(byKey.get(key)));box.setAttribute('placeholder',t('ann.publish.instructionPlaceholder'));}
-    renderError();
-  };
-  const unsubscribe=onLangChange(refreshTexts);
+  const rewriteCheck = h('input', {type:'checkbox', class:'batch-publish-request-check', onchange: refreshHint});
+  const researchCheck = h('input', {type:'checkbox', class:'batch-publish-request-check', onchange: refreshHint});
+  const noteInput = h('textarea', {class:'batch-publish-request-note', onchange: refreshHint, oninput: refreshHint});
+  bind(noteInput, 'aria-label', () => t('ann.publish.noteLabel'));
+  const requestForm = h('div', {class:'batch-publish-request'},
+    h('label', {class:'field check batch-publish-request-option'},
+      rewriteCheck,
+      bindText(h('span', null), 'ann.publish.rewrite'),
+    ),
+    h('label', {class:'field check batch-publish-request-option'},
+      researchCheck,
+      bindText(h('span', null), 'ann.publish.research'),
+    ),
+    h('label', {class:'field batch-publish-request-note-field'},
+      bindText(h('span', null), 'ann.publish.noteLabel'),
+      noteInput,
+    ),
+    ackHint,
+  );
+  const notesOnlyLine = bindText(h('p', {class:'muted small batch-publish-notes-only'}), 'ann.publish.notesOnly');
+  const empty = total ? null : bindText(h('p', {class:'muted'}), 'ann.publish.noDrafts');
+  // Live language switch: bound texts relabel themselves and the checkbox
+  // states / note text are untouched; only a shown refusal (whose lead is
+  // in the dialog's language) needs a re-render.
+  const unsubscribe = onLangChange(() => renderError());
   refresh();
-  if(!actions.length)noOptionsNode=h('p',{class:'muted'},t('ann.publish.noOptions'));
+  refreshHint();
   dialog.append(
     heading,
-    actions.length?(optionsNode=h('div',{class:'batch-action-options',role:'radiogroup','aria-label':t('ann.publish.optionsAria')},options)):noOptionsNode,
+    summaryLine,
+    total ? (notesOnly ? notesOnlyLine : requestForm) : empty,
     error,
-    // The button that publishes comes first in the tab order; the style puts it on the right.
-    h('div',{class:'actions'},
+    h('div', {class:'actions'},
       submit,
       cancelBtn,
     ),
   );
-  dialog.addEventListener('close',()=>{unsubscribe();dialog.remove();onCancel?.();});
+  dialog.addEventListener('close', () => { unsubscribe(); dialog.remove(); onCancel?.(); });
   return dialog;
 }
 
 // What a published batch asks of the agent, as the page says it.
 export function batchState(batch) {
-  const action=batchActionLabel(batch.action);
+  // A batch published by category is named by its category (the page's words); an older
+  // batch by its action; a request batch by what the request asked for.
+  const action=batch.category?t(`ann.category.${batch.category}`):batchActionLabel(batch.action);
   if(batch.state==='history')return t('ann.batchState.history');
   if(batch.state==='uninstructed')return t('ann.batchState.uninstructed');
   if(batch.state==='notes')return t('ann.batchState.notes');
-  if(batch.state==='open')return batch.instruction?t('ann.batchState.openWithInstruction',{action,instruction:batch.instruction}):t('ann.batchState.open',{action});
+  if(batch.state==='open'){
+    if(batch.request){
+      const parts=[];
+      if(batch.request.rewrite)parts.push(t('ann.publish.rewrite'));
+      if(batch.request.research)parts.push(t('ann.publish.research'));
+      const handed=t('ann.batchState.open',{action:parts.length?parts.join(' + '):t('ann.batchState.readAcknowledge')});
+      const note=String(batch.request.note||'').trim();
+      return note?`${handed} · ${t('ann.batchState.requestNote',{note})}`:handed;
+    }
+    return batch.instruction?t('ann.batchState.openWithInstruction',{action,instruction:batch.instruction}):t('ann.batchState.open',{action});
+  }
   if(batch.state==='delivered'){
     if(batch.delivered)return t('ann.batchState.deliveredDoc',{doc:batch.delivered.doc,version:batch.delivered.versionSeq});
-    return t('ann.batchState.deliveredRecords',{records:(batch.deliveredRecords||[]).join(getLang()==='en'?', ':'、')});
+    const records=batch.deliveredRecords||[];
+    if(records.length)return t('ann.batchState.deliveredRecords',{records:records.join(getLang()==='en'?', ':'、')});
+    // Closed with no delivery: an `ack` action, or any batch (a request
+    // batch delivers `any`) the agent closed with `--ack`.
+    return batch.deliveryNote?t('ann.batchState.acknowledgedNote',{note:batch.deliveryNote}):t('ann.batchState.acknowledged');
   }
   return '';
 }
@@ -370,6 +546,10 @@ export function batchList(batches, project, adapter=null) {
 //     `annotations/${ann.id}` + (action ? `/${action}` : ''))
 //   createPath -> new-annotation path, string or (data) => string
 //     (default: `docs/${data.doc_id}/drafts`)
+//   askPath -> "Ask now" path, string or (data) => string; null hides the
+//     button (default: `docs/${data.doc_id}/asks` when a doc id is known)
+//   askWrite -> write fn for the ask POST (the discussions-base write on
+//     pages whose creates go elsewhere); default: the page write
 //   createBodyExtra -> object or (body, data) => object merged into the
 //     create body only (Overview sends e.g. {kind:'comment'})
 //   createKind -> string added as `kind` to the create body when set
@@ -395,6 +575,10 @@ export function resolveAnnotatorAdapter(data, adapter=null) {
     createPath: adapter?.createPath !== undefined
       ? (typeof adapter.createPath === 'function' ? adapter.createPath(data) : adapter.createPath)
       : `docs/${data?.doc_id}/drafts`,
+    askPath: adapter?.askPath !== undefined
+      ? (typeof adapter.askPath === 'function' ? adapter.askPath(data) : adapter.askPath)
+      : (data?.doc_id ? `docs/${data.doc_id}/asks` : null),
+    askWrite: typeof adapter?.askWrite === 'function' ? adapter.askWrite : null,
     createBodyExtra: (body) => {
       const extra = typeof adapter?.createBodyExtra === 'function' ? adapter.createBodyExtra(body, data) : adapter?.createBodyExtra;
       return {...(extra || {}), ...(adapter?.createKind ? {kind: typeof adapter.createKind === 'function' ? adapter.createKind(body, data) : adapter.createKind} : {})};
@@ -421,6 +605,17 @@ function findById(root, id) {
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null, adapter=null) {
   const A = resolveAnnotatorAdapter(data, adapter);
   const writeForAnn = (ann, action) => A.writeFor(ann, action) || write;
+  // A successful reply/status bumps the annotation version server-side.
+  // Adopt the new version from the response (the annotation payload) so a
+  // follow-up write from this same card -- e.g. while a preserved draft
+  // holds the reload swap -- does not send the stale expectedVersion and
+  // 409. Both endpoints bump by exactly one, the fallback when a write
+  // returns no payload.
+  const adoptAnnVersion = (ann, result) => {
+    const v = result?.data?.annotation?.version ?? result?.annotation?.version;
+    if (typeof v === 'number' && Number.isFinite(v)) ann.version = v;
+    else if (typeof ann.version === 'number') ann.version += 1;
+  };
   const panel=h('aside',{class:'annotation-panel'}), composer=h('div',{class:'annotation-composer'}), floating=h('button',{type:'button',class:'btn annotation-trigger',onpointerdown:e=>e.preventDefault()});
   bind(panel,'aria-label',()=>t('ann.composer.panelAria'));
   let floatingKind='text';
@@ -440,11 +635,33 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   let indexObserver=null;
   if (typeof MutationObserver === 'function' && root) {
     try {
-      indexObserver=new MutationObserver(()=>{ docIndex=null; });
-      indexObserver.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style','data-tex','data-display']});
+      // Highlighting a formula toggles only annotation-formula-* classes on
+      // its .math wrapper; those tokens never affect the canonical stream,
+      // so a mutation batch whose every record is such a toggle must not
+      // invalidate the index (each invalidation would rebuild it and
+      // re-read computed styles on the next hover). Any other change —
+      // a non-formula class token, another attribute, character data,
+      // child list — still drops the index.
+      const FORMULA_CLASS_TOKEN=/^annotation-formula-(?:active|draft|published|pulse)$/;
+      const onlyFormulaClassToggle=rec=>{
+        if(!rec || rec.type!=='attributes' || rec.attributeName!=='class') return false;
+        const before=new Set(String(rec.oldValue||'').split(/\s+/).filter(Boolean));
+        const after=new Set(String(rec.target?.getAttribute?.('class')||'').split(/\s+/).filter(Boolean));
+        for(const tok of before) if(!after.has(tok) && !FORMULA_CLASS_TOKEN.test(tok)) return false;
+        for(const tok of after) if(!before.has(tok) && !FORMULA_CLASS_TOKEN.test(tok)) return false;
+        return true;
+      };
+      indexObserver=new MutationObserver(records=>{
+        if(Array.isArray(records) && records.length && records.every(onlyFormulaClassToggle)) return;
+        docIndex=null;
+      });
+      indexObserver.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['hidden','class','style','data-tex','data-display']});
     } catch { indexObserver=null; }
   }
   const error=h('p',{class:'annotation-error',role:'alert'}), quotePreview=h('blockquote',{class:'annotation-quote-preview'}), input=h('textarea');
+  // A category only exists where batches do: the Overview path without
+  // batches publishes open annotations as `read` and would discard it.
+  const composerCategory=A.supportsBatches ? categorySelect('read') : null;
   bind(input,'aria-label',()=>t('ann.composer.inputAria')); bind(input,'placeholder',()=>t('ann.composer.placeholder'));
   async function act(fn, okMsg=null) {
     try {
@@ -459,16 +676,84 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
   }
   const hideFloating=()=>setHidden(floating,true);
-  const close=()=>{setHidden(composer,true); hideFloating(); highlight('expnote-ann-active',[]);};
+  // Display highlight for one name: CSS Highlight ranges over the text
+  // outside formulas, plus a paint-only class on each .math wrapper the
+  // range covers (see splitRangeAroundFormulas). The per-kind sets track
+  // which wrappers carry each class so replacing/clearing a highlight
+  // leaves no stale formula marking behind.
+  const FORMULA_CLASS={active:'annotation-formula-active',draft:'annotation-formula-draft',published:'annotation-formula-published',pulse:'annotation-formula-pulse'};
+  const formulaHighlightSets=new Map();
+  function applyHighlight(name,ranges) {
+    const kind=String(name).replace('expnote-ann-','');
+    const textRanges=[], formulas=new Set();
+    for (const r of ranges || []) {
+      if (!r) continue;
+      const split=splitRangeAroundFormulas(root,r,getIndex());
+      textRanges.push(...split.ranges);
+      for (const f of split.formulas) formulas.add(f);
+    }
+    highlight(name,textRanges);
+    const cls=FORMULA_CLASS[kind];
+    if (cls) {
+      const prev=formulaHighlightSets.get(kind) || new Set();
+      for (const el of prev) if (!formulas.has(el)) removeClassToken(el,cls);
+      for (const el of formulas) addClassToken(el,cls);
+      formulaHighlightSets.set(kind,formulas);
+    }
+  }
+  // Pulse ownership: every externally-driven pulse set/clear bumps the
+  // generation and cancels the previous Locate timer, so a timer can only
+  // ever clear the pulse it set. Text ranges and formula classes always go
+  // through applyHighlight together, so a stale clear can never split the
+  // two paint paths. Unmount clears the timers outright.
+  let pulseGeneration=0, pulseTimer=null;
+  const flashTimers=new Set();
+  function clearPulseTimer(){ if(pulseTimer!==null){ clearTimeout(pulseTimer); pulseTimer=null; } }
+  function setPulseHighlight(ranges){
+    clearPulseTimer();
+    pulseGeneration++;
+    applyHighlight('expnote-ann-pulse',ranges);
+  }
+  function clearPulseTimers(){
+    clearPulseTimer();
+    for(const id of flashTimers) clearTimeout(id);
+    flashTimers.clear();
+    pulseGeneration++;
+  }
+  const close=()=>{setHidden(composer,true); hideFloating(); applyHighlight('expnote-ann-active',[]);};
   const save=()=>act(async()=>{
     if(!input.value.trim()) return;
-    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version},'PATCH');
-    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
+    const category=A.supportsBatches ? selectValue(composerCategory) : undefined;
+    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version,...(A.supportsBatches ? {category} : {})},'PATCH');
+    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...(A.supportsBatches ? {category} : {}),...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
     close();
+    // Toast now that the write has landed: the reload may be held by an
+    // unrelated unsent reply, and the toast must not wait for the swap.
+    onToast?.(editing?t('ann.composer.savedEdit'):t('ann.composer.savedNew'));
     await reload();
-  }, editing?t('ann.composer.savedEdit'):t('ann.composer.savedNew'));
+  });
+  // "Ask now" publishes at once instead of saving a draft. It exists
+  // wherever the user can annotate — batches or not — but an edit of an
+  // existing draft stays draft-only, so it hides while editing. Reloading
+  // after the post lands the new published card in the panel.
+  const canAsk=!readonly && A.capabilities.annotate !== false && Boolean(A.askPath);
+  // One question per click: a second click while the first post is in
+  // flight would publish the same question twice.
+  let asking=false;
+  const askNow=()=>asking ? undefined : act(async()=>{
+    if(!input.value.trim() || editing) return;
+    asking=true; askBtn.setAttribute('disabled','');
+    try {
+      await (A.askWrite || write)(A.askPath,{expectedSha256:data.sha256,...(typeof data.versionSeq==='number' ? {versionSeq:data.versionSeq} : {}),anchor,body:input.value},'POST');
+      close();
+      onToast?.(t('ann.ask.sentToast'));
+      await reload();
+    } finally { asking=false; askBtn.removeAttribute('disabled'); }
+  });
+  const askBtn=bindText(h('button',{type:'button',class:'btn small annotation-ask-now',onclick:askNow}),'ann.composer.askNow');
+  setHidden(askBtn,!canAsk);
   input.addEventListener('keydown',e=>composerKey(e,save,close));
-  composer.append(bindText(h('h3',null),'ann.composer.heading'),quotePreview,input,bindText(h('p',{class:'muted small'}),'ann.composer.hint'),h('div',{class:'actions'},bindText(h('button',{type:'button',class:'btn primary small',onclick:save}),'ann.composer.saveDraft'),bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),error);
+  composer.append(bindText(h('h3',null),'ann.composer.heading'),quotePreview,input,composerCategory,bindText(h('p',{class:'muted small'}),'ann.composer.hint'),h('div',{class:'actions'},askBtn,bindText(h('button',{type:'button',class:'btn primary small',onclick:save}),'ann.composer.saveDraft'),bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),error);
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
@@ -479,6 +764,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     anchor=a; editing=ann; error.textContent='';
     quotePreview.textContent=a.exact||'';
     input.value=ann?.body || '';
+    setSelectValue(composerCategory, ann);
+    setHidden(askBtn, !canAsk || Boolean(ann));
     const range=resolveAnn(ann?.resolvedAnchor||a);
     const rRect=range?.getBoundingClientRect?.();
     const rect=(fRect&&fRect.width&&fRect.height)?fRect:(rRect&&rRect.width&&rRect.height)?rRect:{left:24,top:80,bottom:80};
@@ -489,7 +776,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const below=(rect.bottom??rect.top??80)+8;
     const top=below+height+8<=innerHeight?below:Math.max(8,(rect.top||80)-height-8);
     composer.style.top=`${Math.max(8,Math.min(innerHeight-height-8,top))}px`;
-    highlight('expnote-ann-active',[range]); input.focus();
+    applyHighlight('expnote-ann-active',[range]); input.focus();
   }
   floating.onclick=()=>{if(anchor)open(anchor);};
 
@@ -503,14 +790,24 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const el=r.startContainer.nodeType===3?r.startContainer.parentElement:r.startContainer;
     const block=el?.closest?.('[data-block-idx]')||el;
     block?.scrollIntoView?.({behavior:'smooth',block:'center'});
-    highlight('expnote-ann-pulse',[r]);
+    setPulseHighlight([r]);
+    const pulseGen=pulseGeneration;
     if(block?.classList){
       block.classList.remove('annotation-locate-flash');
       void block.offsetWidth;
       block.classList.add('annotation-locate-flash');
-      setTimeout(()=>block.classList.remove('annotation-locate-flash'),1600);
+      let flashId;
+      flashId=setTimeout(()=>{flashTimers.delete(flashId); block.classList.remove('annotation-locate-flash');},1600);
+      flashTimers.add(flashId);
     }
-    setTimeout(()=>highlight('expnote-ann-pulse',[]),1800);
+    let pulseTimerId;
+    pulseTimerId=setTimeout(()=>{
+      if(pulseTimer===pulseTimerId) pulseTimer=null;
+      if(pulseGen!==pulseGeneration) return;
+      pulseGeneration++;
+      applyHighlight('expnote-ann-pulse',[]);
+    },1800);
+    pulseTimer=pulseTimerId;
     return true;
   }
 
@@ -568,6 +865,12 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
   const annotations = data.annotations || [];
   const drafts = annotations.filter(a => a.visibility === 'draft');
+  // Publishing posts only the active draft batch, so its summary counts
+  // only that batch's drafts; other draft batches on this version wait.
+  // Annotations sent with a publish request are all the same kind: their
+  // stored category says nothing, so their cards carry no category chip.
+  const requestBatchIds = new Set((data.batches || []).filter(b => b?.request).map(b => b.batchId));
+  const activeDrafts = data.activeDraftBatch ? drafts.filter(a => a.batch_id === data.activeDraftBatch.batch_id) : [];
   // Archived annotations (an adopted project's old ones) are history: shown in place,
   // read-only, and not counted as open.
   const isOpen = a => !a.archived && !['settled','dismissed'].includes(a.status);
@@ -581,22 +884,22 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         bindText(h('h3', null),'ann.queue.draftsHeading',{count:drafts.length}),
         bindText(h('span', {class:'muted small num'}),()=>t('ann.queue.openLine',{open:openCount,total:annotations.length})+(archivedCount?t('ann.queue.archivedSuffix',{count:archivedCount}):'')),
       ),
-      drafts.length
+      activeDrafts.length
         ? bindText(h('button', {
             type:'button',
             class:'btn primary small',
             onclick: () => {
               const shut=()=>{dialog.close?.();dialog.remove();};
-              const dialog=publishDialog(data.batchActions||[], drafts.length, async choice => {
+              const dialog=publishDialog(publishCounts(activeDrafts), async choice => {
                 await write(`batches/${data.activeDraftBatch.batch_id}/publish`, {expectedVersion:data.activeDraftBatch.version, ...choice});
                 shut();
-                onToast?.(t('ann.queue.publishedToast',{count:drafts.length}));
+                onToast?.(t('ann.queue.publishedToast',{count:activeDrafts.length}));
                 await reload();
               }, shut);
               document.body.append(dialog);
               dialog.showModal?.();
             },
-          }, ''),'ann.queue.publishButton',{count:drafts.length})
+          }, ''),'ann.queue.publishButton',{count:activeDrafts.length})
         : bindText(h('p', {class:'muted small'}),'ann.queue.hint'),
     ));
   }
@@ -656,7 +959,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const locateNote = h('p', {class:'annotation-locate-note muted small', role:'status'});
     const settled = ['settled','dismissed'].includes(ann.status);
     const card = h('section', {
-      class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}${ann.archived ? ' is-archived' : ''}`,
+      class: `annotation-card${settled ? ' is-resolved' : ''}${ann.visibility === 'draft' ? ' is-draft' : ''}${ann.archived ? ' is-archived' : ''}${ann.ask ? ' is-ask' : ''}`,
       id: A.domIdFor(ann),
       'data-ann-id': ann.id,
       ...(ann.address ? {'data-address': ann.address} : {}),
@@ -668,9 +971,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     // Bi-directional hover tethering: hovering card softly pulses anchor in document.
     card.addEventListener('pointerenter', () => {
       const r = resolveAnn(targetAnchor(ann));
-      if (r) highlight('expnote-ann-pulse', [r]);
+      if (r) setPulseHighlight([r]);
     });
-    card.addEventListener('pointerleave', () => highlight('expnote-ann-pulse', []));
+    card.addEventListener('pointerleave', () => setPulseHighlight([]));
 
     const authorChip = chip(authorLabel(ann));
     if (authorChip) bind(authorChip,'text',()=>authorLabel(ann));
@@ -678,8 +981,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       h('h3', {class:'num', ...(A.labelFor(ann) !== ann.id ? {title: ann.id} : {})}, A.labelFor(ann)),
       authorChip,
       boundChip('ann.kind', ann.kind),
-      boundChip('ann.status', ann.status, statusTone(ann.status)),
+      ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
       boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
+      ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
+        : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null,
       ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null,
     );
     card.append(head);
@@ -702,9 +1007,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         type:'button',
         class:'btn small',
         onclick: () => act(async () => {
-          await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status:'dismissed'});
+          adoptAnnVersion(ann, await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status:'dismissed'}));
+          onToast?.(t('ann.card.notMineToast'));
           await reload();
-        }, t('ann.card.notMineToast')),
+        }),
       }, ''),'ann.card.notMine'));
       if (ann.attribution === 'assumed' && ann.user_attributed !== 'mine') {
         actions.append(bindText(h('button', {
@@ -717,8 +1023,15 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         }, ''),'ann.card.mine'));
       }
     }
-    if (!readonly && ann.visibility === 'draft') {
+    if (!readonly && !ann.archived && ann.visibility === 'draft') {
       actions.append(
+        ...(A.supportsBatches ? [categorySelect(ann, (e, sel) => {
+          const category = draftCategoryOf(selectValue(sel));
+          return act(async () => {
+            await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, category}, 'PATCH');
+            await reload();
+          }, t('ann.category.updatedToast', {category: enumLabel('ann.draftCategory', category)}));
+        })] : []),
         bindText(h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}),'ann.card.edit'),
         bindText(h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
           await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
@@ -733,21 +1046,29 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       actions.append(bindText(h('a', {class:'chip', href: typeof replaced === 'string' ? replaced : legacyHref}),'ann.card.decisionLink',{number:ann.decision_number}));
     }
 
+    const replyProject = data.project_id || globalThis.location?.hash.split('/')[2] || '';
+    const replyDocs = data.topic_docs || [data];
+    const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, replyProject, replyDocs, null, adapter));
+
     if (ann.visibility === 'published' && ann.archived) {
       card.append(actions, locateNote);
       const replies = ann.replies || [];
       if (replies.length) {
-        const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
-        const docs = data.topic_docs || [data];
-        card.append(h('ul', {class:'annotation-replies'}, replies.map(r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs, null, adapter)))));
+        card.append(h('ul', {class:'annotation-replies'}, replies.map(renderReply)));
       }
     } else if (ann.visibility === 'published') {
       const statusSel = h('select', {
         class:'annotation-status-select',
         onchange: e => act(async () => {
-          await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status:e.target.value});
+          // The status this write sends: the select may change again
+          // before the response, and the toast must name what was saved.
+          const status = e.target.value;
+          adoptAnnVersion(ann, await writeForAnn(ann, 'status')(A.annPath(ann, 'status'), {expectedVersion:ann.version, status}));
+          // Toast now that the write has landed: the reload may be held by
+          // an unsent reply, and the toast must not wait for the swap.
+          onToast?.(t('ann.status.updatedToast',{status:enumLabel('ann.status', status)}));
           await reload();
-        }, t('ann.status.updatedToast',{status:enumLabel('ann.status', e.target.value)})),
+        }),
       }, ['open','needs_research','answered','settled','dismissed'].map(s => {
         const opt = h('option', {value:s, selected:ann.status===s}, enumLabel('ann.status', s));
         bind(opt,'text',()=>enumLabel('ann.status', s));
@@ -781,12 +1102,12 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
       if (A.supportsDecide) actions.append(statusSel, decideBtn); else actions.append(statusSel);
       card.append(actions, locateNote);
+      if (ann.ask && ann.awaiting === 'agent') {
+        card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
+      }
 
       const replies = ann.replies || [];
       if (replies.length) {
-        const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
-        const docs = data.topic_docs || [data];
-        const renderReply = r => h('li', null, bind(h('strong', null, authorLabel(r)),'text',()=>authorLabel(r)), mdBlock(r.bodyHtml, r.body), replyRefs(r, proj, docs, null, adapter));
         if (replies.length > 2) {
           const earlier = replies.slice(0, -2);
           const recent = replies.slice(-2);
@@ -816,13 +1137,19 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           type:'button',
           class:'btn primary small',
           onclick: () => act(async () => {
-            await writeForAnn(ann, 'reply')(A.annPath(ann, 'reply'), {
+            const sentBody = reply.value;
+            adoptAnnVersion(ann, await writeForAnn(ann, 'reply')(A.annPath(ann, 'reply'), {
               expectedVersion: ann.version,
-              body: reply.value,
+              body: sentBody,
               ...(ann.kind === 'agent_question' ? {status:'answered'} : {}),
-            });
+            }));
+            // Clear only if the box still holds exactly what was sent:
+            // text typed after Send started is a new unsent reply and
+            // must survive (on failure nothing is cleared at all).
+            if (reply.value === sentBody) reply.value = '';
+            onToast?.(t('ann.reply.toast'));
             await reload();
-          }, t('ann.reply.toast')),
+          }),
         }, ''),'ann.reply.button'),
       ));
       card.append(replyFold);
@@ -837,7 +1164,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   renderMath(listWrap);
 
   for (const visibility of ['draft','published']) {
-    highlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnn(targetAnchor(a))));
+    applyHighlight(`expnote-ann-${visibility}`, annotations.filter(a => a.visibility === visibility).map(a => resolveAnn(targetAnchor(a))));
   }
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (!root.isConnected) {
@@ -848,7 +1175,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       composer.remove();
       observer?.disconnect();
       indexObserver?.disconnect(); indexObserver=null; docIndex=null;
-      for (const key of ['active','draft','published','pulse']) highlight(`expnote-ann-${key}`, []);
+      clearPulseTimers();
+      for (const key of ['active','draft','published','pulse']) applyHighlight(`expnote-ann-${key}`, []);
     }
   }) : null;
   if (observer && document.body) observer.observe(document.body, {childList:true, subtree:true});

@@ -103,6 +103,7 @@ def annotation(store, row, replies=None):
         ]
     return {
         **row,
+        "ask": bool(row.get("ask")),
         "awaiting": annotation_awaiting(row, replies),
         "anchor": json.loads(row["anchor_json"]),
         "replies": replies,
@@ -143,6 +144,25 @@ def _is_overview_annotation(store, ann):
 
 def _refuse_overview_batch(doc):
     discussions.refuse_overview_doc(None, doc, action="review batches")
+
+
+def _check_anchor(value):
+    """The anchor a page sends, checked before anything is stored: an object
+    whose `sectionPath`, when it says anything, is a list of heading strings.
+    `null` reads as absent (an anchor with no section), never as an empty
+    value the renderers would trip over."""
+    from expnote.research.web_routes import _bad_value
+
+    if not isinstance(value, dict):
+        raise _bad_value("anchor must be an object")
+    path = value.get("sectionPath")
+    if path is None:
+        return {k: v for k, v in value.items() if k != "sectionPath"}
+    if not isinstance(path, list) or not all(isinstance(s, str) for s in path):
+        raise _bad_value(
+            "anchor.sectionPath is a list of headings (outermost first), or null"
+        )
+    return value
 
 
 def pending_relays(store):
@@ -2675,7 +2695,7 @@ def _make_mutate(service):
         # topic comment) is refused once the body is read.
         adopt.refuse_page_write(project_id, action, body)
 
-        if action in {"drafts", "publish"}:
+        if action in {"drafts", "asks", "publish"}:
             discussions.prepare_store(open_project(project_id))
 
         def change(store, context, decisions=None):
@@ -3158,6 +3178,10 @@ def _make_mutate(service):
             if action == "drafts":
                 doc = store.get("discussion_docs", ident)
                 _refuse_overview_batch(doc)
+                if body.get("category") is not None and not isinstance(
+                    body["category"], str
+                ):
+                    raise _bad_value("category must be text")
                 selected = store._doc(
                     ident, body.get("expectedSha256"), allow_historical=True
                 )
@@ -3167,6 +3191,7 @@ def _make_mutate(service):
                     or not body["body"].strip()
                 ):
                     raise _bad_value("anchor and nonempty body required")
+                anchor = _check_anchor(body["anchor"])
                 batch = next(
                     (
                         b
@@ -3184,16 +3209,93 @@ def _make_mutate(service):
                     ident,
                     expected_version=selected["current_sha256"],
                     body=body["body"],
-                    anchor=body["anchor"],
+                    anchor=anchor,
                     batch_id=batch["batch_id"],
+                    category=body.get("category"),
                 )
                 return {
                     "annotation": ann_row,
                     "batch": store.get("review_batches", batch["batch_id"]),
                 }
+            if action == "asks":
+                # "Ask now": the user selects text and asks while reading, and
+                # the agent sees the question at once -- no draft, no batch.
+                doc = store.get("discussion_docs", ident)
+                _refuse_overview_batch(doc)
+                if not isinstance(body.get("anchor"), dict) or not isinstance(
+                    body.get("body"), str
+                ) or not body["body"].strip():
+                    raise _bad_value("anchor and nonempty body required")
+                expected_sha = body.get("expectedSha256")
+                if not isinstance(expected_sha, str) or not expected_sha:
+                    raise _bad_value("expectedSha256 is required")
+                version_seq = body.get("versionSeq")
+                if version_seq is not None and (
+                    not isinstance(version_seq, int) or isinstance(version_seq, bool)
+                ):
+                    raise _bad_value("versionSeq is the number of a stored version")
+                # Any version the page lets the user annotate: an ask on an
+                # older version is as legible as a draft there (the same
+                # `allow_historical` the drafts path uses).
+                selected = store._doc(
+                    ident, expected_sha, allow_historical=True
+                )
+                if version_seq is not None:
+                    # The same text may be stored as several versions (A, then
+                    # B, then A again): the page names the one asked on.
+                    if store.conn.execute(
+                        "SELECT 1 FROM doc_versions WHERE doc_id=? AND "
+                        "version_seq=? AND sha256=?",
+                        (ident, version_seq, expected_sha),
+                    ).fetchone() is None:
+                        raise conflict(
+                            f"{ident} has no version {version_seq} of this text"
+                        )
+                    selected = {**selected, "current_version_seq": version_seq}
+                anchor = _check_anchor(body["anchor"])
+                # The publish path resolves a draft's anchor to line bounds
+                # when it publishes; an ask is published at once, so the
+                # agent gets the same `source` now.
+                anchor = {
+                    **anchor,
+                    "source": discussions.source_locate(
+                        discussions.doc_text(
+                            store, selected["current_sha256"], project_id
+                        ),
+                        {
+                            **anchor,
+                            "path": doc["file_key"],
+                            "versionSeq": selected["current_version_seq"],
+                            "sha256": selected["current_sha256"],
+                        },
+                    ),
+                }
+                ann_row = store.add_annotation(
+                    ident,
+                    expected_version=expected_sha,
+                    body=body["body"],
+                    anchor=anchor,
+                    kind="comment",
+                    author_type="user",
+                    author_id="user",
+                    ask=True,
+                    version_seq=version_seq,
+                )
+                from expnote.research.annotation_address import scope_for_doc
+                from expnote.research.document_model import serialize_annotation
+
+                return {
+                    "annotation": serialize_annotation(
+                        store,
+                        ann_row,
+                        context_scope=scope_for_doc(ann_row["doc_id"]),
+                    )
+                }
             if action == "publish":
                 # The option picked in the publish dialog is required; the
-                # whole write rolls back without one.
+                # whole write rolls back without one. A page that publishes by
+                # category (`byCategory: true`) sends the counts it shows
+                # instead, and one published batch per category is written.
                 if body.get("instruction") is not None and not isinstance(
                     body["instruction"], str
                 ):
@@ -3236,6 +3338,42 @@ def _make_mutate(service):
                         )
                 from expnote.research import methodology_store as ms
 
+                if body.get("request") is not None:
+                    # The publish dialog's request: rewrite / research / a
+                    # note. The send drafts form one batch (instructed with
+                    # the reserved `request` action), the notes their own.
+                    if not isinstance(body.get("counts"), dict):
+                        raise _bad_value(
+                            "counts must be an object: {send: n, notes: m}"
+                        )
+                    with_request = ms.publish_request(
+                        store,
+                        ident,
+                        expected_version=_expected_version(body),
+                        request=body["request"],
+                        counts=body["counts"],
+                    )
+                    return {
+                        "batches": with_request["batches"],
+                        "settled": with_request["settled"],
+                    }
+                if body.get("byCategory"):
+                    if not isinstance(body.get("byCategory"), bool):
+                        raise _bad_value("byCategory must be true or false")
+                    if not isinstance(body.get("counts"), dict):
+                        raise _bad_value(
+                            "counts must be an object: {category: how many}"
+                        )
+                    by_category = ms.publish_by_category(
+                        store,
+                        ident,
+                        expected_version=_expected_version(body),
+                        counts=body["counts"],
+                    )
+                    return {
+                        "batches": by_category["batches"],
+                        "settled": by_category["settled"],
+                    }
                 published = ms.publish_batch(
                     store,
                     ident,
@@ -3277,9 +3415,17 @@ def _make_mutate(service):
                 raise _bad_value("nonempty reply body required")
             if action == "edit" and (
                 ("body" in body and not isinstance(body["body"], str))
-                or ("anchor" in body and not isinstance(body["anchor"], dict))
+                or (
+                    body.get("category") is not None
+                    and not isinstance(body["category"], str)
+                )
             ):
-                raise _bad_value("body must be text and anchor must be an object")
+                raise _bad_value(
+                    "body must be text, anchor an object and category text"
+                )
+            if action == "edit" and "anchor" in body:
+                # A null `sectionPath` reads as absent; a non-list is refused.
+                body["anchor"] = _check_anchor(body["anchor"])
             store._check(ann, expected)
             if action == "edit":
                 return store.edit_draft(
@@ -3287,6 +3433,7 @@ def _make_mutate(service):
                     expected_version=expected,
                     body=body.get("body", ann["body"]),
                     anchor=body.get("anchor", json.loads(ann["anchor_json"])),
+                    category=body.get("category"),
                 )
             if action == "delete":
                 store.delete_draft(ident, expected_version=expected)
@@ -3663,6 +3810,7 @@ def router_for(service):
         ("/topics/{ident}/confirm-all", "POST", "confirm-all"),
         ("/topics/{ident}/rounds/close", "POST", "round-close"),
         ("/docs/{ident}/drafts", "POST", "drafts"),
+        ("/docs/{ident}/asks", "POST", "asks"),
         ("/annotations/{ident}", "PATCH", "edit"),
         ("/annotations/{ident}", "DELETE", "delete"),
         ("/batches/{ident}/publish", "POST", "publish"),

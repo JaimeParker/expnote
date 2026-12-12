@@ -78,6 +78,14 @@ assert.deepEqual(formulas(displayed), ['x^2', String.raw`\boxed{a} \\` + '\nb*c*
 assert.ok(displayed.byClass('math').every(n => n.getAttribute('data-display') === '1'));
 assert.equal(displayed.textContent, displays);
 
+// `$n$` nested in \text{...} inside $$...$$ (DOC-0044 line 78): only `$$`
+// closes a display block, so a lone `$` must not end it early.
+const nestedTex = String.raw`\bar Q(s,\tilde a)=\frac1\eta\log\mu_\sigma(\tilde a\mid s)+c(s),\qquad \mu_\sigma(\tilde a\mid s)=\frac1n\sum_{i=1}^n\mathcal N(\tilde a;a_i,\sigma^2I)\ \text{（$n$ 个数据动作时）}.`;
+const nestedDisplay = h('div', null, mathNodes(`$$${nestedTex}$$`));
+assert.deepEqual(formulas(nestedDisplay), [nestedTex]);
+assert.ok(nestedDisplay.byClass('math').every(n => n.getAttribute('data-display') === '1'));
+assert.equal(nestedDisplay.textContent, `$$${nestedTex}$$`);
+
 for (const plain of [
   '$5 and $10', 'single $', 'Find excerpt $$\\frac{1}{2}', 'set $OUT and $PATH first',
   '$x $ or $ x$', '$a\n \nb$', '$$ $$', '`$x$` and ``x ` $y$``',
@@ -104,6 +112,8 @@ assert.ok(example.byClass('math').every(n => n.getAttribute('data-math-done') ==
 const firstMath = example.byClass('katex')[0];
 await renderMath(example);
 assert.equal(example.byClass('katex')[0], firstMath);
+await renderMath(nestedDisplay);
+assert.equal(nestedDisplay.byClass('katex-display').length, 1, nestedDisplay.byClass('math-error').map(n => n.title).join(', '));
 await renderMath(displayed);
 assert.equal(displayed.byClass('katex-display').length, 2, displayed.byClass('math-error').map(n => n.title).join(', '));
 const invalid = h('div', null, mathNodes(String.raw`$$ \unknown   $$`));

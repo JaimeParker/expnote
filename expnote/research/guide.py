@@ -691,6 +691,7 @@ RESEARCH_GUIDE = {
         "methodology-decision-open",
         "methodology-decision-review",
         "methodology-batch",
+        "methodology-ask",
         "discussion",
         "discussion-decision",
         "discussion-ruling-proposed",

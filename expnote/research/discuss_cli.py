@@ -21,8 +21,8 @@ from expnote.research.storage_paths import document_dir
 from expnote.research.writeback import WriteContext, write_lock
 
 discuss_app = typer.Typer(
-    help="Methodology discussions: topics, rounds, feedback, rulings, decisions, "
-    "glossary, roadmap.",
+    help="Methodology discussions: topics, rounds, feedback, annotation "
+    "replies, batches, rulings, decisions, glossary, roadmap.",
     epilog="Documents round: read --json -> doc new|publish --from <file> --apply "
     "-> respond <file> --apply (with brief:) -> turn check. Terminal round: read "
     "--json -> "

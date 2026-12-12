@@ -106,7 +106,7 @@ RETIRED_RESPOND_KEYS = {
     "ack": "the cursor key, or methodology inbox",
     "map": "links",
     "roadmap": "links",
-    "replies": "methodology doc publish (a reply is a new version)",
+    "replies": "methodology reply (a reply is append-only, on its annotation)",
     "questions": "records: [{question: ...}]",
     "glossary.basis": "a glossary entry's quote or choice, or neither (an agent's "
     "own proposal)",
@@ -132,8 +132,6 @@ RETIRED_ENDPOINTS = {
     "confirmations": "Confirmation is retired; the user answers or approves each "
     "record on the methodology page.",
     "approve": "An approval is retired; use `methodology doc publish`.",
-    "reply": "A reply is a new version of the document; use "
-    "`methodology doc publish`.",
     "decide": "Use `methodology decision answer`.",
     "comments-approval": "An approval is retired; the user's words close a round "
     "(`methodology round close`).",

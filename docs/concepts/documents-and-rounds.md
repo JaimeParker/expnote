@@ -59,24 +59,35 @@ page (`methodology doc annotate`, publish-on-save) or an explicit
 `methodology doc record` — never by reading. Agents read their annotations
 with `methodology doc show <ref> --annotations`; `decide` is refused there.
 
-When the user publishes their annotations, the page asks **what the batch means**
-and offers the configured options:
+Each annotation carries a **category** that says what it asks of the agent:
+`read` (default: read it), `dispatch` (its body is work for the agent),
+`revise` (revise this document), or `note` (the user's own note). The category
+never changes after publishing.
 
-| Option key | What it asks the agent to deliver |
-| --- | --- |
-| `rewrite` | a new version of the same document |
-| `research` | a new document after looking further |
-| `free` | one sentence of instruction, any deliverable |
-| `record-only` | nothing: keep my notes, deliver nothing |
+When the user publishes their annotations, the page counts them by category and
+publishes **one batch per category present**, with that category's fixed action:
+
+| Category | Action key | What it asks the agent to deliver |
+| --- | --- | --- |
+| `read` | `category:read` | reading it; acknowledge with `batch deliver BAT --ack --note` |
+| `dispatch` | `category:dispatch` | the work the annotation describes: a version, a new document or records |
+| `revise` | `category:revise` | a new version of the same document |
+| `note` | `category:note` | nothing: keep the user's notes, deliver nothing |
+
+The category action keys are reserved and fixed in code; the publish dialog's
+options are separate data for batches instructed with one of them.
 
 - The chosen option, with the user's words, becomes the batch's **instruction**
-  (`BAT-0001`).
+  (`BAT-0001`). `research` and `free` remain available to `batch instruct` for a
+  batch that arrived without an instruction.
 - The options are the project's own data: `methodology batch-actions list`
   prints them, `batch-actions set` (a user act) changes the labels, order or
   whether an option needs text, and `batch-actions set` is refused with
-  `BATCH_ACTION_IN_USE` while instructed batches still use an option.
+  `BATCH_ACTION_IN_USE` while instructed batches still use an option. Changing
+  an option never changes what a category authorizes.
 - A batch published before the dialog existed is history
-  (`BATCH_HISTORICAL`): it asks for nothing.
+  (`BATCH_HISTORICAL`): it asks for nothing, and its `category` is `null` so the
+  page shows the saved option label.
 - A batch published with no instruction is listed as `uninstructed`; the agent
   asks the user and records the answer with `batch instruct BAT-0001 --action
   rewrite --instruction "…"`. Delivering before that is refused

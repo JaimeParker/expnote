@@ -3324,16 +3324,31 @@ def _create_overview_annotation(store, context, ref, *, body, anchor,
     raise ResearchError("ADDRESS_NOT_FOUND", f"no document: {ref}", exit_code=3)
 
 
+def _annotation_span(item):
+    """`lines 10-12` for an annotation or ask payload, `unplaced` when the
+    anchor was never resolved."""
+    lines_at = item.get("lines")
+    if not lines_at:
+        source = (item.get("anchor") or {}).get("source") or {}
+        start = source.get("lineStart")
+        lines_at = None if start is None else [start, source.get("lineEnd", start)]
+    if not lines_at:
+        return "unplaced"
+    return f"lines {lines_at[0]}-{lines_at[1]}"
+
+
 def _annotations_text(data):
     """Render the `--annotations` payload as readable text: the numbered
-    document, then each annotation with its resolved line bounds."""
+    document, then each annotation with its resolved line bounds, then the
+    user's asks on the version (the JSON lists them under `asks`)."""
     if "annotations" not in data:
         return data.get("text", "")
     lines = [data.get("text", "")]
     lines.append("")
     lines.append(
         f"Annotations: {len(data['annotations'])} on version "
-        f"{data.get('versionSeq')}; carried open: {len(data['carriedOpen'])}; "
+        f"{data.get('versionSeq')}; asks: {len(data.get('asks') or [])}; "
+        f"carried open: {len(data['carriedOpen'])}; "
         f"pending drafts: {len(data['pendingDrafts'])}; "
         f"batches: {len(data['batches'])}; records: {len(data['records'])}"
     )
@@ -3344,6 +3359,21 @@ def _annotations_text(data):
             f"lines {source.get('lineStart')}-{source.get('lineEnd')}: "
             f"{item.get('body', '')}"
         )
+    asks = data.get("asks") or []
+    if asks:
+        lines.append("")
+        lines.append(f"Asks: {len(asks)}")
+        for item in asks:
+            where = item.get("section")
+            lines.append(
+                f"- {item.get('addr') or item.get('id')} "
+                f"[{item.get('status')}] {_annotation_span(item)}"
+                + (f" in {where}" if where else "")
+                + f": {_one_line(str(item.get('body') or ''))}"
+            )
+            if item.get("quote"):
+                lines.append(f"  quote: {_one_line(str(item['quote']))}")
+            lines.append(f"  replies: {len(item.get('replies') or [])}")
     return "\n".join(lines)
 
 
@@ -3431,6 +3461,7 @@ def doc_show(
                 "versions": [],
                 "annotations": [],
                 "carriedOpen": [],
+                "asks": [],
                 "pendingDrafts": [],
                 "batches": [],
                 "records": [],
@@ -3822,6 +3853,8 @@ def _annotation_view(ann):
     return {
         "id": ann["id"],
         "status": ann["status"],
+        "category": ms.annotation_category(ann),
+        "ask": bool(ann.get("ask")),
         "body": ann["body"],
         "exact": anchor.get("exact"),
         "sectionPath": anchor.get("sectionPath"),
@@ -3829,24 +3862,124 @@ def _annotation_view(ann):
     }
 
 
-def _batch_entry(store, batch_id):
+def _batch_entry(store, batch_id, project=None):
     view = ms.batch_view(store, batch_id)
     view["annotations"] = [
         _annotation_view(a) for a in ms.batch_annotations(store, batch_id)
     ]
     if view["wordsId"] is not None:
         view["words"] = _words(store, [view["wordsId"]])
+    view.update(_rewrite_asks(store, view, project))
     return view
 
 
-def inbox_data(store, since=0):
+def _slim_annotation(ann):
+    """One annotation of a batch, as `inbox` gives it: its address, where it
+    sits (section and lines), what the user quoted and wrote."""
+    anchor = _parse_json(ann["anchor_json"]) or {}
+    source = anchor.get("source") if isinstance(anchor, dict) else None
+    source = source if isinstance(source, dict) else {}
+    start = source.get("lineStart")
+    path = anchor.get("sectionPath") if isinstance(anchor, dict) else None
+    return {
+        "addr": _annotation_address(ann),
+        # A row stored before the anchor was checked may hold any value here:
+        # only a nonempty list of headings names a section (`None` otherwise).
+        "section": str(path[-1]) if isinstance(path, list) and path else None,
+        "lines": None if start is None else [start, source.get("lineEnd", start)],
+        "quote": anchor.get("exact") if isinstance(anchor, dict) else None,
+        "body": ann["body"],
+    }
+
+
+def _annotation_address(ann):
+    from expnote.research.discussions import annotation_address_fields
+
+    return annotation_address_fields(ann)["address"]
+
+
+def _one_line(text):
+    return " ".join(str(text).split())
+
+
+def _slim_batch_entry(store, batch_id, project=None):
+    """A batch as `inbox` gives it by default: what it asks, where, the
+    annotations themselves, the instruction the user wrote (a legacy
+    free-form one) and the exact command(s) that close it. `project` names
+    the store's project in those commands, so they act on it and not on the
+    active one."""
+    view = ms.batch_view(store, batch_id)
+    entry = {
+        "batch": view["batchId"],
+        "doc": view["docId"],
+        "version": view["versionSeq"],
+        "topic": view["topic"],
+        "request": view["request"],
+        # The category a category batch asks about, else the option label the
+        # user saw; nothing for a request (its `request` says what it asks).
+        "action": (
+            None
+            if view["request"] is not None
+            else view["category"]
+            or (None if view["action"] is None else view["action"]["label"])
+        ),
+        "annotations": [
+            _slim_annotation(a) for a in ms.batch_annotations(store, batch_id)
+        ],
+    }
+    instruction = view["instruction"]
+    if instruction is not None and instruction.strip():
+        entry["instruction"] = instruction
+    entry["close"] = ms.close_commands(view, project)
+    entry.update(_rewrite_asks(store, view, project))
+    return entry
+
+
+def _rewrite_asks(store, view, project=None):
+    """For a request to rewrite: how many asks the user put on that version
+    (answered ones too) and the command that shows them. The asks are never
+    part of the batch; the passages asked about are the unclear ones."""
+    request = view["request"]
+    if not request or not request.get("rewrite"):
+        return {}
+    archived = (
+        "AND id NOT IN (SELECT rec_id FROM archive_marks) "
+        if store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_marks'"
+        ).fetchone()
+        else ""
+    )
+    (count,) = store.conn.execute(
+        "SELECT COUNT(*) FROM annotations WHERE ask=1 "
+        "AND visibility='published' AND doc_id=? AND version_seq=? " + archived,
+        (view["docId"], view["versionSeq"]),
+    ).fetchone()
+    if not count:
+        return {}
+    flag = "" if not project else f" --project {project}"
+    return {
+        "asks": {
+            "count": count,
+            "show": f"expnote methodology doc show {view['docId']}{flag} "
+            f"--version {view['versionSeq']} --annotations --json",
+        }
+    }
+
+
+def inbox_data(store, since=0, full=False, project=None):
     """What waits for the agent at the start of a turn: the open instructions
     of published batches, the batches published without one after
-    `meta.batch_instructions_since` (ask the user), the user's words recorded
-    after words id `since` with the acts that cite them, and the records under
-    review. A `migrated` standing written by `methodology load` is not the
-    user's words and is not listed. `cursor` is the last words id; pass it as
-    --since next time."""
+    `meta.batch_instructions_since` (ask the user), the questions the user
+    asked while reading (`asks`), the user's words recorded after words id
+    `since` with the acts that cite them, and the records under review. A
+    `migrated` standing written by `methodology load` is not the user's words
+    and is not listed. `cursor` is the last words id; pass it as --since next
+    time.
+
+    The default shape is the slim one an agent reads (`_slim_batch_entry`,
+    `mv.ask_payload`); `full` is the complete record of every batch and ask.
+    `project` is the id of the store's project: it is named in every command
+    the data prints, so that each acts on this project alone."""
     published = [
         dict(r)
         for r in store.conn.execute(
@@ -3854,14 +3987,21 @@ def inbox_data(store, since=0):
             "ORDER BY published_at, batch_id"
         )
     ]
+    from expnote.research import methodology_views as mv
+
+    entry = _batch_entry if full else _slim_batch_entry
     batches, waiting = [], []
     for batch in published:
         row = ms.instruction_row(store, batch["batch_id"])
         if row is None:
             if ms.uninstructed(store, batch):
-                waiting.append(_batch_entry(store, batch["batch_id"]))
+                waiting.append(entry(store, batch["batch_id"], project))
         elif row["status"] == "open":
-            batches.append(_batch_entry(store, batch["batch_id"]))
+            batches.append(entry(store, batch["batch_id"], project))
+    asks = [
+        mv.ask_payload(row, replies, full=full)
+        for row, replies in mv.open_asks(store)
+    ]
     answers = []
     for row in store.conn.execute(
         "SELECT * FROM user_words WHERE words_id>? AND kind<>'migrated' "
@@ -3879,6 +4019,7 @@ def inbox_data(store, since=0):
         ]
         answers.append({**words_view(row), "acts": acts})
     return {
+        "asks": asks,
         "batches": batches,
         "uninstructed": waiting,
         "instructionsSince": ms.instructions_since(store),
@@ -3889,19 +4030,115 @@ def inbox_data(store, since=0):
     }
 
 
+def _inbox_text(data, project=None):
+    """The text form of `inbox`: the asks, the batches and the cursor, one
+    line each (the JSON form carries every field). `project` is named in the
+    reply command, as in every other printed command."""
+    flag = "" if not project else f" --project {project}"
+    lines = []
+    asks = data.get("asks") or []
+    if asks:
+        lines.append("asks:")
+        for item in asks:
+            where = item.get("section") or "?"
+            lines_at = item.get("lines")
+            span = f"lines {lines_at[0]}-{lines_at[1]}" if lines_at else "unplaced"
+            lines.append(
+                f"  {item['addr']} ({item['doc']} v{item['version']}, "
+                f"{where}, {span}): {_one_line(str(item['body']))}"
+            )
+            lines.append(
+                f"    reply: expnote methodology reply {item['addr']}{flag} "
+                "--body-file <file> --agent <model> --apply"
+            )
+    for key, title in (("batches", "batches"), ("uninstructed", "uninstructed")):
+        items = data.get(key) or []
+        if not items:
+            continue
+        lines.append(f"{title}:")
+        for item in items:
+            name = item.get("batch") or item.get("batchId")
+            asked = item.get("request")
+            what = (
+                ms.request_summary(asked)
+                if asked is not None
+                else item.get("action")
+                and (item["action"].get("label") if isinstance(item["action"], dict)
+                     else item["action"])
+            ) or "no instruction yet"
+            count = len(item.get("annotations") or [])
+            lines.append(
+                f"  {name} ({item.get('doc') or item.get('docId')} "
+                f"v{item.get('version') or item.get('versionSeq')}, {what}): "
+                f"{count} annotation(s)"
+            )
+            if asked and asked.get("note"):
+                lines.append(f"    note: {_one_line(asked['note'])}")
+            if item.get("instruction"):
+                lines.append(f"    instruction: {_one_line(item['instruction'])}")
+            for ann in item.get("annotations") or []:
+                body = ann.get("body") or ""
+                addr = ann.get("addr") or ann.get("id")
+                lines.append(f"    {addr}: {_one_line(str(body))}")
+            close = item.get("close") or " or ".join(
+                ms.delivery_commands(item, project)
+            )
+            if close:
+                lines.append(f"    close: {close}")
+            asks = item.get("asks")
+            if asks:
+                lines.append(
+                    f"    asks on this version: {asks['count']} ({asks['show']})"
+                )
+    lines.append(
+        f"answers: {len(data.get('answers') or [])}; "
+        f"cursor {data.get('cursor')} ({data.get('cursorKind')})"
+    )
+    review = data.get("review") or []
+    if review:
+        lines.append(f"review: {len(review)} item(s)")
+    return "\n".join(lines)
+
+
 @discuss_app.command("inbox")
 def inbox(
     since: int = typer.Option(
         0, "--since", help="Words id from the last inbox's cursor (default: all)."
     ),
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="Every field of each batch and ask (the shape before requests and "
+        "asks); the default is the slim one an agent reads.",
+    ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """What waits for you at the start of a turn (read only): open batch
-    instructions with their annotations, `uninstructed` batches (published
-    without an instruction: ask the user, then `batch instruct`), the user's
-    answers since --since, and the records under review."""
-    _read_cmd("inbox", as_json, project, lambda s, c: inbox_data(s, since))
+    """What waits for you at the start of a turn (read only): the user's open
+    asks (`asks`: questions asked while reading), open batch instructions with
+    their annotations and the command that closes them, `uninstructed` batches
+    (published without an instruction: ask the user, then `batch instruct`),
+    the user's answers since --since, and the records under review. `--full`
+    gives every field of each batch and ask, in the shape `inbox` printed
+    before asks and requests (the default text form stays slim)."""
+    read = {}
+
+    def action(store, context):
+        read["project"] = context.entry.id
+        return inbox_data(store, since, full=full, project=context.entry.id)
+
+    def render(data):
+        return _inbox_text(data, read.get("project"))
+
+    _read_cmd(
+        "inbox",
+        as_json,
+        project,
+        action,
+        # `--full` in text mode prints the whole record, as before the slim
+        # shape existed; only the default stays compact.
+        None if (as_json or full) else render,
+    )
 
 
 @batch_app.command("instruct")
@@ -3954,6 +4191,12 @@ def batch_deliver(
         help="ID: a Ruling, Decision, Question, Finding or Risk made or changed "
         "after the batch was published.",
     ),
+    ack: bool = typer.Option(
+        False,
+        "--ack",
+        help="Acknowledge a `read` batch: its annotations were read (needs "
+        "--note).",
+    ),
     note: str = typer.Option(
         "", "--note", help="One line: what was done (your text, stored as such)."
     ),
@@ -3963,12 +4206,17 @@ def batch_deliver(
     agent: AgentOption = None,
 ):
     """Deliver a free instruction (`any`) with records; the batch closes and
-    its annotations are settled. A document is delivered with `doc publish`
-    or `doc new` and --for-batch."""
+    its annotations are settled. A `read` batch is acknowledged with --ack.
+    A document is delivered with `doc publish` or `doc new` and --for-batch."""
 
     def action(store, context, by):
         return ms.deliver_batch(
-            store, batch, by=by, records=_many(records), note=note
+            store,
+            batch,
+            by=by,
+            records=_many(records),
+            note=note,
+            ack=ack,
         )
 
     _write_cmd("batch deliver", as_json, project, apply, agent, action)
@@ -4061,6 +4309,49 @@ def batch_actions_set(
         action,
         what="changes the options of the publish dialog",
     )
+
+
+# ---- replying to an annotation ------------------------------------------------------
+
+
+@discuss_app.command("reply")
+def reply(
+    address: str = typer.Argument(
+        ...,
+        help="The annotation: DOC-0042/ANN-1, topic:<topic_id>/ANN-3, or the "
+        "legacy ANN-0171.",
+    ),
+    body_file: str = typer.Option(
+        ...,
+        "--body-file",
+        help="A UTF-8 Markdown (and LaTeX) file; - reads standard input.",
+    ),
+    status: str | None = typer.Option(
+        None,
+        "--status",
+        help="answered or settled: also move the annotation (settling needs a "
+        "basis, the user's annotation itself).",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Reply to a published annotation with Markdown (and LaTeX); the reply is
+    append-only. `--status settled` also settles it (a `read` batch closes when
+    all its annotations are settled). Previews by default (exit 4)."""
+
+    def action(store, context, by):
+        body = discuss_cli._bytes(body_file)
+        return ms.reply_to_annotation(
+            store,
+            address,
+            body=discuss_cli._utf8(body, body_file),
+            by=by,
+            status=status,
+        )
+
+    _write_cmd("reply", as_json, project, apply, agent, action)
 
 
 # ---- loading an adopted project's records -------------------------------------------

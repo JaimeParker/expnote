@@ -236,7 +236,8 @@ METHODOLOGY_GUIDE = {
         "version for a batch instruction; [{batch, records, note}] "
         "delivers records (ids or @names) for a free instruction. "
         "Equivalent commands: `doc publish --for-batch`, `doc new "
-        "--for-batch`, `batch deliver`.",
+        "--for-batch`, `batch deliver`. An acknowledgement of a read "
+        "batch is its own command (`batch deliver BAT --ack --note`).",
         "briefCursorRoundGlossary": "brief: {model, body} stores the "
         "turn's brief (body at most 2000 characters) and ends the turn; "
         "cursor: <n> is the topic-activity cursor acked with the turn "
@@ -277,9 +278,16 @@ METHODOLOGY_GUIDE = {
     },
     "annotatedWorkflow": {
         "steps": [
-            "1. `expnote methodology inbox --json` -- what waits: open "
-            "batch instructions, uninstructed batches, the user's "
-            "answers since the cursor (cursorKind user-words).",
+            "1. `expnote methodology inbox --json` -- what waits, in the "
+            "slim shape: `asks` (the user's questions asked while "
+            "reading), open batch instructions (each with its `request` "
+            "or its `action`, any `instruction` the user wrote, its "
+            "annotations as {addr, section, lines, quote, body} and the "
+            "exact command that closes it -- `--agent M --apply` "
+            "included, so it runs as printed), "
+            "uninstructed batches, the user's answers since the cursor "
+            "(cursorKind user-words). `--full` gives every field of each "
+            "batch and ask.",
             "2. `expnote methodology doc show DOC --annotations --json` "
             "-- the one-command annotated document: numbered text, raw "
             "markdown, parsed anchors with resolved line bounds and "
@@ -290,13 +298,95 @@ METHODOLOGY_GUIDE = {
             "same; `doc versions` and `doc diff` mirror the root "
             "commands.",
             "3. Answer on the user's instructions: `doc publish DOC "
-            "--for-batch BAT --from <file> --apply` (or `doc new "
-            "--for-batch`), `batch deliver BAT --records ... --apply`, "
-            "or a `deliver:` entry in respond.",
+            "--for-batch BAT --from <file> --agent M --apply` (or `doc "
+            "new --for-batch`), `batch deliver BAT --records ... --agent "
+            "M --apply`, `batch deliver BAT --ack --note '...' --agent M "
+            "--apply` for a read batch (a request batch also closes on any "
+            "delivery), or a `deliver:` entry in respond ({batch, doc, "
+            "version, note}, {batch, records, note} or {batch, ack: "
+            "true, note}). A `request` batch takes any of the four, "
+            "`--note` included. An ask is answered with `methodology "
+            "reply <addr> --body-file F --agent M --apply` (an ask defaults "
+            "to answered).",
             "4. `expnote methodology read --json` (cursorKind "
             "topic-activity) carries the remaining per-topic items; "
             "ack only what you processed.",
         ],
+    },
+    "annotationCategories": {
+        "values": "Every annotation carries a category: read (the "
+        "default: read it), dispatch (its body is work for the agent), "
+        "revise (revise the document it is on), note (the user's own "
+        "note; nothing is asked). It is set when the user writes the "
+        "annotation and never changes after it is published "
+        "(ANNOTATION_CATEGORY_UNKNOWN for another name).",
+        "publishing": "The page publishes with a request: "
+        "POST .../batches/{id}/publish "
+        "{expectedVersion, request: {rewrite, research, note}, counts: "
+        "{send: n, notes: m}}. The `send` drafts (every category but "
+        "`note`) form ONE published batch instructed with the reserved "
+        "`request:send` action: `batch_view.request` carries {rewrite, "
+        "research, note} (category stays null) and any delivery closes "
+        "it (doc publish --for-batch, doc new --for-batch, batch deliver "
+        "--records, batch deliver --ack --note). The `note` drafts form "
+        "a batch closed at once as the user's own notes; with only "
+        "notes, only that batch is created, and a request that asks "
+        "(rewrite, research or a non-empty note) with no send draft is "
+        "refused (USAGE_BAD_OPTION, 422). The answer is {batches: "
+        "[...], settled: [...]}, and the click is the user's words "
+        "(kind='page'). Counts that differ from the drafts on the "
+        "server are refused (BATCH_DRAFTS_CHANGED, exit 5). The older "
+        "{action, shownActions} and {byCategory: true, counts: "
+        "{category: n}} payloads still publish batches the way they did.",
+        "asking": "read -> `batch deliver BAT --ack --note '...'` (or a "
+        "`reply --status settled` on every annotation: the batch closes "
+        "when all its annotations are settled); dispatch -> a version, a "
+        "new document or records; revise -> a new version of the batch's "
+        "document; note -> nothing, it closed at publishing. A request "
+        "batch asks what its boxes said and accepts any delivery kind.",
+        "reply": "`methodology reply DOC-0042/ANN-1 --body-file F "
+        "[--status answered|settled] --agent M --apply` answers one "
+        "published annotation with Markdown (and LaTeX); the reply is "
+        "append-only and the page renders it (bodyHtml). Settling is the "
+        "agent's act on a user-origin annotation (its basis); an "
+        "agent-written annotation is answered, not settled "
+        "(SETTLE_NEEDS_USER_BASIS). Previews by default (exit 4).",
+    },
+    "asks": {
+        "what": "An ask is a question the user asks while reading: the page "
+        "posts to the document's `asks` endpoint with {expectedSha256, "
+        "anchor, body} (optionally `versionSeq`, the stored version asked "
+        "on, which pins the ask when the same text is stored twice; a "
+        "number that is not that text's version is CONFLICT) and the "
+        "annotation is published at once (ask: true, "
+        "kind comment, "
+        "status open, no batch, author_type user) on any version the page "
+        "can annotate, an older one included. Nothing waits for a draft "
+        "batch to be published, and `anchor.source` carries its lines.",
+        "payload": "Every annotation payload carries `ask` (true for a "
+        "question asked while reading), and a reply to one defaults to "
+        "answered.",
+        "inbox": "`methodology inbox` lists the open ones under `asks`, "
+        "each {addr, doc, version, section, lines, quote, body, replies} "
+        "with replies as [{by: user|agent, at, body}]. An ask is listed "
+        "while it awaits the agent: your reply takes it out until the user "
+        "replies again, and the user settles or reopens it on the page. "
+        "`--full` adds the stored row (id, status, category, anchor, raw "
+        "replies).",
+        "docShow": "`doc show DOC --annotations` lists them apart under "
+        "`asks`: every non-archived ask on the shown version, whatever its "
+        "status, and another version's only with `--all-versions`; an ask "
+        "is excluded from `annotations`, `carriedOpen` and every batch's "
+        "annotation list. A request to rewrite carries `asks: {count, "
+        "show}` in the inbox when the user asked on that version, the "
+        "count being exactly the asks `show` lists: the asks are not part "
+        "of the batch, but the passages they quote are the unclear ones, "
+        "so read them before rewriting.",
+        "reply": "Answer with `methodology reply <addr> --body-file F "
+        "[--status answered|settled] --agent M --apply`; an ask defaults to "
+        "answered. `expnote todo list` and `expnote next --owner agent` "
+        "list every open ask (kind methodology-ask) with that reply "
+        "command.",
     },
     "annotationAddresses": {
         "address": "The canonical user/agent-facing name of an annotation "
@@ -462,6 +552,16 @@ def render_methodology_guide() -> str:
     lines.append("")
     lines.append("Annotated document workflow:")
     lines += [f"- {step}" for step in guide["annotatedWorkflow"]["steps"]]
+    lines.append("")
+    lines.append("Annotation categories:")
+    categories = guide["annotationCategories"]
+    for key in ("values", "publishing", "asking", "reply"):
+        lines.append(f"- {key}: {categories[key]}")
+    lines.append("")
+    lines.append("Asks (a question asked while reading):")
+    asks = guide["asks"]
+    for key in ("what", "payload", "inbox", "docShow", "reply"):
+        lines.append(f"- {key}: {asks[key]}")
     lines.append("")
     lines.append("Annotation addresses:")
     addresses = guide["annotationAddresses"]

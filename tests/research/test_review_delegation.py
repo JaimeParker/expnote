@@ -19,7 +19,11 @@ from test_discussion_v3 import (
 from test_discussions import command, respond_fixture
 from writekit import invoke
 
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 
 WORDS = "you may confirm the wording yourself from now on"
 
@@ -408,7 +412,7 @@ def test_v11_store_keeps_its_queue(tmp_path):
         conn.row_factory = sqlite3.Row
         flags = [dict(r) for r in conn.execute("SELECT * FROM review_flags")]
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         rows = store.rows("review_flags")
         assert [{k: r[k] for k in flags[0]} for r in rows] == flags
         assert all(r["delegated_at"] is None for r in rows)

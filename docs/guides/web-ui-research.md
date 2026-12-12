@@ -171,25 +171,79 @@ The version selector lists every stored version; the diff view compares two of
 them. Annotations stay on the version they were written on — they are history,
 not carried forward.
 
-**Publishing annotations opens a dialog.** The page collects your drafts, then
-"publish N annotations" asks what the agent should do with them; the options come
-from `methodology batch-actions` (the four initial ones):
+**Publishing annotations opens a dialog.** The page collects your drafts; "publish
+N annotations" then shows two checkboxes — **rewrite** (the agent gives this
+document a new version) and **research** (the agent writes a new document in the
+topic) — and a **note** for the agent, and sends
+`{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`:
 
-| Option | What it asks for |
-| --- | --- |
-| `rewrite` | a new version of this document |
-| `research` | a new document of the topic |
-| `free` | your own one-sentence instruction, delivered as a version, a document or records |
-| `record-only` | nothing waits: the batch is kept as your notes |
+- every draft whose category is not `note` (the **send** drafts) becomes **one**
+  published batch, instructed with the request. That batch accepts any delivery,
+  so the agent closes it with `doc publish --for-batch` (rewrite), `doc new
+  --for-batch` (research), `batch deliver --records`, or `batch deliver --ack`
+  — ticking neither box means "just read these";
+- the `note` drafts become a separate batch, kept as **your notes** and closed at
+  once;
+- with only notes, only the notes batch is created, and the dialog's request
+  controls are hidden: asking the agent to rewrite or research, or leaving a
+  note, with nothing to send is refused (`USAGE_BAD_OPTION`, `422`) since there
+  is nothing for the agent to act on.
 
-One option must be picked; `free` also needs the sentence typed into the dialog.
-Cancel or Escape closes the dialog without publishing. Afterwards the batch shows
-`已交给 agent：rewrite`, then `已交付：DOC-0004 v2` with a link to the version,
-or `你的笔记` for `record-only`. A batch published before the dialog existed is
-shown as history.
+Each annotation's **category** says what that one annotation asks of the agent
+(it is set on the draft and never changes after publishing):
 
-The option set itself is data (`methodology batch-actions set`, on the user's
-words): an option can be renamed, disabled, or made to require text.
+| Category | What it asks for | Wrapped in |
+| --- | --- | --- |
+| `read` (default) | read it; the agent acknowledges with `batch deliver --ack` | the send batch |
+| `dispatch` | do the work the annotation's body describes | the send batch |
+| `revise` | a new version of this document | the send batch |
+| `note` | nothing: it is kept as your notes and closes at once | a batch of its own |
+
+The publish request, like a category, is a reserved internal key (`request:send`),
+fixed in code and never listed in the publish dialog: renaming, disabling or
+making a dialog option require text changes only batches published with that
+option, never what a request or a category authorizes. An option keyed `read` or
+`dispatch` that a store already had keeps working for its own batches, and the
+older payloads (`{action, shownActions}`, `{byCategory: true, counts}`) still
+publish the way they did.
+
+Each draft carries its category (`POST …/drafts` with `category`, and
+`PATCH …/annotations/{id}` with `{category, expectedVersion}` while it is still a
+draft; it never changes after publishing). Counts that no longer match the drafts
+are refused (`BATCH_DRAFTS_CHANGED`, `409`) and you reload the page and publish
+again. A change that leaves the counts alone (a body edit) is a version conflict
+instead. The publish response is `{batches: [...], settled: [...]}`, and the
+batch the request made carries it (`request: {rewrite, research, note}`;
+`category` stays `null`). The click is recorded as your words:
+`Publish 3 annotations: rewrite + research; note: …`.
+
+Cancel or Escape closes the dialog without publishing. Afterwards each batch
+shows `已交给 agent：read` or `已交给 agent：rewrite + research`, then
+`已交付：DOC-0004 v2` with a link to the version, or `你的笔记` for the notes batch
+(and once a `read` batch is acknowledged). A batch published before the dialog
+existed is shown as history.
+
+**Ask now.** Select text and ask a question without publishing anything: the page
+posts `…/docs/{id}/asks` with `{expectedSha256, anchor, body}` (and `versionSeq`
+when the page knows the version, which keeps the ask on the version it was asked
+on even when the same text is stored twice) and stores the
+annotation **published at once** with `ask: true` — no draft, no batch, status
+`open`. The agent sees it on its next `methodology inbox` under `asks`, answers it
+with `methodology reply` (which marks it answered and takes it off that list),
+and your own reply in the thread puts it back; settling it closes it. It is
+allowed on any version the page lets you annotate, an older one included, and it
+is never part of a batch: `doc show --annotations` lists the asks on the shown
+version apart under `asks` -- every one, answered or not -- and `methodology
+inbox` lists only the ones still waiting for the agent.
+
+The agent answers an annotation in the reply box (Markdown and LaTeX are
+rendered), from the CLI with `methodology reply DOC-0042/ANN-1 --body-file F`,
+or settles it with `--status settled` — a `read` batch closes when all its
+annotations are settled (or dismissed). The option set the categories map to is
+fixed in code; the dialog's options are data (`methodology batch-actions set`,
+on the user's words) for the legacy publish path, where an option can be
+renamed, disabled, or made to require text. A batch published before categories
+existed has `category: null`, so the page shows the option's saved label.
 
 ## Round close and the export bundle
 

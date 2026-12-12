@@ -102,13 +102,18 @@ expnote methodology respond /tmp/round.yaml --apply --json
 expnote methodology turn check --json     # 页面已是最新时退出 0
 ```
 
-1. **`inbox`**（只读）列出开放中的批次指示及其用户原话和批注、没有指示的批次、
-   游标之后用户的回答，以及待重看的记录。
+1. **`inbox`**（只读）是精简形状：`asks`（用户阅读时提的问题）、每个开放批次
+   在要求什么（`request` 或 `action`）、它的批注 `{addr, section, lines, quote,
+   body}`，以及那条带 `--project`、`--agent` 和 `--apply` 的 `close` 命令；还有
+   没有指示的批次、游标之后用户的回答，以及待重看的记录。`--full` 给出每个批次和
+   问题的全部字段。
 2. **按要求交付。** 批次文档的新版本用 `doc publish DOC --from FILE --for-batch BAT`，
    该 topic 的新文档用 `doc new … --for-batch BAT`，`free` 指示要求记录时用
-   `batch deliver BAT --records DSN-0012 --note "…"`。交错了种类是
-   `BATCH_DELIVERY_MISMATCH`；没有指示的批次是 `BATCH_UNINSTRUCTED`。
-   `record-only` 永远不等你。
+   `batch deliver BAT --records DSN-0012 --note "…"`，只要求阅读的批次用
+   `batch deliver BAT --ack --note "…"`（发布 request 也可被其中任意一种关闭）。
+   交错了种类是 `BATCH_DELIVERY_MISMATCH`；没有指示的批次是
+   `BATCH_UNINSTRUCTED`。`record-only` 永远不等你。问题（ask）用
+   `methodology reply <addr> --body-file F --agent M --apply` 回答。
 3. **`respond`** 在一个事务里应用一个 YAML 文件，先在副本上整体校验：一项不合格
    就什么都不写。
 4. **`turn check`** 报告页面还缺什么，交回之前先修好。
@@ -136,6 +141,7 @@ answers:
   - {decision: DSN-0001, option: clip, quote: "Use the clipped surrogate for the first comparison."}
 deliver:
   - {batch: BAT-0007, doc: DOC-0004, version: 2, note: "rewrote section 2"}
+  - {batch: BAT-0008, ack: true, note: "read both comments"}
 brief:
   model: model-name
   body: |

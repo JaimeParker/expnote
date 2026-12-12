@@ -109,15 +109,21 @@ expnote methodology respond /tmp/round.yaml --apply --json
 expnote methodology turn check --json     # exit 0 when the page is current
 ```
 
-1. **`inbox`** (read only) lists open batch instructions with the user's words and
-   annotations, uninstructed batches, the user's answers since your cursor, and
-   records under review.
+1. **`inbox`** (read only) is the slim shape: `asks` (the user's questions asked
+   while reading), each open batch with what it asks (`request` or `action`), its
+   annotations as `{addr, section, lines, quote, body}`, and the exact `close`
+   command with `--project`, `--agent` and `--apply`, uninstructed batches, the
+   user's answers since your cursor, and records under review. `--full` gives
+   every field of each batch and ask.
 2. **Deliver what was asked.** `doc publish DOC --from FILE --for-batch BAT` for a
    new version of the batch's document, `doc new … --for-batch BAT` for a new
    document of its topic, `batch deliver BAT --records DSN-0012 --note "…"` for
-   `free` instructions that ask for records. A delivery of the wrong kind is
-   `BATCH_DELIVERY_MISMATCH`; a batch with no instruction is `BATCH_UNINSTRUCTED`.
-   `record-only` never waits for you.
+   `free` instructions that ask for records, `batch deliver BAT --ack --note "…"`
+   for a batch that asks you to read it (a publish request also closes on any of
+   these). A delivery of the wrong kind is `BATCH_DELIVERY_MISMATCH`; a batch
+   with no instruction is `BATCH_UNINSTRUCTED`. `record-only` never waits for
+   you. An ask is answered with `methodology reply <addr> --body-file F --agent
+   M --apply`.
 3. **`respond`** applies one YAML file in one transaction, validated whole on a
    copy first: one bad item means nothing is written.
 4. **`turn check`** reports what the page still lacks; fix it before handing back.
@@ -145,6 +151,7 @@ answers:
   - {decision: DSN-0001, option: clip, quote: "Use the clipped surrogate for the first comparison."}
 deliver:
   - {batch: BAT-0007, doc: DOC-0004, version: 2, note: "rewrote section 2"}
+  - {batch: BAT-0008, ack: true, note: "read both comments"}
 brief:
   model: model-name
   body: |

@@ -189,6 +189,7 @@ def test_only_the_listed_endpoints_can_write(world):
     prefix = "/api/research/projects/{project_id}"
     assert writable == {
         ("POST", f"{prefix}/discussions/docs/{{ident}}/drafts"),
+        ("POST", f"{prefix}/discussions/docs/{{ident}}/asks"),
         ("PATCH", f"{prefix}/discussions/annotations/{{ident}}"),
         ("DELETE", f"{prefix}/discussions/annotations/{{ident}}"),
         ("POST", f"{prefix}/discussions/batches/{{ident}}/publish"),

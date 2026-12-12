@@ -100,6 +100,28 @@ def test_display_blocks_on_own_lines_and_inline(view):
     assert display(r"\text{x}") in html and "<li>" in html
 
 
+def test_display_math_allows_single_dollars_inside_text(view):
+    # DOC-0044 line 78 verbatim: `$n$` nested in \text{...} inside $$...$$.
+    # Only `$$` closes a display block, so a lone `$` must not end it early.
+    tex = (
+        r"\bar Q(s,\tilde a)=\frac1\eta\log\mu_\sigma(\tilde a\mid s)+c(s),"
+        r"\qquad \mu_\sigma(\tilde a\mid s)=\frac1n\sum_{i=1}^n"
+        r"\mathcal N(\tilde a;a_i,\sigma^2I)\ \text{（$n$ 个数据动作时）}."
+    )
+    html = render_markdown(f"前文\n\n$${tex}$$\n\n后文", view)
+    assert display(tex) in html
+    assert html.count('class="math"') == 1
+    assert "$$" not in html
+
+
+def test_single_dollar_in_display_does_not_merge_neighbours(view):
+    html = render_markdown(r"$$a$$ mid $b$ end $$c\ \text{（$n$ 个）}$$", view)
+    assert display("a") in html
+    assert inline("b") in html
+    assert display(r"c\ \text{（$n$ 个）}") in html
+    assert html.count('class="math"') == 3
+
+
 def test_escaped_pipe_in_a_table_row_is_a_pipe(view):
     html = render_markdown("| h | k |\n|---|---|\n| $\\|\\rho\\|$ | $a$ |\n", view)
     assert inline(r"|\rho|") in html and inline("a") in html

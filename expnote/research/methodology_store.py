@@ -115,6 +115,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from expnote.db import now_iso
+from expnote.research.annotation_store import (
+    CATEGORY_ACTIONS,
+    DEFAULT_ANNOTATION_CATEGORY,
+    REQUEST_ACTION,
+    RESERVED_ACTION_ROWS,
+)
 from expnote.research.errors import ResearchError
 from expnote.research.glossary import term_key
 from expnote.research.methodology_names import AGREEMENT_PREFIX, BY_KIND
@@ -4014,19 +4020,39 @@ def close_round(store, topic, *, by, note=""):
 # `meta.batch_instructions_since` is uninstructed until the user's words give
 # it one (`instruct_batch`); one published before is history.
 
-# What each `delivers` value accepts: a version, a document, records.
+# What each `delivers` value accepts: a version, a document, records, an
+# acknowledgement (a `read` batch closes when the agent says it read it).
 DELIVERIES = {
     "version": ("version",),
     "document": ("document",),
     "any": ("version", "document", "records"),
     "none": (),
+    "ack": ("ack",),
 }
 DELIVERED_KINDS = ("ruling", "decision", "question", "finding", "risk")
+# A publish request (rewrite / research / note) accepts every delivery kind.
+REQUEST_DELIVERIES = ("version", "document", "records", "ack")
 ACTION_KEY = re.compile(r"[a-z][a-z0-9-]*")
 _DELIVERY_COMMANDS = {
     "version": "doc publish <DOC> --from <file> --for-batch {batch}",
     "document": "doc new ... --for-batch {batch}",
     "records": "batch deliver {batch} --records <ID>... --note <line>",
+    "ack": "batch deliver {batch} --ack --note <line>",
+}
+# Publishing by category has fixed delivery rules, in `annotation_store`'s
+# `CATEGORY_ACTIONS`/`CATEGORY_DELIVERIES`: its instructions use reserved
+# internal keys (`category:read` …), outside ACTION_KEY's alphabet, so the
+# user's editable `batch_actions` rows can never take them. Renaming,
+# disabling or changing what `read`, `dispatch`, `rewrite` or `record-only`
+# deliver changes only the batches instructed with those rows (the legacy
+# dialog path); what a category authorizes never changes.
+_CATEGORY_BY_ACTION = {key: name for name, key in CATEGORY_ACTIONS.items()}
+# What the page showed and the words keep, one line per category.
+CATEGORY_SUMMARY = {
+    "read": "Publish {count} annotation(s) for the agent to read",
+    "dispatch": "Publish {count} annotation(s) as work for the agent",
+    "revise": "Publish {count} annotation(s) to revise the document",
+    "note": "Publish {count} annotation(s) as the user's own notes",
 }
 
 
@@ -4036,28 +4062,49 @@ def _batch_error(code, message, remediation=None, exit_code=5):
 
 def batch_actions(store, *, include_disabled=False):
     """The options of the publish dialog, in dialog order (enabled ones only
-    unless `include_disabled`)."""
-    where = "" if include_disabled else " WHERE enabled=1"
+    unless `include_disabled`). The reserved actions (the annotation
+    categories, the publish request) are never options: the page publishes
+    them itself."""
+    reserved = ",".join("?" for _ in RESERVED_ACTION_ROWS)
+    where = f" WHERE action_key NOT IN ({reserved})"
+    params = [*RESERVED_ACTION_ROWS]
+    if not include_disabled:
+        where += " AND enabled=1"
     return [
         dict(r)
         for r in store.conn.execute(
-            f"SELECT * FROM batch_actions{where} ORDER BY ordinal, action_key"
+            f"SELECT * FROM batch_actions{where} ORDER BY ordinal, action_key",
+            params,
         )
     ]
 
 
-def _action(store, key, *, enabled=True):
+def _action(store, key, *, enabled=True, editable=False):
+    """The action row for `key`. `editable` is for the legacy dialog's entry
+    points (`batch instruct`, the `{action, shownActions}` publish and
+    `batch-actions set`): they take only the user's own options, so a reserved
+    key (`category:*`, `request:send`) is unknown to them (the page publishes
+    its categories and requests itself)."""
+    internal = None if editable else RESERVED_ACTION_ROWS.get(key)
+    if internal is not None:
+        return dict(internal)
+    if editable and key in RESERVED_ACTION_ROWS:
+        _unknown_action(store, key)
     row = store.conn.execute(
         "SELECT * FROM batch_actions WHERE action_key=?", (key,)
     ).fetchone()
     if row is None or (enabled and not row["enabled"]):
-        keys = [r["action_key"] for r in batch_actions(store)]
-        raise _usage(
-            f"{key!r} is not an option of the publish dialog",
-            f"the options are {', '.join(keys)}",
-            code="BATCH_ACTION_UNKNOWN",
-        )
+        _unknown_action(store, key)
     return dict(row)
+
+
+def _unknown_action(store, key):
+    keys = [r["action_key"] for r in batch_actions(store)]
+    raise _usage(
+        f"{key!r} is not an option of the publish dialog",
+        f"the options are {', '.join(keys)}",
+        code="BATCH_ACTION_UNKNOWN",
+    )
 
 
 def _batch(store, batch_id):
@@ -4120,6 +4167,29 @@ def batch_annotations(store, batch_id):
             "SELECT * FROM annotations WHERE batch_id=? ORDER BY number", (batch_id,)
         )
     ]
+
+
+def annotation_category(row):
+    """A row's category; a row written before categories reads `read`."""
+    return row.get("category") or DEFAULT_ANNOTATION_CATEGORY
+
+
+def category_counts(rows):
+    """{category: how many of these annotations carry it}, without zeros."""
+    counts = {}
+    for row in rows:
+        name = annotation_category(row)
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _batch_category(action):
+    """The category a category-published batch asks about, read from its
+    reserved action key; None for a batch without an instruction or one
+    instructed with a user option (the page shows that option's saved label)."""
+    if action is None:
+        return None
+    return _CATEGORY_BY_ACTION.get(action["action_key"])
 
 
 def _archived(store, ann_id):
@@ -4227,6 +4297,7 @@ def batch_view(store, batch_id):
         "topic": topic,
         "publishedAt": batch["published_at"],
         "state": state,
+        "category": _batch_category(action),
         "action": None
         if action is None
         else {
@@ -4247,19 +4318,43 @@ def batch_view(store, batch_id):
         "deliveryNote": None if row is None else row["delivery_note"],
         "closedBy": None if row is None else row["closed_by"],
         "closedAt": None if row is None else row["closed_at"],
+        # The publish dialog's request ({"rewrite", "research", "note"}),
+        # null for every batch instructed with an option or a category.
+        "request": None if row is None else _request_of(row),
         "annotations": [a["id"] for a in batch_annotations(store, batch_id)],
     }
 
 
-def _instruct(store, batch, action, text, words_id, actor):
+def _request_of(row):
+    """A `batch_instructions` row's stored request, or None."""
+    raw = row.get("request_json") if hasattr(row, "get") else None
+    if not raw:
+        return None
+    try:
+        found = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _instruct(store, batch, action, text, words_id, actor, request=None):
     """Write the batch's instruction; an option that delivers nothing closes
-    it at once and settles the batch's annotations as the user's notes."""
+    it at once and settles the batch's annotations as the user's notes. A
+    `request` (the publish dialog's rewrite/research/note) is stored beside
+    the instruction that carries it."""
     batch_id = batch["batch_id"]
     at = now_iso()
     store.conn.execute(
         "INSERT INTO batch_instructions(batch_id, action_key, instruction, words_id, "
-        "created_at) VALUES(?,?,?,?,?)",
-        (batch_id, action["action_key"], text, words_id, at),
+        "request_json, created_at) VALUES(?,?,?,?,?,?)",
+        (
+            batch_id,
+            action["action_key"],
+            text,
+            words_id,
+            None if request is None else _json(request),
+            at,
+        ),
     )
     _event(
         store,
@@ -4336,7 +4431,7 @@ def publish_batch(store, batch_id, *, expected_version, action, instruction=None
         _refuse_overview_batch(store, batch, "publishing a batch")
         if batch["status"] != "draft":
             raise _conflict(f"{batch_id} is already published")
-        row = _action(store, action)
+        row = _action(store, action, editable=True)
         options = batch_actions(store)
         if [(o["key"], o["label"], o["needsText"]) for o in shown] != [
             (o["action_key"], o["label"], bool(o["needs_text"])) for o in options
@@ -4366,6 +4461,324 @@ def publish_batch(store, batch_id, *, expected_version, action, instruction=None
         store.publish_batch(batch_id, expected_version=expected_version)
         settled = _instruct(store, _batch(store, batch_id), row, text, words_id, "web")
         return {"batch": batch_view(store, batch_id), "settled": settled}
+
+
+def _next_batch_id(store):
+    """The next free BAT- number (batches are never deleted by a command, but
+    a store can be edited by hand)."""
+    highest = 0
+    for (batch_id,) in store.conn.execute("SELECT batch_id FROM review_batches"):
+        suffix = str(batch_id).removeprefix("BAT-")
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"BAT-{highest + 1:04d}"
+
+
+def _split_batch(store, batch, ann_ids):
+    """A new draft batch on the same version for `ann_ids`, which move into
+    it; the caller publishes it. `batch` is the row the annotations leave."""
+    at = now_iso()
+    row = dict(
+        batch_id=_next_batch_id(store),
+        doc_id=batch["doc_id"],
+        version_seq=batch["version_seq"],
+        version_sha256=batch["version_sha256"],
+        status="draft",
+        author_id=batch["author_id"],
+        summary_note=batch["summary_note"],
+        created_at=at,
+        published_at=None,
+        version=1,
+    )
+    store.insert("review_batches", row)
+    marks = ",".join("?" for _ in ann_ids)
+    store.conn.execute(
+        f"UPDATE annotations SET batch_id=? WHERE id IN ({marks})",
+        (row["batch_id"], *ann_ids),
+    )
+    _event(store, row["batch_id"], "create", "web", after=row)
+    return row
+
+
+def publish_by_category(store, batch_id, *, expected_version, counts):
+    """The page publishes a draft batch by category: `counts` is what the page
+    shows, {category: how many of the batch's drafts it has}, and it must
+    equal the batch's own counts (`BATCH_DRAFTS_CHANGED`, exit 5, when a draft
+    was added, deleted or recategorised since the page was loaded).
+
+    The drafts are split into one published batch per category present, each
+    instructed with the option of `CATEGORY_ACTIONS` and no written text (the
+    annotations themselves are what is asked), so `revise` asks for a new
+    version, `dispatch` for work in the agent's hands, `note` closes at once as
+    the user's own notes, and `read` stays open until the agent acknowledges
+    it. The click is stored as the user's words (`kind='page'`), one per
+    batch, with the page's own summary of what it asked. Returns
+    {batches: [batch_view...], settled: [ids]}."""
+    from expnote.research.annotation_store import ANNOTATION_CATEGORIES
+
+    if not isinstance(counts, dict):
+        raise _usage(
+            "publishing by category needs counts: {category: how many}",
+            "send counts: {\"read\": 2, \"revise\": 1} from the page",
+            code="BATCH_COUNTS_REQUIRED",
+        )
+    for name, value in counts.items():
+        if name not in ANNOTATION_CATEGORIES:
+            from expnote.research.annotation_store import check_annotation_category
+
+            check_annotation_category(name)  # raises ANNOTATION_CATEGORY_UNKNOWN
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise _usage(
+                f"counts[{name!r}] is how many of the batch's drafts it has"
+            )
+    with write(store):
+        batch = _batch(store, batch_id)
+        _refuse_overview_batch(store, batch, "publishing a batch")
+        if batch["status"] != "draft":
+            raise _conflict(f"{batch_id} is already published")
+        rows = batch_annotations(store, batch_id)
+        actual = category_counts(rows)
+        shown = {name: int(n) for name, n in counts.items() if n}
+        # Counts first: a draft added, deleted or recategorised after the page
+        # loaded changes the version too, but BATCH_DRAFTS_CHANGED is what the
+        # page understands (an edit that leaves the counts unchanged is a
+        # version CONFLICT below).
+        if not rows:
+            raise _batch_error(
+                "BATCH_DRAFTS_CHANGED",
+                f"{batch_id} holds no drafts to publish by category",
+                "write the user's annotations on the page and publish again",
+            )
+        if shown != actual:
+            raise _batch_error(
+                "BATCH_DRAFTS_CHANGED",
+                f"the page shows {_counts_text(shown)}; {batch_id} holds "
+                f"{_counts_text(actual)}",
+                "reload the page and publish again",
+            )
+        store._check(batch, expected_version)
+        topic = store.conn.execute(
+            "SELECT topic_id FROM discussion_docs WHERE doc_id=?", (batch["doc_id"],)
+        ).fetchone()[0]
+        card = ", ".join(
+            f"{count} {name}" for name, count in sorted(actual.items())
+        )
+        # Every category's drafts move to their own batch first (the first
+        # category present keeps this one), so no published annotation is
+        # republished when its own batch is published.
+        order = [name for name in ANNOTATION_CATEGORIES if name in actual]
+        targets = {}
+        for category in order:
+            if category == order[0]:
+                targets[category] = batch
+                continue
+            ids = [r["id"] for r in rows if annotation_category(r) == category]
+            targets[category] = _split_batch(store, batch, ids)
+        settled = []
+        for category in order:
+            key = CATEGORY_ACTIONS[category]
+            action = _action(store, key, enabled=False)
+            summary = CATEGORY_SUMMARY[category].format(count=actual[category])
+            target = targets[category]
+            words = page_words(
+                [key],
+                shown=[{"label": key, "description": summary}],
+                description=f"Publish {card} (by category)",
+                topic=topic,
+            )
+            words_id = record_words(store, words)
+            store.publish_batch(target["batch_id"], expected_version=target["version"])
+            settled += _instruct(
+                store, _batch(store, target["batch_id"]), action, "", words_id, "web"
+            )
+        return {
+            "batches": [batch_view(store, targets[c]["batch_id"]) for c in order],
+            "settled": settled,
+        }
+
+
+def _counts_text(counts):
+    return ", ".join(f"{n} {name}" for name, n in sorted(counts.items())) or "none"
+
+
+def _plural(count, word):
+    return f"{count} {word}" + ("" if count == 1 else "s")
+
+
+REQUEST_KEYS = ("rewrite", "research", "note")
+
+
+def check_request(value):
+    """The publish dialog's request: {rewrite: bool, research: bool, note: str}.
+    A missing flag is false and a missing note is empty, so a page that sends
+    only what it changed still publishes what the user chose."""
+    if not isinstance(value, dict):
+        raise _usage(
+            "a publish request is {rewrite, research, note}",
+            'send request: {"rewrite": true, "research": false, "note": ""}',
+            code="BATCH_REQUEST_REQUIRED",
+        )
+    unknown = sorted(set(value) - set(REQUEST_KEYS))
+    if unknown:
+        raise _usage(
+            f"a publish request has rewrite, research and note, not {unknown[0]!r}"
+        )
+    checked = {}
+    for key in ("rewrite", "research"):
+        flag = value.get(key, False)
+        if not isinstance(flag, bool):
+            raise _usage(f"request[{key!r}] is true or false")
+        checked[key] = flag
+    note = value.get("note", "")
+    if note is None:
+        note = ""
+    if not isinstance(note, str):
+        raise _usage("request['note'] is the user's note, as text")
+    checked["note"] = note.strip()
+    return checked
+
+
+def request_summary(request):
+    """What a request asks, in a few words: `rewrite + research`, or `read
+    only` when neither box was ticked."""
+    asked = [name for name in ("rewrite", "research") if request.get(name)]
+    return " + ".join(asked) or "read only"
+
+
+def publish_request(store, batch_id, *, expected_version, request, counts):
+    """The page publishes a draft batch with the publish request: `counts` is
+    what the page shows, {send, notes} -- `send` being the drafts whose
+    category is not `note` -- and it must equal the batch's own counts
+    (`BATCH_DRAFTS_CHANGED`, exit 5, when a draft was added, deleted or
+    recategorised since the page was loaded).
+
+    The `send` drafts form ONE published batch, instructed with the reserved
+    `request:send` action and the request itself
+    (`batch_instructions.request_json`),
+    so any delivery closes it: a new version (`rewrite`), a new document
+    (`research`), records, or an acknowledgement. The `note` drafts, if any,
+    form a batch of their own, closed at once as the user's own notes. Each
+    click is stored as the user's words (`kind='page'`) with the page's own
+    summary of what it asked. Returns {batches: [batch_view...], settled: [ids]}.
+    """
+    request = check_request(request)
+    if not isinstance(counts, dict):
+        raise _usage(
+            "publishing with a request needs counts: {send, notes}",
+            'send counts: {"send": 3, "notes": 1} from the page',
+            code="BATCH_COUNTS_REQUIRED",
+        )
+    shown = {}
+    for name in ("send", "notes"):
+        value = counts.get(name, 0)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise _usage(f"counts[{name!r}] is how many of the batch's drafts it has")
+        shown[name] = value
+    unknown = sorted(set(counts) - {"send", "notes"})
+    if unknown:
+        raise _usage(f"counts counts send and notes, not {unknown[0]!r}")
+    with write(store):
+        batch = _batch(store, batch_id)
+        _refuse_overview_batch(store, batch, "publishing a batch")
+        if batch["status"] != "draft":
+            raise _conflict(f"{batch_id} is already published")
+        rows = batch_annotations(store, batch_id)
+        note_ids = [r["id"] for r in rows if annotation_category(r) == "note"]
+        actual = {"send": len(rows) - len(note_ids), "notes": len(note_ids)}
+        # Counts first: a draft added, deleted or recategorised after the page
+        # loaded changes the version too, but BATCH_DRAFTS_CHANGED is what the
+        # page understands.
+        if not rows:
+            raise _batch_error(
+                "BATCH_DRAFTS_CHANGED",
+                f"{batch_id} holds no drafts to publish",
+                "write the user's annotations on the page and publish again",
+            )
+        if shown != actual:
+            raise _batch_error(
+                "BATCH_DRAFTS_CHANGED",
+                f"the page shows {_counts_text(shown)}; {batch_id} holds "
+                f"{_counts_text(actual)}",
+                "reload the page and publish again",
+            )
+        # A request asks the agent to do something with the annotations it
+        # sends; with only notes there is nobody to ask.
+        if not actual["send"] and (
+            request["rewrite"] or request["research"] or request["note"]
+        ):
+            raise _usage(
+                "nothing is sent to the agent; the request needs at least one "
+                "annotation to send",
+                "untick rewrite and research and clear the note, or publish "
+                "an annotation whose category is not note",
+            )
+        store._check(batch, expected_version)
+        topic = store.conn.execute(
+            "SELECT topic_id FROM discussion_docs WHERE doc_id=?", (batch["doc_id"],)
+        ).fetchone()[0]
+        # The notes move to a batch of their own first (the send drafts keep
+        # this row) so neither set is republished.
+        notes_target = None
+        if note_ids:
+            notes_target = (
+                batch if not actual["send"] else _split_batch(store, batch, note_ids)
+            )
+        settled = []
+        asked = []
+        if actual["send"]:
+            summary = request_summary(request)
+            description = (
+                f"Publish {_plural(actual['send'], 'annotation')}: {summary}"
+            )
+            if request["note"]:
+                description += f"; note: {request['note']}"
+            words = page_words(
+                [REQUEST_ACTION],
+                shown=[{"label": REQUEST_ACTION, "description": summary}],
+                description=description,
+                topic=topic,
+            )
+            words_id = record_words(store, words)
+            store.publish_batch(batch_id, expected_version=batch["version"])
+            settled += _instruct(
+                store,
+                _batch(store, batch_id),
+                _action(store, REQUEST_ACTION, enabled=False),
+                "",
+                words_id,
+                "web",
+                request=request,
+            )
+            asked.append(batch_id)
+        if notes_target is not None:
+            key = CATEGORY_ACTIONS["note"]
+            summary = CATEGORY_SUMMARY["note"].format(count=actual["notes"])
+            words = page_words(
+                [key],
+                shown=[{"label": key, "description": summary}],
+                description=(
+                    f"Publish {_plural(actual['notes'], 'annotation')}: "
+                    "the user's notes"
+                ),
+                topic=topic,
+            )
+            words_id = record_words(store, words)
+            store.publish_batch(
+                notes_target["batch_id"], expected_version=notes_target["version"]
+            )
+            settled += _instruct(
+                store,
+                _batch(store, notes_target["batch_id"]),
+                _action(store, key, enabled=False),
+                "",
+                words_id,
+                "web",
+            )
+            asked.append(notes_target["batch_id"])
+        return {
+            "batches": [batch_view(store, b) for b in asked],
+            "settled": settled,
+        }
 
 
 def _relayed_instruction(action, words, instruction):
@@ -4454,7 +4867,7 @@ def instruct_batch(store, batch_id, action, *, by, instruction=None):
                 "the user comments on the current version to ask for more",
                 code="BATCH_HISTORICAL",
             )
-        row = _action(store, action)
+        row = _action(store, action, editable=True)
         _check_act(words, row["action_key"])
         _check_target(words, batch_id)
         text = _relayed_instruction(row, words, instruction)
@@ -4497,8 +4910,14 @@ def open_instruction(store, batch_id, kind):
             "BATCH_CLOSED", f"{batch_id} is closed; there is nothing to deliver"
         )
     action = _action(store, row["action_key"], enabled=False)
-    if kind not in DELIVERIES[action["delivers"]]:
-        wanted = DELIVERIES[action["delivers"]]
+    # A request asks for what its boxes said, but any delivery closes it: a
+    # version, a new document, records, or the agent's word that it read them.
+    wanted = (
+        REQUEST_DELIVERIES
+        if action["action_key"] == REQUEST_ACTION
+        else DELIVERIES[action["delivers"]]
+    )
+    if kind not in wanted:
         raise _batch_error(
             "BATCH_DELIVERY_MISMATCH",
             f"{batch_id} asks for {action['action_key']} ({action['delivers']}), "
@@ -4509,6 +4928,74 @@ def open_instruction(store, batch_id, kind):
             ),
         )
     return batch, row, action
+
+
+def delivery_commands(view, project=None):
+    """The commands that deliver one open instruction, as `batch_view` shows
+    it: what its request or its category asks for, and every other kind a
+    `request` batch accepts. Every one is complete -- the agent it acts as and
+    `--apply` included, and the project when `project` names it, so running it
+    as printed (with `<file>`, `<slug>`, `<title>`, `<ID>`, `<line>` and
+    `<model>` filled) actually delivers."""
+    batch, doc = view["batchId"], view["docId"]
+    topic = view.get("topic") or "<topic>"
+    # The project goes with the agent and `--apply` that make the command
+    # complete: the store this view came from may not be the active project.
+    flag = "" if not project else f" --project {project}"
+    tail = f"{flag} --agent <model> --apply"
+    publish = (
+        f"expnote methodology doc publish {doc} --from <file> --for-batch {batch}"
+        f"{tail}"
+    )
+    new_doc = (
+        f"expnote methodology doc new --topic {topic} --kind report --slug <slug> "
+        f'--title "<title>" --from <file> --for-batch {batch}{tail}'
+    )
+    records = (
+        f'expnote methodology batch deliver {batch} --records <ID> '
+        f'--note "<line>"{tail}'
+    )
+    ack = (
+        f'expnote methodology batch deliver {batch} --ack --note "<line>"{tail}'
+    )
+    request = view.get("request")
+    if request is not None:
+        asked = []
+        if request.get("rewrite"):
+            asked.append(publish)
+        if request.get("research"):
+            asked.append(new_doc)
+        if not asked:
+            # Neither box ticked: the annotations are for the agent to read.
+            asked.append(ack)
+        return [*asked, records]
+    category = view.get("category")
+    if category is not None:
+        return {
+            "read": [ack],
+            "dispatch": [publish, new_doc, records],
+            "revise": [publish],
+        }.get(category, [])
+    delivers = (view.get("action") or {}).get("delivers")
+    return {
+        "version": [publish],
+        "document": [new_doc],
+        "any": [publish, new_doc, records],
+        "ack": [ack],
+    }.get(delivers, [])
+
+
+def close_commands(view, project=None):
+    """The one line `inbox` gives for a batch: the exact command(s) that close
+    it, or the instruction it waits for when it has none yet."""
+    flag = "" if not project else f" --project {project}"
+    if view.get("state") == "uninstructed":
+        return (
+            f"expnote methodology batch instruct {view['batchId']} "
+            f"--action <key>{flag} (--quote|--choice)"
+        )
+    commands = delivery_commands(view, project)
+    return " or ".join(commands)
 
 
 def _changed_since(store, rec_id, at):
@@ -4526,7 +5013,7 @@ def _changed_since(store, rec_id, at):
 
 
 def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
-                  note="", topic=None):  # fmt: skip
+                  note="", topic=None, ack=False):  # fmt: skip
     """The agent delivers what an open instruction asks for, which closes it
     and settles the batch's open annotations (status_by agent, each its own
     basis; archived ones are not changed).
@@ -4536,16 +5023,23 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
     `any` a version of a document of the topic; published after the batch.
     `records`: ids of Rulings, Decisions, Questions, Findings or Risks an
     agent made or changed after the batch was published (`_changed_since`;
-    the user's own acts do not count; `any` only). `note` is the agent's
-    line about the delivery, required with records. A delivery of another
+    the user's own acts do not count; `any` only). `ack` acknowledges a
+    `read` batch: it asks for no document and no record, only the agent's
+    line that it read the annotations. `note` is the agent's line about the
+    delivery, required with records and with `ack`. A delivery of another
     kind than the instruction asks for is BATCH_DELIVERY_MISMATCH. `topic`,
     when given, is the topic the caller acts in (`respond --topic`): a batch
     of another topic is BATCH_DELIVERY_MISMATCH."""
     actor = _agent_only(by, "delivering a batch")
     records = list(dict.fromkeys(records or ()))
+    if ack and (records or doc is not None):
+        raise _usage(
+            "an acknowledgement names no document and no record",
+            "pass --ack alone, or deliver what the batch asks for",
+        )
     if records and doc is not None:
         raise _usage("a delivery is a document version or records, not both")
-    if not records and doc is None:
+    if not ack and not records and doc is None:
         raise _usage("a delivery names a document version or records")
     with write(store):
         batch = _batch(store, batch_id)
@@ -4560,7 +5054,17 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
                 f"deliver it in its own topic: respond --topic {batch_topic}",
             )
         since = batch["published_at"] or ""
-        if records:
+        row = None
+        if ack:
+            kind = "ack"
+            if not _filled(note):
+                raise _usage(
+                    "an acknowledgement says in one line that the batch was "
+                    "read",
+                    "pass --note",
+                    code="USAGE_EMPTY_TEXT",
+                )
+        elif records:
             kind = "records"
             if not _filled(note):
                 raise _usage(
@@ -4594,6 +5098,8 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
                     )
                 if mismatch:
                     break
+        elif kind == "ack":
+            pass
         elif row["topic_id"] != batch_topic:
             mismatch = f"{doc} is not a document of {batch_id}'s topic {batch_topic}"
         elif kind == "version" and action["delivers"] == "version" and (
@@ -4612,8 +5118,8 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
             "delivered_seq=?, delivered_records_json=?, delivery_note=?, "
             "closed_by=?, closed_at=? WHERE batch_id=?",
             (
-                doc if kind != "records" else None,
-                version if kind != "records" else None,
+                doc if kind not in ("records", "ack") else None,
+                version if kind not in ("records", "ack") else None,
                 _json(records),
                 (note or "").strip(),
                 actor,
@@ -4633,6 +5139,116 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
         return {"batch": batch_view(store, batch_id), "settled": settled}
 
 
+REPLY_STATUSES = ("answered", "settled")
+# The origins of an annotation the user wrote (or had relayed): the only ones
+# an agent may settle on (the schema's basis triggers enforce the same set).
+USER_ORIGINS = ("ui", "external_edit", "relayed", "import")
+
+
+def reply_to_annotation(store, ref, *, body, by, status=None):
+    """The agent's reply to a published annotation, by address or legacy id.
+
+    The reply is append-only: it never changes the annotation's text. `status`
+    (answered or settled) also moves the annotation, by the agent; settling
+    needs a basis, and an agent settles on the user's own annotation (as a
+    delivery does), never on one an agent wrote (`SETTLE_NEEDS_USER_BASIS`).
+    A `read` batch whose annotations are all settled by replies closes: what
+    it asked for (reading them) has been done.
+
+    Returns {annotation, reply, closedBatchIds}."""
+    from expnote.research.annotation_address import resolve_annotation
+
+    actor = _agent_only(by, "replying to an annotation")
+    if status is not None and status not in REPLY_STATUSES:
+        raise _usage(
+            f"a reply's status is {' or '.join(REPLY_STATUSES)}, not {status!r}",
+            "leave --status out to reply without moving the annotation",
+            code="USAGE_BAD_OPTION",
+        )
+    if not isinstance(body, str) or not body.strip():
+        raise _usage(
+            "a reply needs its body",
+            "pass --body-file with the Markdown (and LaTeX) you are sending",
+            code="USAGE_EMPTY_TEXT",
+        )
+    with write(store):
+        ann = resolve_annotation(store, ref, published=True)
+        if status is None and ann.get("ask"):
+            # A question the user asked while reading gets its answer: the ask
+            # leaves the agent's list until the user replies again.
+            status = "answered"
+        if _archived(store, ann["id"]):
+            raise ResearchError(
+                "ARCHIVED",
+                f"{ann['id']} is archived: this project is adopted into the new "
+                "model, and its old annotations are read-only archive",
+                exit_code=5,
+            )
+        if status == "settled" and ann.get("origin") not in USER_ORIGINS:
+            raise _usage(
+                f"{ann['id']} was written by an agent, so it is no basis to "
+                "settle on",
+                "settle on one of the user's annotations, or answer instead of "
+                "settling",
+                code="SETTLE_NEEDS_USER_BASIS",
+            )
+        reply = store.reply(
+            ann["id"],
+            expected_version=ann["version_sha256"],
+            expected_ann_version=ann["version"],
+            body=body,
+            author_type="agent",
+            author_id=actor,
+            author_model=actor.removeprefix("agent:"),
+            status=status,
+            basis=ann["id"] if status == "settled" else None,
+        )
+        closed = []
+        if status == "settled":
+            batch_id = _close_read_batch(store, ann["id"], actor)
+            if batch_id is not None:
+                closed.append(batch_id)
+        return {
+            "annotation": store.get("annotations", ann["id"]),
+            "reply": reply,
+            "closedBatchIds": closed,
+        }
+
+
+def _close_read_batch(store, ann_id, actor):
+    """Close the `read` batch an annotation belongs to once every annotation
+    it holds is settled; the agent's replies did what it asked. Returns the
+    batch id when this call closed it, else None."""
+    ann = store.get("annotations", ann_id)
+    batch_id = ann.get("batch_id")
+    if not batch_id:
+        return None
+    row = instruction_row(store, batch_id)
+    if row is None or row["status"] != "open":
+        return None
+    action = _action(store, row["action_key"], enabled=False)
+    if action["delivers"] != "ack":
+        return None
+    for other in batch_annotations(store, batch_id):
+        if other["status"] not in ("settled", "dismissed"):
+            return None
+    at = now_iso()
+    store.conn.execute(
+        "UPDATE batch_instructions SET status='closed', closed_by=?, closed_at=? "
+        "WHERE batch_id=?",
+        (actor, at, batch_id),
+    )
+    _event(
+        store,
+        batch_id,
+        "close",
+        actor,
+        before=row,
+        after=instruction_row(store, batch_id),
+    )
+    return batch_id
+
+
 def set_batch_action(store, key, *, by, label=None, delivers=None,
                      needs_text=None, ordinal=None, enabled=None):  # fmt: skip
     """Add or change an option of the publish dialog, on the user's words (a
@@ -4643,6 +5259,9 @@ def set_batch_action(store, key, *, by, label=None, delivers=None,
     and at least one option stays enabled. Options are never removed; a
     disabled one leaves the dialog."""
     actor, words = _user_only(by, "changes the options of the publish dialog")
+    if isinstance(key, str) and key in RESERVED_ACTION_ROWS:
+        # The reserved keys are the page's, not the dialog's.
+        _unknown_action(store, key)
     if not isinstance(key, str) or not ACTION_KEY.fullmatch(key):
         raise _usage(
             f"an option key is lower-case letters, digits and '-', not {key!r}"

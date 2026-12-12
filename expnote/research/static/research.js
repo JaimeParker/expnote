@@ -304,7 +304,13 @@ async function show({ silent = false } = {}) {
       prefetch: (path, params = {}) => prefetchPath(path, params),
       ...(lanesReady ? { lanesReady } : {}),
     });
-    if (token !== navigation) return;
+    if (token !== navigation) {
+      // Discarded view (a newer navigation won): destroy its page so an
+      // abandoned render stops retrying/scrolling instead of lingering.
+      view?.dispose?.();
+      view?.page?.destroy?.();
+      return;
+    }
     clear(main).append(view.node);
     // A view may hold listeners on the window; the one it replaces lets go of them.
     if (nav.view && nav.view !== view) nav.view.dispose?.();

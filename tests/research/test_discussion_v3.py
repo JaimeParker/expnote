@@ -13,7 +13,11 @@ from fastapi.testclient import TestClient
 from test_discussions import command, respond_fixture
 from writekit import registered_vault
 
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 from expnote.research.discuss_marks import parse_marks
 from expnote.research.registry import open_project
 from expnote.research.storage_paths import document_dir
@@ -1198,7 +1202,7 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     drain_migration_notices()
     result = command("topic", "list")
     notices = [w for w in result["warnings"] if w["code"] == "STORE_MIGRATED"]
-    assert len(notices) == 13 and "annotations.sqlite.v2.bak" in notices[0]["message"]
+    assert len(notices) == 14 and "annotations.sqlite.v2.bak" in notices[0]["message"]
     assert path.with_name("annotations.sqlite.v2.bak").is_file()
     assert path.with_name("annotations.sqlite.v3.bak").is_file()
     assert path.with_name("annotations.sqlite.v4.bak").is_file()
@@ -1212,8 +1216,9 @@ def test_v2_store_fixture_migrates_to_v4(tmp_path):
     assert path.with_name("annotations.sqlite.v12.bak").is_file()
     assert path.with_name("annotations.sqlite.v13.bak").is_file()
     assert path.with_name("annotations.sqlite.v14.bak").is_file()
+    assert path.with_name("annotations.sqlite.v15.bak").is_file()
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         doc = store.get("discussion_docs", "DOC-0001")
         assert (doc["seq"], doc["sub_seq"]) == (17, 1)
         ann = store.get("annotations", "ANN-0001")
@@ -2389,7 +2394,7 @@ def test_migration_keeps_the_old_queue(tmp_path):
         conn.execute("DROP TABLE review_flags")
         conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         flags = {r["target"]: r for r in store.rows("review_flags")}
     assert path.with_name("annotations.sqlite.v7.bak").is_file()
     assert flags[old["target"]]["needs_review"] == 1

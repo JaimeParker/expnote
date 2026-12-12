@@ -17,7 +17,11 @@ import yaml
 from test_discussion_v3 import AUTHOR, P, imported, topic_root, web, write
 from test_discussions import command, respond_fixture
 
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    SCHEMA_VERSION,
+    AnnotationStore,
+    store_path,
+)
 
 OPTIONS = [
     {"label": "Weekly", "description": "one wave a week"},
@@ -572,7 +576,7 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
             for t in ("annotations", "user_decisions", "annotation_replies", "meta")
         }
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "15"
+        assert store.meta_get("schema_version") == str(SCHEMA_VERSION)
         assert store.migrated
         for table in ("annotations", "user_decisions", "annotation_replies"):
             rows = [
@@ -667,6 +671,9 @@ def test_respond_file_reference_keys_are_documented():
         "ANSWER_NEEDS_FOLLOW_UP",
         "USER_ITEMS_UNREPLIED",
         "NO_BRIEF_SINCE_USER_ACTIVITY",
+        "Ask now",
+        "request: {rewrite, research, note}",
+        "batch deliver BAT --ack --note",
     ):
         assert needle in guide, needle
     assert yaml  # the respond files above are YAML

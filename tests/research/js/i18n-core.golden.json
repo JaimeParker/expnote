@@ -6,6 +6,8 @@
   "core.doc.diffButton": "比较版本（Diff）",
   "core.doc.hideContents": "隐藏目录",
   "core.doc.recordVersion": "记录此版本",
+  "core.doc.resizeAnnotations": "调整批注列宽",
+  "core.doc.resizeOutline": "调整目录列宽",
   "core.doc.showContents": "显示目录",
   "core.doc.versionAnnotations": " · {count} 条批注",
   "core.doc.versionAria": "版本",

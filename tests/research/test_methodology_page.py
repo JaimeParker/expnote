@@ -940,7 +940,7 @@ def test_batch_label_comes_from_what_was_shown(world):
     assert batch["action"]["label"] == saw and batch["action"]["labelFrom"] == "words"
     topic = world.client.get(f"{P}/topics/{TOPIC}").json()["data"]
     assert topic["batches"][0]["action"]["label"] == saw
-    inbox = run("inbox")["data"]
+    inbox = run("inbox", "--full")["data"]
     assert inbox["batches"][0]["action"]["label"] == saw
 
 

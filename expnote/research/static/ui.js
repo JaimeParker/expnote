@@ -697,7 +697,9 @@ export function prose(html, className = "") {
     else heading = block.textContent.trim();
   }
   for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
-  renderMath(box);
+  // Exposed so a reload can await the (sliced) math pass before swapping
+  // the new tree in; renderMath never rejects, so this always settles.
+  box._mathReady = renderMath(box);
   return box;
 }
 
@@ -710,7 +712,7 @@ export function mdInline(html, rawText) {
   if (html == null) return h("span", null, mathNodes(rawText));
   const span = h("span");
   span.innerHTML = html;
-  renderMath(span);
+  span._mathReady = renderMath(span);
   return span;
 }
 
