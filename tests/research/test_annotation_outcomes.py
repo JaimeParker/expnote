@@ -6,8 +6,8 @@ annotation (`ack`, `answered`, `revised`, `researched`, `needs_review`,
 annotation's intent or records why it cannot (`needs_review`). Agent
 delivery and user resolution are separate: a fulfilling outcome marks a
 workflow-v2 annotation `answered`, pending the user's confirmation --
-never settled by the agent, never back in `followUps` -- and only the user
-settles it (a user follow-up requeues it). Legacy batches deliver as
+unless explicitly confirmed by the agent (a user follow-up requeues it).
+Legacy batches deliver as
 before (settling on delivery) and record no outcomes.
 
 """
@@ -689,6 +689,218 @@ def test_user_resolved_batch_can_close_without_new_evidence(world):
     )
     assert stored(batch_id)[ids[0]]["status"] == "settled"
     assert batch_progress(world, batch_id)["awaitingAgent"] == 0
+
+
+def _stored_ann(ann_id):
+    with AnnotationStore.open_for_preview("mockid") as store:
+        return store.get("annotations", ann_id)
+
+
+def test_agent_confirms_delivered_per_item_items_without_a_second_reply(world):
+    batch_id, ids, addrs = publish(
+        world,
+        [
+            ("A comment to read.", "read", "comment"),
+            ("Does this hold?", "read", "question"),
+        ],
+    )
+    run(
+        "batch",
+        "deliver",
+        batch_id,
+        "--ack",
+        "--note",
+        "Handled.",
+        "--outcome",
+        f"{addrs[0]}=ack",
+        "--outcome",
+        f"{addrs[1]}=answered",
+        "--outcome-note",
+        f"{addrs[1]}=Yes, checked.",
+        *AGENT,
+        "--apply",
+    )
+    assert {a["status"] for a in stored(batch_id).values()} == {"answered"}
+    with AnnotationStore.open_for_preview("mockid") as store:
+        before = ao.outcomes_by_annotation(store, ids)
+        assert store.rows("annotation_replies") == []
+
+    # Preview (the default) writes nothing.
+    preview = run("confirm-delivered", addrs[0], *AGENT, code=4)["data"]
+    assert preview["applied"] is False
+    assert _stored_ann(ids[0])["status"] == "answered"
+
+    done = run("confirm-delivered", addrs[0], *AGENT, "--apply")["data"]
+    assert done["pendingUserConfirmation"] is False
+    assert done["userResolved"] is False
+    assert done["confirmedBy"] == "agent:model-x"
+    assert done["statusBy"] == "agent"
+    assert done["statusBasis"] == ids[0]
+    assert [o["kind"] for o in done["evidence"]] == ["ack"]
+    assert done["progress"] == {
+        "agentResolved": 1,
+        "total": 2,
+        "delivered": 2,
+        "userResolved": 0,
+        "pendingUserConfirmation": 1,
+        "awaitingAgent": 0,
+    }
+    ann = _stored_ann(ids[0])
+    assert (ann["status"], ann["status_by"], ann["status_basis"]) == (
+        "settled",
+        "agent",
+        ids[0],
+    )
+    # No duplicate reply and no duplicate outcome: the delivery evidence
+    # stands as the audit basis of the agent's confirmation.
+    with AnnotationStore.open_for_preview("mockid") as store:
+        assert ao.outcomes_by_annotation(store, ids) == before
+        assert store.rows("annotation_replies") == []
+    assert run("inbox")["data"]["followUps"] == []
+
+    done = run("confirm-delivered", addrs[1], *AGENT, "--apply")["data"]
+    assert [o["kind"] for o in done["evidence"]] == ["answered"]
+    assert done["progress"] == {
+        "agentResolved": 2,
+        "total": 2,
+        "delivered": 2,
+        "userResolved": 0,
+        "pendingUserConfirmation": 0,
+        "awaitingAgent": 0,
+    }
+    # Already settled by the agent: a second confirmation is refused, and
+    # the item is never counted as resolved by the user.
+    refused = run("confirm-delivered", addrs[1], *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+    assert batch_progress(world, batch_id)["userResolved"] == 0
+
+
+def test_agent_confirm_refuses_undelivered_followed_up_and_evidence_free(world):
+    batch_id, ids, addrs = publish(
+        world,
+        [
+            ("First question?", "read", "question"),
+            ("Second question?", "read", "question"),
+        ],
+    )
+    # Nothing delivered yet: a confirmation cannot skip the delivery.
+    refused = run("confirm-delivered", addrs[0], *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+    assert stored(batch_id)[ids[0]]["status"] == "open"
+
+    run(
+        "batch",
+        "deliver",
+        batch_id,
+        "--ack",
+        "--note",
+        "Answered.",
+        "--outcome",
+        f"{addrs[0]}=answered",
+        "--outcome-note",
+        f"{addrs[0]}=First answer.",
+        "--outcome",
+        f"{addrs[1]}=needs_review",
+        "--outcome-note",
+        f"{addrs[1]}=Cannot tell yet.",
+        *AGENT,
+        "--apply",
+    )
+    # needs_review is not a delivery: the item stays open for the user.
+    refused = run("confirm-delivered", addrs[1], *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+    assert stored(batch_id)[ids[1]]["status"] == "open"
+
+    # An unresolved user follow-up requeues the delivered item; the earlier
+    # outcome is no longer current evidence for a confirmation.
+    ann = stored(batch_id)[ids[0]]
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        store.reply(
+            ids[0],
+            expected_version=ann["version_sha256"],
+            expected_ann_version=ann["version"],
+            body="What about the other case?",
+            author_type="user",
+            author_id="user",
+        )
+    assert stored(batch_id)[ids[0]]["status"] == "open"
+    refused = run("confirm-delivered", addrs[0], *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+    assert stored(batch_id)[ids[0]]["status"] == "open"
+
+    # An `answered` legacy item with no fulfilling outcome behind it (the
+    # shape older rows can hold) carries no evidence to confirm on.
+    _legacy_batch, [legacy_id], _legacy_addrs = publish(
+        world,
+        [("An old question.", "read", "question")],
+        per_item=False,
+    )
+    ann = _stored_ann(legacy_id)
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        store.status(
+            legacy_id,
+            expected_version=ann["version"],
+            status="answered",
+            status_by="agent",
+        )
+    with AnnotationStore.open_for_preview("mockid") as store:
+        assert ao.outcomes_by_annotation(store, [legacy_id])[legacy_id] == []
+    refused = run("confirm-delivered", legacy_id, *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+    assert _stored_ann(legacy_id)["status"] == "answered"
+
+
+def test_agent_confirms_a_delivered_ask_now(world):
+    doc = world.page()
+    posted = world.client.post(
+        P + "/docs/" + world.doc["doc_id"] + "/asks",
+        headers=world.headers,
+        json={
+            "expectedSha256": doc["sha256"],
+            "anchor": {"exact": "placeholder"},
+            "body": "Does this hold?",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    ask = posted.json()["data"]["annotation"]
+    assert ask["ask"] is True
+    ann_id, addr = ask["id"], ask["address"]
+
+    refused = run("confirm-delivered", addr, *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
+
+    body = Path(world.scratch) / "ask-reply.md"
+    body.write_text("Yes, checked.", encoding="utf-8")
+    replied = run(
+        "reply", addr, "--body-file", str(body), *AGENT, "--apply"
+    )["data"]
+    # The ordinary reply still leaves the ask answered, pending confirmation.
+    assert replied["pendingUserConfirmation"] is True
+    assert _stored_ann(ann_id)["status"] == "answered"
+
+    done = run("confirm-delivered", addr, *AGENT, "--apply")["data"]
+    assert done["pendingUserConfirmation"] is False
+    assert [o["kind"] for o in done["evidence"]] == ["answered"]
+    ann = _stored_ann(ann_id)
+    assert (ann["status"], ann["status_by"], ann["status_basis"]) == (
+        "settled",
+        "agent",
+        ann_id,
+    )
+    shown = run("doc", "show", world.doc["doc_id"], "--annotations")["data"]
+    (in_doc,) = shown["asks"]
+    assert in_doc["id"] == ann_id and in_doc["status"] == "settled"
+    assert run("inbox")["data"]["asks"] == []
+    follow_up = world.client.post(
+        P + f"/annotations/{ann_id}/reply",
+        headers=world.headers,
+        json={"expectedVersion": ann["version"], "body": "What if sigma changes?"},
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    assert _stored_ann(ann_id)["status"] == "open"
+    assert run("inbox")["data"]["asks"]
+    refused = run("confirm-delivered", addr, *AGENT, "--apply", code=5)
+    assert refused["error"]["code"] == "NOT_PENDING_CONFIRMATION"
 
 
 def test_legacy_reply_still_settles(world):

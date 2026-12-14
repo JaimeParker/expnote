@@ -1,4 +1,4 @@
-import { h, chip, emptyState, mdBlock, store } from '/research/ui.js';
+import { h, chip, emptyState, icon, mdBlock, store } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
 import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
 
@@ -26,6 +26,14 @@ function locChip(key, params, tone) {
   const c = chip(t(key, typeof params === 'function' ? params() : params), tone);
   if (c) bind(c, 'text', () => t(key, typeof params === 'function' ? params() : params));
   return c;
+}
+// A compact card action: a native icon-only button whose accessible name
+// and tooltip follow the language (the visible text used to carry both).
+function iconButton(className, iconName, labelKey, onclick) {
+  const btn = h('button', {type:'button', class:`btn small ghost annotation-icon-button ${className}`, onclick}, icon(iconName));
+  bind(btn, 'title', () => t(labelKey));
+  bind(btn, 'aria-label', () => t(labelKey));
+  return btn;
 }
 export const ANNOTATION_CATEGORIES = ['read', 'dispatch', 'revise', 'note'];
 // The draft select offers only these two: every other stored category
@@ -757,7 +765,10 @@ export function batchList(batches, project, adapter=null) {
     return h('li',{'data-batch':batch.batchId,'data-state':batch.state},
       h('span',{class:'num'},batch.batchId),' ',
       stateEl,
-      batch.progress ? bindText(h('p', {class:'small num annotation-progress'}), 'ann.batchState.progress', batch.progress) : null,
+      batch.progress ? bindText(h('p', {class:'small num annotation-progress'}), 'ann.batchState.progress', {
+        ...batch.progress,
+        resolved: batch.progress.userResolved + (batch.progress.agentResolved ?? 0),
+      }) : null,
       batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
     );
   }));
@@ -886,7 +897,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // 409. Both endpoints bump by exactly one, the fallback when a write
   // returns no payload.
   const adoptAnnVersion = (ann, result) => {
-    const v = result?.data?.annotation?.version ?? result?.annotation?.version;
+    const row = result?.data ?? result;
+    const v = row?.annotation?.version ?? row?.version;
     if (typeof v === 'number' && Number.isFinite(v)) ann.version = v;
     else if (typeof ann.version === 'number') ann.version += 1;
   };
@@ -1171,14 +1183,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // stored category says nothing, so their cards carry no category chip.
   const requestBatchIds = new Set((data.batches || []).filter(b => b?.request).map(b => b.batchId));
   const activeDrafts = data.activeDraftBatch ? drafts.filter(a => a.batch_id === data.activeDraftBatch.batch_id) : [];
-  // "转为提问并发送" (workflow v2 A): an existing draft becomes a published
-  // ask in one atomic write, through the same prefix as its edits. It
-  // keeps its number, anchor and (optionally edited) body, leaves its draft
-  // batch, and the batch version moves -- so the conversion is checked
-  // against the document version, the draft and the batch the page read,
-  // and a retried submit can never deliver twice. A note is never sent
-  // this way (it has no send button until it is explicitly recategorised).
-  const canSendNow = ann => canSendDraftNow(data, ann);
   // C/D's `annotation-activity.js` is loaded once, lazily, and only for a
   // published methodology card: it mounts the cockpit lights on the card
   // itself (outside the folded thread body). A tree without the module
@@ -1216,30 +1220,133 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       try { onMounted?.(); } catch { /* headless */ }
     });
   };
-  const sendNowButton = ann => {
-    // One conversion per click: a second click while the first is in
-    // flight would ask the server to convert an already published ask.
-    let sending = false;
-    const btn = bindText(h('button', {type:'button', class:'btn small annotation-send-now'}, ''), 'ann.card.sendNow');
-    btn.addEventListener('click', () => {
-      if (sending) return;
-      sending = true; btn.setAttribute('disabled', '');
-      act(async () => {
-        try {
-          await writeForAnn(ann, 'send-now')(A.annPath(ann, 'send-now'), {
-            expectedVersion: ann.version,
-            expectedBatchVersion: data.activeDraftBatch.version,
-            expectedSha256: ann.version_sha256 ?? data.sha256,
-            body: ann.body,
-            intent: 'question',
-          }, 'POST');
-          onToast?.(t('ann.card.sendNowToast'));
-          await reload();
-        } finally { sending = false; btn.removeAttribute('disabled'); }
-      });
+  // Keep all writes on one draft mutually exclusive. A successful conversion
+  // or deletion retires the card even if the reader defers its next repaint.
+  function draftControls(ann, locateBtn, actions) {
+    let category = draftCategoryOf(ann);
+    let intent = intentOf(ann) ?? 'comment';
+    let busy = false;
+    let sendBtn = null;
+    let intentSel = null;
+    const toggles = [];
+    const edit = iconButton('annotation-edit', 'pencil', 'ann.card.edit', () => {
+      if (!busy) open(ann.anchor, ann);
     });
-    return btn;
-  };
+    const remove = iconButton('annotation-delete', 'trash', 'ann.card.delete', () =>
+      runWrite(async () => {
+        await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
+        onToast?.(t('ann.card.deleteToast'));
+      }, true));
+    const tools = h('div', {class:'annotation-card-tools'}, locateBtn, edit, remove);
+
+    function lock(value) {
+      busy = value;
+      for (const control of [edit, remove, ...toggles, intentSel, sendBtn]) {
+        if (!control) continue;
+        // Keep the initiating control focused. Its handler checks busy.
+        if (value && control === document.activeElement) control.setAttribute('aria-disabled', 'true');
+        else if (value) control.setAttribute('disabled', '');
+        else {
+          control.removeAttribute('disabled');
+          control.removeAttribute('aria-disabled');
+        }
+      }
+    }
+    function runWrite(writeDraft, retire=false) {
+      if (busy) return;
+      lock(true);
+      return act(async () => {
+        let saved = false;
+        try {
+          await writeDraft();
+          saved = true;
+        } finally {
+          if (!saved || !retire) lock(false);
+        }
+        // The swap can wait indefinitely for another unsent reply.
+        await reload();
+      });
+    }
+    if (!A.supportsBatches) return tools;
+
+    // Convert this draft in place, checking its batch and document snapshot.
+    function send() {
+      if (!canSendDraftNow(data, ann)) return;
+      return runWrite(async () => {
+        await writeForAnn(ann, 'send-now')(A.annPath(ann, 'send-now'), {
+          expectedVersion: ann.version,
+          expectedBatchVersion: data.activeDraftBatch.version,
+          expectedSha256: ann.version_sha256 ?? data.sha256,
+          body: ann.body,
+          intent: 'question',
+        }, 'POST');
+        onToast?.(t('ann.card.sendNowToast'));
+      }, true);
+    }
+    function showRouting(nextCategory, nextIntent) {
+      for (const btn of toggles) {
+        btn.setAttribute('aria-pressed', String(btn.getAttribute('data-category') === nextCategory));
+      }
+      setSelectValue(intentSel, nextIntent, v => intentOf(v) ?? 'comment');
+      intentSel.setAttribute('data-intent', nextIntent);
+      setHidden(intentSel, nextCategory === 'note');
+      const eligible = canSendDraftNow(data, {...ann, category:nextCategory, intent:nextIntent});
+      if (eligible && !sendBtn) {
+        sendBtn = iconButton('annotation-send-now', 'send', 'ann.card.sendNow', send);
+        actions.append(sendBtn);
+      }
+      setHidden(sendBtn, !eligible);
+    }
+    function changeRouting(nextCategory, nextIntent) {
+      if (busy) {
+        intentSel.value = intentSel.getAttribute('data-intent');
+        return;
+      }
+      if (category === nextCategory && (category === 'note' || intent === nextIntent)) {
+        showRouting(category, intent);
+        return;
+      }
+      const patch = {expectedVersion:ann.version, intent:intentForWrite(nextIntent, nextCategory)};
+      const categoryChanged = category !== nextCategory;
+      if (categoryChanged) patch.category = nextCategory;
+      showRouting(nextCategory, nextIntent);
+      return runWrite(async () => {
+        let result;
+        try {
+          result = await writeForAnn(ann, '')(A.annPath(ann, ''), patch, 'PATCH');
+        } catch (error) {
+          showRouting(category, intent);
+          throw error;
+        }
+        // A refresh may be deferred while a reader has unsaved text.
+        // edit_draft advances both versions in the same transaction.
+        category = nextCategory;
+        intent = nextIntent;
+        if (categoryChanged) ann.category = category;
+        ann.intent = patch.intent;
+        adoptAnnVersion(ann, result);
+        const batch = data.activeDraftBatch;
+        if (batch && batch.batch_id === ann.batch_id && Number.isInteger(batch.version)) batch.version++;
+        onToast?.(categoryChanged
+          ? t('ann.category.updatedToast', {category:enumLabel('ann.draftCategory', category)})
+          : t('ann.intent.updatedToast', {intent:enumLabel('ann.intent', intent)}));
+      });
+    }
+    for (const cat of DRAFT_CATEGORIES) {
+      const btn = bindText(h('button', {
+        type:'button', 'data-category':cat,
+        onclick: () => changeRouting(cat, cat === category ? intent : 'comment'),
+      }), cat === 'read' ? 'ann.draftCategory.read' : 'ann.card.noteShort');
+      if (cat === 'note') bind(btn, 'title', () => t('ann.draftCategory.note'));
+      toggles.push(btn);
+    }
+    const toggle = h('div', {class:'segmented annotation-category-toggle', role:'group'}, toggles);
+    bind(toggle, 'aria-label', () => t('ann.category.aria'));
+    intentSel = intentSelect(ann, (e, sel) => changeRouting(category, intentOf(sel.value) ?? 'comment'));
+    actions.append(toggle, intentSel);
+    showRouting(category, intent);
+    return tools;
+  }
   // Archived annotations (an adopted project's old ones) are history: shown in place,
   // read-only, and not counted as open.
   const isOpen = a => !a.archived && !['settled','dismissed'].includes(a.status);
@@ -1346,19 +1453,73 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     card.addEventListener('pointerleave', () => setPulseHighlight([]));
 
+    const editableDraft = !readonly && !ann.archived && ann.visibility === 'draft';
+    // Methodology published redesign: the head is ANN + colored intent +
+    // Locate/reply/more tools; the body always renders and only the
+    // replies fold. Notes, archived cards, drafts and the Overview path
+    // (no batches) keep their existing head and actions.
+    const publishedRedesign = A.supportsBatches && ann.visibility === 'published' && !ann.archived && categoryOf(ann) !== 'note';
+    const locateBtn = iconButton('annotation-locate', 'locate', 'ann.card.locate', () => locate(ann, locateNote));
+    const actions = h('div', {class: publishedRedesign ? 'annotation-card-actions annotation-card-more' : 'annotation-card-actions'}, editableDraft || publishedRedesign ? null : locateBtn);
+    if (publishedRedesign) setHidden(actions, true);
+    const cardTools = editableDraft ? draftControls(ann, locateBtn, actions) : null;
+    // Filled in by the published branch below; the head tools close over
+    // these so the reply bubble can open the fold and the input directly.
+    let replyFoldEl = null, replyTextareaEl = null, threadFoldEl = null;
+    let moreOpen = false;
+    const expandThread = () => {
+      const fold = threadFoldEl;
+      if (!fold || fold.open === true) return;
+      try { fold.open = true; } catch { /* headless */ }
+      fold.setAttribute?.('open', '');
+      try {
+        if (typeof fold.dispatchEvent === 'function' && typeof Event !== 'undefined') fold.dispatchEvent(new Event('toggle'));
+        else fold.dispatch?.('toggle', {type: 'toggle'});
+      } catch { try { fold.dispatch?.('toggle', {type: 'toggle'}); } catch { /* headless */ } }
+    };
+    let publishedTools = null;
+    if (publishedRedesign) {
+      const replyBtn = iconButton('annotation-reply-open', 'reply', 'ann.reply.button', () => {
+        expandThread();
+        if (replyFoldEl) {
+          try { replyFoldEl.open = true; } catch { /* headless */ }
+          replyFoldEl.setAttribute?.('open', '');
+        }
+        if (replyTextareaEl) {
+          try { replyTextareaEl.focus?.({preventScroll: true}); } catch { try { replyTextareaEl.focus?.(); } catch { /* headless */ } }
+        }
+      });
+      const moreBtn = iconButton('annotation-more', 'more', 'ann.card.more', () => {
+        moreOpen = !moreOpen;
+        setHidden(actions, !moreOpen);
+        moreBtn.setAttribute('aria-expanded', String(moreOpen));
+      });
+      moreBtn.setAttribute('aria-expanded', 'false');
+      publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, locateBtn, replyBtn, moreBtn);
+    }
     const authorChip = chip(authorLabel(ann));
     if (authorChip) bind(authorChip,'text',()=>authorLabel(ann));
+    // On an editable draft the ordinary kind and the intent are already
+    // said by the tools/bar below; a special kind and every published
+    // (read-only) chip stay exactly as they were.
+    const kindChip = editableDraft && ann.kind === 'comment' ? null : boundChip('ann.kind', ann.kind);
+    const publishedIntent = intentOf(ann);
+    let intentChip = null;
+    if (publishedIntent && categoryOf(ann) !== 'note' && !(editableDraft && A.supportsBatches)) {
+      intentChip = boundChip('ann.intent', publishedIntent, intentTone(publishedIntent));
+      intentChip?.setAttribute?.('data-intent', publishedIntent);
+    }
     const head = h('div', {class:'annotation-card-head'},
       h('h3', {class:'num', ...(A.labelFor(ann) !== ann.id ? {title: ann.id} : {})}, A.labelFor(ann)),
-      authorChip,
-      boundChip('ann.kind', ann.kind),
-      ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
-      boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
-      ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
-        : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null,
-      // The reader's intent, when one was chosen (an older row has none).
-      intentOf(ann) && categoryOf(ann) !== 'note' ? boundChip('ann.intent', intentOf(ann), intentTone(intentOf(ann))) : null,
-      ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null,
+      publishedRedesign && ann.author_type !== 'agent' && !['external_edit','relayed'].includes(ann.origin) ? null : authorChip,
+      publishedRedesign ? null : kindChip,
+      (publishedRedesign && !settled) || ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
+      publishedRedesign ? null : boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
+      publishedRedesign ? null : (ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
+        : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
+      intentChip,
+      publishedRedesign ? null : (ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null),
+      publishedRedesign ? publishedTools : cardTools,
     );
     card.append(head);
     const foldQuestion = A.supportsBatches && ann.ask && !ann.archived && ann.visibility === 'published';
@@ -1373,9 +1534,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       card.append(editDiff);
     }
 
-    const actions = h('div', {class:'annotation-card-actions'},
-      bindText(h('button', {type:'button', class:'btn small', onclick: () => locate(ann, locateNote)}),'ann.card.locate'),
-    );
     if (ann.origin === 'external_edit' && ann.status !== 'dismissed' && !ann.archived) {
       actions.append(bindText(h('button', {
         type:'button',
@@ -1396,40 +1554,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           }, t('ann.card.mineToast')),
         }, ''),'ann.card.mine'));
       }
-    }
-    if (!readonly && !ann.archived && ann.visibility === 'draft') {
-      // A note is record-only and carries no intent, so the intent select
-      // is not offered for one; changing the category keeps the two in step.
-      let intentSel = null;
-      const syncIntentVisibility = category => { if (intentSel) setHidden(intentSel, category === 'note'); };
-      const categorySel = A.supportsBatches ? categorySelect(ann, (e, sel) => {
-        const category = draftCategoryOf(selectValue(sel));
-        syncIntentVisibility(category);
-        return act(async () => {
-          await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, category, intent: intentForWrite(ann, category)}, 'PATCH');
-          await reload();
-        }, t('ann.category.updatedToast', {category: enumLabel('ann.draftCategory', category)}));
-      }) : null;
-      if (A.supportsBatches) {
-        intentSel = intentSelect(ann, (e, sel) => {
-          const intent = selectValue(sel, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment');
-          return act(async () => {
-            await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version, intent}, 'PATCH');
-            await reload();
-          }, t('ann.intent.updatedToast', {intent: enumLabel('ann.intent', intent)}));
-        });
-        syncIntentVisibility(draftCategoryOf(ann));
-      }
-      actions.append(
-        ...(categorySel ? [categorySel] : []),
-        ...(intentSel ? [intentSel] : []),
-        bindText(h('button', {type:'button', class:'btn small', onclick: () => open(ann.anchor, ann)}),'ann.card.edit'),
-        ...(A.supportsBatches && canSendNow(ann) ? [sendNowButton(ann)] : []),
-        bindText(h('button', {type:'button', class:'btn small ghost', onclick: () => act(async () => {
-          await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
-          await reload();
-        }, t('ann.card.deleteToast'))}),'ann.card.delete'),
-      );
     }
     if (ann.decision_number) {
       const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
@@ -1502,6 +1626,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       bind(decideBtn,'text',()=>t('ann.decide.button'));
 
       if (A.supportsDecide) actions.append(statusSel, decideBtn); else actions.append(statusSel);
+      // Low-frequency link actions (annotation-links.js) mount into this
+      // slot inside More; status editing and Decide sit beside them.
+      if (publishedRedesign) actions.append(h('div', {class: 'annotation-more-links'}));
+      // Delivery evidence slot (annotation-activity.js): outside the
+      // reply fold, so it stays visible with zero replies. Ask cards
+      // keep their deliveries inside the folded segment instead.
+      const deliveriesSlot = publishedRedesign && !foldQuestion ? h('div', {class: 'annotation-deliveries'}) : null;
 
       const replies = ann.replies || [];
       const unread = Number.isFinite(ann.unreadCount) ? Math.max(0, Math.floor(ann.unreadCount)) : 0;
@@ -1526,17 +1657,22 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       };
       setOpen(startOpen);
       const unreadChip = locChip('ann.thread.unread', {count: unread}, 'warn');
+      if (unreadChip) unreadChip.setAttribute?.('class', `${unreadChip.getAttribute?.('class') || 'chip'} annotation-thread-unread`);
       const replyCount = h('span', {class:'muted small num annotation-thread-count'});
       bind(replyCount, 'text', () => t('ann.thread.replies', {count: replies.length}));
+      // Streamlined fold titles (status is said once, by the status
+      // control in More and the activity lights): an ordinary card's
+      // title is only the reply count and the unread count; an Ask
+      // card keeps its first line as the folded peek, with the counts
+      // only when there are replies to count. The ANN stays in the head.
       fold.append(
         h('summary', {class:'annotation-thread-summary'},
-          h('span', {class:'num annotation-thread-id'}, A.labelFor(ann)),
-          h('span', {class:'annotation-thread-preview'}, foldPreview(ann)),
-          replyCount,
+          foldQuestion ? h('span', {class:'annotation-thread-preview'}, foldPreview(ann)) : null,
+          replies.length ? replyCount : null,
           unread ? unreadChip : null,
-          ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
         ),
       );
+      if (A.supportsBatches && (foldQuestion || replies.length)) threadFoldEl = fold;
       const threadBody = h('div', {class:'annotation-thread-body'});
       if (foldQuestion && ann.body) {
         addClassToken(card, 'annotation-ask-thread');
@@ -1576,11 +1712,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       // no lights. A thread that is already expanded is announced once
       // the module is listening.
       mountActivity(ann, card, announceIfOpen);
-
-      card.append(actions, locateNote);
-      if (ann.ask && ann.awaiting === 'agent') {
-        card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
-      }
 
       if (replies.length) {
         if (replies.length > 2) {
@@ -1627,11 +1758,33 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           }),
         }, ''),'ann.reply.button'),
       ));
-      threadBody.append(replyFold);
-      if (A.supportsBatches) card.append(fold);
-      else card.append(...Array.from(threadBody.childNodes));
+      replyFoldEl = replyFold;
+      replyTextareaEl = reply;
+      const replyOutsideFold = A.supportsBatches && !foldQuestion && !replies.length;
+      if (!replyOutsideFold) threadBody.append(replyFold);
+      if (A.supportsBatches) {
+        // More (status, Decide, link actions) drops under the head; the
+        // deliveries slot and the folded replies follow below it. A
+        // zero-reply ordinary card has no thread fold at all: its reply
+        // box sits directly on the card, opened by the head bubble.
+        card.append(actions);
+        if (deliveriesSlot) card.append(deliveriesSlot);
+        card.append(locateNote);
+        if (ann.ask && ann.awaiting === 'agent') {
+          card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
+        }
+        if (foldQuestion || replies.length) card.append(fold);
+        if (replyOutsideFold) card.append(replyFold);
+      } else {
+        card.append(actions, locateNote);
+        if (ann.ask && ann.awaiting === 'agent') {
+          card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
+        }
+        card.append(...Array.from(threadBody.childNodes));
+      }
     } else {
-      card.append(actions, locateNote);
+      if (actions.childNodes.length) card.append(actions);
+      card.append(locateNote);
     }
 
     listWrap.append(card);

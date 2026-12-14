@@ -2026,6 +2026,14 @@ def _source_result(lines, anchor, start, end, match):
 
 
 def show_document(store, context, doc_id, *, version=None, lines=None):
+    if re.fullmatch(r"DOC-\d+/[Ss]\d+", str(doc_id)):
+        # A supplement alias (`DOC-0047/S01`): the slot's pinned child --
+        # `version`, when given, is the parent version that pins it.
+        from expnote.research import doc_supplements
+
+        doc_id, version = doc_supplements.resolve(
+            store, doc_id, parent_version=version
+        )
     doc = store.get("discussion_docs", doc_id)
     seq = version or doc["current_version_seq"]
     selected = next(
@@ -3481,6 +3489,7 @@ def publish_paths(
     title=None,
     round_no=None,
     new_only=False,
+    inherit_supplements=True,
     unread_exempt=(),
 ):
     """Publish documents of `topic`, each named by its path in the topic folder.
@@ -3743,6 +3752,7 @@ def publish_paths(
                 old["doc_id"],
                 expected_version=old["current_sha256"],
                 sha256=sha,
+                inherit_supplements=inherit_supplements,
                 **provenance,
             )
         else:
@@ -3831,7 +3841,8 @@ def doc_new(
 
 
 def doc_publish(
-    store, context, doc_id, raw, *, note="", force_unread=False, unread_exempt=()
+    store, context, doc_id, raw, *, note="", force_unread=False, unread_exempt=(),
+    inherit_supplements=True,
 ):
     """A new version of document `doc_id` from `raw` (`methodology doc
     publish`); the same flow as `publish <tracked path> --from <file>`.
@@ -3846,6 +3857,7 @@ def doc_publish(
         note=note,
         force_unread=force_unread,
         unread_exempt=unread_exempt,
+        inherit_supplements=inherit_supplements,
     )
     return {"document": result["documents"][0], "_warnings": result["_warnings"]}
 

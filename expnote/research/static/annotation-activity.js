@@ -324,7 +324,12 @@ export function mountAnnotationActivity(ctx) {
     const items = data?.annotationActivity?.[key];
     if (Array.isArray(items)) signals[key] = items.some(item => item.id === ann.id);
   }
-  const outcomes = outcomesOf(ann);
+  // A plain answer's outcome copies the first nonblank reply line.
+  // Keep standalone deliveries and anything carrying evidence links.
+  const replyLines = new Set((ann.replies || []).filter(r => r.author_type === 'agent')
+    .map(r => r.body?.trim().split(/\r?\n/, 1)[0].trim()).filter(Boolean));
+  const outcomes = outcomesOf(ann).filter(o => o.kind !== 'answered'
+    || Object.keys(o.target || {}).length || !replyLines.has(o.note));
   const lastAgentReplyId = ann.lastAgentReplyId ?? null;
   const canMarkRead = signals.unread > 0 && lastAgentReplyId !== null && lastAgentReplyId !== undefined;
   if (!signals.unread && !signals.awaiting && !signals.review && !signals.researched && !outcomes.length) return null;
@@ -337,27 +342,40 @@ export function mountAnnotationActivity(ctx) {
   });
   bind(node, 'aria-label', () => L('ann.activity.aria'));
 
+  // Status de-duplication: the annotator's fold title already shows the
+  // unread count and an ask card already shows its waiting line, so the
+  // lights do not repeat either. The researched chip likewise yields to
+  // the outcome list below when there is one to show.
+  const foldEl = byClassAll(card, 'annotation-thread')[0];
+  const foldSaysUnread = signals.unread > 0
+    && byClassAll(card, 'annotation-thread-summary').length > 0
+    && Number(foldEl?.getAttribute?.('data-unread')) > 0;
+  const waitingSaysAwaiting = signals.awaiting && byClassAll(card, 'annotation-ask-waiting').length > 0;
   const chipsRow = h('div', { class: 'chips annotation-activity-signals' });
-  const unreadChip = signals.unread ? locChip('ann.activity.unreadCount', { count: signals.unread }, 'warn') : null;
+  const unreadChip = signals.unread && !foldSaysUnread ? locChip('ann.activity.unreadCount', { count: signals.unread }, 'warn') : null;
   const markReadBtn = canMarkRead
     ? bind(h('button', { type: 'button', class: 'btn small ghost annotation-activity-mark-read' },
         L('ann.activity.markRead')), 'text', () => L('ann.activity.markRead'))
     : null;
   if (unreadChip) chipsRow.append(unreadChip);
   if (markReadBtn) chipsRow.append(markReadBtn);
-  if (signals.awaiting) chipsRow.append(locChip('ann.activity.awaiting', null, 'info'));
+  if (signals.awaiting && !waitingSaysAwaiting) chipsRow.append(locChip('ann.activity.awaiting', null, 'info'));
   if (signals.review) chipsRow.append(locChip(ann.status === 'answered' ? 'ann.activity.delivered' : 'ann.activity.review', null, 'warn'));
-  if (signals.researched) chipsRow.append(locChip('ann.activity.outcome.researched', null, 'ok'));
+  if (signals.researched && !outcomes.length) chipsRow.append(locChip('ann.activity.outcome.researched', null, 'ok'));
   node.append(chipsRow);
 
   if (outcomes.length) {
     const list = h('ul', { class: 'annotation-activity-outcomes' },
       outcomes.map((o) => outcomeView(project, ann, data, o)));
-    const container = card.querySelector?.('.annotation-thread-body') || node;
-    container.append(
-      bind(h('h4', { class: 'annotation-activity-outcomes-heading' }), 'text', () => L('ann.activity.outcomesHeading')),
-      list,
-    );
+    const heading = bind(h('h4', { class: 'annotation-activity-outcomes-heading' }), 'text', () => L('ann.activity.outcomesHeading'));
+    // Ask cards fold the whole segment, deliveries included. Ordinary
+    // cards keep deliveries in the annotator's slot outside the reply
+    // fold, so a delivery (even with zero replies) is visible at once;
+    // a bare card without the slot falls back to the lights node.
+    const slot = card.querySelector?.('.annotation-deliveries') || byClassAll(card, 'annotation-deliveries')[0] || null;
+    const isAsk = byClassAll(card, 'annotation-ask-thread').length > 0;
+    if (!isAsk && slot) slot.append(heading, list);
+    else (card.querySelector?.('.annotation-thread-body') || node).append(heading, list);
   }
   const errorLine = h('p', { class: 'annotation-activity-error small', role: 'alert', hidden: true });
   node.append(errorLine);
@@ -396,6 +414,7 @@ export function mountAnnotationActivity(ctx) {
     node.setAttribute?.('data-unread', '0');
     const fold = byClassAll(card, 'annotation-thread')[0];
     fold?.removeAttribute?.('data-unread');
+    byClassAll(card, 'annotation-thread-unread')[0]?.remove();
     if (typeof onToast === 'function') { try { onToast(L('ann.activity.readToast')); } catch { /* headless */ } }
     // Refresh the aggregates (the fold's own count) through
     // the page's normal reload; unsent replies hold the swap upstream.

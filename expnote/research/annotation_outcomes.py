@@ -22,7 +22,9 @@ Every delivery of an annotation appends one row to `annotation_outcomes`:
 Agent delivery and user resolution are separate for a workflow-v2
 annotation (an explicit `intent`, or one of a `perItem` batch): a fulfilling
 outcome marks it `answered`, pending the user's confirmation -- it does
-not settle it. Only the user settles it (or follows up, which requeues it).
+not settle it. Only the user settles it (or follows up, which requeues it);
+an explicit agent confirmation may settle an already-delivered item on its
+recorded outcome as the basis, still recorded `status_by` agent.
 A legacy annotation (no explicit intent, legacy batch) keeps the old
 behaviour: a fulfilling delivery or a `--status settled` reply settles it.
 

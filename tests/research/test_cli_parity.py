@@ -576,6 +576,7 @@ def test_guide_methodology_text_and_json(capsys):
     for needle in (
         "SUPERSEDE_NOT_SHOWN",
         "CHOICE_MISMATCH",
+        "confirm-delivered",
         "PROMOTE_USER_ONLY",
         "USAGE_RETIRED_KEY",
         "doc show",

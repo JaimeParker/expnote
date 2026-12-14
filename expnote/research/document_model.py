@@ -662,12 +662,16 @@ class MethodologyDoc(AnnotatableDoc):
         published_batches = discuss_web.batch_views(store, [self.doc_id], seq)
         records = document_records(store, self.view.context, self.doc_id, seq, text)
         topic_docs = {d["doc_id"]: d for d in core["topic_docs"]}
-        rendered = render_discussion(
-            text,
-            self.view,
-            store,
-            context_scope=annotation_address.scope_for_doc(self.doc_id),
-        )
+        from expnote.research import doc_supplements
+
+        supplements = doc_supplements.list_for(store, self.doc_id, seq)
+        render_options = {
+            "context_scope": annotation_address.scope_for_doc(self.doc_id),
+            "supplements": supplements,
+            "doc_id": self.doc_id,
+            "version_seq": seq,
+        }
+        rendered = render_discussion(text, self.view, store, **render_options)
         linked = [
             archive.mark(d, d["id"])
             for d in discuss_web.linked_decisions(
@@ -702,8 +706,7 @@ class MethodologyDoc(AnnotatableDoc):
 
         if any(_is_legacy_text_anchor(a) for a in anns):
             legacy_rendered = render_discussion(
-                text, self.view, store, normalize_lists=False,
-                context_scope=annotation_address.scope_for_doc(self.doc_id),
+                text, self.view, store, normalize_lists=False, **render_options,
             )
             if legacy_rendered != rendered:
                 mapped = translate_legacy_anchors(
@@ -726,6 +729,8 @@ class MethodologyDoc(AnnotatableDoc):
             **core,
             "round_id": doc.get("topic_id"),
             "html": rendered,
+            "supplements": supplements,
+            "supplementParents": doc_supplements.parents_for(store, self.doc_id, seq),
             "anchorLayout": 2,
             "topic_docs": core["topic_docs"],
             "versionSeq": seq,

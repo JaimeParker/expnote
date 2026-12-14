@@ -128,6 +128,9 @@ RESTORE_ORDER = (
     "record_events",
     "review_marks",
     "links",
+    # After the legacy rows: a supplement names two document versions the
+    # archive restore has just loaded (v19; also in `_record_tables()`).
+    "doc_supplements",
 )
 # Schema version is in the manifest. Local export signatures are tied to
 # files on the exporting machine. Every other meta key travels with the rows.

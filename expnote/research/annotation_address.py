@@ -5,10 +5,16 @@ topic:<topic_id>/ANN-3 (topic-scoped). A bare ANN-0171 is the legacy
 internal id and still resolves. A bare ANN-1 is a local number and
 resolves only inside a context scope. <note_uid>/ANN-n is an alias for
 the doc-scoped address when the note_uid names exactly one doc.
+DOC-0042/S01/ANN-1 is an input-only supplement alias: S01 is a slot
+bound on the parent DOC, and the address resolves to the bound child
+DOC's local ANN-1 (see `_resolve_supplement_scope`). Canonical rendering
+stays the child DOC's own DOC-xxxx/ANN-n; the alias is never stored
+as a scope.
 """
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections import namedtuple
 from pathlib import Path
@@ -16,15 +22,27 @@ from pathlib import Path
 from expnote.research.errors import ResearchError
 
 Scope = namedtuple("Scope", "kind id")
-Parsed = namedtuple("Parsed", "scope_kind scope_id local_no legacy_id raw")
+# `supplement_slot` (canonical "S01") is set only for a
+# DOC-xxxx/S01/ANN-n address; then scope_id is the parent DOC id.
+Parsed = namedtuple(
+    "Parsed",
+    "scope_kind scope_id local_no legacy_id raw supplement_slot",
+    defaults=[None],
+)
 
 _GRAMMAR = (
-    "write a full address such as DOC-0042/ANN-1 or "
-    "topic:<topic_id>/ANN-3, a legacy id such as ANN-0171, or a bare "
-    "ANN-1 with a document/topic context"
+    "write a full address such as DOC-0042/ANN-1, "
+    "DOC-0042/S01/ANN-1 or topic:<topic_id>/ANN-3, a legacy id such as "
+    "ANN-0171, or a bare ANN-1 with a document/topic context"
 )
 _DOC_RE = re.compile(r"DOC-(\d+)", re.IGNORECASE)
+_SLOT_PATTERN = r"S([0-9]{2}|[1-9][0-9]{2,17})"
+_SLOT_RE = re.compile(_SLOT_PATTERN, re.IGNORECASE)
+_SUPPLEMENT_REF_RE = re.compile(r"DOC-(\d{1,6})/" + _SLOT_PATTERN, re.IGNORECASE)
 _EXPLICIT_DOC_RE = re.compile(r"DOC-(\d{1,6})/ANN-(\d+)", re.IGNORECASE)
+_EXPLICIT_SUPPLEMENT_RE = re.compile(
+    _SUPPLEMENT_REF_RE.pattern + r"/ANN-(\d+)", re.IGNORECASE
+)
 _EXPLICIT_TOPIC_RE = re.compile(r"topic:([^\s/]+)/ANN-(\d+)", re.IGNORECASE)
 _ALIAS_RE = re.compile(r"([^\s/]*[A-Za-z0-9])/ANN-(\d+)", re.IGNORECASE)
 _BARE_RE = re.compile(r"ANN-(\d+)", re.IGNORECASE)
@@ -43,6 +61,32 @@ def _normalise_doc_id(value):
     return str(value)
 
 
+def _normalise_slot(value):
+    """Use at least two digits and only the necessary zero padding."""
+    match = _SLOT_RE.fullmatch(str(value).strip())
+    if match and int(match.group(1)) >= 1:
+        return f"S{int(match.group(1)):02d}"
+    return None
+
+
+def _supplement_parts(value):
+    """(parent_doc_id, slot) for a 'DOC-0047/S01' spelling, else None."""
+    if value is None:
+        return None
+    match = _SUPPLEMENT_REF_RE.fullmatch(str(value).strip())
+    if match and int(match.group(1)) >= 1 and int(match.group(2)) >= 1:
+        return f"DOC-{int(match.group(1)):04d}", f"S{int(match.group(2)):02d}"
+    return None
+
+
+def _normalise_doc_ref(value):
+    """A DOC id, or a DOC-xxxx/S01 supplement ref, canonicalised."""
+    parts = _supplement_parts(value)
+    if parts:
+        return f"{parts[0]}/{parts[1]}"
+    return _normalise_doc_id(value)
+
+
 def parse_address(text):
     """Parse an address spelling. Raises ResearchError USAGE_EMPTY_TEXT
     (exit 2) for empty text and USAGE_BAD_OPTION (exit 2) for a spelling
@@ -52,6 +96,20 @@ def parse_address(text):
             "USAGE_EMPTY_TEXT", "an annotation address is empty", exit_code=2
         )
     raw = str(text).strip()
+    match = _EXPLICIT_SUPPLEMENT_RE.fullmatch(raw)
+    if match:
+        doc_no = int(match.group(1))
+        slot_no, local = int(match.group(2)), int(match.group(3))
+        if doc_no < 1 or slot_no < 1 or local < 1:
+            raise _bad_option(f"not an annotation address: {raw!r}")
+        return Parsed(
+            "doc",
+            f"DOC-{doc_no:04d}",
+            local,
+            None,
+            raw,
+            f"S{slot_no:02d}",
+        )
     match = _EXPLICIT_DOC_RE.fullmatch(raw)
     if match:
         doc_no, local = int(match.group(1)), int(match.group(2))
@@ -89,23 +147,43 @@ def parse_address(text):
     raise _bad_option(f"not an annotation address: {raw!r}")
 
 
-def render_address(scope_kind, scope_id=None, local_no=None):
+def render_address(scope_kind, scope_id=None, local_no=None, *, supplement_slot=None):
     """DOC-0042/ANN-1 for a doc scope, topic:<id>/ANN-3 for a topic scope.
-    A Scope passed as the first argument is also accepted."""
+    A Scope passed as the first argument is also accepted. With
+    supplement_slot='S01' (or a 'DOC-0042/S01' scope id) a doc scope
+    renders the supplement alias DOC-0042/S01/ANN-1 instead."""
     if not isinstance(scope_kind, str):
         scope = _as_scope(scope_kind)
         if scope_id is not None and local_no is None:
             local_no = scope_id
         scope_kind, scope_id = scope.kind, scope.id
-    if scope_kind == "doc":
-        return f"{_normalise_doc_id(scope_id)}/ANN-{int(local_no)}"
+    slot = None
+    if supplement_slot is not None:
+        slot = _normalise_slot(supplement_slot)
+        if slot is None:
+            raise ValueError(supplement_slot)
+    if scope_kind in ("doc", "doc_supplement"):
+        parts = _supplement_parts(scope_id)
+        if parts:
+            if slot is not None and slot != parts[1]:
+                raise ValueError(supplement_slot)
+            parent, slot = parts
+        else:
+            parent = _normalise_doc_id(scope_id)
+        if slot:
+            return f"{parent}/{slot}/ANN-{int(local_no)}"
+        return f"{parent}/ANN-{int(local_no)}"
     if scope_kind == "topic":
+        if slot is not None:
+            raise ValueError(supplement_slot)
         return f"topic:{scope_id}/ANN-{int(local_no)}"
     raise ValueError(scope_kind)
 
 
 def scope_for_doc(doc_id):
-    return Scope("doc", _normalise_doc_id(doc_id))
+    # A 'DOC-0047/S01' id stays a supplement context scope; resolution
+    # of a bare local number against it goes through the child DOC.
+    return Scope("doc", _normalise_doc_ref(doc_id))
 
 
 def scope_for_topic(topic_id):
@@ -117,15 +195,23 @@ def _as_scope(value):
         return None
     if isinstance(value, Scope):
         ident = (
-            _normalise_doc_id(value.id) if value.kind == "doc" else value.id
+            _normalise_doc_ref(value.id)
+            if value.kind in ("doc", "doc_supplement")
+            else value.id
         )
         return Scope(value.kind, ident)
     if isinstance(value, dict):
         kind = value.get("kind") or value.get("scope_kind")
         ident = value.get("id") or value.get("scope_id")
-        return Scope(kind, _normalise_doc_id(ident) if kind == "doc" else ident)
+        return Scope(
+            kind,
+            _normalise_doc_ref(ident) if kind in ("doc", "doc_supplement") else ident,
+        )
     kind, ident = value[0], value[1]
-    return Scope(kind, _normalise_doc_id(ident) if kind == "doc" else ident)
+    return Scope(
+        kind,
+        _normalise_doc_ref(ident) if kind in ("doc", "doc_supplement") else ident,
+    )
 
 
 def scope_of(row):
@@ -135,7 +221,7 @@ def scope_of(row):
     except (KeyError, IndexError, TypeError):
         kind, ident = None, None
     if kind and ident:
-        return Scope(kind, _normalise_doc_id(ident) if kind == "doc" else ident)
+        return Scope(kind, _normalise_doc_ref(ident) if kind == "doc" else ident)
     doc_id = row["doc_id"] if "doc_id" in row.keys() else None
     if doc_id:
         return scope_for_doc(doc_id)
@@ -184,6 +270,107 @@ def _check_published(row, published, ref):
             details={"id": row.get("id"), "visibility": row.get("visibility")},
         )
     return row
+
+
+def _supplement_not_found(ref, parent_id, slot, *, detail=""):
+    message = f"no supplement slot {slot} on {parent_id}: {ref}"
+    if detail:
+        message = f"{message} ({detail})"
+    return ResearchError(
+        "ADDRESS_NOT_FOUND",
+        message,
+        exit_code=3,
+        details={"supplementParent": parent_id, "slot": slot},
+    )
+
+
+def _checked_parent_version(value):
+    """None (the document layer's default), or a positive int version.
+    Anything else is a usage error, never a silent 'latest'."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise _bad_option(f"not a parent version: {value!r}")
+    return value
+
+
+def _resolve_supplement_scope(store, parent_id, slot, *, parent_version, ref):
+    """(child Scope, child version_seq) for a bound supplement slot.
+
+    The binding itself is owned by `expnote.research.doc_supplements`
+    (imported lazily, so this module never gains a hard dependency on
+    it and ordinary addresses resolve without it). `parent_version`
+    is forwarded verbatim: an explicitly locked parent version is
+    honoured, and only an absent one falls through to that layer's
+    default. An unbound/invalid slot, a malformed result, a nested
+    supplement or a self-binding raises ADDRESS_NOT_FOUND rather than
+    falling back to the parent DOC or any other annotation.
+    """
+    parent_id = _normalise_doc_id(parent_id)
+    raw_slot = slot
+    slot = _normalise_slot(slot)
+    if slot is None:
+        raise _supplement_not_found(ref, parent_id, str(raw_slot))
+    version = _checked_parent_version(parent_version)
+    try:
+        doc_supplements = importlib.import_module(
+            "expnote.research.doc_supplements"
+        )
+    except ImportError:
+        raise _supplement_not_found(
+            ref, parent_id, slot, detail="supplement layer unavailable"
+        ) from None
+    try:
+        resolved = doc_supplements.resolve(
+            store, f"{parent_id}/{slot}", parent_version=version
+        )
+    except ResearchError:
+        raise
+    except (TypeError, ValueError):
+        raise _supplement_not_found(ref, parent_id, slot) from None
+    try:
+        child_id, child_seq = resolved
+    except (TypeError, ValueError):
+        raise _supplement_not_found(ref, parent_id, slot) from None
+    if not isinstance(child_id, str) or not str(child_id).strip():
+        raise _supplement_not_found(ref, parent_id, slot)
+    if _supplement_parts(child_id):
+        raise _supplement_not_found(ref, parent_id, slot)
+    child_id = _normalise_doc_id(str(child_id).strip())
+    if isinstance(child_seq, str) and child_seq.strip().isdigit():
+        child_seq = int(child_seq.strip())
+    if (
+        isinstance(child_seq, bool)
+        or not isinstance(child_seq, int)
+        or child_seq < 1
+    ):
+        raise _supplement_not_found(ref, parent_id, slot)
+    if child_id == parent_id:
+        raise _supplement_not_found(ref, parent_id, slot)
+    return Scope("doc", child_id), child_seq
+
+
+def _supplement_row(
+    store, parent_id, slot, local_no, *, parent_version, ref, published
+):
+    """The child DOC's annotation row for a supplement alias. The row's
+    document and version must both match the pinned target."""
+    scope, child_seq = _resolve_supplement_scope(
+        store, parent_id, slot, parent_version=parent_version, ref=ref
+    )
+    row = _by_scope(store, scope, local_no)
+    if row is None:
+        raise _not_found(store, ref, scope, local_no)
+    if row.get("version_seq") != child_seq:
+        raise _supplement_not_found(
+            ref, parent_id, slot, detail="annotation belongs to another version"
+        )
+    row_doc = row.get("doc_id")
+    if row_doc and _normalise_doc_id(row_doc) != scope.id:
+        raise _supplement_not_found(ref, parent_id, slot)
+    return _check_published(row, published, ref)
 
 
 def _suggestions(store, scope, local_no):
@@ -266,15 +453,31 @@ def resolve_doc_ref(store, ref, *, kind=None):
     return row
 
 
-def resolve_annotation(store, ref, *, scope=None, published=None):
+def resolve_annotation(
+    store, ref, *, scope=None, published=None, parent_version=None
+):
     """Resolve an address to its annotations row, once, at the entry point.
 
-    Precedence: explicit scope, then a bare legacy id (ANN- + leading
-    zero / four or more digits, or an exact existing id), then the
-    context scope, then ADDRESS_NEEDS_SCOPE.
+    Precedence: explicit scope (including a DOC-xxxx/S01/ANN-n
+    supplement alias), then a bare legacy id (ANN- + leading zero /
+    four or more digits, or an exact existing id), then the context
+    scope, then ADDRESS_NEEDS_SCOPE. `parent_version` is forwarded to
+    the supplement layer only: an explicitly locked parent version
+    pins the slot binding as of that version and is never replaced by
+    the latest binding; None leaves the choice to that layer.
     """
     parsed = parse_address(ref)
     context = _as_scope(scope)
+    if parsed.supplement_slot is not None:
+        return _supplement_row(
+            store,
+            parsed.scope_id,
+            parsed.supplement_slot,
+            parsed.local_no,
+            parent_version=parent_version,
+            ref=ref,
+            published=published,
+        )
     if parsed.scope_kind is not None:
         explicit = Scope(
             parsed.scope_kind,
@@ -312,6 +515,21 @@ def resolve_annotation(store, ref, *, scope=None, published=None):
         if row is not None:
             return _check_published(row, published, ref)
     if context is not None:
+        parts = (
+            _supplement_parts(context.id)
+            if context.kind in ("doc", "doc_supplement")
+            else None
+        )
+        if parts:
+            return _supplement_row(
+                store,
+                parts[0],
+                parts[1],
+                local_no,
+                parent_version=parent_version,
+                ref=ref,
+                published=published,
+            )
         row = _by_scope(store, context, local_no)
         if row is not None:
             return _check_published(row, published, ref)

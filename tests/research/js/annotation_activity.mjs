@@ -82,14 +82,22 @@ const item = (over = {}) => ({
 }
 // ---- card mounting helpers -------------------------------------------------
 setLang('en');
-const mountCard = (ann, {open = false, data = {}} = {}) => {
+const mountCard = (ann, {open = false, data = {}, summaryUnread = false, askWaiting = false} = {}) => {
   const writes = [];
   const toasts = [];
   let reloads = 0;
   const fold = h('details', {class: 'annotation-thread', ...(open ? {open: true} : {})});
   fold.open = open;
   fold.getBoundingClientRect = () => ({top: 10, bottom: 110});
-  const card = h('section', {class: 'annotation-card', 'data-ann-id': ann.id}, fold);
+  if (summaryUnread) {
+    fold.setAttribute('data-unread', String(ann.unreadCount || 0));
+    fold.append(h('summary', {class: 'annotation-thread-summary'},
+      h('span', {class: 'muted small num annotation-thread-count'}, '2 replies'),
+      h('span', {class: 'chip annotation-thread-unread', 'data-tone': 'warn'}, `${ann.unreadCount} unread`)));
+  }
+  const deliveries = h('div', {class: 'annotation-deliveries'});
+  const waiting = askWaiting ? h('p', {class: 'annotation-ask-waiting muted small'}, 'Waiting for the agent: ask it in the terminal') : null;
+  const card = h('section', {class: 'annotation-card', 'data-ann-id': ann.id}, waiting, deliveries, fold);
   dom.body.append(card);
   const ctx = {
     ann, card, adapter: {},
@@ -99,7 +107,7 @@ const mountCard = (ann, {open = false, data = {}} = {}) => {
     onToast: (m, o) => toasts.push([m, o]),
   };
   const node = mountAnnotationActivity(ctx);
-  return {ctx, card, fold, node, writes, toasts, reloads: () => reloads};
+  return {ctx, card, fold, node, deliveries, writes, toasts, reloads: () => reloads};
 };
 const openThread = (card, ann) => {
   card.dispatch('annotation-thread-open', {detail: {ann, card}});
@@ -113,14 +121,18 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
     intent: 'revision', status: 'answered',
     outcomes: [{seq: 7, kind: 'revised', note: 'Rewrote the noise paragraph.', actor: 'agent', createdAt: '2026-01-02T03:04:05', target: {docId: 'DOC-1', versionSeq: 5, section: 'Results'}}],
   };
-  const {card, node, writes} = mountCard(ann);
+  const {card, node, deliveries, writes} = mountCard(ann);
   assert.ok(node, 'mounted');
   assert.equal(node.parentNode, card);
   assert.ok(card.childNodes.indexOf(node) < card.childNodes.indexOf(card.byClass('annotation-thread')[0]), 'outside (before) the folded thread');
   assert.match(node.textContent, /2 unread/);
-  assert.match(node.textContent, /Delivered — awaiting your confirmation/);
-  assert.match(node.textContent, /Rewrote the noise paragraph\./);
-  const hrefs = node.byClass('annotation-activity-target-link').map((a) => a.getAttribute('href'));
+  assert.match(node.textContent, /Delivered · awaiting confirmation/, 'pending confirmation is neutral (the agent may confirm too)');
+  // Delivery evidence renders in the deliveries slot, outside the reply
+  // fold, so a delivery shows even when the replies stay folded.
+  assert.equal(deliveries.parent, card, 'deliveries slot is a direct card child, outside the fold');
+  assert.match(deliveries.textContent, /Rewrote the noise paragraph\./);
+  assert.ok(!node.textContent.includes('Rewrote the noise paragraph'), 'the outcome list is not buried in the lights node');
+  const hrefs = card.byClass('annotation-activity-target-link').map((a) => a.getAttribute('href'));
   assert.ok(hrefs.some((x) => x.includes('v=3') && x.includes('ann=DOC-1%2FANN-1')), 'original version link');
   assert.ok(hrefs.some((x) => x.includes('v=5') && x.includes('section=Results') && !x.includes('ann=')), 'new version link');
   assert.ok(hrefs.some((x) => x.includes('v=5') && x.includes('diff=1&from=3')), 'working Diff link');
@@ -241,19 +253,45 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
       {seq: 4, kind: 'mystery', note: 'Odd kind.', target: {section: 'Intro'}},
     ],
   };
-  const {node} = mountCard(ann);
+  const {node, card: card8} = mountCard(ann);
   assert.ok(node);
   assert.match(node.textContent, /Waiting for the agent/);
-  assert.match(node.textContent, /Research delivered/);
-  assert.match(node.textContent, /mystery/, 'an unknown kind is shown raw, not crashed on');
-  const hrefs = node.byTag('a').map((a) => a.getAttribute('href'));
+  assert.match(card8.textContent, /Research delivered/, 'the researched outcome shows in the deliveries');
+  assert.ok(!node.textContent.includes('Research delivered'), 'no duplicate researched chip beside the outcome list');
+  assert.match(card8.textContent, /mystery/, 'an unknown kind is shown raw, not crashed on');
+  const hrefs = card8.byTag('a').map((a) => a.getAttribute('href'));
   assert.ok(hrefs.some((x) => x === '#/p/mockid/m/REC-1'));
   assert.ok(hrefs.some((x) => x === '#/p/mockid/plan/PLAN-9'));
   assert.ok(hrefs.every((x) => x && !x.includes('undefined')), 'no broken hrefs');
-  assert.match(node.textContent, /§ Intro/);
+  assert.match(card8.textContent, /§ Intro/);
   console.log('outcome target fallbacks passed');
 }
 
+// ---- status de-duplication: fold title / waiting line already say it -----
+{
+  const ann = {id: 'ANN-REPLY', status: 'answered', replies: [
+    {author_type: 'agent', body: 'First line.\nMore detail.'},
+  ], outcomes: [{kind: 'answered', note: 'First line.', target: {}}]};
+  assert.equal(mountCard(ann).deliveries.textContent, '', 'the reply already contains the delivery summary');
+  assert.match(mountCard({...ann, replies: []}).deliveries.textContent, /First line/);
+  assert.match(mountCard({...ann, outcomes: [{...ann.outcomes[0], target: {planId: 'PLAN-5'}}]}).deliveries.textContent, /PLAN-5/);
+}
+{
+  const ann = {id: 'ANN-DUP', address: 'DOC-1/ANN-DUP', unreadCount: 2, lastAgentReplyId: 21};
+  const dup = mountCard(ann, {summaryUnread: true});
+  assert.ok(dup.node, 'mark-read still mounts');
+  assert.ok(dup.card.byClass('annotation-activity-mark-read')[0], 'the mark-read action stays');
+  assert.ok(!/2 unread/.test(dup.node.textContent), 'no second unread chip beside the fold title');
+  dup.card.byClass('annotation-activity-mark-read')[0].dispatch('click');
+  await settle();
+  assert.equal(dup.card.byClass('annotation-thread-unread').length, 0, 'read clears the fold count even before the page swaps');
+  const waitingAnn = {id: 'ANN-DUP2', awaiting: 'agent', status: 'open'};
+  const waiting = mountCard(waitingAnn, {askWaiting: true});
+  assert.ok(waiting.node);
+  assert.ok(!waiting.node.textContent.includes('Waiting for the agent'), 'no awaiting chip beside the ask waiting line');
+  assert.match(waiting.card.textContent, /Waiting for the agent: ask it in the terminal/, 'the single waiting line stays');
+  console.log('activity status de-duplication passed');
+}
 // ---- mounting twice is one container and one read ----------------------------
 {
   const ann = {id: 'ANN-9', address: 'DOC-1/ANN-9', unreadCount: 1, lastAgentReplyId: 11, outcomes: []};
@@ -332,7 +370,11 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   }
   assert.equal(t('ann.activity.unread', {}, {lang: 'en'}), 'Unread replies');
   assert.equal(t('ann.activity.unread', {}, {lang: 'zh'}), '未读回复');
-  assert.equal(t('ann.activity.review', {}, {lang: 'mixed'}), 'Awaiting confirmation · 待我确认');
+  assert.equal(t('ann.activity.review', {}, {lang: 'mixed'}), 'Awaiting confirmation · 待确认');
+  assert.equal(t('ann.activity.review', {}, {lang: 'en'}), 'Awaiting confirmation', 'en pending-confirmation wording is neutral');
+  assert.equal(t('ann.activity.review', {}, {lang: 'zh'}), '待确认', 'zh pending-confirmation wording is neutral');
+  assert.equal(t('ann.activity.delivered', {}, {lang: 'en'}), 'Delivered · awaiting confirmation');
+  assert.equal(t('ann.activity.outcome.needs_review', {}, {lang: 'zh'}), '待确认');
   assert.equal(t('ann.activity.unreadCount', {count: 2}, {lang: 'zh'}), '2 条未读');
   for (const kind of ['ack', 'answered', 'revised', 'researched', 'needs_review', 'linked']) {
     assert.equal(t(`ann.activity.outcome.${kind}`, {}, {lang: 'zh'}) !== `ann.activity.outcome.${kind}`, true, kind);

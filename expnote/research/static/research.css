@@ -2125,6 +2125,19 @@ a.hit-title:hover { color: var(--accent); }
 /* Documents: the title, and under it who wrote it, cut to one line (the whole line on hover). */
 .discuss-doc-title { display: grid; gap: 2px; min-inline-size: 0; max-inline-size: 56rem; }
 .discuss-doc-by { display: block; overflow: hidden; color: var(--muted); font-size: var(--font-small); white-space: nowrap; text-overflow: ellipsis; }
+/* Supplement (附属) DOCs: the Topic fold under a parent title, the same
+   hierarchy in a document's left Contents, and the supplement page's
+   source banner. The DOC-xxxx/Sxx alias is presentation only. */
+.discuss-supplements-panel { margin-block: 12px; }
+.discuss-doc-supplements { margin-top: 4px; }
+.discuss-doc-supplements-summary { cursor: pointer; font-size: var(--font-small); color: var(--muted); }
+.doc-supplements-list { list-style: none; margin: 6px 0 2px; padding: 0 0 0 14px; border-inline-start: 2px solid var(--rule); display: grid; gap: 4px; }
+.doc-supplement-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.doc-supplement-alias { color: var(--muted); font-size: var(--font-small); white-space: nowrap; }
+.outline-supplements { margin-top: 16px; border-top: 1px solid var(--rule); padding-top: 10px; }
+.outline-supplements-title { font-size: .9rem; margin: 0 0 6px; }
+.outline-side .doc-supplements-list, .outline-fold .doc-supplements-list { margin-top: 4px; }
+.discuss-supplement-source-title { overflow-wrap: anywhere; }
 .topic-page .discuss-docs-table :is(th, td):is(:nth-child(1), :nth-child(4), :nth-child(5), :nth-child(6)) { inline-size: 1%; white-space: nowrap; }
 /* A long brief shows its opening; the rest is one press away. */
 .discuss-brief-main { min-inline-size: 0; }
@@ -2180,8 +2193,10 @@ a.hit-title:hover { color: var(--accent); }
    Appended and scoped to the annotation panel, the composer and the publish dialog: the Overview
    pages keep their own annotation behaviour untouched. */
 
-/* The folded thread row: ANN, the question's first line, the reply count, the unread mark and the
-   status. The row is the whole summary, so it must read as one line at any width. */
+/* The folded thread row: an ordinary card folds only its replies, so the
+   title is just the reply count and the unread mark; an ask card folds the
+   whole segment and keeps the question's first line as the folded peek.
+   The ANN and the intent live in the card head, the status in More. */
 .annotation-thread { margin-top: 10px; border-top: 1px dashed var(--rule); padding-top: 6px; }
 .annotation-thread > summary {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; cursor: pointer;
@@ -2189,7 +2204,6 @@ a.hit-title:hover { color: var(--accent); }
 }
 .annotation-thread > summary::before { content: "▸"; }
 .annotation-thread[open] > summary::before { content: "▾"; }
-.annotation-ask-thread:has(.annotation-thread:not([open])) > .annotation-card-head { display: none; }
 .annotation-ask-thread .annotation-thread[open] .annotation-thread-preview { display: none; }
 .annotation-thread-id { flex: 0 0 auto; color: var(--ink); font-weight: 600; }
 .annotation-thread-preview {
@@ -2198,7 +2212,15 @@ a.hit-title:hover { color: var(--accent); }
 }
 .annotation-thread-count { flex: 0 0 auto; }
 .annotation-thread[data-unread] > summary { color: var(--ink); }
-.annotation-thread[data-unread] .annotation-thread-id { color: var(--amber); }
+.annotation-thread[data-unread] .annotation-thread-count { color: var(--amber); font-weight: 600; }
+/* The published card's More panel (status, Decide, link actions) and the
+   deliveries slot beside the reply fold. */
+.annotation-card .annotation-card-more[hidden] { display: none; }
+.annotation-card:has(.annotation-published-tools) .annotation-reply-fold:not([open]) { display: none; }
+.annotation-deliveries:empty { display: none; }
+.annotation-deliveries { display: grid; gap: 4px; margin-top: 8px; }
+.annotation-more-links { display: grid; gap: 6px; min-width: 0; }
+.annotation-more-links:empty { display: none; }
 .annotation-thread-body { display: grid; gap: 4px; margin-top: 8px; }
 /* A folded thread must not paint its body: the nodes stay in the card (typed text and focus
    survive a reload), they are only not shown. */
@@ -2209,6 +2231,67 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-composer .annotation-intent-select { margin-top: 8px; }
 .annotation-note-hint { margin: 6px 0 0; }
 .annotation-note-hint[hidden] { display: none; }
+
+/* Compact ANN card: a one-line head and a one-line action row inside the
+   narrow (368px) sidebar. Every rule stays under `.annotation-card` so the
+   composer and publish dialog keep their own controls; the card body text
+   keeps its inherited size and line-height. */
+.annotation-card .annotation-card-head { flex-wrap: wrap; gap: 4px 6px; margin-bottom: 4px; font-size: var(--font-small); }
+.annotation-card .annotation-card-head h3 { flex: 0 0 auto; margin: 0; font-size: var(--font-small); line-height: 1.4; }
+.annotation-card .annotation-card-tools { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; margin-inline-start: auto; }
+.annotation-card .annotation-card-head .chip { font-size: var(--font-small); }
+.annotation-card .annotation-icon-button {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  min-width: 28px; min-height: 28px; padding: 0; line-height: 1;
+}
+.annotation-card .annotation-icon-button .icon { display: inline-flex; margin: 0; line-height: 0; }
+.annotation-card .annotation-icon-button:hover:not(:disabled) { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.annotation-card .annotation-icon-button.annotation-delete:hover:not(:disabled),
+.annotation-card .annotation-icon-button.annotation-delete:focus-visible:not(:disabled) {
+  color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.annotation-card .annotation-icon-button.annotation-send-now { color: var(--accent); }
+.annotation-card .annotation-icon-button.annotation-send-now:hover:not(:disabled),
+.annotation-card .annotation-icon-button.annotation-send-now:focus-visible:not(:disabled) {
+  color: var(--accent); background: var(--tint);
+}
+.annotation-card :is(.annotation-icon-button, .segmented.annotation-category-toggle button, select.annotation-intent-select):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.annotation-card :is(.annotation-icon-button, .segmented.annotation-category-toggle button, select.annotation-intent-select):is(:disabled, [aria-disabled="true"]) {
+  opacity: .55; cursor: not-allowed;
+}
+.annotation-card :is(.annotation-icon-button, .segmented.annotation-category-toggle, select.annotation-intent-select)[hidden] { display: none; }
+.annotation-card .annotation-card-actions { gap: 6px; margin-top: 6px; font-size: var(--font-small); }
+.annotation-card .segmented.annotation-category-toggle { display: inline-flex; flex: 0 0 auto; align-self: center; }
+.annotation-card .segmented.annotation-category-toggle button { min-height: 28px; padding: 4px 8px; font-size: var(--font-small); line-height: 1.2; }
+.annotation-card .segmented.annotation-category-toggle button:focus-visible { outline-offset: -2px; }
+.annotation-card .segmented.annotation-category-toggle button:hover:not(:disabled):not([aria-pressed="true"]) {
+  color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.annotation-card select.annotation-intent-select {
+  flex: 0 1 auto; min-height: 28px; padding: 2px 6px;
+  font-family: inherit; font-size: var(--font-small); font-weight: 600; line-height: 1.2;
+}
+.annotation-card select.annotation-intent-select:hover:not(:disabled) { border-color: color-mix(in srgb, currentColor 55%, var(--rule)); }
+/* The draft selector and published chip drive the same stripe. Notes hide
+   the selector, so its previous value must not colour the card. */
+.annotation-card:has([data-intent="comment"]:not([hidden])) { --ann-intent-color: var(--lane-1); }
+.annotation-card:has([data-intent="question"]:not([hidden])) { --ann-intent-color: color-mix(in srgb, var(--amber) 86%, var(--ink)); }
+.annotation-card:has([data-intent="revision"]:not([hidden])) { --ann-intent-color: var(--violet); }
+.annotation-card:has([data-intent="research"]:not([hidden])) { --ann-intent-color: var(--accent); }
+.annotation-card:has([data-intent]) {
+  border-inline-start: 3px solid var(--ann-intent-color, var(--muted));
+}
+.annotation-card :is(select.annotation-intent-select[data-intent], .chip[data-intent]) {
+  color: var(--ann-intent-color, var(--muted));
+  border-color: color-mix(in srgb, currentColor 55%, var(--rule));
+}
+@media (pointer: coarse) {
+  .annotation-card .annotation-icon-button { min-width: 36px; min-height: 36px; }
+  .annotation-card .segmented.annotation-category-toggle button,
+  .annotation-card select.annotation-intent-select { min-height: 36px; }
+}
 
 /* The publish dialog in review mode: one row per draft, the notes set apart. */
 .batch-publish-dialog.is-review { width: min(44rem, 94vw); max-height: min(46rem, 92dvh); overflow: auto; }

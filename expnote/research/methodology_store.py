@@ -5419,7 +5419,8 @@ def _batch_progress(store, batch_id):
     pendingUserConfirmation, awaitingAgent}. `delivered` counts annotations
     with a fulfilling outcome not superseded by a user follow-up (including
     ones the user has since resolved); `userResolved` the items the user
-    settled/dismissed, including those withdrawn before delivery.
+    settled/dismissed, including those withdrawn before delivery. When
+    present, `agentResolved` counts separate agent confirmations.
     `pendingUserConfirmation` counts the delivered rest,
     waiting on the user; `awaitingAgent` the remainder."""
     anns = [
@@ -5432,7 +5433,7 @@ def _batch_progress(store, batch_id):
     by_id = _outcomes.outcomes_by_annotation(
         store, [a["id"] for a in anns], current_only=True
     )
-    delivered = resolved = pending = awaiting = 0
+    delivered = resolved = agent_resolved = pending = awaiting = 0
     for ann in anns:
         fulfilling = _fulfilling_since_user(store, ann, by_id.get(ann["id"], []))
         is_delivered = bool(fulfilling) and ann.get("status") in (
@@ -5444,6 +5445,7 @@ def _batch_progress(store, batch_id):
             delivered += 1
         if ann["status"] in ("settled", "dismissed"):
             resolved += int(ann.get("status_by") == "user")
+            agent_resolved += int(ann.get("status_by") == "agent")
         elif is_delivered:
             pending += 1
         else:
@@ -5452,6 +5454,7 @@ def _batch_progress(store, batch_id):
         "total": len(anns),
         "delivered": delivered,
         "userResolved": resolved,
+        **({"agentResolved": agent_resolved} if agent_resolved else {}),
         "pendingUserConfirmation": pending,
         "awaitingAgent": awaiting,
     }
@@ -5969,8 +5972,8 @@ def _reply_outcome(store, ann, intent, status, outcome, target, per_item=False):
     checks apply to an explicit intent, an explicit outcome or a per-item
     batch; a legacy annotation (intent derived from its category) settles
     as before. A workflow-v2 annotation (explicit intent or per-item) is
-    never settled by the agent: a fulfilling reply maps to `answered`,
-    pending the user's confirmation, whatever --status was asked for."""
+    never settled by the reply itself. A fulfilling reply maps to
+    `answered` pending confirmation, whatever --status was asked for."""
     explicit = (
         ann.get("intent") in _outcomes.INTENTS or outcome is not None or per_item
     )
@@ -6121,9 +6124,9 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
     fulfilling reply is incremental agent progress: it marks the
     annotation `answered`, pending the user's confirmation, however
     `--status` was asked, and a later batch delivery closes the batch
-    without re-recording that evidence. Only the user resolves it; their
-    follow-up requeues it. Legacy annotations without an explicit intent
-    settle on a reply as before.
+    without re-recording that evidence. The agent may separately confirm
+    delivery. A user follow-up requeues it. Legacy annotations without
+    an explicit intent settle on a reply as before.
 
     Returns {annotation, reply, closedBatchIds, outcome,
     pendingUserConfirmation}."""
@@ -6220,6 +6223,110 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
             ),
             "closedBatchIds": closed,
         }
+
+
+def confirm_delivered_annotation(store, ref, *, by):
+    """The agent confirms an annotation it has already delivered.
+
+    The explicit counterpart to a delivery: the annotation must be
+    `answered` (delivered pending the user's confirmation) with a
+    fulfilling outcome recorded since the user's last word on it -- the
+    delivery evidence is the audit basis, and no second reply or outcome
+    is written. The annotation settles by the agent, on itself as its
+    basis (`status_by` stays `agent`; it is never the user's resolution
+    and `batch_view.progress` keeps counting it outside `userResolved`).
+    An undelivered, follow-up-reopened or evidence-free `answered` item
+    is refused (`NOT_PENDING_CONFIRMATION`): confirming never skips a
+    delivery or an unresolved follow-up. Ordinary delivery and reply
+    are unchanged -- they still leave the item `answered` for the user,
+    who can still settle it or follow up (which requeues it) instead.
+    Covers per-item batch annotations and ask-now annotations alike.
+
+    Returns {annotation, confirmedBy, statusBy, statusBasis, evidence,
+    pendingUserConfirmation, userResolved, closedBatchIds} plus
+    `progress` for a per-item batch annotation."""
+    from expnote.research.annotation_address import resolve_annotation
+
+    actor = _agent_only(by, "confirming a delivered annotation")
+    with write(store):
+        ann = resolve_annotation(store, ref, published=True)
+        if _archived(store, ann["id"]):
+            raise ResearchError(
+                "ARCHIVED",
+                f"{ann['id']} is archived: this project is adopted into the new "
+                "model, and its old annotations are read-only archive",
+                exit_code=5,
+            )
+        if ann.get("confirmation") == "corrected":
+            raise _batch_error(
+                "NOT_PENDING_CONFIRMATION",
+                f"{ann['id']} is corrected; there is no delivery to confirm",
+            )
+        if ann.get("origin") not in USER_ORIGINS:
+            raise _usage(
+                f"{ann['id']} was written by an agent, so it is no basis to "
+                "settle on",
+                "confirm a delivered annotation the user wrote",
+                code="SETTLE_NEEDS_USER_BASIS",
+            )
+        evidence = (
+            _fulfilling_since_user(store, ann)
+            if ann.get("status") == "answered"
+            else []
+        )
+        if ann.get("status") != "answered" or not evidence:
+            raise _batch_error(
+                "NOT_PENDING_CONFIRMATION",
+                f"{ann['id']} is {ann['status']} with "
+                + (
+                    "no fulfilling outcome since the user's last word"
+                    if ann.get("status") == "answered"
+                    else "nothing delivered pending confirmation"
+                )
+                + "; only a delivered annotation can be confirmed",
+                "deliver it first (a fulfilling outcome or reply), then "
+                "confirm it; a follow-up needs a new delivery",
+            )
+        store.status(
+            ann["id"],
+            expected_version=ann["version"],
+            status="settled",
+            status_by="agent",
+            basis=ann["id"],
+        )
+        _event(
+            store,
+            ann["id"],
+            "confirm-delivered",
+            actor,
+            before={
+                "status": ann["status"],
+                "status_by": ann.get("status_by"),
+            },
+            after={
+                "status": "settled",
+                "status_by": "agent",
+                "status_basis": ann["id"],
+                "evidence": [o["seq"] for o in evidence],
+            },
+        )
+        closed = []
+        batch_id = _close_read_batch(store, ann["id"], actor)
+        if batch_id is not None:
+            closed.append(batch_id)
+        result = {
+            "annotation": store.get("annotations", ann["id"]),
+            "confirmedBy": actor,
+            "statusBy": "agent",
+            "statusBasis": ann["id"],
+            "evidence": evidence,
+            "pendingUserConfirmation": False,
+            "userResolved": False,
+            "closedBatchIds": closed,
+        }
+        if _ann_per_item(store, ann):
+            result["progress"] = _batch_progress(store, ann["batch_id"])
+        return result
 
 
 def _close_read_batch(store, ann_id, actor):

@@ -173,6 +173,32 @@ const click = (el) => el.dispatch('click');
   console.log('link-plan payload and zh/mixed labels passed');
 }
 
+// ---- published cards mount the actions inside the annotator's More panel --
+{
+  setLang('en');
+  const slot = new Element_('div');
+  slot.setAttribute('class', 'annotation-more-links');
+  const morePanel = new Element_('div');
+  morePanel.setAttribute('class', 'annotation-card-actions annotation-card-more');
+  morePanel.setAttribute('hidden', '');
+  morePanel.append(slot);
+  const threadBody = new Element_('div');
+  threadBody.setAttribute('class', 'annotation-thread-body');
+  const card = new Element_('section');
+  card.append(morePanel, threadBody);
+  dom.body.append(card);
+  const node = mountAnnotationLinks({
+    ann: ann(), card, data: {doc_id: 'DOC-1', versionSeq: 2, project_id: 'p'},
+    adapter, write: async () => ({data: {}}), reload: async () => {}, onToast: () => {},
+  });
+  assert.ok(node);
+  assert.equal(node.parent, slot, 'link actions live in the More panel slot, not the folded thread');
+  assert.equal(threadBody.byClass('annotation-links').length, 0);
+  click(button(node, 'annotation-links-create-plan'));
+  assert.equal(button(node, 'annotation-links-preview').hidden, false, 'the preview opens inside More');
+  console.log('link actions mount inside the More panel passed');
+}
+
 // ---- settled threads show backlinks only ------------------------------------
 {
   setLang('en');

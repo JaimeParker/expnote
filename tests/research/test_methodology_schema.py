@@ -2519,3 +2519,49 @@ def test_the_v17_step_keeps_a_user_option_keyed_request(tmp_path, monkeypatch):
             "request"
         )
         assert store.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+# ------------------------------------------------------------ schema v19
+
+
+def test_the_v19_step_adds_doc_supplements_only():
+    with AnnotationStore.memory() as mem:
+        mem.conn.execute("DROP TABLE doc_supplements")
+        mem.meta_set("schema_version", "18")
+        assert st._migrate_v18_to_v19(mem, record_event=False) is True
+        assert mem.meta_get("schema_version") == "19"
+        assert "doc_supplements" in tables(mem.conn)
+        assert (
+            mem.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
+            == 0
+        )
+        assert st._migrate_v18_to_v19(mem, record_event=False) is False
+        assert mem.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
+    path = store_path("mockid")
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == "19"
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("DROP TABLE doc_supplements")
+        conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
+    st.drain_migration_notices()
+    with AnnotationStore.open("mockid") as store:
+        assert store.migrated
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "19"
+        assert "doc_supplements" in tables(store.conn)
+        assert (
+            store.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
+            == 0
+        )
+    notices = st.drain_migration_notices()
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert "schema 18" in notices[0]["message"]
+    backup = path.with_name("annotations.sqlite.v18.bak")
+    assert st._backup_version(backup) == 18
+    with closing(sqlite3.connect(backup)) as conn:
+        assert "doc_supplements" not in tables(conn)
+    with AnnotationStore.open("mockid") as store:
+        assert not store.migrated
+    assert not st.drain_migration_notices()

@@ -326,7 +326,7 @@ export function applyDetailsState(root, state) {
   }
 }
 // Remember where focus was inside a card at swap time; restore it to the
-// same card's reply summary in the new tree -- but only once focus is
+// same draft control or reply summary in the new tree, only once focus is
 // actually lost (body / detached node), never stealing a newer focus.
 export function captureLostFocus(root, docEl) {
   const d = docOf(root, docEl);
@@ -343,7 +343,12 @@ export function restoreLostFocus(root, pending, docEl) {
   if (!lost) return false;
   const card = cardByKey(root, pending.cardKey);
   if (!card) return false;
-  const target = summaryOf(foldOf(card)) || card;
+  const category = pending.active?.getAttribute?.('data-category');
+  const control = category
+    ? qsaAll(card, '[data-category]').find(b => b.getAttribute('data-category') === category)
+    : pending.active?.matches?.('.annotation-intent-select') && qsaAll(card, '.annotation-intent-select')[0];
+  const target = isShown(control) ? control
+    : qsaAll(card, '.annotation-reply-open')[0] || summaryOf(foldOf(card)) || card;
   try { target.focus?.({ preventScroll: true }); } catch { try { target.focus?.(); } catch { return false; } }
   return true;
 }
@@ -448,6 +453,11 @@ export class DocPage {
   header(env) { return null; } // eslint-disable-line no-unused-vars
   extraPanels(env, slots) { return null; } // eslint-disable-line no-unused-vars
   placeCards(env, content) { return null; } // eslint-disable-line no-unused-vars
+  // Extra node(s) appended inside the Contents outline (side rail and
+  // narrow fold each get a fresh copy): a leaf with supplement data
+  // lists its supporting documents there. Null (the default) leaves
+  // every other reader's outline exactly as it was.
+  outlineExtra(env, content, mount) { return null; } // eslint-disable-line no-unused-vars
   mount(env, content, token) { return null; } // eslint-disable-line no-unused-vars
   afterMount(env, content) { return null; } // eslint-disable-line no-unused-vars
   versionToolbar(env) { return null; } // eslint-disable-line no-unused-vars
@@ -813,6 +823,9 @@ export class DocPage {
     // Callers commit this._outlineItems at swap time; staging builds locals.
     return items;
   }
+  _outlineExtra(env, content, mount) {
+    try { return this.outlineExtra(env, content, mount); } catch { return null; }
+  }
   outlineLinks(items, href) {
     return h('ul', { class: 'outline' }, items.map(o =>
       h('li', { 'data-level': o.level }, h('a', { href, 'data-target': o.id, onclick: (e) => { e.preventDefault(); o.el.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); } }, o.text))));
@@ -869,7 +882,7 @@ export class DocPage {
               const hNow = unsentHolder(this.node, d);
               if (!hNow) return;
               const thread = hNow.textarea.closest?.('.annotation-thread');
-              if (thread) thread.open = true;
+              if (thread) { thread.open = true; thread.setAttribute?.('open', ''); }
               if (hNow.kind === 'reply') {
                 try { hNow.fold.open = true; } catch { /* headless */ }
                 hNow.fold.setAttribute?.('open', '');
@@ -943,11 +956,11 @@ export class DocPage {
     const outlineState = { hidden: items.length ? Boolean(store.get(key, false)) : false };
     const hasOutline = items.length > 0;
     const sideOutline = items.length
-      ? h('nav', { class: 'outline-side' }, bindText(h('h2', null), 'core.doc.contents'), this.outlineLinks(items, here))
+      ? h('nav', { class: 'outline-side' }, bindText(h('h2', null), 'core.doc.contents'), this.outlineLinks(items, here), this._outlineExtra(env, content, 'side'))
       : h('div', { class: 'outline-side' });
     bind(sideOutline, 'aria-label', () => t('core.doc.contentsAria'));
     const foldOutline = items.length
-      ? h('details', { class: 'outline-fold' }, bindText(h('summary', null), 'core.doc.contents'), ' ', h('span', { class: 'count' }, String(items.length)), this.outlineLinks(items, here))
+      ? h('details', { class: 'outline-fold' }, bindText(h('summary', null), 'core.doc.contents'), ' ', h('span', { class: 'count' }, String(items.length)), this.outlineLinks(items, here), this._outlineExtra(env, content, 'fold'))
       : null;
     const main = h('article', { class: 'discussion-main doc-main' }, foldOutline, topCards || null, content);
     const resizeKey = this.resizableReaderStoreKey();
@@ -1405,6 +1418,18 @@ export class AnnotatableDocPage extends VersionedDocPage {
     const row = this.resolveAnnotation(ref, env);
     const el = findById(this.node, row?.id ?? ref);
     if (!el) return null;
+    // A deep link lands expanded: open the card's folded thread (the
+    // replies on an ordinary card, the whole segment on an ask card)
+    // and let the annotator's toggle handler record + announce it.
+    const thread = qsaAll(el, '.annotation-thread')[0] || null;
+    if (thread && thread.open !== true && !thread.hasAttribute?.('open')) {
+      try { thread.open = true; } catch { /* headless */ }
+      thread.setAttribute?.('open', '');
+      try {
+        if (typeof thread.dispatchEvent === 'function' && typeof Event !== 'undefined') thread.dispatchEvent(new Event('toggle'));
+        else thread.dispatch?.('toggle', {type: 'toggle'});
+      } catch { try { thread.dispatch?.('toggle', {type: 'toggle'}); } catch { /* headless */ } }
+    }
     el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     if (el.classList) {
       el.classList.remove('annotation-card-flash');

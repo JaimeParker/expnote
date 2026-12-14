@@ -158,6 +158,19 @@ def test_doc_page_shared_layer():
     assert done.stdout.strip().endswith("ok")
 
 
+def test_doc_supplements():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "doc_supplements.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert done.stdout.strip().endswith("ok")
+
+
 def test_overview_docs_pages():
     done = subprocess.run(
         ["node", "--import", "./register.mjs", "overview_docs.mjs"],

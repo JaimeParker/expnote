@@ -35,7 +35,7 @@ globalThis.__activityCalls = activityCalls;
 
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
 const el = (tag, ...children) => { const n = new Element_(tag); n.append(...children); return n; };
-const {setLang} = await import('/research/i18n-research.js');
+const {setLang, t} = await import('/research/i18n-research.js');
 const {annotate, publishDialog, intentOf, intentForWrite, ANNOTATION_INTENTS} = await import('/research/annotator.js');
 
 // The label follows the id unless one is given, so a card and its folded
@@ -169,30 +169,75 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   const other = draft({id: 'ANN-4', label: 'ANN-4', batch_id: 'BAT-OTHER'});
   const {panel, writes} = mount([plain, noted, other], {activeDraftBatch: {batch_id: 'BAT-1', version: 9}});
   const plainCard = cardOf(panel, 'ANN-1');
+  const sendOf = card => card.byClass('annotation-send-now')[0];
+  // Compact head: Locate/Edit/Delete icon tools last; ANN/author/draft
+  // stay, the ordinary comment kind and the duplicate intent chip go.
+  {
+    const head = plainCard.byClass('annotation-card-head')[0];
+    const tools = plainCard.byClass('annotation-card-tools')[0];
+    assert.ok(tools && head.children.at(-1) === tools, 'draft tools grouped at end of head');
+    assert.deepEqual(tools.children.map(b => b.getAttribute('class')), [
+      'btn small ghost annotation-icon-button annotation-locate',
+      'btn small ghost annotation-icon-button annotation-edit',
+      'btn small ghost annotation-icon-button annotation-delete',
+    ]);
+    assert.deepEqual(tools.children.map(b => [b.getAttribute('title'), b.getAttribute('aria-label')]), [
+      ['Locate', 'Locate'], ['Edit', 'Edit'], ['Delete', 'Delete'],
+    ]);
+    assert.ok(tools.children.every(b => !['Locate', 'Edit', 'Delete'].includes(b.textContent)), 'no visible label text on tool buttons');
+    assert.ok(tools.children.every(b => b.byClass('icon').length === 1), 'tool buttons carry ui icons');
+    assert.ok(head.textContent.includes('ANN-1') && head.textContent.includes('draft'), 'ANN and draft stay in head');
+    assert.ok(!plainCard.byClass('chip').some(c => c.textContent === 'comment'), 'no ordinary comment chip on an editable draft');
+  }
   const intentSel = plainCard.byClass('annotation-intent-select')[0];
   assert.ok(intentSel, 'a draft card offers the intent');
+  assert.equal(intentSel.getAttribute('data-intent'), 'comment');
   assert.equal(intentSel.value, 'comment', 'a draft with no stored intent reads as plain feedback');
   intentSel.value = 'question';
   intentSel.dispatch('change');
   await settle();
   assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 3, intent: 'question'}, 'PATCH']]);
-  // The category select keeps the intent in step: to a note clears it, back
-  // from a note restores plain feedback.
+  assert.equal(intentSel.getAttribute('data-intent'), 'question');
+  assert.ok(!plainCard.byClass('chip').some(c => c.textContent === 'Question'), 'no duplicate intent chip on a draft');
+  // The segmented toggle keeps the intent in step: to a note hides the
+  // intent and send-now at once and clears it; back to read the intent
+  // defaults to plain feedback again.
   writes.length = 0;
-  const categorySel = plainCard.byClass('annotation-category-select')[0];
-  categorySel.value = 'note'; categorySel.dispatch('change');
+  const toggle = plainCard.byClass('annotation-category-toggle')[0];
+  assert.ok(toggle, 'draft category toggle exists');
+  assert.equal(toggle.getAttribute('role'), 'group');
+  assert.equal(toggle.getAttribute('aria-label'), 'Annotation category');
+  const toggleBtns = toggle.byTag('button');
+  assert.deepEqual(toggleBtns.map(b => b.getAttribute('data-category')), ['read', 'note']);
+  assert.deepEqual(toggleBtns.map(b => b.getAttribute('aria-pressed')), ['true', 'false']);
+  assert.equal(toggleBtns[0].textContent, 'Annotation');
+  assert.equal(toggleBtns[1].textContent, t('ann.card.noteShort'));
+  assert.equal(toggleBtns[1].getAttribute('title'), 'Note (record only)');
+  assert.equal(sendOf(plainCard).getAttribute('class'), 'btn small ghost annotation-icon-button annotation-send-now');
+  assert.equal(sendOf(plainCard).getAttribute('aria-label'), 'Turn into a question and send');
+  assert.equal(sendOf(plainCard).getAttribute('title'), 'Turn into a question and send');
+  assert.ok(!sendOf(plainCard).textContent.includes('Turn into a question and send'), 'no visible label text on the send icon');
+  assert.equal(plainCard.byClass('annotation-card-actions')[0].children.at(-1), sendOf(plainCard), 'send icon last in draft actions');
+  toggleBtns[1].dispatch('click');
+  assert.equal(intentSel.hidden, true, 'note hides the intent at once');
+  assert.equal(sendOf(plainCard).hidden, true, 'note hides send-now at once');
+  assert.deepEqual(toggleBtns.map(b => b.getAttribute('aria-pressed')), ['false', 'true']);
   await settle();
-  assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 3, category: 'note', intent: null}, 'PATCH']]);
+  assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 4, category: 'note', intent: null}, 'PATCH']]);
   writes.length = 0;
-  categorySel.value = 'read'; categorySel.dispatch('change');
+  toggleBtns[0].dispatch('click');
+  assert.equal(intentSel.hidden, false, 'back to read shows the intent again');
+  assert.equal(intentSel.value, 'comment', 'back to read defaults to plain feedback');
+  assert.equal(intentSel.getAttribute('data-intent'), 'comment');
+  assert.equal(sendOf(plainCard).hidden, false, 'back to read shows send-now again');
   await settle();
-  assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 3, category: 'read', intent: 'comment'}, 'PATCH']]);
+  assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 5, category: 'read', intent: 'comment'}, 'PATCH']]);
   // Send now exists for a sendable draft of the active batch only.
-  const sendOf = card => card.byTag('button').find(b => b.textContent === 'Turn into a question and send');
   assert.ok(sendOf(plainCard), 'send-now on a sendable draft of the active batch');
   assert.equal(sendOf(cardOf(panel, 'ANN-3')), undefined, 'no send-now on a note');
   // A note is record-only: its card offers no intent either.
-  assert.equal(cardOf(panel, 'ANN-3').byClass('annotation-intent-select')[0].hidden, true, 'no intent on a note card');
+  assert.deepEqual(cardOf(panel, 'ANN-3').byClass('annotation-category-toggle')[0].byTag('button').map(b => b.getAttribute('aria-pressed')), ['false', 'true'], 'note toggle pressed on a note');
+  assert.equal(cardOf(panel, 'ANN-3').byClass('annotation-intent-select')[0].hidden, true, 'no visible intent on a note card');
   assert.equal(cardOf(panel, 'ANN-1').byClass('annotation-intent-select')[0].hidden, false);
   assert.equal(sendOf(cardOf(panel, 'ANN-4')), undefined, 'no send-now on another batch');
   // The conversion posts to the same prefix as its edits, with the three
@@ -201,21 +246,161 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   sendOf(plainCard).dispatch('click');
   await settle();
   assert.deepEqual(writes, [['annotations/ANN-1/send-now', {
-    expectedVersion: 3,
-    expectedBatchVersion: 9,
+    expectedVersion: 6,
+    expectedBatchVersion: 12,
     expectedSha256: 'sha',
     body: 'draft body',
     intent: 'question',
   }, 'POST']]);
-  // One conversion per click: a second click while the first is in flight
-  // would ask the server to convert an already published ask.
-  writes.length = 0;
-  sendOf(plainCard).dispatch('click');
   sendOf(plainCard).dispatch('click');
   await settle();
-  assert.equal(writes.length, 1, 'a second click while in flight sends nothing');
+  assert.equal(writes.length, 1, 'a converted draft cannot send again before remount');
   setLang('mixed');
   console.log('draft intent select, category/intent coupling and send-now passed');
+}
+
+// ---- category/intent PATCH in flight: card writes lock, repeats are
+// refused, failures roll the toggle/intent/send visibility back ---------
+{
+  setLang('en');
+  const lockWrites = [];
+  let gate = null, releaseGate = null, failWrites = false;
+  const lockRoot = el('article', el('p', new Text_('body text')));
+  const lockHost = new Element_('div');
+  dom.body.append(lockHost, lockRoot);
+  const lockPanel = annotate(lockRoot, {
+    doc_id: 'DOC-1', sha256: 'sha', project_id: 'p', versionSeq: 2,
+    annotations: [draft({id: 'ANN-L1', label: 'ANN-L1', intent: 'question'})],
+    activeDraftBatch: {batch_id: 'BAT-1', version: 9}, batchActions: [], batches: [],
+  }, async (...args) => {
+    lockWrites.push(args);
+    if (failWrites) throw new Error('patch refused');
+    if (gate) await gate;
+  }, async () => {}, false, lockHost);
+  const lockCard = cardOf(lockPanel, 'ANN-L1');
+  const lockToggleBtns = lockCard.byClass('annotation-category-toggle')[0].byTag('button');
+  const lockIntent = lockCard.byClass('annotation-intent-select')[0];
+  const lockEdit = lockCard.byClass('annotation-edit')[0];
+  const lockDelete = lockCard.byClass('annotation-delete')[0];
+  const lockSend = lockCard.byClass('annotation-send-now')[0];
+  const composerEl = dom.body.byClass('annotation-composer').at(-1);
+  const writeControls = [...lockToggleBtns, lockIntent, lockEdit, lockDelete, lockSend];
+  const assertLocked = locked => {
+    for (const c of writeControls) assert.equal(c.hasAttribute('disabled'), locked, `${c.getAttribute('class') || c.getAttribute('data-category')} disabled=${locked}`);
+  };
+  assertLocked(false);
+  gate = new Promise(resolve => { releaseGate = resolve; });
+  lockToggleBtns[1].dispatch('click'); // to note, PATCH in flight
+  assert.equal(lockWrites.length, 1, 'category PATCH started');
+  assertLocked(true);
+  assert.equal(lockCard.byClass('annotation-locate')[0].hasAttribute('disabled'), false, 'locate is not a write and stays usable');
+  assert.equal(lockIntent.hidden, true, 'intent hidden at once while switching to note');
+  assert.equal(lockSend.hidden, true, 'send hidden at once while switching to note');
+  // Repeats and other writes while the PATCH is in flight send nothing.
+  lockToggleBtns[0].dispatch('click');
+  lockToggleBtns[1].dispatch('click');
+  lockIntent.value = 'research'; lockIntent.dispatch('change');
+  lockEdit.dispatch('click');
+  lockDelete.dispatch('click');
+  lockSend.dispatch('click');
+  assert.equal(lockWrites.length, 1, 'no duplicate or racing write while PATCH is in flight');
+  assert.equal(composerEl.hidden, true, 'edit refused while PATCH is in flight');
+  assert.equal(lockIntent.value, 'comment', 'refused intent change did not take');
+  releaseGate(); gate = null;
+  await settle();
+  assert.deepEqual(lockWrites, [['annotations/ANN-L1', {expectedVersion: 3, category: 'note', intent: null}, 'PATCH']]);
+  assertLocked(false);
+  // Back to read with a failing PATCH: toggle, intent and send roll back.
+  failWrites = true;
+  lockWrites.length = 0;
+  lockToggleBtns[0].dispatch('click');
+  assert.equal(lockIntent.hidden, false, 'read shows the intent at once');
+  assert.equal(lockIntent.value, 'comment', 'read resets the intent at once');
+  await settle();
+  assert.deepEqual(lockWrites, [['annotations/ANN-L1', {expectedVersion: 4, category: 'read', intent: 'comment'}, 'PATCH']]);
+  assert.deepEqual(lockToggleBtns.map(b => b.getAttribute('aria-pressed')), ['false', 'true'], 'failed category rolls the toggle back');
+  assert.equal(lockIntent.hidden, true, 'failed category keeps the intent hidden');
+  assert.equal(lockSend.hidden, true, 'failed category keeps send hidden');
+  assertLocked(false);
+  // A failing intent PATCH rolls the select (and its data-intent) back.
+  failWrites = false;
+  lockToggleBtns[0].dispatch('click');
+  await settle();
+  assert.equal(lockIntent.value, 'comment');
+  assert.equal(lockSend.hidden, false);
+  failWrites = true;
+  lockWrites.length = 0;
+  lockIntent.value = 'revision'; lockIntent.dispatch('change');
+  assert.equal(lockIntent.getAttribute('data-intent'), 'revision', 'data-intent follows the optimistic change');
+  assert.equal(lockSend.hidden, true, 'a revision intent hides send-now at once');
+  await settle();
+  assert.deepEqual(lockWrites, [['annotations/ANN-L1', {expectedVersion: 5, intent: 'revision'}, 'PATCH']]);
+  assert.equal(lockIntent.value, 'comment', 'failed intent rolls the select value back');
+  assert.equal(lockIntent.getAttribute('data-intent'), 'comment');
+  assert.equal(lockSend.hidden, false, 'failed intent restores send-now');
+  assertLocked(false);
+  // A failed send/delete also locks all other writes until it finishes.
+  for (const action of [lockSend, lockDelete]) {
+    lockWrites.length = 0;
+    action.dispatch('click');
+    assertLocked(true);
+    lockToggleBtns[1].dispatch('click');
+    lockSend.dispatch('click');
+    lockDelete.dispatch('click');
+    assert.equal(lockWrites.length, 1);
+    await settle();
+    assertLocked(false);
+  }
+  // The labels of the icon buttons and the toggle follow a language switch.
+  failWrites = false;
+  setLang('zh');
+  assert.equal(lockCard.byClass('annotation-locate')[0].getAttribute('aria-label'), t('ann.card.locate'));
+  assert.equal(lockCard.byClass('annotation-locate')[0].getAttribute('title'), t('ann.card.locate'));
+  assert.equal(lockEdit.getAttribute('aria-label'), t('ann.card.edit'));
+  assert.equal(lockDelete.getAttribute('title'), t('ann.card.delete'));
+  assert.equal(lockSend.getAttribute('aria-label'), t('ann.card.sendNow'));
+  assert.equal(lockToggleBtns[0].textContent, t('ann.draftCategory.read'));
+  assert.equal(lockToggleBtns[1].textContent, t('ann.card.noteShort'));
+  assert.equal(lockToggleBtns[1].getAttribute('title'), t('ann.draftCategory.note'));
+  assert.equal(lockCard.byClass('annotation-category-toggle')[0].getAttribute('aria-label'), t('ann.category.aria'));
+  setLang('en');
+  assert.equal(lockCard.byClass('annotation-locate')[0].getAttribute('aria-label'), 'Locate');
+  setLang('mixed');
+  console.log('draft routing lock, duplicate refusal, rollback and live labels passed');
+}
+
+// A deferred reload (another reply has unsaved text) must not hold the
+// writing lock. A failed reload must not roll back a successful PATCH.
+{
+  const root = el('article', el('p', new Text_('body text')));
+  const host = new Element_('div');
+  dom.body.append(host, root);
+  const writes = [];
+  let resume;
+  const held = new Promise(resolve => { resume = resolve; });
+  const panel = annotate(root, {
+    doc_id: 'DOC-1', sha256: 'sha', project_id: 'p', versionSeq: 2,
+    annotations: [draft()], activeDraftBatch: {batch_id: 'BAT-1', version: 9},
+    batchActions: [], batches: [],
+  }, async (...args) => { writes.push(args); return {data: {version: 4}}; },
+  async () => { await held; throw new Error('reload failed'); }, false, host);
+  const card = cardOf(panel, 'ANN-1');
+  const note = card.byClass('annotation-category-toggle')[0].byTag('button')[1];
+  const send = card.byClass('annotation-send-now')[0];
+  document.activeElement = note;
+  note.dispatch('click');
+  assert.equal(note.hasAttribute('disabled'), false, 'keyboard focus survives the lock');
+  assert.equal(note.getAttribute('aria-disabled'), 'true');
+  await settle();
+  assert.equal(note.hasAttribute('aria-disabled'), false);
+  assert.equal(card.byClass('annotation-edit')[0].hasAttribute('disabled'), false, 'unlock before refresh');
+  document.activeElement = document.body;
+  resume();
+  await settle();
+  assert.equal(note.getAttribute('aria-pressed'), 'true');
+  assert.equal(send.hidden, true);
+  send.dispatch('click');
+  assert.equal(writes.length, 1, 'a retained send button cannot send a note');
 }
 
 // ---- the folded thread: row, default, memory, no interference --------------
@@ -237,13 +422,14 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(t1.open, false, 'a thread with history is folded by default');
   assert.ok(t1.byClass('annotation-thread-body')[0].textContent.includes(threadAnn.body),
     'the full question folds with the replies');
-  // The folded row: ANN, the first line, the reply count, the unread mark
-  // and the status.
-  assert.equal(summary.byClass('annotation-thread-id')[0].textContent, 'ANN-T1');
+  // Ask Now keeps the whole segment folded, but the row is streamlined:
+  // no repeated ANN (the head carries it) and no status chip; the first
+  // line is the folded peek at the question, then count and unread only.
+  assert.equal(summary.byClass('annotation-thread-id').length, 0, 'no repeated ANN id on the folded row');
   assert.equal(summary.byClass('annotation-thread-preview')[0].textContent, 'Does this still hold under large noise? It matters for §2.');
   assert.equal(summary.byClass('annotation-thread-count')[0].textContent, '2 replies');
   assert.equal(summary.byClass('chip').find(c => c.textContent === '2 unread').getAttribute('data-tone'), 'warn');
-  assert.ok(summary.byClass('chip').some(c => c.textContent === 'open'), 'status on the folded row');
+  assert.deepEqual(summary.byClass('chip').map(c => c.textContent), ['2 unread'], 'no status chip repeats on the folded row');
   assert.equal(t1.getAttribute('data-unread'), '2');
   // Expanding shows the conversation in time order and the follow-up box;
   // the nodes were there all along (the fold only hides them).
@@ -252,10 +438,28 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.deepEqual(t1.byClass('annotation-replies')[0].byTag('li').map(li => li.byTag('strong')[0].textContent), ['agent · Model', 'You']);
   // An agent question still waiting for the user opens by default; a
   // settled thread stays folded.
-  assert.equal(threadOf(first.panel, 'ANN-T2').open, true, 'an open agent question starts expanded');
+  assert.equal(cardOf(first.panel, 'ANN-T2').byClass('annotation-reply-fold')[0].hasAttribute('open'), true, 'an open agent question starts expanded');
   assert.equal(threadOf(first.panel, 'ANN-T3').open, false, 'settled history stays folded');
+  assert.match(cardOf(first.panel, 'ANN-T3').byClass('annotation-card-head')[0].textContent, /settled/i);
   // The reader's intent is shown as a chip; the card's own body is intact.
-  assert.ok(cardOf(first.panel, 'ANN-T1').byClass('chip').some(c => c.textContent === 'Question'), 'intent chip');
+  assert.ok(cardOf(first.panel, 'ANN-T1').byClass('chip').some(c => c.textContent === 'Question' && c.getAttribute('data-intent') === 'question'), 'published intent chip carries data-intent');
+  assert.equal(cardOf(first.panel, 'ANN-T1').byClass('annotation-locate')[0].getAttribute('aria-label'), 'Locate', 'published locate is icon-only with a bound label');
+  // Published head: ANN + colored intent + Locate/reply/more tools only;
+  // author/kind/status/visibility/category chips are not repeated there.
+  {
+    const card = cardOf(first.panel, 'ANN-T1');
+    const head = card.byClass('annotation-card-head')[0];
+    assert.deepEqual(head.byClass('chip').map(c => c.textContent), ['Question'], 'only the intent chip stays in the published head');
+    const tools = card.byClass('annotation-card-tools')[0];
+    assert.ok(tools && head.children.at(-1) === tools, 'published tools grouped at end of head');
+    assert.deepEqual(tools.children.map(b => b.getAttribute('class')), [
+      'btn small ghost annotation-icon-button annotation-locate',
+      'btn small ghost annotation-icon-button annotation-reply-open',
+      'btn small ghost annotation-icon-button annotation-more',
+    ]);
+    assert.deepEqual(tools.children.map(b => b.getAttribute('aria-label')), ['Locate', 'Reply', 'More']);
+    assert.ok(tools.children.every(b => b.byClass('icon').length === 1), 'published tools are icon-only');
+  }
   // The user expands it: the state is remembered for this project /
   // document / version / ANN, and a refresh (a rebuilt panel) keeps it.
   t1.open = true; t1.setAttribute('open', ''); t1.dispatch('toggle');
@@ -283,6 +487,75 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(first.root.textContent, 'body text');
   setLang('mixed');
   console.log('folded thread row, defaults, per-key memory and no interference passed');
+}
+
+// ---- ordinary published: body always shown; only replies fold ------------
+{
+  setLang('en');
+  dom.localStorage.clear();
+  const inside = (root, cls) => {
+    for (let n = root; n; n = n.parent) if ((n.getAttribute?.('class') || '').split(/\s+/).includes(cls)) return true;
+    return false;
+  };
+  const zero = published({id: 'ANN-Z1', body: 'ordinary body in full, never folded', intent: 'revision', replies: []});
+  const withReplies = published({
+    id: 'ANN-Z2', body: 'ordinary body stays outside the reply fold', intent: 'comment', unreadCount: 1,
+    replies: [{author_type: 'agent', body: 'first reply'}, {author_type: 'user', body: 'second reply'}],
+  });
+  const askZero = published({id: 'ANN-Z3', ask: true, body: 'ask body with no replies yet', status: 'open', replies: []});
+  const first = mount([zero, withReplies, askZero]);
+  // Zero replies: no thread fold, no duplicate summary, no "0 replies".
+  const zeroCard = cardOf(first.panel, 'ANN-Z1');
+  assert.equal(zeroCard.byClass('annotation-thread').length, 0, 'zero-reply ordinary card has no empty fold');
+  assert.equal(zeroCard.byClass('annotation-thread-count').length, 0, 'no 0 replies count');
+  assert.ok(zeroCard.textContent.includes('ordinary body in full, never folded'), 'ordinary body renders in full');
+  assert.deepEqual(zeroCard.byClass('annotation-card-head')[0].byClass('chip').map(c => [c.textContent, c.getAttribute('data-intent')]), [['Revision', 'revision']], 'colored intent chip in the head');
+  // The reply box exists outside any fold; the bubble opens it directly.
+  const zeroFold = zeroCard.byClass('annotation-reply-fold')[0];
+  assert.ok(zeroFold && !inside(zeroFold.parent, 'annotation-thread'), 'reply box sits outside the (absent) thread fold');
+  assert.equal(zeroFold.hasAttribute('open'), false);
+  zeroCard.byClass('annotation-reply-open')[0].dispatch('click');
+  assert.equal(zeroFold.open, true, 'reply bubble opens the reply input directly');
+  assert.equal(zeroFold.byTag('textarea').length, 1);
+  // More carries the low-frequency controls: status editing and Decide.
+  const more = zeroCard.byClass('annotation-card-more')[0];
+  const moreBtn = zeroCard.byClass('annotation-more')[0];
+  assert.ok(more && more.hidden, 'more panel starts hidden');
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(more.byClass('annotation-status-select').length, 1, 'status editing kept inside More');
+  assert.ok(more.byTag('button').some(b => b.textContent === 'Turn into a Decision'), 'decide kept inside More');
+  moreBtn.dispatch('click');
+  assert.equal(more.hidden, false, 'More opens');
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true');
+  moreBtn.dispatch('click');
+  assert.equal(more.hidden, true, 'More closes again');
+  // With replies: the body is outside the fold and the summary says only
+  // the reply count and the unread count.
+  const z2Card = cardOf(first.panel, 'ANN-Z2');
+  const z2Thread = threadOf(first.panel, 'ANN-Z2');
+  assert.ok(z2Thread && z2Thread.open === false, 'replies fold by default');
+  assert.ok(!z2Thread.byClass('annotation-thread-body')[0].textContent.includes('ordinary body stays outside'), 'card body is not inside the reply fold');
+  assert.ok(z2Card.textContent.includes('ordinary body stays outside'), 'card body still renders');
+  const z2Summary = z2Thread.byTag('summary')[0];
+  assert.equal(z2Summary.textContent, '2 replies1 unread', 'fold title is only reply count + unread count');
+  assert.equal(z2Summary.byClass('annotation-thread-preview').length + z2Summary.byClass('annotation-thread-id').length, 0, 'no body preview or ANN repeats in the fold title');
+  assert.equal(z2Thread.byClass('annotation-replies')[0].byTag('li').length, 2, 'replies render inside the fold');
+  // The bubble expands the replies and the follow-up box together...
+  z2Card.byClass('annotation-reply-open')[0].dispatch('click');
+  assert.equal(z2Thread.open, true, 'reply bubble expands the fold');
+  assert.equal(z2Thread.byClass('annotation-reply-fold')[0].open, true, 'reply bubble opens the input');
+  // ...and that choice is the remembered fold state across a refresh.
+  const second = mount([zero, withReplies, askZero]);
+  assert.equal(threadOf(second.panel, 'ANN-Z2').open, true, 'bubble expansion is remembered like a manual expand');
+  // Ask Now with zero replies keeps its whole-segment fold, streamlined:
+  // the folded peek carries the question line, never a 0-replies count.
+  const askThread = threadOf(first.panel, 'ANN-Z3');
+  assert.ok(askThread, 'ask card keeps the folded thread');
+  assert.ok(askThread.byClass('annotation-thread-body')[0].textContent.includes('ask body with no replies yet'), 'ask body folds with the segment');
+  assert.ok(!askThread.byTag('summary')[0].textContent.includes('0 replies'), 'no 0 replies on the ask fold either');
+  assert.equal(askThread.byClass('annotation-reply-fold').length, 1, 'ask follow-up box inside the fold');
+  setLang('mixed');
+  console.log('ordinary published redesign: full body, replies-only fold, zero-reply, More, bubble passed');
 }
 
 // ---- folding never writes; the open thread is announced on the card ---------

@@ -5,7 +5,8 @@ import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {fetchJson} from '/research/request.js';
-import {AnnotatableDocPage} from '/research/doc-page.js';
+import {AnnotatableDocPage, captureScrollAnchor, restoreScrollAnchor} from '/research/doc-page.js';
+import {supplementsOf, supplementFold, supplementList, supplementContentsSection, supplementSourceBanner, supplementAliasChip, resolveSupplementSource, visibleTopicDocs, rememberReturnPosition, takeReturnPosition, supplementSessionStorage} from '/research/doc-supplements.js';
 import {mathNodes,renderMath} from '/research/math.js';
 import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
 const L=(key,params)=>tr(key,params); // alias: glossary callbacks shadow the name t
@@ -392,10 +393,16 @@ export class MethodologyDocPage extends AnnotatableDocPage {
   proseClass() { return 'discussion-document panel'; }
   hereHref(env) {
     const archived = env.versionSeq < env.current_version_seq;
-    return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, archived ? `?v=${env.versionSeq}` : '');
+    return this.hrefForVersion(archived ? env.versionSeq : 'current', env);
   }
   hrefForVersion(seq, env) {
-    return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, seq === 'current' ? '' : `?v=${enc(seq)}`);
+    const query = new URLSearchParams();
+    if (seq !== 'current') query.set('v', seq);
+    for (const name of ['parent', 'pv', 'slot']) {
+      const value = this.ctx.params.get(name);
+      if (value) query.set(name, value);
+    }
+    return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, query.size ? `?${query}` : '');
   }
   versionLabel(v, env) {
     const seq = v.version_seq;
@@ -417,7 +424,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       pageHead({
         crumbs: [{label: t('disc.crumb.methodology'), href: baseHref}, {label: d.round_id, href: discussionHref(this.ctx.project, 'discuss', d.round_id)}, {label: d.title}],
         title: d.title,
-        chips: [locChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', null, 'muted') || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info')],
+        chips: [locChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', null, 'muted') || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info'), supplementAliasChip(resolveSupplementSource(d, this.ctx.params))],
       }),
       h('div', {class: 'discuss-document-toolbar'},
         h('span', {class: 'meta-line'}, provenance(d)),
@@ -479,16 +486,32 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     this._flashSlot = section;
     return placed.length || decisionCards.size || records.length ? section : null;
   }
+  // Left Contents gains a Supporting documents section when this
+  // document parents supplements; clicking one remembers the reading
+  // position so the way back restores it (see afterMount).
+  _rememberSupplementPosition(env, content) {
+    try { rememberReturnPosition(supplementSessionStorage(), `${this.ctx.project}/${env.doc_id}`, env.versionSeq, captureScrollAnchor(this._content || content)); } catch { /* shim */ }
+  }
+  outlineExtra(env, content) {
+    const supplements = supplementsOf(env);
+    if (!supplements.length) return null;
+    return supplementContentsSection(this.ctx.project, env, supplements, {onNavigate: () => this._rememberSupplementPosition(env, content)});
+  }
   extraPanels(d, {content}) {
     const out = [];
+    const sourceBanner = supplementSourceBanner(this.ctx.project, resolveSupplementSource(d, this.ctx.params));
+    if (sourceBanner) out.push(sourceBanner);
+    const ownSupplements = supplementsOf(d);
+    const hasOutline = Boolean(content?.querySelectorAll?.('h2,h3')?.length);
+    if (ownSupplements.length && !hasOutline) out.push(panel(locSpan('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
     const archived = d.versionSeq < d.current_version_seq;
     if (archived) out.push(h('aside', {class: 'discussion-banner discussion-archived'},
       bindText(h('span', null), 'disc.doc.archivedBanner', {version: d.versionSeq}),
-      bindText(h('a', {class: 'btn small', href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id)}), 'disc.doc.backToLatest', {version: d.current_version_seq})));
+      bindText(h('a', {class: 'btn small', href: this.hrefForVersion('current', d)}), 'disc.doc.backToLatest', {version: d.current_version_seq})));
     const prev = d.previousVersionBanner;
     const toggleDiffOf = this._toggleDiff;
     if (!archived && prev?.openCount > 0) out.push(h('aside', {class: 'discussion-banner'},
-      bindText(h('a', {href: discussionHref(this.ctx.project, 'discuss-doc', d.doc_id, `?v=${prev.versionSeq}`)}), () => t('disc.doc.prevBanner', {version: prev.versionSeq, count: prev.openCount})),
+      bindText(h('a', {href: this.hrefForVersion(prev.versionSeq, d)}), () => t('disc.doc.prevBanner', {version: prev.versionSeq, count: prev.openCount})),
       // Bind THIS tree's toggle at build time: during a staged reload
       // this._toggleDiff is repointed at the detached staged slot, so a
       // click on the live button must not look it up dynamically (it
@@ -519,6 +542,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     for (const el of this.node.querySelectorAll?.('.outline-side') || []) addCls(el, 'discuss-outline-side');
     for (const el of this.node.querySelectorAll?.('.outline-fold') || []) addCls(el, 'discuss-outline-fold');
     addCls(this._diffSlot, 'discussion-diff-slot');
+    const firstMount = this._first;
     const rec = this.ctx.params.get('rec'), at = d.sectionTarget;
     const land = (this._focus && this._recordSlots.get(this._focus))
       || (this._first && rec && this._recordSlots.get(rec))
@@ -545,6 +569,26 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     if (land) landWhenReady(land);
     const dqParam = this.ctx.params.get('dq'), target = dqParam && this._decisionCards.get(dqParam);
     if (target) { setClass(target, 'is-highlighted', true); landWhenReady(target, {behavior: 'smooth', block: 'center'}); }
+    // Returning from a supplement (its back link lands on the parent
+    // version the reader left): restore the remembered reading
+    // position once, unless a rec/dq/section landing already claimed
+    // this load. Only the first mount of a fresh page consumes it.
+    for (const link of content.querySelectorAll('.supplement')) {
+      link.addEventListener('click', event => {
+        if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          this._rememberSupplementPosition(d, content);
+        }
+      });
+    }
+    if (firstMount) {
+      const anchor = takeReturnPosition(supplementSessionStorage(), `${this.ctx.project}/${d.doc_id}`, d.versionSeq);
+      const explicit = ['ann', 'diff', 'section', 'rec', 'dq'].some(key => this.ctx.params.get(key));
+      if (anchor && !explicit && !land && !target) {
+        const restore = async () => { if (await waitConnected(content)) restoreScrollAnchor(anchor, content); };
+        if (content?._mathReady?.then) Promise.race([content._mathReady, new Promise(r => setTimeout(r, 3000))]).then(restore, restore);
+        else restore();
+      }
+    }
   }
   annotatorHrefFor(ref, env) {
     if (ref?.kind !== 'doc') return null;
@@ -733,11 +777,15 @@ export async function discussionsPage(ctx) {
       );
 
       // ---- Documents, by seq. Who wrote one is a quiet line under its title.
+      // A parent's supplements fold under its title (collapsed, with the
+      // count); an owned child already listed there hides its own row in
+      // this topic only — it stays reachable through the fold.
+      const visibleDocs = visibleTopicDocs(docs);
       const docsPanel = panel(locSpan('disc.docs.title'),
-        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colUpdated'), ''], docs.map(doc => [
+        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colUpdated'), ''], visibleDocs.map(doc => [
           h('span', {class:'num'}, docNo(doc)),
           chip(doc.doc_kind),
-          h('div', {class:'discuss-doc-title'}, docLink(doc), provenance(doc) ? h('span', {class:'discuss-doc-by', title:provenance(doc)}, provenance(doc)) : null),
+          h('div', {class:'discuss-doc-title'}, docLink(doc), provenance(doc) ? h('span', {class:'discuss-doc-by', title:provenance(doc)}, provenance(doc)) : null, supplementFold(ctx.project, doc, doc.supplements)),
           chip(`v${doc.current_version_seq}`),
           h('span', {class:'date'}, String(doc.updated_at || doc.created_at || '').slice(0, 10) || '—'),
           doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,

@@ -152,6 +152,9 @@ assert.equal(batchState({state:'delivered',request:{rewrite:false,research:false
 assert.equal(batchState({state:'delivered',request:{rewrite:false,research:false,note:''},action:{key:'request',delivers:'any'},delivered:null,deliveredRecords:['DSN-0001']}),'已交付：DSN-0001','request batch delivered with records keeps the delivered wording');
 assert.equal(batchState({state:'delivered',action:{key:'read',delivers:'ack'},delivered:null,deliveredRecords:[]}),'agent 已阅读','ack action still reads as acknowledged');
 const list=batchList([{batchId:'BAT-0001',state:'delivered',delivered:{doc:'DOC-0002',versionSeq:3}}],'mockid');
+const progress = {total:3, delivered:3, pendingUserConfirmation:1, userResolved:1, agentResolved:1};
+assert.match(batchList([{batchId:'BAT-0002',state:'delivered',progress}],'mockid').textContent, /已解决 2/);
+assert.equal(progress.userResolved, 1);
 assert.match(list.byTag('a')[0].getAttribute('href'),/methodology\/doc\/DOC-0002\?v=3/);
 
 // On the page: the publish button opens the request dialog; the request and

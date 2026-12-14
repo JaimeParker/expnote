@@ -117,7 +117,8 @@ const annotations=[
 const cards=annotate(new Element_('article'),{annotations},async(...args)=>writes.push(args),async()=>{},false,new Element_('div'));
 assert.equal(cards.byTag('blockquote').length,0);
 assert.match(cards.textContent,/Feedback/);
-assert.equal(cards.byTag('button').filter(n=>n.textContent==='定位').length,4);
+assert.equal(cards.byClass('annotation-locate').length,4, 'published cards keep an icon-only locate button');
+for(const loc of cards.byClass('annotation-locate')){assert.equal(loc.getAttribute('aria-label'),'定位');assert.equal(loc.getAttribute('title'),'定位');assert.ok(!loc.textContent.includes('定位'),'no visible label text on the icon button');assert.match(loc.getAttribute('class'),/btn small ghost annotation-icon-button annotation-locate/);assert.equal(loc.byClass('icon').length,1);}
 assert.equal(cards.byClass('annotation-edit-before')[0].textContent,'<old>\nline');
 assert.equal(cards.byClass('annotation-edit-after')[0].textContent,'<new>\nline');
 assert.equal(cards.byClass('annotation-edit-after')[1].textContent,'');
@@ -347,9 +348,9 @@ const draftHighlight=globalThis.CSS.highlights.get('expnote-ann-draft');
 assert.equal(draftHighlight.ranges.length,1);
 assert.equal(draftHighlight.ranges[0].startContainer,layoutText);
 const locateNote=layoutPanel.byClass('annotation-locate-note')[0];
-layoutPanel.byTag('button').find(n=>n.textContent==='定位').dispatch('click');
+layoutPanel.byClass('annotation-locate')[0].dispatch('click');
 assert.equal(locateNote.textContent,'');
-const editButton=layoutPanel.byTag('button').find(n=>n.textContent==='编辑');
+const editButton=layoutPanel.byClass('annotation-edit')[0];
 assert.ok(editButton);
 editButton.dispatch('click');
 const quotePreviews=triggerDom.body.byClass('annotation-quote-preview');
@@ -448,7 +449,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const cWrites = [];
   const cAnn = {id:'ANN-9100', kind:'comment', status:'open', version:2, visibility:'draft', origin:'ui', body:'draft body', category:'dispatch', anchor:{exact:'composer body'}, replies:[]};
   const cPanel = annotate(cRoot, {doc_id:'DOC-9100', sha256:'x', annotations:[cAnn], activeDraftBatch:null, batchActions:stock}, async (...args) => { cWrites.push(args); }, async () => {}, false, cHost);
-  const editBtn = cPanel.byTag('button').find(n => n.textContent === '编辑');
+  const editBtn = cPanel.byClass('annotation-edit')[0];
   assert.ok(editBtn, 'draft edit button in mixed');
   editBtn.dispatch('click');
   const composers = document.body.byClass('annotation-composer');
@@ -590,9 +591,9 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
 }
 
 // ---- Annotation categories: one draft chip, draft category select (PATCH),
-// published category chip, composer create sends its category -------------
+// published head (no category chip), composer create sends its category ---
 {
-  const {setLang} = await import('/research/i18n-research.js');
+  const {setLang, t} = await import('/research/i18n-research.js');
   const settleC = () => new Promise(r => setTimeout(r, 0));
   setLang('en');
   const catWrites = [];
@@ -612,21 +613,47 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   for (const draftCard of catCards.slice(0, 2)) {
     assert.equal(draftCard.byClass('chip').filter(ch => ch.textContent === 'draft').length, 1, 'one draft chip');
   }
-  // Published cards show their category chip; a missing category defaults to read.
-  const pubChip = catCards[2].byClass('chip').find(ch => ch.textContent === 'revise');
-  assert.ok(pubChip, 'published category chip');
-  assert.equal(pubChip.getAttribute('data-tone'), 'accent');
+  // The published redesign drops the category chip from the head (the
+  // intent chip and the left stripe carry the type); an archived card
+  // keeps its old head, chip included.
+  assert.ok(!catCards[2].byClass('chip').some(ch => ch.textContent === 'revise'), 'no category chip on a redesigned published card');
   assert.ok(catCards[3].byClass('chip').some(ch => ch.textContent === 'read'), 'archived published defaults to read chip');
   assert.equal(catCards[2].byClass('annotation-category-select').length, 0, 'no category select on published');
-  // Draft category selects offer exactly two values; a stored `dispatch`
-  // draft shows as the plain annotation (read), as does a missing one.
-  const draftSel = catCards[0].byClass('annotation-category-select')[0];
-  assert.ok(draftSel, 'draft category select');
-  assert.deepEqual(draftSel.byTag('option').map(o => o.getAttribute('value')), ['read', 'note']);
-  assert.deepEqual(draftSel.byTag('option').map(o => o.textContent), ['Annotation', 'Note (record only)']);
-  assert.equal(draftSel.value, 'read', 'stored dispatch shows as Annotation');
-  assert.equal(catCards[1].byClass('annotation-category-select')[0].value, 'read');
-  assert.equal(draftSel.getAttribute('aria-label'), 'Annotation category');
+  assert.equal(catCards[2].byClass('annotation-category-toggle').length, 0, 'no category toggle on published');
+  assert.equal(catCards[2].byClass('annotation-card-head')[0].byClass('annotation-card-tools')[0].children[0], catCards[2].byClass('annotation-locate')[0], 'locate is first in the published head tools');
+  assert.ok(!catCards[2].byClass('annotation-card-actions')[0].children.includes(catCards[2].byClass('annotation-locate')[0]), 'locate no longer sits in the actions row');
+  // Draft cards: Locate/Edit/Delete are icon tools at the end of the head;
+  // the ordinary comment kind chip is gone but ANN/author/draft stay.
+  for(const draftCard of catCards.slice(0,2)){
+    const head=draftCard.byClass('annotation-card-head')[0];
+    const tools=head.byClass('annotation-card-tools')[0];
+    assert.ok(tools, 'draft tools in head');
+    assert.equal(head.children.at(-1), tools, 'tools at end of head');
+    assert.deepEqual(tools.children.map(b=>b.getAttribute('class')), [
+      'btn small ghost annotation-icon-button annotation-locate',
+      'btn small ghost annotation-icon-button annotation-edit',
+      'btn small ghost annotation-icon-button annotation-delete',
+    ]);
+    assert.deepEqual(tools.children.map(b=>b.getAttribute('aria-label')), ['Locate','Edit','Delete']);
+    assert.deepEqual(tools.children.map(b=>b.getAttribute('title')), ['Locate','Edit','Delete']);
+    assert.ok(tools.children.every(b=>b.byClass('icon').length===1&&!['Locate','Edit','Delete'].includes(b.textContent)), 'icon-only tool buttons');
+    assert.ok(!draftCard.byClass('chip').some(ch=>ch.textContent==='comment'), 'no redundant comment kind chip on an editable draft');
+    assert.equal(draftCard.byClass('annotation-locate')[0].parent, tools, 'locate lives in tools, not draft actions');
+  }
+  // The draft category is a segmented toggle of exactly two values; a
+  // stored `dispatch` draft shows as the plain annotation (read).
+  const draftToggle = catCards[0].byClass('annotation-category-toggle')[0];
+  assert.ok(draftToggle, 'draft category toggle');
+  assert.equal(draftToggle.getAttribute('role'), 'group');
+  assert.equal(draftToggle.getAttribute('aria-label'), 'Annotation category');
+  assert.equal(draftToggle.parent, catCards[0].byClass('annotation-card-actions')[0]);
+  const toggleBtns = draftToggle.byTag('button');
+  assert.deepEqual(toggleBtns.map(b=>b.getAttribute('data-category')), ['read','note']);
+  assert.deepEqual(toggleBtns.map(b=>b.getAttribute('aria-pressed')), ['true','false'], 'stored dispatch shows as Annotation');
+  assert.equal(toggleBtns[0].textContent, 'Annotation');
+  assert.equal(toggleBtns[1].textContent, t('ann.card.noteShort'));
+  assert.equal(toggleBtns[1].getAttribute('title'), 'Note (record only)', 'note keeps its full explanation as title');
+  assert.deepEqual(catCards[1].byClass('annotation-category-toggle')[0].byTag('button').map(b=>b.getAttribute('aria-pressed')), ['true','false']);
   // The composer sends its selected category on create (default read).
   const catComposer = document.body.byClass('annotation-composer').at(-1);
   const catComposerSel = catComposer.byClass('annotation-category-select')[0];
@@ -640,16 +667,16 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   // none at all for a note (a note is record-only).
   assert.deepEqual(catWrites, [['docs/DOC-C/drafts', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note', intent:null}, 'POST']]);
   catWrites.length = 0;
-  // Changing a draft card's select PATCHes only expectedVersion + category.
-  draftSel.value = 'note';
-  draftSel.dispatch('change');
+  // Changing a draft card's toggle PATCHes only expectedVersion + category.
+  toggleBtns[1].dispatch('click');
   await settleC(); await settleC();
   assert.deepEqual(catWrites, [['annotations/ANN-C1', {expectedVersion:5, category:'note', intent:null}, 'PATCH']]);
   // No style attributes anywhere in the new UI.
   walk(catPanel, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
   walk(catComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
   setLang('mixed');
-  // A request batch's annotations carry no category chip; a category batch's keep it.
+  // Neither a request-batch nor a category-batch annotation carries a
+  // category chip in the redesigned published head.
   const reqRoot = el('article', el('p', new Text_('request body')));
   reqRoot.isConnected = true;
   const reqHost = new Element_('div'); document.body.append(reqHost, reqRoot);
@@ -662,8 +689,8 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
     ]}, async () => {}, async () => {}, false, reqHost);
   const [reqCard, oldCard] = reqPanel.byClass('annotation-card');
   assert.ok(!reqCard.byClass('chip').some(ch => ['read', 'dispatch', 'revise', 'note'].includes(ch.textContent)), 'no category chip on a request batch annotation');
-  assert.ok(oldCard.byClass('chip').some(ch => ch.textContent === 'revise'), 'a category batch annotation keeps its chip');
-  console.log('annotation categories: draft chip, card/composer selects and published chip passed');
+  assert.ok(!oldCard.byClass('chip').some(ch => ch.textContent === 'revise'), 'a category batch annotation drops its chip too');
+  console.log('annotation categories: draft chip, card/composer selects and published head passed');
 }
 
 // ---- Overview path (batches unsupported): no category select anywhere and
@@ -683,7 +710,11 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const oAdapter = {capabilities:{batches:false}, createPath:'annotations', createBodyExtra:{kind:'comment'}};
   const oPanel = annotate(oRoot, {doc_id:'DOC-O', sha256:'sha', annotations:oAnns, activeDraftBatch:null, batchActions:[]}, async (...args) => { oWrites.push(args); }, async () => {}, false, oHost, null, oAdapter);
   assert.equal(oPanel.byClass('annotation-category-select').length, 0, 'no category select on cards without batches');
+  assert.equal(oPanel.byClass('annotation-category-toggle').length, 0, 'no category toggle without batches');
+  assert.equal(oPanel.byClass('annotation-intent-select').length, 0, 'no intent select without batches');
+  assert.equal(oPanel.byClass('annotation-send-now').length, 0, 'no send-now icon without batches');
   const oCards = oPanel.byClass('annotation-card');
+  assert.equal(oCards[0].byClass('annotation-card-actions').length, 0, 'no empty actions on overview draft');
   assert.ok(!oCards[1].byClass('chip').some(ch => ch.textContent === 'revise'), 'no category chip without batches');
   const oComposer = document.body.byClass('annotation-composer').at(-1);
   assert.ok(oComposer, 'composer present');
@@ -696,7 +727,8 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.ok(!('category' in oWrites[0][1]), 'create body carries no category');
   oWrites.length = 0;
   // Editing the draft through the composer PATCHes without a category either.
-  const oEdit = oCards[0].byTag('button').find(n => n.textContent === 'Edit');
+  assert.equal(oCards[0].byClass('annotation-card-tools').length, 1, 'overview draft still has head tools');
+  const oEdit = oCards[0].byClass('annotation-edit')[0];
   assert.ok(oEdit, 'draft edit button without batches');
   oEdit.dispatch('click');
   assert.equal(oComposer.hidden, false, 'composer open for edit');
@@ -733,16 +765,23 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const askPanel = annotate(askRoot, {doc_id:'DOC-ASK', sha256:'sha-ask', versionSeq:4, annotations:askAnns, activeDraftBatch:null, batchActions:[]}, async (...args) => { askWrites.push(args); }, async () => {}, false, askHost, m => toasts.push(m));
   const askCards = askPanel.byClass('annotation-card');
   const askCard = askCards[0];
-  assert.ok(askCard.byClass('chip').some(c => c.textContent === 'ask' && c.getAttribute('data-tone') === 'warn'), 'ask chip warns while awaiting the agent');
+  assert.ok(!askCard.byClass('chip').some(c => c.textContent === 'ask'), 'no ask chip repeats the intent/status in the streamlined head');
   assert.ok(!askCard.byClass('chip').some(c => ['read', 'dispatch', 'revise', 'note'].includes(c.textContent)), 'no category chip on an ask card');
+  assert.deepEqual(askCard.byClass('annotation-card-head')[0].byClass('annotation-card-tools')[0].children.map(b => b.getAttribute('class')), [
+    'btn small ghost annotation-icon-button annotation-locate',
+    'btn small ghost annotation-icon-button annotation-reply-open',
+    'btn small ghost annotation-icon-button annotation-more',
+  ], 'ask head carries locate, reply bubble and More');
   assert.match(askCard.textContent, /Looking into it/, 'ask replies render');
   assert.equal(askCard.byClass('annotation-ask-waiting')[0]?.textContent, 'Waiting for the agent: ask it in the terminal', 'waiting line');
   assert.equal(askCard.byTag('select').length, 1, 'status select on ask card');
   assert.ok(askCard.byTag('textarea').length >= 1, 'reply box on ask card');
   const askCard2 = askCards[1];
-  assert.ok(askCard2.byClass('chip').some(c => c.textContent === 'ask' && c.getAttribute('data-tone') === 'info'), 'ask chip is info once not awaiting the agent');
+  assert.ok(!askCard2.byClass('chip').some(c => c.textContent === 'ask'), 'no ask chip once answered either');
   assert.equal(askCard2.byClass('annotation-ask-waiting').length, 0, 'no waiting line once answered');
-  assert.ok(askCards[2].byClass('chip').some(c => c.textContent === 'revise'), 'normal published card keeps its category chip');
+  assert.ok(!askCards[2].byClass('chip').some(c => c.textContent === 'revise'), 'normal published card drops the duplicate category chip');
+  assert.equal(askCards[2].byClass('annotation-thread').length, 0, 'zero-reply ordinary card has no empty fold');
+  assert.ok(askCards[2].textContent.includes('Normal published'), 'ordinary body renders in full');
   assert.equal(askCards[2].byClass('annotation-ask-waiting').length, 0, 'no ask waiting line on ordinary feedback awaiting the agent');
   // The composer shows Ask now for a new annotation and posts the ask.
   const askComposer = document.body.byClass('annotation-composer').at(-1);
@@ -756,7 +795,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.deepEqual(askWrites, [['docs/DOC-ASK/asks', {expectedSha256:'sha-ask', versionSeq:4, anchor:null, body:'What does this proof assume?', intent:'question'}, 'POST']], 'Ask now posts {expectedSha256, versionSeq, anchor, body, intent}');
   assert.deepEqual(toasts, ['Asked — the agent can see it now; ask it in the terminal to answer']);
   // Editing an existing draft hides Ask now (draft-only).
-  askCards[3].byTag('button').find(b => b.textContent === 'Edit').dispatch('click');
+  askCards[3].byClass('annotation-edit')[0].dispatch('click');
   assert.equal(askComposer.hidden, false, 'composer open for the edit');
   assert.equal(askBtnEl.hidden, true, 'Ask now hidden while editing a draft');
   askComposer.byTag('button').find(b => b.textContent === 'Cancel').dispatch('click');
@@ -915,7 +954,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   // Locate/flash over the same annotation: found, and the pulse highlight
   // likewise stays out of the formula while marking its wrapper.
   const kLocateNote = kPanel.byClass('annotation-locate-note')[0];
-  kPanel.byTag('button').find(n => n.textContent === '定位').dispatch('click');
+  kPanel.byClass('annotation-locate')[0].dispatch('click');
   assert.equal(kLocateNote.textContent, '');
   assert.ok((formulaEl.getAttribute('class') || '').split(/\s+/).includes('annotation-formula-pulse'));
   const pulseK = globalThis.CSS.highlights.get('expnote-ann-pulse');
@@ -993,7 +1032,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
     cardsP[0].dispatch('pointerleave');
     partA.f.setAttribute('class', 'math annotation-formula-published');
     // Stale Locate timer: locate A, then B; firing A's timer must not clear B.
-    const locateBtns = pPanel.byTag('button').filter(n => n.textContent === '定位');
+    const locateBtns = pPanel.byClass('annotation-locate');
     assert.equal(locateBtns.length, 2);
     locateBtns[0].dispatch('click');
     assert.ok(hasCls(partA.f, 'annotation-formula-pulse'));

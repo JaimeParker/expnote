@@ -241,9 +241,8 @@ METHODOLOGY_GUIDE = {
         "A per-item batch (`perItem: true` in its request) cannot be "
         "delivered from respond: deliver it with the CLI's `--outcome "
         "<addr>=<kind>` (or --outcomes-file), one outcome per annotation. "
-        "A fulfilling outcome there is an agent delivery, not the user's "
-        "resolution: the annotation becomes `answered`, pending the "
-        "user's confirmation, and only the user settles it.",
+        "A fulfilling outcome leaves the annotation `answered`. The user "
+        "can resolve it or the agent can explicitly run `confirm-delivered`.",
         "briefCursorRoundGlossary": "brief: {model, body} stores the "
         "turn's brief (body at most 2000 characters) and ends the turn; "
         "cursor: <n> is the topic-activity cursor acked with the turn "
@@ -319,8 +318,7 @@ METHODOLOGY_GUIDE = {
             "--outcomes-file): a bulk ack over it is refused, a "
             "question's `answered` needs its own --outcome-note (or an "
             "existing reply), and a fulfilling outcome marks its item "
-            "`answered` pending the USER's confirmation -- never settled "
-            "by the agent, and never back in `followUps`. A "
+            "`answered` pending confirmation, out of `followUps`. A "
             "`needs_review` outcome leaves its annotation open under "
             "`followUps`; a user's follow-up on an answered item requeues "
             "it there too. `batch_view.progress` counts `delivered` vs "
@@ -376,8 +374,7 @@ METHODOLOGY_GUIDE = {
         "fulfils only a comment -- it is not an answer to a question nor "
         "a research result. Agent delivery and user resolution are "
         "separate: a fulfilling outcome marks the annotation `answered`, "
-        "pending the user's confirmation (never settled by the agent, "
-        "never back in `followUps`), and `batch_view.progress` counts "
+        "pending confirmation and out of `followUps`. Batch progress counts "
         "`delivered` vs `userResolved`/`pendingUserConfirmation`. What "
         "cannot be done is recorded `needs_review` with the reason: the "
         "batch closes, the annotation stays open and reappears in "
@@ -401,11 +398,17 @@ METHODOLOGY_GUIDE = {
         "`--outcome needs_review` without --status records why it cannot "
         "be done. On a workflow-v2 annotation (explicit intent or "
         "per-item batch) a fulfilling reply is incremental progress: it "
-        "marks the annotation `answered` pending the user's confirmation "
-        "(`pendingUserConfirmation` in the result), never settled, and a "
+        "marks the annotation `answered` pending confirmation "
+        "(`pendingUserConfirmation` in the result), and a "
         "later batch delivery closes the batch without duplicating that "
         "evidence. Legacy annotations settle on `--status settled` as "
-        "before. Previews by default (exit 4)."
+        "before. Previews by default (exit 4).",
+        "confirmDelivered": "`expnote methodology confirm-delivered "
+        "DOC-0042/ANN-1 --agent M --apply` settles an answered user "
+        "annotation, including Ask Now, using delivery evidence recorded "
+        "since the user's last follow-up. This records the agent as the "
+        "confirmer and increments agentResolved for per-item batches while "
+        "leaving userResolved unchanged. Omit --apply to preview."
     },
     "asks": {
         "what": "An ask is a question the user asks while reading: the page "
@@ -553,6 +556,34 @@ METHODOLOGY_GUIDE = {
         "DOC --from <file>`. `doc export` writes one version to a "
         "file; `doc import-comments` reads the user's `by user:` "
         "comments back.",
+        "supplements": "A supplement is a report a turn explicitly "
+        "declares -- never one found by scanning a folder or a temporary "
+        "directory: archive the final report worth citing with "
+        "`doc new|publish --supplement FILE` (repeatable) or "
+        "`--supplements-manifest YAML` (`supplements: [{title, file} | "
+        "{doc: DOC-..., version: N}, slot?]`; files resolve relative to "
+        "the manifest). Each declared UTF-8 Markdown file is published "
+        "as its own report DOC (normal numbering, full versions and "
+        "annotations of its own) and bound to a slot S01, S02, ... of "
+        "the parent version; it is not flattened into the parent text. "
+        "The parent and all supplements publish in one transaction: any "
+        "failure rolls everything back. `doc publish` inherits the "
+        "previous version's supplements and pinned sub-versions; "
+        "`slot: S01` with a file revises that owned slot (a new version "
+        "of its DOC), with `doc:`/`version:` it switches the pin. "
+        "`doc supplement-add DOC --version N --supplement FILE` appends "
+        "to one named (possibly old) version without overwriting any "
+        "existing binding.",
+        "supplementLinks": "Use `[[S01]]`, `[[S01#3.2]]` or `[[S01|label]]` "
+        "in the parent. Bound slots take precedence over same-named notes. "
+        "Web links use the pinned child DOC and version. "
+        "Use DOC-0012/S01/ANN-1 for an annotation on the pinned version.",
+        "supplementShow": "`doc show DOC --annotations` carries "
+        "`supplements` and `supplementParents` metadata (slot, address, "
+        "pinned DOC/version, title, owned) and lists them in human "
+        "output; bodies are read on demand with `doc show DOC/S01` "
+        "(the slot alias resolves the pinned child; `--version` there "
+        "names the parent version).",
         "exportRoundTrip": "`methodology export --dest <dir> --apply` "
         "writes the bundle (MANIFEST.json, METHODOLOGY.md, records, "
         "documents and annotations, archive) outside the vault; "
@@ -652,6 +683,8 @@ def render_methodology_guide() -> str:
     lines.append(doc["authorBlockExample"])
     lines.append(f"- Brief limit: {doc['briefLimit']}")
     lines.append(f"- Storage: {doc['storage']}")
+    lines.append(f"- Supplements: {doc['supplements']}")
+    lines.append(f"- Supplement show: {doc['supplementShow']}")
     lines.append(f"- Export round-trip: {doc['exportRoundTrip']}")
     lines.append("")
     lines.append("Exit codes:")

@@ -245,7 +245,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -1298,6 +1298,7 @@ class AnnotationStore:
         _migrate_v15_to_v16(store, record_event=False)
         _migrate_v16_to_v17(store, record_event=False)
         _migrate_v17_to_v18(store, record_event=False)
+        _migrate_v18_to_v19(store, record_event=False)
         return store
 
     @classmethod
@@ -1337,6 +1338,7 @@ class AnnotationStore:
             _migrate_v15_to_v16(store, record_event=False)
             _migrate_v16_to_v17(store, record_event=False)
             _migrate_v17_to_v18(store, record_event=False)
+            _migrate_v18_to_v19(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1677,7 +1679,10 @@ class AnnotationStore:
         self.insert("doc_versions", row)
         self.event("version", doc["doc_id"], "create", None, row)
 
-    def add_version(self, doc_id, *, expected_version, sha256, **provenance):
+    def add_version(
+        self, doc_id, *, expected_version, sha256,
+        inherit_supplements=True, **provenance,
+    ):
         """The document's next version. `disk_sha256` is left as it is: it
         changes only when the document is exported."""
         old = self.get("discussion_docs", doc_id)
@@ -1705,6 +1710,14 @@ class AnnotationStore:
             ),
         )
         self._version(new, sha256, expected_version, **provenance)
+        # All revision paths inherit the exact pins unless the publisher
+        # supplies its own complete list in the same transaction.
+        if inherit_supplements:
+            from expnote.research import doc_supplements
+
+            doc_supplements.inherit(
+                self, doc_id, old["current_version_seq"], new["current_version_seq"]
+            )
         self.event("doc", doc_id, "rewrite", old, new)
         return new
 
@@ -5210,6 +5223,57 @@ def _migrate_v17_to_v18(store, *, record_event=True):
     return True
 
 
+# A document version's attached documents (schema v19): one row per slot of
+# one parent version, pinning one fixed child version. The table is not a
+# legacy table (`TABLES`): `methodology_export._record_tables()` carries it
+# in `records.jsonl`, so a bundle restores it beside the documents it names.
+# All link logic lives in `doc_supplements`; this step only adds the table.
+V19_TABLES_SQL = """CREATE TABLE IF NOT EXISTS doc_supplements(
+    parent_doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    parent_version_seq INTEGER NOT NULL,
+    slot_no INTEGER NOT NULL CHECK(slot_no > 0),
+    child_doc_id TEXT NOT NULL REFERENCES discussion_docs(doc_id),
+    child_version_seq INTEGER NOT NULL,
+    owned INTEGER NOT NULL DEFAULT 0 CHECK(owned IN (0, 1)),
+    PRIMARY KEY(parent_doc_id, parent_version_seq, slot_no),
+    FOREIGN KEY(parent_doc_id, parent_version_seq)
+        REFERENCES doc_versions(doc_id, version_seq),
+    FOREIGN KEY(child_doc_id, child_version_seq)
+        REFERENCES doc_versions(doc_id, version_seq),
+    CHECK(child_doc_id != parent_doc_id));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_supplements_target
+    ON doc_supplements(parent_doc_id, parent_version_seq,
+        child_doc_id, child_version_seq);
+CREATE INDEX IF NOT EXISTS idx_doc_supplements_child
+    ON doc_supplements(child_doc_id, child_version_seq);"""
+
+
+def _migrate_v18_to_v19(store, *, record_event=True):
+    """The doc-supplements table (an attached-Markdown document's storage).
+
+    Purely additive: one new table, no column, row or index of any existing
+    table changes, so every pre-v19 store opens with its documents exactly
+    as they were and simply has no supplements yet.
+    """
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 19:
+            return False
+        _execute_schema(conn, V19_TABLES_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "19")
+        if record_event:
+            store.event(
+                "store",
+                "doc_supplements",
+                "migrate",
+                {"schema_version": 18},
+                {"schema_version": 19},
+            )
+    return True
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -5311,4 +5375,5 @@ MIGRATIONS = {
     15: _migrate_v15_to_v16,
     16: _migrate_v16_to_v17,
     17: _migrate_v17_to_v18,
+    18: _migrate_v18_to_v19,
 }

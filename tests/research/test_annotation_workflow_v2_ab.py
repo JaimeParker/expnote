@@ -76,9 +76,9 @@ def ann_row(store, ann_id):
 # ---- schema v18: intent, outcomes, reads ------------------------------------
 
 
-def test_fresh_store_is_v18_with_intent_and_the_v2_tables():
+def test_fresh_store_has_intent_and_the_v2_tables():
     with seeded() as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "18"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
         columns = {
             r[1]: r[2] for r in store.conn.execute("PRAGMA table_info(annotations)")
         }

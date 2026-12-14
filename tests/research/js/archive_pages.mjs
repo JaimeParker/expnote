@@ -58,8 +58,15 @@ assert.ok(expected.includes(ids.ann));
 assert.deepEqual(archivedCards.map((c)=>c.attrs.id).sort(),[...expected].sort());
 for(const c of archivedCards){
   assert.match(c.textContent,/archived · 已归档（只读）/);
-  // Only 定位 (scroll to the anchor), which writes nothing.
-  assert.deepEqual(controls(c).map((e)=>e.textContent),['定位'],`no write control on ${c.attrs.id}`);
+  // Only the locate icon button (scroll to the anchor), which writes nothing.
+  const cardControls=controls(c);
+  assert.equal(cardControls.length,1,`no write control on ${c.attrs.id}`);
+  assert.equal(cardControls[0].tagName,'BUTTON');
+  assert.match(cardControls[0].getAttribute('class'),/btn small ghost annotation-icon-button annotation-locate/);
+  assert.equal(cardControls[0].getAttribute('aria-label'),'定位');
+  assert.equal(cardControls[0].getAttribute('title'),'定位');
+  assert.ok(!cardControls[0].textContent.includes('定位'),'icon-only: no visible label text');
+  assert.equal(cardControls[0].byClass('icon').length,1);
 }
 assert.match(cards.textContent,/0\/\d+ 未闭环 · \d+ 条已归档（只读）/);
 

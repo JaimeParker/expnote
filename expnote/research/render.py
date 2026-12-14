@@ -905,10 +905,11 @@ class AnnotationReference(InlineProcessor):
     label text plus `data-address`, with a href chosen by the target
 document's kind."""
 
-    def __init__(self, store, project, *, context_scope=None):
+    def __init__(self, store, project, *, context_scope=None, version_seq=None):
         super().__init__(r"\[\[([^\[\]\n]+?)\]\]")
         self.store, self.project = store, project
         self.context_scope = context_scope
+        self.version_seq = version_seq
 
     def _resolve(self, inside):
         from expnote.research.annotation_address import (
@@ -937,6 +938,12 @@ document's kind."""
                 inside,
                 scope=self.context_scope,
                 published=True,
+                parent_version=(
+                    self.version_seq
+                    if parsed.supplement_slot
+                    and parsed.scope_id == _supplement_scope(self.context_scope)
+                    else None
+                ),
             )
         except ResearchError:
             return True, None
@@ -1025,6 +1032,107 @@ document's kind."""
         return el, m.start(), m.end()
 
 
+_SUPPLEMENT_SLOT = re.compile(r"S\d+")
+
+
+def _supplement_field(row, *names):
+    for name in names:
+        try:
+            value = row.get(name) if isinstance(row, dict) else row[name]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if value is not None:
+            return value
+    return None
+
+
+def _supplement_scope(context_scope):
+    """The doc id a render `context_scope` names, or None."""
+    if context_scope is None:
+        return None
+    if isinstance(context_scope, dict):
+        kind, ident = context_scope.get("kind"), context_scope.get("id")
+    else:
+        try:
+            kind, ident = context_scope.kind, context_scope.id
+        except AttributeError:
+            return None
+    return str(ident) if kind == "doc" and ident else None
+
+
+class SupplementReference(InlineProcessor):
+    """`[[S01]]` / `[[S01#3.2]]` in a main document body.
+
+    Only a slot bound to the rendered main-document version resolves
+    (to that version's child document); anything else falls through to
+    the wikilink pattern unchanged. The label is exactly the wikilink
+    label, so the canonical text (and every annotation anchor computed
+    from it) is the same whether the reference resolves or not. Code
+    spans and stashed math never reach inline patterns, so references
+    there stay literal as before."""
+
+    def __init__(
+        self, project, entries, *, parent_id=None, parent_version=None
+    ):
+        super().__init__(r"(?<!!)\[\[([^\[\]\n]+?)\]\]")
+        self.project = project
+        self.parent_id = parent_id
+        self.parent_version = parent_version
+        self.entries = {}
+        for entry in entries or []:
+            slot = _supplement_field(entry, "slot")
+            if slot and _SUPPLEMENT_SLOT.fullmatch(str(slot).strip().upper()):
+                self.entries[str(slot).strip().upper()] = entry
+
+    def _href(self, slot, entry, section):
+        child = _supplement_field(entry, "docId", "doc_id")
+        child_version = _supplement_field(entry, "versionSeq", "version_seq")
+        if not child or child_version is None:
+            return None
+        parent = self.parent_id
+        address = _supplement_field(entry, "address")
+        if parent is None and address and "/" in str(address):
+            parent = str(address).rsplit("/", 1)[0]
+        query = [f"v={int(child_version)}"]
+        if parent:
+            query.append(f"parent={quote(str(parent), safe='')}")
+        if self.parent_version is not None:
+            query.append(f"pv={int(self.parent_version)}")
+        query.append(f"slot={slot}")
+        if section:
+            query.append(f"section={quote(section, safe='')}")
+        return page_url(
+            self.project, "methodology", "doc", str(child)
+        ) + "?" + "&".join(query)
+
+    def handleMatch(self, m, data):  # noqa: N802 - markdown API
+        raw, alias = _split_alias(m.group(1))
+        base, _, heading = raw.partition("#")
+        slot = base.strip().upper()
+        entry = self.entries.get(slot)
+        if entry is None:
+            return None, None, None
+        section = heading.strip()
+        href = self._href(slot, entry, section)
+        if href is None:
+            return None, None, None
+        name = link_target(raw)
+        label = alias or (f"{name} › {heading}" if heading else name)
+        el = etree.Element(
+            "a",
+            {
+                "href": href,
+                "class": "wl supplement",
+                "data-slot": slot,
+            },
+        )
+        address = _supplement_field(entry, "address")
+        if address:
+            el.set("data-address", str(address))
+        el.text = label
+        return el, m.start(0), m.end(0)
+
+
 def render_discussion(
     text,
     view,
@@ -1035,6 +1143,9 @@ def render_discussion(
     source=None,
     archived=None,
     context_scope=None,
+    supplements=None,
+    doc_id=None,
+    version_seq=None,
 ):
     """Render a version body with annotation anchors and `[[...]]`
     references. `run_app`/`source`/`archived` keep the plain-render
@@ -1045,10 +1156,24 @@ def render_discussion(
         engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     engine.treeprocessors.register(AnnotateMetadata(engine), "annotation_metadata", 1)
     engine.inlinePatterns.register(
-        AnnotationReference(store, view.project_id, context_scope=context_scope),
+        AnnotationReference(
+            store, view.project_id, context_scope=context_scope, version_seq=version_seq
+        ),
         "annotation_reference",
         190,
     )
+    # Only the reader knows which snapshot it is rendering.
+    if supplements:
+        engine.inlinePatterns.register(
+            SupplementReference(
+                view.project_id,
+                supplements,
+                parent_id=doc_id or _supplement_scope(context_scope),
+                parent_version=version_seq,
+            ),
+            "supplement_reference",
+            189,
+        )
     return engine.convert(strip_frontmatter(text))
 
 

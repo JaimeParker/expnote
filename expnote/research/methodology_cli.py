@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 from datetime import UTC, datetime
@@ -3150,6 +3151,19 @@ def doc_new(
     outcome_notes: ManyOption = typer.Option(  # noqa: B008
         None, "--outcome-note", help="One outcome's note: <addr>=<text>."
     ),
+    supplement: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplement",
+        help="A supplement report: a UTF-8 Markdown file published as its own "
+        "report DOC and bound to the next slot (S01=FILE names the slot). "
+        "Repeatable; only declared files are read.",
+    ),
+    supplements_manifest: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplements-manifest",
+        help="A YAML manifest: supplements: [{title, file} | {doc, version}, "
+        "slot?]. Files are relative to the manifest. Repeatable.",
+    ),
     for_batch: str | None = ForBatchOption,
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -3170,17 +3184,34 @@ def doc_new(
             selected = _batch_topic(store, batch, topic)
         else:
             selected = discussions.infer_topic(store, context, topic)
-        data = discussions.doc_new(
-            store,
-            context,
-            selected,
-            kind=kind,
-            slug=slug,
-            title=title,
-            raw=raw,
-            round_no=round_no,
-            note=note,
-        )
+        if supplement or supplements_manifest:
+            from expnote.research import doc_supplement_publish as dsp
+
+            specs = dsp.collect_specs(supplement, supplements_manifest)
+            data = dsp.publish_new_with_supplements(
+                store,
+                context,
+                selected,
+                kind=kind,
+                slug=slug,
+                title=title,
+                raw=raw,
+                round_no=round_no,
+                note=note,
+                specs=specs,
+            )
+        else:
+            data = discussions.doc_new(
+                store,
+                context,
+                selected,
+                kind=kind,
+                slug=slug,
+                title=title,
+                raw=raw,
+                round_no=round_no,
+                note=note,
+            )
         if for_batch is not None:
             data["delivered"] = ms.deliver_batch(
                 store,
@@ -3217,6 +3248,20 @@ def doc_publish(
     outcome_notes: ManyOption = typer.Option(  # noqa: B008
         None, "--outcome-note", help="One outcome's note: <addr>=<text>."
     ),
+    supplement: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplement",
+        help="A supplement report file: S01=FILE revises that owned slot, a "
+        "plain FILE appends a new slot. Repeatable. Without supplements the "
+        "previous version's supplements and pinned versions are inherited.",
+    ),
+    supplements_manifest: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplements-manifest",
+        help="A YAML manifest: supplements: [{title, file} | {doc, version}, "
+        "slot?]. slot:S01 with a file revises the owned slot; with "
+        "doc:/version: it switches the pin. Repeatable.",
+    ),
     for_batch: str | None = ForBatchOption,
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -3235,15 +3280,34 @@ def doc_publish(
         if for_batch is not None:
             ms.open_instruction(store, for_batch, "version")
             exempt = [a["id"] for a in ms.batch_annotations(store, for_batch)]
-        data = discussions.doc_publish(
-            store,
-            context,
-            doc,
-            _doc_input(source),
-            note=note,
-            force_unread=force_unread,
-            unread_exempt=exempt,
-        )
+        from expnote.research import doc_supplement_publish as dsp
+
+        if supplement or supplements_manifest:
+            data = dsp.publish_version_with_supplements(
+                store,
+                context,
+                doc,
+                _doc_input(source),
+                note=note,
+                force_unread=force_unread,
+                unread_exempt=exempt,
+                specs=dsp.collect_specs(supplement, supplements_manifest),
+            )
+        else:
+            data = discussions.doc_publish(
+                store,
+                context,
+                doc,
+                _doc_input(source),
+                note=note,
+                force_unread=force_unread,
+                unread_exempt=exempt,
+            )
+            from expnote.research import doc_supplements
+
+            data["supplements"] = doc_supplements.list_for(
+                store, doc, data["document"]["current_version_seq"]
+            )
         if for_batch is not None:
             data["delivered"] = ms.deliver_batch(
                 store,
@@ -3257,6 +3321,63 @@ def doc_publish(
         return data
 
     _write_cmd("doc publish", as_json, project, apply, agent, action)
+
+
+@doc_app.command("supplement-add")
+def doc_supplement_add(
+    doc: str = typer.Argument(..., help="The parent document (DOC-...)."),
+    version: int | None = typer.Option(
+        None,
+        "--version",
+        help="The parent version to append to (required; may be an old "
+        "version). Existing bindings are never overwritten.",
+    ),
+    supplement: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplement",
+        help="A supplement report file, published as its own report DOC "
+        "and bound to the next slot. Repeatable.",
+    ),
+    supplements_manifest: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--supplements-manifest",
+        help="A YAML manifest: supplements: [{title, file} | {doc, version}, "
+        "slot?]. Files are relative to the manifest. Repeatable.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Append supplements to one named version of an existing document
+    (an old version included), without overwriting its existing bindings.
+    A declared file becomes a new report DOC; a declared DOC is pinned at
+    its declared version. `--version` is required and at least one
+    supplement must be declared; nothing is scanned for implicitly."""
+    from expnote.research import doc_supplement_publish as dsp
+
+    def action(store, context, by):
+        if version is None:
+            raise _usage(
+                "doc supplement-add needs --version N",
+                "name the version of the document to append the "
+                "supplement to",
+            )
+        if not supplement and not supplements_manifest:
+            raise _usage(
+                "doc supplement-add needs --supplement or "
+                "--supplements-manifest",
+                "declare the supplement to append explicitly",
+            )
+        return dsp.add_supplements(
+            store,
+            context,
+            doc,
+            parent_version=version,
+            specs=dsp.collect_specs(supplement, supplements_manifest),
+        )
+
+    _write_cmd("doc supplement-add", as_json, project, apply, agent, action)
 
 
 def _refuse_overview_write(store, action):
@@ -3495,7 +3616,43 @@ def _annotations_text(data):
             if item.get("quote"):
                 lines.append(f"  quote: {_one_line(str(item['quote']))}")
             lines.append(f"  replies: {len(item.get('replies') or [])}")
+    supplements = data.get("supplements") or []
+    if supplements:
+        lines.append("")
+        lines.append(f"Supplements: {len(supplements)} (read one with "
+                     "`doc show <address>`; bodies are not flattened here)")
+        for item in supplements:
+            lines.append(
+                f"- {item.get('address')} ({item.get('docId')} "
+                f"v{item.get('versionSeq')}, "
+                f"{'owned' if item.get('owned') else 'linked'}): "
+                f"{item.get('title') or ''}"
+            )
+    parents = data.get("supplementParents") or []
+    if parents:
+        lines.append("")
+        lines.append(f"Supplement parents: {len(parents)}")
+        for item in parents:
+            lines.append(
+                f"- {item.get('address')} ({item.get('docId')} "
+                f"v{item.get('versionSeq')}): {item.get('title') or ''}"
+            )
     return "\n".join(lines)
+
+
+def _supplement_meta(store, doc_id, version_seq):
+    """`{supplements, supplementParents}` for `doc show --annotations`:
+    metadata only (slot, address, pinned DOC/version, title, owned) --
+    a supplement's body is read on demand through its own address. An
+    unavailable bindings API reads as no bindings (legacy documents)."""
+    from expnote.research import doc_supplements
+
+    if version_seq is None:
+        return {"supplements": [], "supplementParents": []}
+    return {
+        "supplements": doc_supplements.list_for(store, doc_id, version_seq),
+        "supplementParents": doc_supplements.parents_for(store, doc_id, version_seq),
+    }
 
 
 @doc_app.command("show")
@@ -3542,14 +3699,41 @@ def doc_show(
                 remediation="pass --annotations --all-versions, or drop "
                 "--all-versions",
             )
+        if re.fullmatch(r"DOC-\d+/[Ss]\d+", doc):
+            # A supplement alias (`DOC-0047/S01`): --version, when given,
+            # is the parent version pinning the slot; the payload is the
+            # pinned child's, at its pinned version.
+            from expnote.research import doc_supplements
+
+            child_id, child_version = doc_supplements.resolve(
+                s, doc, parent_version=version
+            )
+            if annotations:
+                payload = discuss_cli._doc_annotations_payload(
+                    s, c, child_id, version=child_version, lines=lines,
+                    all_versions=all_versions,
+                )
+                payload.update(
+                    _supplement_meta(
+                        s, child_id, payload.get("versionSeq") or child_version
+                    )
+                )
+                return payload
+            return discussions.show_document(
+                s, c, child_id, version=child_version, lines=lines
+            )
         row = s.doc_for_ref(doc)
         if row is not None:
             canonical = row["doc_id"]
             if annotations:
-                return discuss_cli._doc_annotations_payload(
+                payload = discuss_cli._doc_annotations_payload(
                     s, c, canonical, version=version, lines=lines,
                     all_versions=all_versions,
                 )
+                payload.update(
+                    _supplement_meta(s, canonical, payload.get("versionSeq"))
+                )
+                return payload
             if row.get("current_version_seq"):
                 return discussions.show_document(
                     s, c, canonical, version=version, lines=lines
@@ -3586,6 +3770,8 @@ def doc_show(
                 "pendingDrafts": [],
                 "batches": [],
                 "records": [],
+                "supplements": [],
+                "supplementParents": [],
             }
         return plain
 
@@ -4599,7 +4785,7 @@ def reply(
         help="The recorded outcome kind (ack, answered, revised, researched, "
         "needs_review, linked); default: answered, or the fulfilling kind "
         "when settling. On a workflow-v2 annotation a fulfilling reply "
-        "marks it answered pending the user, never settled.",
+        "marks it answered. Use confirm-delivered separately to settle it.",
     ),
     outcome_doc: str | None = typer.Option(
         None, "--outcome-doc", help="Outcome target document (DOC-...)."
@@ -4625,7 +4811,7 @@ def reply(
     append-only. `--status settled` settles a legacy annotation (a `read`
     batch closes when all its annotations are settled); on a workflow-v2
     annotation (explicit intent or per-item batch) a fulfilling reply marks
-    it `answered` pending the user's confirmation instead, and can be
+    it `answered` pending confirmation instead, and can be
     recorded incrementally before the batch is delivered. The reply records
     an outcome (a `revised` target must be a newer version of the annotated
     document; a bare `linked` never fulfils a question or research);
@@ -4656,6 +4842,31 @@ def reply(
         )
 
     _write_cmd("reply", as_json, project, apply, agent, action)
+
+
+@discuss_app.command("confirm-delivered")
+def confirm_delivered(
+    address: str = typer.Argument(
+        ...,
+        help="The delivered annotation: DOC-0042/ANN-1, topic:<topic_id>/ANN-3, "
+        "or the legacy ANN-0171.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Confirm an already-delivered annotation as the agent: it must be
+    `answered` with a fulfilling outcome since the user's last word (a
+    per-item delivery or a fulfilling reply, an ask-now included). The
+    recorded outcome is the audit basis; no new reply is written. The
+    annotation settles with `status_by` agent, never as the user's
+    resolution. Previews by default (exit 4)."""
+
+    def action(store, context, by):
+        return ms.confirm_delivered_annotation(store, address, by=by)
+
+    _write_cmd("confirm-delivered", as_json, project, apply, agent, action)
 
 
 # ---- loading an adopted project's records -------------------------------------------

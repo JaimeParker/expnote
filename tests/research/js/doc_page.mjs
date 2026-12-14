@@ -512,6 +512,27 @@ dom.setToken('tok123');
   page.destroy();
   console.log('unsent reply/composer defers swap; clear/close releases it passed');
 }
+// Keep the same draft control focused through a card replacement.
+{
+  const {captureLostFocus, restoreLostFocus} = await import('/research/doc-page.js');
+  const root = document.createElement('div');
+  document.body.append(root);
+  for (const index of [1, 2]) {
+    const mount = () => {
+      root.innerHTML = '<div class="annotation-card" data-ann-id="ANN-1"><div class="annotation-category-toggle"><button data-category="read"></button><button data-category="note"></button></div><select class="annotation-intent-select"></select></div>';
+      return root.querySelectorAll('button,select')[index];
+    };
+    const d = {activeElement: mount(), body: document.body};
+    const pending = captureLostFocus(root, d);
+    const next = mount();
+    let focused = false;
+    next.focus = opts => { focused = opts.preventScroll; };
+    d.activeElement = document.body;
+    assert.equal(restoreLostFocus(root, pending, d), true);
+    assert.equal(focused, true);
+  }
+  root.remove();
+}
 // ---- lost focus: moved to the card summary only when actually lost -------
 {
   const ctx = { project: 'test', params: new URLSearchParams(), invalidateProject: async () => {} };
@@ -1053,8 +1074,32 @@ dom.setToken('tok123');
   nav.view = prevView;
   console.log('abandoned/destroyed page mount retry stops passed');
 }
-console.log('ok');
 
+// ---- deep link (?ann=): scrolls to the card and expands its thread -------
+{
+  const ctx = {project: 'test', params: new URLSearchParams('ann=ANN-DL1'), invalidateProject: async () => {}};
+  const page = new AnnotatableDocPage(ctx);
+  document.body.append(page.node);
+  const card = document.createElement('section');
+  card.setAttribute('class', 'annotation-card');
+  card.setAttribute('id', 'ANN-DL1');
+  card.setAttribute('data-ann-id', 'ANN-DL1');
+  const thread = document.createElement('details');
+  thread.setAttribute('class', 'annotation-thread');
+  let scrolls = 0;
+  card.scrollIntoView = () => { scrolls += 1; };
+  card.append(thread);
+  page.node.append(card);
+  const env = {annotations: [{id: 'ANN-DL1', address: 'DOC-1/ANN-DL1', label: 'ANN-DL1'}]};
+  const found = page.scrollToAnnotation('ANN-DL1', env);
+  assert.equal(found, card, 'the card is found by the deep link');
+  assert.equal(scrolls, 1, 'the card is scrolled into view');
+  assert.equal(thread.open, true, 'the deep-linked thread expands');
+  assert.ok(thread.hasAttribute('open'), 'the open attribute is set for the CSS fold');
+  page.destroy();
+  document.body.removeChild(page.node);
+  console.log('deep-link scroll and thread expansion passed');
+}
 {
   const root = new Element_('section'), preview = new Element_('div'), field = new Element_('input');
   preview.setAttribute('class', 'annotation-links-preview');
@@ -1066,3 +1111,4 @@ console.log('ok');
   preview.hidden = true;
   assert.equal(hasUnsentInput(root), false);
 }
+console.log('ok');

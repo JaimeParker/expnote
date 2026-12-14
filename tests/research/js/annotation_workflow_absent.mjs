@@ -21,6 +21,7 @@ process.on('unhandledRejection', e => rejections.push(e));
 
 const settle = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
 const {annotate} = await import('/research/annotator.js');
+(await import('/research/i18n-research.js')).setLang('en');
 
 // The module really is absent from this tree.
 let missing = false;
@@ -48,15 +49,23 @@ await settle();
 const cards = panel.byClass('annotation-card');
 assert.equal(cards.length, 2, 'both cards render without the module');
 const thread = cards[0].byClass('annotation-thread')[0];
-assert.ok(thread, 'the published thread still folds');
-assert.equal(thread.byClass('annotation-thread-count')[0].textContent.length > 0, true);
+assert.ok(thread, 'the published replies still fold');
+// Ordinary published: the body renders outside the fold even without the
+// activity module, and the fold title is only the counts.
+assert.ok(cards[0].textContent.includes('published body'), 'the card body renders in full');
+assert.ok(!thread.byClass('annotation-thread-body')[0].textContent.includes('published body'), 'the body is not inside the reply fold');
+assert.equal(thread.byTag('summary')[0].textContent, '1 reply1 unread', 'fold title is only reply count + unread count');
 assert.equal(thread.byClass('annotation-replies')[0].byTag('li').length, 1, 'the replies still render');
 assert.equal(thread.byClass('annotation-reply-fold').length, 1, 'the follow-up box still renders');
-assert.equal(cards[0].byTag('select').length, 1, 'the status select still renders');
+assert.equal(cards[0].byTag('select').length, 1, 'the status select still renders (inside More)');
+assert.equal(cards[0].byClass('annotation-more')[0].getAttribute('aria-label').length > 0, true, 'the More button renders');
+assert.equal(cards[0].byClass('annotation-reply-open').length, 1, 'the reply bubble renders');
 // The folded row still shows the unread mark (the panel's own count).
 assert.equal(thread.getAttribute('data-unread'), '1');
 // The draft card still offers its controls, send-now included.
-assert.ok(cards[1].byTag('button').some(b => b.textContent.length > 0));
+assert.ok(cards[1].byTag('button').some(b => b.textContent.length > 0), 'toggle labels still render');
+assert.equal(cards[1].byClass('annotation-send-now').length, 1, 'send-now icon renders without the activity module');
+assert.equal(cards[1].byClass('annotation-card-tools')[0].children.length, 3, 'locate/edit/delete tools render');
 assert.equal(root.textContent, 'body text', 'the document body is untouched');
 // No light panel was mounted, and nothing escaped as an unhandled rejection.
 assert.equal(panel.byClass('annotation-activity').length, 0);

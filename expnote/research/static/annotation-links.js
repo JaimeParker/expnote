@@ -424,7 +424,13 @@ export function mountAnnotationLinks(ctx) {
     }
   };
 
+  // The annotator's published redesign gives the low-frequency link
+  // actions a slot inside its More panel; bare cards (and older trees)
+  // keep the folded-thread mount.
+  const slot = card.querySelector?.('.annotation-more-links')
+    || (typeof card.byClass === 'function' ? card.byClass('annotation-more-links')[0] : null)
+    || null;
   const thread = card.querySelector?.('.annotation-thread-body');
-  (thread || card).append(node);
+  (slot || thread || card).append(node);
   return node;
 }

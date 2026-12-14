@@ -357,6 +357,12 @@ class ArchiveIndex:
 
 def round_payload(store, context, round_id):
     row = discussions.round_details(store, context, round_id)
+    # Every doc row names the supplements bound to its current version and
+    # the main documents it supplements (addressing only, no bodies); the
+    # child rows stay in the list for the page to group under their parent.
+    from expnote.research import doc_supplements
+
+    doc_supplements.attach_to_rows(store, row["docs"])
     # Preserve the phase-1 Web UI payload while SQLite uses topic identifiers.
     row["round_id"] = row["topic_id"]
     row["approvals"] = [
@@ -3615,6 +3621,20 @@ def _make_mutate(service):
                     status_by="user",
                 )
             elif action == "reply":
+                # A reader can continue a thread the agent explicitly
+                # confirmed. Leave legacy and reader-settled items alone.
+                reply_status = body.get("status")
+                if (
+                    reply_status is None
+                    and ann["status"] == "settled"
+                    and ann["status_by"] == "agent"
+                    and store.conn.execute(
+                        "SELECT 1 FROM record_events WHERE rec_id=? "
+                        "AND action='confirm-delivered' LIMIT 1",
+                        (ident,),
+                    ).fetchone()
+                ):
+                    reply_status = "open"
                 store.reply(
                     ident,
                     expected_version=body.get("expectedSha256", ann["version_sha256"]),
@@ -3622,7 +3642,7 @@ def _make_mutate(service):
                     body=body.get("body", ""),
                     author_type="user",
                     author_id="user",
-                    status=body.get("status"),
+                    status=reply_status,
                 )
             elif action == "decide":
                 from expnote.research.decision_store import SCOPES
