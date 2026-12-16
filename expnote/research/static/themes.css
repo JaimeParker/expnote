@@ -196,6 +196,202 @@
   --lane-7: #e6e66b;
 }
 }
+:root[data-preset="qinglv"] {
+  --ground: #e6e0c9;
+  --panel: #f5f1e1;
+  --rule: #c9c0a0;
+  --ink: #1b2a2c;
+  --muted: #546460;
+  --accent: #1c5f8c;
+  --accent-contrast: #fbf8ec;
+  --amber: #9a6410;
+  --red: #b3372a;
+  --green: #2a7656;
+  --violet: #6c4f87;
+  --lane-0: #1c5f8c;
+  --lane-1: #2f8a64;
+  --lane-2: #a96b38;
+  --lane-3: #b3372a;
+  --lane-4: #9d8a0c;
+  --lane-5: #c0587a;
+  --lane-6: #7b4d94;
+  --lane-7: #5d6f6a;
+}
+:root[data-preset="qinglv"][data-theme="dark"] {
+  --ground: #0e1a21;
+  --panel: #15262e;
+  --rule: #2a414b;
+  --ink: #e2e9d9;
+  --muted: #92a8a4;
+  --accent: #7cb4e2;
+  --accent-contrast: #0e1a21;
+  --amber: #e2b24c;
+  --red: #ee8a76;
+  --green: #6fcf9e;
+  --violet: #b99ad8;
+  --lane-0: #7cb4e2;
+  --lane-1: #6fcf9e;
+  --lane-2: #c98a52;
+  --lane-3: #ee7f6c;
+  --lane-4: #e6cc5e;
+  --lane-5: #e48eb0;
+  --lane-6: #a98ee0;
+  --lane-7: #b5c4bc;
+}
+@media (prefers-color-scheme: dark) {
+:root[data-preset="qinglv"][data-theme-mode="system"]:not([data-theme]) {
+  --ground: #0e1a21;
+  --panel: #15262e;
+  --rule: #2a414b;
+  --ink: #e2e9d9;
+  --muted: #92a8a4;
+  --accent: #7cb4e2;
+  --accent-contrast: #0e1a21;
+  --amber: #e2b24c;
+  --red: #ee8a76;
+  --green: #6fcf9e;
+  --violet: #b99ad8;
+  --lane-0: #7cb4e2;
+  --lane-1: #6fcf9e;
+  --lane-2: #c98a52;
+  --lane-3: #ee7f6c;
+  --lane-4: #e6cc5e;
+  --lane-5: #e48eb0;
+  --lane-6: #a98ee0;
+  --lane-7: #b5c4bc;
+}
+}
+:root[data-preset="qianjiang"] {
+  --ground: #e4e3da;
+  --panel: #f5f4ec;
+  --rule: #c9c7b8;
+  --ink: #232629;
+  --muted: #62665f;
+  --accent: #75503c;
+  --accent-contrast: #fbf8ef;
+  --amber: #9a6a12;
+  --red: #c2342a;
+  --green: #46764e;
+  --violet: #76588a;
+  --lane-0: #75503c;
+  --lane-1: #3a6a92;
+  --lane-2: #a8801f;
+  --lane-3: #4f7d46;
+  --lane-4: #b04a68;
+  --lane-5: #3d3935;
+  --lane-6: #76588a;
+  --lane-7: #cf6a3a;
+}
+:root[data-preset="qianjiang"][data-theme="dark"] {
+  --ground: #151617;
+  --panel: #1e1f20;
+  --rule: #36383a;
+  --ink: #e6e2d6;
+  --muted: #9b9d94;
+  --accent: #d89a82;
+  --accent-contrast: #171512;
+  --amber: #e0b050;
+  --red: #f2665c;
+  --green: #86c08a;
+  --violet: #c09ad8;
+  --lane-0: #d89a82;
+  --lane-1: #7fb0dc;
+  --lane-2: #dcb448;
+  --lane-3: #8cc27a;
+  --lane-4: #e07e9c;
+  --lane-5: #b9b1a2;
+  --lane-6: #b98ee0;
+  --lane-7: #4fb4b8;
+}
+@media (prefers-color-scheme: dark) {
+:root[data-preset="qianjiang"][data-theme-mode="system"]:not([data-theme]) {
+  --ground: #151617;
+  --panel: #1e1f20;
+  --rule: #36383a;
+  --ink: #e6e2d6;
+  --muted: #9b9d94;
+  --accent: #d89a82;
+  --accent-contrast: #171512;
+  --amber: #e0b050;
+  --red: #f2665c;
+  --green: #86c08a;
+  --violet: #c09ad8;
+  --lane-0: #d89a82;
+  --lane-1: #7fb0dc;
+  --lane-2: #dcb448;
+  --lane-3: #8cc27a;
+  --lane-4: #e07e9c;
+  --lane-5: #b9b1a2;
+  --lane-6: #b98ee0;
+  --lane-7: #4fb4b8;
+}
+}
+:root[data-preset="gongbi"] {
+  --ground: #e1d2a9;
+  --panel: #f2e8cc;
+  --rule: #bfa974;
+  --ink: #2a2016;
+  --muted: #65573e;
+  --accent: #962c4a;
+  --accent-contrast: #fbf3dc;
+  --amber: #8f620c;
+  --red: #c03a22;
+  --green: #2b7050;
+  --violet: #6a4a86;
+  --lane-0: #962c4a;
+  --lane-1: #2f8660;
+  --lane-2: #1f5f8c;
+  --lane-3: #9c7512;
+  --lane-4: #cf5a28;
+  --lane-5: #7a4a26;
+  --lane-6: #6a52a8;
+  --lane-7: #4f6b66;
+  --ann-hl-open: #efc4c0;
+}
+:root[data-preset="gongbi"][data-theme="dark"] {
+  --ground: #111a30;
+  --panel: #19243f;
+  --rule: #35415f;
+  --ink: #efe6cf;
+  --muted: #a9aebd;
+  --accent: #dcc27e;
+  --accent-contrast: #111a30;
+  --amber: #ec9a3c;
+  --red: #f08a74;
+  --green: #70cc9c;
+  --violet: #b9a0e0;
+  --lane-0: #dcc27e;
+  --lane-1: #70cc9c;
+  --lane-2: #7cb4e2;
+  --lane-3: #f08a74;
+  --lane-4: #e4789a;
+  --lane-5: #b5814c;
+  --lane-6: #a58ae6;
+  --lane-7: #a8c4bc;
+}
+@media (prefers-color-scheme: dark) {
+:root[data-preset="gongbi"][data-theme-mode="system"]:not([data-theme]) {
+  --ground: #111a30;
+  --panel: #19243f;
+  --rule: #35415f;
+  --ink: #efe6cf;
+  --muted: #a9aebd;
+  --accent: #dcc27e;
+  --accent-contrast: #111a30;
+  --amber: #ec9a3c;
+  --red: #f08a74;
+  --green: #70cc9c;
+  --violet: #b9a0e0;
+  --lane-0: #dcc27e;
+  --lane-1: #70cc9c;
+  --lane-2: #7cb4e2;
+  --lane-3: #f08a74;
+  --lane-4: #e4789a;
+  --lane-5: #b5814c;
+  --lane-6: #a58ae6;
+  --lane-7: #a8c4bc;
+}
+}
 }
 /* Safe mode: the server drops the saved theme and shows this bar. */
 @layer chrome-guard {

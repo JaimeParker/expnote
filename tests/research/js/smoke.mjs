@@ -738,8 +738,9 @@ if (appearance) {
   settingsTab("theme").dispatch("click");
   const themePane = settingsPane("theme");
   const savedTheme = async () => (await api("/theme")).data;
-  check("Theme lists the four presets with cockpit selected",
-    themePane.byClass("theme-preset").map((b) => b.getAttribute("data-preset-id")).join(",") === "cockpit,paper,slate,high-contrast" &&
+  check("Theme lists the seven presets with cockpit selected",
+    themePane.byClass("theme-preset").map((b) => b.getAttribute("data-preset-id")).join(",") === "cockpit,paper,slate,high-contrast,qinglv,qianjiang,gongbi" &&
+    themePane.byClass("theme-preset")[4].byClass("theme-preset-name")[0].textContent === "青绿 qinglv" &&
     themePane.byClass("theme-preset")[0].getAttribute("aria-checked") === "true");
   check("Theme edits Light and Dark tokens separately",
     themePane.byClass("theme-modes")[0].byTag("button").length === 2 && themePane.byClass("theme-row").length >= 30);

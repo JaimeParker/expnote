@@ -218,6 +218,58 @@ PRESETS = {
             "#5fe38a", "#ff8fb8", "#66d9ff", "#e6e66b",
         ),
     },
+    # 青绿山水 (千里江山图): 石青 accent, 石绿 for done, on aged silk;
+    # night is 黛青 ink-indigo.
+    "qinglv": {
+        "label": "青绿 qinglv",
+        "light": _colors(
+            "#e6e0c9", "#f5f1e1", "#c9c0a0", "#1b2a2c", "#546460", "#1c5f8c", "#fbf8ec",
+            "#9a6410", "#b3372a", "#2a7656", "#6c4f87",
+            "#1c5f8c", "#2f8a64", "#a96b38", "#b3372a",
+            "#9d8a0c", "#c0587a", "#7b4d94", "#5d6f6a",
+        ),
+        "dark": _colors(
+            "#0e1a21", "#15262e", "#2a414b", "#e2e9d9", "#92a8a4", "#7cb4e2", "#0e1a21",
+            "#e2b24c", "#ee8a76", "#6fcf9e", "#b99ad8",
+            "#7cb4e2", "#6fcf9e", "#c98a52", "#ee7f6c",
+            "#e6cc5e", "#e48eb0", "#a98ee0", "#b5c4bc",
+        ),
+    },
+    # 浅绛山水 (黄公望): ink with a 赭石 wash and 花青, on cool 宣纸;
+    # night is ink black.
+    "qianjiang": {
+        "label": "浅绛 qianjiang",
+        "light": _colors(
+            "#e4e3da", "#f5f4ec", "#c9c7b8", "#232629", "#62665f", "#75503c", "#fbf8ef",
+            "#9a6a12", "#c2342a", "#46764e", "#76588a",
+            "#75503c", "#3a6a92", "#a8801f", "#4f7d46",
+            "#b04a68", "#3d3935", "#76588a", "#cf6a3a",
+        ),
+        "dark": _colors(
+            "#151617", "#1e1f20", "#36383a", "#e6e2d6", "#9b9d94", "#d89a82", "#171512",
+            "#e0b050", "#f2665c", "#86c08a", "#c09ad8",
+            "#d89a82", "#7fb0dc", "#dcb448", "#8cc27a",
+            "#e07e9c", "#b9b1a2", "#b98ee0", "#4fb4b8",
+        ),
+    },
+    # 工笔重彩: 胭脂 accent on aged 绢; night is 绀青 paper with 泥金
+    # (gold-on-indigo sutras).
+    # The default open-annotation yellow vanishes on silk, so it takes a pale 胭脂.
+    "gongbi": {
+        "label": "工笔重彩 gongbi",
+        "light": _colors(
+            "#e1d2a9", "#f2e8cc", "#bfa974", "#2a2016", "#65573e", "#962c4a", "#fbf3dc",
+            "#8f620c", "#c03a22", "#2b7050", "#6a4a86",
+            "#962c4a", "#2f8660", "#1f5f8c", "#9c7512",
+            "#cf5a28", "#7a4a26", "#6a52a8", "#4f6b66",
+        ) | {"ann-hl-open": "#efc4c0"},
+        "dark": _colors(
+            "#111a30", "#19243f", "#35415f", "#efe6cf", "#a9aebd", "#dcc27e", "#111a30",
+            "#ec9a3c", "#f08a74", "#70cc9c", "#b9a0e0",
+            "#dcc27e", "#70cc9c", "#7cb4e2", "#f08a74",
+            "#e4789a", "#b5814c", "#a58ae6", "#a8c4bc",
+        ),
+    },
 }  # fmt: skip
 DEFAULT_CONFIG = {
     "schema_version": SCHEMA_VERSION,
@@ -812,6 +864,7 @@ def schema_payload() -> dict:
         "presets": [
             {
                 "id": name,
+                "label": PRESETS[name]["label"],
                 "tokens": {mode: preset_tokens(name, mode) for mode in MODES},
             }
             for name in PRESETS

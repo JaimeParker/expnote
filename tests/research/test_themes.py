@@ -108,6 +108,45 @@ def test_themes_css_is_generated_from_the_presets():
                 assert themes.valid_token_value(token, value), (name, mode, token)
 
 
+def _luminance(hex_color: str) -> float:
+    value = hex_color.lstrip("#")
+    if len(value) == 3:
+        value = "".join(ch * 2 for ch in value)
+    channels = [int(value[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    r, g, b = [
+        c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels
+    ]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(a: str, b: str) -> float:
+    high, low = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_the_guohua_presets_are_offered_with_labels():
+    presets = {entry["id"]: entry for entry in themes.schema_payload()["presets"]}
+    assert presets["qinglv"]["label"] == "青绿 qinglv"
+    assert presets["qianjiang"]["label"] == "浅绛 qianjiang"
+    assert presets["gongbi"]["label"] == "工笔重彩 gongbi"
+    assert presets["slate"]["label"] == "slate"
+    # 石青 is the qinglv accent.
+    assert themes.preset_tokens("qinglv", "light")["accent"] == "#1c5f8c"
+
+
+@pytest.mark.parametrize("preset", ["qinglv", "qianjiang", "gongbi"])
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_guohua_presets_keep_text_and_controls_readable(preset, mode):
+    tokens = themes.preset_tokens(preset, mode)
+    for surface in ("ground", "panel"):
+        assert _contrast(tokens["ink"], tokens[surface]) >= 7, surface
+        assert _contrast(tokens["accent"], tokens[surface]) >= 4.5, surface
+    assert _contrast(tokens["muted"], tokens["panel"]) >= 4.5
+    assert _contrast(tokens["accent-contrast"], tokens["accent"]) >= 4.5
+    for status in ("amber", "red", "green", "violet"):
+        assert _contrast(tokens[status], tokens["panel"]) >= 3, status
+
+
 # ---- cockpit stays untouched ----
 
 

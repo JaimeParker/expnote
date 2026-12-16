@@ -52,3 +52,10 @@ def test_all_records_fold_has_a_disclosure_chevron():
 @pytest.mark.parametrize("selector", [".bp-comment-submit", ".bp-comment-trigger"])
 def test_no_drop_shadow_on_the_comment_controls(selector):
     assert "box-shadow" not in rule(selector)
+
+
+def test_compare_versions_counts_have_room_above_and_below():
+    # Pickers, then the count chips, then the change list: each gets a 12px gap.
+    panel = rule(".bp-diff-panel")
+    assert "display: grid" in panel and "gap: 12px" in panel
+    assert "gap: 12px" in rule(".bp-diff")

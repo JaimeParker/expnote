@@ -141,7 +141,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
           renderPresets();
           preview();
         },
-      }, swatches, h("span", { class: "theme-preset-name" }, entry.id === "cockpit" ? `cockpit (${t("common.theme.default")})` : entry.id));
+      }, swatches, h("span", { class: "theme-preset-name" }, entry.id === "cockpit" ? `cockpit (${t("common.theme.default")})` : (entry.label || entry.id)));
       return button;
     }));
   }
