@@ -223,6 +223,7 @@ def test_payload_of_empty_methodology_tables(world):
     assert page["agreements"] == page["glossary"] == []
     assert page["queue"] == {
         "count": 0,
+        "blueprintProposals": 0,
         "rulingTexts": 0,
         "openDecisions": 0,
         "reviewDecisions": 0,
@@ -330,10 +331,11 @@ def test_queue_holds_three_classes_and_only_those(world):
     ]
     assert (
         queue["count"],
+        queue["blueprintProposals"],
         queue["rulingTexts"],
         queue["openDecisions"],
         queue["reviewDecisions"],
-    ) == (3, 1, 1, 1)
+    ) == (3, 0, 1, 1, 1)
     # An agent's review stays on the page, not in the queue.
     assert {c["id"] for c in page["decisions"]["review"]} == {reviewed, agent_review}
     # Agents' proposals are listed with who proposed them, not queued.
@@ -346,6 +348,7 @@ def test_queue_holds_three_classes_and_only_those(world):
     home = world.client.get("/api/research/projects/mockid/home").json()["data"]
     assert home["methodology"]["queue"] == {
         "count": 3,
+        "blueprintProposals": 0,
         "rulingTexts": 1,
         "openDecisions": 1,
         "reviewDecisions": 1,

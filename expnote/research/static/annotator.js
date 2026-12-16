@@ -1222,7 +1222,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   };
   // Keep all writes on one draft mutually exclusive. A successful conversion
   // or deletion retires the card even if the reader defers its next repaint.
-  function draftControls(ann, locateBtn, actions) {
+  function draftControls(ann, locateBtn, actions, typeChip) {
     let category = draftCategoryOf(ann);
     let intent = intentOf(ann) ?? 'comment';
     let busy = false;
@@ -1237,6 +1237,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         await writeForAnn(ann, '')(A.annPath(ann, ''), {expectedVersion:ann.version}, 'DELETE');
         onToast?.(t('ann.card.deleteToast'));
       }, true));
+    // Delete stays a plain head tool alongside Locate/Edit on both the
+    // Methodology and Overview paths: Send-now is inserted before it in
+    // showRouting and the caller appends More after it, so the head
+    // order is Locate/Edit/(Send-now)/Delete/(More). The More panel
+    // carries only the draft routing group, appended to `actions` below.
     const tools = h('div', {class:'annotation-card-tools'}, locateBtn, edit, remove);
 
     function lock(value) {
@@ -1283,7 +1288,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         onToast?.(t('ann.card.sendNowToast'));
       }, true);
     }
+    const typeLabel = () => typeChip.hasAttribute('data-intent')
+      ? enumLabel('ann.intent', typeChip.getAttribute('data-intent')) : t('ann.card.noteShort');
+    bind(typeChip, 'text', typeLabel);
     function showRouting(nextCategory, nextIntent) {
+      if (nextCategory === 'note') typeChip.removeAttribute('data-intent');
+      else typeChip.setAttribute('data-intent', nextIntent);
+      typeChip.textContent = typeLabel();
       for (const btn of toggles) {
         btn.setAttribute('aria-pressed', String(btn.getAttribute('data-category') === nextCategory));
       }
@@ -1293,7 +1304,12 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       const eligible = canSendDraftNow(data, {...ann, category:nextCategory, intent:nextIntent});
       if (eligible && !sendBtn) {
         sendBtn = iconButton('annotation-send-now', 'send', 'ann.card.sendNow', send);
-        actions.append(sendBtn);
+        // Send-now is a quick action: it lives in the head tools, not
+        // buried in More (the type toggle/intent stay grouped in More),
+        // before Delete -- and before More too, which the caller has
+        // already appended when a Note draft (no send button yet) is
+        // switched back to an Annotation.
+        tools.insertBefore(sendBtn, remove);
       }
       setHidden(sendBtn, !eligible);
     }
@@ -1459,10 +1475,28 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     // replies fold. Notes, archived cards, drafts and the Overview path
     // (no batches) keep their existing head and actions.
     const publishedRedesign = A.supportsBatches && ann.visibility === 'published' && !ann.archived && categoryOf(ann) !== 'note';
+    // The unified More entry: published cards (above) plus editable
+    // drafts and record-only notes, on the Methodology (batches) path
+    // only. Archived cards stay read-only with no More, a note gets one
+    // only when the quote-as-new-draft op is actually offered, and the
+    // Overview path (no batches) keeps its legacy head/actions.
+    const draftMore = editableDraft && A.supportsBatches;
+    const noteMore = A.supportsBatches && !ann.archived && !readonly && ann.visibility === 'published'
+      && categoryOf(ann) === 'note' && Boolean(targetAnchor(ann)) && A.capabilities.annotate !== false;
+    const unifiedMore = publishedRedesign || draftMore || noteMore;
     const locateBtn = iconButton('annotation-locate', 'locate', 'ann.card.locate', () => locate(ann, locateNote));
-    const actions = h('div', {class: publishedRedesign ? 'annotation-card-actions annotation-card-more' : 'annotation-card-actions'}, editableDraft || publishedRedesign ? null : locateBtn);
-    if (publishedRedesign) setHidden(actions, true);
-    const cardTools = editableDraft ? draftControls(ann, locateBtn, actions) : null;
+    const actions = h('div', {class: unifiedMore ? 'annotation-card-actions annotation-card-more' : 'annotation-card-actions', ...(unifiedMore ? {id: `${A.domIdFor(ann)}-more`} : {})}, editableDraft || unifiedMore ? null : locateBtn);
+    if (unifiedMore) setHidden(actions, true);
+    let draftRoutingGroup = null;
+    if (draftMore) {
+      draftRoutingGroup = h('div', {class:'annotation-more-group annotation-draft-routing', 'data-group':'routing'},
+        bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.routingGroup'));
+      actions.append(draftRoutingGroup);
+    }
+    const draftType = draftMore ? h('span', {class:'chip'}) : null;
+    const cardTools = editableDraft
+      ? draftControls(ann, locateBtn, draftRoutingGroup || actions, draftType)
+      : null;
     // Filled in by the published branch below; the head tools close over
     // these so the reply bubble can open the fold and the input directly.
     let replyFoldEl = null, replyTextareaEl = null, threadFoldEl = null;
@@ -1478,34 +1512,48 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       } catch { try { fold.dispatch?.('toggle', {type: 'toggle'}); } catch { /* headless */ } }
     };
     let publishedTools = null;
-    if (publishedRedesign) {
-      const replyBtn = iconButton('annotation-reply-open', 'reply', 'ann.reply.button', () => {
-        expandThread();
-        if (replyFoldEl) {
-          try { replyFoldEl.open = true; } catch { /* headless */ }
-          replyFoldEl.setAttribute?.('open', '');
-        }
-        if (replyTextareaEl) {
-          try { replyTextareaEl.focus?.({preventScroll: true}); } catch { try { replyTextareaEl.focus?.(); } catch { /* headless */ } }
-        }
-      });
+    if (unifiedMore) {
       const moreBtn = iconButton('annotation-more', 'more', 'ann.card.more', () => {
         moreOpen = !moreOpen;
         setHidden(actions, !moreOpen);
         moreBtn.setAttribute('aria-expanded', String(moreOpen));
       });
       moreBtn.setAttribute('aria-expanded', 'false');
-      publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, locateBtn, replyBtn, moreBtn);
+      const panelId = actions.getAttribute?.('id');
+      if (panelId) moreBtn.setAttribute('aria-controls', panelId);
+      actions.addEventListener?.('keydown', e => {
+        if (e?.key !== 'Escape') return;
+        moreOpen = false;
+        setHidden(actions, true);
+        moreBtn.setAttribute('aria-expanded', 'false');
+        try { moreBtn.focus?.(); } catch { /* headless */ }
+      });
+      if (publishedRedesign) {
+        const replyBtn = iconButton('annotation-reply-open', 'reply', 'ann.reply.button', () => {
+          expandThread();
+          if (replyFoldEl) {
+            try { replyFoldEl.open = true; } catch { /* headless */ }
+            replyFoldEl.setAttribute?.('open', '');
+          }
+          if (replyTextareaEl) {
+            try { replyTextareaEl.focus?.({preventScroll: true}); } catch { try { replyTextareaEl.focus?.(); } catch { /* headless */ } }
+          }
+        });
+        publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, locateBtn, replyBtn, moreBtn);
+      } else if (draftMore) {
+        cardTools.append(moreBtn);
+        publishedTools = cardTools;
+      } else {
+        publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, locateBtn, moreBtn);
+      }
     }
     const authorChip = chip(authorLabel(ann));
     if (authorChip) bind(authorChip,'text',()=>authorLabel(ann));
-    // On an editable draft the ordinary kind and the intent are already
-    // said by the tools/bar below; a special kind and every published
-    // (read-only) chip stay exactly as they were.
+    // Show the draft type even when its controls are tucked inside More.
     const kindChip = editableDraft && ann.kind === 'comment' ? null : boundChip('ann.kind', ann.kind);
     const publishedIntent = intentOf(ann);
-    let intentChip = null;
-    if (publishedIntent && categoryOf(ann) !== 'note' && !(editableDraft && A.supportsBatches)) {
+    let intentChip = draftType;
+    if (!draftMore && publishedIntent && categoryOf(ann) !== 'note') {
       intentChip = boundChip('ann.intent', publishedIntent, intentTone(publishedIntent));
       intentChip?.setAttribute?.('data-intent', publishedIntent);
     }
@@ -1519,7 +1567,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
       intentChip,
       publishedRedesign ? null : (ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null),
-      publishedRedesign ? publishedTools : cardTools,
+      unifiedMore ? publishedTools : cardTools,
     );
     card.append(head);
     const foldQuestion = A.supportsBatches && ann.ask && !ann.archived && ann.visibility === 'published';
@@ -1534,8 +1582,20 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       card.append(editDiff);
     }
 
+    // Attribution/decision-link ops appended below sit in one misc
+    // group inside a published More panel instead of piling loose at
+    // its top; on legacy cards they keep their plain actions row.
+    let miscGroup = null;
+    const miscTarget = () => {
+      if (!publishedRedesign) return actions;
+      if (!miscGroup) {
+        miscGroup = h('div', {class:'annotation-more-group', 'data-group':'misc'});
+        actions.append(miscGroup);
+      }
+      return miscGroup;
+    };
     if (ann.origin === 'external_edit' && ann.status !== 'dismissed' && !ann.archived) {
-      actions.append(bindText(h('button', {
+      miscTarget().append(bindText(h('button', {
         type:'button',
         class:'btn small',
         onclick: () => act(async () => {
@@ -1545,7 +1605,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         }),
       }, ''),'ann.card.notMine'));
       if (ann.attribution === 'assumed' && ann.user_attributed !== 'mine') {
-        actions.append(bindText(h('button', {
+        miscTarget().append(bindText(h('button', {
           type:'button',
           class:'btn small',
           onclick: () => act(async () => {
@@ -1559,7 +1619,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       const proj = data.project_id || globalThis.location?.hash.split('/')[2] || '';
       const legacyHref = `#/p/${encodeURIComponent(proj)}/decision/${ann.decision_number}`;
       const replaced = adapter?.hrefFor?.({kind:'decision', number:ann.decision_number, annotation:ann, label:A.labelFor(ann), href:legacyHref, project:proj});
-      actions.append(bindText(h('a', {class:'chip', href: typeof replaced === 'string' ? replaced : legacyHref}),'ann.card.decisionLink',{number:ann.decision_number}));
+      miscTarget().append(bindText(h('a', {class:'chip', href: typeof replaced === 'string' ? replaced : legacyHref}),'ann.card.decisionLink',{number:ann.decision_number}));
     }
 
     const replyProject = data.project_id || globalThis.location?.hash.split('/')[2] || '';
@@ -1569,10 +1629,18 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const recordOnly = A.supportsBatches && categoryOf(ann) === 'note';
     if (ann.visibility === 'published' && (ann.archived || recordOnly)) {
       if (recordOnly && !readonly && targetAnchor(ann) && A.capabilities.annotate !== false) {
-        actions.append(bindText(h('button', {
+        const quoteBtn = bindText(h('button', {
           type:'button', class:'btn small',
           onclick: () => open(targetAnchor(ann), ann, {asDraft:true}),
-        }), 'ann.note.quoteDraft'));
+        }), 'ann.note.quoteDraft');
+        if (noteMore) {
+          actions.append(h('div', {class:'annotation-more-group annotation-note-quote-group', 'data-group':'note'},
+            bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.noteGroup'),
+            bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.noteHint'),
+            quoteBtn));
+        } else {
+          actions.append(quoteBtn);
+        }
       }
       card.append(actions, locateNote);
       const replies = ann.replies || [];
@@ -1611,6 +1679,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           decided.value=ann.body;
           dialog.append(
             bindText(h('h2',null),'ann.decide.heading'),
+            bindText(h('p',{class:'muted small'}),'ann.more.conclusionHint'),
             h('label',{class:'field'},bindText(h('span',null),'ann.decide.titleLabel'),title),
             h('label',{class:'field'},bindText(h('span',null),'ann.decide.decidedLabel'),decided),
             h('label',{class:'field check'},confirm,bindText(h('span',null),'ann.decide.confirmLabel')),
@@ -1625,10 +1694,80 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       }, '');
       bind(decideBtn,'text',()=>t('ann.decide.button'));
 
-      if (A.supportsDecide) actions.append(statusSel, decideBtn); else actions.append(statusSel);
-      // Low-frequency link actions (annotation-links.js) mount into this
-      // slot inside More; status editing and Decide sit beside them.
-      if (publishedRedesign) actions.append(h('div', {class: 'annotation-more-links'}));
+      // "Recall to a draft annotation": only an unanswered ask the
+      // server marks canRecall, in the state group, behind an explicit
+      // confirm. One flight at a time (a retried confirm reuses the
+      // same expectedVersion/expectedSha256); a failure stays in place
+      // for another try, a success toasts and reloads.
+      const appendRecall = groupEl => {
+        if (!(publishedRedesign && !readonly && ann.canRecall === true)) return;
+        let recallBusy = false;
+        const recallError = h('p', {class:'annotation-recall-error small', role:'alert', hidden:true});
+        const recallConfirmBtn = bindText(h('button', {type:'button', class:'btn primary small annotation-recall-confirm-btn'}), 'ann.more.recallConfirm');
+        const recallCancelBtn = bindText(h('button', {type:'button', class:'btn small annotation-recall-cancel'}), 'ann.decide.cancel');
+        const confirmWrap = h('div', {class:'annotation-recall-confirm', hidden:true},
+          bindText(h('span', {class:'annotation-recall-confirm-text'}), 'ann.more.recallConfirmText'),
+          h('div', {class:'actions annotation-recall-confirm-actions'}, recallConfirmBtn, recallCancelBtn));
+        setHidden(recallError, true);
+        setHidden(confirmWrap, true);
+        const recallBtn = bindText(h('button', {type:'button', class:'btn small ghost annotation-recall'}), 'ann.more.recall');
+        const setRecallBusy = value => {
+          recallBusy = value;
+          for (const btn of [recallBtn, recallConfirmBtn, recallCancelBtn]) {
+            if (value) btn.setAttribute?.('disabled', ''); else btn.removeAttribute?.('disabled');
+          }
+        };
+        recallBtn.addEventListener?.('click', () => {
+          if (recallBusy) return;
+          setHidden(recallError, true);
+          setHidden(confirmWrap, false);
+          try { recallConfirmBtn.focus?.(); } catch { /* headless */ }
+        });
+        recallCancelBtn.addEventListener?.('click', () => {
+          if (recallBusy) return;
+          setHidden(confirmWrap, true);
+          try { recallBtn.focus?.(); } catch { /* headless */ }
+        });
+        recallConfirmBtn.addEventListener?.('click', async () => {
+          if (recallBusy) return;
+          setRecallBusy(true);
+          setHidden(recallError, true);
+          try {
+            await writeForAnn(ann, 'recall')(A.annPath(ann, 'recall'), {expectedVersion: ann.version, expectedSha256: ann.version_sha256 ?? data.sha256}, 'POST');
+          } catch (e) {
+            let msg = '';
+            try { msg = formatError(e)?.message || e?.message || String(e); } catch { msg = e?.message || String(e); }
+            recallError.textContent = msg;
+            setHidden(recallError, false);
+            setRecallBusy(false);
+            return;
+          }
+          onToast?.(t('ann.more.recallToast'));
+          try { await reload(); } catch { /* the write landed; the toast already said so */ }
+          setRecallBusy(false);
+        });
+        groupEl.append(
+          bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.recallHint'),
+          recallBtn, confirmWrap, recallError);
+      };
+      if (publishedRedesign) {
+        // Grouped More, never one loose pile: thread state (status +
+        // recall) apart from recording a conclusion (Decide, with its
+        // explanation), apart from the pending-DSN/Plan/agent link
+        // groups annotation-links.js mounts into the slot below.
+        const stateGroup = h('div', {class:'annotation-more-group', 'data-group':'state'},
+          bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.stateGroup'), statusSel);
+        appendRecall(stateGroup);
+        actions.append(stateGroup);
+        if (A.supportsDecide) {
+          actions.append(h('div', {class:'annotation-more-group', 'data-group':'conclusion'},
+            bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.conclusionGroup'),
+            bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.conclusionHint'),
+            decideBtn));
+        }
+        actions.append(h('div', {class: 'annotation-more-links'}));
+      } else if (A.supportsDecide) actions.append(statusSel, decideBtn);
+      else actions.append(statusSel);
       // Delivery evidence slot (annotation-activity.js): outside the
       // reply fold, so it stays visible with zero replies. Ask cards
       // keep their deliveries inside the folded segment instead.
@@ -1656,7 +1795,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         if (open) fold.setAttribute?.('open', ''); else fold.removeAttribute?.('open');
       };
       setOpen(startOpen);
-      const unreadChip = locChip('ann.thread.unread', {count: unread}, 'warn');
+      const unreadChip = locChip('ann.thread.unread', () => ({count: ann.unreadCount ?? unread}), 'warn');
       if (unreadChip) unreadChip.setAttribute?.('class', `${unreadChip.getAttribute?.('class') || 'chip'} annotation-thread-unread`);
       const replyCount = h('span', {class:'muted small num annotation-thread-count'});
       bind(replyCount, 'text', () => t('ann.thread.replies', {count: replies.length}));

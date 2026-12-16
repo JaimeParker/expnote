@@ -553,7 +553,8 @@ def test_home_methodology_without_discussions(tmp_path):
         "count": 0,
         "topics": [],
         "queue": {
-            "count": 0, "rulingTexts": 0, "openDecisions": 0, "reviewDecisions": 0,
+            "count": 0, "blueprintProposals": 0, "rulingTexts": 0,
+            "openDecisions": 0, "reviewDecisions": 0,
         },
     }  # fmt: skip
 
@@ -775,6 +776,31 @@ def test_pages_render_new_and_old_payloads(tmp_path):
         "Objective is A", "-m", ids[0], "-m", ids[1], "--apply",
     )  # fmt: skip
     records = _methodology_world(tmp_path)
+    from expnote.research import methodology_blueprint as bp
+
+    with AnnotationStore.open("mockid") as s:
+        bp.propose_blueprint(
+            s,
+            {
+                "reason": "Invented waiting blueprint reason.",
+                "phases": [{"key": "prepare", "title": "Preparation"}],
+                "parts": [{"key": "data", "title": "Data"}],
+                "steps": [
+                    {
+                        "key": "dedup",
+                        "phase": "prepare",
+                        "part": "data",
+                        "title": "Remove duplicates",
+                        "summary": "Invented pending summary.",
+                        "scope": "now",
+                        "records": [],
+                    }
+                ],
+                "record_groups": [],
+            },
+            author=AGENT,
+            reason="Invented waiting blueprint reason.",
+        )
     client, headers = web()
     topic = client.get(f"{P}/topics/toy").json()["data"]
     if topic["open_round"] is None:
@@ -797,7 +823,9 @@ def test_pages_render_new_and_old_payloads(tmp_path):
         for name in ("home", "plans", "decisions", "todos")
     }
     page = client.get(m).json()
-    assert page["data"]["queue"]["count"] == 4  # merge, draft, open, reviewed
+    # blueprint, merge, draft, open, reviewed
+    assert page["data"]["queue"]["count"] == 5
+    assert page["data"]["queue"]["blueprintProposals"] == 1
     topic = client.get(f"{P}/topics/toy").json()
     doc_id = topic["data"]["docs"][0]["doc_id"]
     document = client.get(f"{P}/docs/{doc_id}").json()

@@ -245,7 +245,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 21
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -1299,6 +1299,8 @@ class AnnotationStore:
         _migrate_v16_to_v17(store, record_event=False)
         _migrate_v17_to_v18(store, record_event=False)
         _migrate_v18_to_v19(store, record_event=False)
+        _migrate_v19_to_v20(store, record_event=False)
+        _migrate_v20_to_v21(store, record_event=False)
         return store
 
     @classmethod
@@ -1339,6 +1341,8 @@ class AnnotationStore:
             _migrate_v16_to_v17(store, record_event=False)
             _migrate_v17_to_v18(store, record_event=False)
             _migrate_v18_to_v19(store, record_event=False)
+            _migrate_v19_to_v20(store, record_event=False)
+            _migrate_v20_to_v21(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -4564,7 +4568,10 @@ def methodology_rows(store):
         r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")
     }
     found = []
-    for table in (*V13_TABLES, "plan_links"):
+    for table in (
+        *V13_TABLES, "plan_links", "blueprint_versions",
+        "blueprint_comments", "blueprint_step_hints",
+    ):
         if table not in tables or table in V13_SEEDED_TABLES:
             continue
         where = (
@@ -5274,6 +5281,402 @@ def _migrate_v18_to_v19(store, *, record_event=True):
     return True
 
 
+# The Ask recall exception (schema v20): one narrow, bound hole in the
+# three published-annotation triggers. A published, independent
+# (`batch_id IS NULL`), ui-origin, user-authored, open ask (`ask=1`) on a
+# document version — with no reply, outcome, link, archive mark or record
+# reference, not handled, not tied to a decision, not corrected, and not
+# on an Overview document — may return to a draft in a draft batch on its
+# own version, but only in the exact recall shape (same id, number,
+# scope, document version, anchor, body, author and category; visibility
+# and status draft, ask cleared, published_at cleared, version moved by
+# exactly one) and only while the `recall-ask` annotation event that
+# binds this row's before/after versions, intent and batch is present in
+# the same transaction. The event is written first by `recall_ask`; its
+# version binding makes it single-use (a published row never returns to
+# the bound version), so a bare or unbound SQL rewrite still aborts, as
+# does deleting a published annotation. Nothing else about a published
+# row changes: the triggers are replaced, never disabled at runtime.
+_RECALL_EVENT_SQL = """EXISTS (SELECT 1 FROM annotation_events e
+    WHERE e.entity_type = 'annotation' AND e.entity_id = OLD.id
+    AND e.action = 'recall-ask'
+    AND json_extract(e.before, '$.version') = OLD.version
+    AND json_extract(e.before, '$.visibility') = 'published'
+    AND json_extract(e.after, '$.version') = NEW.version
+    AND json_extract(e.after, '$.batch_id') = NEW.batch_id
+    AND json_extract(e.after, '$.intent') IS NEW.intent
+    AND json_extract(e.after, '$.visibility') = 'draft'
+    AND json_extract(e.after, '$.status') = 'draft'
+    AND json_extract(e.after, '$.ask') = 0)"""
+
+RECALLABLE_ASK_SQL = """OLD.visibility = 'published' AND OLD.status = 'open'
+    AND OLD.ask = 1 AND OLD.origin = 'ui' AND OLD.author_type = 'user'
+    AND OLD.batch_id IS NULL AND OLD.target = 'doc'
+    AND OLD.doc_id IS NOT NULL AND OLD.version_seq IS NOT NULL
+    AND OLD.version_sha256 IS NOT NULL
+    AND OLD.handled_at IS NULL AND OLD.decision_number IS NULL
+    AND OLD.confirmation != 'corrected'
+    AND NOT EXISTS (SELECT 1 FROM annotation_replies r
+        WHERE r.annotation_id = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM annotation_outcomes o
+        WHERE o.annotation_id = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM links l
+        WHERE l.src = OLD.id OR l.dst = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM archive_marks m WHERE m.rec_id = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM records rc WHERE rc.archive_of = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM user_words w WHERE w.archive_ref = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.id != OLD.id
+        AND (a.status_basis = OLD.id OR a.corrects = OLD.id))
+    AND NOT EXISTS (SELECT 1 FROM review_marks rm
+        WHERE rm.rec_id = OLD.id OR rm.source = OLD.id)
+    AND EXISTS (SELECT 1 FROM discussion_docs d
+        WHERE d.doc_id = OLD.doc_id
+        AND d.doc_kind NOT IN ('plan', 'evidence', 'result', 'analysis'))"""
+
+_RECALL_ELIGIBLE_SQL = RECALLABLE_ASK_SQL + """
+    AND EXISTS (SELECT 1 FROM review_batches b
+        WHERE b.batch_id = NEW.batch_id AND b.status = 'draft'
+        AND b.doc_id = OLD.doc_id AND b.version_seq = OLD.version_seq
+        AND b.version_sha256 = OLD.version_sha256)"""
+
+_RECALL_RESULT_SQL = """NEW.visibility = 'draft' AND NEW.status = 'draft'
+    AND NEW.ask = 0 AND NEW.published_at IS NULL
+    AND NEW.version = OLD.version + 1
+    AND NEW.intent IN ('comment', 'question', 'revision', 'research')
+    AND NEW.id = OLD.id AND NEW.number = OLD.number AND NEW.doc_id = OLD.doc_id
+    AND NEW.version_seq = OLD.version_seq
+    AND NEW.version_sha256 = OLD.version_sha256
+    AND NEW.scope_kind = OLD.scope_kind AND NEW.scope_id = OLD.scope_id
+    AND NEW.local_no = OLD.local_no AND NEW.kind = OLD.kind
+    AND NEW.anchor_json = OLD.anchor_json AND NEW.body = OLD.body
+    AND NEW.author_type = OLD.author_type AND NEW.author_id = OLD.author_id
+    AND NEW.author_model IS OLD.author_model
+    AND NEW.category IS OLD.category
+    AND NEW.created_at = OLD.created_at"""
+
+_RECALL_OK_SQL = (
+    f"COALESCE(({_RECALL_ELIGIBLE_SQL}\n    AND {_RECALL_RESULT_SQL}"
+    f"\n    AND {_RECALL_EVENT_SQL}), 0)"
+)
+
+V20_PUBLISHED_IMMUTABLE_SQL = f"""CREATE TRIGGER annotations_published_immutable
+BEFORE UPDATE OF id,
+    doc_id,
+    version_seq,
+    version_sha256,
+    scope_kind,
+    scope_id,
+    local_no,
+    kind,
+    anchor_json,
+    body,
+    author_type,
+    author_id,
+    author_model,
+    category,
+    ask,
+    intent,
+    created_at
+ON annotations
+WHEN OLD.visibility = 'published' AND NOT {_RECALL_OK_SQL}
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation text and anchor are immutable');
+END"""
+
+V20_NO_UNPUBLISH_SQL = f"""CREATE TRIGGER annotations_no_unpublish
+BEFORE UPDATE OF visibility ON annotations
+WHEN OLD.visibility = 'published' AND NEW.visibility != 'published'
+    AND NOT {_RECALL_OK_SQL}
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot revert to draft');
+END"""
+
+V20_STATUS_FLOW_SQL = f"""CREATE TRIGGER annotations_status_flow
+BEFORE UPDATE OF status ON annotations
+WHEN NOT (
+    OLD.status = NEW.status
+    OR (OLD.status = 'draft' AND NEW.status = 'open')
+    OR (OLD.status IN ('open', 'needs_research', 'answered')
+        AND NEW.status IN ('open',
+    'needs_research',
+    'answered',
+    'settled',
+    'dismissed'))
+    OR (OLD.status IN ('settled', 'dismissed') AND NEW.status = 'open')
+    OR (OLD.status = 'open' AND NEW.status = 'draft' AND {_RECALL_OK_SQL})
+)
+BEGIN
+    SELECT RAISE(ABORT, 'illegal annotation status transition');
+END"""
+
+
+def _migrate_v19_to_v20(store, *, record_event=True):
+    """The Ask recall exception: the three published-annotation triggers.
+
+    No table, column or row changes — only the bodies of
+    `annotations_published_immutable`, `annotations_no_unpublish` and
+    `annotations_status_flow` gain the single bound recall exception
+    above, so every other published rewrite (text, anchor, intent, ask,
+    visibility, status, deletion) still aborts exactly as before.
+    """
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 20:
+            return False
+        for statement in (
+            V20_PUBLISHED_IMMUTABLE_SQL,
+            V20_NO_UNPUBLISH_SQL,
+            V20_STATUS_FLOW_SQL,
+        ):
+            name = statement.split()[2]
+            conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(name)}")
+            conn.execute(statement)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "20")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 19},
+                {"schema_version": 20},
+            )
+    return True
+
+
+# Schema v21: the Methodology Blueprint. Ten additive tables only; no
+# existing table, constraint or row changes. Snapshot child rows are
+# immutable once written (a proposal edit is a new version row), a
+# version row may move only proposed -> approved/rejected/replaced in a
+# single transition, and child rows may be inserted only while their
+# version is still proposed (restore loads each version as proposed,
+# inserts its snapshot, then moves it to its final status).
+V21_TABLES_SQL = """CREATE TABLE IF NOT EXISTS blueprint_versions(
+    version_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER NOT NULL UNIQUE,
+    approved_version INTEGER UNIQUE,
+    status TEXT NOT NULL CHECK(status IN
+        ('proposed', 'approved', 'rejected', 'replaced')),
+    based_on_version INTEGER REFERENCES blueprint_versions(version_id),
+    author TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    approved_event_seq INTEGER,
+    approved_words_id INTEGER REFERENCES user_words(words_id),
+    rejected_at TEXT,
+    rejected_words_id INTEGER REFERENCES user_words(words_id),
+    replaced_at TEXT,
+    replaced_by_version INTEGER REFERENCES blueprint_versions(version_id),
+    CHECK(status != 'approved' OR approved_words_id IS NOT NULL),
+    CHECK(status != 'rejected' OR rejected_words_id IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_blueprint_one_proposed
+    ON blueprint_versions(status) WHERE status='proposed';
+CREATE TABLE IF NOT EXISTS blueprint_phases(
+    version_id INTEGER NOT NULL REFERENCES blueprint_versions(version_id),
+    phase_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY(version_id, phase_key),
+    UNIQUE(version_id, position));
+CREATE TABLE IF NOT EXISTS blueprint_parts(
+    version_id INTEGER NOT NULL REFERENCES blueprint_versions(version_id),
+    part_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY(version_id, part_key),
+    UNIQUE(version_id, position));
+CREATE TABLE IF NOT EXISTS blueprint_steps(
+    version_id INTEGER NOT NULL REFERENCES blueprint_versions(version_id),
+    step_key TEXT NOT NULL,
+    phase_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    part_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    formula TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL CHECK(scope IN ('now', 'later')),
+    extends_step_key TEXT,
+    doc_id TEXT,
+    doc_version_seq INTEGER,
+    doc_section TEXT NOT NULL DEFAULT '',
+    disagreement TEXT NOT NULL DEFAULT '',
+    not_needed_reason TEXT NOT NULL DEFAULT '',
+    text_confirmed_at TEXT,
+    text_confirmed_event_seq INTEGER,
+    PRIMARY KEY(version_id, step_key),
+    UNIQUE(version_id, scope, phase_key, position),
+    FOREIGN KEY(version_id, phase_key)
+        REFERENCES blueprint_phases(version_id, phase_key),
+    FOREIGN KEY(version_id, part_key) REFERENCES blueprint_parts(version_id, part_key),
+    FOREIGN KEY(version_id, extends_step_key)
+        REFERENCES blueprint_steps(version_id, step_key));
+CREATE TABLE IF NOT EXISTS blueprint_step_phases(
+    version_id INTEGER NOT NULL,
+    step_key TEXT NOT NULL,
+    phase_key TEXT NOT NULL,
+    PRIMARY KEY(version_id, step_key, phase_key),
+    FOREIGN KEY(version_id, step_key) REFERENCES blueprint_steps(version_id, step_key),
+    FOREIGN KEY(version_id, phase_key)
+        REFERENCES blueprint_phases(version_id, phase_key));
+CREATE TABLE IF NOT EXISTS blueprint_step_records(
+    version_id INTEGER NOT NULL,
+    step_key TEXT NOT NULL,
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    role TEXT NOT NULL CHECK(role IN ('settles', 'constrains', 'open', 'risk')),
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(version_id, step_key, rec_id),
+    FOREIGN KEY(version_id, step_key) REFERENCES blueprint_steps(version_id, step_key));
+CREATE TABLE IF NOT EXISTS blueprint_record_groups(
+    version_id INTEGER NOT NULL REFERENCES blueprint_versions(version_id),
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    group_key TEXT NOT NULL CHECK(group_key IN ('parked', 'principle', 'overtaken')),
+    short_title TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(version_id, rec_id));
+CREATE TABLE IF NOT EXISTS blueprint_record_titles(
+    version_id INTEGER NOT NULL REFERENCES blueprint_versions(version_id),
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    short_title TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(version_id, rec_id));
+CREATE TABLE IF NOT EXISTS blueprint_step_hints(
+    hint_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rec_id TEXT NOT NULL REFERENCES records(rec_id),
+    step_key TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(rec_id, step_key));
+CREATE TABLE IF NOT EXISTS blueprint_comments(
+    comment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER REFERENCES blueprint_versions(version_id),
+    target_kind TEXT NOT NULL CHECK(target_kind IN ('step', 'record')),
+    target_key TEXT NOT NULL,
+    words_id INTEGER NOT NULL REFERENCES user_words(words_id),
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS blueprint_versions_no_delete
+BEFORE DELETE ON blueprint_versions
+BEGIN SELECT RAISE(ABORT, 'blueprint versions are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_phases_sealed_insert
+BEFORE INSERT ON blueprint_phases
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_parts_sealed_insert
+BEFORE INSERT ON blueprint_parts
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_steps_sealed_insert
+BEFORE INSERT ON blueprint_steps
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_phases_sealed_insert
+BEFORE INSERT ON blueprint_step_phases
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_records_sealed_insert
+BEFORE INSERT ON blueprint_step_records
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_groups_sealed_insert
+BEFORE INSERT ON blueprint_record_groups
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_titles_sealed_insert
+BEFORE INSERT ON blueprint_record_titles
+WHEN (SELECT status FROM blueprint_versions
+      WHERE version_id = NEW.version_id) != 'proposed'
+BEGIN SELECT RAISE(ABORT, 'blueprint snapshot is sealed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_versions_transition
+BEFORE UPDATE ON blueprint_versions
+WHEN OLD.status != 'proposed'
+    OR NEW.status NOT IN ('approved', 'rejected', 'replaced')
+    OR NEW.version_id IS NOT OLD.version_id
+    OR NEW.seq IS NOT OLD.seq
+    OR NEW.based_on_version IS NOT OLD.based_on_version
+    OR NEW.author IS NOT OLD.author
+    OR NEW.reason IS NOT OLD.reason
+    OR NEW.created_at IS NOT OLD.created_at
+BEGIN SELECT RAISE(ABORT,
+    'a blueprint version changes only from proposed'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_phases_immutable
+BEFORE UPDATE ON blueprint_phases
+BEGIN SELECT RAISE(ABORT, 'blueprint phases are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_phases_no_delete
+BEFORE DELETE ON blueprint_phases
+BEGIN SELECT RAISE(ABORT, 'blueprint phases are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_parts_immutable
+BEFORE UPDATE ON blueprint_parts
+BEGIN SELECT RAISE(ABORT, 'blueprint parts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_parts_no_delete
+BEFORE DELETE ON blueprint_parts
+BEGIN SELECT RAISE(ABORT, 'blueprint parts are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_steps_immutable
+BEFORE UPDATE ON blueprint_steps
+BEGIN SELECT RAISE(ABORT, 'blueprint steps are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_steps_no_delete
+BEFORE DELETE ON blueprint_steps
+BEGIN SELECT RAISE(ABORT, 'blueprint steps are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_phases_immutable
+BEFORE UPDATE ON blueprint_step_phases
+BEGIN SELECT RAISE(ABORT, 'blueprint step phases are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_phases_no_delete
+BEFORE DELETE ON blueprint_step_phases
+BEGIN SELECT RAISE(ABORT, 'blueprint step phases are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_records_immutable
+BEFORE UPDATE ON blueprint_step_records
+BEGIN SELECT RAISE(ABORT, 'blueprint step records are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_step_records_no_delete
+BEFORE DELETE ON blueprint_step_records
+BEGIN SELECT RAISE(ABORT, 'blueprint step records are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_groups_immutable
+BEFORE UPDATE ON blueprint_record_groups
+BEGIN SELECT RAISE(ABORT, 'blueprint record groups are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_groups_no_delete
+BEFORE DELETE ON blueprint_record_groups
+BEGIN SELECT RAISE(ABORT, 'blueprint record groups are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_titles_immutable
+BEFORE UPDATE ON blueprint_record_titles
+BEGIN SELECT RAISE(ABORT, 'blueprint record titles are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_record_titles_no_delete
+BEFORE DELETE ON blueprint_record_titles
+BEGIN SELECT RAISE(ABORT, 'blueprint record titles are never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_comments_immutable
+BEFORE UPDATE ON blueprint_comments
+BEGIN SELECT RAISE(ABORT, 'blueprint comments are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS blueprint_comments_no_delete
+BEFORE DELETE ON blueprint_comments
+BEGIN SELECT RAISE(ABORT, 'blueprint comments are never deleted'); END;"""
+
+
+def _migrate_v20_to_v21(store, *, record_event=True):
+    """The Methodology Blueprint tables (schema v21). Purely additive."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 21:
+            return False
+        _execute_schema(conn, V21_TABLES_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "21")
+        if record_event:
+            store.event(
+                "store",
+                "blueprint",
+                "migrate",
+                {"schema_version": 20},
+                {"schema_version": 21},
+            )
+    return True
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -5376,4 +5779,6 @@ MIGRATIONS = {
     16: _migrate_v16_to_v17,
     17: _migrate_v17_to_v18,
     18: _migrate_v18_to_v19,
+    19: _migrate_v19_to_v20,
+    20: _migrate_v20_to_v21,
 }

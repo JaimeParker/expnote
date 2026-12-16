@@ -59,7 +59,9 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 
 ## `#/p/<project>/methodology` —— methodology 页
 
-只有用户能做的事，都在这里做。自上而下：
+只有用户能做的事，都在这里做。头部第一个链接打开 **Blueprint** 页
+（`#/p/<project>/methodology/blueprint`，见下）；生成的 **Link map** 从那里
+进入。自上而下：
 
 ```{figure} /_static/img/ui-methodology.svg
 :alt: methodology 页的示意：三项待处理队列、RUL-0001 与 RUL-0002 已生效而 RUL-0003 等待批准或驳回的 Ruling、DSN-0002 待回答与 DSN-0001 待重看的 Decision、生成的 mind map，以及批注发布对话框。
@@ -92,6 +94,37 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 项目还在旧模型上时，头部有一枚 `尚未 adopt` 标记，旧写接口在那时会被拒绝
 （{doc}`upgrade-and-rollback`）。
 
+## `#/p/<project>/methodology/blueprint` —— Methodology Blueprint
+
+**Blueprint** 页是项目方法的主要全景视图（methodology 页头部的第一个链接）。
+它把方法显示为 phases × parts 网格中的有序步骤流水线，每一步指向支撑它的
+Ruling、Decision、Question 和 Risk。步骤状态总是由这些记录实时计算，从不存储；
+批准或驳回一个版本也从不修改任何记录。生成的 **Link map** 仍可从 Blueprint 的
+次级 **Link map** 按钮进入（`#/p/<project>/methodology/map`）。
+
+自上而下四个部分：
+
+1. **Where we are** —— parts（行）× phases（列）的网格；每个格子带该处步骤的
+   实时计算状态符号：`●` 已定、`◐` 未确认、`◇` 仅在文档中、`○` 开放、`↻` 审阅中、
+   `≠` 冲突、`✕` 缺失、`◷` 延后、`= same` 表示一个步骤也适用于另一个 phase、
+   `–` 空。网格上方生成的 **Version to build first** 一行统计 `now` 步骤中已定 /
+   总数；`scope: later` 的步骤属于延后，从不计入。
+2. **流水线提纲** —— 按顺序列出各 phase 及其步骤（标题、摘要、状态符号、关联记录、
+   开放风险标记、文字可能过期的提示）。步骤上开放或审阅中的 Decision 可以在它的
+   卡片上直接回答。**Hide later steps** 开关折叠 `scope: later` 的步骤，
+   **Needs attention** 列出状态为 `open`、`in_conflict` 或 `missing` 的步骤。
+3. **What changed** —— 待批提案（同一时间只有一份）及其原因和逐步 diff，带
+   **Approve** / **Reject** 按钮；用户自己的点击会记录其原话，批准后的版本成为不可变
+   快照。已批准的版本可按版本号查看，并能比较任意两个版本的差异。
+4. **All records sorted** —— 每条生效中的 Ruling、Decision、Question、Risk 恰好出现
+   一次：非空时先列 *Not placed*，然后 *Defines a step now*、*Later stage*、*Parked*、
+   *Principle*、*Overtaken*，*Closed* 折叠。每一行都链到对应的记录。
+
+还没有 Blueprint 时，页面显示 agent 用来提议一份的命令。步骤或记录行可以接受用户的
+评论；它们会在 `methodology inbox` 的 `blueprintComments` 下到达 agent。提案不会
+自行批准：用户在本页审阅、可选地编辑，然后批准或驳回。像 Research Web UI 的其他写
+操作一样，期间版本已变的页面会被 `PAGE_STALE`（HTTP 409）拒绝并重新载入。
+
 ## `#/p/<project>/m/<id>` —— 记录页
 
 任何 id 都能打开：`RUL-`、`DSN-`、`QST-`、`FND-`、`RSK-`、`WA-`、`TERM-`、
@@ -115,7 +148,9 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 
 ## `#/p/<project>/methodology/map` —— 生成的 mind map
 
-什么都不存：每次加载都从活跃链接生成。节点按种类分区（*Rulings*、*Decisions*、
+这是生成的链接地图，从 Blueprint 页的次级 **Link map** 按钮进入
+（`#/p/<project>/methodology/map`），并带有返回 Blueprint 的链接。什么都不存：
+每次加载都从活跃链接生成。节点按种类分区（*Rulings*、*Decisions*、
 *Questions*、*Risks*、*Plans*、*Findings*），区内按集合或 topic 分组。边是两条
 节点之间的活跃链接。可选把每个节点的来源显示为叶子；孤点（没有任何边的节点）
 单独列出而不画出。已 adopt 的项目上，旧的 topic map 和 roadmap 出现在归档区，

@@ -27,7 +27,10 @@
 // it advances ONLY when the reader actually saw the replies (the thread is
 // expanded in a visible page) or clicks "Mark as read". Folding, background
 // refreshes, focus/scroll loss and new replies arriving never move it, and
-// nothing here wakes an agent or reloads content on its own.
+// nothing here wakes an agent or reloads content on its own: a successful
+// read settles this card in place (counts/chips/buttons), preserving
+// scroll, focus and unsent input, while the write's own project-cache
+// invalidation leaves the topic page to re-read fresh buckets on return.
 //
 // D3 (`./annotation-links.js`, `mountAnnotationLinks(ctx)`) owns the
 // DSN/plan/research/revise controls; this module only hands it the same
@@ -108,6 +111,39 @@ function intentOfAnn(ann) {
 function outcomesOf(ann) {
   return Array.isArray(ann?.outcomes) ? ann.outcomes.filter((o) => o && typeof o === 'object') : [];
 }
+// An ordinary Ask Now thread: the user's own immediately-published
+// question (`ask` set, question intent). An agent's question
+// (`kind: 'agent_question'`, no `ask` flag) and every other intent are
+// not Ask Now threads and keep their existing signals.
+function isOrdinaryAskNow(ann) {
+  return Boolean(ann?.ask) && intentOfAnn(ann) === 'question';
+}
+function lastAgentReplyIdOf(ann) {
+  const direct = num(ann?.lastAgentReplyId ?? ann?.last_agent_reply_id);
+  if (direct !== null) return direct;
+  let last = null;
+  for (const reply of Array.isArray(ann?.replies) ? ann.replies : []) {
+    const id = num(reply?.reply_id ?? reply?.replyId);
+    if (reply?.author_type === 'agent' && id !== null) last = Math.max(last ?? id, id);
+  }
+  return last;
+}
+// True when an ordinary Ask Now thread is `answered` and the reader has
+// seen its latest agent reply, so no confirmation is pending any more.
+// Requires positive read evidence (an explicit unread count of zero, or
+// a read cursor at/above the latest agent reply): payloads that carry
+// neither (older shapes, the offline demo) keep the old signal. An
+// explicit latest `needs_review` outcome always still shows.
+function askReadSuppressed(ann) {
+  if (!isOrdinaryAskNow(ann) || ann?.status !== 'answered') return false;
+  if (outcomesOf(ann).at(-1)?.kind === 'needs_review') return false;
+  const last = lastAgentReplyIdOf(ann);
+  if (last === null) return false;
+  const readSeq = num(ann?.readSeq ?? ann?.read_seq);
+  if (readSeq !== null) return readSeq >= last;
+  const unread = num(ann?.unreadCount ?? ann?.unread_count);
+  return unread !== null && unread <= 0;
+}
 // What a card has to say, derived only from the fields its payload carries.
 // The buckets may overlap (a thread can be unread AND researched); signals
 // are never summed into a total anywhere.
@@ -115,10 +151,11 @@ export function activitySignals(ann) {
   const unread = Math.max(0, Math.floor(num(ann?.unreadCount) ?? 0));
   const outcomes = outcomesOf(ann);
   const fulfilling = FULFILLING[intentOfAnn(ann)] || [];
-  const review = ann?.status === 'answered' && outcomes.some((o) => fulfilling.includes(o.kind));
+  const suppressed = askReadSuppressed(ann);
+  const review = !suppressed && ann?.status === 'answered' && outcomes.some((o) => fulfilling.includes(o.kind));
   return {
     unread,
-    awaiting: !review && ann?.awaiting === 'agent',
+    awaiting: !suppressed && !review && ann?.awaiting === 'agent',
     review,
     researched: outcomes.some((o) => o.kind === 'researched'),
   };
@@ -308,7 +345,12 @@ function scheduleVisibilityCheck(run) {
 // mounted node, or null when the card has nothing to say (and no read
 // progress to advance). Mounting twice on the same card is a no-op.
 export function mountAnnotationActivity(ctx) {
-  const { ann, card, data, write, reload, onToast } = ctx || {};
+  // Deliberately no `reload`: a successful read settles locally on this
+  // card only (see markRead below), so scroll, focus, the composer
+  // session and unsent input all survive. The write itself still
+  // invalidates the project's cached data upstream, so the topic page
+  // -- a different page entirely -- reads the latest buckets on return.
+  const { ann, card, data, write, onToast } = ctx || {};
   if (!ann || !card || typeof write !== 'function') return null;
   if (byClassAll(card, 'annotation-activity').length) return byClassAll(card, 'annotation-activity')[0];
 
@@ -324,13 +366,22 @@ export function mountAnnotationActivity(ctx) {
     const items = data?.annotationActivity?.[key];
     if (Array.isArray(items)) signals[key] = items.some(item => item.id === ann.id);
   }
+  // A read-to-latest answered ask never resurrects its pending chip,
+  // even when a stale/cached bucket still lists it in `review`.
+  if (askReadSuppressed(ann)) { signals.review = false; signals.awaiting = false; }
   // A plain answer's outcome copies the first nonblank reply line.
   // Keep standalone deliveries and anything carrying evidence links.
   const replyLines = new Set((ann.replies || []).filter(r => r.author_type === 'agent')
     .map(r => r.body?.trim().split(/\r?\n/, 1)[0].trim()).filter(Boolean));
   const outcomes = outcomesOf(ann).filter(o => o.kind !== 'answered'
     || Object.keys(o.target || {}).length || !replyLines.has(o.note));
-  const lastAgentReplyId = ann.lastAgentReplyId ?? null;
+  const lastAgentReplyId = ann.lastAgentReplyId ?? ann.last_agent_reply_id ?? null;
+  // `seenSeq` is the newest agent reply this card arrived with -- the
+  // only seq an automatic (visibility) read may ever post. `cursorSeq`
+  // may move past it when the server reports a concurrent newer reply;
+  // only the explicit button may then advance through that newer seq.
+  const seenSeq = lastAgentReplyId;
+  let cursorSeq = lastAgentReplyId;
   const canMarkRead = signals.unread > 0 && lastAgentReplyId !== null && lastAgentReplyId !== undefined;
   if (!signals.unread && !signals.awaiting && !signals.review && !signals.researched && !outcomes.length) return null;
 
@@ -352,7 +403,7 @@ export function mountAnnotationActivity(ctx) {
     && Number(foldEl?.getAttribute?.('data-unread')) > 0;
   const waitingSaysAwaiting = signals.awaiting && byClassAll(card, 'annotation-ask-waiting').length > 0;
   const chipsRow = h('div', { class: 'chips annotation-activity-signals' });
-  const unreadChip = signals.unread && !foldSaysUnread ? locChip('ann.activity.unreadCount', { count: signals.unread }, 'warn') : null;
+  const unreadChip = signals.unread && !foldSaysUnread ? locChip('ann.activity.unreadCount', () => ({ count: ann.unreadCount ?? signals.unread }), 'warn') : null;
   const markReadBtn = canMarkRead
     ? bind(h('button', { type: 'button', class: 'btn small ghost annotation-activity-mark-read' },
         L('ann.activity.markRead')), 'text', () => L('ann.activity.markRead'))
@@ -360,7 +411,8 @@ export function mountAnnotationActivity(ctx) {
   if (unreadChip) chipsRow.append(unreadChip);
   if (markReadBtn) chipsRow.append(markReadBtn);
   if (signals.awaiting && !waitingSaysAwaiting) chipsRow.append(locChip('ann.activity.awaiting', null, 'info'));
-  if (signals.review) chipsRow.append(locChip(ann.status === 'answered' ? 'ann.activity.delivered' : 'ann.activity.review', null, 'warn'));
+  const reviewChip = signals.review ? locChip(ann.status === 'answered' ? 'ann.activity.delivered' : 'ann.activity.review', null, 'warn') : null;
+  if (reviewChip) chipsRow.append(reviewChip);
   if (signals.researched && !outcomes.length) chipsRow.append(locChip('ann.activity.outcome.researched', null, 'ok'));
   node.append(chipsRow);
 
@@ -393,32 +445,89 @@ export function mountAnnotationActivity(ctx) {
     setHidden(errorLine, false);
     if (typeof onToast === 'function') { try { onToast(message, { tone: 'bad' }); } catch { /* headless */ } }
   };
-  const markRead = async () => {
-    if (!canMarkRead || posting || postedSeq === lastAgentReplyId) return false;
+  // The server's read reply, unwrapped tolerantly: the live envelope
+  // (`{data: {...}}`), a bare payload, snake_case field names, or
+  // nothing at all (an older/demo write stub) all read the same way.
+  const readPayloadOf = (result) => {
+    if (!result || typeof result !== 'object') return {};
+    return result.data && typeof result.data === 'object' ? result.data : result;
+  };
+  const payloadNum = (payload, ...names) => {
+    for (const name of names) {
+      const value = num(payload?.[name]);
+      if (value !== null) return value;
+    }
+    return null;
+  };
+  // Keep the shared payload buckets in step with this card so nothing
+  // mounted later on this page resurrects the settled signals. (The
+  // topic cockpit is another page and re-reads the server buckets.)
+  const syncLocalBuckets = (remaining) => {
+    try {
+      const buckets = data?.annotationActivity;
+      if (!buckets || typeof buckets !== 'object') return;
+      if (Array.isArray(buckets.unread)) {
+        if (remaining > 0) {
+          for (const item of buckets.unread) if (item?.id === ann.id) item.unreadCount = remaining;
+        } else buckets.unread = buckets.unread.filter((item) => item?.id !== ann.id);
+      }
+      if (remaining === 0 && askReadSuppressed(ann) && Array.isArray(buckets.review)) {
+        buckets.review = buckets.review.filter((item) => item?.id !== ann.id);
+      }
+    } catch { /* local bookkeeping only */ }
+  };
+  // Advance read progress locally. Automatic reads post only `seenSeq`
+  // (the reply actually shown); the button posts the newest known seq.
+  // On success this card's counts, chips and buttons settle in place --
+  // no reload and no body swap, so scroll, focus and unsent input are
+  // preserved. A server-reported newer reply survives: its count stays
+  // visible, the button stays usable, and nothing auto-marks it.
+  const markRead = async (explicit = false) => {
+    const targetSeq = explicit ? cursorSeq : seenSeq;
+    if (!canMarkRead || posting || targetSeq === null || targetSeq === undefined) return false;
+    if (postedSeq !== null && targetSeq <= postedSeq) return false;
     posting = true;
     if (markReadBtn) markReadBtn.setAttribute?.('disabled', '');
+    let result;
     try {
-      await write(`annotations/${ann.id}/read`, { replySeq: lastAgentReplyId }, 'POST');
+      result = await write(`annotations/${ann.id}/read`, { replySeq: targetSeq }, 'POST');
     } catch (error) {
       posting = false;
       if (markReadBtn) markReadBtn.removeAttribute?.('disabled');
       sayError(error);
       return false;
     }
+    const payload = readPayloadOf(result);
+    const remaining = payloadNum(payload, 'unreadCount', 'unread_count') ?? 0;
+    const effectiveSeq = payloadNum(payload, 'readSeq', 'read_seq', 'replySeq', 'reply_seq');
+    const latestSeq = payloadNum(payload, 'lastAgentReplyId', 'last_agent_reply_id');
     observer?.disconnect();
-    postedSeq = lastAgentReplyId;
+    postedSeq = Math.max(postedSeq ?? 0, targetSeq);
     posting = false;
+    if (latestSeq !== null && latestSeq > (cursorSeq ?? latestSeq)) cursorSeq = latestSeq;
+    try {
+      ann.unreadCount = remaining;
+      ann.readSeq = effectiveSeq ?? targetSeq;
+      if (latestSeq !== null) ann.lastAgentReplyId = latestSeq;
+    } catch { /* a frozen payload still settles the visible card below */ }
     setHidden(errorLine, true);
-    if (unreadChip) setHidden(unreadChip, true);
-    if (markReadBtn) { setHidden(markReadBtn, true); markReadBtn.removeAttribute?.('disabled'); }
-    node.setAttribute?.('data-unread', '0');
+    node.setAttribute?.('data-unread', String(remaining));
     const fold = byClassAll(card, 'annotation-thread')[0];
-    fold?.removeAttribute?.('data-unread');
-    byClassAll(card, 'annotation-thread-unread')[0]?.remove();
+    if (remaining > 0) {
+      if (unreadChip) unreadChip.textContent = L('ann.activity.unreadCount', { count: remaining });
+      if (markReadBtn) { setHidden(markReadBtn, false); markReadBtn.removeAttribute?.('disabled'); }
+      fold?.setAttribute?.('data-unread', String(remaining));
+      const foldChip = byClassAll(card, 'annotation-thread-unread')[0];
+      if (foldChip) foldChip.textContent = L('ann.activity.unreadCount', { count: remaining });
+    } else {
+      if (unreadChip) setHidden(unreadChip, true);
+      if (markReadBtn) { setHidden(markReadBtn, true); markReadBtn.removeAttribute?.('disabled'); }
+      fold?.removeAttribute?.('data-unread');
+      byClassAll(card, 'annotation-thread-unread')[0]?.remove();
+      if (reviewChip && askReadSuppressed(ann)) setHidden(reviewChip, true);
+    }
+    syncLocalBuckets(remaining);
     if (typeof onToast === 'function') { try { onToast(L('ann.activity.readToast')); } catch { /* headless */ } }
-    // Refresh the aggregates (the fold's own count) through
-    // the page's normal reload; unsent replies hold the swap upstream.
-    try { await reload?.(); } catch { /* the local state above already settled */ }
     return true;
   };
   const latestReply = card.querySelector?.('[data-reply-id="' + lastAgentReplyId + '"]');
@@ -440,7 +549,7 @@ export function mountAnnotationActivity(ctx) {
     observer.observe(latestReply);
     ctx.signal?.addEventListener('abort', () => observer.disconnect(), {once:true});
   }
-  markReadBtn?.addEventListener?.('click', () => { void markRead(); });
+  markReadBtn?.addEventListener?.('click', () => { void markRead(true); });
   if (typeof card.addEventListener === 'function') {
     card.addEventListener('annotation-thread-open', (event) => {
       const detailAnn = event?.detail?.ann;

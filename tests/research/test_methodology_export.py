@@ -462,6 +462,112 @@ def test_the_bundle_carries_every_file_and_the_manifest_hashes(rich, tmp_path):
 
 
 def test_export_restore_export_is_byte_for_byte_identical(rich, tmp_path):
+    # A multi-version Blueprint rides along: two approved versions, a
+    # replaced proposal, a rejected proposal, a waiting proposal, a step
+    # comment and a step hint. All of it must survive the round trip.
+    from expnote.research import methodology_blueprint as bp
+
+    ruling_id = rows("SELECT rec_id FROM rulings ORDER BY rec_id LIMIT 1")[0][
+        "rec_id"
+    ]
+    decision_id = rows(
+        "SELECT rec_id FROM method_decisions ORDER BY rec_id LIMIT 1"
+    )[0]["rec_id"]
+    question_id = rows("SELECT rec_id FROM questions ORDER BY rec_id LIMIT 1")[0][
+        "rec_id"
+    ]
+    risk_id = rows("SELECT rec_id FROM risks ORDER BY rec_id LIMIT 1")[0]["rec_id"]
+
+    def blueprint_data(title, summary):
+        return {
+            "reason": "Invented blueprint reason.",
+            "phases": [
+                {"key": "prepare", "title": "Preparation"},
+                {"key": "eval", "title": "Evaluation"},
+            ],
+            "parts": [
+                {"key": "data", "title": "Data"},
+                {"key": "model", "title": "Model"},
+            ],
+            "steps": [
+                {
+                    "key": "load-data",
+                    "phase": "prepare",
+                    "part": "data",
+                    "title": title,
+                    "summary": summary,
+                    "scope": "now",
+                    "records": [
+                        {"id": decision_id, "role": "settles", "note": ""}
+                    ],
+                },
+                {
+                    "key": "score-model",
+                    "phase": "eval",
+                    "part": "model",
+                    "title": "Score the invented model",
+                    "summary": "Invented scoring step.",
+                    "scope": "now",
+                    "records": [{"id": ruling_id, "role": "settles", "note": ""}],
+                },
+            ],
+            "record_groups": [
+                {
+                    "id": question_id,
+                    "group": "principle",
+                    "short_title": "Invented principle question",
+                    "reason": "Invented reason.",
+                }
+            ],
+            "record_titles": [
+                {"id": decision_id, "short_title": "Invented short title"}
+            ],
+        }
+
+    with AnnotationStore.open("mockid") as store:
+        words_id = ms.record_words(
+            store,
+            ms.quoted(
+                "Approve the invented blueprint.", relayed_by=f"agent:{AGENT}"
+            ),
+        )
+        first = bp.propose_blueprint(
+            store,
+            blueprint_data("Load invented data", "Invented first summary."),
+            author=AGENT,
+        )
+        bp.approve_blueprint(store, first["versionId"], words_id=words_id)
+        rejected = bp.propose_blueprint(
+            store,
+            blueprint_data("Rejected title", "Rejected invented summary."),
+            author=AGENT,
+        )
+        bp.reject_blueprint(store, rejected["versionId"], words_id=words_id)
+        replaced = bp.propose_blueprint(
+            store,
+            blueprint_data("Replaced title", "Replaced invented summary."),
+            author=AGENT,
+        )
+        second = bp.propose_blueprint(
+            store,
+            blueprint_data("Load invented data v2", "Invented second summary."),
+            author=AGENT,
+        )
+        bp.approve_blueprint(store, second["versionId"], words_id=words_id)
+        waiting = bp.propose_blueprint(
+            store,
+            blueprint_data("Load invented data v3", "Invented third summary."),
+            author=AGENT,
+        )
+        assert replaced["status"] == "proposed" and waiting["status"] == "proposed"
+        bp.add_comment(
+            store,
+            target_kind="step",
+            target_key="load-data",
+            body="Invented blueprint step comment.",
+            words_id=words_id,
+        )
+        bp.add_step_hint(store, risk_id, "load-data", actor=AGENT)
     source = tmp_path / "bundle-a"
     applied("export-dir", "--set", str(source))
     applied("export", "--exported-at", EXPORTED_AT)
@@ -494,6 +600,23 @@ def test_export_restore_export_is_byte_for_byte_identical(rich, tmp_path):
         if row["kind"] == "choice"
     )
     assert by_table["batch_instructions"]
+    # Every blueprint version (approved, replaced, rejected, waiting), its
+    # snapshot rows, comment and hint travel in records.jsonl.
+    statuses = sorted(r["status"] for r in by_table["blueprint_versions"])
+    assert statuses == ["approved", "approved", "proposed", "rejected", "replaced"]
+    approved_versions = sorted(
+        r["approved_version"]
+        for r in by_table["blueprint_versions"]
+        if r["approved_version"]
+    )
+    assert approved_versions == [1, 2]
+    assert by_table["blueprint_comments"] and by_table["blueprint_step_hints"]
+    assert by_table["blueprint_steps"] and by_table["blueprint_record_groups"]
+    methodology_text = first["METHODOLOGY.md"].decode("utf-8")
+    assert methodology_text.index("# Blueprint") < methodology_text.index(
+        "## Rulings"
+    )
+    assert "Version to build first" in methodology_text
     # The time from which a batch published without an instruction waits for
     # one (`inbox`) is carried, so the restored store lists the same batches.
     since = scalar("SELECT value FROM meta WHERE key='batch_instructions_since'")

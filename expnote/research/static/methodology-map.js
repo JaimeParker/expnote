@@ -2,7 +2,7 @@
 // GET .../methodology/map, laid out by record kind in bands (inside a band, by set or topic).
 // Nothing is stored or edited. Edges run in the gaps between rows and columns, never behind a
 // node. The older hand-made topic maps and the roadmap are listed read only in an archive area.
-import {h, s, chip, clear, emptyState, pageHead, panel, table} from '/research/ui.js';
+import {h, s, chip, clear, emptyState, pageHead, panel, route, table} from '/research/ui.js';
 import {t, bind} from '/research/i18n-research.js';
 
 // Live-localized label helpers (presentation only; geometry and authored statements
@@ -345,9 +345,10 @@ export async function mapPage(ctx) {
     else canvas.append(emptyState(lab('meth.map.emptyRecords')));
     node.append(
       pageHead({
-        crumbs: [{label: lab('meth.page.title'), href: `#/p/${enc(project)}/methodology`}, {label: lab('meth.map.crumbMap')}],
+        crumbs: [{label: lab('meth.page.title'), href: route.methodology(project)}, {label: lab('meth.blueprint.title'), href: route.methodologyBlueprint(project)}, {label: lab('meth.map.crumbMap')}],
         title: lab('meth.map.title'),
         chips: [chipLab('meth.map.chipNodes', 'muted', {count: data.nodes.length}), chipLab('meth.map.chipEdges', 'muted', {count: data.edges.length}), chipLab('meth.map.chipOrphans', data.orphans.length ? 'bad' : 'ok', {count: data.orphans.length})],
+        actions: h('a', {class: 'btn small gmap-back-blueprint', href: route.methodologyBlueprint(project)}, lab('meth.blueprint.backToBlueprint')),
       }),
       h('div', {class: 'gmap-controls'}, toggle('meth.map.controls.showFindings', 'findings', false), toggle('meth.map.controls.showSources', 'sources', true), toggle('meth.map.controls.includeAll', 'all', true)),
       h('div', {class: 'gmap-layout'}, canvas, h('div', {class: 'gmap-side'}, panel(lab('meth.map.nodePanelHeading'), detail, {className: 'gmap-detail-panel'}), orphanPanel(project, data))),

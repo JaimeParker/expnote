@@ -33,6 +33,12 @@ Buckets (a thread may appear in several):
 * `review` -- pending the user's confirmation or decision: a fulfilling
   outcome was delivered but the user has not settled it, the latest
   outcome is `needs_review`, or the thread otherwise awaits the user.
+  One exception: an ordinary Ask Now (`ask` + question intent) thread
+  that is `answered` and whose reader progress reaches its latest agent
+  reply is no longer pending confirmation -- the answer was read, so
+  nothing awaits the user. An explicit latest `needs_review` outcome and
+  every non-ask intent keep the old rule; reading never settles the
+  thread or changes its status/version.
 * `researched` -- a `researched` outcome was recorded (and no later
   `needs_review` supersedes it).
 """
@@ -188,6 +194,20 @@ def _summary(row, doc, unread_count):
     }
 
 
+def _is_read_answered_ask(row, entry, read_seq, needs_review):
+    """True for an ordinary answered Ask Now fully read to its latest
+    agent reply -- the one delivered thread that no longer awaits the
+    user's confirmation. A legacy ask row (stored intent NULL) derives
+    the question intent from its `ask` flag via `intent_of`; a row with
+    no `ask` evidence (an older schema) never qualifies."""
+    if needs_review or row.get("status") != "answered":
+        return False
+    if not row.get("ask") or outcomes_mod.intent_of(row) != "question":
+        return False
+    agent_ids = entry.get("agent_ids") or []
+    return bool(agent_ids) and read_seq >= agent_ids[-1]
+
+
 def _is_live(row):
     return (
         row.get("status") in LIVE_STATUSES
@@ -264,7 +284,13 @@ def activity(store, *, doc_id=None, topic_id=None):
             add("unread")
         delivered = row["status"] == "answered"
         if live:
-            if delivered or needs_review or awaiting == "user":
+            if _is_read_answered_ask(row, entry, read_seq, needs_review):
+                # Answered ask already read to the latest agent reply:
+                # no confirmation is pending (and it is not awaiting the
+                # agent either). The unread bucket above simply has
+                # nothing to add, since the reader is caught up.
+                pass
+            elif delivered or needs_review or awaiting == "user":
                 # Delivered (or refused with needs_review): the next move
                 # is the user's confirmation/decision, not the agent's.
                 add("review")

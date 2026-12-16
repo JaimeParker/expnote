@@ -133,6 +133,8 @@ export function icon(name, label) {
 const enc = encodeURIComponent;
 export const route = {
   methodology: p => `#/p/${enc(p)}/methodology`,
+  methodologyBlueprint: p => `#/p/${enc(p)}/methodology/blueprint`,
+  methodologyMap: p => `#/p/${enc(p)}/methodology/map`,
   methodologyTopic: (p, topic) => `#/p/${enc(p)}/methodology/topic/${enc(topic)}`,
   methodologyDoc: (p, doc, query) => `#/p/${enc(p)}/methodology/doc/${enc(doc)}${qs(query)}`,
   methodologySource: (p, ref) => `#/p/${enc(p)}/methodology/source/${enc(ref)}`,

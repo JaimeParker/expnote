@@ -1478,6 +1478,93 @@ _INDEX_HTML = """
     const state = { mocs: [], selectedMoc: null, currentRun: null, currentDoc: null, wandbChartData: null, wandbCompareRuns: [], wandbCompareData: null, wandbCompareMode: 'intersection', tensorboardChartData: null };
     const $ = (id) => document.getElementById(id);
     const route = () => window.location.hash || '#/';
+    // Reload scroll restoration: manual history mode + per-tab session snapshots.
+    let scrollBlockCapture = true, scrollBootReload = false, scrollPopstatePending = false, scrollPopstateAt = 0, scrollBfcacheSkip = false, scrollCapturePending = false, scrollCaptureLast = 0, scrollRestoreId = 0, scrollActiveRestore = null, scrollCurrentRouteKey = null, scrollUserCancelled = false;
+    try { if ("scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (_) {}
+    try {
+      scrollBootReload = performance.getEntriesByType?.("navigation")?.[0]?.type === "reload" || performance?.navigation?.type === 1;
+    } catch (_) { try { scrollBootReload = performance?.navigation?.type === 1; } catch (_) {} }
+    const SCROLL_STORE_KEY = "expnote.runs.scroll.v1", SCROLL_TTL_MS = 30 * 60 * 1000, SCROLL_MAX_ROUTES = 25;
+    const scrollRouteKey = () => window.location.hash || "#/";
+    const scrollClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    function scrollReadMap() { try { const m = JSON.parse(sessionStorage.getItem(SCROLL_STORE_KEY) || "{}"); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch (_) { return {}; } }
+    function scrollPruneMap(m, now) {
+      Object.keys(m).forEach(k => { const s = m[k]; if (!s || typeof s.ts !== "number" || now - s.ts > SCROLL_TTL_MS) delete m[k]; });
+      let keys = Object.keys(m).sort((a, b) => (m[a].ts || 0) - (m[b].ts || 0));
+      while (keys.length > SCROLL_MAX_ROUTES) { delete m[keys[0]]; keys = keys.slice(1); }
+      return m;
+    }
+    function scrollSnapshot(now) {
+      const doc = document.documentElement, y = window.scrollY || doc.scrollTop || 0;
+      const viewportH = window.innerHeight || doc.clientHeight || 0, scrollHeight = doc.scrollHeight || 0;
+      const maxScroll = Math.max(0, scrollHeight - viewportH), side = document.querySelector("aside");
+      return { y, maxScroll, scrollHeight, viewportW: window.innerWidth || doc.clientWidth || 0, viewportH, ratio: maxScroll > 0 ? y / maxScroll : 0, asideTop: side ? side.scrollTop || 0 : 0, ts: now };
+    }
+    function captureScrollNow() {
+      if (scrollBlockCapture || !scrollCurrentRouteKey) return;
+      try { const now = Date.now(), m = scrollPruneMap(scrollReadMap(), now), key = scrollCurrentRouteKey; delete m[key]; m[key] = scrollSnapshot(now); sessionStorage.setItem(SCROLL_STORE_KEY, JSON.stringify(scrollPruneMap(m, now))); } catch (_) {}
+    }
+    function scheduleScrollCapture() {
+      if (scrollBlockCapture || scrollCapturePending) return;
+      scrollCapturePending = true;
+      const flush = () => { scrollCapturePending = false; scrollCaptureLast = Date.now(); captureScrollNow(); };
+      const wait = Math.max(0, 150 - (Date.now() - scrollCaptureLast));
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(flush, wait)); else setTimeout(flush, wait);
+    }
+    function flushScrollCapture() { scrollCapturePending = false; captureScrollNow(); }
+    function flushOutgoingScrollCapture() { if (!scrollBlockCapture && scrollCurrentRouteKey) flushScrollCapture(); }
+    function scrollReadSnapshot(key) {
+      const s = scrollPruneMap(scrollReadMap(), Date.now())[key];
+      return s && [s.y, s.maxScroll, s.scrollHeight, s.viewportW, s.viewportH, s.ratio, s.asideTop, s.ts].every(v => typeof v === "number" && Number.isFinite(v)) ? s : null;
+    }
+    function stopScrollRestore(r) { try { r.observer?.disconnect(); } catch (_) {} if (r.quiet) clearTimeout(r.quiet); if (r.cap) clearTimeout(r.cap); }
+    function cancelScrollRestore() { scrollRestoreId++; if (scrollActiveRestore) { const r = scrollActiveRestore; scrollActiveRestore = null; stopScrollRestore(r); } scrollBlockCapture = false; }
+    function finishScrollRestore() { if (scrollActiveRestore) { const r = scrollActiveRestore; scrollActiveRestore = null; stopScrollRestore(r); } scrollBlockCapture = false; }
+    function cancelScrollRestoreOnInput(e) { if (!e || !e.isTrusted) return; scrollUserCancelled = true; if (scrollActiveRestore) cancelScrollRestore(); }
+    ["wheel", "touchstart", "touchmove", "pointerdown"].forEach(t => window.addEventListener(t, cancelScrollRestoreOnInput, { passive: true, capture: true }));
+    window.addEventListener("keydown", e => { if (e.isTrusted && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(e.key)) cancelScrollRestoreOnInput(e); });
+    window.addEventListener("popstate", () => { flushOutgoingScrollCapture(); scrollBlockCapture = true; scrollPopstatePending = true; scrollPopstateAt = Date.now(); });
+    window.addEventListener("pageshow", e => { if (e.persisted) { scrollBootReload = false; scrollBfcacheSkip = true; cancelScrollRestore(); } });
+    window.addEventListener("scroll", scheduleScrollCapture, { passive: true });
+    const scrollAside = document.querySelector("aside");
+    if (scrollAside) scrollAside.addEventListener("scroll", scheduleScrollCapture, { passive: true });
+    window.addEventListener("pagehide", flushScrollCapture);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" || document.hidden) flushScrollCapture(); });
+    function scrollTargetY(s, newMax, newW, newH) {
+      if (newMax <= 0 || s.y <= 120 || s.ratio < 0.01) return 0;
+      if (s.maxScroll > 0 && s.maxScroll - s.y <= 8) return newMax;
+      const reflowW = Math.abs(newW - s.viewportW) / Math.max(s.viewportW, 1) > 0.10;
+      const drasticH = Math.abs(newH - s.scrollHeight) / Math.max(s.scrollHeight, s.viewportH, 1) > 0.25;
+      return (reflowW || drasticH) ? scrollClamp(s.ratio * newMax, 0, newMax) : scrollClamp(s.y, 0, newMax);
+    }
+    function applyScrollRestore(s) {
+      const side = document.querySelector("aside");
+      if (side) side.scrollTop = scrollClamp(s.asideTop, 0, Math.max(0, side.scrollHeight - side.clientHeight));
+      const doc = document.documentElement, newMax = Math.max(0, doc.scrollHeight - (window.innerHeight || doc.clientHeight || 0));
+      const targetY = scrollTargetY(s, newMax, window.innerWidth || doc.clientWidth || 0, doc.scrollHeight);
+      try { window.scrollTo({ top: targetY, left: 0, behavior: "instant" }); } catch (_) { window.scrollTo(0, targetY); }
+    }
+    function startScrollRestore(snap, key) {
+      cancelScrollRestore();
+      const view = $("view");
+      if (!view || !snap) { scrollBlockCapture = false; return; }
+      scrollBlockCapture = true;
+      applyScrollRestore(snap);
+      const restore = { id: ++scrollRestoreId, key, snap, observer: null, quiet: null, cap: null, lastH: view.getBoundingClientRect().height || 0 };
+      scrollActiveRestore = restore;
+      const armQuiet = () => { if (restore.quiet) clearTimeout(restore.quiet); restore.quiet = setTimeout(finishScrollRestore, 200); };
+      if (typeof ResizeObserver === "function") {
+        restore.observer = new ResizeObserver(entries => {
+          if (scrollActiveRestore !== restore) return;
+          const h = (entries[0] && entries[0].contentRect ? entries[0].contentRect.height : view.getBoundingClientRect().height) || 0;
+          if (Math.abs(h - restore.lastH) <= 8) return;
+          restore.lastH = h; applyScrollRestore(snap); armQuiet();
+        });
+        restore.observer.observe(view);
+      }
+      armQuiet();
+      restore.cap = setTimeout(() => { if (scrollActiveRestore === restore) finishScrollRestore(); }, 1500);
+    }
 
     const I18nApi = window.ExpnoteI18n || null;
     function T(key, params) { return I18nApi ? I18nApi.t(key, params || {}) : String(key); }
@@ -2070,6 +2157,8 @@ _INDEX_HTML = """
         renderRoute();
         return;
       }
+      flushOutgoingScrollCapture();
+      scrollBlockCapture = true;
       window.location.hash = hash;
     }
     let mocsPromise = null;
@@ -2099,6 +2188,8 @@ _INDEX_HTML = """
     let routeSeq = 0;
     let routeController = null;
     function beginRoute() {
+      scrollUserCancelled = false;
+      cancelScrollRestore();
       routeController?.abort();
       routeController = new AbortController();
       return ++routeSeq;
@@ -2462,7 +2553,18 @@ _INDEX_HTML = """
       document.addEventListener('mouseup', onUp);
     }
     async function renderRoute() {
+      const prevKey = scrollCurrentRouteKey;
+      const curKey = scrollRouteKey();
+      const popstateFresh = scrollPopstatePending && Date.now() - scrollPopstateAt <= 250;
+      const sameRoute = prevKey !== null && prevKey === curKey && !scrollBootReload && !popstateFresh;
+      const savedSameRouteY = sameRoute ? (window.scrollY || 0) : 0;
       const seq = beginRoute();
+      const restoreKey = curKey;
+      const wantRestore = !scrollBfcacheSkip && (scrollBootReload || popstateFresh);
+      const restoreSnap = wantRestore ? scrollReadSnapshot(restoreKey) : null;
+      scrollBootReload = false;
+      scrollPopstatePending = false;
+      scrollBlockCapture = true;
       setActive();
       $('view').innerHTML = emptyKey('runs.route.loading');
       try {
@@ -2482,6 +2584,25 @@ _INDEX_HTML = """
       } finally {
         purgeStalePlots();
         refreshIcons();
+        if (!routeStale(seq)) {
+          scrollCurrentRouteKey = restoreKey;
+          if (restoreSnap && !scrollUserCancelled && !scrollBfcacheSkip && scrollRouteKey() === restoreKey) {
+            startScrollRestore(restoreSnap, restoreKey);
+          } else if (scrollUserCancelled) {
+            scrollBfcacheSkip = false;
+            scrollBlockCapture = false;
+          } else if (sameRoute) {
+            scrollBfcacheSkip = false;
+            scrollBlockCapture = false;
+            if (savedSameRouteY > 0) {
+              try { window.scrollTo({ top: savedSameRouteY, left: 0, behavior: "instant" }); } catch (_) { window.scrollTo(0, savedSameRouteY); }
+            }
+          } else {
+            scrollBfcacheSkip = false;
+            scrollBlockCapture = false;
+            try { window.scrollTo({ top: 0, left: 0, behavior: "instant" }); } catch (_) { window.scrollTo(0, 0); }
+          }
+        }
       }
     }
     const LOCAL_ICONS = {
@@ -2520,10 +2641,13 @@ _INDEX_HTML = """
     $('backBtn').onclick = () => history.back();
     async function refreshList(load) {
       const seq = beginRoute();
+      scrollBlockCapture = true;
       try {
         await load(seq);
       } catch (err) {
         if (!routeStale(seq)) $('view').innerHTML = `<div class="empty error">${esc(localizedError(err))}</div>`;
+      } finally {
+        if (!routeStale(seq)) scrollBlockCapture = false;
       }
     }
     $('search').onchange = () => {
@@ -2563,7 +2687,8 @@ _INDEX_HTML = """
       I18nApi.applyDom(document);
       updateResearchNavLink();
     }
-    window.addEventListener('hashchange', renderRoute);
+    function renderRouteOnHashChange() { flushOutgoingScrollCapture(); scrollBlockCapture = true; renderRoute(); }
+    window.addEventListener('hashchange', renderRouteOnHashChange);
     if (!window.location.hash) history.replaceState(null, '', '#/');
     refreshIcons();
     renderRoute();

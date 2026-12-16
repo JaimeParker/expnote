@@ -1,6 +1,7 @@
 import { annotationSourceLinks } from "/research/annotation-activity.js";
 import { bind, formatUiText, has, parts, t as tt } from "/research/i18n-research.js";
 import { discussionsPage } from "/research/discussions.js";
+import { blueprintPage } from "/research/methodology-blueprint.js";
 import { mapPage } from "/research/methodology-map.js";
 import { methodologyPage, queueCounts, recordPage as methodologyRecordPage, sourcePage } from "/research/methodology.js";
 // Page renderers. Each takes ctx {project, params, arg, state, api} and returns
@@ -1204,6 +1205,7 @@ function methodologyRoute(ctx) {
   if (part === "topic" && arg) return discussionsPage({ ...ctx, kind: "round", arg });
   if (part === "doc" && arg) return discussionsPage({ ...ctx, kind: "document", arg });
   if (part === "source" && arg) return sourcePage({ ...ctx, arg });
+  if (part === "blueprint" && !arg) return blueprintPage(ctx);
   if (part === "map" && !arg) return mapPage(ctx);
   return methodologyPage(ctx);
 }

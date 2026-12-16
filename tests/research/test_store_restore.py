@@ -51,6 +51,16 @@ USERS_WORDS_OR_DECISIONS = {
     "source_refs",
     "adoptions",
     "archive_marks",
+    "blueprint_versions",  # user-approved blueprint snapshots and proposals
+    "blueprint_phases",
+    "blueprint_parts",
+    "blueprint_steps",
+    "blueprint_step_phases",
+    "blueprint_step_records",
+    "blueprint_record_groups",
+    "blueprint_record_titles",
+    "blueprint_step_hints",
+    "blueprint_comments",
 }
 DERIVED_OR_CONFIGURED = {
     "review_marks",  # derived from answers and edits
@@ -157,3 +167,26 @@ def test_the_bundle_carries_what_the_jsonl_does_not(rich, tmp_path):
             assert found[0] == count
         batch = scalar("SELECT batch_id FROM batch_instructions LIMIT 1")
         assert ms.batch_view(store, batch)["state"] in ("open", "delivered", "notes")
+
+
+def test_restore_store_refuses_to_replace_even_a_lone_blueprint(tmp_path):
+    from test_discussions import command
+    from writekit import registered_vault
+
+    registered_vault(tmp_path)
+    backup = tmp_path / "annotations.jsonl"
+    with AnnotationStore.open("mockid") as store:
+        store.create_round("toy", title="Example")
+        backup.write_bytes(annotation_export.export_bytes(store))
+        store.conn.execute(
+            "INSERT INTO blueprint_versions(seq,status,author,created_at)"
+            " VALUES(1, 'proposed', 'agent:test', '2026-01-01')"
+        )
+    for args in ((), ("--apply",)):
+        result = command("restore-store", "--from", str(backup), "--replace",
+                         *args, code=5)
+        assert result["error"]["code"] == "RESTORE_NEEDS_BUNDLE"
+        assert "blueprint_versions" in result["error"]["message"]
+    with AnnotationStore.open_for_preview("mockid") as store:
+        row = store.conn.execute("SELECT status FROM blueprint_versions").fetchone()
+        assert row[0] == "proposed"

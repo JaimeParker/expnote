@@ -67,7 +67,9 @@ its record page, never on the overview.
 
 ## `#/p/<project>/methodology` — the methodology page
 
-This is where the user does the work only the user may do. Top to bottom:
+This is where the user does the work only the user may do. The header's first
+link opens the **Blueprint** page (`#/p/<project>/methodology/blueprint`, see
+below); the generated **Link map** is reached from there. Top to bottom:
 
 ```{figure} ../_static/img/ui-methodology.svg
 :alt: Schematic of the methodology page: the queue of three items, rulings with RUL-0001 and RUL-0002 in force and RUL-0003 awaiting Approve or Reject, decisions with DSN-0002 waiting and DSN-0001 under review, the generated mind map, and the publish-annotations dialog.
@@ -107,6 +109,48 @@ A chip in the header says `尚未 adopt` (not adopted yet) on a project that sti
 uses the old model; the old write endpoints are refused there
 ({doc}`upgrade-and-rollback`).
 
+## `#/p/<project>/methodology/blueprint` — the Methodology Blueprint
+
+The **Blueprint** page is the primary whole-picture view of a project's method
+(the first link in the Methodology header). It shows an ordered pipeline of
+steps in a phases × parts grid, each step pointing at the Rulings, Decisions,
+Questions and Risks behind it. Step states are always computed live from those
+records and never stored; approving or rejecting a version never edits a
+record. The generated **Link map** stays available from the Blueprint's
+secondary **Link map** button (`#/p/<project>/methodology/map`).
+
+Four sections top to bottom:
+
+1. **Where we are** — the grid of parts (rows) × phases (columns); each cell
+   carries the computed state symbols of the steps there: `●` settled, `◐` not
+   confirmed, `◇` only in a document, `○` open, `↻` under review, `≠` in
+   conflict, `✕` missing, `◷` postponed, `= same` when a step also applies to
+   another phase, `–` empty. Above it the generated **Version to build first**
+   line counts settled / total `now` steps; steps with `scope: later` are
+   postponed and never counted.
+2. **The pipeline outline** — phases in order with their steps (title, summary,
+   symbols, linked records, open-risk marks, staleness "text may be out of
+   date"). An open or under-review Decision on a step can be answered inline on
+   its card. The **Hide later steps** switch folds `scope: later` steps away,
+   and **Needs attention** lists the steps whose state is `open`, `in_conflict`
+   or `missing`.
+3. **What changed** — a waiting proposal (one at a time) with its reason and a
+   step-by-step diff, and **Approve** / **Reject** buttons; the user's own click
+   records their words, and the approved version becomes an immutable snapshot.
+   Approved versions stay browsable by version, with a diff between any two.
+4. **All records sorted** — every live Ruling, Decision, Question and Risk once:
+   *Not placed* first when non-empty, then *Defines a step now*, *Later stage*,
+   *Parked*, *Principle*, *Overtaken*, and *Closed* folded. Each row links to
+   its record.
+
+When no Blueprint exists yet the page shows the command an agent runs to
+propose one. A step or record row accepts the user's comments; they reach the
+agent under `blueprintComments` in `methodology inbox`. A proposal never
+approves itself: the user reviews, optionally edits, then approves or rejects
+it on this page. A page whose versions moved meanwhile is refused with
+`PAGE_STALE` (HTTP 409) and reloads, like every other write on the Research
+Web UI.
+
 ## `#/p/<project>/m/<id>` — a record page
 
 Any id opens: `RUL-`, `DSN-`, `QST-`, `FND-`, `RSK-`, `WA-`, `TERM-`, a `BAT-`
@@ -132,7 +176,9 @@ candidates instead of guessing.
 
 ## `#/p/<project>/methodology/map` — the generated mind map
 
-Nothing is stored: the map is built from the live links on each load. Nodes are
+This is the generated link map, reached from the Blueprint page's secondary
+**Link map** button (`#/p/<project>/methodology/map`), with a back link to the
+Blueprint. Nothing is stored: the map is built from the live links on each load. Nodes are
 laid out in bands by kind (*Rulings*, *Decisions*, *Questions*, *Risks*, *Plans*,
 *Findings*), and inside a band by set or by topic. An edge is a live link between
 two nodes. Options add each node's sources as leaves, and orphans (nodes with no

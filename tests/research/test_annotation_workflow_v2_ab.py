@@ -129,6 +129,8 @@ def test_v17_to_v18_is_additive_and_idempotent():
         _batch_id, anns = make_drafts(store, [("draft body", "read", "research")])
         # Roll the store back to v17 by hand, the way an older file reads.
         store.conn.execute("DROP TRIGGER annotations_published_immutable")
+        store.conn.execute("DROP TRIGGER annotations_no_unpublish")
+        store.conn.execute("DROP TRIGGER annotations_status_flow")
         store.conn.execute("ALTER TABLE annotations DROP COLUMN intent")
         store.conn.execute("DROP TABLE annotation_outcomes")
         store.conn.execute("DROP TABLE annotation_reads")
@@ -624,6 +626,107 @@ def test_send_now_endpoint_converts_a_draft_and_refuses_a_note(world):
     )
     assert again.status_code == 409, again.text
     assert fresh_ann(ann["id"])["version"] == done["version"]
+
+
+def test_recall_over_http_keeps_address_and_rejoins_current_drafts(world, tmp_path):
+    from test_methodology_export import applied, second_project
+
+    created = manual_draft(world, "Keep this wording.", intent="comment")
+    ann, batch = created["annotation"], created["batch"]
+    url = P + "/annotations/" + ann["id"]
+    sent = world.client.post(
+        url + "/send-now",
+        headers=world.headers,
+        json={
+            "expectedVersion": ann["version"],
+            "expectedBatchVersion": batch["version"],
+            "expectedSha256": ann["version_sha256"],
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    ask = sent.json()["data"]["annotation"]
+    sibling = world.draft("Another pending annotation.")
+    page = world.page()
+    assert next(a for a in page["annotations"] if a["id"] == ask["id"])["canRecall"]
+    payload = {
+        "expectedVersion": ask["version"],
+        "expectedSha256": ask["version_sha256"],
+    }
+
+    def recall(data):
+        return world.client.post(url + "/recall", headers=world.headers, json=data)
+
+    assert recall({**payload, "expectedSha256": "stale"}).status_code == 409
+    assert fresh_ann(ask["id"])["ask"]
+    result = recall(payload)
+    assert result.status_code == 200, result.text
+    restored = result.json()["data"]["annotation"]
+    for key in ("id", "address", "body", "anchor", "version_seq"):
+        assert restored[key] == ask[key]
+    assert restored["visibility"] == "draft" and not restored["ask"]
+    assert restored["intent"] == "comment"
+    assert restored["batch_id"] == sibling["batch"]["batch_id"]
+    assert recall(payload).status_code == 409
+    assert world.client.post(
+        url + "/reply", headers=world.headers,
+        json={"expectedVersion": restored["version"], "body": "Too late."},
+    ).status_code == 409
+    assert len(world.page()["annotations"]) == 2
+    # This draft already had a published record identity. Keep that address
+    # usable even when the draft is restored before its next publication.
+    bundle = tmp_path / "recalled-bundle"
+    applied("export", "--dest", str(bundle))
+    project = second_project(tmp_path)
+    applied("restore-export", str(bundle), project=project)
+    with AnnotationStore.open(project) as store, store.transaction():
+        saved = store.get("annotations", restored["id"])
+        assert saved["local_no"] == restored["local_no"]
+        assert saved["visibility"] == "draft"
+        store.conn.execute(
+            "INSERT INTO record_aliases(alias,rec_id) VALUES('old-ask',?)",
+            (saved["id"],),
+        )
+        for ref in (saved["id"], restored["address"], "old-ask"):
+            with pytest.raises(ResearchError) as missing:
+                ms.resolve_id(store, ref)
+            assert missing.value.code == "ADDRESS_NOT_FOUND"
+        with pytest.raises(ResearchError):
+            ms._kind(store, saved["id"])
+        batch = store.get("review_batches", saved["batch_id"])
+        resent = ms.send_draft_now(
+            store,
+            saved["id"],
+            expected_version=saved["version"],
+            expected_sha256=saved["version_sha256"],
+            expected_batch_version=batch["version"],
+        )
+        assert resent["ask"] and resent["local_no"] == saved["local_no"]
+        assert ms.resolve_id(store, "old-ask")["id"] == saved["id"]
+
+
+def test_recall_refuses_an_ask_after_a_reply(world):
+    page = world.page()
+    response = world.client.post(
+        P + "/docs/" + page["doc_id"] + "/asks",
+        headers=world.headers,
+        json={"expectedSha256": page["sha256"], "body": "Why?",
+              "anchor": {"exact": "placeholder"}},
+    )
+    ask = response.json()["data"]["annotation"]
+    url = P + "/annotations/" + ask["id"]
+    reply = world.client.post(
+        url + "/reply", headers=world.headers,
+        json={"expectedVersion": ask["version"], "body": "More context."},
+    )
+    assert reply.status_code == 200, reply.text
+    current = world.page()["annotations"][0]
+    assert not current.get("canRecall")
+    refused = world.client.post(
+        url + "/recall", headers=world.headers,
+        json={"expectedVersion": current["version"], "expectedSha256": page["sha256"]},
+    )
+    assert refused.status_code == 409, refused.text
+    assert fresh_ann(ask["id"])["ask"]
 
 
 def test_publish_selection_over_http(world):

@@ -90,8 +90,8 @@ exemptions, document texts, `discussion_rounds.close_words` or
 - `restore-store` prints the warning `STORE_RESTORE_PARTIAL` on both the dry run
   and the apply, so a restored store is visibly incomplete.
 - `restore-store --replace` is refused with `RESTORE_NEEDS_BUNDLE` (exit 5) once
-  the store holds methodology records: replace is only safe on a store the old
-  model wrote.
+  the store holds methodology records, including a Blueprint proposal,
+  approved version, comment or step hint. Use the full bundle in that case.
 - A published batch restored without an instruction stays history: nobody is
   asked to re-deliver it.
 - If someone hand-edited the generated `annotations.jsonl`, the next write warns

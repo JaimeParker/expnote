@@ -57,6 +57,46 @@ def record_outcome(ann_id, kind, note="done", target=None):
         )
 
 
+def make_ask(world, body):
+    page = world.page()
+    asked = world.client.post(
+        P + "/docs/" + page["doc_id"] + "/asks",
+        headers=world.headers,
+        json={
+            "expectedSha256": page["sha256"],
+            "anchor": {"exact": "placeholder"},
+            "body": body,
+        },
+    )
+    assert asked.status_code == 200, asked.text
+    return asked.json()["data"]["annotation"]["id"]
+
+
+def answer_ask(ann_id, *, needs_review=False):
+    reply_id = add_reply(ann_id, "An answer.", "agent")
+    if needs_review:
+        record_outcome(ann_id, "needs_review", note="cannot answer here")
+    else:
+        record_outcome(ann_id, "answered", note="An answer.")
+        with AnnotationStore.open("mockid") as store, store.transaction():
+            store.conn.execute(
+                "UPDATE annotations SET status='answered', status_by='agent' "
+                "WHERE id=?",
+                (ann_id,),
+            )
+    return reply_id
+
+
+def mark_read(world, ann_id, reply_id):
+    response = world.client.post(
+        P + f"/annotations/{ann_id}/read",
+        headers=world.headers,
+        json={"replySeq": reply_id},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
 def annotation_row(ann_id):
     with AnnotationStore.open_for_preview("mockid") as store:
         return dict(
@@ -324,3 +364,119 @@ def test_mark_read_accepts_full_address(world):
         )
     assert data["annotationId"] == seeded["unread"]
     assert data["readSeq"] == seeded["first_agent"]
+
+
+def test_read_answered_ask_leaves_review_doc_and_topic(world):
+    """An ordinary answered Ask Now thread the reader has read to its
+    latest agent reply no longer awaits confirmation -- on the document
+    card payload and in both backend buckets -- without being settled:
+    status/version stay put, a follow-up still awaits the agent, and a
+    later agent reply is unread (and pending again) rather than swallowed.
+    Unread asks, explicit needs_review asks and non-ask threads
+    (comment/revision/researched) still appear in review after a read."""
+    seeded = seed_threads(world)
+    read_id = make_ask(world, "Read question?")
+    read_reply = answer_ask(read_id)
+    unread_id = make_ask(world, "Unread question?")
+    unread_reply = answer_ask(unread_id)
+    blocked_id = make_ask(world, "Blocked question?")
+    blocked_reply = answer_ask(blocked_id, needs_review=True)
+    # Non-ask controls: a revise-category thread delivered as revised,
+    # and the seeded researched thread given an agent reply.
+    revision_draft = world.draft("Revise the placeholder line.", category="revise")
+    published = world.post_publish(
+        revision_draft["batch"], action="free", instruction="Revise the line."
+    )
+    assert published.status_code == 200, published.text
+    (revision_id,) = published_ids(revision_draft["batch"]["batch_id"])
+    revision_reply = add_reply(revision_id, "Rewrote it.", "agent")
+    record_outcome(
+        revision_id,
+        "revised",
+        note="Rewrote it.",
+        target={"docId": world.doc["doc_id"], "versionSeq": 1},
+    )
+    researched_reply = add_reply(seeded["researched"], "Report attached.", "agent")
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        store.conn.execute(
+            "UPDATE annotations SET status='answered', status_by='agent' WHERE id=?",
+            (revision_id,),
+        )
+
+    def topic_review():
+        response = world.client.get(P + "/topics/" + TOPIC)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["annotationActivity"]
+
+    before = world.page()["annotationActivity"]
+    assert read_id in ids_in(before["review"])  # unread, so still pending
+    assert read_id in ids_in(before["unread"])
+
+    row_before = annotation_row(read_id)
+    data = mark_read(world, read_id, read_reply)
+    assert data["unreadCount"] == 0
+    row_after = annotation_row(read_id)
+    # Reading is not settling: no status/version change, follow-ups remain.
+    for key in ("status", "version", "version_seq", "updated_at"):
+        assert row_after[key] == row_before[key]
+    assert row_after["status"] == "answered"
+
+    page = world.page()
+    activity = page["annotationActivity"]
+    for bucket in activity.values():
+        assert read_id not in ids_in(bucket)
+    topic = topic_review()
+    assert read_id not in ids_in(topic["review"])
+    assert read_id not in ids_in(topic["unread"])
+    # The card payload agrees, so a refresh cannot bounce the chip back.
+    (row,) = [a for a in page["annotations"] if a["id"] == read_id]
+    assert row["unreadCount"] == 0
+    assert row["readSeq"] == read_reply
+    assert row["status"] == "answered" and row["ask"]
+
+    # Unread asks keep their unread + pending-confirmation signals.
+    assert unread_id in ids_in(activity["unread"])
+    assert unread_id in ids_in(activity["review"])
+
+    # An explicit needs_review ask still awaits the user's decision even
+    # once its agent reply is read.
+    mark_read(world, blocked_id, blocked_reply)
+    activity = world.page()["annotationActivity"]
+    assert blocked_id in ids_in(activity["review"])
+    assert blocked_id not in ids_in(activity["unread"])
+
+    # Non-ask answered threads keep awaiting confirmation after a read:
+    # the seeded comment, the revision delivery and the researched one.
+    mark_read(world, seeded["unread"], seeded["last_agent"])
+    mark_read(world, revision_id, revision_reply)
+    mark_read(world, seeded["researched"], researched_reply)
+    activity = world.page()["annotationActivity"]
+    assert seeded["unread"] in ids_in(activity["review"])
+    assert seeded["unread"] not in ids_in(activity["unread"])
+    assert revision_id in ids_in(activity["review"])
+    assert seeded["researched"] in ids_in(activity["review"])
+    assert seeded["researched"] in ids_in(activity["researched"])
+    assert read_id not in ids_in(activity["review"])
+
+    # The acknowledged ask is still open for a follow-up: the user's reply
+    # puts it back with the agent, and a newer agent reply is unread again.
+    response = world.client.post(
+        P + f"/annotations/{read_id}/reply",
+        headers=world.headers,
+        json={
+            "expectedVersion": annotation_row(read_id)["version"],
+            "body": "And the next case?",
+        },
+    )
+    assert response.status_code == 200, response.text
+    activity = world.page()["annotationActivity"]
+    assert read_id in ids_in(activity["awaiting"])
+    assert read_id not in ids_in(activity["review"])
+    newer = answer_ask(read_id)
+    page = world.page()
+    activity = page["annotationActivity"]
+    (row,) = [a for a in page["annotations"] if a["id"] == read_id]
+    assert row["unreadCount"] == 1
+    assert row["lastAgentReplyId"] == newer
+    assert read_id in ids_in(activity["unread"])
+    assert unread_reply != newer

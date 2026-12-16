@@ -291,8 +291,10 @@ METHODOLOGY_GUIDE = {
             "exact command that closes it -- `--agent M --apply` "
             "included, so it runs as printed), "
             "uninstructed batches, the user's answers since the cursor "
-            "(cursorKind user-words). `--full` gives every field of each "
-            "batch and ask.",
+            "(cursorKind user-words); in text mode as well as `--json` "
+            "each answer names the record it acts on, the selected "
+            "option and the user's typed sentence (quote). `--full` "
+            "gives every field of each batch and ask.",
             "2. `expnote methodology doc show DOC --annotations --json` "
             "-- the one-command annotated document: numbered text, raw "
             "markdown, parsed anchors with resolved line bounds and "
@@ -446,6 +448,17 @@ METHODOLOGY_GUIDE = {
         "list every open ask (kind methodology-ask) with that reply "
         "command.",
     },
+    "decisions": {
+        "reading": "When a user answers a DSN (a Decision) in the Web "
+        "UI, their chosen option is `chosen` on `decisions`, `show` "
+        "and `trace`, and any typed text is `answerText` (as well as "
+        "`answers[].quote` / `answers[].words.quote` on `show` and "
+        "`words[].quote` on `decisions`/`trace`).",
+        "reasons": "`reasons` is the agent's note, never the user's "
+        "words, and is always empty (`\"\"`) for Web-UI answers -- an "
+        "empty `reasons` NEVER means the user typed nothing; read "
+        "`answerText` / `words[].quote` for the user's typed sentence.",
+    },
     "annotationAddresses": {
         "address": "The canonical user/agent-facing name of an annotation "
         "is its address: DOC-0042/ANN-1 for a document-scoped annotation, "
@@ -543,6 +556,75 @@ METHODOLOGY_GUIDE = {
         "decided, only a non-retracted Finding counts "
         "(REVIEW_NEEDS_FINDING otherwise) -- stricter than the "
         "plan-material prompt an agent-default decision accepts.",
+    },
+    "blueprint": {
+        "commands": [
+            "blueprint show [--version N] [--format markdown|json] [--json] "
+            "-- the current approved Blueprint (or the waiting proposal until "
+            "one is approved), or the exact text of a historical approved "
+            "version; every step state (settled, not confirmed, open, under "
+            "review, in conflict, only in a document, missing, postponed) is "
+            "computed, never stored.",
+            "blueprint export-template [--proposal] [--out FILE] [--json] -- "
+            "a valid YAML proposal file ready to edit and pass unchanged to "
+            "propose (the waiting proposal with --proposal, else the current "
+            "approved version, else an empty starter); withdrawn or otherwise "
+            "terminal records are left out and reported (omittedRecords / "
+            "BLUEPRINT_TEMPLATE_OMITTED_RECORDS).",
+            "blueprint propose FILE [--reason TEXT] --agent MODEL [--apply] "
+            "[--json] -- validate a YAML/JSON proposal file (unknown or "
+            "terminal records, duplicate step keys, later steps without a "
+            "valid extends, a record both on a step and in a record group, "
+            "bad also_phases or document versions are refused) and print a "
+            "short step-by-step diff against the current approved version "
+            "(pass --json for JSON output). Previews without --apply (exit 4, "
+            "applied false, nothing written); with --apply stores a waiting "
+            "proposal, replacing any earlier waiting proposal (which stays in "
+            "history).",
+            "blueprint diff [--from V] [--to V] [--json] -- step-by-step "
+            "changes (added, removed, moved, reworded, state_changed, "
+            "records_changed) between versions; V is an approved version "
+            "number, current, proposal or baseline; default is previous "
+            "approved -> current approved (or baseline -> proposal).",
+            "blueprint approve --revision N --agent MODEL (--quote Q | "
+            "--choice J | --choice-file F) [--apply] [--json] -- the user "
+            "approves the exact waiting proposal identified by --revision N "
+            "(proposal.seq); if another proposal has replaced it, the "
+            "act is refused (BLUEPRINT_NOT_PROPOSED). With --choice, the "
+            "selected option's act must be approve_blueprint (never approve) "
+            "and the dialog must name that exact revision; missing user words "
+            "is USER_WORDS_REQUIRED (exit 7); previews without --apply "
+            "(exit 4). Approving never mutates any Ruling, Decision, "
+            "Question or Risk.",
+            "blueprint reject --revision N --agent MODEL (--quote Q | "
+            "--choice J | --choice-file F) [--apply] [--json] -- the user "
+            "rejects the exact waiting proposal identified by --revision N "
+            "(proposal.seq; refused if replaced); with --choice, the "
+            "selected option's act must be reject_blueprint (never reject) "
+            "and the dialog must name that exact revision; it stays in "
+            "history and the approved version holds; previews without "
+            "--apply (exit 4).",
+        ],
+        "stepHints": "Optional --step STEP_KEY on `decision new`, `question "
+        "new` and `risk add` records a hint that the new record belongs on "
+        "that Blueprint step (blueprint_step_hints). It never mutates the "
+        "approved Blueprint: the hint appears as a new record on that step "
+        "and in `blueprint show --json`.",
+        "inboxAndTurn": "`methodology inbox` includes `blueprintComments` "
+        "after its words cursor (`--since`) and prints them in text mode; "
+        "`methodology turn check` attaches non-blocking `blueprintWarnings` "
+        "(BLUEPRINT_STEP_TEXT_STALE, BLUEPRINT_UNPLACED_RECORDS, "
+        "BLUEPRINT_PROPOSAL_WAITING) that never change `clean` or the 0/1 "
+        "exit code; a project with no Blueprint gets none.",
+        "proposalFile": "A proposal YAML/JSON file has `reason`, `phases` "
+        "[{key, title}], `parts` [{key, title}], `steps` [{key, phase, part, "
+        "title, summary, formula?, scope: now|later, extends?, records: "
+        "[{id, role: settles|constrains|open|risk, note?}], document?: "
+        "{doc_id, version, section}, disagreement?, not_needed_because?, "
+        "also_phases?}], `record_groups` [{id, group: "
+        "parked|principle|overtaken, short_title, reason}] and optional "
+        "`record_titles` [{id, short_title}]; `blueprint export-template` "
+        "prints a ready-to-edit file.",
     },
     "documentAuthoring": {
         "authorBlock": "A document's text starts with an author "
@@ -649,6 +731,11 @@ def render_methodology_guide() -> str:
     for key in ("what", "payload", "inbox", "docShow", "reply"):
         lines.append(f"- {key}: {asks[key]}")
     lines.append("")
+    lines.append("Decisions (reading a user's answer):")
+    decisions = guide["decisions"]
+    for key in ("reading", "reasons"):
+        lines.append(f"- {key}: {decisions[key]}")
+    lines.append("")
     lines.append("Annotation addresses:")
     addresses = guide["annotationAddresses"]
     for key in ("address", "shortForm", "jsonFields", "overview"):
@@ -676,6 +763,14 @@ def render_methodology_guide() -> str:
     lines.append(f"- JSON aliases: {guide['sourceKinds']['jsonAliases']}")
     lines.append(f"- finding add: {guide['sourceKinds']['findingAdd']}")
     lines.append(f"- decision flag: {guide['sourceKinds']['decisionFlag']}")
+    lines.append("")
+    lines.append("Methodology Blueprint:")
+    bp_guide = guide["blueprint"]
+    for command in bp_guide["commands"]:
+        lines.append(f"- {command}")
+    lines.append(f"- step hints: {bp_guide['stepHints']}")
+    lines.append(f"- inbox and turn check: {bp_guide['inboxAndTurn']}")
+    lines.append(f"- proposal file: {bp_guide['proposalFile']}")
     lines.append("")
     lines.append("Document authoring:")
     doc = guide["documentAuthoring"]

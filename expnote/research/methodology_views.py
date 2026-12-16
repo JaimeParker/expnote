@@ -459,15 +459,42 @@ def raised_in_topic(store, context, topic):
     return out
 
 
+def _waiting_blueprint(store):
+    """The waiting Blueprint proposal row, or None (also None on a store
+    before the Blueprint tables)."""
+    if not _has_table(store, "blueprint_versions"):
+        return None
+    return store.conn.execute(
+        "SELECT * FROM blueprint_versions WHERE status='proposed' "
+        "ORDER BY version_id LIMIT 1"
+    ).fetchone()
+
+
 def queue_items(store):
-    """The user's queue (6.4), exactly three classes: a Ruling's pending text
-    (`ruling-text`), an open Decision (`decision-open`) and a Decision the
-    user decided that is under review (`decision-review`). The retire texts
-    of a pending merge are not items of their own: the merging Ruling's
-    text stands for the whole merge (one merge, one item)."""
+    """The user's queue (6.4), exactly four classes: a waiting Blueprint
+    proposal (`blueprint-proposal`), a Ruling's pending text (`ruling-text`),
+    an open Decision (`decision-open`) and a Decision the user decided that
+    is under review (`decision-review`). The retire texts of a pending merge
+    are not items of their own: the merging Ruling's text stands for the
+    whole merge (one merge, one item)."""
     from expnote.research import methodology_store as ms
 
     items = []
+    proposal = _waiting_blueprint(store)
+    if proposal is not None:
+        reason = proposal["reason"] or ""
+        revision = proposal["seq"]
+        items.append(
+            {
+                "queueKind": "blueprint-proposal",
+                "id": "blueprint",
+                "title": reason or f"Blueprint revision {revision}",
+                "revision": revision,
+                "versionId": proposal["version_id"],
+                "proposedBy": proposal["author"] or "",
+                "reason": reason,
+            }
+        )
     for key in ms.RULING_SETS:
         for rec_id in _ids(
             store,
@@ -499,17 +526,33 @@ def queue_items(store):
     return items
 
 
-EMPTY_QUEUE = {"count": 0, "rulingTexts": 0, "openDecisions": 0, "reviewDecisions": 0}
+EMPTY_QUEUE = {
+    "count": 0,
+    "blueprintProposals": 0,
+    "rulingTexts": 0,
+    "openDecisions": 0,
+    "reviewDecisions": 0,
+}
 
 
 def queue_counts(store):
-    """{count, rulingTexts, openDecisions, reviewDecisions} of `queue_items`."""
+    """{count, blueprintProposals, rulingTexts, openDecisions,
+    reviewDecisions} of `queue_items`."""
     items = queue_items(store)
-    by = {k: 0 for k in ("ruling-text", "decision-open", "decision-review")}
+    by = {
+        k: 0
+        for k in (
+            "blueprint-proposal",
+            "ruling-text",
+            "decision-open",
+            "decision-review",
+        )
+    }
     for item in items:
         by[item["queueKind"]] += 1
     return {
         "count": len(items),
+        "blueprintProposals": by["blueprint-proposal"],
         "rulingTexts": by["ruling-text"],
         "openDecisions": by["decision-open"],
         "reviewDecisions": by["decision-review"],

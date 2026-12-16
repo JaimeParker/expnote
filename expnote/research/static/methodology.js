@@ -296,7 +296,8 @@ function decisionHead(project, d, extra) {
   return h('div', {class: 'm-decision-head'}, led('warn'), idLink(project, d.id), ' ', h('strong', null, words(d.title)), extra || null);
 }
 
-export function openDecision(project, d, act) {
+export function openDecision(project, d, act, options = {}) {
+  const domId = options.domId === undefined ? d.id : options.domId;
   const field = wordsField(d.id, 'meth.words.summary.beforeChoose');
   const answer = o => act(`decisions/${enc(d.id)}/answer`, withWords({option: o.label, shown: decisionShown(d)}, field), tx('meth.decision.done.answer', {id: d.id, label: o.label}));
   const hint = h('p', {class: 'small muted', role: 'status', hidden: true}, lab('meth.decision.optionFeedbackRequired'));
@@ -313,7 +314,7 @@ export function openDecision(project, d, act) {
     field.area.blur?.();
     return act(`decisions/${enc(d.id)}/request-options`, {shown: decisionShown(d), words: typed}, tx('meth.decision.done.requestOptions', {id: d.id}));
   };
-  return h('article', {class: 'm-decision is-open', id: d.id, 'data-decision': d.id},
+  return h('article', {class: 'm-decision is-open', id: domId || null, 'data-decision': d.id},
     decisionHead(project, d),
     para(d.question, 'm-question'),
     optionList(d),
@@ -331,11 +332,12 @@ export function openDecision(project, d, act) {
   );
 }
 
-export function reviewDecision(project, d, act) {
+export function reviewDecision(project, d, act, options = {}) {
+  const domId = options.domId === undefined ? d.id : options.domId;
   const field = wordsField(d.id, 'meth.words.summary.optional');
   const shown = () => decisionShown(d);
   const others = (d.options || []).filter(o => o.label !== d.chosen?.label);
-  return h('article', {class: 'm-decision is-review', id: d.id, 'data-decision': d.id},
+  return h('article', {class: 'm-decision is-review', id: domId || null, 'data-decision': d.id},
     decisionHead(project, d, d.decidedBy === 'agent-default' ? chipLab('meth.decision.agentDecidedChip', 'muted') : null),
     para(d.question, 'm-question'),
     d.chosen ? h('p', {class: 'm-chosen'}, lab('meth.decision.originalChoice'), optionLine(d.chosen)) : null,
@@ -530,7 +532,7 @@ function footer(project, d, act) {
 
 // ---- the queue (6.4) --------------------------------------------------------------------------
 
-const QUEUE_KINDS = {'ruling-text': 'meth.queue.kind.rulingText', 'decision-open': 'meth.queue.kind.decisionOpen', 'decision-review': 'meth.queue.kind.decisionReview'};
+const QUEUE_KINDS = {'blueprint-proposal': 'meth.queue.kind.blueprintProposal', 'ruling-text': 'meth.queue.kind.rulingText', 'decision-open': 'meth.queue.kind.decisionOpen', 'decision-review': 'meth.queue.kind.decisionReview'};
 
 function queuePanel(project, queue) {
   const items = queue.items || [];
@@ -538,12 +540,16 @@ function queuePanel(project, queue) {
     const target = typeof document.getElementById === 'function' ? document.getElementById(id) : null;
     if (target) { e.preventDefault?.(); jumpTo(target, 'center'); }
   };
+  const itemLink = i => i.queueKind === 'blueprint-proposal'
+    ? h('a', {href: route.methodologyBlueprint(project)}, lab('meth.queue.item.blueprint', {revision: i.revision ?? ''}))
+    : h('a', {href: route.methodologyRecord(project, i.id), onclick: jump(i.id)}, i.label ? `${i.label} ` : '', i.id);
+  const itemTitle = i => i.queueKind === 'blueprint-proposal' ? (i.reason || '') : (i.title || '');
   return panel(lab('meth.queue.heading'),
     items.length
       ? h('ul', {class: 'm-queue'}, items.map(i => h('li', {'data-queue': i.queueKind, 'data-id': i.id},
           QUEUE_KINDS[i.queueKind] ? chipLab(QUEUE_KINDS[i.queueKind], 'warn') : chip(i.queueKind, 'warn'), ' ',
-          h('a', {href: route.methodologyRecord(project, i.id), onclick: jump(i.id)}, i.label ? `${i.label} ` : '', i.id),
-          ' ', words(i.title || ''),
+          itemLink(i),
+          ' ', words(itemTitle(i)),
         )))
       : h('p', {class: 'muted small'}, lab('meth.queue.empty')),
     {count: queue.count ?? items.length, tone: (queue.count ?? items.length) ? 'warn' : undefined, className: 'm-queue-panel'},
@@ -653,7 +659,7 @@ export async function methodologyPage(ctx) {
           chips: [queue ? chipLab('meth.page.waitingChip', queue.count ? 'warn' : 'ok', null, {count: queue.count}) : null, d.adopted === false ? chipLab('meth.page.notAdoptedChip', 'muted') : null],
           meta: [
             h('span', {class: 'm-summary'}, lab('meth.page.summary', {count: inForceCount, sets: sets.length})),
-            h('span', {class: 'm-map-link'}, h('a', {href: `#/p/${enc(project)}/methodology/map`}, lab('meth.page.mapLink'))),
+            h('span', {class: 'm-blueprint-link'}, h('a', {href: route.methodologyBlueprint(project)}, lab('meth.page.blueprintLink'))),
           ],
         }),
         instruments(d, rulings, counts)),
@@ -934,12 +940,13 @@ export async function sourcePage(ctx) {
   return {node, title: tx('meth.source.crumbSource', {ref: d.ref}), titleFn: () => tx('meth.source.crumbSource', {ref: d.ref})};
 }
 
-// The project's home: the user's queue as three counts with links (6.4).
+// The project's home: the user's queue as four counts with links (6.4).
 export function queueCounts(project, queue) {
   const link = route.methodology(project);
   const line = (n, key) => h('li', {class: n ? 'has-items' : null}, h('a', {href: link}, h('b', {class: 'num'}, String(n || 0)), ' ', lab(key)));
   return h('div', {class: 'm-home-queue', 'data-count': String(queue.count || 0)},
     h('ul', {class: 'm-home-counts'},
+      line(queue.blueprintProposals, 'meth.queueCount.blueprintProposals'),
       line(queue.rulingTexts, 'meth.queueCount.rulingTexts'),
       line(queue.openDecisions, 'meth.queueCount.openDecisions'),
       line(queue.reviewDecisions, 'meth.queueCount.reviewDecisions'),

@@ -78,6 +78,26 @@ const item = (over = {}) => ({
   assert.deepEqual(s, {unread: 1, awaiting: false, review: true, researched: true});
   // A bare ack does not fulfil a research intent, so nothing is delivered yet.
   assert.equal(activitySignals({status: 'answered', intent: 'research', outcomes: [{kind: 'ack'}]}).review, false);
+  // An ordinary answered ask read to its latest agent reply no longer
+  // awaits confirmation; still-unread asks keep both signals.
+  const askRead = {ask: true, intent: 'question', status: 'answered', unreadCount: 0, lastAgentReplyId: 9, readSeq: 9, outcomes: [{kind: 'answered'}]};
+  assert.deepEqual(activitySignals(askRead), {unread: 0, awaiting: false, review: false, researched: false});
+  assert.deepEqual(activitySignals({...askRead, unreadCount: 1, readSeq: 4}), {unread: 1, awaiting: false, review: true, researched: false}, 'unread ask keeps the unread hint and the pending confirmation');
+  assert.equal(activitySignals({...askRead, outcomes: [{kind: 'answered'}, {kind: 'needs_review'}]}).review, true, 'an explicit latest needs_review still shows');
+  assert.equal(activitySignals({...askRead, ask: false}).review, true, 'a non-ask question behaves as before');
+  assert.equal(activitySignals({...askRead, intent: 'revision', outcomes: [{kind: 'revised'}]}).review, true, 'revision intents are unchanged');
+  assert.equal(activitySignals({...askRead, intent: 'research', outcomes: [{kind: 'researched'}]}).review, true, 'research intents are unchanged');
+  assert.equal(activitySignals({...askRead, intent: 'comment', outcomes: [{kind: 'answered'}]}).review, true, 'ordinary comments are unchanged');
+  // Old payloads without the ask flag cannot prove an Ask Now thread, so
+  // they keep the old pending-confirmation signal (legacy/demo compat).
+  const legacy = {...askRead};
+  delete legacy.ask;
+  delete legacy.intent;
+  delete legacy.readSeq;
+  assert.equal(activitySignals(legacy).review, true, 'no ask flag: no suppression');
+  assert.equal(activitySignals({...askRead, ask: undefined, kind: 'agent_question'}).review, true, 'an agent question is not an Ask Now');
+  assert.equal(activitySignals({...askRead, lastAgentReplyId: null, readSeq: null}).review, true, 'no read-to-latest evidence: still pending');
+  assert.equal(activitySignals({...askRead, unreadCount: undefined, readSeq: 9}).review, false, 'readSeq at the latest reply alone proves the read');
   console.log('activitySignals passed');
 }
 // ---- card mounting helpers -------------------------------------------------
@@ -148,12 +168,20 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
 {
   const ann = {id: 'ANN-2', address: 'DOC-1/ANN-2', unreadCount: 3, lastAgentReplyId: 9, outcomes: []};
   const {card, fold, writes, toasts, reloads} = mountCard(ann);
+  const composer = h('textarea', {class: 'annotation-reply-box'});
+  composer.value = 'unsent follow-up';
+  card.append(composer);
   const fold2 = card.byClass('annotation-thread')[0];
   fold2.open = true; fold2.setAttribute('open', '');
   openThread(card, ann);
   await settle();
   assert.deepEqual(readWrites(writes), [['annotations/ANN-2/read', {replySeq: 9}, 'POST']]);
-  assert.equal(reloads(), 1, 'the page reloads once so the counts settle');
+  assert.equal(reloads(), 0, 'mark-read settles locally: no reload, no body swap');
+  assert.equal(composer.parent, card, 'the composer node survives the read');
+  assert.equal(composer.value, 'unsent follow-up', 'unsent input is preserved');
+  assert.equal(fold.open, true, 'the thread stays expanded');
+  assert.equal(ann.unreadCount, 0, 'the local row now reads as read');
+  assert.equal(ann.readSeq, 9);
   assert.deepEqual(toasts.map((x) => x[0]), ['Marked as read']);
   // Re-announcing the same replies posts nothing more, and the button goes.
   fold.open = true;
@@ -207,10 +235,11 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   const card = h('section', {class: 'annotation-card', 'data-ann-id': 'ANN-5'},
     h('details', {class: 'annotation-thread'}));
   dom.body.append(card);
+  let reloads = 0;
   mountAnnotationActivity({
     ann, card, data: {doc_id: 'DOC-1', versionSeq: 3, project_id: 'mockid'}, adapter: {},
     write: async (...args) => { writes.push(args); if (fail) throw new Error('server down'); },
-    reload: async () => {}, onToast: () => {},
+    reload: async () => { reloads += 1; }, onToast: () => {},
   });
   const btn = card.byClass('annotation-activity-mark-read')[0];
   assert.ok(btn, 'mark-read button offered while folded');
@@ -226,7 +255,125 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   btn.dispatch('click');
   await settle();
   assert.equal(readWrites(writes).length, 2, 'a settled seq is not posted again');
+  assert.equal(reloads, 0, 'a manual mark-read never reloads either');
   console.log('explicit mark-read, refusal shown and retry passed');
+}
+
+// ---- ordinary ask: reading to the latest reply clears the pending chip ----
+{
+  const ann = {
+    id: 'ANN-ASK', address: 'DOC-1/ANN-ASK', ask: true, intent: 'question', status: 'answered',
+    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0, outcomes: [{kind: 'answered', note: 'Because.', target: {}}],
+  };
+  const {card, fold, writes, reloads} = mountCard(ann, {open: true});
+  const signalsRow = () => card.byClass('annotation-activity-signals')[0];
+  const chipWith = (text) => signalsRow().childNodes.find((c) => String(c.textContent || '').includes(text));
+  assert.ok(chipWith('awaiting confirmation'), 'unread: the pending-confirmation chip shows');
+  const composer = h('textarea', {class: 'annotation-reply-box'});
+  composer.value = 'keep typing';
+  card.append(composer);
+  openThread(card, ann);
+  await settle();
+  assert.deepEqual(readWrites(writes), [['annotations/ANN-ASK/read', {replySeq: 9}, 'POST']]);
+  assert.equal(reloads(), 0, 'auto read settles locally');
+  assert.equal(chipWith('awaiting confirmation').hidden, true, 'the pending chip is gone once read to the latest reply');
+  assert.equal(signalsRow().childNodes.find((c) => String(c.textContent || '').includes('1 unread')).hidden, true);
+  assert.equal(card.byClass('annotation-activity-mark-read')[0].hidden, true);
+  assert.equal(ann.unreadCount, 0);
+  assert.equal(ann.readSeq, 9);
+  assert.equal(composer.parent, card);
+  assert.equal(composer.value, 'keep typing', 'session input survives the local update');
+  assert.equal(fold.open, true, 'scroll/fold state is untouched (no body swap)');
+  console.log('answered ask clears awaiting-confirmation locally passed');
+}
+// ---- ...and a refresh (already-read payload) never brings it back ----------
+{
+  const ann = {
+    id: 'ANN-ASK2', ask: true, intent: 'question', status: 'answered',
+    unreadCount: 0, lastAgentReplyId: 9, readSeq: 9, outcomes: [{kind: 'answered', note: 'Because.', target: {}}],
+  };
+  const staleBucket = {review: [{id: 'ANN-ASK2', docId: 'DOC-1'}]};
+  const {node, card, reloads} = mountCard(ann, {data: {annotationActivity: staleBucket}});
+  assert.ok(node, 'the delivery outcome still renders');
+  assert.ok(!/awaiting confirmation/.test(node.textContent), 'no pending chip even from a stale bucket');
+  assert.equal(card.byClass('annotation-activity-mark-read').length, 0);
+  assert.equal(reloads(), 0);
+  console.log('read ask stays read on refresh passed');
+}
+// ---- non-ask deliveries and explicit needs_review keep their chip ----------
+{
+  const revision = {
+    id: 'ANN-REV', ask: false, intent: 'revision', status: 'answered',
+    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0,
+    outcomes: [{kind: 'revised', note: 'Rewrote.', target: {docId: 'DOC-1', versionSeq: 5}}],
+  };
+  const rev = mountCard(revision, {open: true});
+  openThread(rev.card, revision);
+  await settle();
+  assert.equal(rev.reloads(), 0);
+  const revChip = rev.card.byClass('annotation-activity-signals')[0].childNodes.find((c) => String(c.textContent || '').includes('awaiting confirmation'));
+  assert.equal(revChip.hidden, false, 'a revision still awaits confirmation after it is read');
+  const blocked = {
+    id: 'ANN-BLOCKED', ask: true, intent: 'question', status: 'open',
+    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0,
+    outcomes: [{kind: 'needs_review', note: 'cannot run', target: {}}],
+  };
+  const blk = mountCard(blocked, {open: true, data: {annotationActivity: {review: [{id: 'ANN-BLOCKED', docId: 'DOC-1'}]}}});
+  openThread(blk.card, blocked);
+  await settle();
+  assert.equal(blk.reloads(), 0);
+  const blkChip = blk.card.byClass('annotation-activity-signals')[0].childNodes.find((c) => String(c.textContent || '').includes('Awaiting confirmation'));
+  assert.ok(blkChip && blkChip.hidden === false, 'an explicit needs_review still shows after the read');
+  console.log('revision and needs_review chips survive a read passed');
+}
+// ---- a concurrent new reply is not swallowed by the read response ----------
+{
+  let posts = 0;
+  const ann = {
+    id: 'ANN-CONC', ask: true, intent: 'question', status: 'answered',
+    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0, outcomes: [{kind: 'answered', note: 'First.', target: {}}],
+  };
+  const writes = [];
+  let reloads = 0;
+  const card = h('section', {class: 'annotation-card', 'data-ann-id': 'ANN-CONC'},
+    h('details', {class: 'annotation-thread'}));
+  dom.body.append(card);
+  mountAnnotationActivity({
+    ann, card, data: {doc_id: 'DOC-1', versionSeq: 3, project_id: 'mockid'}, adapter: {},
+    write: async (...args) => {
+      writes.push(args);
+      posts += 1;
+      return posts === 1
+        ? {data: {replySeq: 9, readSeq: 9, unreadCount: 1, lastAgentReplyId: 10}}
+        : {data: {replySeq: 10, readSeq: 10, unreadCount: 0, lastAgentReplyId: 10}};
+    },
+    reload: async () => { reloads += 1; }, onToast: () => {},
+  });
+  const btn = card.byClass('annotation-activity-mark-read')[0];
+  btn.dispatch('click');
+  await settle();
+  assert.equal(reloads, 0);
+  assert.equal(ann.unreadCount, 1, 'the newer reply stays unread locally');
+  assert.equal(ann.lastAgentReplyId, 10);
+  assert.equal(btn.hidden, false, 'the mark-read button stays for the newer reply');
+  assert.equal(btn.getAttribute('disabled'), null);
+  const signalsRow = card.byClass('annotation-activity-signals')[0];
+  const unreadChip = signalsRow.childNodes.find((c) => String(c.textContent || '').includes('1 unread'));
+  assert.ok(unreadChip && unreadChip.hidden === false, 'the unread hint remains visible');
+  // The newer reply was never shown expanded, so re-announcing the thread
+  // must not auto-mark it; only the explicit click may.
+  openThread(card, ann);
+  await settle();
+  card.byClass('annotation-thread')[0].open = true;
+  openThread(card, ann);
+  await settle();
+  assert.equal(readWrites(writes).length, 1, 'no auto read of the unseen concurrent reply');
+  btn.dispatch('click');
+  await settle();
+  assert.deepEqual(readWrites(writes).at(-1), ['annotations/ANN-CONC/read', {replySeq: 10}, 'POST']);
+  assert.equal(ann.unreadCount, 0);
+  assert.equal(btn.hidden, true);
+  console.log('concurrent reply preserved, explicit read only passed');
 }
 
 // ---- nothing unread: no button, no post; a quiet card mounts nothing -------

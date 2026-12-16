@@ -254,6 +254,11 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/methodology/glossary/{{ident}}/agree"),
         ("POST", f"{prefix}/methodology/glossary/{{ident}}/retire"),
         ("POST", f"{prefix}/methodology/batch-actions"),
+        ("POST", f"{prefix}/methodology/blueprint/approve"),
+        ("POST", f"{prefix}/methodology/blueprint/reject"),
+        ("POST", f"{prefix}/methodology/blueprint/proposal"),
+        ("POST", f"{prefix}/methodology/blueprint/steps/{{step_key}}/comments"),
+        ("POST", f"{prefix}/methodology/blueprint/records/{{record_id}}/comments"),
     }
     for method in ("put", "patch", "delete"):
         for path in ("/decisions/2", "/todos", f"/ev/{quote(EV_STEM)}/labels"):

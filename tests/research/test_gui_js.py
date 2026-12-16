@@ -158,6 +158,19 @@ def test_doc_page_shared_layer():
     assert done.stdout.strip().endswith("ok")
 
 
+def test_scroll_restore():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "scroll_restore.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert done.stdout.strip().endswith("ok")
+
+
 def test_doc_supplements():
     done = subprocess.run(
         ["node", "--import", "./register.mjs", "doc_supplements.mjs"],
@@ -221,3 +234,16 @@ def test_i18n_runtime_and_catalogs():
     assert done.returncode == 0, done.stdout + done.stderr
     report = json.loads(done.stdout)
     assert report["ok"] is True
+
+
+def test_methodology_blueprint_page():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "methodology_blueprint.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert done.stdout.strip().endswith("ok")

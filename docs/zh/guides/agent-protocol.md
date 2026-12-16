@@ -78,8 +78,8 @@ expnote methodology ruling approve RUL-0001 --text-id 4 \
 - `--choice` / `--choice-file` 是你确实展示过的对话框，JSON 形式：
   `{"question": …, "description": …, "shown": [{"label": …, "description": …,
   "act": …}, …], "selected": …}`。`act` 视操作而定，是 `approve`、`reject`、
-  `answer`、`agree`、`retire`、`drop`、`reopen`、`close`、`request`、`adopt`
-  或 `set`。
+  `approve_blueprint`、`reject_blueprint`、`answer`、`agree`、`retire`、
+  `drop`、`reopen`、`close`、`request`、`adopt` 或 `set`。
 - 三个都没给，报 `USER_WORDS_REQUIRED`，退出 **7**。
 - `selected` 必须是 `shown` 里展示过的选项，且代表这个操作：否则
   `CHOICE_MISMATCH`（7）。操作针对的记录必须在对话框里被点名——用 id 或用它的

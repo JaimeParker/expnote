@@ -193,6 +193,10 @@ def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
         for key in routes
     )
     assert f"{base}/discussions/docs/DOC-0001?version=1" in routes
+    blueprint = routes[f"{base}/methodology/blueprint"]["body"]
+    data = blueprint.get("data", blueprint)
+    assert data.get("exists") is False
+    assert "allRecords" in data
     # No bogus bare-local records/record URLs from scoped addresses.
     assert not [
         key

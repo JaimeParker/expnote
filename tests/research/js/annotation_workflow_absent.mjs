@@ -62,10 +62,14 @@ assert.equal(cards[0].byClass('annotation-more')[0].getAttribute('aria-label').l
 assert.equal(cards[0].byClass('annotation-reply-open').length, 1, 'the reply bubble renders');
 // The folded row still shows the unread mark (the panel's own count).
 assert.equal(thread.getAttribute('data-unread'), '1');
-// The draft card still offers its controls, send-now included.
+// The draft card still offers its controls, send-now included: locate/
+// edit/send-now/delete stay quick head tools, More carries routing only.
 assert.ok(cards[1].byTag('button').some(b => b.textContent.length > 0), 'toggle labels still render');
 assert.equal(cards[1].byClass('annotation-send-now').length, 1, 'send-now icon renders without the activity module');
-assert.equal(cards[1].byClass('annotation-card-tools')[0].children.length, 3, 'locate/edit/delete tools render');
+assert.deepEqual(cards[1].byClass('annotation-card-tools')[0].children.map(b => b.getAttribute('aria-label')), ['Locate', 'Edit', 'Turn into a question and send', 'Delete', 'More'], 'draft head tools render without the activity module');
+assert.equal(cards[1].byClass('annotation-card-more')[0].byClass('annotation-delete').length, 0, 'delete draft is a head tool, not inside More, without the activity module');
+assert.equal(cards[1].byClass('annotation-card-tools')[0].byClass('annotation-delete').length, 1, 'delete draft in the head tools without the activity module');
+assert.equal(cards[1].byClass('annotation-card-more')[0].byClass('annotation-category-toggle').length, 1, 'type toggle grouped inside More without the activity module');
 assert.equal(root.textContent, 'body text', 'the document body is untouched');
 // No light panel was mounted, and nothing escaped as an unhandled rejection.
 assert.equal(panel.byClass('annotation-activity').length, 0);

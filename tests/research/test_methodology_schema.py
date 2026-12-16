@@ -1920,8 +1920,10 @@ def test_v14_to_v15_backfill_backup_triggers_and_sequence(tmp_path, monkeypatch)
             reserved = store.reserve_annotation("doc", "DOC-0001")
         assert reserved["number"] > seq_before
         assert reserved["local_no"] == 4
-        # Every v14 trigger name survives; only the three intended bodies
-        # changed, plus the new v15 consistency guards.
+        # Every v14 trigger name survives; only the intended bodies
+        # changed (the v15 scope/basis work, v16-v18's category/ask/intent
+        # joins, and the v20 Ask-recall exception), plus the new v15
+        # consistency guards.
         after_triggers = _ann_triggers(store.conn)
         assert set(before_triggers) <= set(after_triggers)
         changed = {
@@ -1931,6 +1933,8 @@ def test_v14_to_v15_backfill_backup_triggers_and_sequence(tmp_path, monkeypatch)
         }
         assert changed == {
             "annotations_published_immutable",
+            "annotations_no_unpublish",
+            "annotations_status_flow",
             "annotations_agent_settle_requires_basis",
             "annotations_insert_agent_settle_requires_basis",
         }
@@ -2542,22 +2546,24 @@ def test_the_v19_step_adds_doc_supplements_only():
 def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == "19"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute("DROP TABLE doc_supplements")
         conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "19"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
         assert "doc_supplements" in tables(store.conn)
         assert (
             store.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
             == 0
         )
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * 3
     assert "schema 18" in notices[0]["message"]
+    assert "schema 19" in notices[1]["message"]
+    assert "schema 20" in notices[2]["message"]
     backup = path.with_name("annotations.sqlite.v18.bak")
     assert st._backup_version(backup) == 18
     with closing(sqlite3.connect(backup)) as conn:
@@ -2565,3 +2571,182 @@ def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
     with AnnotationStore.open("mockid") as store:
         assert not store.migrated
     assert not st.drain_migration_notices()
+
+
+BLUEPRINT_TABLES_DROP_ORDER = (
+    "blueprint_comments",
+    "blueprint_record_titles",
+    "blueprint_record_groups",
+    "blueprint_step_records",
+    "blueprint_step_phases",
+    "blueprint_steps",
+    "blueprint_step_hints",
+    "blueprint_parts",
+    "blueprint_phases",
+    "blueprint_versions",
+)
+
+
+def test_the_v20_step_adds_blueprint_tables_only():
+    with AnnotationStore.memory() as mem:
+        for table in BLUEPRINT_TABLES_DROP_ORDER:
+            mem.conn.execute(f"DROP TABLE {table}")
+        mem.meta_set("schema_version", "20")
+        assert st._migrate_v20_to_v21(mem, record_event=False) is True
+        assert mem.meta_get("schema_version") == "21"
+        present = tables(mem.conn)
+        for table in BLUEPRINT_TABLES_DROP_ORDER:
+            assert table in present
+            assert (
+                mem.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+            )
+        assert st._migrate_v20_to_v21(mem, record_event=False) is False
+        assert mem.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_blueprint_immutability_triggers():
+    with AnnotationStore.memory() as mem:
+        mem.conn.execute(
+            "INSERT INTO blueprint_versions(seq, status, author, created_at) "
+            "VALUES(1, 'proposed', 'agent:test', ?)",
+            (AT,),
+        )
+        vid = mem.conn.execute(
+            "SELECT version_id FROM blueprint_versions"
+        ).fetchone()[0]
+        mem.conn.execute(
+            "INSERT INTO blueprint_phases VALUES(?, 'prepare', 1, 'Preparation')",
+            (vid,),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "UPDATE blueprint_phases SET title='Other' WHERE version_id=?", (vid,)
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "DELETE FROM blueprint_phases WHERE version_id=?", (vid,)
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "UPDATE blueprint_versions SET author='agent:other' "
+                "WHERE version_id=?",
+                (vid,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "UPDATE blueprint_versions SET status='proposed' "
+                "WHERE version_id=?",
+                (vid,),
+            )
+        mem.conn.execute(
+            "UPDATE blueprint_versions SET status='approved', "
+            "approved_version=1, approved_at=?, approved_words_id=? WHERE version_id=?",
+            (AT, add_words(mem.conn), vid),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "UPDATE blueprint_versions SET status='rejected' "
+                "WHERE version_id=?",
+                (vid,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "DELETE FROM blueprint_versions WHERE version_id=?", (vid,)
+            )
+        mem.conn.execute(
+            "INSERT INTO blueprint_versions(seq, status, author, created_at) "
+            "VALUES(2, 'proposed', 'agent:test', ?)",
+            (AT,),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "INSERT INTO blueprint_versions(seq, status, author, created_at) "
+                "VALUES(3, 'proposed', 'agent:test', ?)",
+                (AT,),
+            )
+
+
+def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
+    path = store_path("mockid")
+    with AnnotationStore.open("mockid") as store:
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        for table in BLUEPRINT_TABLES_DROP_ORDER:
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("UPDATE meta SET value='20' WHERE key='schema_version'")
+    st.drain_migration_notices()
+    with AnnotationStore.open("mockid") as store:
+        assert store.migrated
+        assert store.meta_get("schema_version") == "21"
+        present = tables(store.conn)
+        for table in BLUEPRINT_TABLES_DROP_ORDER:
+            assert table in present
+    notices = st.drain_migration_notices()
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert "schema 20" in notices[0]["message"]
+    backup = path.with_name("annotations.sqlite.v20.bak")
+    assert st._backup_version(backup) == 20
+    with closing(sqlite3.connect(backup)) as conn:
+        assert "blueprint_versions" not in tables(conn)
+    with AnnotationStore.open("mockid") as store:
+        assert not store.migrated
+    assert not st.drain_migration_notices()
+
+
+def test_blueprint_sealed_inserts_refuse_snapshot_rows_after_proposed():
+    with AnnotationStore.memory() as mem:
+        mem.conn.execute(
+            "INSERT INTO blueprint_versions(seq, status, author, created_at) "
+            "VALUES(1, 'proposed', 'agent:test', ?)",
+            (AT,),
+        )
+        vid = mem.conn.execute(
+            "SELECT version_id FROM blueprint_versions"
+        ).fetchone()[0]
+        mem.conn.execute(
+            "INSERT INTO blueprint_phases VALUES(?, 'prepare', 1, 'Preparation')",
+            (vid,),
+        )
+        mem.conn.execute(
+            "INSERT INTO blueprint_parts VALUES(?, 'data', 1, 'Data')",
+            (vid,),
+        )
+        mem.conn.execute(
+            "UPDATE blueprint_versions SET status='approved', approved_version=1, "
+            "approved_at=?, approved_words_id=? WHERE version_id=?",
+            (AT, add_words(mem.conn), vid),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            mem.conn.execute(
+                "INSERT INTO blueprint_steps(version_id, step_key, phase_key, "
+                "position, part_key, title, summary, scope) "
+                "VALUES(?, 's1', 'prepare', 1, 'data', 'Invented step', "
+                "'Invented summary.', 'now')",
+                (vid,),
+            )
+
+
+@pytest.mark.parametrize("decision", ["approved", "rejected"])
+def test_blueprint_decision_requires_matching_user_words(decision):
+    with AnnotationStore.memory() as store:
+        conn = store.conn
+        other = "rejected" if decision == "approved" else "approved"
+        words = add_words(conn)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO blueprint_versions(seq,status,author,created_at)"
+                " VALUES(1, ?, 'agent:test', ?)", (decision, AT)
+            )
+        conn.execute(
+            "INSERT INTO blueprint_versions(seq,status,author,created_at)"
+            " VALUES(1, 'proposed', 'agent:test', ?)", (AT,)
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                f"UPDATE blueprint_versions SET status=?, {other}_words_id=?",
+                (decision, words),
+            )
+        conn.execute(
+            f"UPDATE blueprint_versions SET status=?, {decision}_words_id=?",
+            (decision, words),
+        )

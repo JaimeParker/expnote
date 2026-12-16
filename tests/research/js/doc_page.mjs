@@ -117,7 +117,7 @@ dom.setToken('tok123');
   assert.deepEqual(cards.map(c => c.byTag('h3')[0].textContent), ['ANN-1', 'DOC-0033/ANN-1']);
   assert.equal(cards[0].scrolledIntoView, true, '?ann= by canonical address scrolled to internal-id card');
   assert.equal(page.node.byClass('batch-list').length, 0, 'no batch UI (batches=false)');
-  for (const card of cards) assert.ok(!card.byTag('button').some(b => /转为 Decision|Turn into a Decision/.test(b.textContent)), 'decide hidden (decide=false)');
+  for (const card of cards) assert.ok(!card.byTag('button').some(b => /记录 Decision|Record decision/.test(b.textContent)), 'decide hidden (decide=false)');
   // makeWrite: token header, documents base, invalidate, no dry-run skip.
   const write = page.makeWrite();
   await write('annotations', {body: 'x', anchor: {}, expectedSha256: 'sha-current', kind: 'comment'});

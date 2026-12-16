@@ -64,8 +64,25 @@ const click = (el) => el.dispatch('click');
 
   const {node, card} = mount();
   assert.ok(node, 'mounts on a published open card');
-  assert.equal(button(node, 'annotation-links-create-decision').textContent, 'New pending decision');
+  assert.equal(button(node, 'annotation-links-create-decision').textContent, 'New pending DSN');
   assert.equal(button(node, 'annotation-links-request-research').textContent, 'Request research');
+  // Grouped, not piled: pending DSN / Plan / hand-to-agent each get a
+  // labelled group with a one-line explanation; the buttons keep their
+  // classes but live in separate groups.
+  {
+    const groups = node.byClass('annotation-links-group');
+    assert.deepEqual(groups.map(g => g.getAttribute('data-group')), ['pending-decision', 'plan', 'agent'], 'link actions grouped DSN/Plan/agent');
+    const [pending, plan, agent] = groups;
+    assert.ok(pending.byClass('annotation-links-create-decision').length === 1 && pending.byClass('annotation-links-link-decision').length === 1, 'pending DSN group carries create + link');
+    assert.ok(plan.byClass('annotation-links-create-plan').length === 1 && plan.byClass('annotation-links-link-plan').length === 1, 'Plan group carries create + link');
+    assert.ok(agent.byClass('annotation-links-request-revision').length === 1 && agent.byClass('annotation-links-request-research').length === 1, 'agent group carries revision + research');
+    assert.ok(!pending.byClass('annotation-links-request-revision').length, 'agent actions are not piled into the DSN group');
+    for (const g of groups) {
+      assert.ok(g.byClass('annotation-links-group-title')[0]?.textContent.length > 0, 'each group is labelled');
+      assert.ok(g.byClass('annotation-links-group-hint')[0]?.textContent.length > 0, 'each group explains itself');
+    }
+    assert.match(pending.textContent, /undecided|later/i, 'pending group says it is not a conclusion');
+  }
   // Mounting twice on the same card is a no-op.
   assert.equal(mountAnnotationLinks({ann: ann(), card, data: {}, adapter, write: async () => {}}), node);
   setLang('mixed');

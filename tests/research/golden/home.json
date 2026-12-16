@@ -66,6 +66,7 @@
  "methodology": {
   "count": 0,
   "queue": {
+   "blueprintProposals": 0,
    "count": 0,
    "openDecisions": 0,
    "reviewDecisions": 0,

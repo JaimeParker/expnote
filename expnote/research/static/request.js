@@ -139,7 +139,9 @@ export function isNavCacheable(url, method) {
   }
   if (head === "methodology") {
     if (rest.length === 1) return true;
-    if (rest.length === 2 && rest[1] === "map") return true;
+    if (rest.length === 2 && (rest[1] === "map" || rest[1] === "blueprint")) return true;
+    if (rest.length === 3 && rest[1] === "blueprint" && rest[2] === "diff") return true;
+    if (rest.length === 4 && rest[1] === "blueprint" && rest[2] === "versions" && /^\d+$/.test(rest[3])) return true;
     return rest.length === 3 && (rest[1] === "records" || rest[1] === "trace");
   }
   return false;

@@ -170,8 +170,10 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   const {panel, writes} = mount([plain, noted, other], {activeDraftBatch: {batch_id: 'BAT-1', version: 9}});
   const plainCard = cardOf(panel, 'ANN-1');
   const sendOf = card => card.byClass('annotation-send-now')[0];
-  // Compact head: Locate/Edit/Delete icon tools last; ANN/author/draft
-  // stay, the ordinary comment kind and the duplicate intent chip go.
+  // Compact head: Locate/Edit/Send-now/Delete stay quick in the head
+  // and More carries the rest; ANN/author/draft stay, the ordinary
+  // comment kind and the duplicate intent chip go. Delete draft is a
+  // plain head tool (before More), not buried inside More any more.
   {
     const head = plainCard.byClass('annotation-card-head')[0];
     const tools = plainCard.byClass('annotation-card-tools')[0];
@@ -179,15 +181,31 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
     assert.deepEqual(tools.children.map(b => b.getAttribute('class')), [
       'btn small ghost annotation-icon-button annotation-locate',
       'btn small ghost annotation-icon-button annotation-edit',
+      'btn small ghost annotation-icon-button annotation-send-now',
       'btn small ghost annotation-icon-button annotation-delete',
+      'btn small ghost annotation-icon-button annotation-more',
     ]);
     assert.deepEqual(tools.children.map(b => [b.getAttribute('title'), b.getAttribute('aria-label')]), [
-      ['Locate', 'Locate'], ['Edit', 'Edit'], ['Delete', 'Delete'],
+      ['Locate', 'Locate'], ['Edit', 'Edit'], ['Turn into a question and send', 'Turn into a question and send'], ['Delete', 'Delete'], ['More', 'More'],
     ]);
-    assert.ok(tools.children.every(b => !['Locate', 'Edit', 'Delete'].includes(b.textContent)), 'no visible label text on tool buttons');
+    assert.equal(tools.children.at(-1).getAttribute('aria-expanded'), 'false', 'draft More starts collapsed');
+    assert.ok(tools.children.every(b => !['Locate', 'Edit', 'More'].includes(b.textContent)), 'no visible label text on tool buttons');
     assert.ok(tools.children.every(b => b.byClass('icon').length === 1), 'tool buttons carry ui icons');
     assert.ok(head.textContent.includes('ANN-1') && head.textContent.includes('draft'), 'ANN and draft stay in head');
     assert.ok(!plainCard.byClass('chip').some(c => c.textContent === 'comment'), 'no ordinary comment chip on an editable draft');
+    assert.ok(head.byClass('chip').some(c => c.textContent === 'Feedback'), 'draft intent stays visible with More closed');
+    const morePanel = plainCard.byClass('annotation-card-more')[0];
+    assert.ok(morePanel && morePanel.hidden, 'draft More panel starts hidden');
+    const del = plainCard.byClass('annotation-delete')[0];
+    assert.ok(del && tools.children.includes(del), 'delete draft is a plain head tool');
+    assert.equal(morePanel.byClass('annotation-delete').length, 0, 'delete draft is not inside More');
+    assert.ok(!morePanel.byClass('annotation-draft-delete-group')[0], 'no draft delete group inside More');
+    const routing = plainCard.byClass('annotation-draft-routing')[0];
+    assert.ok(routing && morePanel.byClass('annotation-draft-routing').includes(routing), 'type/intent routing is grouped inside More');
+    assert.equal(plainCard.byClass('annotation-more')[0].getAttribute('aria-controls'), morePanel.getAttribute('id'), 'More controls its panel');
+    plainCard.byClass('annotation-more')[0].dispatch('click');
+    assert.equal(morePanel.hidden, false, 'draft More opens');
+    assert.equal(plainCard.byClass('annotation-more')[0].getAttribute('aria-expanded'), 'true');
   }
   const intentSel = plainCard.byClass('annotation-intent-select')[0];
   assert.ok(intentSel, 'a draft card offers the intent');
@@ -198,7 +216,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   await settle();
   assert.deepEqual(writes, [['annotations/ANN-1', {expectedVersion: 3, intent: 'question'}, 'PATCH']]);
   assert.equal(intentSel.getAttribute('data-intent'), 'question');
-  assert.ok(!plainCard.byClass('chip').some(c => c.textContent === 'Question'), 'no duplicate intent chip on a draft');
+  assert.equal(plainCard.byClass('chip').filter(c => c.textContent === 'Question').length, 1, 'the visible draft type follows the selector');
   // The segmented toggle keeps the intent in step: to a note hides the
   // intent and send-now at once and clears it; back to read the intent
   // defaults to plain feedback again.
@@ -217,7 +235,8 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(sendOf(plainCard).getAttribute('aria-label'), 'Turn into a question and send');
   assert.equal(sendOf(plainCard).getAttribute('title'), 'Turn into a question and send');
   assert.ok(!sendOf(plainCard).textContent.includes('Turn into a question and send'), 'no visible label text on the send icon');
-  assert.equal(plainCard.byClass('annotation-card-actions')[0].children.at(-1), sendOf(plainCard), 'send icon last in draft actions');
+  assert.ok(plainCard.byClass('annotation-card-tools')[0].children.includes(sendOf(plainCard)), 'send icon stays a quick head tool');
+  assert.ok(!plainCard.byClass('annotation-card-more')[0].children.includes(sendOf(plainCard)), 'send icon is not buried in More');
   toggleBtns[1].dispatch('click');
   assert.equal(intentSel.hidden, true, 'note hides the intent at once');
   assert.equal(sendOf(plainCard).hidden, true, 'note hides send-now at once');
@@ -255,6 +274,20 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   sendOf(plainCard).dispatch('click');
   await settle();
   assert.equal(writes.length, 1, 'a converted draft cannot send again before remount');
+  // A card that starts as a Note has no send button (and More is already
+  // appended after Delete); switching it back to an Annotation creates
+  // send-now -- it must land before Delete and before More, not at the
+  // end. (After the send-now assertions above: this PATCH also bumps
+  // the shared batch version.)
+  {
+    const noteCard = cardOf(panel, 'ANN-3');
+    const noteTools = noteCard.byClass('annotation-card-tools')[0];
+    assert.deepEqual(noteTools.children.map(b => b.getAttribute('aria-label')), ['Locate', 'Edit', 'Delete', 'More'], 'note draft head tools carry Delete without send-now');
+    noteCard.byClass('annotation-category-toggle')[0].byTag('button')[0].dispatch('click');
+    assert.ok(sendOf(noteCard), 'send-now appears when a note becomes an annotation');
+    assert.deepEqual(noteTools.children.map(b => b.getAttribute('aria-label')), ['Locate', 'Edit', 'Turn into a question and send', 'Delete', 'More'], 'late send-now is inserted before Delete and More');
+    await settle();
+  }
   setLang('mixed');
   console.log('draft intent select, category/intent coupling and send-now passed');
 }
@@ -523,12 +556,28 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.ok(more && more.hidden, 'more panel starts hidden');
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(more.byClass('annotation-status-select').length, 1, 'status editing kept inside More');
-  assert.ok(more.byTag('button').some(b => b.textContent === 'Turn into a Decision'), 'decide kept inside More');
+  assert.ok(more.byTag('button').some(b => b.textContent === 'Record decision'), 'decide kept inside More');
   moreBtn.dispatch('click');
   assert.equal(more.hidden, false, 'More opens');
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'true');
   moreBtn.dispatch('click');
   assert.equal(more.hidden, true, 'More closes again');
+  // Grouped, not piled: status gets its own labelled group and Decide
+  // (record a conclusion) sits apart from the pending-DSN/Plan/agent
+  // link groups annotation-links.js mounts into the slot; the slot
+  // itself stays a direct More child for that module.
+  {
+    const stateGroup = more.byClass('annotation-more-group').find(g => g.getAttribute('data-group') === 'state');
+    assert.ok(stateGroup, 'state group present in More');
+    assert.equal(stateGroup.byClass('annotation-status-select').length, 1, 'status select inside the state group');
+    assert.ok(stateGroup.textContent.includes('Thread status'), 'state group is labelled');
+    const conclusionGroup = more.byClass('annotation-more-group').find(g => g.getAttribute('data-group') === 'conclusion');
+    assert.ok(conclusionGroup, 'conclusion group present in More');
+    assert.ok(conclusionGroup.byTag('button').some(b => b.textContent === 'Record decision'), 'decide inside the conclusion group');
+    assert.ok(!stateGroup.byTag('button').some(b => b.textContent === 'Record decision'), 'decide is not piled into the state group');
+    assert.match(conclusionGroup.textContent, /conclusion/i, 'conclusion group explains decide vs a pending DSN');
+    assert.ok(more.byClass('annotation-more-links').length === 1, 'link slot kept inside More for annotation-links.js');
+  }
   // With replies: the body is outside the fold and the summary says only
   // the reply count and the unread count.
   const z2Card = cardOf(first.panel, 'ANN-Z2');
@@ -931,4 +980,104 @@ for (const intent of ['revision','research']) {
   const ann = draft({intent});
   const {panel} = mount([ann], {activeDraftBatch: {batch_id:'BAT-1',version:1}});
   assert.equal(cardOf(panel,ann.id).byClass('annotation-send-now').length, 0);
+}
+
+// ---- More entry for a published Note: locate + More in the head, the
+// existing "quote in new draft" op grouped inside More, no reply bubble;
+// an archived card and a readonly page offer no such writes -------------
+{
+  setLang('en');
+  const note = published({id: 'ANN-N9', category: 'note', status: 'settled', body: 'a kept thought', replies: []});
+  const {panel} = mount([note]);
+  const card = cardOf(panel, 'ANN-N9');
+  const tools = card.byClass('annotation-card-tools')[0];
+  assert.ok(tools, 'note head carries tools');
+  assert.deepEqual(tools.children.map(b => b.getAttribute('class')), [
+    'btn small ghost annotation-icon-button annotation-locate',
+    'btn small ghost annotation-icon-button annotation-more',
+  ], 'note head: locate + More, no reply bubble');
+  assert.equal(card.byClass('annotation-reply-open').length, 0, 'a record-only note has no reply bubble');
+  const morePanel = card.byClass('annotation-card-more')[0];
+  assert.ok(morePanel && morePanel.hidden, 'note More panel starts hidden');
+  const quoteBtn = buttonOf(card, 'Quote in new draft');
+  assert.ok(quoteBtn, 'quote-in-new-draft still offered');
+  assert.ok(morePanel.byClass('annotation-note-quote-group')[0], 'quote op grouped inside More');
+  assert.ok(morePanel.byClass('annotation-note-quote-group')[0].byTag('button').includes(quoteBtn), 'quote op inside its group');
+  card.byClass('annotation-more')[0].dispatch('click');
+  assert.equal(morePanel.hidden, false, 'note More opens');
+  // Archived stays read-only history: no More entry, no write controls.
+  const archived = published({id: 'ANN-AR9', archived: true, body: 'old', replies: []});
+  const second = mount([archived]);
+  const arCard = cardOf(second.panel, 'ANN-AR9');
+  assert.equal(arCard.byClass('annotation-more').length, 0, 'archived card has no More entry');
+  assert.equal(arCard.byClass('annotation-status-select').length, 0, 'archived card has no status editing');
+  assert.equal(arCard.byClass('annotation-recall').length, 0, 'archived card has no recall');
+  setLang('mixed');
+  console.log('note More entry and archived read-only passed');
+}
+
+// ---- recall an unanswered ask to a draft: only when canRecall, behind
+// an explicit confirm, single-flight, error kept for retry, reload -------
+{
+  setLang('en');
+  const root = el('article', el('p', new Text_('body text')));
+  const host = new Element_('div');
+  dom.body.append(host, root);
+  const writes = [];
+  const toasts = [];
+  let reloads = 0;
+  let failRecall = true;
+  const ask = published({
+    id: 'ANN-RC1', ask: true, status: 'open', intent: 'question', canRecall: true,
+    version: 4, version_sha256: 'sha-ann', body: 'unanswered question', replies: [],
+  });
+  const panel = annotate(root, {
+    doc_id: 'DOC-1', sha256: 'sha', project_id: 'p', versionSeq: 2,
+    annotations: [ask], activeDraftBatch: null, batchActions: [], batches: [],
+  }, async (...args) => {
+    writes.push(args);
+    if (failRecall) throw new Error('recall refused');
+    return {data: {annotation: {version: 5}}};
+  }, async () => { reloads += 1; }, false, host, m => toasts.push(m));
+  const card = cardOf(panel, 'ANN-RC1');
+  // Ordinary published/Ask head is unchanged: locate, bubble, More.
+  assert.deepEqual(card.byClass('annotation-card-tools')[0].children.map(b => b.getAttribute('aria-label')), ['Locate', 'Reply', 'More'], 'ask head keeps locate/bubble/More');
+  const stateGroup = card.byClass('annotation-more-group').find(g => g.getAttribute('data-group') === 'state');
+  assert.ok(stateGroup, 'state group present');
+  const recallBtn = card.byClass('annotation-recall')[0];
+  assert.ok(recallBtn, 'recall offered when canRecall === true');
+  assert.equal(recallBtn.textContent, 'Recall to an annotation draft');
+  assert.ok(stateGroup.byClass('annotation-recall').includes(recallBtn), 'recall lives in the state group');
+  const confirmWrap = card.byClass('annotation-recall-confirm')[0];
+  assert.ok(confirmWrap && confirmWrap.hidden, 'recall needs an explicit confirm step');
+  recallBtn.dispatch('click');
+  assert.equal(confirmWrap.hidden, false, 'confirm step opens');
+  assert.deepEqual(writes, [], 'opening the confirm writes nothing');
+  const confirmBtn = card.byClass('annotation-recall-confirm-btn')[0];
+  // Failing confirm: error shown in place, no reload, retry still possible.
+  confirmBtn.dispatch('click');
+  confirmBtn.dispatch('click');
+  await settle();
+  assert.equal(writes.length, 1, 'a double confirm writes once');
+  assert.deepEqual(writes[0], ['annotations/ANN-RC1/recall', {expectedVersion: 4, expectedSha256: 'sha-ann'}, 'POST']);
+  assert.equal(reloads, 0, 'a failed recall does not reload');
+  const recallError = card.byClass('annotation-recall-error')[0];
+  assert.ok(recallError && !recallError.hidden && recallError.textContent.includes('recall refused'), 'failure is shown in place');
+  assert.equal(confirmWrap.hidden, false, 'confirm stays open for a retry');
+  // Retry succeeds: one more POST, toast, reload.
+  failRecall = false;
+  confirmBtn.dispatch('click');
+  await settle();
+  assert.equal(writes.length, 2, 'retry writes again');
+  assert.deepEqual(writes[1], writes[0], 'retry sends the same expectedVersion/expectedSha256');
+  assert.equal(reloads, 1, 'a successful recall reloads');
+  assert.ok(toasts.some(m => /Recalled/.test(m)), 'success toast fires: ' + toasts.join(','));
+  // No canRecall (absent or false): no recall control at all.
+  for (const over of [{canRecall: false}, {}]) {
+    const plain = published({id: 'ANN-RC2', ask: true, status: 'open', body: 'q', replies: [], ...over});
+    const {panel: p2} = mount([plain]);
+    assert.equal(cardOf(p2, 'ANN-RC2').byClass('annotation-recall').length, 0, 'no recall without canRecall === true');
+  }
+  setLang('mixed');
+  console.log('recall to draft: confirm gate, single-flight, error/retry, reload passed');
 }

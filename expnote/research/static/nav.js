@@ -21,10 +21,11 @@ export function baseOf(hash) {
   return parts.join("/") + (query ? `?${query}` : "");
 }
 
-export const nav = { baseKey: null, view: null, refresh: null };
+export const nav = { baseKey: null, view: null, refresh: null, onWriteHash: null };
 
 // Rewrite the address bar without rendering again. `push` adds a history entry.
 export function writeHash(hash, { push = false } = {}) {
+  nav.onWriteHash?.(hash);
   nav.baseKey = baseOf(hash);
   const history = window.history;
   if (history && history.pushState && history.replaceState) {

@@ -165,6 +165,7 @@ def test_methodology_queue_command_and_next(world):
     assert queue["openDecisions"] == 1
     assert queue["reviewDecisions"] == 1
     assert queue["rulingTexts"] == 0
+    assert queue["blueprintProposals"] == 0
     assert queue["count"] == len(queue["items"]) == 2
     kinds = {i["id"]: i["queueKind"] for i in queue["items"]}
     assert kinds[open_dsn] == "decision-open"

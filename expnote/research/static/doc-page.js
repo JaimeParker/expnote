@@ -436,6 +436,8 @@ export class DocPage {
     this._readerDrag = null;
     this._readerMediaQuery = null;
     this._readerMediaQueryHandler = null;
+    this._scrollRestoreHandle = null; // armed boot-restore handle for this render
+    this._scrollRestoreDone = false; // consumed after the first mount
   }
   // Synchronous hook run inside the swap, after the fresh tree is attached
   // and column widths applied but BEFORE the scroll anchor is restored:
@@ -465,6 +467,22 @@ export class DocPage {
   proseClass(env) { return this.opts.proseClass || this.constructor.proseClass || ''; } // eslint-disable-line no-unused-vars
   htmlOf(env) { return env?.html ?? env?.data?.html ?? ''; }
   titleOf(env) { return env?.title || env?.doc?.title || ''; }
+  // Content identity for reload scroll restoration (scroll-restore.js):
+  // the doc sha when the payload carries one, else its versionSeq.
+  contentVersionOf(env) {
+    const ann = annotationOf(env);
+    const version = ann?.sha256 || env?.sha256 || (ann?.versionSeq ?? ann?.version_seq ?? env?.versionSeq ?? env?.version_seq ?? null);
+    return version === null || version === undefined || version === '' ? null : String(version);
+  }
+  scrollRestoreVersionOf(env) { return this._scrollRestoreVersion ?? this.contentVersionOf(env); }
+  // Mark the armed reload/history restore consumed: later in-place
+  // reloads (annotation saves, decision edits) must never re-apply the
+  // boot snapshot's scroll or suppress ?ann=/?rec=/?dq= landings again.
+  _consumeScrollRestore() {
+    this._scrollRestoreDone = true;
+    this._scrollRestoreHandle = null;
+    try { if (this.ctx) this.ctx.scrollRestore = null; } catch { /* headless */ }
+  }
   anchorLayoutOf(env) { const a = annotationOf(env); return env?.anchorLayout ?? a.anchorLayout ?? 0; }
   hereHref(env) { return this.opts.hereHref || '#'; } // eslint-disable-line no-unused-vars
   outlineStoreKey() {
@@ -1012,6 +1030,14 @@ export class DocPage {
     const gen = token ?? this.generation;
     const stale = () => this.destroyed || gen !== this.generation;
     const isReload = this._content != null && (this.node?.childNodes?.length || 0) > 0;
+    // Armed reload/history restore (ctx.scrollRestore, set by research.js
+    // only on a true reload of the boot route or a back/forward): the
+    // first load waits for prose math (capped) like an in-place reload
+    // does, then carries the snapshot anchor into _pendingAnchor so the
+    // annotator mount re-applies it. In-place reloads keep their own
+    // anchorNow path untouched.
+    const scrollRestoreSnap = !isReload && !this._scrollRestoreDone ? this.ctx?.scrollRestore?.snapshot : null;
+    this._scrollRestoreVersion = this.contentVersionOf(env);
     // Subclass hook fields staged during the build, committed only at swap.
     const HOOK_KEYS = ['_headings', '_decisionCards', '_recordSlots', '_decisionError', '_flashSlot', '_diffSlot', '_diffError', '_toggleDiff', '_versionWrap', '_recordError', '_evParts', '_evPartsEnv', '_reviewPanel', '_stagedKeyState', '_stagedBundle', '_stagedBundleWarnings'];
     // Staged fields that commit onto a differently-named live field at swap
@@ -1042,13 +1068,15 @@ export class DocPage {
         built = await this._stageRender(env, stale, captureHook);
         if (!built || stale()) return;
         if (isReload && this.node?.isConnected === false) return;
-        if (isReload) {
+        if (isReload || scrollRestoreSnap) {
           await awaitMathWithTimeout(Promise.allSettled(collectMathPromises(built.staging)));
           if (stale()) return;
-          if (this.node?.isConnected === false) return;
-          const cleared = await this._waitForUnsentClear(stale);
-          if (!cleared || stale()) return;
-          if (this.node?.isConnected === false) return;
+          if (isReload) {
+            if (this.node?.isConnected === false) return;
+            const cleared = await this._waitForUnsentClear(stale);
+            if (!cleared || stale()) return;
+            if (this.node?.isConnected === false) return;
+          }
         }
         // Language switched while staging/waiting: the staged tree holds
         // unbound labels in the old language. Discard and re-render the
@@ -1134,7 +1162,10 @@ export class DocPage {
       // The annotator panel mounts after the swap and can change the
       // layout (the stacked narrow reader especially): the anchor is
       // re-applied once right after mount, when the panel is in place.
+      // _pendingAnchor is strictly the in-place-reload anchor: an armed
+      // boot restore goes through ctx.scrollRestore.reapply() at mount.
       this._pendingAnchor = isReload ? anchorNow : null;
+      this._scrollRestoreHandle = scrollRestoreSnap ? (this.ctx?.scrollRestore || null) : null;
       this._pendingDiffOpen = diffOpenNow;
       this._mathReady = content._mathReady || null;
       if (resizeKey) {
@@ -1414,7 +1445,7 @@ export class AnnotatableDocPage extends VersionedDocPage {
   resolveAnnotation(ref, env) { return resolveAnnotationRow(this.annotationRowsOf(env), ref); }
   // Scroll to the card for `ref` (address or legacy internal id); the card's
   // DOM id is the internal id. Returns the element or null.
-  scrollToAnnotation(ref, env) {
+  scrollToAnnotation(ref, env, { scroll = true } = {}) {
     const row = this.resolveAnnotation(ref, env);
     const el = findById(this.node, row?.id ?? ref);
     if (!el) return null;
@@ -1430,7 +1461,9 @@ export class AnnotatableDocPage extends VersionedDocPage {
         else thread.dispatch?.('toggle', {type: 'toggle'});
       } catch { try { thread.dispatch?.('toggle', {type: 'toggle'}); } catch { /* headless */ } }
     }
-    el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    // Armed reload restore owns scroll positioning: still expand the
+    // located thread (param-driven state) but skip the competing jump.
+    if (scroll) el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     if (el.classList) {
       el.classList.remove('annotation-card-flash');
       el.classList.add('annotation-card-flash');
@@ -1479,11 +1512,52 @@ export class AnnotatableDocPage extends VersionedDocPage {
       // panel, so this is a no-op scroll to the same offset.
       const pendingAnchor = this._pendingAnchor;
       this._pendingAnchor = null;
+      // Armed boot restore: the handle captured at render time (null on
+      // in-place reloads, where _pendingAnchor owns the restore). Prefer
+      // the controller-backed reapply() — it honours the navigation token
+      // and user cancellation the legacy anchor path knows nothing of.
+      const srHandle = this._scrollRestoreHandle || (pendingAnchor ? null : this.ctx?.scrollRestore || null);
+      const srSnap = srHandle?.snapshot || null;
       if (pendingAnchor) restoreScrollAnchor(pendingAnchor, content);
+      else if (srHandle && typeof srHandle.reapply === 'function') {
+        try { srHandle.reapply(); } catch { /* restoration is best-effort */ }
+        // Secondary containers (incl. .annotation-panel by saved card)
+        // ride along with the adaptive restore, now that annotate() has
+        // mounted the panel into the layout.
+        try { srHandle.restoreSecondary?.(this.node); } catch { /* best-effort */ }
+      } else if (srSnap) {
+        // Plain-object handle without a controller: legacy anchor path.
+        restoreScrollAnchor({ y: srSnap.y || 0, key: srSnap.anchor?.key || null, top: srSnap.anchor?.top || 0, sectionPath: srSnap.anchor?.sectionPath, sectionRatio: srSnap.anchor?.sectionRatio }, content);
+      }
+      // Reload restore also carried the annotation panel's own scroll:
+      // re-apply it by saved card (data-ann-id) or clamped pixels/ratio.
+      // (Fallback path only; the reapply() branch restored it above.)
+      const savedPanel = !pendingAnchor && srSnap && !(srHandle && typeof srHandle.reapply === 'function') ? srSnap.containers?.annotationPanel : null;
+      if (savedPanel) {
+        const panelEl = (panel?.nodeType === 1 ? panel : panel?.node) || qsaAll(content, '.annotation-panel')[0] || qsaAll(this.node, '.annotation-panel')[0];
+        if (panelEl) {
+          let target = null;
+          const card = savedPanel.annId ? qsaAll(panelEl, '[data-ann-id]').find(c => String(c.getAttribute?.('data-ann-id')) === String(savedPanel.annId)) : null;
+          const cardRect = rectOf(card);
+          const panelRect = rectOf(panelEl);
+          if (cardRect && panelRect) target = (panelEl.scrollTop || 0) + (cardRect.top - panelRect.top) - (savedPanel.offset || 0);
+          else {
+            const maxScroll = Math.max(0, (panelEl.scrollHeight || 0) - (panelEl.clientHeight || 0));
+            target = savedPanel.maxScroll > 0 && maxScroll > 0 && Math.abs(maxScroll - savedPanel.maxScroll) / savedPanel.maxScroll > 0.5
+              ? (savedPanel.ratio || 0) * maxScroll : (savedPanel.scrollTop || 0);
+            target = Math.min(Math.max(target, 0), maxScroll);
+          }
+          try { panelEl.scrollTop = Math.max(0, target); } catch { /* headless */ }
+        }
+      }
       const ann = this.ctx?.params?.get?.('ann');
       if (ann && this._locatedAnnotation !== ann) {
-        if (this.scrollToAnnotation(ann, env)) this._locatedAnnotation = ann;
+        if (this.scrollToAnnotation(ann, env, { scroll: !srSnap })) this._locatedAnnotation = ann;
       }
+      // Consume the boot restore now that the first mount finished:
+      // later in-place reloads never re-apply its panel scroll or
+      // suppress ?ann=/?rec=/?dq= landings (see _consumeScrollRestore).
+      if (srHandle) this._consumeScrollRestore();
     };
     setTimeout(attempt, 0);
   }

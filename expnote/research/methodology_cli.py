@@ -37,8 +37,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated
@@ -53,8 +55,15 @@ from expnote.research import (
     methodology_export,
     methodology_plan_cli,
 )
+from expnote.research import methodology_blueprint as blueprint
 from expnote.research import methodology_store as ms
-from expnote.research.annotation_store import AnnotationStore, migrated_copy
+from expnote.research.annotation_store import (
+    TWO_STORE_BACKUP,
+    TWO_STORE_MARKER,
+    AnnotationStore,
+    migrated_copy,
+    store_path,
+)
 from expnote.research.checks import RULING_SOFT_LIMIT, methodology_warnings
 from expnote.research.commands import JsonOption, ProjectOption
 from expnote.research.discuss_cli import (
@@ -100,6 +109,11 @@ doc_app = typer.Typer(
     "on it."
 )
 discuss_app.add_typer(doc_app, name="doc")
+blueprint_app = typer.Typer(
+    help="The Methodology Blueprint: the whole method as ordered steps "
+    "(show, export-template, propose, diff, approve, reject)."
+)
+discuss_app.add_typer(blueprint_app, name="blueprint")
 
 AgentOption = Annotated[
     str | None,
@@ -156,6 +170,14 @@ ChoiceOption = Annotated[
 ChoiceFileOption = Annotated[
     str | None,
     typer.Option("--choice-file", help="The same dialog JSON, in a UTF-8 file."),
+]
+StepOption = Annotated[
+    str | None,
+    typer.Option(
+        "--step",
+        help="Hint that this record belongs on this Blueprint step; it only "
+        "records a hint and never changes the approved Blueprint.",
+    ),
 ]
 
 ForBatchOption = typer.Option(
@@ -421,24 +443,104 @@ def _last_words_id(store):
     ).fetchone()[0]
 
 
+@contextlib.contextmanager
+def _readonly_preview_store(project_id):
+    """An in-memory, migrated copy of the project store, read without writes.
+
+    Pending two-store recovery artifacts refuse preview instead of letting
+    the normal opener restore or remove files on disk. With no pending
+    artifacts the on-disk database is opened strictly read-only and backed
+    up into memory; no recovery or migration touches the source file."""
+    db_path = store_path(project_id)
+    state_dir = db_path.parent
+    pending = [
+        name
+        for name in (TWO_STORE_MARKER, TWO_STORE_BACKUP)
+        if (state_dir / name).exists()
+    ]
+    if pending:
+        raise ResearchError(
+            "STORE_RECOVERY_PENDING",
+            "the methodology store has an interrupted two-store commit waiting "
+            f"for recovery ({', '.join(pending)})",
+            exit_code=5,
+            remediation="finish the interrupted recovery by opening the project "
+            "store for a write (a methodology --apply command), then preview "
+            "again",
+        )
+    if not db_path.is_file():
+        with AnnotationStore.memory() as store:
+            yield store
+        return
+    wal_path = Path(f"{db_path}-wal")
+    shm_path = Path(f"{db_path}-shm")
+    if wal_path.exists() or shm_path.exists():
+        # Copy the database and live WAL sidecars into a private temporary
+        # directory so reading active WAL frames never touches the source dir.
+        with tempfile.TemporaryDirectory(prefix="expnote-preview-") as tmpdir:
+            snap = Path(tmpdir) / db_path.name
+            shutil.copy2(db_path, snap)
+            if wal_path.exists():
+                shutil.copy2(wal_path, Path(f"{snap}-wal"))
+            if shm_path.exists():
+                shutil.copy2(shm_path, Path(f"{snap}-shm"))
+            source = sqlite3.connect(
+                str(snap), timeout=5, isolation_level=None
+            )
+            try:
+                copy = AnnotationStore(
+                    sqlite3.connect(":memory:", isolation_level=None),
+                    Path(":memory:"),
+                )
+                try:
+                    source.backup(copy.conn)
+                    store = migrated_copy(copy)
+                    store.source_path = db_path
+                    try:
+                        yield store
+                    finally:
+                        if store is not copy:
+                            store.conn.close()
+                finally:
+                    copy.conn.close()
+            finally:
+                source.close()
+        return
+    # Stable checkpointed database: immutable=1 guarantees SQLite never creates
+    # -wal/-shm sidecars in the source directory, even for WAL-mode databases.
+    uri = f"file:{quote(str(db_path))}?mode=ro&immutable=1"
+    source = sqlite3.connect(
+        uri,
+        uri=True,
+        timeout=5,
+        isolation_level=None,
+    )
+    try:
+        copy = AnnotationStore(
+            sqlite3.connect(":memory:", isolation_level=None), Path(":memory:")
+        )
+        try:
+            source.backup(copy.conn)
+            store = migrated_copy(copy)
+            store.source_path = db_path
+            try:
+                yield store
+            finally:
+                if store is not copy:
+                    store.conn.close()
+        finally:
+            copy.conn.close()
+    finally:
+        source.close()
+
+
 def _preview(project, action):
     """Run `action(store, context)` on an in-memory copy, migrated to the
     current schema; nothing is written (exit 4)."""
     context = open_project(project)
-    with AnnotationStore.open_for_preview(context.entry.id) as source:
-        copy = AnnotationStore(
-            sqlite3.connect(":memory:", isolation_level=None), Path(":memory:")
-        )
-        source.conn.backup(copy.conn)
-        store = migrated_copy(copy)
-        store.source_path = source.path
-        try:
-            with store.transaction():
-                data = action(store, context)
-        finally:
-            if store is not copy:
-                store.conn.close()
-            copy.conn.close()
+    with _readonly_preview_store(context.entry.id) as store:
+        with store.transaction():
+            data = action(store, context)
     extra = data.pop("_warnings", [])
     return CommandResult(
         {**data, "applied": False},
@@ -515,6 +617,14 @@ def _read_cmd(name, as_json, project, action, render=None, *, prepare=True):
         f"discuss {name}", as_json,
         lambda: discuss_cli._read(project, action, prepare=prepare), render,
     )
+
+
+def _with_step_hint(store, rec_id, step, actor, data):
+    """Attach a Blueprint step hint to a newly created record's result."""
+    if step is None:
+        return data
+    hint = blueprint.add_step_hint(store, rec_id, step, actor=actor)
+    return {**data, "stepHint": hint}
 
 
 @contextlib.contextmanager
@@ -728,6 +838,23 @@ def _standing(store, d):
     return words["standing"] if words["kind"] == "migrated" else None
 
 
+def _answer_text(store, d):
+    """The user's typed text behind the current choice, else None.
+
+    `reasons` is the agent's note (empty for Web-UI answers); the user's
+    own sentence lives in `user_words` and is surfaced here as
+    `answerText`, next to `chosen`, so a reader sees both at once."""
+    if d["chosen"] is None:
+        return None
+    answer = ms.choice_answer(d)
+    if answer is None or answer["words_id"] is None:
+        return None
+    words = ms.words(store, answer["words_id"])
+    if not words or words.get("kind") == "migrated":
+        return None
+    return words["quote"] or None
+
+
 def decision_view(store, rec_id):
     d = ms.decision(store, rec_id)
     chosen = next((o for o in d["options"] if o["option_id"] == d["chosen"]), None)
@@ -740,6 +867,8 @@ def decision_view(store, rec_id):
         "chosen": None
         if chosen is None
         else {"label": chosen["label"], "text": chosen["text"]},
+        # The user's typed answer text, next to `chosen` (see _answer_text).
+        "answerText": _answer_text(store, d),
         "options": [
             {
                 "label": o["label"],
@@ -749,6 +878,8 @@ def decision_view(store, rec_id):
             }
             for o in d["options"]
         ],
+        # The agent's note; empty ("") for Web-UI answers -- never the
+        # user's words, which are in `answerText` / `words[].quote`.
         "reasons": d["reasons"],
         "methodRef": d["method_ref"],
         "version": d["version"],
@@ -1195,9 +1326,9 @@ def queue(
     project: ProjectOption = None,
     as_json: JsonOption = False,
 ):
-    """The user's methodology queue: Rulings' pending texts, open Decisions
-    and Decisions under review, with counts {count, rulingTexts,
-    openDecisions, reviewDecisions} and the items themselves."""
+    """The user's methodology queue: the waiting Blueprint proposal, pending
+    Ruling texts and open or review Decisions. Counts include blueprintProposals,
+    count, rulingTexts, openDecisions and reviewDecisions."""
 
     def action(store, context):
         from expnote.research import methodology_views as mv
@@ -1211,7 +1342,8 @@ def queue(
             for i in data["items"]
         ]
         lines.append(
-            f"count={data['count']} rulingTexts={data['rulingTexts']} "
+            f"count={data['count']} blueprintProposals={data['blueprintProposals']} "
+            f"rulingTexts={data['rulingTexts']} "
             f"openDecisions={data['openDecisions']} "
             f"reviewDecisions={data['reviewDecisions']}"
         )
@@ -1323,21 +1455,29 @@ def _record_fields(store, kind, rec_id, project):
         return view
     if kind == "decision":
         view = decision_view(store, rec_id)
-        labels = {
-            o["option_id"]: o["label"] for o in ms.decision(store, rec_id)["options"]
-        }
-        view["answers"] = [
-            {
-                "answer": a["answer_id"],
-                "outcome": a["outcome"],
-                "option": labels.get(a["option_id"]),
-                "decidedBy": a["decided_by"],
-                "wordsId": a["words_id"],
-                "reasons": a["reasons"],
-                "at": a["at"],
-            }
-            for a in ms.decision(store, rec_id)["answers"]
-        ]
+        decision = ms.decision(store, rec_id)
+        labels = {o["option_id"]: o["label"] for o in decision["options"]}
+        answers = []
+        for a in decision["answers"]:
+            if a["words_id"] is not None:
+                words = words_view(ms.words(store, a["words_id"]))
+                quote, words_field = words["quote"] or None, words
+            else:
+                quote, words_field = None, None
+            answers.append(
+                {
+                    "answer": a["answer_id"],
+                    "outcome": a["outcome"],
+                    "option": labels.get(a["option_id"]),
+                    "decidedBy": a["decided_by"],
+                    "wordsId": a["words_id"],
+                    "quote": quote,
+                    "words": words_field,
+                    "reasons": a["reasons"],
+                    "at": a["at"],
+                }
+            )
+        view["answers"] = answers
         return view
     if kind == "question":
         return question_view(store, rec_id)
@@ -1592,6 +1732,9 @@ def trace_data(store, context, ident, depth=1):
         "title": view["title"],
         "status": view["status"],
         "chosen": view["chosen"],
+        "answerText": _answer_text(store, d),
+        # The agent's note; empty for Web-UI answers (see `answerText`).
+        "reasons": d["reasons"],
         "decidedBy": view["decidedBy"],
         "words": _words(store, [a["words_id"] for a in d["answers"]]),
         "sources": [source_view(s, project) for s in ms.sources(store, rec_id)],
@@ -2170,6 +2313,7 @@ def decision_new(
     doc: DocOption = None,
     section: SectionOption = None,
     doc_version: DocVersionOption = None,
+    step: StepOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -2204,7 +2348,9 @@ def decision_new(
         attach_document(
             store, context, rec_id, by=by, doc=doc, section=section, version=doc_version
         )
-        return {"decision": decision_view(store, rec_id)}
+        return _with_step_hint(
+            store, rec_id, step, by, {"decision": decision_view(store, rec_id)}
+        )
 
     _write_cmd("decision new", as_json, project, apply, agent, action)
 
@@ -2395,6 +2541,7 @@ def question_new(
     doc: DocOption = None,
     section: SectionOption = None,
     doc_version: DocVersionOption = None,
+    step: StepOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -2407,7 +2554,9 @@ def question_new(
         attach_document(
             store, context, rec_id, by=by, doc=doc, section=section, version=doc_version
         )
-        return {"question": question_view(store, rec_id)}
+        return _with_step_hint(
+            store, rec_id, step, by, {"question": question_view(store, rec_id)}
+        )
 
     _write_cmd("question new", as_json, project, apply, agent, action)
 
@@ -2772,6 +2921,7 @@ def risk_add(
     depends_on: ManyOption = typer.Option(  # noqa: B008
         None, "--depends-on", help="A Decision it hangs on (repeat)."
     ),
+    step: StepOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
@@ -2787,7 +2937,9 @@ def risk_add(
             by=by,
             depends_on=_many(depends_on),
         )
-        return {"risk": risk_view(store, rec_id)}
+        return _with_step_hint(
+            store, rec_id, step, by, {"risk": risk_view(store, rec_id)}
+        )
 
     _write_cmd("risk add", as_json, project, apply, agent, action)
 
@@ -4408,12 +4560,67 @@ def inbox_data(store, since=0, full=False, project=None):
         mv.ask_payload(row, replies, full=full, store=store)
         for row, replies in mv.open_asks(store)
     ]
+    blueprint_comments = blueprint.blueprint_comments_since(store, since)
+    blueprint_comment_words = set()
+    if blueprint._has_table(store, "blueprint_comments"):
+        blueprint_comment_words = {
+            r[0]
+            for r in store.conn.execute(
+                "SELECT DISTINCT words_id FROM blueprint_comments "
+                "WHERE words_id IS NOT NULL"
+            )
+        }
+    # Words that carry an act beyond a Blueprint comment stay in `answers`
+    # too: a combined approval and comment shares one words_id.
+    act_words = set()
+    blueprint_acts = {}
+    if blueprint._has_table(store, "blueprint_versions"):
+        for row in store.conn.execute(
+            "SELECT version_id, approved_version, seq, approved_at, "
+            "approved_words_id, rejected_at, rejected_words_id "
+            "FROM blueprint_versions "
+            "WHERE approved_words_id IS NOT NULL OR rejected_words_id IS NOT NULL"
+        ):
+            for words_id, action, at in (
+                (row["approved_words_id"], "approve_blueprint", row["approved_at"]),
+                (row["rejected_words_id"], "reject_blueprint", row["rejected_at"]),
+            ):
+                if words_id is None:
+                    continue
+                act_words.add(words_id)
+                blueprint_acts.setdefault(words_id, []).append(
+                    {
+                        "id": f"blueprint:{row['version_id']}",
+                        "action": action,
+                        "actor": "user",
+                        "at": at,
+                    }
+                )
+    for table, column in (
+        ("record_events", "words_id"),
+        ("decision_answers", "words_id"),
+        ("ruling_texts", "decided_words"),
+    ):
+        if not blueprint._has_table(store, table):
+            continue
+        act_words.update(
+            r[0]
+            for r in store.conn.execute(
+                f"SELECT DISTINCT {column} FROM {table} "
+                f"WHERE {column} IS NOT NULL"
+            )
+        )
     answers = []
     for row in store.conn.execute(
         "SELECT * FROM user_words WHERE words_id>? AND kind<>'migrated' "
         "ORDER BY words_id",
         (since,),
     ):
+        if (
+            row["words_id"] in blueprint_comment_words
+            and row["words_id"] not in act_words
+        ):
+            continue
         acts = [
             {"id": e["rec_id"], "action": e["action"], "actor": e["actor"],
              "at": e["at"]}  # fmt: skip
@@ -4423,6 +4630,7 @@ def inbox_data(store, since=0, full=False, project=None):
                 (row["words_id"],),
             )
         ]
+        acts.extend(blueprint_acts.get(row["words_id"], []))
         answers.append({**words_view(row), "acts": acts})
     return {
         "asks": asks,
@@ -4431,6 +4639,7 @@ def inbox_data(store, since=0, full=False, project=None):
         "uninstructed": waiting,
         "instructionsSince": ms.instructions_since(store),
         "answers": answers,
+        "blueprintComments": blueprint_comments,
         "cursor": _last_words_id(store),
         "cursorKind": "user-words",
         "review": review_data(store)["items"],
@@ -4497,6 +4706,20 @@ def _inbox_text(data, project=None):
                 lines.append(
                     f"    asks on this version: {asks['count']} ({asks['show']})"
                 )
+    comments = data.get("blueprintComments") or []
+    if comments:
+        lines.append("blueprint comments:")
+        for item in comments:
+            kind = item.get("targetKind") or ""
+            target = str(item.get("targetKey") or "")
+            target_text = f"step:{target}" if kind == "step" else target
+            title = item.get("targetTitle") or ""
+            version = item.get("version")
+            version_text = f" (version {version})" if version is not None else ""
+            lines.append(
+                f"  {target_text} {title}{version_text}: "
+                f"{_one_line(str(item.get('body') or ''))}"
+            )
     follow_ups = data.get("followUps") or []
     if follow_ups:
         lines.append("follow-ups (delivered batches, open again):")
@@ -4520,6 +4743,29 @@ def _inbox_text(data, project=None):
         f"answers: {len(data.get('answers') or [])}; "
         f"cursor {data.get('cursor')} ({data.get('cursorKind')})"
     )
+    for item in data.get("answers") or []:
+        acts = item.get("acts") or []
+        head = ", ".join(
+            f"{act.get('id')} {act.get('action')}"
+            for act in acts
+            if isinstance(act, dict)
+        ) or f"words#{item.get('wordsId')}"
+        selected = item.get("selected") or []
+        labels = ", ".join(
+            part
+            for s in selected
+            for part in (
+                [str(s.get("label") or s.get("id") or "")]
+                if isinstance(s, dict)
+                else [str(s)]
+            )
+            if part
+        )
+        sel_part = f" ({labels})" if labels else ""
+        quote = _one_line((item.get("quote") or "").strip())
+        lines.append(
+            f"  {head}{sel_part}: {quote}" if quote else f"  {head}{sel_part}"
+        )
     review = data.get("review") or []
     if review:
         lines.append(f"review: {len(review)} item(s)")
@@ -4867,6 +5113,513 @@ def confirm_delivered(
         return ms.confirm_delivered_annotation(store, address, by=by)
 
     _write_cmd("confirm-delivered", as_json, project, apply, agent, action)
+
+
+# ---- the Methodology Blueprint -------------------------------------------------------
+
+
+_BLUEPRINT_REF_HELP = (
+    "An approved version number (1, 2, ...), or current, proposal or baseline."
+)
+
+BlueprintRevisionOption = Annotated[
+    int,
+    typer.Option(
+        "--revision",
+        help="The waiting proposal's exact revision id "
+        "(proposal.seq of `blueprint show` or `blueprint propose`); "
+        "a replaced or non-waiting revision is refused.",
+    ),
+]
+
+
+def _blueprint_revision(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not (1 <= value <= blueprint._MAX_SQLITE_INT)
+    ):
+        raise _usage(
+            f"--revision must be a positive integer, not {value!r}",
+            "pass --revision <proposal.seq> from `blueprint show` or "
+            "`blueprint propose`",
+        )
+    return value
+
+
+def _blueprint_diff_ref(value, option):
+    if value is None:
+        return None
+    return blueprint.parse_public_version_ref(value)
+
+
+def _blueprint_ref_label(info, fallback):
+    if not info:
+        return fallback
+    if info.get("version") is not None:
+        return f"version {info['version']}"
+    if info.get("ref") == "proposal" or info.get("status") == "proposed":
+        rev = info.get("seq")
+        return f"proposal revision {rev}"
+    return str(info.get("ref") or fallback)
+
+
+def _blueprint_diff_text(diff):
+    """Plain-text step-by-step Blueprint diff."""
+    from_label = _blueprint_ref_label(diff.get("from"), "baseline")
+    to_label = _blueprint_ref_label(diff.get("to"), "baseline")
+    lines = [
+        f"Blueprint diff: {from_label} -> {to_label}",
+        f"{diff.get('added', 0)} added, {diff.get('removed', 0)} removed, "
+        f"{diff.get('moved', 0)} moved, {diff.get('reworded', 0)} reworded, "
+        f"{diff.get('stateChanged', 0)} state changed, "
+        f"{diff.get('recordsChanged', 0)} records changed; "
+        f"{diff.get('unchangedCount', 0)} unchanged",
+    ]
+    changes = diff.get("changes") or []
+    if not changes:
+        lines.append("No step changes.")
+    else:
+        for change in changes:
+            key = change.get("stepKey") or change.get("key") or "?"
+            if change.get("added"):
+                label = "added"
+            elif change.get("removed"):
+                label = "removed"
+            else:
+                parts = [
+                    text
+                    for field, text in (
+                        ("moved", "moved"),
+                        ("reworded", "reworded"),
+                        ("stateChanged", "state changed"),
+                        ("recordsChanged", "records changed"),
+                    )
+                    if change.get(field)
+                ]
+                label = ", ".join(parts) or str(change.get("change") or "changed")
+            lines.append(f"- {key}: {label}")
+            before, after = change.get("from") or {}, change.get("to") or {}
+            for side in ("from", "to"):
+                view = change.get(side)
+                if not view:
+                    continue
+                detail = ""
+                if change.get("moved"):
+                    detail += f" #{view['position']} ({view['scope']})"
+                if before.get("summary") != after.get("summary"):
+                    summary = " ".join((view.get("summary") or "").split())
+                    detail += " " + (
+                        summary if len(summary) <= 120 else summary[:119] + "…"
+                    )
+                lines.append(
+                    f"    {side}: {view.get('title') or ''} "
+                    f"[{view.get('phase')}/{view.get('part')}, "
+                    f"{view.get('state') or '?'}]{detail}"
+                )
+    if diff.get("recordGroupsChanged"):
+        lines.append(f"Record group changes: {diff['recordGroupsChanged']}")
+    if diff.get("recordTitlesChanged"):
+        lines.append(f"Record title changes: {diff['recordTitlesChanged']}")
+    return "\n".join(lines)
+
+
+def _blueprint_propose_text(data):
+    """Short step-by-step diff for `blueprint propose` (preview and apply)."""
+    applied = bool(data.get("applied"))
+    rev = (data.get("proposal") or {}).get("seq")
+    if rev is None:
+        rev = data.get("version")
+    reason = ((data.get("proposal") or {}).get("reason") or "").strip()
+    if applied:
+        header = f"Proposed Blueprint revision {rev} (stored, waiting for approval)."
+    else:
+        header = (
+            f"Preview: Blueprint proposal revision {rev} "
+            "(not saved; pass --apply to store)."
+        )
+    lines = [header]
+    if reason:
+        lines.append(f"Reason: {reason}")
+    lines.append(_blueprint_diff_text(data.get("diff") or {}))
+    if applied and rev is not None:
+        lines.append(
+            f"Approve with: expnote methodology blueprint approve "
+            f"--revision {rev} --agent <model> (--quote ... | --choice ...) --apply"
+        )
+    return "\n".join(lines)
+
+
+def _blueprint_choice_error(message, *, code="CHOICE_MISMATCH"):
+    return ResearchError(
+        code,
+        message,
+        exit_code=7,
+        remediation="show the user a choice dialog that declares this exact "
+        "act and names the waiting Blueprint revision",
+    )
+
+
+def _check_blueprint_choice(words, act, proposal_row):
+    """A terminal choice on a Blueprint proposal declares the act and names
+    the exact waiting revision, never a stale or unnumbered one."""
+    if not isinstance(words, ms.Words) or words.kind != "choice":
+        return
+    if words.shown is None:
+        raise _blueprint_choice_error(
+            "the choice does not list the options the dialog showed with "
+            f"their acts, so it does not authorize {act!r}"
+        )
+    selected_text = []
+    for item in words.selected:
+        option = words.shown_option(item)
+        selected_text.extend((option.get("label"), option.get("description")))
+        declared = option.get("act")
+        if declared is None:
+            raise _blueprint_choice_error(
+                f"the selected option {item['label']!r} declares no act, so "
+                f"it does not authorize {act!r}"
+            )
+        if str(declared).strip().casefold() != str(act).strip().casefold():
+            raise _blueprint_choice_error(
+                f"the selected option {item['label']!r} stands for "
+                f"{declared!r}, not {act!r}"
+            )
+    parts = [words.question, words.description, *selected_text]
+    exact_id = proposal_row["seq"]
+    pattern = re.compile(
+        r"\b(?:blueprint\s+(?:version|proposal|revision)|proposal\s+revision)\s*#?\s*"
+        r"([0-9]{1,19})(?!\w|[.]\d)", re.IGNORECASE,
+    )
+    mentioned = {
+        int(m.group(1)) for part in parts for m in pattern.finditer(str(part or ""))
+    }
+    # An abbreviated option can contradict the prompt, but cannot by itself
+    # authorize an action on an otherwise unnamed Blueprint.
+    option_refs = {
+        int(m.group(1))
+        for part in selected_text
+        for m in re.finditer(
+            r"(?:\b(?:revision|proposal)\s*#?\s*|"
+            r"\b(?:approve|reject)\s+(?:version\s*|v|#))([0-9]{1,19})(?!\w|[.]\d)",
+            str(part or ""),
+            re.I,
+        )
+    }
+    stale = sorted((mentioned | option_refs) - {exact_id})
+    if stale:
+        raise _blueprint_choice_error(
+            "the dialog names Blueprint revision "
+            + ", ".join(str(number) for number in stale)
+            + f", but the waiting proposal is revision {exact_id}",
+            code="CHOICE_TEXT_MISMATCH",
+        )
+    if exact_id not in mentioned:
+        raise _blueprint_choice_error(
+            "the dialog names neither the waiting Blueprint proposal nor its "
+            "exact revision",
+            code="CHOICE_TEXT_MISMATCH",
+        )
+
+
+def _blueprint_act(
+    name, revision, said, project, as_json, apply, agent, act, what
+):
+    def action(store, context, by):
+        rev = _blueprint_revision(revision)
+        row = store.conn.execute(
+            "SELECT version_id FROM blueprint_versions WHERE seq=?", (rev,)
+        ).fetchone()
+        if row is None:
+            raise ResearchError(
+                "BLUEPRINT_VERSION_NOT_FOUND",
+                f"no blueprint revision {rev}",
+                exit_code=3,
+            )
+        version_id = row["version_id"]
+        target = blueprint._resolve_proposed(store, version_id)
+        _check_blueprint_choice(by, act, target)
+        words_id = ms.record_words(store, by)
+        if act == "approve_blueprint":
+            row = blueprint.approve_blueprint(
+                store, version_id, words_id=words_id, actor=_agent(agent)
+            )
+        else:
+            row = blueprint.reject_blueprint(
+                store, version_id, words_id=words_id, actor=_agent(agent)
+            )
+        return {
+            "blueprint": row,
+            "version": row.get("approved_version"),
+            "revision": row.get("seq"),
+            "versionId": row.get("version_id"),
+            "status": row.get("status"),
+        }
+
+    _user_cmd(
+        f"blueprint {name}",
+        as_json,
+        project,
+        apply,
+        agent,
+        said,
+        action,
+        what=what,
+        check=lambda: _blueprint_revision(revision),
+    )
+
+
+@blueprint_app.command("show")
+def blueprint_show(
+    version: int | None = typer.Option(
+        None, "--version", help="Show this approved historical version number."
+    ),
+    fmt: str = typer.Option(
+        "markdown", "--format", help="markdown or json."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Read the Methodology Blueprint: the current approved version (or the
+    waiting proposal until one is approved), or a historical approved
+    version with --version N. Step states are computed, never stored."""
+
+    def action(store, context):
+        if fmt not in ("markdown", "json"):
+            raise _usage(
+                f"unknown blueprint format {fmt!r}",
+                "use --format markdown or --format json",
+            )
+        if version is not None:
+            return blueprint.build_historical_version(store, version)
+        return blueprint.build_blueprint_payload(store)
+
+    def render(data):
+        if fmt == "json":
+            return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+        text = blueprint.render_blueprint_markdown(data)
+        proposal = data.get("proposal")
+        if proposal:
+            rev = proposal.get("seq")
+            text = text.rstrip("\n") + (
+                f"\n\nWaiting proposal revision {rev} — review "
+                "the step-by-step changes with: expnote methodology blueprint "
+                "diff --to proposal\n"
+            )
+        return text
+
+    _read_cmd("blueprint show", as_json, project, action, render=render)
+
+
+@blueprint_app.command("export-template")
+def blueprint_export_template(
+    proposal: bool = typer.Option(
+        False,
+        "--proposal",
+        help="Export the waiting proposal when one exists (else the current "
+        "approved version, else an empty starter).",
+    ),
+    out: str | None = typer.Option(
+        None, "--out", help="Write the YAML to this file instead of stdout."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Export a valid YAML Blueprint proposal file, ready to edit and pass
+    to `blueprint propose`: the current approved version, the waiting
+    proposal with --proposal, or an empty starter when none exists. Any
+    withdrawn or otherwise terminal records are left out and reported."""
+
+    def action(store, context):
+        omitted = []
+        text = blueprint.export_template_yaml(store, proposal=proposal, omitted=omitted)
+        if out is not None:
+            Path(out).write_text(text, encoding="utf-8")
+        result = {"yaml": text, "out": out, "omittedRecords": omitted}
+        if omitted:
+            summary = ", ".join(
+                f"{item['id']} ({item['status']})" for item in omitted
+            )
+            result["_warnings"] = [
+                {
+                    "code": "BLUEPRINT_TEMPLATE_OMITTED_RECORDS",
+                    "message": (
+                        f"omitted {len(omitted)} non-live record(s) from "
+                        f"exported template: {summary}"
+                    ),
+                }
+            ]
+        return result
+
+    def render(data):
+        if data.get("out"):
+            lines = [f"wrote {data['out']}"]
+            omitted = data.get("omittedRecords") or []
+            if omitted:
+                lines.append(
+                    "omitted non-live records: "
+                    + ", ".join(
+                        f"{item['id']} ({item['status']})" for item in omitted
+                    )
+                )
+            return "\n".join(lines)
+        return data["yaml"]
+
+    _read_cmd("blueprint export-template", as_json, project, action, render=render)
+
+
+@blueprint_app.command("propose")
+def blueprint_propose(
+    file: str = typer.Argument(..., help="YAML or JSON Blueprint proposal file."),
+    reason: str | None = typer.Option(
+        None, "--reason", help="Why this proposal (defaults to the file's reason)."
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Validate a Blueprint proposal file and print its step-by-step diff
+    against the current approved version (pass --json for JSON output).
+    Previews without --apply (exit 4, nothing written); with --apply stores a
+    waiting proposal (replacing any prior waiting proposal, which stays in
+    history)."""
+
+    def run():
+        by = _agent(agent)
+
+        def action(store, context):
+            data = blueprint.parse_proposal_file(Path(file))
+            blueprint.validate_proposal(store, data)
+            previous = blueprint.current_approved(store)
+            from_ref = (
+                previous.get("approved_version") if previous else "baseline"
+            )
+            row = blueprint.propose_blueprint(
+                store, data, author=by, reason=reason or ""
+            )
+            diff = blueprint.diff_versions(store, from_ref, "proposal")
+            return {
+                "proposal": row,
+                "version": row.get("seq"),
+                "versionId": row.get("version_id"),
+                "diff": diff,
+            }
+
+        if not apply:
+            return _preview(project, action)
+        return _apply(project, by, action, "discuss blueprint propose")
+
+    run_command(
+        "discuss blueprint propose", as_json, run, render=_blueprint_propose_text
+    )
+
+
+@blueprint_app.command("diff")
+def blueprint_diff(
+    from_v: str | None = typer.Option(
+        None, "--from", help=f"From version. {_BLUEPRINT_REF_HELP}"
+    ),
+    to_v: str | None = typer.Option(
+        None, "--to", help=f"To version. {_BLUEPRINT_REF_HELP}"
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+):
+    """Compare two Blueprint versions step by step: added, removed, moved,
+    reworded, state_changed and records_changed. Defaults to previous
+    approved -> current approved (or baseline -> proposal)."""
+
+    def action(store, context):
+        from_ref = _blueprint_diff_ref(from_v, "--from")
+        to_ref = _blueprint_diff_ref(to_v, "--to")
+        for option, value, ref in (
+            ("--from", from_v, from_ref),
+            ("--to", to_v, to_ref),
+        ):
+            if ref is None or ref == "baseline":
+                continue
+            if blueprint._resolve_version(store, ref) is None:
+                if ref == "proposal":
+                    raise ResearchError(
+                        "BLUEPRINT_NO_PROPOSAL",
+                        "no Blueprint proposal is waiting",
+                        exit_code=2,
+                        remediation="propose a Blueprint with: expnote methodology "
+                        "blueprint propose <file> --agent <model> --apply",
+                    )
+                raise ResearchError(
+                    "BLUEPRINT_VERSION_NOT_FOUND",
+                    f"{option} {value!r} names no Blueprint version",
+                    exit_code=3,
+                    remediation="pass an approved version number (1, 2, ...), "
+                    "current, proposal or baseline",
+                )
+        return blueprint.diff_versions(store, from_ref=from_ref, to_ref=to_ref)
+
+    _read_cmd(
+        "blueprint diff", as_json, project, action, render=_blueprint_diff_text
+    )
+
+
+@blueprint_app.command("approve")
+def blueprint_approve(
+    revision: BlueprintRevisionOption = ...,
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user approves the exact waiting Blueprint proposal named by
+    --revision N (matching proposal.seq): it becomes the next approved
+    version. If another proposal has replaced it, the act is refused. Takes
+    the user's words (a choice declares the act approve_blueprint and names
+    that exact revision). Previews without --apply (exit 4); never mutates
+    any Ruling, Decision, Question or Risk."""
+    _blueprint_act(
+        "approve",
+        revision,
+        (quote, choice, choice_file),
+        project,
+        as_json,
+        apply,
+        agent,
+        "approve_blueprint",
+        "approves a Blueprint proposal",
+    )
+
+
+@blueprint_app.command("reject")
+def blueprint_reject(
+    revision: BlueprintRevisionOption = ...,
+    quote: QuoteOption = None,
+    choice: ChoiceOption = None,
+    choice_file: ChoiceFileOption = None,
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """The user rejects the exact waiting Blueprint proposal named by
+    --revision N (matching proposal.seq); it stays in history and the
+    current approved version (if any) holds. If another proposal has replaced
+    it, the act is refused. Takes the user's words (a choice declares the act
+    reject_blueprint and names that exact revision). Previews without --apply
+    (exit 4)."""
+    _blueprint_act(
+        "reject",
+        revision,
+        (quote, choice, choice_file),
+        project,
+        as_json,
+        apply,
+        agent,
+        "reject_blueprint",
+        "rejects a Blueprint proposal",
+    )
 
 
 # ---- loading an adopted project's records -------------------------------------------

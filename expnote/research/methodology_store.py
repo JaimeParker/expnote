@@ -117,8 +117,10 @@ from pathlib import Path
 from expnote.db import now_iso
 from expnote.research import annotation_outcomes as _outcomes
 from expnote.research.annotation_store import (
+    ANNOTATION_INTENTS,
     CATEGORY_ACTIONS,
     DEFAULT_ANNOTATION_CATEGORY,
+    RECALLABLE_ASK_SQL,
     REQUEST_ACTION,
     RESERVED_ACTION_ROWS,
     check_annotation_category,
@@ -1064,6 +1066,15 @@ def _ident(value):
     return value
 
 
+def _require_published_record(store, rec_id, kind):
+    # The registry preserves an Ask's identity after recall, even if its
+    # replacement draft is deleted. Only published annotations are linkable.
+    if kind == "annotation" and not store.conn.execute(
+        "SELECT 1 FROM annotations WHERE id=? AND visibility='published'", (rec_id,)
+    ).fetchone():
+        raise _not_found(f"no published annotation {rec_id}")
+
+
 def _kind(store, rec_id):
     _ident(rec_id)
     row = store.conn.execute(
@@ -1071,6 +1082,7 @@ def _kind(store, rec_id):
     ).fetchone()
     if row is None:
         raise _not_found(f"no record {rec_id}")
+    _require_published_record(store, rec_id, row[0])
     return row[0]
 
 
@@ -5090,6 +5102,147 @@ def send_draft_now(
         return new
 
 
+# ---- recalling a sent ask ----------------------------------------------------
+#
+# A sent Ask may be taken back while nothing has happened to it: published,
+# independent (in no batch), ui-origin and user-authored, still open, with
+# no reply, outcome (delivery), link, archive mark or record reference, and
+# not on an Overview document. `recall_ask` returns it to an ordinary
+# feedback draft on its original document version — same id, number, scope,
+# anchor and body — in a draft batch on that version (an existing one
+# reused, its version moved; otherwise a new one). Schema v20 backs the
+# same conditions in the three published-annotation triggers, keyed to
+# the `recall-ask` event written first in the same transaction, so no
+# other published rewrite goes through.
+
+
+def recallable_ask_ids(store, doc_id):
+    """One read for all open Asks on the page, using the trigger predicate."""
+    return {
+        row[0]
+        for row in store.conn.execute(
+            "SELECT OLD.id FROM annotations AS OLD WHERE OLD.doc_id=? AND "
+            + RECALLABLE_ASK_SQL,
+            (doc_id,),
+        )
+    }
+
+
+def can_recall_ask(store, ann):
+    """Recheck the stored row under the write lock before a recall."""
+    if ann is None or "id" not in ann.keys():
+        return False
+    return store.conn.execute(
+        "SELECT 1 FROM annotations AS OLD WHERE OLD.id=? AND " + RECALLABLE_ASK_SQL,
+        (ann["id"],),
+    ).fetchone() is not None
+
+
+def _restored_intent(store, ann_id):
+    """The intent a recalled ask drafts with again: the one it carried
+    into its most recent `send-now` (from that event's before row), or
+    `comment` — an ordinary feedback draft — when it has none."""
+    row = store.conn.execute(
+        "SELECT before FROM annotation_events WHERE entity_type='annotation'"
+        " AND entity_id=? AND action='send-now' ORDER BY seq DESC LIMIT 1",
+        (ann_id,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return "comment"
+    try:
+        before = json.loads(row[0])
+    except (TypeError, ValueError):
+        return "comment"
+    intent = before.get("intent") if isinstance(before, dict) else None
+    return intent if intent in ANNOTATION_INTENTS else "comment"
+
+
+def recall_ask(store, ann_id, *, expected_version, expected_sha256):
+    """Take a sent ask back to an ordinary feedback draft.
+
+    Only an ask `can_recall_ask` accepts may be recalled: published,
+    independent, ui-origin, user-authored and open, on a document
+    version, with no reply, delivery, link, archive or record
+    reference, and not on an Overview document. The annotation keeps
+    its id, number, scope, document version, anchor and body; it
+    becomes a draft (`ask` cleared, no longer published) carrying the
+    intent it had before its most recent `send-now`, or `comment` when
+    it has none, in a draft batch on its own version — an existing
+    draft batch there is reused (its version moves), otherwise a new
+    one is created. `expected_version` is the annotation's and
+    `expected_sha256` the document version it was sent on; any
+    mismatch, and any blocker, is a conflict and nothing is written,
+    so a retried recall never creates a second draft or batch. The
+    `recall-ask` event is written first, in the same transaction, and
+    binds the before/after rows the schema's recall exception
+    requires. Returns the updated annotation row.
+    """
+    with write(store):
+        ann = store.get("annotations", ann_id)
+        store._check(ann, expected_version)
+        if expected_sha256 != ann.get("version_sha256"):
+            raise _conflict(
+                "the document version this ask was sent on has changed",
+                "reload the page and review the ask again",
+            )
+        if not can_recall_ask(store, ann):
+            raise _conflict(
+                f"{ann_id} is no longer eligible for recall",
+                "refresh and check for replies, deliveries or linked records",
+            )
+        row = store.conn.execute(
+            "SELECT * FROM review_batches WHERE doc_id=? AND version_seq=?"
+            " AND version_sha256=? AND status='draft' ORDER BY batch_id LIMIT 1",
+            (ann["doc_id"], ann["version_seq"], ann["version_sha256"]),
+        ).fetchone()
+        created = row is None
+        if created:
+            batch = store.create_batch(
+                ann["doc_id"],
+                expected_version=ann["version_sha256"],
+                author_id=ann["author_id"],
+                version_seq=ann["version_seq"],
+            )
+        else:
+            batch = dict(row)
+        at = now_iso()
+        intent = _restored_intent(store, ann_id)
+        new_rev = store.next_user_rev()
+        predicted = {
+            **ann,
+            "visibility": "draft",
+            "status": "draft",
+            "ask": 0,
+            "intent": intent,
+            "batch_id": batch["batch_id"],
+            "user_rev": new_rev,
+            "published_at": None,
+            "updated_at": at,
+            "version": ann["version"] + 1,
+        }
+        # The binding event goes first: the triggers admit the recall
+        # only while this event, naming the row's own before/after
+        # versions and batch, is present in the same transaction.
+        # A reader may have acknowledged the question without answering.
+        # Its old cursor is obsolete and must not pin a deletable draft.
+        store.conn.execute(
+            "DELETE FROM reader_cursors WHERE annotation_id=?", (ann_id,)
+        )
+        store.event("annotation", ann_id, "recall-ask", ann, predicted)
+        store.conn.execute(
+            "UPDATE annotations SET visibility='draft',status='draft',ask=0,"
+            "intent=?,batch_id=?,user_rev=?,published_at=NULL,updated_at=?,"
+            "version=version+1 WHERE id=?",
+            (intent, batch["batch_id"], new_rev, at, ann_id),
+        )
+        if not created:
+            store.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (batch["batch_id"],),
+            )
+        return store.get("annotations", ann_id)
+
+
 def _relayed_instruction(action, words, instruction):
     """The instruction of a batch the user instructs in the terminal: for an
     option that needs text, the user's sentence (a quote), or with a choice
@@ -6657,6 +6810,7 @@ def resolve_id(store, ident):
             # Bare local number with no scope: ADDRESS_NEEDS_SCOPE (3).
             annotation_address.resolve_annotation(store, ident)
         raise _not_found(f"no record, object or alias {ident}")
+    _require_published_record(store, row["rec_id"], row["kind"])
     title = row["title"]
     if row["kind"] == "topic":
         title = _topic_row(store, row["rec_id"])["title"]

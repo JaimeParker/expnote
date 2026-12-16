@@ -144,6 +144,7 @@ def _seeds() -> list[str]:
         f"{b}/templates",
         f"{b}/storage",
         f"{b}/methodology",
+        f"{b}/methodology/blueprint",
         f"{b}/methodology/batch-actions",
         f"{b}/discussions",
         "/api/mocs",

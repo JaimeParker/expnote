@@ -53,6 +53,25 @@ dom.ids.runsLink.removeAttribute('hidden');
 dom.ids.runsLink.setAttribute('href', '../runs/index.html?lang=zh');
 assert.equal(runsGo(await render(payloads({items: [], user: 0, agent: 0})))[0].getAttribute('href'), '../runs/index.html?lang=zh');
 
+// A waiting blueprint proposal in the methodology queue links to the Blueprint page.
+const blueprintData = payloads({items: [], user: 0, agent: 0});
+blueprintData['/projects/mockid/home'].data.methodology = {
+  count: 1, topics: [],
+  queue: {count: 1, blueprintProposals: 1, rulingTexts: 0, openDecisions: 0, reviewDecisions: 0},
+};
+blueprintData['/projects/mockid/methodology'] = {data: {queue: {items: [
+  {queueKind: 'blueprint-proposal', id: 'blueprint', title: 'Invented waiting blueprint.',
+    revision: 2, versionId: 9, proposedBy: 'agent:test-model', reason: 'Invented waiting blueprint.'},
+]}}};
+node = await render(blueprintData);
+const blueprintRow = node.byClass('ov-waiting')[0].byClass('ov-row').find((r) => r.textContent.includes('Blueprint'));
+assert.ok(blueprintRow, 'the waiting blueprint proposal is listed on the overview');
+const blueprintLink = blueprintRow.byClass('ov-row-id')[0].byTag('a')[0];
+assert.equal(blueprintLink.getAttribute('href'), '#/p/mockid/methodology/blueprint');
+assert.ok(blueprintLink.textContent.includes('2'));
+assert.ok(blueprintRow.textContent.includes('Invented waiting blueprint.'));
+assert.equal(count(node, 'waiting'), '1');
+
 // The CSP refuses style attributes.
 walk(node, (n) => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
 console.log('ok');

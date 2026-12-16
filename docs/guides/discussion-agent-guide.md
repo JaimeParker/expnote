@@ -224,6 +224,14 @@ again; the user settles or reopens it on the page, and you may settle an
 answered ask yourself with `methodology confirm-delivered <addr> --agent M
 --apply` on the reply's recorded outcome (see "Per-item delivery" above).
 
+The reader can recall an unanswered Ask Now to a draft on its original
+document version. The address stays the same. If an ask disappears from
+`inbox` or a reply conflicts, check the thread again before replying.
+Leave recalled drafts for the reader to edit or publish. A recall cannot
+undo someone having already seen the question. Reading an answer clears
+the ordinary Ask Now reminder and leaves the thread available for follow-up.
+It does not record an explicit resolution.
+
 ```sh
 expnote methodology inbox [--since <cursor>] [--full] --json
 expnote methodology doc publish DOC --from <file> --for-batch BAT-0007 --agent M --apply
@@ -239,7 +247,7 @@ expnote methodology batch-actions set KEY [--label L] [--delivers version|docume
 ```
 
 - The user publishes a batch of annotations on the page with the request, with one option of the older publish dialog (`batch-actions list`; the initial ones are `rewrite`: a new version of the document, `research`: a new document of the topic, `free`: the user's own instruction, delivered as a version, a document or records, `record-only`: kept as the user's notes), or -- from an older page -- by category. Each category and the request have their own fixed action, stored under a reserved key the dialog never lists; the option rows remain for batches published with them. The option and any text the user typed are the user's words. `record-only` closes at once and never waits for you.
-- **`inbox`** (read only; `--json` gives the slim shape, `--full` every field) lists `asks` (the user's questions waiting for you, asked while reading: `{addr, doc, version, section, lines, quote, body, replies}` with `replies` as `[{by, at, body}]`), `batches` (each open instruction as `{batch, doc, version, topic, request, action, annotations, close}`, plus `instruction` when the user wrote one -- a legacy `free` option -- and `asks: {count, show}` on a request to rewrite: `request` is `{rewrite, research, note}` for a request batch, null otherwise; `action` is the category (`read`, `dispatch`, `revise`) or the option's saved label for a legacy batch; `annotations` are `{addr, section, lines, quote, body}`; `close` is the exact command(s) that close it, `--project <id>`, `--agent <model>` and `--apply` included, so filling the placeholders and running one delivers on that project even when another is active; the `asks` the rewrite hint counts are exactly the ones `show` lists, so read them before rewriting), `uninstructed` (the same slim shape with `request: null`: published without an instruction after `instructionsSince`, by a page without the dialog -- ask the user, then `batch instruct`), `answers` (the user's words recorded after `--since`, with the acts that cite them; a `migrated` standing a load wrote is not the user's words and is not listed; `cursor` is the value to pass next time), `followUps` (closed batches whose annotations are open again -- a `needs_review` item or a user's follow-up: each annotation carries its `status`, `intent`, `outcomes` and the `reply` command that answers it) and `review` (records under review). The words, archive marks, sha256 and anchor match/excerpt noise are only in `--full`.
+- **`inbox`** (read only; `--json` gives the slim shape, `--full` every field) lists `asks` (the user's questions waiting for you, asked while reading: `{addr, doc, version, section, lines, quote, body, replies}` with `replies` as `[{by, at, body}]`), `batches` (each open instruction as `{batch, doc, version, topic, request, action, annotations, close}`, plus `instruction` when the user wrote one -- a legacy `free` option -- and `asks: {count, show}` on a request to rewrite: `request` is `{rewrite, research, note}` for a request batch, null otherwise; `action` is the category (`read`, `dispatch`, `revise`) or the option's saved label for a legacy batch; `annotations` are `{addr, section, lines, quote, body}`; `close` is the exact command(s) that close it, `--project <id>`, `--agent <model>` and `--apply` included, so filling the placeholders and running one delivers on that project even when another is active; the `asks` the rewrite hint counts are exactly the ones `show` lists, so read them before rewriting), `uninstructed` (the same slim shape with `request: null`: published without an instruction after `instructionsSince`, by a page without the dialog -- ask the user, then `batch instruct`), `answers` (the user's words recorded after `--since`, with the acts that cite them; a `migrated` standing a load wrote is not the user's words and is not listed; `cursor` is the value to pass next time; in text mode as well as `--json` each answer is listed under the `answers: N; cursor ...` summary with the record it acts on, the selected option and the user's typed sentence (`quote`)), `followUps` (closed batches whose annotations are open again -- a `needs_review` item or a user's follow-up: each annotation carries its `status`, `intent`, `outcomes` and the `reply` command that answers it) and `review` (records under review). The words, archive marks, sha256 and anchor match/excerpt noise are only in `--full`.
 - **Deliver** what the request, the category or the option asks for: `doc publish --for-batch` (a new version of the batch's document; a `request`, `free` and `dispatch` also take a version of another document of the topic), `doc new --for-batch` (a new document of the batch's topic), `batch deliver --records` (a `request`, `free` and `dispatch` only: Rulings, Decisions, Questions, Findings or Risks an agent made or changed after the batch was published, and `--note`; the user's own acts on a record, such as an answer, are not a delivery), `batch deliver --ack --note` (a `request` with neither box ticked, or `read`: the annotations were read). A `request` batch closes on **any** of the four and takes `--note` with each; a category batch on the one above. A delivery of another kind is `BATCH_DELIVERY_MISMATCH` (exit 5); a closed batch `BATCH_CLOSED`; a batch without an instruction `BATCH_UNINSTRUCTED`, or `BATCH_HISTORICAL` when it was published before the dialog existed. The delivery closes the batch and settles its open annotations (archived ones are not changed) -- on a legacy batch; on a per-item batch a fulfilling outcome instead marks its annotation `answered` pending the user's confirmation (see "Per-item delivery" above), and the result's `delivered`/`pendingUserConfirmation` (with `batch.progress`) say so. With `--for-batch`, the batch's own annotations do not count as unread feedback for `doc publish`. `--note` is your text and is stored as yours. `respond` takes the same deliveries under `deliver`: `{batch, doc, version, note}`, `{batch, records, note}` and `{batch, ack: true, note}` (`respond` file reference) -- but a per-item batch is delivered with the CLI's `--outcome` options only (see "Per-item delivery" above).
 - **`methodology reply DOC-0042/ANN-1 --body-file F`** answers one published annotation with Markdown (and LaTeX); the reply is append-only (it never changes the annotation's text) and the page renders it (`bodyHtml`). Without `--status` an **ask** (`ask: true`) is answered, so it leaves `asks`; `--status answered` moves the annotation to answered; `--status settled` settles it, and settling an agent's own act needs a basis, so it settles on the user's annotation itself (`SETTLE_NEEDS_USER_BASIS` when the annotation was written by an agent, where answering is the reply). When every annotation of a `read` batch is settled by replies, the batch closes (`closedBatchIds`). Every reply records an outcome (`outcome` in the result, `{seq, kind, note, target, actor, createdAt}` read back in `inbox`/`doc show --annotations`): `answered` by default, the fulfilling kind when it fulfils the intent. `--outcome <kind>` overrides it, with `--outcome-doc DOC --outcome-version N`, `--outcome-record ID`, `--outcome-plan ID` or `--outcome-section <heading>` naming its target; fulfilling a `revision`/`research` annotation needs `revised`/`researched` with its target -- a `revised` target must be a newer version of the annotated document itself, targets must exist, and a bare `linked` never fulfils a question or research (a read-confirmation cannot fulfil one either) -- and `--outcome needs_review` without `--status` records why it cannot be done, leaving the annotation open. On a workflow-v2 annotation (explicit intent or per-item batch) a fulfilling reply is incremental progress: it marks the annotation `answered` pending the user's confirmation (`pendingUserConfirmation: true`) however `--status` was asked (the reply itself never settles it), and a later batch delivery closes the batch without duplicating that evidence; the user's follow-up requeues it for you. To settle an already-delivered workflow-v2 item without writing a duplicate reply, confirm it separately with `methodology confirm-delivered` (above). Legacy annotations still settle on `--status settled`. Preview by default (exit 4); `--agent M` names you in the audit line.
 - **`batch instruct`** records the user's instruction for an uninstructed batch, on the user's words: a choice names the batch and its picked option stands for the act `--action`. For an option that takes text (`free`) the instruction is the quote, or with `--choice` the `--instruction` text that is the whole description the picked option showed; its label or action key is not an instruction, and an option shown without a description has none to relay (`CHOICE_TEXT_MISMATCH` otherwise: relay the user's own sentence with `--quote`); never your wording.
@@ -500,30 +508,30 @@ expnote methodology turn check [--topic T] [--json]                             
 
 ## (m) Methodology records: Rulings, Decisions, Questions, Findings, Risks
 
-The methodology store keeps a project's methodology as linked records: **Rulings** (`RUL-0001`, the few project-wide principles, in four sets: `subject`, `constraints`, `main-line`, `evaluation`), **Decisions** (`DSN-0001`, one design point each: question, options, chosen option, reasons), **Questions** (`QST-0001`, open until Findings answer them), **Findings** (`FND-0001`, one statement, a grade and at least one source), **Risks** (`RSK-0001`, with a fallback) and **working agreements** (`WA-0001`). Records are joined by typed links (`supports`, `contradicts`, `tests`, `produced`, `supersedes`, `depends-on`, `raised-in`); a link the rules do not allow is refused (`LINK_RULE_VIOLATED`, exit 2). These records live beside the topic records of sections (d)–(k); until the project is adopted into the new model (section (o)) the old `decision …` (`DQ-`) and `ruling add|supersede|reword` commands still act on the old records, and after it they are retired (`RETIRED_COMMAND`, exit 2) and the old rows are read-only archive.
+The methodology store keeps a project's methodology as linked records: **Rulings** (`RUL-0001`, the few project-wide principles, in four sets: `subject`, `constraints`, `main-line`, `evaluation`), **Decisions** (`DSN-0001`, one design point each: question, options, chosen option, the user's answer text (`answerText` / `words[].quote`), and the agent's note (`reasons`)), **Questions** (`QST-0001`, open until Findings answer them), **Findings** (`FND-0001`, one statement, a grade and at least one source), **Risks** (`RSK-0001`, with a fallback) and **working agreements** (`WA-0001`). Records are joined by typed links (`supports`, `contradicts`, `tests`, `produced`, `supersedes`, `depends-on`, `raised-in`); a link the rules do not allow is refused (`LINK_RULE_VIOLATED`, exit 2). These records live beside the topic records of sections (d)–(k); until the project is adopted into the new model (section (o)) the old `decision …` (`DQ-`) and `ruling add|supersede|reword` commands still act on the old records, and after it they are retired (`RETIRED_COMMAND`, exit 2) and the old rows are read-only archive.
 
 **Reads** (no `--apply`; add `--json`):
 
 ```sh
 expnote methodology status                       # counts: Rulings, Decisions (agentDefault: decided by an agent), open Questions, Risks, batches; `requestedPlans`: user-requested plans no record links yet
-expnote methodology queue                        # the user's queue: pending ruling texts, open Decisions, Decisions under review ({count, rulingTexts, openDecisions, reviewDecisions, items}); also in `expnote next --owner user` as methodology-* kinds
+expnote methodology queue                        # waiting Blueprint proposals and Ruling texts, open Decisions and Decisions under review ({count, blueprintProposals, rulingTexts, openDecisions, reviewDecisions, items}); also in `expnote next --owner user` as methodology-* kinds
 expnote methodology ruling list [--all]          # Rulings by set, each with its text in force and its pending text
 expnote methodology decisions [--status S|all] [--decided-by user|agent-default] [--doc DOC-… [--section TEXT]] [--fields id,status,…]
-                                                   # rich cards: willSupersede, words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic; --doc/--section filter by citing document/section (rows gain doc, section, ref, anchor, citedVersion, found, index)
+                                                   # rich cards: chosen, answerText (the user's typed text), reasons (the agent's note, "" for Web-UI answers), willSupersede, words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic; --doc/--section filter by citing document/section (rows gain doc, section, ref, anchor, citedVersion, found, index)
 expnote methodology questions [--status open|answered|converted|dropped|all] [--doc DOC-… [--section TEXT]] [--fields …]
                                                    # question cards with findings and sources; --doc/--section as on decisions
 expnote methodology risks [--status open|realized|retired|all] [--fields …]  # risk items with raisedIn and sources
 expnote methodology agreements [--all] [--fields …]           # proposed ones: inForce false (your proposal, not yet the user's); rows carry the user's words
 expnote methodology glossary list --project-wide # terms: status, proposedBy, inForce
 expnote methodology review                       # Decisions and Questions under review, one item per open review mark
-expnote methodology show <id> [--record]         # any record or object: fields, links, sources, history, the user's words; a document's record view adds `records` (the section-anchored Decisions/Questions citing it) and `raised`; a topic/document/annotation adds `raised` (records raised in its topic); an annotation adds `replies` (its thread)
+expnote methodology show <id> [--record]         # any record or object: fields, links, sources, history, the user's words; a Decision's record adds chosen, answerText and answers[].quote / answers[].words.quote (the user's typed text) beside reasons (the agent's note); a document's record view adds `records` (the section-anchored Decisions/Questions citing it) and `raised`; a topic/document/annotation adds `raised` (records raised in its topic); an annotation adds `replies` (its thread)
 expnote methodology topic show [<topic>]         # documents, rounds, open decisions and `raised`: the records raised in the topic
 expnote revision <sha> [--json]                  # a published revision's {sha, title, text, files} by hash; text mode prints 1-based line numbers
 expnote note show <stem> [--include-body]        # a note's outline, backlinks, history, sourceChanged and pendingPublication (plus body with --include-body)
 expnote template list                             # the template catalog (kinds, sources, files)
 expnote template show <kind>                      # one template (plan, exec, ev, appendix, res) with its text
 expnote methodology source list <id>             # a record's source references
-expnote methodology trace DSN-0001 [--depth 1-3] # a Decision's words, sources, Findings (with sources), plans, dependents
+expnote methodology trace DSN-0001 [--depth 1-3] # a Decision's chosen, answerText (user's text) and reasons (agent's note), words, sources, Findings (with sources), plans, dependents
 expnote methodology map [--format json|mermaid] [--with-sources] [--all]  # {nodes, edges, orphans} generated from the live links
 expnote methodology check [--apply]              # structure and source checks; exit 1 on a FAIL
 ```
@@ -531,6 +539,8 @@ expnote methodology check [--apply]              # structure and source checks; 
 `map` is generated on every read and stores nothing: a node is a Ruling (proposed or in force), a Decision (open, decided, review), an open Question, an open or realized Risk, a recorded Finding, or a Plan that is not exempt (section (m)) and that a live link touches; an edge is a live link between two nodes (`raised-in` is not drawn); `orphans` are the nodes without an edge. Superseded, withdrawn, retired and retracted records are left out unless `--all`; `--with-sources` adds each node's source references as leaves. The same command with `--topic` or `--since-round` reads a topic's map instead (Main-Line Map connectivity; `"archived": true` once the project is adopted), and so does `map` without options on a project that is not adopted, has a topic and holds no record of the new model (Ruling, Decision, Question, Finding, Risk); `--with-sources` or `--all` together with `--topic` or `--since-round` is `USAGE_BAD_OPTION`, exit 2.
 
 Whether a record is in force or superseded is its own status (`state` of a Ruling, `status` of the others); `show` lists `supersededBy` only for a record whose status says it was replaced. `show <id>` takes a record id, a brief, batch, term or agreement id, or an alias; a document id (`DOC-…`) shows the document version with line numbers, and with `--record` the document's record view (fields, links, sources, history) instead. On an adopted project it also takes the old ids the archive holds: `PRJ-DEC-0103` (the project's ruling prefix), `DQ-0025`, `MD-0001`, `map:<topic>:N4`, `roadmap:R1`, and the short forms `N4` (one hit; two topics holding the node are `AMBIGUOUS`, exit 3, with the candidates), `R1`, `#103`, `D-103`, `DEC-103` and `decision:research:103`. Such a record shows the old row read-only under `archive` (`table`, `key`, `row`, `readOnly`), and `successors` names what replaced it: the records whose `supersedes` link points at it, the working agreements whose `replaces_json` names it, and the glossary terms with it as `basis_id` (`none: true` when nothing did). A row someone deleted by hand is `ADDRESS_NOT_FOUND` (exit 3), and `check` does not treat it as an error; `methodology adopt` lists those gaps. `decisions` lists open, decided and review ones unless `--status` says otherwise; `questions` and `risks` list open ones. `rulings` (without `list`) is the old topic rulings view of section (e).
+
+**Reading a user's Decision answer.** When a user answers a DSN in the Web UI, their chosen option is `chosen` and any typed text is in `answerText` (as well as `answers[].quote` / `words[].quote` on `show`, and `words[].quote` on `decisions`/`trace`). `reasons` is the **agent's** note and is always empty (`""`) for Web-UI answers — an empty `reasons` NEVER means the user typed nothing.
 
 **Citing a document section.** `decision new` and `question new` (and the `decisions`/`questions` entries of a `respond` file, as `doc`, `section` and `doc_version`) take `--doc DOC-…` to cite a document as a source, `--section §<heading>` to anchor the record at that section (an anchor the cited version does not hold is refused), and `--doc-version N` for a non-current version. The Web UI then shows the record at that section of the document, and `show <DOC> --record` lists it under `records` with its `ref`, `anchor`, `citedVersion`, `index` and `found`; `decisions`/`questions --doc … --section …` query the same placement directly. An open or under-review Decision, or an open Question, that cites a document without a section is flagged by `check` as `METHOD.DECISION_DOC_NO_SECTION` (a WARN).
 
@@ -591,12 +601,315 @@ expnote methodology round close [--topic T] [--note N] (...)
 
 An approval names what the user saw: the pending text's `textId` (`ruling list`), the agreement's text, the term's `version` (`glossary list`); a text that changed since is a `CONFLICT` (exit 5), and you show the user the current one. `agreement retire` and `glossary retire` without words withdraw your own proposal. `glossary agree` takes a project-level term; a topic's term is refused (`USAGE_BAD_OPTION`): the user agrees it on the topic page, or you record it with the user's words as `basis` (section (d2)). `decision answer` and `decision reopen` with a `DQ-…` id act on the old decisions of section (d) as before. `data.words` lists the words stored.
 
+## (m2) Methodology Blueprint
+
+The **Methodology Blueprint** is the whole-picture view of a project's method:
+an ordered, user-approved pipeline of steps arranged in a small grid of **phases**
+(columns) and **parts** (rows), where each step points at the Rulings, Decisions,
+Questions and Risks behind it. A Blueprint never mutates those records: a step's
+**state** (`settled`, `settled_unconfirmed`, `only_in_document`, `open`,
+`under_review`, `in_conflict`, `missing` or `postponed`) is always computed live
+from the linked records, the step's disagreement note, its document pin, its
+`not_needed_because` reason, or their absence. Approved versions are immutable
+snapshots; editing or re-proposing creates a new immutable version, and a
+proposal (at most one waiting at a time) needs the user's approval to become the
+current version.
+
+Everything is under `expnote methodology blueprint`:
+
+```sh
+expnote methodology blueprint show [--version N] [--format markdown|json] [--json]
+expnote methodology blueprint export-template [--proposal] [--out FILE] [--json]
+expnote methodology blueprint propose FILE [--reason TEXT] --agent MODEL [--apply] [--json]
+expnote methodology blueprint diff [--from V] [--to V] [--json]
+expnote methodology blueprint approve --revision N --agent MODEL (--quote Q | --choice J | --choice-file F) [--apply] [--json]
+expnote methodology blueprint reject --revision N --agent MODEL (--quote Q | --choice J | --choice-file F) [--apply] [--json]
+```
+
+- **`show`** renders the current approved version (or the waiting proposal when
+  nothing is approved yet, or `--version N` for one historical approved
+  version with the exact text it had then): the generated "Version to build
+  first" line, the grid, the pipeline outline, needs-attention steps, and all
+  live records sorted. `--format markdown` is the compact text form; `--json`
+  returns the full deterministic payload (`generatedLine`, `grid`, `attention`,
+  `steps`, `allRecords`, `versions`, `defaultDiff`, `proposal`, `current`).
+- **`export-template`** writes valid YAML for the current approved version (the
+  waiting proposal with `--proposal`, or an empty starter template when none
+  exists) to stdout or `--out FILE`, ready to edit and pass unchanged to
+  `propose`. Any withdrawn or otherwise terminal records referenced by that
+  version are left out and reported (`omittedRecords` in `--json` and a
+  `BLUEPRINT_TEMPLATE_OMITTED_RECORDS` warning on stderr, plus a summary line
+  with `--out`).
+- **`propose FILE`** validates the whole file (unknown or terminal record ids,
+  duplicate step keys, `later` without a valid `now` `extends`, a record both on
+  a step and in `record_groups`, bad `also_phases`, bad document versions) and
+  prints a short step-by-step semantic diff (`added`, `removed`, `moved`,
+  `reworded`, `state_changed`, `records_changed`); pass `--json` when you want
+  JSON output. Without `--apply` it exits `4` and writes nothing. With `--apply`
+  it stores a waiting proposal, moving any prior waiting proposal to `replaced`
+  in history.
+- **`diff`** compares two approved versions (`V` is an approved version number,
+  `current` or `proposal`; default is the previous approved version -> current
+  approved version).
+- **`approve --revision N` / `reject --revision N`** are the user's acts: they
+  require `--revision N` matching the exact waiting proposal id
+  (`proposal.seq` from `blueprint show` or `blueprint propose`; if
+  another proposal has replaced it, the act is refused with
+  `BLUEPRINT_NOT_PROPOSED`), plus the user's own words (section (n): `--quote`,
+  `--choice` or `--choice-file`; none is `USER_WORDS_REQUIRED`, exit `7`). With
+  `--choice`, the selected option's `act` MUST be `approve_blueprint` or
+  `reject_blueprint` (never `approve`/`reject`), and the dialog must name that
+  exact revision number (`CHOICE_MISMATCH` / `CHOICE_TEXT_MISMATCH`, exit `7`).
+  Include the literal phrase `Blueprint revision 3` for revision 3 in the
+  question or the selected option. A document version, an unselected
+  option or a bare number cannot identify the proposal.
+  Approval assigns the next sequential approved version, marks the version
+  immutable, and never edits any Ruling, Decision, Question or Risk. Rejection
+  keeps the version in history.
+
+The `decision new`, `question new` and `risk add` commands accept an optional
+`--step STEP_KEY` when the new record backs a step of the current approved
+Blueprint. That stores a non-mutating hint (`blueprint_step_hints`) instead of
+changing the approved version: the record still shows as `not_placed` in All
+records and appears on that step as `newRecords` ("new, not yet in the approved
+version") until a later approved proposal places it on the step.
+
+A complete synthetic proposal file (replace the ids with the live records of
+your project; every key of the schema appears here):
+
+```yaml
+reason: "Initial method blueprint after round 2"
+
+phases:
+  - key: prepare
+    title: Preparation
+  - key: train
+    title: Training
+  - key: evaluate
+    title: Evaluation
+
+parts:
+  - key: data
+    title: Data
+  - key: model
+    title: Model
+  - key: loss
+    title: Loss
+  - key: measure
+    title: Measurement
+
+steps:
+  - key: dedup-data
+    phase: prepare
+    part: data
+    title: Remove duplicate records
+    summary: Drop exact duplicate records once at loading, before any split.
+    formula: ""
+    scope: now            # now | later
+    extends: null         # later steps must name the now step_key they extend
+    also_phases: []       # optional extra phase keys the step also applies to
+    records:
+      - id: DSN-0001
+        role: settles     # settles | constrains | open | risk
+        note: "Deduplicate before the split."
+      - id: RSK-0001
+        role: risk
+        note: ""
+    document: null        # optional: {doc_id: DOC-0001, version: 1, section: "§2"}
+    disagreement: ""      # one sentence when sources conflict (state in_conflict)
+    not_needed_because: "" # non-empty means state settled without a record
+    text_still_right: false
+  - key: encoder
+    phase: train
+    part: model
+    title: One encoder, fixed width
+    summary: Train one encoder of the chosen width; no per-phase models.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: [evaluate]
+    records:
+      - id: RUL-0001
+        role: settles
+        note: ""
+      - id: DSN-0002
+        role: constrains
+        note: ""
+    document: null
+    disagreement: ""
+    not_needed_because: ""
+    text_still_right: true  # set true when the text is still right after a linked record changed
+  - key: warmup-loss
+    phase: train
+    part: loss
+    title: Warm-up loss
+    summary: Cross-entropy on every batch during warm-up.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: []
+    records:
+      - id: QST-0001
+        role: open
+        note: ""
+    document: null
+    disagreement: ""
+    not_needed_because: ""
+    text_still_right: false
+  - key: standard-filter
+    phase: prepare
+    part: data
+    title: Standard filtering
+    summary: Use the lab's standard filter unchanged.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: []
+    records: []
+    document: null
+    disagreement: ""
+    not_needed_because: "Standard practice; no decision to record."
+    text_still_right: false
+  - key: conflict-check
+    phase: evaluate
+    part: measure
+    title: Reconcile the two validation sources
+    summary: The two validation sources disagree on the held-out split.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: []
+    records: []
+    document: null
+    disagreement: "Source A keeps the old split; source B uses the new split."
+    not_needed_because: ""
+    text_still_right: false
+  - key: doc-only-calibration
+    phase: evaluate
+    part: measure
+    title: Calibrate probabilities
+    summary: Fit the calibrator described in the evaluation note.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: []
+    records: []
+    document:
+      doc_id: DOC-0001
+      version: 1
+      section: "§2"
+    disagreement: ""
+    not_needed_because: ""
+    text_still_right: false
+  - key: missing-step
+    phase: evaluate
+    part: model
+    title: Pick the tie-break rule
+    summary: Tie-breaking between equal scores is not settled yet.
+    formula: ""
+    scope: now
+    extends: null
+    also_phases: []
+    records: []
+    document: null
+    disagreement: ""
+    not_needed_because: ""
+    text_still_right: false
+  - key: threshold-schedule
+    phase: train
+    part: loss
+    title: Loss threshold schedule
+    summary: Lower the loss threshold over the later training stages.
+    formula: ""
+    scope: later
+    extends: warmup-loss
+    also_phases: []
+    records:
+      - id: DSN-0003
+        role: settles
+        note: ""
+    document: null
+    disagreement: ""
+    not_needed_because: ""
+    text_still_right: false
+
+record_groups:
+  - id: DSN-0004
+    group: principle      # parked | principle | overtaken
+    short_title: "What counts as a duplicate"
+    reason: "Applies to every phase."
+  - id: DSN-0005
+    group: parked
+    short_title: "Optional second encoder"
+    reason: "Revisit after the first evaluation."
+  - id: DSN-0006
+    group: overtaken
+    short_title: "Old fixed split"
+    reason: "Replaced by the split decision."
+
+record_titles:
+  - id: DSN-0001
+    short_title: "Duplicates removed at loading"
+  - id: RUL-0001
+    short_title: "One encoder per run"
+```
+
+**When to propose a Blueprint update.** The Blueprint is stale or incomplete
+whenever any of these is true; propose a new version (or ask the user first
+when unsure) instead of editing records to fit it:
+
+- **Unplaced records** exist: live Rulings, Decisions, Questions or Risks in
+  `allRecords.groups.not_placed` (also reported by
+  `BLUEPRINT_UNPLACED_RECORDS`). Place them on a step with a role (`settles`,
+  `constrains`, `open`, `risk`) or in `record_groups` (`parked`, `principle`,
+  `overtaken`).
+- **Step text is stale**: a step has `stale: true` and `staleReasons` because a
+  linked record changed after the step text was last confirmed (also reported by
+  `BLUEPRINT_STEP_TEXT_STALE`). In the new proposal rewrite the changed step, or
+  set `text_still_right: true` on the steps whose text is still right so that
+  approving the new version advances the watermark and clears the mark.
+- **Superseded records**: a step lists `superseded` entries naming the old and
+  new ids. Update the link to the new record explicitly; never swap silently.
+- **New steps emerge** from findings, decisions or a new round: add them, move
+  later-stage work to `scope: later` (every `scope: later` step MUST set
+  `extends` to a `scope: now` step key; a `not_needed_because` reason or a
+  document pin does not substitute for it), and keep `later` steps out of the
+  "Version to build first" count.
+- **The user left comments** on a step or record: `methodology inbox` returns
+  them after `--since` under `blueprintComments` (`{commentId, targetKind,
+  targetKey, targetTitle, version, body, at, wordsId}`). Standalone comment
+  words are suppressed from `answers`, while combined approval or rejection
+  acts that also carry comments remain visible in `answers`. Read them and
+  incorporate what they ask for in a new proposal.
+
+**Approval is the user's act.** A proposal always waits: never tell the user it
+is approved, and never record their approval without `--revision N` (matching
+`proposal.seq`) and their own words (`--quote`, `--choice` with act
+`approve_blueprint`/`reject_blueprint` naming that exact revision, or
+`--choice-file`; anything else is `USER_WORDS_REQUIRED` / `CHOICE_MISMATCH` /
+`CHOICE_TEXT_MISMATCH`, exit `7`; a missing preview is `PAGE_SHOWN_REQUIRED` and
+HTTP `422`, and a version that moved meanwhile is `BLUEPRINT_NOT_PROPOSED` /
+`PAGE_STALE` / `CONFLICT`).
+The user can approve, reject or edit and approve a waiting proposal on the
+Blueprint page in the Web UI.
+
+**`turn check` warnings are non-blocking.** `expnote methodology turn check`
+(and `discuss turn check`) reports Blueprint issues in `blueprintWarnings`,
+separate from blocking `findings`: `BLUEPRINT_STEP_TEXT_STALE`,
+`BLUEPRINT_UNPLACED_RECORDS` and `BLUEPRINT_PROPOSAL_WAITING` (a proposal is
+waiting for the user). They never make `turn check` fail with exit `1`. A
+project with no Blueprint at all gets no warnings. `inbox` reports Blueprint
+comments in `blueprintComments` instead (see above). `METHODOLOGY.md` in the
+export bundle renders the approved Blueprint as its first section, before the
+Rulings; the Blueprint and all its versions, comments and hints travel in
+`records.jsonl` and restore byte-identically.
+
 ## (n) Transcribing the user's words
 
 The user's words are stored as the user's; a recorded statement says no more than they do. Never store your own wording as theirs.
 
 - **`--quote`**: the sentence the user typed, verbatim, in the user's language. Not completed, not translated, not shortened, not paraphrased; a free-text answer is a quote even when it matches an option, and is never reshaped into a choice. It is stored byte for byte.
-- **`--choice`** (or `--choice-file`): only for a dialog you actually showed, as JSON: `{"question": "<the question as shown>", "description": "<the dialog's text beside the question, if it had one>", "shown": [{"label": "...", "description": "...", "act": "..."}, ...], "selected": "<label picked>"}` (`selected` may be a list; `description` and `said_at` optional). `shown` lists every option exactly as shown, each with the `act` it stands for: the option label for a Decision answer, `approve`/`reject` for a Ruling text, `approve` for an agreement, `agree` for a term, `add` for the user's own agreement or term, `retire` (`reject` for a proposal) for retiring one, `drop`, `reopen`, `close`. The store checks the choice: the option picked stands for this act (`CHOICE_MISMATCH`, exit 7, otherwise) and a text acted on (a Ruling text, an agreement, a term with its definition) appears whole in the question or in an option's label or description (`CHOICE_TEXT_MISMATCH`, exit 7); approving a merging Ruling also names there each Ruling the merge retires (`RUL-…`, `CHOICE_TEXT_MISMATCH` otherwise). An option has the keys `label`, `description` and `act` only; another key (`recommended`, say) is refused (`USAGE_BAD_OPTION`, exit 2), not dropped, and so is a field of the wrong type (`"selected": 1`). Each selected item names one shown option and carries nothing that option was not shown with: give the label alone, or the label with the option's own description and act; a description the option did not show is `CHOICE_MISMATCH`. A choice also names the record it acts on: the dialog (its question, its description, an option's label or description) contains the record's id (`DSN-0009`, `QST-0004`, ...; whole: not touching an ASCII letter, digit, `_` or `-`, nor followed by `.` and a digit, so `DSN-00091` or `DSN-0009.5` do not name it, while `回答DSN-0009吗？` does) or its text (a Decision's question, a Question's text, a Finding's or Risk's statement, a Ruling's text; for an agreement or a term, its text or definition), otherwise `CHOICE_TEXT_MISMATCH`, exit 7, and nothing is written. A text shorter than 12 characters (spaces normalised) names nothing: show the id. A dialog that shows another id of the same kind (another `RUL-…` for a Ruling) and not the record's own is about that other record: its text does not bind, show the record's id too (a merge approval names the merging Ruling beside the Rulings it retires). Approving or rejecting a Ruling's retire text names the Ruling by its id or its text in force; the retire text alone does not, and a merge's `merged into RUL-…` names another Ruling, so there only the id binds. So a dialog reused for another Decision with the same option label does not answer it. Only `round close` needs no name: it closes the topic's open round. The choice is stored as shown: the question, the description, the options shown and the selection, a selected option's label, act and description as the dialog showed them (a selection `"  GO "` of the option `Go` is stored as `Go`).
+- **`--choice`** (or `--choice-file`): only for a dialog you actually showed, as JSON: `{"question": "<the question as shown>", "description": "<the dialog's text beside the question, if it had one>", "shown": [{"label": "...", "description": "...", "act": "..."}, ...], "selected": "<label picked>"}` (`selected` may be a list; `description` and `said_at` optional). `shown` lists every option exactly as shown, each with the `act` it stands for: the option label for a Decision answer, `approve`/`reject` for a Ruling text, `approve_blueprint`/`reject_blueprint` for a Blueprint proposal, `approve` for an agreement, `agree` for a term, `add` for the user's own agreement or term, `retire` (`reject` for a proposal) for retiring one, `drop`, `reopen`, `close`. The store checks the choice: the option picked stands for this act (`CHOICE_MISMATCH`, exit 7, otherwise) and a text acted on (a Ruling text, an agreement, a term with its definition) appears whole in the question or in an option's label or description (`CHOICE_TEXT_MISMATCH`, exit 7); approving a merging Ruling also names there each Ruling the merge retires (`RUL-…`, `CHOICE_TEXT_MISMATCH` otherwise). An option has the keys `label`, `description` and `act` only; another key (`recommended`, say) is refused (`USAGE_BAD_OPTION`, exit 2), not dropped, and so is a field of the wrong type (`"selected": 1`). Each selected item names one shown option and carries nothing that option was not shown with: give the label alone, or the label with the option's own description and act; a description the option did not show is `CHOICE_MISMATCH`. A choice also names the record it acts on: the dialog (its question, its description, an option's label or description) contains the record's id (`DSN-0009`, `QST-0004`, ...; whole: not touching an ASCII letter, digit, `_` or `-`, nor followed by `.` and a digit, so `DSN-00091` or `DSN-0009.5` do not name it, while `回答DSN-0009吗？` does) or its text (a Decision's question, a Question's text, a Finding's or Risk's statement, a Ruling's text; for an agreement or a term, its text or definition), otherwise `CHOICE_TEXT_MISMATCH`, exit 7, and nothing is written. A text shorter than 12 characters (spaces normalised) names nothing: show the id. A dialog that shows another id of the same kind (another `RUL-…` for a Ruling) and not the record's own is about that other record: its text does not bind, show the record's id too (a merge approval names the merging Ruling beside the Rulings it retires). Approving or rejecting a Ruling's retire text names the Ruling by its id or its text in force; the retire text alone does not, and a merge's `merged into RUL-…` names another Ruling, so there only the id binds. So a dialog reused for another Decision with the same option label does not answer it. Only `round close` needs no name: it closes the topic's open round. The choice is stored as shown: the question, the description, the options shown and the selection, a selected option's label, act and description as the dialog showed them (a selection `"  GO "` of the option `Go` is stored as `Go`).
 - Exactly one of `--quote`, `--choice`, `--choice-file`: none is `USER_WORDS_REQUIRED`, two are `USAGE_BAD_OPTION`. `--agent` names you, the agent relaying them. Your own notes go in `--reasons` / `--reason` / `--note`, never in the words.
 
 ## (o) Adopting a project into the new model

@@ -579,7 +579,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(panel.byClass('annotation-queue').length, 0, 'publish queue hidden when batches=false');
   for (const card of cards) {
     assert.equal(card.byTag('select').length, 1, 'status select still shown');
-    assert.ok(!card.byTag('button').some(b => /转为 Decision|Turn into a Decision/.test(b.textContent)), 'decide hidden when decide=false');
+    assert.ok(!card.byTag('button').some(b => /记录 Decision|Record decision/.test(b.textContent)), 'decide hidden when decide=false');
   }
   // Follow-ups go through the adapter write fn with the legacy relative path.
   const sel = cards[0].byTag('select')[0];
@@ -622,8 +622,9 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(catCards[2].byClass('annotation-category-toggle').length, 0, 'no category toggle on published');
   assert.equal(catCards[2].byClass('annotation-card-head')[0].byClass('annotation-card-tools')[0].children[0], catCards[2].byClass('annotation-locate')[0], 'locate is first in the published head tools');
   assert.ok(!catCards[2].byClass('annotation-card-actions')[0].children.includes(catCards[2].byClass('annotation-locate')[0]), 'locate no longer sits in the actions row');
-  // Draft cards: Locate/Edit/Delete are icon tools at the end of the head;
-  // the ordinary comment kind chip is gone but ANN/author/draft stay.
+  // Draft cards: Locate/Edit/Delete stay quick icon tools at the end of
+  // the head and More carries only the type toggle (grouped inside the
+  // panel); the ordinary comment kind chip is gone but ANN/author/draft stay.
   for(const draftCard of catCards.slice(0,2)){
     const head=draftCard.byClass('annotation-card-head')[0];
     const tools=head.byClass('annotation-card-tools')[0];
@@ -633,12 +634,18 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
       'btn small ghost annotation-icon-button annotation-locate',
       'btn small ghost annotation-icon-button annotation-edit',
       'btn small ghost annotation-icon-button annotation-delete',
+      'btn small ghost annotation-icon-button annotation-more',
     ]);
-    assert.deepEqual(tools.children.map(b=>b.getAttribute('aria-label')), ['Locate','Edit','Delete']);
-    assert.deepEqual(tools.children.map(b=>b.getAttribute('title')), ['Locate','Edit','Delete']);
-    assert.ok(tools.children.every(b=>b.byClass('icon').length===1&&!['Locate','Edit','Delete'].includes(b.textContent)), 'icon-only tool buttons');
+    assert.deepEqual(tools.children.map(b=>b.getAttribute('aria-label')), ['Locate','Edit','Delete','More']);
+    assert.deepEqual(tools.children.map(b=>b.getAttribute('title')), ['Locate','Edit','Delete','More']);
+    assert.ok(tools.children.every(b=>b.byClass('icon').length===1&&!['Locate','Edit','Delete','More'].includes(b.textContent)), 'icon-only tool buttons');
     assert.ok(!draftCard.byClass('chip').some(ch=>ch.textContent==='comment'), 'no redundant comment kind chip on an editable draft');
     assert.equal(draftCard.byClass('annotation-locate')[0].parent, tools, 'locate lives in tools, not draft actions');
+    const morePanel=draftCard.byClass('annotation-card-more')[0];
+    assert.ok(morePanel && morePanel.hidden, 'draft More starts hidden');
+    assert.equal(tools.byClass('annotation-delete').length, 1, 'delete draft is a plain head tool');
+    assert.equal(morePanel.byClass('annotation-delete').length, 0, 'delete draft is not inside More');
+    assert.equal(morePanel.byClass('annotation-draft-delete-group').length, 0, 'no draft delete group inside More');
   }
   // The draft category is a segmented toggle of exactly two values; a
   // stored `dispatch` draft shows as the plain annotation (read).
@@ -646,7 +653,8 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.ok(draftToggle, 'draft category toggle');
   assert.equal(draftToggle.getAttribute('role'), 'group');
   assert.equal(draftToggle.getAttribute('aria-label'), 'Annotation category');
-  assert.equal(draftToggle.parent, catCards[0].byClass('annotation-card-actions')[0]);
+  assert.equal(draftToggle.parent, catCards[0].byClass('annotation-draft-routing')[0], 'type toggle grouped inside More routing group');
+  assert.ok(catCards[0].byClass('annotation-card-more')[0].byClass('annotation-category-toggle').includes(draftToggle), 'type toggle inside the More panel');
   const toggleBtns = draftToggle.byTag('button');
   assert.deepEqual(toggleBtns.map(b=>b.getAttribute('data-category')), ['read','note']);
   assert.deepEqual(toggleBtns.map(b=>b.getAttribute('aria-pressed')), ['true','false'], 'stored dispatch shows as Annotation');
@@ -728,6 +736,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   oWrites.length = 0;
   // Editing the draft through the composer PATCHes without a category either.
   assert.equal(oCards[0].byClass('annotation-card-tools').length, 1, 'overview draft still has head tools');
+  assert.deepEqual(oCards[0].byClass('annotation-card-tools')[0].children.map(b => b.getAttribute('aria-label')), ['Locate', 'Edit', 'Delete'], 'overview draft head keeps its Locate/Edit/Delete trio');
   const oEdit = oCards[0].byClass('annotation-edit')[0];
   assert.ok(oEdit, 'draft edit button without batches');
   oEdit.dispatch('click');

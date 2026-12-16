@@ -49,6 +49,7 @@ NEXT_PRIORITY = (
     "deviation-open",
     "ev-unmapped",
     "stale-running-runs",
+    "methodology-blueprint-proposal",
     "methodology-ruling-text",
     "methodology-decision-open",
     "methodology-decision-review",
@@ -1109,6 +1110,8 @@ def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict
                 kind = "methodology-" + q["queueKind"]
                 message = q.get("title") or q["id"]
                 action = {
+                    "blueprint-proposal": "approve or reject the waiting "
+                    "blueprint proposal in the Web UI (Methodology Blueprint)",
                     "ruling-text": "approve or reject the pending ruling text "
                     "in the Web UI (Methodology)",
                     "decision-open": "answer the open methodology decision "

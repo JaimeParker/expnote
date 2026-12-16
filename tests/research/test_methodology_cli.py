@@ -230,8 +230,8 @@ def test_read_commands_have_their_json_shape(project, tmp_path):
     decisions = m("decisions")["data"]["decisions"]
     assert [d["id"] for d in decisions] == [g["dsn"], g["other"]]
     assert set(decisions[0]) == {
-        "id", "title", "question", "status", "decidedBy", "chosen", "options",
-        "reasons", "methodRef", "version", "standing", "reviewMarks",
+        "id", "title", "question", "status", "decidedBy", "chosen", "answerText",
+        "options", "reasons", "methodRef", "version", "standing", "reviewMarks",
         "willSupersede", "words", "sources", "findings", "plans", "raisedIn",
         "dependsOn", "supersedes", "topic",
     }  # fmt: skip
@@ -342,6 +342,58 @@ def test_trace_follows_a_small_graph_with_sources(project, tmp_path):
     assert m("trace", g["dsn"], "--depth", "4", code=2)["error"]["code"] == (
         "USAGE_BAD_OPTION"
     )
+
+
+def test_a_web_ui_answer_surfaces_chosen_and_typed_text_everywhere(project):
+    """Mirror of the DSN-0036 flow: a Web-UI answer's typed sentence reads
+    back next to `chosen` (`answerText` / `quote` / `words[].quote`) on
+    `decisions`, `show`, `trace` and plain-text `inbox`, while `reasons`
+    (the agent's note) stays empty -- the user's words are never copied
+    into `reasons`."""
+    from expnote.research import methodology_store as ms
+    from expnote.research.annotation_store import AnnotationStore
+
+    rec = new_decision("--option", "c=Placeholder option c")
+    typed = "Placeholder typed sentence for a."
+    with AnnotationStore.open("mockid") as store:
+        shown = [
+            {"label": o["label"], "description": o["text"], "act": o["label"]}
+            for o in ms.decision(store, rec)["options"]
+        ]
+        words = ms.page_words(
+            ("a",), shown=shown, description="Which one?", quote=typed
+        )
+        ms.answer_decision(store, rec, "a", by=words)
+        stored = ms.decision(store, rec)
+    # The attribution invariant: `reasons` is the agent's note, untouched.
+    assert stored["reasons"] == ""
+    assert stored["answers"][-1]["reasons"] == ""
+    # `decisions`: chosen + answerText + words[].quote at the top level.
+    (card,) = [d for d in m("decisions")["data"]["decisions"] if d["id"] == rec]
+    assert card["chosen"]["label"] == "a"
+    assert card["reasons"] == ""
+    assert card["answerText"] == typed
+    assert card["words"][0]["quote"] == typed
+    # `show`: record.answerText, record.answers[].quote / words.quote, and
+    # the top-level `words` of the show payload.
+    shown_data = m("show", rec)["data"]
+    record = shown_data["record"]
+    assert record["chosen"]["label"] == "a"
+    assert record["answerText"] == typed
+    assert record["answers"][0]["quote"] == typed
+    assert record["answers"][0]["words"]["quote"] == typed
+    assert record["answers"][0]["reasons"] == ""
+    assert any(w["quote"] == typed for w in shown_data["words"])
+    # `trace`: the decision sub-object carries the same pair.
+    traced = m("trace", rec)["data"]["decision"]
+    assert traced["answerText"] == typed
+    assert traced["reasons"] == ""
+    # Plain-text `inbox` (no --json) names the DSN, the option and the text.
+    out = invoke("methodology", "inbox")
+    assert out.exit_code == 0, out.output
+    assert rec in out.stdout
+    assert "(a)" in out.stdout
+    assert typed in out.stdout
 
 
 # ---- check -------------------------------------------------------------------------

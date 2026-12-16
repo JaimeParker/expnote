@@ -28,6 +28,20 @@ export class Node_ {
   }
   contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   appendChild(child) { return this._add(child); }
+  insertBefore(child, ref) {
+    if (ref == null) return this._add(child);
+    if (this.childNodes.indexOf(ref) < 0) {
+      const err = new Error('The node before which the new node is to be inserted is not a child of this node.');
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (child === ref) return child;
+    if (child.parent) child.parent.removeChild(child);
+    const i = this.childNodes.indexOf(ref);
+    child.parent = this;
+    this.childNodes.splice(i, 0, child);
+    return child;
+  }
   _add(child) {
     if (child.parent) child.parent.removeChild(child);
     child.parent = this;

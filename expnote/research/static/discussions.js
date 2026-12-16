@@ -566,9 +566,15 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       if (content?._mathReady?.then) Promise.race([content._mathReady, new Promise(r => setTimeout(r, 3000))]).then(go, go);
       else go();
     };
-    if (land) landWhenReady(land);
+    // Armed reload restore (ctx.scrollRestore) owns scroll positioning:
+    // rec/section/dq state still applies (highlight below), but the
+    // competing land/dq scroll jumps are suppressed while it is active.
+    // First mount only: the restore is consumed at mount, and later
+    // in-place reloads must land on ?rec=/?dq= normally again.
+    const scrollRestoreActive = Boolean(this.ctx?.scrollRestore) && firstMount;
+    if (land && !scrollRestoreActive) landWhenReady(land);
     const dqParam = this.ctx.params.get('dq'), target = dqParam && this._decisionCards.get(dqParam);
-    if (target) { setClass(target, 'is-highlighted', true); landWhenReady(target, {behavior: 'smooth', block: 'center'}); }
+    if (target) { setClass(target, 'is-highlighted', true); if (!scrollRestoreActive) landWhenReady(target, {behavior: 'smooth', block: 'center'}); }
     // Returning from a supplement (its back link lands on the parent
     // version the reader left): restore the remembered reading
     // position once, unless a rec/dq/section landing already claimed
@@ -582,7 +588,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     }
     if (firstMount) {
       const anchor = takeReturnPosition(supplementSessionStorage(), `${this.ctx.project}/${d.doc_id}`, d.versionSeq);
-      const explicit = ['ann', 'diff', 'section', 'rec', 'dq'].some(key => this.ctx.params.get(key));
+      const explicit = ['ann', 'diff', 'section', 'rec', 'dq'].some(key => this.ctx.params.get(key)) || Boolean(this.ctx?.scrollRestore);
       if (anchor && !explicit && !land && !target) {
         const restore = async () => { if (await waitConnected(content)) restoreScrollAnchor(anchor, content); };
         if (content?._mathReady?.then) Promise.race([content._mathReady, new Promise(r => setTimeout(r, 3000))]).then(restore, restore);

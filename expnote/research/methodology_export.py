@@ -108,6 +108,21 @@ LEGACY_EXTRA = ("glossary_terms", "discussion_rounds")
 # triggers find them), then the user's words, then the old tables themselves,
 # then the rows that name them. A Decision's `chosen` option and the option
 # both name each other; the Decision goes in without it and is updated after.
+# The Blueprint snapshot tables need their own restore: snapshot child rows
+# accept INSERT only while their version is still `proposed`, and a version
+# row moves from `proposed` in one transition. `_restore_blueprint_snapshots`
+# loads each version as proposed, inserts its children, then moves it to its
+# final status (non-proposed versions first, the waiting proposal last).
+BLUEPRINT_CHILD_ORDER = (
+    "blueprint_phases",
+    "blueprint_parts",
+    "blueprint_steps",
+    "blueprint_step_phases",
+    "blueprint_step_records",
+    "blueprint_record_groups",
+    "blueprint_record_titles",
+)
+BLUEPRINT_SNAPSHOT_TABLES = ("blueprint_versions", *BLUEPRINT_CHILD_ORDER)
 RESTORE_ORDER = (
     "rulings",
     "ruling_texts",
@@ -128,6 +143,19 @@ RESTORE_ORDER = (
     "record_events",
     "review_marks",
     "links",
+    # The Methodology Blueprint (v21): versions first (their self
+    # references are deferred by `_load`), then the snapshot rows, hints
+    # and comments. All name records/user_words already loaded above.
+    "blueprint_versions",
+    "blueprint_phases",
+    "blueprint_parts",
+    "blueprint_steps",
+    "blueprint_step_phases",
+    "blueprint_step_records",
+    "blueprint_record_groups",
+    "blueprint_record_titles",
+    "blueprint_step_hints",
+    "blueprint_comments",
     # After the legacy rows: a supplement names two document versions the
     # archive restore has just loaded (v19; also in `_record_tables()`).
     "doc_supplements",
@@ -1336,6 +1364,17 @@ def render_methodology(store) -> str:
         "about a Decision, not a sentence the user wrote today.",
         "",
     ]
+    # The approved Blueprint is the first section of METHODOLOGY.md,
+    # before the Rulings; omitted cleanly when no version is approved.
+    from expnote.research import methodology_blueprint as blueprint
+
+    if blueprint.current_approved(store) is not None:
+        lines.extend(
+            blueprint.render_blueprint_markdown(
+                blueprint.build_blueprint_payload(store)
+            ).splitlines()
+        )
+        lines.append("")
     lines.extend(_rulings_md(store))
     lines.extend(_decisions_md(store))
     lines.extend(_questions_md(store))
@@ -1801,6 +1840,70 @@ def _check_text(row, body: bytes) -> None:
         )
 
 
+def _restore_blueprint_snapshots(conn, records) -> None:
+    """Load Blueprint versions and their immutable child snapshots.
+
+    Child rows may be inserted only while their version is `proposed`, and a
+    version row may move only from `proposed` to its final status, so each
+    version is inserted as proposed, its child rows are inserted, and then
+    the version is updated to its stored status. Non-proposed versions go
+    first (ordered by version_id) and any waiting proposed version last, so
+    the partial unique index on proposed versions is never violated.
+    """
+    versions = sorted(
+        records.get("blueprint_versions", []),
+        key=lambda row: (1 if row.get("status") == "proposed" else 0,
+                         row.get("version_id") or 0),
+    )
+    children = {
+        table: records.get(table, []) for table in BLUEPRINT_CHILD_ORDER
+    }
+    for row in versions:
+        vid = row.get("version_id")
+        waiting = row.get("status") == "proposed"
+        if waiting:
+            _insert(conn, "blueprint_versions", row)
+        else:
+            _insert(
+                conn,
+                "blueprint_versions",
+                {
+                    **row,
+                    "status": "proposed",
+                    "approved_version": None,
+                    "approved_at": None,
+                    "approved_words_id": None,
+                    "rejected_at": None,
+                    "rejected_words_id": None,
+                    "replaced_at": None,
+                    "replaced_by_version": None,
+                },
+            )
+        for table in BLUEPRINT_CHILD_ORDER:
+            for child in children[table]:
+                if child.get("version_id") == vid:
+                    _insert(conn, table, child)
+        if not waiting:
+            conn.execute(
+                "UPDATE blueprint_versions SET status=?, approved_version=?, "
+                "approved_at=?, approved_words_id=?, rejected_at=?, "
+                "rejected_words_id=?, replaced_at=?, replaced_by_version=?, "
+                "approved_event_seq=? WHERE version_id=?",
+                (
+                    row.get("status"),
+                    row.get("approved_version"),
+                    row.get("approved_at"),
+                    row.get("approved_words_id"),
+                    row.get("rejected_at"),
+                    row.get("rejected_words_id"),
+                    row.get("replaced_at"),
+                    row.get("replaced_by_version"),
+                    row.get("approved_event_seq"),
+                    vid,
+                ),
+            )
+
+
 def _load(store, plan: dict) -> None:
     """Every row of the bundle into `store`, inside the caller's transaction.
 
@@ -1823,6 +1926,11 @@ def _load(store, plan: dict) -> None:
         if table not in ("records", "user_words", *LEGACY_EXTRA, *RESTORE_ORDER)
     ))
     for table in ordered:
+        if table == "blueprint_versions":
+            _restore_blueprint_snapshots(conn, records)
+            continue
+        if table in BLUEPRINT_CHILD_ORDER:
+            continue
         for row in records.get(table, []):
             if table == "method_decisions":
                 decided[row["rec_id"]] = (

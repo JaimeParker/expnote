@@ -82,9 +82,12 @@ export async function overviewPage(ctx) {
   const runs = d.runs?.recent || [];
 
   // ---- what waits for the user: the methodology queue, the user's TODOs, decisions awaiting.
-  const kindKey = k => ({'ruling-text': 'meth.queue.kind.rulingText', 'decision-open': 'meth.queue.kind.decisionOpen', 'decision-review': 'meth.queue.kind.decisionReview'})[k];
+  const kindKey = k => ({'blueprint-proposal': 'meth.queue.kind.blueprintProposal', 'ruling-text': 'meth.queue.kind.rulingText', 'decision-open': 'meth.queue.kind.decisionOpen', 'decision-review': 'meth.queue.kind.decisionReview'})[k];
+  const queueHref = i => i.queueKind === 'blueprint-proposal' ? route.methodologyBlueprint(P) : route.methodologyRecord(P, i.id);
+  const queueLabel = i => i.queueKind === 'blueprint-proposal' ? lab('meth.queue.item.blueprint', {revision: i.revision ?? ''}) : (i.label ? `${i.label} ${i.id}` : i.id);
+  const queueTitle = i => i.queueKind === 'blueprint-proposal' ? (i.reason || '') : (i.title || '');
   const waitingRows = [
-    ...queueItems.map(i => row('warn', link(route.methodologyRecord(P, i.id), i.label ? `${i.label} ${i.id}` : i.id), [i.title || '', ' ', h('span', {class: 'muted'}, '· ', lab('core.overview.fromMethodology'))],
+    ...queueItems.map(i => row('warn', link(queueHref(i), queueLabel(i)), [queueTitle(i), ' ', h('span', {class: 'muted'}, '· ', lab('core.overview.fromMethodology'))],
       kindKey(i.queueKind) ? chip(t(kindKey(i.queueKind)), 'warn') : null)),
     ...userTodos.map(x => row('warn', link(route.todos(P), x.ref || x.id), x.message || '', chip(t('core.overview.todoTag'), 'warn'))),
     ...awaiting.map(x => row('warn', link(route.decision(P, x.id), x.id), x.title || '', chip(t('core.overview.decisionTag'), 'warn'))),

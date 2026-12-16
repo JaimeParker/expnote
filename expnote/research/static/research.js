@@ -6,6 +6,7 @@ import { baseOf, nav, parseHash, redirectHash } from "/research/nav.js";
 import { PAGES } from "/research/pages.js";
 import { RequestTimeout, fetchJsonCached, invalidateProject as invalidateNavProject, prefetchNavJson } from "/research/request.js";
 import { createRevisitRefresh, hasWorkInProgress } from "/research/revisit.js";
+import { getScrollRestoration, initScrollRestoration, normalizeRouteKey } from "/research/scroll-restore.js";
 import { clear, errorBox, h, icon, route, setLaneOrder, skeleton } from "/research/ui.js";
 
 const API = "/api/research";
@@ -212,6 +213,9 @@ async function refreshPage() {
   await show({ silent: true });
 }
 nav.refresh = refreshPage;
+nav.onWriteHash = (nextHash) => {
+  try { scrollController.syncRouteKey(nextHash); } catch { /* headless */ }
+};
 
 const laneLoaded = new Set();
 const laneLoading = new Map();
@@ -263,10 +267,27 @@ async function show({ silent = false } = {}) {
   const parsed = parseHash(hash);
   // Only `?sel=` changed on a master-detail page: move the selection, keep the page.
   if (nav.view && nav.view.select && baseOf(hash) === nav.baseKey) {
+    // Address-bar-only selection: window.location.hash already carries the
+    // new key, so flush the outgoing selection under its key, then switch.
+    try { getScrollRestoration().syncRouteKey(window.location.hash); } catch { /* headless */ }
     nav.view.select(parsed.params.get("sel") || null);
     return;
   }
   const token = ++navigation;
+  // Reload/history scroll restoration: arm only for a true reload on the
+  // boot route (or a back/forward traversal) with a live snapshot. The
+  // armed snapshot wins for scroll positioning over ?anchor=/?section=
+  // deep-link jumps, while param-driven page state still renders. A
+  // fresh navigate never arms, so explicit deep links work as before.
+  const scrollController = getScrollRestoration();
+  const routeKey = normalizeRouteKey(hash);
+  // Preserve the outgoing route's last frame under its existing key
+  // before resolveForShow switches keys and beginNavigation suppresses.
+  // Never flush before a real view has mounted (boot `<main><noscript>`).
+  if (!silent && nav.view) { try { scrollController.flushOutgoingRoute(); } catch { /* headless */ } }
+  const armed = silent ? null : scrollController.resolveForShow(routeKey, { fromHistory, silent });
+  scrollController.setCurrentRoute(routeKey);
+  scrollController.beginNavigation(); // also resets contentVersion: no cross-route leak
   if (!silent) {
     activeAbort?.abort();
     nav.view?.dispose?.();
@@ -283,6 +304,7 @@ async function show({ silent = false } = {}) {
   if (!match) {
     clear(main).append(errorBox({ code: "NOT_FOUND", message: "There is no such page.", remediation: "Use the navigation above." }));
     setTitle("notFound");
+    scrollController.endNavigation();
     return;
   }
   // A refresh after a write keeps what is on screen until the fresh page is ready.
@@ -303,6 +325,14 @@ async function show({ silent = false } = {}) {
       mutate: (path, body, options = {}) => mutate(path, body, { project: match.ctx.project, ...options }),
       prefetch: (path, params = {}) => prefetchPath(path, params),
       ...(lanesReady ? { lanesReady } : {}),
+      ...(armed ? { scrollRestore: {
+        snapshot: armed.snapshot, mode: armed.mode, routeKey: armed.routeKey, token: armed.token,
+        // Re-run the adaptive restore (token + user-cancellation aware)
+        // after the page mounts its annotator panel; doc-page consumes
+        // this handle after the first mount so reloads never re-apply it.
+        reapply: () => scrollController.reapply(),
+        restoreSecondary: (root) => scrollController.restoreActiveSecondary(root, { token: armed.token }),
+      } } : {}),
     });
     if (token !== navigation) {
       // Discarded view (a newer navigation won): destroy its page so an
@@ -317,10 +347,20 @@ async function show({ silent = false } = {}) {
     nav.view = view;
     nav.baseKey = baseOf(hash);
     setTitle("page", view.titleFn || view.title);
+    const restoreVersion = view.page?.scrollRestoreVersionOf?.(view.page.env) ?? view.page?._scrollRestoreVersion ?? view.contentVersion ?? null;
+    // Every mounted route reports its content identity (or clears it):
+    // armed or not, so T3/T5 guards work and nothing leaks across routes.
+    try { scrollController.setContentVersion(restoreVersion ?? null); } catch { /* headless */ }
     if (silent) window.scrollTo(0, scrolledTo);
+    else if (armed) {
+      // Armed reload/history restore owns the scroll position (the page
+      // may already have applied its anchor during render; the adaptive
+      // pass + settle window below is authoritative once mounted).
+      scrollController.applyRestore({ root: main, snapshot: armed.snapshot, contentVersion: restoreVersion });
+    }
     else if (!view.keepScroll) window.scrollTo(0, 0);
     const anchor = parsed.params.get("anchor");
-    if (anchor) {
+    if (anchor && !armed) {
       const target = document.getElementById(anchor) ||
         [...main.querySelectorAll("h1,h2,h3,h4,h5,h6")].find((node) => node.textContent.trim() === anchor);
       target?.scrollIntoView();
@@ -331,6 +371,9 @@ async function show({ silent = false } = {}) {
     setTitle("error");
   } finally {
     if (token === navigation) main.removeAttribute("aria-busy");
+    // Re-enable capture for the mounted route once show() settles (also
+    // on the error/discarded paths, where the count must not leak).
+    try { getScrollRestoration().endNavigation(); } catch { /* headless */ }
   }
 }
 
@@ -506,6 +549,7 @@ function wireKeys(settings, closeImage) {
 }
 
 async function start() {
+  try { initScrollRestoration(); } catch { /* headless/shim: restoration is best-effort */ }
   wireLanguageSwitch();
   const settings = wireSettings({
     api, post, currentProject: () => state.project,

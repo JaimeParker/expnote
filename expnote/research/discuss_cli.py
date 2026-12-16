@@ -84,7 +84,8 @@ HELP_PANELS = {
     "Methodology records": (
         "decisions", "decision", "questions", "question", "rulings",
         "ruling", "risks", "risk", "finding", "agreements", "agreement",
-        "glossary", "link", "source", "trace", "map", "respond", "load",
+        "glossary", "link", "source", "trace", "map", "blueprint",
+        "respond", "load",
     ),
     "Plan handoff": ("plan", "promote"),
     "Store, export & legacy": (
@@ -3873,11 +3874,21 @@ discuss_app.add_typer(turn_app, name="turn")
 
 def _turn_text(data):
     if not data["findings"]:
-        return f"{data['topic']}: the page is up to date"
-    lines = [f"{data['topic']}: {len(data['findings'])} finding(s)"]
-    for finding in data["findings"]:
-        lines.append(f"{finding['code']}: {finding['message']}")
-        lines.append(f"  try: {finding['remediation']}")
+        lines = [f"{data['topic']}: the page is up to date"]
+    else:
+        lines = [f"{data['topic']}: {len(data['findings'])} finding(s)"]
+        for finding in data["findings"]:
+            lines.append(f"{finding['code']}: {finding['message']}")
+            lines.append(f"  try: {finding['remediation']}")
+    warnings = data.get("blueprintWarnings") or []
+    if warnings:
+        lines.append(
+            "non-blocking blueprint warnings (they do not affect clean or exit):"
+        )
+        for warning in warnings:
+            lines.append(f"  {warning['code']}: {warning['message']}")
+            if warning.get("remediation"):
+                lines.append(f"    try: {warning['remediation']}")
     return "\n".join(lines)
 
 
@@ -3889,7 +3900,7 @@ def turn_check(
 ):
     """Read-only: unpublished documents, answers without follow-up, unreplied
     items, no brief since the user acted. Exit 0 when clean, 1 with findings."""
-    from expnote.research.discuss_turn import turn_findings
+    from expnote.research.discuss_turn import turn_findings, with_blueprint_warnings
 
     def action(s, c):
         selected = discussions.infer_topic(s, c, topic)
@@ -3901,7 +3912,8 @@ def turn_check(
             "_exit": 1 if findings else 0,
         }
         discussions.with_external_edit_warnings(s, c, selected, data)
-        return discussions.with_map_diagnostics(s, c, selected, data)
+        data = discussions.with_map_diagnostics(s, c, selected, data)
+        return with_blueprint_warnings(s, data)
 
     run_command(
         "discuss turn check",

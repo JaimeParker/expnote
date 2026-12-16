@@ -70,8 +70,8 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 | Command | Output |
 |---|---|
 | `methodology status` | adoption details and counts per record kind, plus `requestedPlans` (user-requested plans no record links yet) |
-| `methodology queue` | the user's queue: pending ruling texts, open Decisions, Decisions under review (`{count, rulingTexts, openDecisions, reviewDecisions, items}`); also in `next --owner user` |
-| `methodology inbox [--since N] [--full]` | what waits at the start of a turn, in the slim shape: the user's open asks (`asks`), open batch instructions (each with its `request` or `action`, any `instruction` the user wrote, and the exact command that closes it), `uninstructed` batches, user answers since the cursor, review items; `--full` gives every field of each batch and ask |
+| `methodology queue` | waiting Blueprint proposals and Ruling texts, open Decisions and Decisions under review (`{count, blueprintProposals, rulingTexts, openDecisions, reviewDecisions, items}`); also in `next --owner user` |
+| `methodology inbox [--since N] [--full]` | what waits at the start of a turn, in the slim shape: the user's open asks (`asks`), open batch instructions (each with its `request` or `action`, any `instruction` the user wrote, and the exact command that closes it), `uninstructed` batches, user answers since the cursor, review items, and the user's Blueprint comments (`blueprintComments`); `--full` gives every field of each batch and ask |
 | `methodology decisions [--status --decided-by --doc --section --fields]` | rich Decision cards: status, decider, chosen option, options, standing, review marks, `willSupersede`, words, sources, findings, plans, raisedIn, dependsOn, supersedes, topic; `--doc`/`--section` filter by citing document/section |
 | `methodology questions [--status --doc --section --fields]`, `risks [--status --fields]`, `agreements [--all --fields]` | the remaining record kinds as rich cards (findings/sources, raisedIn, the user's words) |
 | `revision <sha>` | a published revision's `{sha, title, text, files}` by hash |
@@ -121,6 +121,56 @@ expnote methodology decision withdraw DSN-0001 --reason "…" --apply --agent <m
 `decision new` needs at least two options (`DECISION_OPTIONS`) unless
 `--allow-single`. `decision answer` accepts a `DSN-` id and, before adoption, an
 old `DQ-` id.
+
+### Methodology Blueprint
+
+```bash
+expnote methodology blueprint show [--version N] [--format markdown|json] [--json]
+expnote methodology blueprint export-template [--proposal] [--out FILE] [--json]
+expnote methodology blueprint propose FILE [--reason "…"] [--apply] --agent <model> [--json]
+expnote methodology blueprint diff [--from V] [--to V] [--json]
+expnote methodology blueprint approve --revision N (--quote "…" | --choice J | --choice-file F) [--apply] --agent <model>
+expnote methodology blueprint reject --revision N (--quote "…" | --choice J | --choice-file F) [--apply] --agent <model>
+expnote methodology decision new … [--step STEP_KEY]
+expnote methodology question new … [--step STEP_KEY]
+expnote methodology risk add … [--step STEP_KEY]
+```
+
+The Blueprint is the project's ordered, user-approved pipeline of steps in a
+small phases × parts grid, each step pointing at the live Rulings, Decisions,
+Questions and Risks behind it. Step states (`settled`, `settled_unconfirmed`,
+`only_in_document`, `open`, `under_review`, `in_conflict`, `missing`,
+`postponed`) are computed on every read and never stored; approved versions are
+immutable snapshots, and at most one proposal waits for the user at a time.
+`show` renders the current approved version (or the waiting proposal, or a
+historical approved `--version N`). `export-template` writes valid YAML for the
+current version (`--proposal` for the waiting one) to stdout or `--out FILE`,
+omitting any withdrawn or otherwise terminal records so the file can be proposed
+unchanged and reporting omitted records (`omittedRecords` /
+`BLUEPRINT_TEMPLATE_OMITTED_RECORDS`). `propose` validates the YAML file and
+prints a short step-by-step semantic diff (pass `--json` for JSON), exiting `4`
+without `--apply`; with `--apply` it creates the waiting proposal. `diff`
+compares two versions (`V` is an approved version number, `current` or
+`proposal`; default is previous approved -> current approved). `approve` and
+`reject` are the user's acts: they require `--revision N` matching the waiting
+proposal's exact id (`proposal.seq`; refused with `BLUEPRINT_NOT_PROPOSED`
+if another proposal replaced it) and the user's own words (`USER_WORDS_REQUIRED`,
+exit `7`; with `--choice`, the act must be `approve_blueprint` or
+`reject_blueprint` and the dialog must name that exact revision). Approval
+assigns the next sequential approved version and never edits another record.
+`--step` on `decision new`, `question new` and `risk add` stores a non-mutating
+hint (`blueprint_step_hints`): the record stays unplaced and shows on that step
+as `newRecords` until a later approved proposal places it.
+
+`methodology inbox` lists the user's comments on Blueprint steps and records
+under `blueprintComments` after `--since` (not repeated in `answers`).
+`methodology turn check` reports stale step text, unplaced live records and a
+waiting proposal in `blueprintWarnings` (`BLUEPRINT_STEP_TEXT_STALE`,
+`BLUEPRINT_UNPLACED_RECORDS`, `BLUEPRINT_PROPOSAL_WAITING`); these are
+non-blocking and never make `turn check` exit `1`, and a project with no
+Blueprint gets none. `METHODOLOGY.md` in the export bundle renders the approved
+Blueprint as its first section, before the Rulings; all Blueprint versions,
+comments and hints travel in `records.jsonl` and restore byte-identically.
 
 ### Questions, Findings, Risks, sources and links
 
@@ -217,6 +267,10 @@ expnote methodology promote --round N --apply
 through the Web UI. `round close` writes the export bundle afterwards; an unset
 destination is `WARN EXPORT_DIR_UNSET` and an unwritable one is `WARN
 EXPORT_FAILED`, and the close stands either way.
+
+`methodology turn check` carries the Blueprint's non-blocking warnings in
+`blueprintWarnings` alongside its blocking `findings`; they never affect the
+`clean` flag or exit status.
 
 ### Batches and the publish dialog
 

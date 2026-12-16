@@ -591,12 +591,160 @@ def test_web_index_lazy_plotly_icons_and_startup(tmp_path):
     assert payload.index("await ensurePlotly()") < payload.index("data.png_url")
 
 
+def test_web_index_reload_scroll_restoration_is_adaptive_and_user_cancellable():
+    start = _INDEX_HTML.index("Reload scroll restoration")
+    helper = _INDEX_HTML[start : _INDEX_HTML.index("const I18nApi", start)]
+    # Manual restoration at boot, reload detection, and bfcache skip.
+    manual = 'if ("scrollRestoration" in history) history.scrollRestoration = "manual";'
+    assert manual in helper
+    nav_type = 'performance.getEntriesByType?.("navigation")?.[0]?.type === "reload"'
+    assert nav_type in helper
+    assert "performance?.navigation?.type === 1" in helper
+    assert 'window.addEventListener("pageshow"' in helper
+    assert "e.persisted" in helper
+    # Per-tab session snapshots only (never localStorage for scroll), bounded.
+    assert '"expnote.runs.scroll.v1"' in helper
+    assert "sessionStorage.getItem(SCROLL_STORE_KEY)" in helper
+    assert "sessionStorage.setItem(SCROLL_STORE_KEY" in helper
+    assert "localStorage" not in helper
+    assert "SCROLL_MAX_ROUTES = 25" in helper
+    assert "SCROLL_TTL_MS = 30 * 60 * 1000" in helper
+    fields = (
+        "y,", "maxScroll,", "scrollHeight,", "viewportW:", "viewportH,",
+        "ratio:", "asideTop:", "ts:",
+    )
+    for field in fields:
+        assert field in helper
+    assert 'window.location.hash || "#/"' in helper
+    assert "requestAnimationFrame" in helper
+    assert "150" in helper
+    assert helper.count('addEventListener("scroll", scheduleScrollCapture') == 2
+    assert 'window.addEventListener("pagehide", flushScrollCapture)' in helper
+    assert '"visibilitychange"' in helper and '"hidden"' in helper
+    # Capture is suppressed while renderRoute loads / a restore is settling.
+    assert "if (scrollBlockCapture || !scrollCurrentRouteKey) return;" in helper
+    render_start = _INDEX_HTML.index("async function renderRoute()")
+    render_end = _INDEX_HTML.index("const LOCAL_ICONS", render_start)
+    render = _INDEX_HTML[render_start:render_end]
+    assert "scrollBlockCapture = true;" in render
+    assert "scrollBootReload || popstateFresh" in render
+    assert "scrollPopstateAt <= 250" in render
+    assert "startScrollRestore(restoreSnap, restoreKey)" in render
+    assert "scrollRouteKey() === restoreKey" in render
+    assert "top: 0" in render
+    begin_start = _INDEX_HTML.index("function beginRoute()")
+    begin_end = _INDEX_HTML.index("function routeStale", begin_start)
+    begin = _INDEX_HTML[begin_start:begin_end]
+    assert "cancelScrollRestore();" in begin
+    # Adaptive target computation.
+    assert "s.y <= 120" in helper
+    assert "s.ratio < 0.01" in helper
+    assert "newMax <= 0" in helper
+    assert "s.maxScroll - s.y <= 8" in helper
+    assert "> 0.10" in helper and "> 0.25" in helper
+    assert "s.ratio * newMax" in helper
+    assert "scrollClamp(s.y, 0, newMax)" in helper
+    assert 'behavior: "instant"' in helper
+    assert "window.scrollTo(0, targetY)" in helper
+    assert "side.scrollTop = scrollClamp(s.asideTop" in helper
+    # Short ResizeObserver settle window for late chart rendering.
+    assert "ResizeObserver" in helper
+    assert "1500" in helper
+    assert "setTimeout(finishScrollRestore, 200)" in helper
+    assert "Math.abs(h - restore.lastH) <= 8" in helper
+    # Golden rule of user agency: trusted input cancels any pending restore.
+    cancel_events = (
+        '"wheel"', '"touchstart"', '"touchmove"', '"pointerdown"', '"keydown"',
+    )
+    for event_name in cancel_events:
+        assert event_name in helper
+    assert "e.isTrusted" in helper
+    assert "cancelScrollRestoreOnInput" in helper
+    for key_name in ("ArrowDown", "PageDown", "Home", "End"):
+        assert key_name in helper
+    assert '"popstate"' in helper
+    # P2-3: capture is keyed by the mounted route, never the live hash, so a
+    # pending flush after a hash mutation cannot poison the incoming route.
+    assert "scrollCurrentRouteKey = null" in helper
+    capture_start = helper.index("function captureScrollNow()")
+    capture_end = helper.index("function scheduleScrollCapture()", capture_start)
+    capture = helper[capture_start:capture_end]
+    assert "key = scrollCurrentRouteKey" in capture
+    assert "scrollRouteKey()" not in capture
+    assert "!scrollCurrentRouteKey" in capture
+    assert "scrollCurrentRouteKey = restoreKey;" in render
+    assert render.index("scrollCurrentRouteKey = restoreKey;") < render.index(
+        "startScrollRestore(restoreSnap, restoreKey)"
+    )
+    nav_start = _INDEX_HTML.index("function navigate(hash)")
+    navigate = _INDEX_HTML[nav_start : _INDEX_HTML.index("let mocsPromise", nav_start)]
+    assert navigate.index("flushOutgoingScrollCapture();") < navigate.index(
+        "scrollBlockCapture = true;"
+    ) < navigate.index("window.location.hash = hash;")
+    assert "function flushOutgoingScrollCapture()" in helper
+    flush_outgoing = (
+        "if (!scrollBlockCapture && scrollCurrentRouteKey) "
+        "flushScrollCapture();"
+    )
+    assert flush_outgoing in helper
+    popstate_start = helper.index('window.addEventListener("popstate"')
+    popstate_line = helper[popstate_start : helper.index("\n", popstate_start)]
+    assert popstate_line.index("flushOutgoingScrollCapture();") < popstate_line.index(
+        "scrollBlockCapture = true;"
+    )
+    assert "function renderRouteOnHashChange()" in _INDEX_HTML
+    hashchange = _INDEX_HTML[
+        _INDEX_HTML.index("function renderRouteOnHashChange()") : _INDEX_HTML.index(
+            "window.addEventListener('hashchange', renderRouteOnHashChange);"
+        )
+    ]
+    assert hashchange.index("flushOutgoingScrollCapture();") < hashchange.index(
+        "scrollBlockCapture = true;"
+    ) < hashchange.index("renderRoute();")
+    # P2-4: a trusted gesture during loading cancels the not-yet-started
+    # restore (pre-mount), not only an already-active settle.
+    assert "scrollUserCancelled = false" in helper
+    assert "scrollUserCancelled = false;" in begin
+    cancel_start = helper.index("function cancelScrollRestoreOnInput(e)")
+    cancel_fn = helper[cancel_start : helper.index("\n", cancel_start)]
+    assert "scrollUserCancelled = true;" in cancel_fn
+    assert "if (scrollActiveRestore) cancelScrollRestore();" in cancel_fn
+    assert "e.isTrusted && scrollActiveRestore" not in helper
+    assert "!scrollUserCancelled" in render
+    assert render.index("!scrollUserCancelled") < render.index(
+        "startScrollRestore(restoreSnap, restoreKey)"
+    )
+    cap_line = helper[helper.index("restore.cap = setTimeout") :]
+    cap_line = cap_line[: cap_line.index("\n")]
+    assert "1500" in cap_line
+    assert "finishScrollRestore()" in cap_line
+    assert "applyScrollRestore(snap)" not in cap_line
+    # P2-6: same-route re-renders preserve scroll instead of resetting to top.
+    assert "const prevKey = scrollCurrentRouteKey;" in render
+    assert "const curKey = scrollRouteKey();" in render
+    assert "prevKey === curKey" in render
+    assert "!scrollBootReload" in render and "!popstateFresh" in render
+    same_start = render.index("else if (sameRoute)")
+    same_branch = render[same_start : render.index("else {", same_start)]
+    assert "const savedSameRouteY = sameRoute ? (window.scrollY || 0) : 0;" in render
+    assert "top: savedSameRouteY" in same_branch
+    assert "top: 0" not in same_branch
+    assert same_start < render.index("top: 0")
+    assert "if (route() === hash)" in navigate
+    # No external CDNs introduced by the helper.
+    assert "https://" not in _INDEX_HTML
+
+
 def test_web_index_has_routes_and_topic_table_without_metadata():
     assert "https://unpkg.com/lucide" not in _INDEX_HTML
     assert "window.lucide" not in _INDEX_HTML
     assert "LOCAL_ICONS" in _INDEX_HTML
     assert "function refreshIcons()" in _INDEX_HTML
-    assert "window.addEventListener('hashchange', renderRoute)" in _INDEX_HTML
+    hashchange_listener = (
+        "window.addEventListener('hashchange', "
+        "renderRouteOnHashChange)"
+    )
+    assert hashchange_listener in _INDEX_HTML
     assert "history.back()" in _INDEX_HTML
     assert "#/topic/" in _INDEX_HTML
     assert "#/run/" in _INDEX_HTML

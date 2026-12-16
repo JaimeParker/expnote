@@ -50,9 +50,10 @@ const order=center.children.map((c)=>(c.attrs.class||'').split(/\s+/).find((k)=>
 assert.deepEqual(order.slice(0,2),['plans-panel','methodology-panel'],`center column: ${order}`);
 const section=node.byClass('methodology-panel')[0];
 const queue=bodies.home.data.methodology.queue;
-assert.equal(queue.count,4);
+assert.equal(queue.count,5);
+assert.equal(queue.blueprintProposals,1);
 const counts=section.byClass('m-home-counts')[0].byTag('li').map((li)=>li.textContent);
-assert.deepEqual(counts,[`${queue.rulingTexts} Ruling 待批文字`,`${queue.openDecisions} 待你决定的 Decision`,`${queue.reviewDecisions} 待重看的 Decision`]);
+assert.deepEqual(counts,[`${queue.blueprintProposals} Blueprint 待批提案`,`${queue.rulingTexts} Ruling 待批文字`,`${queue.openDecisions} 待你决定的 Decision`,`${queue.reviewDecisions} 待重看的 Decision`]);
 assert.ok(section.byTag('a').every((a)=>a.getAttribute('href')==='#/p/mockid/methodology'));
 assert.equal(section.byClass('method-topic').length,0,'only the counts');
 // A server older than the queue: one entry per topic, linking to the new topic page.
@@ -87,9 +88,15 @@ async function fresh(payload=P.page,{fail}={}){
 const page=P.page.data;
 node=await fresh();
 safe(node);
-// The queue: the merge (one item for it and its retire texts), the draft, the open and the reviewed.
+// The queue: the waiting blueprint proposal, the merge (one item for it and its retire
+// texts), the draft, the open and the reviewed.
 const q=node.byClass('m-queue-panel')[0];
-assert.deepEqual(q.byTag('li').map((li)=>li.getAttribute('data-id')),[ids.merge,ids.draft,ids.open,ids.review]);
+assert.deepEqual(q.byTag('li').map((li)=>li.getAttribute('data-id')),['blueprint',ids.merge,ids.draft,ids.open,ids.review]);
+const blueprintItem=byAttr(q,'data-queue','blueprint-proposal')[0];
+assert.ok(blueprintItem,'a waiting blueprint proposal is in the queue');
+assert.equal(blueprintItem.getAttribute('data-id'),'blueprint');
+assert.equal(blueprintItem.byTag('a')[0].getAttribute('href'),'#/p/mockid/methodology/blueprint');
+assert.ok(blueprintItem.textContent.includes('Invented waiting blueprint reason.'));
 // Rulings by set; the merge's card with its buttons; the retire texts without.
 assert.deepEqual(node.byClass('m-ruling-set').map((s)=>s.getAttribute('data-set')),['subject','constraints','main-line','evaluation']);
 const card=(id)=>byAttr(node,'data-ruling',id)[0];
@@ -626,20 +633,26 @@ node = english.node;
 assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, 'Rulings');
 assert.equal(node.byClass('m-decisions-panel')[0].byTag('h2')[0].textContent, 'Decisions');
 assert.equal(node.byClass('m-queue-panel')[0].byTag('h2')[0].textContent, 'Your queue');
+assert.equal(byAttr(node,'data-queue','blueprint-proposal')[0].byTag('a')[0].textContent, 'Blueprint revision 1');
+assert.ok(byAttr(node,'data-queue','blueprint-proposal')[0].textContent.includes('Blueprint proposal awaiting approval'));
 assert.deepEqual(node.byClass('m-ruling-set').map((s) => s.byTag('h3')[0].textContent), ['a · Subject', 'b · Constraints', 'c · Main line', 'd · Evaluation']);
 assert.equal(button(card(ids.merge), 'approve').textContent, 'Approve');
 assert.equal(button(card(ids.merge), 'reject').textContent, 'Reject');
 assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, 'Write a sentence before choosing');
 assert.equal(button(decision(ids.open), 'request-options').textContent, 'None of the above');
-assert.equal(node.byClass('m-map-link')[0].textContent, 'Methodology map · generated mind map');
+assert.equal(node.byClass('m-blueprint-link')[0].byTag('a')[0].getAttribute('href'), '#/p/mockid/methodology/blueprint');
+assert.equal(node.byClass('m-blueprint-link')[0].textContent, 'Blueprint · whole method overview');
 const zhActs = await actBodiesIn('zh');
 node = zhActs.node;
 assert.equal(node.byClass('m-rulings-panel')[0].byTag('h2')[0].textContent, '裁定');
 assert.equal(node.byClass('m-decisions-panel')[0].byTag('h2')[0].textContent, '决策');
 assert.equal(node.byClass('m-queue-panel')[0].byTag('h2')[0].textContent, '待你处理');
+assert.equal(byAttr(node,'data-queue','blueprint-proposal')[0].byTag('a')[0].textContent, '蓝图第 1 版');
+assert.ok(byAttr(node,'data-queue','blueprint-proposal')[0].textContent.includes('待批蓝图提案'));
 assert.equal(button(card(ids.merge), 'approve').textContent, '批准');
 assert.equal(decision(ids.open).byClass('m-words-field')[0].byTag('summary')[0].textContent, '写一句再选');
 assert.equal(button(decision(ids.open), 'request-options').textContent, '以上选项都不合适');
+assert.equal(node.byClass('m-blueprint-link')[0].textContent, '蓝图 · 方法整体概览');
 assert.deepEqual(english.posts, mixedActs.posts, 'en acts send exactly what mixed sends');
 assert.deepEqual(zhActs.posts, mixedActs.posts, 'zh acts send exactly what mixed sends');
 assert.equal(JSON.stringify(english.posts), JSON.stringify(zhActs.posts), 'POST bodies are byte-identical across en/zh/mixed');

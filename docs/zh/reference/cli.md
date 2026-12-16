@@ -67,8 +67,8 @@
 | 命令 | 输出 |
 |---|---|
 | `methodology status` | 采用新模式的细节与各类条目计数，以及 `requestedPlans`（用户请求但尚无条目链接的计划） |
-| `methodology queue` | 用户的 methodology 队列：待批 Ruling 文本、开放 Decision、审阅中的 Decision（`{count, rulingTexts, openDecisions, reviewDecisions, items}`）；也出现在 `next --owner user` 中 |
-| `methodology inbox [--since N] [--full]` | 一轮工作开始时等待你处理的事项（精简形状）：用户尚未被回答的提问（`asks`）、开放的批注批指示（每批带 `request` 和结掉它的确切命令）、`uninstructed` 批注批、游标之后的用户回答、审阅项；`--full` 给出每批与每个提问的完整字段 |
+| `methodology queue` | 用户队列包含待审 Blueprint 提案、待批 Ruling 文本、开放和审阅中的 Decision（`{count, blueprintProposals, rulingTexts, openDecisions, reviewDecisions, items}`）；也出现在 `next --owner user` 中 |
+| `methodology inbox [--since N] [--full]` | 一轮工作开始时等待你处理的事项（精简形状）：用户尚未被回答的提问（`asks`）、开放的批注批指示（每批带 `request` 和结掉它的确切命令）、`uninstructed` 批注批、游标之后的用户回答、审阅项，以及用户的 Blueprint 评论（`blueprintComments`）；`--full` 给出每批与每个提问的完整字段 |
 | `methodology decisions [--status --decided-by --doc --section --fields]` | Decision 的富卡片：状态、决定者、选定项、选项、迁移原话的效力、审阅标记、`willSupersede`、原话、来源、Finding、计划、raisedIn、dependsOn、supersedes、主题；`--doc`/`--section` 按引用的文档/章节筛选 |
 | `methodology questions [--status --doc --section --fields]`、`risks [--status --fields]`、`agreements [--all --fields]` | 其余条目类别的富卡片（Finding 与来源、raisedIn、用户原话） |
 | `revision <sha>` | 按哈希读取已发布版本的 `{sha, title, text, files}` |
@@ -118,6 +118,48 @@ expnote methodology decision withdraw DSN-0001 --reason "…" --apply --agent <m
 `decision new` 至少需要两个选项（否则 `DECISION_OPTIONS`），除非给出
 `--allow-single`。`decision answer` 接受 `DSN-` 编号，采用新模式之前也接受旧的
 `DQ-` 编号。
+
+### Methodology Blueprint
+
+```bash
+expnote methodology blueprint show [--version N] [--format markdown|json] [--json]
+expnote methodology blueprint export-template [--proposal] [--out FILE] [--json]
+expnote methodology blueprint propose FILE [--reason "…"] [--apply] --agent <model> [--json]
+expnote methodology blueprint diff [--from V] [--to V] [--json]
+expnote methodology blueprint approve --revision N (--quote "…" | --choice J | --choice-file F) [--apply] --agent <model>
+expnote methodology blueprint reject --revision N (--quote "…" | --choice J | --choice-file F) [--apply] --agent <model>
+expnote methodology decision new … [--step STEP_KEY]
+expnote methodology question new … [--step STEP_KEY]
+expnote methodology risk add … [--step STEP_KEY]
+```
+
+Blueprint 是项目有序的、经用户批准的步骤流水线，排在一个小的 phases × parts 网格里，
+每一步指向支撑它的生效中 Ruling、Decision、Question 和 Risk。步骤状态（`settled`、
+`settled_unconfirmed`、`only_in_document`、`open`、`under_review`、`in_conflict`、
+`missing`、`postponed`）每次读取时计算、从不存储；已批准的版本是不可变快照，同一时间
+最多有一个提案在等待用户。`show` 渲染当前已批准版本（或待批提案，或用 `--version N`
+查看历史批准版本）。`export-template` 把当前版本的合法 YAML（`--proposal` 时为待批
+提案）写到标准输出或 `--out FILE`，自动排除已撤回或其他终态记录以便原样提交给
+`propose`，并报告被排除的记录（`omittedRecords` / `BLUEPRINT_TEMPLATE_OMITTED_RECORDS`）。
+`propose` 校验 YAML 文件并打印简短的逐步语义 diff（加 `--json` 输出 JSON），不加
+`--apply` 时以 `4` 退出；加 `--apply` 创建待批提案。`diff` 比较两个版本（`V` 是已批准
+版本号、`current` 或 `proposal`；默认是上一个已批版本 -> 当前已批版本）。`approve` 与
+`reject` 是用户动作，必须通过 `--revision N` 指定待批提案的确切编号（`proposal.seq`，
+若已被新提案替换则以 `BLUEPRINT_NOT_PROPOSED` 拒绝），并带上用户自己的原话
+（`USER_WORDS_REQUIRED`，退出码 `7`；使用 `--choice` 时，`act` 必须为
+`approve_blueprint` 或 `reject_blueprint`，且对话框须点名该确切修订号）；批准会分配
+下一个连续的已批准版本号，且从不修改其他记录。在 `decision new`、`question new`、
+`risk add` 上加 `--step` 会记录一条不修改 Blueprint 的提示（`blueprint_step_hints`）：
+该记录仍在未放置区，并在那一步上显示为 `newRecords`，直到之后的已批准提案把它放进去。
+
+`methodology inbox` 在 `--since` 之后把用户对 Blueprint 步骤和记录的评论列在
+`blueprintComments` 下（不会在 `answers` 中重复）。`methodology turn check` 把文字
+过期的步骤、未放置的生效记录和待批提案报在 `blueprintWarnings` 里
+（`BLUEPRINT_STEP_TEXT_STALE`、`BLUEPRINT_UNPLACED_RECORDS`、
+`BLUEPRINT_PROPOSAL_WAITING`）；它们不阻塞，绝不会让 `turn check` 以 `1` 退出，
+且没有 Blueprint 的项目一条也没有。
+导出包里的 `METHODOLOGY.md` 把已批准的 Blueprint 渲染为第一节，排在 Rulings 之前；
+所有 Blueprint 版本、评论和提示随 `records.jsonl` 一起导出并逐字节一致地恢复。
 
 ### Question、Finding、Risk、来源与链接
 
@@ -209,6 +251,9 @@ expnote methodology promote --round N --apply
 `promote --apply` 是用户的动作：它只在交互式终端或 Web UI 中运行。`round close`
 之后会写出导出包；未设置目录为 `WARN EXPORT_DIR_UNSET`，写入失败为
 `WARN EXPORT_FAILED`，两种情况轮次关闭都成立。
+
+`methodology turn check` 把 Blueprint 的非阻塞警告放在 `blueprintWarnings` 中，与其
+阻塞性的 `findings` 并列；它们绝不影响 `clean` 标志或退出码。
 
 ### 批注批与发布对话框
 

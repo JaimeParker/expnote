@@ -82,9 +82,9 @@ expnote methodology ruling approve RUL-0001 --text-id 4 \
   it contains `$` or backticks.
 - `--choice` / `--choice-file` is a dialog you actually showed, as JSON:
   `{"question": …, "description": …, "shown": [{"label": …, "description": …,
-  "act": …}, …], "selected": …}`. `act` is `approve`, `reject`, `answer`,
-  `agree`, `retire`, `drop`, `reopen`, `close`, `request`, `adopt` or `set`,
-  depending on the act.
+  "act": …}, …], "selected": …}`. `act` is `approve`, `reject`,
+  `approve_blueprint`, `reject_blueprint`, `answer`, `agree`, `retire`, `drop`,
+  `reopen`, `close`, `request`, `adopt` or `set`, depending on the act.
 - None of the three is `USER_WORDS_REQUIRED`, exit **7**.
 - `selected` must be an option the dialog showed, standing for this act:
   otherwise `CHOICE_MISMATCH` (7). The record the act is about must be named in

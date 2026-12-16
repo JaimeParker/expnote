@@ -6,7 +6,7 @@ import re
 import sqlite3
 from functools import cache
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 
 from expnote.db import now_iso
 from expnote.research import annotation_activity, discussions
@@ -60,10 +60,46 @@ def _preview_store(project_id: str):
             yield mem
 
 
+# Blueprint errors and user-words errors map to explicit HTTP statuses.
+_BLUEPRINT_HTTP_EXIT = {
+    "BLUEPRINT_VERSION_NOT_FOUND": 3,
+    "BLUEPRINT_STEP_NOT_FOUND": 3,
+    "BLUEPRINT_UNKNOWN_RECORD": 3,
+    "BLUEPRINT_NO_PROPOSAL": 5,
+    "BLUEPRINT_NOT_PROPOSED": 5,
+    "BLUEPRINT_RECORD_CONFLICT": 5,
+    "BLUEPRINT_DUPLICATE_STEP": 5,
+    "BLUEPRINT_DUPLICATE_RECORD": 5,
+    "PAGE_STALE": 5,
+    "PAGE_SHOWN_REQUIRED": 2,
+    "BLUEPRINT_INVALID": 2,
+    "USER_WORDS_REQUIRED": 2,
+}
+
+
+def _http_error(error):
+    """A copy of `error` whose exit code gives the intended HTTP status."""
+    target = _BLUEPRINT_HTTP_EXIT.get(error.code)
+    if target is None or error.exit_code == target:
+        return error
+    normalized = ResearchError(
+        error.code,
+        error.message,
+        exit_code=target,
+        remediation=error.remediation,
+        retryable=error.retryable,
+        details=error.details,
+    )
+    ui = getattr(error, "ui", None)
+    if ui:
+        normalized.ui = ui
+    return normalized
+
+
 def _fail(name, error):
     from expnote.research.web_routes import _failure
 
-    return _failure(name, discussions.with_remediation(error))
+    return _failure(name, discussions.with_remediation(_http_error(error)))
 
 
 def replies_by_annotation(store, annotation_ids=None):
@@ -1027,7 +1063,7 @@ def _methodology_home_full(project_id, *, context=None):
     (`mainDecisions`, `ungrouped`, `countLabel`), the three newest main
     decisions by date (else the three newest rulings in force), and the date
     of the latest activity. `queue`: the counts of the user's queue (6.4),
-    the three classes of `queue_counts`.
+    the four classes of `queue_counts`.
     """
     from expnote.research import main_decisions
     from expnote.research.annotation_store import store_path
@@ -2533,6 +2569,303 @@ def markdown_source(store, ref_id):
     return row, path, raw
 
 
+# ---- the blueprint page (spec 4) ------------------------------------------------
+
+
+def _blueprint_invalid(message):
+    return ResearchError("BLUEPRINT_INVALID", message, exit_code=2)
+
+
+def _blueprint_shown(store, body):
+    """Require the `shown` dict and check it against the live blueprint."""
+    from expnote.research import methodology_blueprint as mb
+
+    shown = body.get("shown")
+    if not isinstance(shown, dict):
+        raise _page_error(
+            "PAGE_SHOWN_REQUIRED",
+            "shown (what the page showed) is required",
+            "reload the page and act again",
+            2,
+            ui=_error_ui(
+                "meth.error.pageShownRequired.message",
+                "meth.error.pageShownRequired.remediation",
+                {"key": "shown"},
+            ),
+        )
+    approved = mb.current_approved(store)
+    proposal = mb.current_proposal(store)
+    current_version = approved.get("approved_version") if approved else None
+    proposal_revision = proposal.get("seq") if proposal else None
+
+    def matches(actual, *keys):
+        # Check every supplied spelling. JSON true and 1.0 compare equal to 1.
+        values = [shown[key] for key in keys if key in shown] or [None]
+        return all(type(v) is type(actual) and v == actual for v in values)
+
+    if not matches(current_version, "currentVersion", "current_version") or not matches(
+        proposal_revision, "proposalRevision", "proposal_revision"
+    ):
+        current = {
+            "currentVersion": current_version,
+            "current_version": current_version,
+            "proposalRevision": proposal_revision,
+            "proposal_revision": proposal_revision,
+        }
+        raise _page_error(
+            "PAGE_STALE",
+            "the blueprint changed since the page was loaded",
+            "reload the blueprint and try again",
+            5,
+            details={"shown": shown, "current": current},
+            ui=_error_ui(
+                "meth.error.pageStale.message",
+                "meth.error.pageStale.remediation",
+                {"what": "the blueprint"},
+            ),
+        )
+    return shown
+
+
+def _blueprint_proposal_description(proposal):
+    if proposal:
+        reason = (proposal.get("reason") or "").strip()
+        if reason:
+            return reason
+        return f"Blueprint proposal revision {proposal.get('seq')}"
+    return "Blueprint proposal"
+
+
+def _blueprint_comment_entry(entry):
+    if not isinstance(entry, dict):
+        raise _blueprint_invalid("each blueprint comment is a mapping")
+    kind = entry.get("targetKind", entry.get("target_kind"))
+    key = entry.get("targetKey", entry.get("target_key"))
+    if kind is None and key is None:
+        if "stepKey" in entry or "step_key" in entry:
+            kind = "step"
+            key = entry.get("stepKey", entry.get("step_key"))
+        elif "recordId" in entry or "record_id" in entry:
+            kind = "record"
+            key = entry.get("recordId", entry.get("record_id"))
+    text = entry.get("body", entry.get("text"))
+    if not isinstance(kind, str) or not isinstance(key, str) or not key.strip():
+        raise _blueprint_invalid(
+            "a blueprint comment names targetKind and targetKey (or stepKey/recordId)"
+        )
+    if not isinstance(text, str) or not text.strip():
+        raise _blueprint_invalid("a blueprint comment needs a body")
+    return kind, key.strip(), text
+
+
+def _blueprint_controls():
+    return [
+        {"label": "Approve", "act": "approve"},
+        {"label": "Reject", "act": "reject"},
+    ]
+
+
+def _edit_blueprint_proposal(store, body, *, author="gui", reason="", words_id=None):
+    """Apply page edits/moves, refusing malformed JSON as BLUEPRINT_INVALID."""
+    from expnote.research import methodology_blueprint as mb
+
+    try:
+        return mb.edit_proposal(
+            store,
+            edits=body.get("edits"),
+            moves=body.get("moves"),
+            author=author,
+            reason=reason,
+            words_id=words_id,
+        )
+    except ResearchError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise _blueprint_invalid(
+            f"malformed blueprint edits or moves: {error}"
+        ) from error
+
+
+def _validate_blueprint_body_collections(body, *, check_comments=False):
+    if "edits" in body and body["edits"] is not None:
+        if not isinstance(body["edits"], (dict, list)):
+            raise _blueprint_invalid("edits must be an object or list")
+    if "moves" in body and body["moves"] is not None:
+        if not isinstance(body["moves"], (dict, list)):
+            raise _blueprint_invalid("moves must be an object or list")
+    if check_comments and "comments" in body and body["comments"] is not None:
+        if not isinstance(body["comments"], list):
+            raise _blueprint_invalid("comments must be a list")
+
+
+def page_blueprint_approve(store, context, body):
+    from expnote.research import methodology_blueprint as mb
+    from expnote.research import methodology_store as ms
+
+    _blueprint_shown(store, body)
+    _validate_blueprint_body_collections(body, check_comments=True)
+    typed = typed_words(body)
+    proposal = mb.current_proposal(store)
+    words = ms.page_words(
+        ("Approve",),
+        shown=_blueprint_controls(),
+        description=_blueprint_proposal_description(proposal),
+        quote=typed,
+    )
+    words_id = ms.record_words(store, words)
+    edits = body.get("edits")
+    moves = body.get("moves")
+    if edits or moves:
+        edited = _edit_blueprint_proposal(
+            store, body, author="gui", words_id=words_id
+        )
+        target = edited["versionId"]
+    else:
+        target = proposal["version_id"] if proposal else None
+    approved = mb.approve_blueprint(store, target, words_id=words_id, actor="gui")
+    comments = body.get("comments")
+    if comments:
+        for entry in comments:
+            kind, key, text = _blueprint_comment_entry(entry)
+            mb.add_comment(
+                store,
+                target_kind=kind,
+                target_key=key,
+                body=text,
+                words_id=words_id,
+                version_id=approved["version_id"],
+            )
+    return mb.build_blueprint_payload(
+        store, context=context, include_decision_cards=True
+    )
+
+
+def page_blueprint_reject(store, context, body):
+    from expnote.research import methodology_blueprint as mb
+    from expnote.research import methodology_store as ms
+
+    _blueprint_shown(store, body)
+    typed = typed_words(body)
+    proposal = mb.current_proposal(store)
+    words = ms.page_words(
+        ("Reject",),
+        shown=_blueprint_controls(),
+        description=_blueprint_proposal_description(proposal),
+        quote=typed,
+    )
+    words_id = ms.record_words(store, words)
+    mb.reject_blueprint(
+        store, proposal["version_id"] if proposal else None,
+        words_id=words_id, actor="gui",
+    )
+    return mb.build_blueprint_payload(
+        store, context=context, include_decision_cards=True
+    )
+
+
+def page_blueprint_proposal(store, context, body):
+    from expnote.research import methodology_blueprint as mb
+    from expnote.research import methodology_store as ms
+
+    _blueprint_shown(store, body)
+    _validate_blueprint_body_collections(body)
+    typed = typed_words(body)
+    reason = _text_field(body, "reason")
+    words_id = None
+    if typed is not None:
+        words = ms.page_words(
+            ("Propose",),
+            shown=[{"label": "Propose", "act": "propose"}],
+            description=_blueprint_proposal_description(mb.current_proposal(store)),
+            quote=typed,
+        )
+        words_id = ms.record_words(store, words)
+    _edit_blueprint_proposal(
+        store,
+        body,
+        author="gui",
+        reason=reason or "",
+        words_id=words_id,
+    )
+    return mb.build_blueprint_payload(
+        store, context=context, include_decision_cards=True
+    )
+
+
+def _page_blueprint_comment(store, context, kind, key, body, description):
+    from expnote.research import methodology_blueprint as mb
+    from expnote.research import methodology_store as ms
+
+    _blueprint_shown(store, body)
+    text = body.get("body")
+    if not isinstance(text, str) or not text.strip():
+        raise _blueprint_invalid("a blueprint comment needs a body")
+    words = ms.page_words(
+        ("Comment",),
+        shown=[{"label": "Comment", "act": "comment"}],
+        description=description,
+        quote=text,
+    )
+    words_id = ms.record_words(store, words)
+    mb.add_comment(
+        store,
+        target_kind=kind,
+        target_key=key,
+        body=text,
+        words_id=words_id,
+    )
+    return mb.build_blueprint_payload(
+        store, context=context, include_decision_cards=True
+    )
+
+
+def page_blueprint_step_comment(store, context, step_key, body):
+    return _page_blueprint_comment(
+        store,
+        context,
+        "step",
+        step_key,
+        body,
+        f"Blueprint step {step_key}",
+    )
+
+
+def page_blueprint_record_comment(store, context, record_id, body):
+    return _page_blueprint_comment(
+        store,
+        context,
+        "record",
+        record_id,
+        body,
+        f"Blueprint record {record_id}",
+    )
+
+
+def _blueprint_diff_ref(store, value, option):
+    """Resolve a Blueprint diff ref or refuse an unknown one explicitly."""
+    from expnote.research import methodology_blueprint as mb
+
+    ref = mb.parse_public_version_ref(value)
+    if ref is None or ref == "baseline":
+        return ref
+    if mb._resolve_version(store, ref, public=True) is None:
+        if ref == "proposal":
+            raise _page_error(
+                "BLUEPRINT_NO_PROPOSAL",
+                "no Blueprint proposal is waiting",
+                "propose a Blueprint first",
+                5,
+            )
+        raise ResearchError(
+            "BLUEPRINT_VERSION_NOT_FOUND",
+            f"{option} {value!r} names no Blueprint version",
+            exit_code=3,
+            remediation="pass an approved version number (1, 2, ...), "
+            "current, proposal or baseline",
+        )
+    return ref
+
+
 def methodology_router(service):
     """`/api/research/projects/{p}/methodology`: the page payload, a record
     (`show`), a Decision's trace, a markdown source, the publish dialog's
@@ -2706,6 +3039,105 @@ def methodology_router(service):
         except ResearchError as error:
             return _fail("methodology batch-actions set", error)
 
+    # ---- blueprint page (spec 4) -------------------------------------------
+
+    @router.get("/blueprint")
+    def blueprint_view(project_id: str):
+        from expnote.research import methodology_blueprint as mb
+
+        try:
+            context = open_project(project_id)
+            with _preview_store(project_id) as store:
+                return _ok(
+                    "methodology blueprint",
+                    mb.build_blueprint_payload(
+                        store, context=context, include_decision_cards=True
+                    ),
+                )
+        except ResearchError as error:
+            return _fail("methodology blueprint", error)
+
+    @router.get("/blueprint/versions/{version}")
+    def blueprint_version_view(project_id: str, version: int):
+        from expnote.research import methodology_blueprint as mb
+
+        try:
+            open_project(project_id)
+            with _preview_store(project_id) as store:
+                return _ok(
+                    "methodology blueprint version",
+                    mb.build_historical_version(store, version),
+                )
+        except ResearchError as error:
+            return _fail("methodology blueprint version", error)
+
+    @router.get("/blueprint/diff")
+    def blueprint_diff_view(
+        project_id: str,
+        from_ref: str | None = Query(None, alias="from"),
+        to_ref: str | None = Query(None, alias="to"),
+    ):
+        from expnote.research import methodology_blueprint as mb
+
+        try:
+            open_project(project_id)
+            with _preview_store(project_id) as store:
+                return _ok(
+                    "methodology blueprint diff",
+                    mb.diff_versions(
+                        store,
+                        from_ref=_blueprint_diff_ref(store, from_ref, "from"),
+                        to_ref=_blueprint_diff_ref(store, to_ref, "to"),
+                    ),
+                )
+        except ResearchError as error:
+            return _fail("methodology blueprint diff", error)
+
+    def blueprint_post(path, name, change):
+        async def endpoint(project_id: str, request: Request):
+            try:
+                return await act(
+                    request, project_id, name, lambda s, c, b: change(s, c, b)
+                )
+            except ResearchError as error:
+                return _fail("methodology " + name, error)
+
+        router.add_api_route(path, endpoint, methods=["POST"])
+
+    blueprint_post("/blueprint/approve", "blueprint approve", page_blueprint_approve)
+    blueprint_post("/blueprint/reject", "blueprint reject", page_blueprint_reject)
+    blueprint_post(
+        "/blueprint/proposal", "blueprint proposal", page_blueprint_proposal
+    )
+
+    @router.post("/blueprint/steps/{step_key}/comments")
+    async def blueprint_step_comment(
+        project_id: str, step_key: str, request: Request
+    ):
+        try:
+            return await act(
+                request,
+                project_id,
+                "blueprint step comment",
+                lambda s, c, b: page_blueprint_step_comment(s, c, step_key, b),
+            )
+        except ResearchError as error:
+            return _fail("methodology blueprint step comment", error)
+
+    @router.post("/blueprint/records/{record_id}/comments")
+    async def blueprint_record_comment(
+        project_id: str, record_id: str, request: Request
+    ):
+        try:
+            return await act(
+                request,
+                project_id,
+                "blueprint record comment",
+                lambda s, c, b: page_blueprint_record_comment(s, c, record_id, b),
+            )
+        except ResearchError as error:
+            return _fail("methodology blueprint record comment", error)
+
     return router
 
 
@@ -2746,7 +3178,7 @@ def _make_mutate(service):
         # topic comment) is refused once the body is read.
         adopt.refuse_page_write(project_id, action, body)
 
-        if action in {"drafts", "asks", "publish", "send-now"}:
+        if action in {"drafts", "asks", "publish", "send-now", "recall"}:
             discussions.prepare_store(open_project(project_id))
 
         def change(store, context, decisions=None):
@@ -3545,6 +3977,22 @@ def _make_mutate(service):
                 # A null `sectionPath` reads as absent; a non-list is refused.
                 body["anchor"] = _check_anchor(body["anchor"])
             store._check(ann, expected)
+            if action == "recall":
+                from expnote.research import methodology_store as ms
+                from expnote.research.annotation_address import scope_for_doc
+                from expnote.research.document_model import serialize_annotation
+
+                sha = body.get("expectedSha256")
+                if not isinstance(sha, str) or not sha:
+                    raise _bad_value("expectedSha256 is required")
+                draft = ms.recall_ask(
+                    store, ident, expected_version=expected, expected_sha256=sha
+                )
+                return {
+                    "annotation": serialize_annotation(
+                        store, draft, context_scope=scope_for_doc(draft["doc_id"])
+                    )
+                }
             if action == "send-now":
                 # "Ask now" on an existing draft: one atomic conversion to
                 # a published ask, out of its draft batch. The anchor's
@@ -3946,6 +4394,15 @@ def router_for(service):
                 annotation_activity.enrich_rows(
                     store, payload.get("carriedOpen") or []
                 )
+                from expnote.research import methodology_store as ms
+
+                recallable = None
+                for group in ("annotations", "carriedOpen"):
+                    for row in payload.get(group) or []:
+                        if row.get("ask") and row["status"] == "open":
+                            if recallable is None:
+                                recallable = ms.recallable_ask_ids(store, doc_id)
+                            row["canRecall"] = row["id"] in recallable
                 payload["annotationActivity"] = annotation_activity.activity(
                     store, doc_id=payload.get("docId") or doc_id
                 )
@@ -4017,6 +4474,7 @@ def router_for(service):
         ("/docs/{ident}/drafts", "POST", "drafts"),
         ("/docs/{ident}/asks", "POST", "asks"),
         ("/annotations/{ident}/send-now", "POST", "send-now"),
+        ("/annotations/{ident}/recall", "POST", "recall"),
         ("/annotations/{ident}", "PATCH", "edit"),
         ("/annotations/{ident}", "DELETE", "delete"),
         ("/batches/{ident}/publish", "POST", "publish"),

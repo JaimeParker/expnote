@@ -3,6 +3,7 @@
 import { clear, errorBox, h, icon, isMaster, skeleton } from "/research/ui.js";
 import { writeHash } from "/research/nav.js";
 import { bind as bindI18n, t } from "/research/i18n-research.js";
+import { getActiveScrollRestoreSnapshot, getScrollRestoration, restoreContainerScroll } from "/research/scroll-restore.js";
 
 // `load(id)` -> Promise<{kind, node}>; `fullHref(id)` is the full page; `hashFor(id|null)` is this page's own hash.
 export function masterDetail({ load, fullHref, hashFor, hint }) {
@@ -43,20 +44,27 @@ export function masterDetail({ load, fullHref, hashFor, hint }) {
     }
   }
 
+  // Keep the scroll controller's route key in sync with pushState/replaceState
+  // selection writes (no hashchange/show() fires for them): flush the
+  // outgoing selection's capture first, then switch keys.
+  function syncScrollRoute(href) {
+    try { getScrollRestoration().syncRouteKey(href); } catch { /* restoration is best-effort */ }
+  }
+
   async function select(id, { write = true, push = false } = {}) {
     if (id === null || id === undefined || id === "") {
       current = null;
       token++;
       mark();
       showHint();
-      if (write) writeHash(hashFor(null));
+      if (write) { const href = hashFor(null); syncScrollRoute(href); writeHash(href); }
       return;
     }
     current = id;
     mark();
     const row = rows.get(id);
     if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
-    if (write) writeHash(hashFor(id), { push });
+    if (write) { const href = hashFor(id); syncScrollRoute(href); writeHash(href, { push }); }
     if (!isMaster()) return;
     const mine = ++token;
     node.setAttribute("data-empty", "false");
@@ -69,6 +77,19 @@ export function masterDetail({ load, fullHref, hashFor, hint }) {
       kindLabel.textContent = kindState.key ? t(kindState.key) : typeof kindState.fn === "function" ? kindState.fn({ t }) : kindState.text;
       clear(body).append(h("div", { class: "preview-enter" }, loaded.node));
       body.scrollTop = 0;
+      // Armed reload restore: when the saved snapshot carries this
+      // selection's preview/list positions, restore them (clamped)
+      // instead of leaving the preview at the top. A mismatched sel
+      // keeps the default 0 (handled inside restoreContainerScroll).
+      try {
+        const sr = getActiveScrollRestoreSnapshot();
+        const containers = sr?.containers;
+        if (containers?.previewBody) restoreContainerScroll(containers.previewBody, body, { selId: id });
+        if (containers?.mdList) {
+          const list = node.parentNode?.querySelectorAll?.('.md-list')?.[0] || null;
+          if (list) restoreContainerScroll(containers.mdList, list, { selId: id });
+        }
+      } catch { /* restoration is best-effort */ }
     } catch (error) {
       if (mine !== token) return;
       clear(body).append(errorBox(error));

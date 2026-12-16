@@ -920,7 +920,11 @@ def turn_findings(store, context, topic, *, since_respond=None):
     """What would leave the page out of date if the agent's turn ended now.
 
     Map diagnostics are attached separately to command output: they must never
-    become blocking findings or change the turn-check exit status.
+    become blocking findings or change the turn-check exit status. Blueprint
+    warnings (`BLUEPRINT_STEP_TEXT_STALE`, `BLUEPRINT_UNPLACED_RECORDS`,
+    `BLUEPRINT_PROPOSAL_WAITING`) are likewise separate and non-blocking:
+    they ride on the payload as `blueprintWarnings` (see
+    `turn_check_payload`) and never appear in these findings.
 
     `since_respond`: the event number of the last `respond` (default: the
     latest recorded one).
@@ -996,3 +1000,32 @@ def turn_findings(store, context, topic, *, since_respond=None):
             )
         )
     return findings
+
+
+def blueprint_turn_warnings(store):
+    """Non-blocking blueprint warnings for `turn check`: stale step text,
+    unplaced live records and a waiting proposal. A project with no
+    blueprint (no approved and no proposed version) gets none."""
+    from expnote.research import methodology_blueprint as blueprint
+
+    return blueprint.blueprint_warnings(store)
+
+
+def with_blueprint_warnings(store, data):
+    """Attach `blueprintWarnings` to a turn-check payload dict, separate
+    from the blocking `findings` (mirrors `with_map_diagnostics`)."""
+    data["blueprintWarnings"] = blueprint_turn_warnings(store)
+    return data
+
+
+def turn_check_payload(store, context, topic, *, since_respond=None):
+    """The `turn check` payload: blocking `findings` plus the non-blocking
+    `blueprintWarnings`. `clean` and the exit status follow `findings`
+    only, so blueprint warnings alone never fail a turn check."""
+    findings = turn_findings(store, context, topic, since_respond=since_respond)
+    return {
+        "topic": topic,
+        "clean": not findings,
+        "findings": findings,
+        "blueprintWarnings": blueprint_turn_warnings(store),
+    }

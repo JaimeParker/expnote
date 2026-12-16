@@ -23,8 +23,8 @@ import { formatError, getLang, onLangChange } from '/research/i18n-research.js';
 
 const STRINGS = {
   en: {
-    createDecision: 'New pending decision',
-    linkDecision: 'Link pending decision',
+    createDecision: 'New pending DSN',
+    linkDecision: 'Link existing DSN',
     createPlan: 'New plan',
     linkPlan: 'Link plan',
     requestRevision: 'Request revision',
@@ -56,10 +56,16 @@ const STRINGS = {
     requestedResearch: 'Research requested — in the agent inbox',
     reviseText: 'Please revise the quoted passage.\n\n{source}',
     researchText: 'Please research the quoted passage.\n\n{source}',
+    pendingDecisionGroup: 'Pending decision (DSN)',
+    pendingDecisionHint: 'Save a question for a later choice. This thread stays open.',
+    planGroup: 'Plan',
+    planHint: 'Create a new plan or link an existing one for follow-up work.',
+    agentGroup: 'Hand to the agent',
+    agentHint: 'Asks the agent to revise or research this passage. The original thread stays open.',
   },
   zh: {
-    createDecision: '新建待决决策',
-    linkDecision: '关联待决决策',
+    createDecision: '新建待决 DSN',
+    linkDecision: '关联已有 DSN',
     createPlan: '新建 Plan',
     linkPlan: '关联 Plan',
     requestRevision: '请求改写',
@@ -91,6 +97,12 @@ const STRINGS = {
     requestedResearch: '已请求调研——已送入 agent 收件箱',
     reviseText: '请改写下面的引文段落。\n\n{source}',
     researchText: '请调研下面的引文内容。\n\n{source}',
+    pendingDecisionGroup: '待决决策（DSN）',
+    pendingDecisionHint: '保留问题和选项，稍后再决定。原批注保持打开。',
+    planGroup: 'Plan',
+    planHint: '新建 Plan 或关联已有 Plan，以便后续工作。',
+    agentGroup: '交给 agent',
+    agentHint: '请 agent 改写或调研这段内容；原线程保持打开。',
   },
   mixed: {
     createDecision: 'New 待决 DSN',
@@ -126,6 +138,12 @@ const STRINGS = {
     requestedResearch: 'Research requested 已请求调研 — in the agent inbox',
     reviseText: 'Please revise 改写 the quoted passage 引文段落.\n\n{source}',
     researchText: 'Please research 调研 the quoted passage 引文内容.\n\n{source}',
+    pendingDecisionGroup: 'Pending 待决 DSN',
+    pendingDecisionHint: '保留问题和选项，稍后再决定。原批注保持打开。',
+    planGroup: 'Plan',
+    planHint: 'New or link a Plan 新建或关联 Plan。',
+    agentGroup: 'Hand to agent 交给 agent',
+    agentHint: '请 agent 改写或调研；原线程保持打开。',
   },
 };
 
@@ -233,6 +251,24 @@ const ACTION_LABEL = {
   'request-revision': 'requestRevision',
   'request-research': 'requestResearch',
 };
+// Actions are grouped by intent, never piled into one row: a pending
+// DSN leaves a question open (it records no conclusion — that is the
+// annotator's Decide), a Plan is follow-up work, and revision/research
+// hand the passage to the agent. The preview hint repeats the group's
+// explanation for the chosen action.
+const LINK_GROUPS = [
+  ['pending-decision', ['create-decision', 'link-decision'], 'pendingDecisionGroup', 'pendingDecisionHint'],
+  ['plan', ['create-plan', 'link-plan'], 'planGroup', 'planHint'],
+  ['agent', ['request-revision', 'request-research'], 'agentGroup', 'agentHint'],
+];
+const HINT_FOR = {
+  'create-decision': 'pendingDecisionHint',
+  'link-decision': 'pendingDecisionHint',
+  'create-plan': 'planHint',
+  'link-plan': 'planHint',
+  'request-revision': 'agentHint',
+  'request-research': 'agentHint',
+};
 const TOAST_FOR = {
   'create-decision': (r) => L('createdDecision', { id: r?.decisionId || r?.outcome?.target?.recordId || '' }),
   'link-decision': (r) => L('linkedDecision', { id: r?.decisionId || r?.outcome?.target?.recordId || '' }),
@@ -282,7 +318,6 @@ export function mountAnnotationLinks(ctx) {
     node.append(row);
   }
 
-  const buttons = h('div', { class: 'annotation-links-actions' });
   const preview = h('div', { class: 'annotation-links-preview', hidden: true });
   const errorLine = h('p', { class: 'annotation-links-error small', role: 'alert', hidden: true });
   let current = null;
@@ -321,7 +356,7 @@ export function mountAnnotationLinks(ctx) {
     label(heading, ACTION_LABEL[action]);
     const source = h('p', { class: 'annotation-links-source small' }, sourcePreviewText(ann, data));
     const hint = h('p', { class: 'annotation-links-hint muted small' });
-    label(hint, 'hint');
+    label(hint, HINT_FOR[action] || 'hint');
     preview.append(heading, source, hint);
     const fields = {};
     const add = (name, spec) => { fields[name] = field(...spec); preview.append(fields[name].wrap); };
@@ -360,17 +395,28 @@ export function mountAnnotationLinks(ctx) {
     current = { action, requestId: newRequestId(), fields, confirmBtn, busy: false };
   };
 
-  for (const action of actions) {
-    const btn = h('button', {
-      type: 'button',
-      class: `btn small ghost annotation-links-action annotation-links-${action}`,
-      'data-action': action,
-    });
-    label(btn, ACTION_LABEL[action]);
-    btn.addEventListener?.('click', () => openPreview(action));
-    buttons.append(btn);
+  for (const [groupKey, groupActions, groupTitleKey, groupHintKey] of LINK_GROUPS) {
+    const inGroup = actions.filter(action => groupActions.includes(action));
+    if (!inGroup.length) continue;
+    const groupEl = h('div', { class: 'annotation-links-group', 'data-group': groupKey });
+    const groupTitle = h('span', { class: 'annotation-links-group-title' });
+    label(groupTitle, groupTitleKey);
+    const groupHint = h('p', { class: 'annotation-links-group-hint muted small' });
+    label(groupHint, groupHintKey);
+    const row = h('div', { class: 'annotation-links-actions' });
+    for (const action of inGroup) {
+      const btn = h('button', {
+        type: 'button',
+        class: `btn small ghost annotation-links-action annotation-links-${action}`,
+        'data-action': action,
+      });
+      label(btn, ACTION_LABEL[action]);
+      btn.addEventListener?.('click', () => openPreview(action));
+      row.append(btn);
+    }
+    groupEl.append(groupTitle, groupHint, row);
+    node.append(groupEl);
   }
-  if (actions.length) node.append(buttons);
   node.append(preview);
 
   const payloadFor = (pending) => {
