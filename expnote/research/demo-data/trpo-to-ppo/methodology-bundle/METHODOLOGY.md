@@ -5,6 +5,81 @@ the store's own. A blockquote under a record is the user's words as the
 store keeps them; a **Migrated** standing is what the old records said
 about a Decision, not a sentence the user wrote today.
 
+# Blueprint
+
+Version 1 — 2026-12-10T12:00:00+00:00 — Initial blueprint for the TRPO to PPO-clip comparison
+
+Version to build first: 3 of 6 steps settled (3 settled, 1 open, 1 under review, 1 only in a document).
+
+## Where we are
+
+| Part | Frame the comparison | Run the comparison | Tune and follow up |
+|---|---|---|---|
+| objective | ● | ↻ | – |
+| evidence | ● | ● ◇ | – |
+| tuning | – | – | ○ ◷ |
+
+## Pipeline
+
+### 1 Frame the comparison
+
+**Evidence**
+
+- evidence ● One plan per comparison — Both arms sit in one pre-registered plan, so the comparison is read from a single record. RUL-0001
+**Objective**
+
+- objective ● State the KL target first — The trust-region target is written in the plan before any run starts. RUL-0002
+
+### 2 Run the comparison
+
+**Objective**
+
+- objective ↻ Clipped surrogate against the TRPO step — The first comparison runs the clipped surrogate as one arm and the KL-constrained TRPO step as the other. DSN-0001 RSK-0001 RUL-0002 ! RSK-0001
+**Evidence**
+
+- evidence ● Check the trust region on the toy task — Confirm on the toy task that the clipped arm stays inside the trust-region target. QST-0001
+- evidence ◇ Report the seed spread — Every comparison reports the seed spread next to the mean return; the wording lives in the update-rule document.
+
+### 3 Tune and follow up
+
+**Tuning**
+
+- tuning ○ Choose the next arm — Pick between an epsilon sweep and the adaptive KL-penalty variant for the follow-up run. DSN-0002
+
+## Later
+
+- tuning ◷ Adaptive KL-penalty variant — Try the adaptive KL-penalty variant once the next arm is chosen. QST-0002 (extends next-arm)
+
+## Needs attention
+
+- next-arm: ○ Choose the next arm (open)
+
+## All records
+
+### Defines a step now (6)
+
+- DSN-0001 Update rule: clip vs trpo [update-rule]
+- DSN-0002 Epsilon sweep or KL penalty [next-arm]
+- QST-0001 Does the clipped objective stay inside the trust region on the toy task? [toy-check]
+- RSK-0001 Fixed clip range drifts on long runs [update-rule]
+- RUL-0001 One plan per comparison [one-plan]
+- RUL-0002 State the KL target first [update-rule, kl-target]
+
+### Later stage (1)
+
+- QST-0002 Does an epsilon sweep or the KL-penalty variant keep the clipped objective inside the trust region with less tuning? [klpen-variant]
+
+### Principle (1)
+
+- RUL-0003 No new second-order solver — A standing limit on every comparison, not tied to one step.
+
+## Proposed version waiting
+
+Revision 2 by agent:demo-agent: Add the write-up step and a later longer-runs step, and tighten the update-rule wording
+Diff: 2 added, 0 removed, 0 moved, 1 reworded, 0 state changed, 0 records changed.
+
+Symbols: ● settled  ◐ not confirmed  ◇ only in a document  ○ open  ↻ under review  ≠ in conflict  ✕ missing  ◷ postponed
+
 ## Rulings
 
 ### Research subject

@@ -145,6 +145,8 @@ def _seeds() -> list[str]:
         f"{b}/storage",
         f"{b}/methodology",
         f"{b}/methodology/blueprint",
+        # The page's "View v1" button fetches this exact historical version.
+        f"{b}/methodology/blueprint/versions/1",
         f"{b}/methodology/batch-actions",
         f"{b}/discussions",
         "/api/mocs",

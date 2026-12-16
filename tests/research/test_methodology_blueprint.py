@@ -394,12 +394,12 @@ def step_by_key(payload):
     return {s["key"]: s for s in payload["steps"]}
 
 
-# ---------------------------------------------------------------- schema v21
+# ---------------------------------------------------------------- schema v21/v22
 
 
-def test_memory_store_is_v21_with_all_blueprint_tables():
+def test_memory_store_is_v22_with_all_blueprint_tables():
     with AnnotationStore.memory() as store:
-        assert store.meta_get("schema_version") == "21"
+        assert store.meta_get("schema_version") == "22"
         tables = {
             r[0]
             for r in store.conn.execute(
@@ -1117,7 +1117,7 @@ def test_all_records_now_entry_keeps_its_later_step_references(world):
     assert ids["dec_later"] not in {e["id"] for e in groups["later"]}
 
 
-def test_markdown_pipeline_keeps_step_position_order_across_parts(world):
+def test_markdown_pipeline_groups_by_part_in_step_order(world):
     store, ids = world
     data = {
         "reason": "Ordered invented pipeline",
@@ -1167,11 +1167,11 @@ def test_markdown_pipeline_keeps_step_position_order_across_parts(world):
     first = text.index("First invented step")
     second = text.index("Second invented step")
     third = text.index("Third invented step")
-    assert first < second < third
-    assert text.count("**Data**") == 2
-    assert text.index("**Data**") < text.index("**Model**") < text.index(
-        "**Data**", text.index("**Model**")
-    )
+    # As in the flow view: each part once, in the blueprint's order of parts,
+    # its steps below it in position order.
+    assert first < third < second
+    assert text.count("**Data**") == 1
+    assert text.index("**Data**") < text.index("**Model**")
 
 
 def _v2_with_fields(ids):

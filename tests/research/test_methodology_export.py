@@ -495,6 +495,7 @@ def test_export_restore_export_is_byte_for_byte_identical(rich, tmp_path):
                     "phase": "prepare",
                     "part": "data",
                     "title": title,
+                    "short_label": "Load data",
                     "summary": summary,
                     "scope": "now",
                     "records": [
@@ -578,6 +579,10 @@ def test_export_restore_export_is_byte_for_byte_identical(rich, tmp_path):
     by_table: dict[str, list[dict]] = {}
     for row in records:
         by_table.setdefault(row["table"], []).append(row)
+    # A step's short label travels in the bundle.
+    assert {
+        row["short_label"] for row in by_table["blueprint_steps"]
+    } == {"", "Load data"}
     # The old tables' new columns and the user's words are in the bundle.
     closed = next(
         row for row in by_table["discussion_rounds"] if row["close_words"] is not None

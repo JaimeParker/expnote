@@ -630,9 +630,13 @@ expnote methodology blueprint reject --revision N --agent MODEL (--quote Q | --c
   nothing is approved yet, or `--version N` for one historical approved
   version with the exact text it had then): the generated "Version to build
   first" line, the grid, the pipeline outline, needs-attention steps, and all
-  live records sorted. `--format markdown` is the compact text form; `--json`
-  returns the full deterministic payload (`generatedLine`, `grid`, `attention`,
-  `steps`, `allRecords`, `versions`, `defaultDiff`, `proposal`, `current`).
+  live records sorted. `--format markdown` is the compact text form, following
+  the Web UI's flow view (each part once per phase, steps carried over from an
+  earlier phase marked `→`); `--json` returns the full deterministic payload
+  (`generatedLine`, `grid`, `flow`, `attention`, `steps`, `allRecords`,
+  `versions`, `defaultDiff`, `proposal`, `current`). Each step carries its
+  `shortLabel`; `flow.phases[].carriedOver` lists, per phase, the steps carried
+  over from an earlier phase with their real `state`.
 - **`export-template`** writes valid YAML for the current approved version (the
   waiting proposal with `--proposal`, or an empty starter template when none
   exists) to stdout or `--out FILE`, ready to edit and pass unchanged to
@@ -703,6 +707,7 @@ steps:
     phase: prepare
     part: data
     title: Remove duplicate records
+    short_label: Remove duplicates   # optional, one line, at most 40 characters; the name shown in the Web UI overview
     summary: Drop exact duplicate records once at loading, before any split.
     formula: ""
     scope: now            # now | later
@@ -853,6 +858,14 @@ record_titles:
   - id: RUL-0001
     short_title: "One encoder per run"
 ```
+
+**Short labels.** Give every step a `short_label` (one line, at most 40
+characters, inline `$…$` math allowed): the Web UI overview shows each step by
+that name, and by its title cut to fit when there is none. Write it as a name,
+not a sentence ("Remove duplicates", not "We remove duplicates at loading").
+Changing only a label never makes a step's text stale. A step that applies to
+several phases (`also_phases`) appears in each, marked as carried over, with its
+real state; its order within a phase is its position in the file.
 
 **When to propose a Blueprint update.** The Blueprint is stale or incomplete
 whenever any of these is true; propose a new version (or ask the user first

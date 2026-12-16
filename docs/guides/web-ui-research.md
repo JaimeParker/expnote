@@ -121,13 +121,27 @@ secondary **Link map** button (`#/p/<project>/methodology/map`).
 
 Four sections top to bottom:
 
-1. **Where we are** — the grid of parts (rows) × phases (columns); each cell
-   carries the computed state symbols of the steps there: `●` settled, `◐` not
-   confirmed, `◇` only in a document, `○` open, `↻` under review, `≠` in
-   conflict, `✕` missing, `◷` postponed, `= same` when a step also applies to
-   another phase, `–` empty. Above it the generated **Version to build first**
-   line counts settled / total `now` steps; steps with `scope: later` are
-   postponed and never counted.
+1. **Where we are** — the **Version to build first** line (settled / total `now`
+   steps; `scope: later` steps are postponed and never counted) and the same
+   steps in two views, chosen with the **Flow | Table** switch (Flow is the
+   default; the choice is remembered in the browser). Every step is one line:
+   its state symbol (`●` settled, `◐` not confirmed, `◇` only in a document,
+   `○` open, `↻` under review, `≠` in conflict, `✕` missing, `◷` postponed),
+   then its **short label** (the title cut to fit when it has none; inline
+   `$…$` math is rendered). Steps needing attention are set in heavier type,
+   and a small `!` marks an open Risk on the step. Hovering or focusing a step
+   (or tapping it on a touch screen) shows a card with the full title,
+   summary, state words, record ids and the other phases it applies to; a click
+   opens exactly that step in the pipeline outline, unfolded and scrolled into
+   view. A step that applies to several phases appears in each of them, marked
+   `→` as carried over, with its real state. *Flow* shows the phases as
+   columns joined by arrows, each header saying "n of m settled", with the
+   parts that have steps listed once each and a "Carried over" group last;
+   crowded phases get a wider or two-column box and the phases stack on a
+   narrow screen. *Table* is the parts × phases grid; empty cells stay blank
+   and a part holding only `later` steps has no row (one quiet line under the
+   table names such parts). `later` steps sit in one compact band that follows
+   the **Hide later steps** switch.
 2. **The pipeline outline** — phases in order with their steps (title, summary,
    symbols, linked records, open-risk marks, staleness "text may be out of
    date"). An open or under-review Decision on a step can be answered inline on
@@ -138,16 +152,19 @@ Four sections top to bottom:
    step-by-step diff, and **Approve** / **Reject** buttons; the user's own click
    records their words, and the approved version becomes an immutable snapshot.
    Approved versions stay browsable by version, with a diff between any two.
-4. **All records sorted** — every live Ruling, Decision, Question and Risk once:
-   *Not placed* first when non-empty, then *Defines a step now*, *Later stage*,
-   *Parked*, *Principle*, *Overtaken*, and *Closed* folded. Each row links to
-   its record.
+4. **All records sorted** — every live Ruling, Decision, Question and Risk once.
+   The section is folded by default with a count per group; *Not placed* stays
+   open whenever it is non-empty. Groups: *Not placed*, *Defines a step now*,
+   *Later stage*, *Parked*, *Principle*, *Overtaken* and *Closed*. Each row
+   links to its record and names the steps it backs.
 
 When no Blueprint exists yet the page shows the command an agent runs to
 propose one. A step or record row accepts the user's comments; they reach the
 agent under `blueprintComments` in `methodology inbox`. A proposal never
 approves itself: the user reviews, optionally edits, then approves or rejects
-it on this page. A page whose versions moved meanwhile is refused with
+it on this page. A step's **Edit this step** form (short label, place within
+its phase, summary and the other text fields) works from the waiting proposal,
+or starts a new proposal from the approved version when none waits. A page whose versions moved meanwhile is refused with
 `PAGE_STALE` (HTTP 409) and reloads, like every other write on the Research
 Web UI.
 

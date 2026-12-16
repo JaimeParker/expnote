@@ -24,6 +24,10 @@ say so in their titles and text.
   proposed ruling, one decided and one open methodology decision, an answered
   and an open question, a risk, literature findings, three proposed glossary
   terms and one proposed working agreement.
+- **A Methodology Blueprint** (approved v1 plus a waiting v2 proposal): seven
+  steps over three phases and three parts, built from the records above. The
+  approval carries a clearly synthetic quote. The bundle's Blueprint rows were
+  generated with `expnote methodology blueprint propose/approve` and exported.
 - **A run registry workspace** (`ppo-runs`) with the four synthetic runs, a
   benchmark matrix (TRPO and PPO-clip linked; Adaptive-KL still open) and a
   cross-run analysis document backed by two standard-library CSV series.

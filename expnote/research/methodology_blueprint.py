@@ -28,6 +28,11 @@ LINKABLE_KINDS = ("ruling", "decision", "question", "risk")
 ROLES = ("settles", "constrains", "open", "risk")
 GROUPS = ("parked", "principle", "overtaken")
 SCOPES = ("now", "later")
+# A title that already starts with its own number ("3. Train", "3) Train", "3 Train"),
+# not one that merely starts with a digit ("3D scans").
+_NUMBER_LABEL = re.compile(r"\s*\d+(?:[.)]|\s|$)")
+# A step's short label is a few words; the views show it instead of the title.
+SHORT_LABEL_MAX = 40
 STALE_ACTIONS = (
     "answer",
     "keep",
@@ -533,6 +538,7 @@ def _load_version(store, row):
                 "part_key": r["part_key"],
                 "position": r["position"],
                 "title": r["title"],
+                "short_label": r.get("short_label") or "",
                 "summary": r["summary"],
                 "formula": r.get("formula") or "",
                 "scope": r["scope"],
@@ -688,6 +694,9 @@ _STEP_KEYS = frozenset(
         "notNeededReason",
         "title",
         "name",
+        "short_label",
+        "shortLabel",
+        "label",
         "summary",
         "text",
         "description",
@@ -872,6 +881,9 @@ def _normalize(data):
                 "part_key": _text(_first(item, "part", "part_key")),
                 "position": pos,
                 "title": _text(_first(item, "title", "name")),
+                "short_label": _text(
+                    _first(item, "short_label", "shortLabel", "label")
+                ),
                 "summary": _text(_first(item, "summary", "text", "description")),
                 "formula": _text(item.get("formula")),
                 "scope": scope,
@@ -1076,6 +1088,13 @@ def validate_proposal(store, data):
     for s in norm["steps"]:
         if not s["title"]:
             raise _invalid(f"step {s['step_key']} needs a title")
+        label = s.get("short_label") or ""
+        if len(label) > SHORT_LABEL_MAX or "\n" in label:
+            raise _invalid(
+                f"step {s['step_key']} short_label is {len(label)} characters "
+                f"or has a line break; keep it to one line of at most "
+                f"{SHORT_LABEL_MAX} characters"
+            )
         if s["phase_key"] not in phase_keys:
             raise _invalid(
                 f"step {s['step_key']} is in unknown phase {s['phase_key']!r}"
@@ -1355,8 +1374,8 @@ def _insert_proposal(
             "position, part_key, title, summary, formula, scope, "
             "extends_step_key, doc_id, doc_version_seq, doc_section, "
             "disagreement, not_needed_reason, text_confirmed_at, "
-            "text_confirmed_event_seq) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "text_confirmed_event_seq, short_label) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 vid,
                 s["step_key"],
@@ -1375,6 +1394,7 @@ def _insert_proposal(
                 s["not_needed_because"],
                 wm_at,
                 wm_seq,
+                s.get("short_label") or "",
             ),
         )
     for s in norm["steps"]:
@@ -1474,12 +1494,19 @@ def edit_proposal(
     """Clone the waiting proposal with step edits / record moves applied.
 
     `edits`: {step_key: {field: value}} (or a list of {key/step, ...fields});
-    fields title|summary|formula|scope|extends|notNeededBecause|disagreement
-    (aliases accepted). `moves`: {rec_id: group} or [{id, group/to, role?,
+    fields title|short_label|summary|formula|scope|extends|phase|part|
+    also_phases|position|notNeededBecause|disagreement (aliases accepted;
+    `position` is the 1-based place within the step's phase and scope, the
+    other steps keep their order). With no proposal waiting, the current
+    approved version is the starting point, so a user can begin a proposal
+    from a single edit. `moves`: {rec_id: group} or [{id, group/to, role?,
     short_title?, reason?}] with group parked|principle|overtaken|not_placed|
     step:<key>. The prior proposal is marked replaced and kept; the clone
     is a new waiting proposal. Returns the new version row."""
     proposal = current_proposal(store)
+    from_approved = proposal is None
+    if from_approved:
+        proposal = current_approved(store)
     if proposal is None:
         raise _err(
             "BLUEPRINT_NO_PROPOSAL",
@@ -1505,24 +1532,32 @@ def edit_proposal(
             "record_titles": loaded["record_titles"],
         }
     )
-    preserve = {
-        s["step_key"]: (
-            s.get("text_confirmed_at"),
-            s.get("text_confirmed_event_seq"),
-        )
-        for s in loaded["steps"]
-    }
+    # An edited waiting proposal keeps the text watermarks it already holds; a
+    # proposal started from the approved version lets `_watermark_for` carry
+    # the approved version's mark over to every step whose text is unchanged.
+    preserve = (
+        {}
+        if from_approved
+        else {
+            s["step_key"]: (
+                s.get("text_confirmed_at"),
+                s.get("text_confirmed_event_seq"),
+            )
+            for s in loaded["steps"]
+        }
+    )
     by_key = {s["step_key"]: s for s in data["steps"]}
     orig_bucket = {
         s["step_key"]: (s["scope"], s["phase_key"]) for s in data["steps"]
     }
     changed_text_steps = set()
+    wanted_places = {}
     for step_key, fields in _edit_items(edits):
         step = by_key.get(step_key)
         if step is None:
             raise _invalid(f"no step {step_key} in the waiting proposal")
         for field, value in fields.items():
-            _apply_step_edit(step, field, value, changed_text_steps)
+            _apply_step_edit(step, field, value, changed_text_steps, wanted_places)
     # Reassign a free position when a step moves onto an occupied slot.
     occupied = set()
     rehomed = []
@@ -1542,21 +1577,29 @@ def edit_proposal(
             ]
             step["position"] = (max(used) if used else 0) + 1
         occupied.add((step["scope"], step["phase_key"], step["position"]))
+    _place_steps(data["steps"], wanted_places)
     for rec_id, move in _move_items(moves):
         _apply_move(store, data, rec_id, move)
     data = _normalize(data)
     for key in changed_text_steps:
         preserve.pop(key, None)
     norm = validate_proposal(store, data)
-    based = proposal.get("based_on_version")
+    if from_approved:
+        based = proposal["version_id"]
+        prev_row = proposal
+        default_reason = ""
+    else:
+        based = proposal.get("based_on_version")
+        prev_row = _version_row(store, based) if based else None
+        default_reason = loaded["reason"]
     with _write(store):
         row = _insert_proposal(
             store,
             norm,
             author=_text(author) or "gui",
-            reason=_text(reason) or loaded["reason"],
+            reason=_text(reason) or default_reason,
             based_on_version=based,
-            prev_row=_version_row(store, based) if based else None,
+            prev_row=prev_row,
             preserve_watermark=preserve,
         )
     return _public_version_row(row)
@@ -1610,8 +1653,39 @@ def _edit_items(edits):
     raise _invalid("edits are a mapping by step or a list of edits")
 
 
-def _apply_step_edit(step, field, value, changed_text_steps):
+def _place_steps(steps, wanted_places):
+    """Put each step named in `wanted_places` ({step_key: 1-based place}) at
+    that place among the steps of its phase and scope; the others keep their
+    order. Positions of the affected phases are renumbered 1..n."""
+    if not wanted_places:
+        return
+    by_key = {s["step_key"]: s for s in steps}
+    buckets = {
+        (by_key[key]["scope"], by_key[key]["phase_key"]) for key in wanted_places
+    }
+    for scope, phase in sorted(buckets):
+        members = [
+            s for s in steps if s["scope"] == scope and s["phase_key"] == phase
+        ]
+        placed = sorted(
+            (s for s in members if s["step_key"] in wanted_places),
+            key=lambda s: (wanted_places[s["step_key"]], s["step_key"]),
+        )
+        ordered = sorted(
+            (s for s in members if s["step_key"] not in wanted_places),
+            key=lambda s: (s["position"], s["step_key"]),
+        )
+        for step in placed:
+            index = min(wanted_places[step["step_key"]], len(ordered) + 1) - 1
+            ordered.insert(index, step)
+        for number, step in enumerate(ordered, start=1):
+            step["position"] = number
+
+
+def _apply_step_edit(step, field, value, changed_text_steps, wanted_places=None):
     aliases = {
+        "shortLabel": "short_label",
+        "label": "short_label",
         "notNeededBecause": "not_needed_because",
         "not_needed_reason": "not_needed_because",
         "notNeededReason": "not_needed_because",
@@ -1625,6 +1699,22 @@ def _apply_step_edit(step, field, value, changed_text_steps):
     text_fields = {"title", "summary", "formula", "disagreement", "not_needed_because"}
     if field == "title":
         step["title"] = _text(value)
+    elif field == "short_label":
+        step["short_label"] = _text(value)
+        return  # a label is not step text: it never marks the text outdated
+    elif field == "position":
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise _invalid("position is a whole number, 1 or more")
+        try:
+            place = int(value)
+        except ValueError:
+            raise _invalid("position is a whole number, 1 or more") from None
+        if place < 1:
+            raise _invalid("position is a whole number, 1 or more")
+        if wanted_places is None:
+            raise _invalid("position cannot be edited here")
+        wanted_places[step["step_key"]] = place
+        return
     elif field == "summary":
         step["summary"] = _text(value)
     elif field == "formula":
@@ -1786,7 +1876,8 @@ def _resolve_proposed(store, version_id):
         )
     raise _err(
         "BLUEPRINT_NOT_PROPOSED",
-        f"blueprint version {version_id} is {row['status']}, not the waiting proposal",
+        f"blueprint revision {row['seq']} is {row['status']}, "
+        "not the waiting proposal",
         exit_code=2,
     )
 
@@ -2016,6 +2107,21 @@ def _is_migrated_choice(info):
     return False
 
 
+def _converting_decisions(store, question_id):
+    """The live Decisions that took over a converted Question."""
+    if not _has_table(store, "links") or not _has_table(store, "method_decisions"):
+        return []
+    return [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT l.src FROM links l JOIN method_decisions d ON d.rec_id=l.src "
+            "WHERE l.dst=? AND l.rel='supersedes' AND l.removed_at IS NULL "
+            "AND d.status IN ('open','decided','review') ORDER BY l.src",
+            (question_id,),
+        )
+    ]
+
+
 def compute_step_state(store, step_dict, record_states):
     """(primary_state, all_states, open_risks) for one step.
 
@@ -2025,6 +2131,24 @@ def compute_step_state(store, step_dict, record_states):
     """
     records = _step_records_of(step_dict)
     infos = {r["rec_id"]: _info_for(store, r["rec_id"], record_states) for r in records}
+    # A Question that became a Decision no longer settles the step itself: the
+    # Decision that replaced it does, so the step follows that Decision.
+    followed = []
+    for rec in records:
+        info = infos[rec["rec_id"]]
+        if (
+            store is not None
+            and info.get("kind") == "question"
+            and (info.get("status") or info.get("state")) == "converted"
+        ):
+            successors = _converting_decisions(store, rec["rec_id"])
+            if successors:
+                for dec_id in successors:
+                    infos[dec_id] = _info_for(store, dec_id, record_states)
+                    followed.append({**rec, "id": dec_id, "rec_id": dec_id})
+                continue
+        followed.append(rec)
+    records = followed
     disagreement = _text(step_dict.get("disagreement"))
     not_needed = _text(
         _first(step_dict, "not_needed_because", "not_needed_reason", "notNeededBecause")
@@ -2125,8 +2249,11 @@ def _linked_ids(linked_records):
 
 
 def _first_link_approved_version(store, version_row, step_key, rec_id):
-    """The earliest approved version that linked `rec_id` on `step_key` at
-    or before `version_row`, or None. New links compare record changes from
+    """The first approved version of the unbroken run of approved versions,
+    ending at `version_row`, that linked `rec_id` on `step_key`; None when the
+    latest approved version at or before it does not link it. A record that
+    was unlinked and linked again starts a new run, so changes made while it
+    was unlinked do not mark the step. New links compare record changes from
     that version's approval, not from the step text's older confirmation."""
     if (
         not step_key
@@ -2148,14 +2275,31 @@ def _first_link_approved_version(store, version_row, step_key, rec_id):
     elif version_row.get("seq") is not None:
         conditions.append("v.seq<=?")
         params.append(int(version_row["seq"]))
-    row = store.conn.execute(
-        "SELECT v.approved_at, v.approved_event_seq FROM blueprint_versions v "
-        "JOIN blueprint_step_records r ON r.version_id=v.version_id "
-        "WHERE " + " AND ".join(conditions) + " "
-        "ORDER BY v.approved_version ASC, v.seq ASC LIMIT 1",
-        tuple(params),
-    ).fetchone()
-    return dict(row) if row else None
+    # Every approved version up to `version_row`, newest first, with whether
+    # it links the record; the run is the leading stretch that does.
+    where = [c for c in conditions if not c.startswith(("r.step_key", "r.rec_id"))]
+    where_params = params[2:]
+    rows = store.conn.execute(
+        "SELECT v.version_id, v.approved_at, v.approved_event_seq, EXISTS("
+        "SELECT 1 FROM blueprint_step_records r WHERE r.version_id=v.version_id "
+        "AND r.step_key=? AND r.rec_id=?) AS linked FROM blueprint_versions v "
+        "WHERE " + " AND ".join(where) + " "
+        "ORDER BY v.approved_version DESC, v.seq DESC",
+        (step_key, rec_id, *where_params),
+    ).fetchall()
+    first = None
+    for row in rows:
+        if not row["linked"]:
+            break
+        first = row
+    return (
+        {
+            "approved_at": first["approved_at"],
+            "approved_event_seq": first["approved_event_seq"],
+        }
+        if first
+        else None
+    )
 
 
 def compute_step_staleness(store, version_row, step_dict, linked_records):
@@ -2433,6 +2577,7 @@ def _computed_steps(store, loaded, cache, context=None, include_decision_cards=F
                 "stepKey": step["step_key"],
                 "step_key": step["step_key"],
                 "title": step["title"],
+                "shortLabel": step.get("short_label") or "",
                 "summary": step["summary"],
                 "formula": step.get("formula") or "",
                 "phase": step["phase_key"],
@@ -2527,9 +2672,123 @@ def _grid(loaded, computed_steps):
                     "stepKeys": [s["key"] for s in in_cell],
                     "states": [s["state"] for s in in_cell],
                     "sameAs": same_as,
+                    "carriedOver": [
+                        item
+                        for item in _carried_over(loaded, computed_steps, phase)
+                        if item["partKey"] == part
+                    ],
                 }
             )
     return {"phases": phases, "parts": parts, "cells": cells}
+
+
+def _carried_over(loaded, computed_steps, phase):
+    """The `now` steps of earlier or later phases that also apply in `phase`,
+    each with its own computed state, in the order of their own phases."""
+    by_key = {s["key"]: s for s in computed_steps}
+    phase_pos = {p["phase_key"]: p["position"] for p in loaded["phases"]}
+    out = []
+    for step in loaded["steps"]:
+        if step["scope"] != "now" or phase not in (step.get("also_phases") or []):
+            continue
+        computed = by_key.get(step["step_key"])
+        if computed is None:
+            continue
+        out.append(
+            {
+                "stepKey": step["step_key"],
+                "partKey": step["part_key"],
+                "fromPhase": step["phase_key"],
+                "state": computed["state"],
+                "states": list(computed["states"]),
+                "_order": (
+                    phase_pos.get(step["phase_key"], 9999),
+                    step["position"],
+                    step["step_key"],
+                ),
+            }
+        )
+    out.sort(key=lambda item: item["_order"])
+    for item in out:
+        del item["_order"]
+    return out
+
+
+def _flow(loaded, computed_steps):
+    """The flow view as data: phases in order, each with its own `now` steps
+    grouped by part (parts in the blueprint's order, steps in position order),
+    the steps carried over from other phases, and its settled/total counts;
+    then the `later` steps with the step each extends. The table is the same
+    steps cut by part and phase. Built from the steps alone."""
+    if not loaded:
+        return {"phases": [], "later": [], "laterOnlyParts": []}
+    by_key = {s["key"]: s for s in computed_steps}
+    parts = loaded["parts"]
+    phases = []
+    for phase in loaded["phases"]:
+        own = sorted(
+            (
+                s
+                for s in loaded["steps"]
+                if s["scope"] == "now" and s["phase_key"] == phase["phase_key"]
+            ),
+            key=lambda s: (s["position"], s["step_key"]),
+        )
+        groups = []
+        for part in parts:
+            keys = [s["step_key"] for s in own if s["part_key"] == part["part_key"]]
+            if keys:
+                groups.append(
+                    {
+                        "partKey": part["part_key"],
+                        "title": part["title"],
+                        "stepKeys": keys,
+                    }
+                )
+        phases.append(
+            {
+                "phaseKey": phase["phase_key"],
+                "title": phase["title"],
+                "position": phase["position"],
+                "total": len(own),
+                "settled": sum(
+                    1 for s in own if by_key[s["step_key"]]["state"] == "settled"
+                ),
+                "parts": groups,
+                "carriedOver": _carried_over(
+                    loaded, computed_steps, phase["phase_key"]
+                ),
+            }
+        )
+    now_parts = {s["part_key"] for s in loaded["steps"] if s["scope"] == "now"}
+    later_parts = {s["part_key"] for s in loaded["steps"] if s["scope"] == "later"}
+    later = [
+        {
+            "stepKey": s["step_key"],
+            "partKey": s["part_key"],
+            "extends": s.get("extends"),
+            "state": by_key[s["step_key"]]["state"],
+        }
+        for s in sorted(
+            (s for s in loaded["steps"] if s["scope"] == "later"),
+            key=lambda s: (
+                {p["phase_key"]: p["position"] for p in loaded["phases"]}.get(
+                    s["phase_key"], 9999
+                ),
+                s["position"],
+                s["step_key"],
+            ),
+        )
+    ]
+    return {
+        "phases": phases,
+        "later": later,
+        "laterOnlyParts": [
+            p["part_key"]
+            for p in parts
+            if p["part_key"] in later_parts and p["part_key"] not in now_parts
+        ],
+    }
 
 
 def _ordered_step_keys(keys, step_by_key):
@@ -2701,6 +2960,7 @@ def _payload_for(
         "defaultDiff": default_diff,
         "generatedLine": _generated_line(computed),
         "grid": _grid(loaded, computed),
+        "flow": _flow(loaded, computed),
         "attention": [
             s["key"]
             for s in computed
@@ -2766,6 +3026,7 @@ def _empty_payload():
             "postponedLater": 0,
         },
         "grid": {"phases": [], "parts": [], "cells": []},
+        "flow": {"phases": [], "later": [], "laterOnlyParts": []},
         "attention": [],
         "steps": [],
         "allRecords": {
@@ -2831,6 +3092,7 @@ def _diff_step_view(step, computed_by_key):
         "position": step["position"],
         "scope": step["scope"],
         "title": step["title"],
+        "shortLabel": step.get("short_label") or "",
         "summary": step["summary"],
         "document": step.get("document"),
         "also_phases": list(step.get("also_phases") or []),
@@ -3410,9 +3672,13 @@ def diff_versions(store, from_ref=None, to_ref=None):
             to_step["scope"],
             to_step.get("extends"),
         ) or key in reordered
-        reworded = _text_fields(from_step) != _text_fields(to_step) or (
-            from_step.get("also_phases") or []
-        ) != (to_step.get("also_phases") or [])
+        reworded = (
+            _text_fields(from_step) != _text_fields(to_step)
+            or (from_step.get("short_label") or "")
+            != (to_step.get("short_label") or "")
+            or (from_step.get("also_phases") or [])
+            != (to_step.get("also_phases") or [])
+        )
         document_changed = _document_key(from_step) != _document_key(to_step)
         state_changed = from_computed.get(key, {}).get("state") != to_computed.get(
             key, {}
@@ -3529,7 +3795,7 @@ def _generated_sentence(line):
     )
 
 
-def _step_line(step):
+def _step_line(step, origin=None):
     symbol = STATE_SYMBOLS.get(step.get("state"), "?")
     ids = " ".join(r.get("id") or "" for r in step.get("records") or [])
     risk_ids = " ".join(
@@ -3538,6 +3804,10 @@ def _step_line(step):
     bits = [b for b in [ids, risk_ids] if b]
     tail = (" " + " ".join(bits)) if bits else ""
     stale_note = " (text may be out of date)" if step.get("stale") else ""
+    if origin is not None:
+        return (
+            f"{symbol} {_inline(step.get('title'))} (from {origin}){tail}{stale_note}"
+        )
     return (
         f"{symbol} {_inline(step.get('title'))} — "
         f"{_inline(step.get('summary'))}{tail}{stale_note}"
@@ -3567,24 +3837,42 @@ def render_blueprint_markdown(payload):
         lines.append("")
     lines.append(_generated_sentence(payload.get("generatedLine") or {}))
     lines.append("")
-    # Grid: parts x phases with state symbols.
-    grid = payload.get("grid") or {}
+    steps = payload.get("steps") or []
+    step_by_key = {s.get("key"): s for s in steps}
+    flow = payload.get("flow") or {}
+    flow_phases = flow.get("phases") or []
     phases = payload.get("phases") or []
-    phase_keys = grid.get("phases") or [
+    phase_keys = (payload.get("grid") or {}).get("phases") or [
         p.get("key") or p.get("phase_key") for p in phases
     ]
     phase_titles = {
         p.get("phase_key") or p.get("key"): p.get("title") or "" for p in phases
     }
-    part_keys = grid.get("parts") or [
-        p.get("key") or p.get("part_key") for p in (payload.get("parts") or [])
+    part_titles = {
+        (p.get("part_key") or p.get("key")): p.get("title") or ""
+        for p in (payload.get("parts") or [])
+    }
+    grid = payload.get("grid") or {}
+    later_only = set(flow.get("laterOnlyParts") or [])
+    part_keys = [
+        k
+        for k in (
+            grid.get("parts")
+            or [p.get("key") or p.get("part_key") for p in (payload.get("parts") or [])]
+        )
+        if k not in later_only
     ]
     if phase_keys:
+        # Grid: parts x phases with state symbols; "→" marks a step carried
+        # over from another phase, shown with its own state.
         lines.append("## Where we are")
         lines.append("")
         header = (
             "| Part | "
-            + " | ".join(str(phase_titles.get(k) or k) for k in phase_keys)
+            + " | ".join(
+                _inline(str(phase_titles.get(k) or k)).replace("|", "\\|")
+                for k in phase_keys
+            )
             + " |"
         )
         lines.append(header)
@@ -3596,53 +3884,73 @@ def render_blueprint_markdown(payload):
             row_cells = []
             for phase in phase_keys:
                 cell = cells.get((part, phase), {})
-                symbols = " ".join(
-                    STATE_SYMBOLS.get(s, "?") for s in (cell.get("states") or [])
+                symbols = [
+                    STATE_SYMBOLS.get(step_by_key[k].get("state"), "?")
+                    for k in cell.get("stepKeys") or []
+                    if k in step_by_key and step_by_key[k].get("scope") != "later"
+                ]
+                symbols += [
+                    "→" + STATE_SYMBOLS.get(c.get("state"), "?")
+                    for c in cell.get("carriedOver") or []
+                ]
+                row_cells.append(" ".join(symbols) or "–")
+            title = _inline(part_titles.get(part) or part or "").replace("|", "\\|")
+            lines.append(f"| {title} | " + " | ".join(row_cells) + " |")
+        if later_only:
+            lines.append("")
+            lines.append(
+                "Only later steps, so no row: "
+                + ", ".join(
+                    _inline(part_titles.get(k) or k) for k in sorted(later_only)
                 )
-                if cell.get("sameAs"):
-                    symbols = (symbols + " = same").strip()
-                row_cells.append(symbols or "–")
-            lines.append(f"| {part} | " + " | ".join(row_cells) + " |")
+                + "."
+            )
         lines.append("")
-    steps = payload.get("steps") or []
     lines.append("## Pipeline")
     lines.append("")
-    steps_by_phase = {}
-    for step in steps:
-        if step.get("scope") == "later":
-            continue
-        steps_by_phase.setdefault(step.get("phase"), []).append(step)
-    part_titles = {
-        (p.get("part_key") or p.get("key")): p.get("title") or ""
-        for p in (payload.get("parts") or [])
-    }
-    for index, phase_key in enumerate(phase_keys, start=1):
-        lines.append(f"### {index} {phase_titles.get(phase_key) or phase_key}")
-        lines.append("")
-        phase_steps = sorted(
-            steps_by_phase.get(phase_key, []),
-            key=lambda s: (
-                s.get("position") or 0,
-                s.get("key") or "",
-            ),
+    for index, phase in enumerate(flow_phases, start=1):
+        title = _inline(phase.get("title") or phase.get("phaseKey") or "")
+        # A title that already starts with its number is not numbered twice.
+        numbered = title if _NUMBER_LABEL.match(title) else f"{index} {title}"
+        lines.append(
+            f"### {numbered} ({phase.get('settled', 0)} of "
+            f"{phase.get('total', 0)} settled)"
         )
-        current_part = None
-        for step in phase_steps:
-            part = step.get("part")
-            if part != current_part:
-                lines.append(f"**{_inline(part_titles.get(part) or part or '')}**")
-                lines.append("")
-                current_part = part
-            lines.append(f"- {step.get('part')} {_step_line(step)}")
         lines.append("")
+        for group in phase.get("parts") or []:
+            lines.append(f"**{_inline(group.get('title') or group.get('partKey'))}**")
+            lines.append("")
+            for key in group.get("stepKeys") or []:
+                if key in step_by_key:
+                    lines.append(f"- {_step_line(step_by_key[key])}")
+            lines.append("")
+        carried = phase.get("carriedOver") or []
+        if carried:
+            lines.append("**Carried over**")
+            lines.append("")
+            for item in carried:
+                step = step_by_key.get(item.get("stepKey"))
+                if step is None:
+                    continue
+                origin = _inline(
+                    phase_titles.get(item.get("fromPhase")) or item.get("fromPhase")
+                )
+                lines.append(f"- → {_step_line(step, origin=origin)}")
+            lines.append("")
     later_steps = [s for s in steps if s.get("scope") == "later"]
     if later_steps:
         lines.append("## Later")
         lines.append("")
         for step in later_steps:
-            extends = f" (extends {step.get('extends')})" if step.get("extends") else ""
-            # (rebuilt below; kept deterministic one line per later step)
-            lines.append(f"- {step.get('part')} {_step_line(step)}{extends}")
+            extends_step = step_by_key.get(step.get("extends")) or {}
+            extends = (
+                " (extends "
+                f"{_inline(extends_step.get('title') or step.get('extends'))})"
+                if step.get("extends")
+                else ""
+            )
+            part = _inline(part_titles.get(step.get("part")) or step.get("part") or "")
+            lines.append(f"- {part}: {_step_line(step)}{extends}")
         lines.append("")
     attention_keys = payload.get("attention") or [
         s.get("key")
@@ -3746,6 +4054,7 @@ def export_template_yaml(store, *, proposal=False, omitted=None):
             "    phase: prepare\n"
             "    part: data\n"
             "    title: First step\n"
+            "    short_label: First step\n"
             "    summary: What this step does.\n"
             "    scope: now\n"
             "    records: []\n"
@@ -3803,6 +4112,7 @@ def export_template_yaml(store, *, proposal=False, omitted=None):
                 "part": step["part_key"],
                 "position": step["position"],
                 "title": step["title"],
+                "short_label": step.get("short_label") or "",
                 "summary": step["summary"],
                 "formula": step.get("formula") or "",
                 "scope": step["scope"],

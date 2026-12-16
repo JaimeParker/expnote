@@ -234,5 +234,11 @@ globalThis.ExpnoteI18n.register("methodology", "mixed", {
   "meth.blueprint.versionStatus.approved": "approved · 已批准",
   "meth.blueprint.versionStatus.proposed": "proposed · 提议中",
   "meth.blueprint.versionStatus.rejected": "rejected · 已驳回",
-  "meth.blueprint.versionStatus.replaced": "replaced · 已替换"
+  "meth.blueprint.versionStatus.replaced": "replaced · 已替换",
+  "meth.blueprint.view.flow": "Flow · 流程",
+  "meth.blueprint.view.table": "Table · 表格",
+  "meth.blueprint.flow.carriedOver": "Carried over · 沿用",
+  "meth.blueprint.records.show": "Show all records · 展开所有记录",
+  "meth.blueprint.editShortLabel": "Short label · 简称",
+  "meth.blueprint.editPosition": "Place in its phase · 在本阶段中的次序"
 });

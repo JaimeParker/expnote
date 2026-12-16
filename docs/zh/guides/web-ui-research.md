@@ -104,11 +104,19 @@ Ruling、Decision、Question 和 Risk。步骤状态总是由这些记录实时�
 
 自上而下四个部分：
 
-1. **Where we are** —— parts（行）× phases（列）的网格；每个格子带该处步骤的
-   实时计算状态符号：`●` 已定、`◐` 未确认、`◇` 仅在文档中、`○` 开放、`↻` 审阅中、
-   `≠` 冲突、`✕` 缺失、`◷` 延后、`= same` 表示一个步骤也适用于另一个 phase、
-   `–` 空。网格上方生成的 **Version to build first** 一行统计 `now` 步骤中已定 /
-   总数；`scope: later` 的步骤属于延后，从不计入。
+1. **Where we are** —— 网格上方生成的 **Version to build first** 一行统计 `now` 步骤中
+   已定 / 总数（`scope: later` 的步骤属于延后，从不计入），下面用两种视图显示同一批
+   步骤，由 **Flow | Table** 开关切换（默认 Flow，选择会记在浏览器里）。每个步骤占一行：
+   状态符号（`●` 已定、`◐` 未确认、`◇` 仅在文档中、`○` 开放、`↻` 审阅中、`≠` 冲突、
+   `✕` 缺失、`◷` 延后），然后是它的**短标签**（没有时用截短的标题；行内 `$…$` 公式会
+   渲染）。需要关注的步骤用较重的字体，步骤上有开放风险时带一个小 `!`。悬停或聚焦步骤
+   （触屏上点按）会显示卡片：完整标题、摘要、状态文字、记录 id 和它适用的其他 phase；
+   点击则在流水线提纲中打开恰好这一步（展开并滚动到位）。适用于多个 phase 的步骤会在
+   每个 phase 中出现，以 `→` 标为沿用，并显示其真实状态。*Flow* 把 phase 画成由箭头相连
+   的列，表头写明“已定 n/m”，有步骤的 part 各列一次，最后是“沿用”组；步骤多的 phase
+   更宽或分两列，窄屏上各 phase 上下堆叠。*Table* 是 parts × phases 网格：空格保持空白，
+   只含 `later` 步骤的 part 没有行（表下用一行淡色文字点出这些 part）。`later` 步骤放在
+   一个紧凑的条带里，随 **Hide later steps** 开关折叠。
 2. **流水线提纲** —— 按顺序列出各 phase 及其步骤（标题、摘要、状态符号、关联记录、
    开放风险标记、文字可能过期的提示）。步骤上开放或审阅中的 Decision 可以在它的
    卡片上直接回答。**Hide later steps** 开关折叠 `scope: later` 的步骤，
@@ -117,12 +125,15 @@ Ruling、Decision、Question 和 Risk。步骤状态总是由这些记录实时�
    **Approve** / **Reject** 按钮；用户自己的点击会记录其原话，批准后的版本成为不可变
    快照。已批准的版本可按版本号查看，并能比较任意两个版本的差异。
 4. **All records sorted** —— 每条生效中的 Ruling、Decision、Question、Risk 恰好出现
-   一次：非空时先列 *Not placed*，然后 *Defines a step now*、*Later stage*、*Parked*、
-   *Principle*、*Overtaken*，*Closed* 折叠。每一行都链到对应的记录。
+   一次。该部分默认折叠，每组带计数；*Not placed* 非空时始终展开。分组：*Not placed*、
+   *Defines a step now*、*Later stage*、*Parked*、*Principle*、*Overtaken*、*Closed*。
+   每一行都链到对应的记录，并写出它支撑的步骤名。
 
 还没有 Blueprint 时，页面显示 agent 用来提议一份的命令。步骤或记录行可以接受用户的
 评论；它们会在 `methodology inbox` 的 `blueprintComments` 下到达 agent。提案不会
-自行批准：用户在本页审阅、可选地编辑，然后批准或驳回。像 Research Web UI 的其他写
+自行批准：用户在本页审阅、可选地编辑，然后批准或驳回。步骤的 **Edit this step** 表单
+（短标签、在 phase 内的位置、摘要等文字字段）作用于待批提案；没有待批提案时，则从已批准
+版本开始一份新提案。像 Research Web UI 的其他写
 操作一样，期间版本已变的页面会被 `PAGE_STALE`（HTTP 409）拒绝并重新载入。
 
 ## `#/p/<project>/m/<id>` —— 记录页

@@ -2,8 +2,8 @@
 // across parts and phases, the ordered pipeline, approved-version changes, and every live
 // record under its group. States are never typed here: they come computed from the server
 // payload; this module only renders them and sends user acts with what the page showed.
-import {h, chip, clear, commandBlock, dayLabel, holdCard, icon, mutate, pageHead, pressedButton, route} from '/research/ui.js';
-import {mathNodes, renderMath} from '/research/math.js';
+import {h, chip, clear, commandBlock, dayLabel, holdCard, icon, mutate, pageHead, pressedButton, route, store} from '/research/ui.js';
+import {mathNodes, mathSpan, renderMath, tokenizeMath} from '/research/math.js';
 import {t, bind, formatError} from '/research/i18n-research.js';
 import {toast} from '/research/actions.js';
 import {openDecision, reviewDecision, idLink, flashBox, fieldValue} from '/research/methodology.js';
@@ -20,6 +20,15 @@ const STATE_SYMBOLS = {
   missing: '✕',
   postponed: '◷',
 };
+// Steps that need a look stand out by weight as well as by colour.
+const ATTENTION_STATES = new Set(['missing', 'open', 'in_conflict', 'under_review']);
+const VIEW_KEY = 'blueprintView';
+const RECORD_STEPS_SHOWN = 3;
+const LABEL_LIMIT = 40;
+const TITLE_LIMIT = 34;
+// A phase title that already starts with its own number ("3. Train", "3) Train", "3 Train"), not one
+// that merely starts with a digit ("3D scans").
+const NUMBER_LABEL = /^\s*\d+(?:[.)]|\s|$)/;
 const LEGEND_STATES = ['settled', 'settled_unconfirmed', 'only_in_document', 'open', 'under_review', 'in_conflict', 'missing', 'postponed'];
 const GROUP_ORDER = ['not_placed', 'now', 'later', 'parked', 'principle', 'overtaken'];
 const STATUS_TONE = {
@@ -41,6 +50,22 @@ const STATUS_TONE = {
 const lab = (key, params) => {
   const sp = h('span', null);
   bind(sp, 'text', (api) => api.t(key, params));
+  return sp;
+};
+// A translated sentence whose placeholders hold DOM nodes (rendered math), e.g. `{step}`: the text
+// around them stays bound to the language; the nodes keep the order the current language gives them.
+const labRich = (key, nodes) => {
+  const names = Object.keys(nodes);
+  const marks = Object.fromEntries(names.map((n) => [n, `\u0001${n}\u0002`]));
+  const pieces = (api) => api.t(key, marks).split(/\u0001[^\u0002]*\u0002/);
+  const order = (t(key, marks).match(/\u0001[^\u0002]*\u0002/g) || []).map((m) => m.slice(1, -1));
+  const sp = h('span', null);
+  for (let i = 0; i <= order.length; i += 1) {
+    const seg = h('span', null);
+    bind(seg, 'text', (api) => pieces(api)[i] ?? '');
+    sp.append(seg);
+    if (i < order.length) sp.append(...(nodes[order[i]] || []));
+  }
   return sp;
 };
 const tx = (key, params) => t(key, params);
@@ -73,6 +98,39 @@ const notify = (message, options) => {
   } catch {
     /* headless test shim */
   }
+};
+// Text with inline math: `$...$` becomes a math span that renderMath draws afterwards.
+const richText = (text) => mathNodes(String(text ?? ''));
+// Source text without its `$…$` delimiters, for places that can only show plain text (an <option>).
+const plainMath = (text) => String(text ?? '').replace(/\$([^$]*)\$/g, '$1').replace(/\\([a-zA-Z]+)/g, '$1');
+
+// A short run of text for one line of a view, cut at `limit` characters; a formula is never cut in half.
+function labelNodes(text, limit) {
+  const out = [];
+  let used = 0;
+  for (const token of tokenizeMath(String(text ?? ''))) {
+    if (used >= limit) { out.push(document.createTextNode('…')); break; }
+    if (token.tex !== undefined) {
+      out.push(mathSpan(token.tex, token.display, token.text));
+      used += token.tex.length;
+    } else if (used + token.text.length > limit) {
+      out.push(document.createTextNode(`${token.text.slice(0, limit - used).trimEnd()}…`));
+      used = limit + 1;
+      break;
+    } else {
+      out.push(document.createTextNode(token.text));
+      used += token.text.length;
+    }
+  }
+  return out;
+}
+const stepLabelNodes = (step) => (step.shortLabel
+  ? labelNodes(step.shortLabel, LABEL_LIMIT)
+  : labelNodes(step.title || step.key || step.step_key || '', TITLE_LIMIT));
+const stepLabelText = (step) => {
+  const text = String((step && (step.shortLabel || step.title || step.key || step.step_key)) || '');
+  const cut = step && step.shortLabel ? LABEL_LIMIT : TITLE_LIMIT;
+  return text.length > cut ? `${text.slice(0, cut).trimEnd()}…` : text;
 };
 const statusTone = (rec) => STATUS_TONE[rec?.status || rec?.state] || 'muted';
 const RECORD_STATUSES = new Set(['open', 'decided', 'review', 'in-force', 'proposed', 'answered', 'realized', 'superseded', 'withdrawn', 'retired', 'rejected', 'converted', 'dropped']);
@@ -202,13 +260,14 @@ function diffChangeItem(change) {
   const item = h('li', {class: 'bp-diff-item', 'data-change': change.change || '', 'data-step': stepKey},
     h('div', {class: 'bp-diff-item-head'},
       h('span', {class: 'bp-diff-key num'}, stepKey), ' ',
-      h('strong', null, title), ' ',
+      h('strong', null, richText(title)), ' ',
       flags.map(([key, tone]) => chipLab(key, tone)),
     ),
   );
   if (change.reworded && from && to) {
-    if ((from.title || '') !== (to.title || '')) item.append(h('p', {class: 'small'}, lab('meth.blueprint.diffArrow', {from: from.title || '', to: to.title || ''})));
-    if ((from.summary || '') !== (to.summary || '')) item.append(h('p', {class: 'small muted'}, lab('meth.blueprint.diffArrow', {from: from.summary || '', to: to.summary || ''})));
+    if ((from.title || '') !== (to.title || '')) item.append(h('p', {class: 'small'}, labRich('meth.blueprint.diffArrow', {from: richText(from.title || ''), to: richText(to.title || '')})));
+    if ((from.summary || '') !== (to.summary || '')) item.append(h('p', {class: 'small muted'}, labRich('meth.blueprint.diffArrow', {from: richText(from.summary || ''), to: richText(to.summary || '')})));
+    if ((from.shortLabel || '') !== (to.shortLabel || '')) item.append(h('p', {class: 'small bp-diff-label'}, labRich('meth.blueprint.diffLabelArrow', {from: richText(from.shortLabel || '—'), to: richText(to.shortLabel || '—')})));
   }
   if (change.moved && from && to) {
     item.append(h('p', {class: 'small muted'}, lab('meth.blueprint.diffArrow', {from: `${from.phase || ''}/${from.part || ''}`, to: `${to.phase || ''}/${to.part || ''}`})));
@@ -253,10 +312,10 @@ function recordDetailItem(project, step, rec, actDecision, readOnly) {
       recordKindChip(rec.kind), ' ',
       recordStatusChip(rec), ' ',
       rec.role ? chipLab(`meth.blueprint.role.${rec.role}`, 'muted') : null, ' ',
-      h('strong', {class: 'bp-record-title'}, rec.shortTitle || rec.title || id),
+      h('strong', {class: 'bp-record-title'}, richText(rec.shortTitle || rec.title || id)),
     ),
   );
-  if (rec.note) item.append(h('p', {class: 'bp-record-note small muted'}, rec.note));
+  if (rec.note) item.append(h('p', {class: 'bp-record-note small muted'}, richText(rec.note)));
   const decision = rec.decision || null;
   const decisionStatus = (decision && decision.status) || rec.status;
   if (decision && (decisionStatus === 'open' || decisionStatus === 'review') && !readOnly) {
@@ -278,6 +337,8 @@ export async function blueprintPage(ctx) {
   const node = h('div', {class: 'methodology-page bp-page'});
   const flash = flashBox();
   const state = {
+    view: store.get(VIEW_KEY, 'flow') === 'table' ? 'table' : 'flow',
+    recordsOpen: false,
     hideLater: false,
     expanded: new Set(),
     viewingVersion: null,
@@ -380,7 +441,7 @@ export async function blueprintPage(ctx) {
     const stepTitle = (k) => stepByKey.get(k)?.title || k;
 
     const stepRefs = new Map();
-    const laterState = {switchBtn: null, section: null};
+    const laterState = {switches: [], sections: []};
 
     const setStepExpanded = (key, open) => {
       if (open) state.expanded.add(key);
@@ -399,11 +460,28 @@ export async function blueprintPage(ctx) {
 
     function setHideLater(hide) {
       state.hideLater = Boolean(hide);
-      if (laterState.switchBtn) laterState.switchBtn.setAttribute('aria-checked', state.hideLater ? 'true' : 'false');
-      if (laterState.section) {
-        if (state.hideLater) laterState.section.setAttribute('hidden', '');
-        else laterState.section.removeAttribute('hidden');
+      for (const btn of laterState.switches) btn.setAttribute('aria-checked', state.hideLater ? 'true' : 'false');
+      for (const section of laterState.sections) {
+        if (state.hideLater) section.setAttribute('hidden', '');
+        else section.removeAttribute('hidden');
       }
+    }
+
+    // The "Hide later steps" switch; the page holds two, one by each list of later steps.
+    function laterSwitch() {
+      const btn = h('button', {
+        type: 'button',
+        role: 'switch',
+        class: 'bp-switch',
+        'aria-checked': state.hideLater ? 'true' : 'false',
+        'data-act': 'toggle-later',
+        onclick: () => setHideLater(!state.hideLater),
+      },
+        h('span', {class: 'bp-switch-track', 'aria-hidden': 'true'}),
+        h('span', {class: 'bp-switch-label'}, lab('meth.blueprint.hideLater')),
+      );
+      laterState.switches.push(btn);
+      return btn;
     }
 
     function jumpToStep(key) {
@@ -610,8 +688,15 @@ export async function blueprintPage(ctx) {
 
     const editFormBody = (ps) => {
       const key = ps.step_key || ps.key;
+      const sameBucket = (d.proposal ? (d.proposal.steps || []) : steps)
+        .filter((o) => (o.scope || 'now') === (ps.scope || 'now') && (o.phase_key || o.phaseKey || o.phase) === (ps.phase_key || ps.phaseKey || ps.phase))
+        .slice()
+        .sort((a, b) => (a.position || 0) - (b.position || 0) || String(a.step_key || a.key).localeCompare(String(b.step_key || b.key)));
+      const rankInPhase = Math.max(1, sameBucket.findIndex((o) => (o.step_key || o.key) === key) + 1);
       const orig = {
         title: ps.title || '',
+        shortLabel: ps.shortLabel || ps.short_label || '',
+        place: rankInPhase,
         summary: ps.summary || '',
         formula: ps.formula || '',
         disagreement: ps.disagreement || '',
@@ -619,14 +704,16 @@ export async function blueprintPage(ctx) {
         scope: ps.scope || 'now',
         extends: ps.extends || ps.extends_step_key || '',
       };
-      const proposalSteps = (d.proposal && d.proposal.steps) || [];
+      const proposalSteps = (d.proposal && d.proposal.steps) || steps;
       const nowOptions = proposalSteps
         .filter((s) => (s.step_key || s.key) !== key && (s.scope || 'now') === 'now')
-        .map((s) => ({value: s.step_key || s.key, label: s.title || s.step_key || s.key}));
+        .map((s) => ({value: s.step_key || s.key, label: plainMath(s.title || s.step_key || s.key)}));
       const extendsDefault = orig.extends && nowOptions.some((o) => String(o.value) === String(orig.extends))
         ? String(orig.extends)
         : (nowOptions[0] ? String(nowOptions[0].value) : '');
       const titleInput = h('input', {type: 'text', value: orig.title, 'data-edit-field': 'title'});
+      const labelInput = h('input', {type: 'text', value: orig.shortLabel, maxlength: String(LABEL_LIMIT), 'data-edit-field': 'shortLabel'});
+      const placeInput = h('input', {type: 'number', min: '1', max: String(sameBucket.length || 1), step: '1', value: String(orig.place), 'data-edit-field': 'position'});
       const summaryArea = h('textarea', {rows: '2', 'data-edit-field': 'summary'}, orig.summary);
       const formulaArea = h('textarea', {rows: '2', 'data-edit-field': 'formula'}, orig.formula);
       const disagreeInput = h('input', {type: 'text', value: orig.disagreement, 'data-edit-field': 'disagreement'});
@@ -653,6 +740,9 @@ export async function blueprintPage(ctx) {
       const collectChanges = () => {
         const changes = {};
         if (fieldValue(titleInput) !== orig.title) changes.title = fieldValue(titleInput);
+        if (fieldValue(labelInput) !== orig.shortLabel) changes.short_label = fieldValue(labelInput);
+        const place = Math.floor(Number(fieldValue(placeInput)));
+        if (Number.isFinite(place) && place >= 1 && place !== orig.place) changes.position = place;
         if (fieldValue(summaryArea) !== orig.summary) changes.summary = fieldValue(summaryArea);
         if (fieldValue(formulaArea) !== orig.formula) changes.formula = fieldValue(formulaArea);
         if (fieldValue(disagreeInput) !== orig.disagreement) changes.disagreement = fieldValue(disagreeInput);
@@ -675,7 +765,7 @@ export async function blueprintPage(ctx) {
         if (Object.keys(changes).length) state.draftEdits.set(key, changes);
         else state.draftEdits.delete(key);
       };
-      for (const el of [titleInput, summaryArea, formulaArea, disagreeInput, notNeededInput]) {
+      for (const el of [titleInput, labelInput, placeInput, summaryArea, formulaArea, disagreeInput, notNeededInput]) {
         el.addEventListener('input', syncDraft);
       }
       scopeSel.addEventListener('change', syncExtends);
@@ -684,6 +774,8 @@ export async function blueprintPage(ctx) {
       stillRight.addEventListener('change', syncDraft);
       const resetFields = () => {
         titleInput.value = orig.title;
+        labelInput.value = orig.shortLabel;
+        placeInput.value = String(orig.place);
         summaryArea.value = orig.summary;
         formulaArea.value = orig.formula;
         disagreeInput.value = orig.disagreement;
@@ -709,6 +801,8 @@ export async function blueprintPage(ctx) {
       editFormRefs.set(key, {getChanges: collectChanges});
       return h('div', {class: 'bp-edit-body'},
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editTitle')), titleInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editShortLabel')), labelInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editPosition')), placeInput),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editSummary')), summaryArea),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editFormula')), formulaArea),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editDisagreement')), disagreeInput),
@@ -795,6 +889,8 @@ export async function blueprintPage(ctx) {
     };
 
     // ---- (1) Where we are ----------------------------------------------------------------
+    // Two views of the same steps: the flow (phases in the order the method runs) and the table
+    // (parts by phases). Both are drawn from `d.flow` and `d.steps`; nothing here is stored.
     const whereSection = () => {
       const line = d.generatedLine || {};
       const genLine = h('p', {class: 'bp-generated-line'},
@@ -813,69 +909,255 @@ export async function blueprintPage(ctx) {
       }
       if (line.postponedLater) genLine.append(' · ', lab('meth.blueprint.postponedLater', {count: line.postponedLater}));
 
-      const grid = d.grid || {phases: [], parts: [], cells: []};
-      const gridPhases = (grid.phases && grid.phases.length ? grid.phases : phaseOrder).slice();
-      const gridParts = (grid.parts && grid.parts.length ? grid.parts : partOrder).slice();
-      const cells = new Map();
-      for (const cell of grid.cells || []) {
-        cells.set(`${cell.partKey ?? cell.part_key}|${cell.phaseKey ?? cell.phase_key}`, cell);
-      }
-      const table = h('table', {class: 'bp-grid'});
-      const thead = h('thead', null, h('tr', null,
-        h('th', {scope: 'col', class: 'bp-grid-part-col'}, lab('meth.blueprint.gridPart')),
-        gridPhases.map((phaseKey) => h('th', {scope: 'col', 'data-phase': phaseKey}, phaseTitle(phaseKey))),
-      ));
-      const tbody = h('tbody');
-      for (const partKey of gridParts) {
-        const row = h('tr', {'data-part': partKey});
-        row.append(h('th', {scope: 'row', class: 'bp-grid-part'}, partTitle(partKey)));
-        for (const phaseKey of gridPhases) {
-          const cell = cells.get(`${partKey}|${phaseKey}`) || {stepKeys: [], states: [], sameAs: []};
-          const stepKeys = cell.stepKeys || [];
-          const states = cell.states || [];
-          const sameAs = cell.sameAs || [];
-          const cellSteps = stepKeys.map((k) => stepByKey.get(k)).filter(Boolean);
-          const hasRisk = cellSteps.some((s) => (s.risks || []).length || (s.riskIds || []).length);
-          let targetKey = stepKeys[0] || null;
-          if (!targetKey && sameAs.length) {
-            const found = steps.find((s) => (s.part || s.partKey) === partKey && (s.phase || s.phaseKey) === sameAs[0] && ((s.appliesAlsoTo || s.alsoPhases || []).includes(phaseKey)));
-            targetKey = found ? (found.key || found.step_key) : null;
+      const flow = d.flow || {phases: [], later: [], laterOnlyParts: []};
+      const flowPhases = flow.phases || [];
+      const laterOnly = new Set(flow.laterOnlyParts || []);
+
+      // ---- the hover / focus card: one element, filled for the step in front of the reader
+      const card = h('div', {class: 'bp-card', id: 'bp-card', role: 'tooltip', hidden: true});
+      let cardOwner = null;
+      let cardPinned = false;
+      const hideCard = () => {
+        if (cardOwner) cardOwner.removeAttribute('aria-describedby');
+        cardOwner = null;
+        cardPinned = false;
+        card.setAttribute('hidden', '');
+        clear(card);
+      };
+      const placeCard = (anchor) => {
+        const rect = anchor.getBoundingClientRect();
+        const vw = globalThis.innerWidth || 1024;
+        const vh = globalThis.innerHeight || 768;
+        const width = Math.min(card.offsetWidth || 352, vw - 16);
+        const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+        const height = card.offsetHeight || 0;
+        const below = rect.bottom + 6;
+        const top = below + height > vh - 8 && rect.top - height - 6 > 8 ? rect.top - height - 6 : below;
+        card.style.setProperty('left', `${Math.round(left)}px`);
+        card.style.setProperty('top', `${Math.round(top)}px`);
+      };
+      const showCard = (anchor, step, {carriedFrom, contextPhase, pin}) => {
+        if (cardOwner && cardOwner !== anchor) cardOwner.removeAttribute('aria-describedby');
+        clear(card);
+        const key = step.key || step.step_key;
+        const states = step.states && step.states.length ? step.states : [step.state];
+        const recIds = (step.records || []).map((rec) => rec.id || rec.rec_id).filter(Boolean);
+        const own = step.phase || step.phaseKey || '';
+        // "Also in": only the other phases; the step's own phase is the one it sits in (or the one named by "carried over from").
+        const others = (step.appliesAlsoTo || step.alsoPhases || []).filter((k) => k && k !== own && k !== contextPhase && k !== carriedFrom);
+        card.append(...[
+          h('p', {class: 'bp-card-title'}, richText(step.title || key)),
+          step.summary ? h('p', {class: 'bp-card-summary'}, richText(step.summary)) : null,
+          h('p', {class: 'bp-card-states'}, states.map((st, i) => [i ? ' · ' : null, stateBadge(st, {compact: true})])),
+          carriedFrom ? h('p', {class: 'bp-card-line small'}, lab('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})) : null,
+          others.length ? h('p', {class: 'bp-card-line small'}, lab('meth.blueprint.card.otherPhases', {phases: others.map((k) => phaseTitle(k)).join(', ')})) : null,
+          step.scope === 'later' && step.extends ? h('p', {class: 'bp-card-line small'}, labRich('meth.blueprint.extends', {step: extendsNodes(step.extends)})) : null,
+          h('p', {class: 'bp-card-line bp-card-records small'}, recIds.length ? lab('meth.blueprint.card.records', {ids: recIds.join(' ')}) : lab('meth.blueprint.card.noRecords')),
+          pin ? h('button', {type: 'button', class: 'btn small bp-card-open', 'data-act': 'card-open', onclick: () => { hideCard(); jumpToStep(key); }}, lab('meth.blueprint.card.open')) : null,
+        ].filter(Boolean));
+        cardOwner = anchor;
+        cardPinned = Boolean(pin);
+        if (pin) card.removeAttribute('role');
+        else card.setAttribute('role', 'tooltip');
+        card.removeAttribute('hidden');
+        anchor.setAttribute('aria-describedby', 'bp-card');
+        placeCard(anchor);
+        renderMath(card)?.catch?.(() => {});
+      };
+
+      const extendsNodes = (key) => {
+        const target = stepByKey.get(key);
+        return target ? stepLabelNodes(target) : [document.createTextNode(String(key))];
+      };
+
+      // ---- one step as one line: symbol, short label (title when none), risk mark
+      const stepChip = (stepKey, {carriedFrom = null, contextPhase = null, showExtends = false} = {}) => {
+        const step = stepByKey.get(stepKey);
+        if (!step) return null;
+        const key = step.key || step.step_key;
+        const hasRisk = (step.risks || []).length || (step.riskIds || []).length;
+        const classes = ['bp-chip'];
+        if (carriedFrom) classes.push('is-carried');
+        if (step.scope === 'later') classes.push('is-later');
+        const btn = h('button', {
+          type: 'button',
+          class: classes.join(' '),
+          'data-step-chip': key,
+          'data-state': step.state || '',
+          'data-attn': ATTENTION_STATES.has(step.state) ? '1' : '0',
+          'data-carried-from': carriedFrom || null,
+        },
+          h('span', {class: 'bp-chip-sym', 'aria-hidden': 'true'}, STATE_SYMBOLS[step.state] || '?'),
+          carriedFrom ? h('span', {class: 'bp-chip-arrow', 'aria-hidden': 'true'}, '→') : null,
+          h('span', {class: 'bp-chip-label'}, stepLabelNodes(step)),
+          hasRisk ? h('span', {class: 'bp-chip-risk', 'data-tone': (step.risks || []).some((r) => r.status === 'realized') ? 'bad' : 'warn', 'aria-hidden': 'true'}, '!') : null,
+          h('span', {class: 'sr-only'}, ' (', stateLabelNode(step.state), hasRisk ? [', ', lab('meth.blueprint.riskBadge')] : null, carriedFrom ? [', ', lab('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})] : null, ')'),
+          showExtends && step.extends ? h('span', {class: 'bp-chip-extends small'}, labRich('meth.blueprint.extends', {step: extendsNodes(step.extends)})) : null,
+        );
+        let touch = false;
+        btn.addEventListener('pointerdown', (event) => { touch = event.pointerType === 'touch'; });
+        btn.addEventListener('mouseenter', () => { if (!cardPinned) showCard(btn, step, {carriedFrom, contextPhase, pin: false}); });
+        btn.addEventListener('mouseleave', () => { if (!cardPinned && cardOwner === btn) hideCard(); });
+        btn.addEventListener('focus', () => { if (!cardPinned) showCard(btn, step, {carriedFrom, contextPhase, pin: false}); });
+        btn.addEventListener('blur', () => { if (!cardPinned && cardOwner === btn) hideCard(); });
+        btn.addEventListener('click', (event) => {
+          const wasTouch = touch;
+          touch = false;
+          if (wasTouch) {
+            // No hover on a touch screen: the first tap shows the card, with a button to open the step.
+            event.stopPropagation?.();
+            if (cardPinned && cardOwner === btn) hideCard();
+            else showCard(btn, step, {carriedFrom, contextPhase, pin: true});
+            return;
           }
-          const content = [];
-          if (states.length) {
-            states.forEach((st) => content.push(stateBadge(st, {compact: true})));
+          hideCard();
+          jumpToStep(key);
+        });
+        return btn;
+      };
+
+      // ---- the flow view
+      const buildFlow = () => {
+        const countOf = (p) => p.parts.reduce((n, g) => n + g.stepKeys.length, 0) + (p.carriedOver || []).length;
+        const cols = flowPhases.map((p) => (countOf(p) > 9 ? 'minmax(0, 1.7fr)' : 'minmax(0, 1fr)'));
+        const wrap = h('div', {class: 'bp-flow', 'data-phases': String(flowPhases.length)});
+        wrap.style.setProperty('--bp-flow-cols', cols.join(' ') || 'minmax(0, 1fr)');
+        let phaseNo = 0;
+        for (const phase of flowPhases) {
+          phaseNo += 1;
+          const titleText = String(phase.title || phaseTitle(phase.phaseKey));
+          const hasNumber = NUMBER_LABEL.test(titleText);
+          const col = h('section', {class: `bp-flow-phase${countOf(phase) > 9 ? ' is-wide' : ''}`, 'data-phase': phase.phaseKey},
+            h('header', {class: 'bp-flow-head'},
+              h('h3', {class: 'bp-flow-title'},
+                hasNumber ? null : h('span', {class: 'bp-phase-no num', 'aria-hidden': 'true'}, String(phaseNo)),
+                hasNumber ? null : ' ',
+                titleText,
+              ),
+              h('span', {class: 'bp-flow-progress small', 'data-settled': String(phase.settled), 'data-total': String(phase.total)}, lab('meth.blueprint.flow.progress', {settled: phase.settled, total: phase.total})),
+            ),
+          );
+          const groups = h('div', {class: 'bp-flow-groups'});
+          for (const group of phase.parts) {
+            groups.append(h('div', {class: 'bp-flow-group', 'data-part': group.partKey},
+              h('h4', {class: 'bp-flow-part'}, group.title || partTitle(group.partKey)),
+              h('ul', {class: 'bp-chip-list'}, group.stepKeys.map((k) => h('li', null, stepChip(k, {contextPhase: phase.phaseKey})))),
+            ));
           }
-          if (sameAs.length) {
-            const sameTitle = sameAs.map((k) => phaseTitle(k)).join(', ');
-            content.push(specialStateBadge('same', 'meth.blueprint.sameAsPhase', {phase: sameTitle}));
+          if ((phase.carriedOver || []).length) {
+            groups.append(h('div', {class: 'bp-flow-group is-carried', 'data-part': '_carried'},
+              h('h4', {class: 'bp-flow-part'}, lab('meth.blueprint.flow.carriedOver')),
+              h('ul', {class: 'bp-chip-list'}, phase.carriedOver.map((c) => h('li', null, stepChip(c.stepKey, {carriedFrom: c.fromPhase, contextPhase: phase.phaseKey})))),
+            ));
           }
-          if (!states.length && !sameAs.length) content.push(specialStateBadge('empty', 'meth.blueprint.state.empty'));
-          if (hasRisk) content.push(h('span', {class: 'bp-risk-badge', 'data-tone': cellSteps.some((s) => (s.risks || []).some((r) => r.status === 'realized')) ? 'bad' : 'warn'}, lab('meth.blueprint.riskBadge')));
-          const cellEl = targetKey
-            ? h('button', {type: 'button', class: 'bp-cell', 'data-part': partKey, 'data-phase': phaseKey, 'data-step-target': targetKey, onclick: () => jumpToStep(targetKey)}, content)
-            : h('div', {class: 'bp-cell is-empty', 'data-part': partKey, 'data-phase': phaseKey}, content);
-          row.append(h('td', null, cellEl));
+          col.append(groups);
+          wrap.append(col);
         }
-        tbody.append(row);
-      }
-      table.append(thead, tbody);
-      const wrap = h('div', {class: 'bp-grid-wrap', tabindex: '0', role: 'region'}, table);
-      bindAttr(wrap, 'aria-label', 'meth.blueprint.gridAria');
+        return wrap;
+      };
+
+      // ---- the table view
+      const buildTable = () => {
+        const gridPhases = flowPhases.map((p) => p.phaseKey);
+        const rowParts = partOrder.filter((k) => !laterOnly.has(k));
+        const own = new Map();
+        const carried = new Map();
+        for (const phase of flowPhases) {
+          for (const group of phase.parts) own.set(`${group.partKey}|${phase.phaseKey}`, group.stepKeys);
+          for (const c of phase.carriedOver || []) {
+            const cellKey = `${c.partKey}|${phase.phaseKey}`;
+            if (!carried.has(cellKey)) carried.set(cellKey, []);
+            carried.get(cellKey).push(c);
+          }
+        }
+        const table = h('table', {class: 'bp-grid'});
+        const thead = h('thead', null, h('tr', null,
+          h('th', {scope: 'col', class: 'bp-grid-part-col'}, lab('meth.blueprint.gridPart')),
+          gridPhases.map((phaseKey) => h('th', {scope: 'col', 'data-phase': phaseKey}, phaseTitle(phaseKey))),
+        ));
+        const tbody = h('tbody');
+        for (const partKey of rowParts) {
+          const row = h('tr', {'data-part': partKey});
+          row.append(h('th', {scope: 'row', class: 'bp-grid-part'}, partTitle(partKey)));
+          for (const phaseKey of gridPhases) {
+            const ownKeys = own.get(`${partKey}|${phaseKey}`) || [];
+            const carriedItems = carried.get(`${partKey}|${phaseKey}`) || [];
+            const items = [
+              ...ownKeys.map((k) => h('li', null, stepChip(k, {contextPhase: phaseKey}))),
+              ...carriedItems.map((c) => h('li', null, stepChip(c.stepKey, {carriedFrom: c.fromPhase, contextPhase: phaseKey}))),
+            ];
+            const td = h('td', {class: 'bp-cell', 'data-part': partKey, 'data-phase': phaseKey}, items.length ? h('ul', {class: 'bp-chip-list'}, items) : null);
+            if (!items.length) {
+              td.setAttribute('class', 'bp-cell is-empty');
+              bindAttr(td, 'aria-label', 'meth.blueprint.cell.emptyAria', {part: partTitle(partKey), phase: phaseTitle(phaseKey)});
+            }
+            row.append(td);
+          }
+          tbody.append(row);
+        }
+        table.append(thead, tbody);
+        const wrap = h('div', {class: 'bp-grid-wrap', tabindex: '0', role: 'region'}, table);
+        bindAttr(wrap, 'aria-label', 'meth.blueprint.gridAria');
+        return h('div', {class: 'bp-table-box'},
+          wrap,
+          laterOnly.size ? h('p', {class: 'bp-later-parts small muted'}, lab('meth.blueprint.table.laterOnlyParts', {parts: [...laterOnly].map((k) => partTitle(k)).join(', ')})) : null,
+        );
+      };
+
+      const flowBox = h('div', {class: 'bp-view bp-view-flow', 'data-view': 'flow', hidden: state.view !== 'flow'}, buildFlow());
+      const tableBox = h('div', {class: 'bp-view bp-view-table', 'data-view': 'table', hidden: state.view !== 'table'}, buildTable());
+      const viewButtons = new Map();
+      const setView = (view) => {
+        state.view = view;
+        store.set(VIEW_KEY, view);
+        hideCard();
+        for (const [name, btn] of viewButtons) btn.setAttribute('aria-pressed', name === view ? 'true' : 'false');
+        if (view === 'flow') { flowBox.removeAttribute('hidden'); tableBox.setAttribute('hidden', ''); }
+        else { tableBox.removeAttribute('hidden'); flowBox.setAttribute('hidden', ''); }
+      };
+      const viewSwitch = h('div', {class: 'bp-view-switch', role: 'group'},
+        ['flow', 'table'].map((view) => {
+          const btn = h('button', {type: 'button', class: 'bp-view-btn', 'data-act': `view-${view}`, 'aria-pressed': state.view === view ? 'true' : 'false', onclick: () => setView(view)}, lab(`meth.blueprint.view.${view}`));
+          viewButtons.set(view, btn);
+          return btn;
+        }),
+      );
+      bindAttr(viewSwitch, 'aria-label', 'meth.blueprint.view.aria');
+
+      // ---- later steps: one compact band under the view, each with the step it extends
+      const laterBand = (flow.later || []).length
+        ? h('section', {class: 'bp-later-band', 'data-scope': 'later', hidden: state.hideLater},
+            h('h4', {class: 'bp-flow-part'}, lab('meth.blueprint.laterHeading'), ' ', chip(String(flow.later.length), 'muted')),
+            h('ul', {class: 'bp-chip-list bp-later-list'}, flow.later.map((entry) => h('li', null, stepChip(entry.stepKey, {showExtends: true})))),
+          )
+        : null;
+      if (laterBand) laterState.sections.push(laterBand);
+
       const legend = h('ul', {class: 'bp-legend'},
         LEGEND_STATES.map((st) => h('li', null, stateBadge(st, {compact: true}))),
-        h('li', null, specialStateBadge('same', 'meth.blueprint.state.same')),
-        h('li', null, specialStateBadge('empty', 'meth.blueprint.state.empty')),
+        h('li', null, h('span', {class: 'bp-state'}, h('span', {class: 'bp-state-symbol', 'aria-hidden': 'true'}, '→'), h('span', {class: 'bp-state-label'}, lab('meth.blueprint.legendCarried')))),
         h('li', null, h('span', {class: 'bp-risk-badge'}, lab('meth.blueprint.riskBadge'))),
       );
       bindAttr(legend, 'aria-label', 'meth.blueprint.legendAria');
+      const sectionBody = h('div', {class: 'bp-section-body'},
+        genLine,
+        h('div', {class: 'bp-controls'}, viewSwitch, laterBand ? laterSwitch() : null),
+        flowBox,
+        tableBox,
+        laterBand,
+        legend,
+        h('p', {class: 'small muted bp-legend-note'}, lab('meth.blueprint.riskRule')),
+        card,
+      );
+      sectionBody.addEventListener('click', (event) => {
+        if (!cardPinned) return;
+        const inside = event.target && typeof event.target.closest === 'function' ? event.target.closest('.bp-chip, .bp-card') : null;
+        if (!inside) hideCard();
+      });
+      sectionBody.addEventListener('keydown', (event) => { if (event.key === 'Escape') hideCard(); });
       return h('section', {class: 'bp-section bp-where', 'data-bp-section': 'where'},
         h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.whereWeAre'))),
-        h('div', {class: 'bp-section-body'},
-          genLine,
-          h('div', {class: 'bp-grid-box'}, wrap),
-          legend,
-          h('p', {class: 'small muted bp-legend-note'}, lab('meth.blueprint.riskRule')),
-        ),
+        sectionBody,
       );
     };
 
@@ -904,16 +1186,17 @@ export async function blueprintPage(ctx) {
         h('button', {type: 'button', class: 'bp-step-toggle', 'aria-expanded': expanded ? 'true' : 'false', 'aria-controls': detailId, 'data-step-toggle': key}, h('span', {class: 'bp-chevron', 'aria-hidden': 'true'}, '▸')),
         stateBadge(step.state, {compact: true}),
         h('span', {class: 'bp-step-text'},
-          h('span', {class: 'bp-step-title'}, step.title || key),
+          h('span', {class: 'bp-step-title'}, richText(step.title || key)),
           ' ',
-          h('span', {class: 'bp-step-summary'}, step.summary || ''),
+          h('span', {class: 'bp-step-summary'}, richText(step.summary || '')),
         ),
         h('span', {class: 'bp-step-meta'}, meta),
       );
 
       const detail = [];
       if (step.formula) detail.push(formulaBlock(step.formula));
-      if (step.summary) detail.push(h('p', {class: 'bp-full-summary'}, step.summary));
+      if (step.shortLabel) detail.push(h('p', {class: 'bp-short-label small muted'}, labRich('meth.blueprint.shortLabelLine', {label: richText(step.shortLabel)})));
+      if (step.summary) detail.push(h('p', {class: 'bp-full-summary'}, richText(step.summary)));
       const also = step.appliesAlsoTo || step.alsoPhases || [];
       if (also.length) detail.push(h('p', {class: 'bp-also small'}, lab('meth.blueprint.alsoPhases', {phases: also.map((k) => phaseTitle(k)).join(', ')})));
       if (step.notNeededBecause) detail.push(h('p', {class: 'bp-not-needed small'}, lab('meth.blueprint.notNeeded', {reason: step.notNeededBecause})));
@@ -946,7 +1229,7 @@ export async function blueprintPage(ctx) {
             step.risks.map((risk) => h('li', {'data-record': risk.id},
               recLink(project, risk.id), ' ',
               recordStatusChip(risk), ' ',
-              h('span', null, risk.title || ''),
+              h('span', null, richText(risk.title || '')),
             )),
           ),
         ));
@@ -974,7 +1257,7 @@ export async function blueprintPage(ctx) {
               recLink(project, rec.id), ' ',
               recordKindChip(rec.kind), ' ',
               recordStatusChip(rec), ' ',
-              h('span', null, rec.title || ''),
+              h('span', null, richText(rec.title || '')),
             )),
           ),
         ));
@@ -990,6 +1273,15 @@ export async function blueprintPage(ctx) {
               lab('meth.blueprint.staleReasonLine', {change: r.change, at: r.at}),
             )),
           ) : null,
+        ));
+      }
+
+      if (!demo && !readOnly && !d.proposal && step.scope !== undefined) {
+        // With no proposal waiting, an edit starts one from the approved version.
+        detail.push(h('details', {class: 'bp-step-edit bp-step-edit-start', 'data-edit-step': key},
+          h('summary', {class: 'btn small ghost'}, lab('meth.blueprint.editStep')),
+          h('p', {class: 'small muted'}, lab('meth.blueprint.editStartHint')),
+          editFormBody(step),
         ));
       }
 
@@ -1036,8 +1328,8 @@ export async function blueprintPage(ctx) {
               labelNode, ' ',
               (hrow.approvedAt || hrow.createdAt) ? dateLab(hrow.approvedAt || hrow.createdAt) : null, ' ',
               hrow.status ? versionStatusChip(hrow.status) : null, ' ',
-              hrow.title ? h('span', {class: 'bp-history-title'}, hrow.title) : null,
-              hrow.summary ? h('p', {class: 'small muted'}, hrow.summary) : null,
+              hrow.title ? h('span', {class: 'bp-history-title'}, richText(hrow.title)) : null,
+              hrow.summary ? h('p', {class: 'small muted'}, richText(hrow.summary)) : null,
             );
           }),
         );
@@ -1064,7 +1356,7 @@ export async function blueprintPage(ctx) {
               return h('li', {'data-attention': key},
                 h('a', {class: 'bp-attention-link', href: '#', 'data-step-link': key, onclick: (e) => { e.preventDefault?.(); jumpToStep(key); }},
                   stateBadge(step.state, {compact: true}), ' ',
-                  h('span', {class: 'bp-attention-title'}, step.title || key),
+                  h('span', {class: 'bp-attention-title'}, richText(step.title || key)),
                 ),
               );
             }),
@@ -1094,7 +1386,7 @@ export async function blueprintPage(ctx) {
         const sorted = list.slice().sort((a, b) => (a.position || 0) - (b.position || 0)
           || String(a.key || a.step_key || '').localeCompare(String(b.key || b.step_key || '')));
         const titleText = String(phaseTitle(ph));
-        const titleHasNumber = /^\s*\d/.test(titleText);
+        const titleHasNumber = NUMBER_LABEL.test(titleText);
         const phaseEl = h('section', {class: 'bp-phase', 'data-phase': ph},
           h('h3', {class: 'bp-phase-head'},
             titleHasNumber ? null : h('span', {class: 'bp-phase-no num', 'aria-hidden': 'true'}, String(phaseNo)),
@@ -1119,18 +1411,7 @@ export async function blueprintPage(ctx) {
       }
       if (!nowSteps.length) outline.append(h('p', {class: 'muted small'}, lab('meth.blueprint.noNowSteps')));
 
-      const switchBtn = h('button', {
-        type: 'button',
-        role: 'switch',
-        class: 'bp-switch',
-        'aria-checked': state.hideLater ? 'true' : 'false',
-        'data-act': 'toggle-later',
-        onclick: () => setHideLater(!state.hideLater),
-      },
-        h('span', {class: 'bp-switch-track', 'aria-hidden': 'true'}),
-        h('span', {class: 'bp-switch-label'}, lab('meth.blueprint.hideLater')),
-      );
-      laterState.switchBtn = switchBtn;
+      const switchBtn = laterSwitch();
 
       const laterSection = laterSteps.length
         ? h('section', {class: 'bp-later', 'data-scope': 'later', hidden: state.hideLater},
@@ -1138,7 +1419,7 @@ export async function blueprintPage(ctx) {
             laterSteps.map(renderStep),
           )
         : null;
-      laterState.section = laterSection;
+      if (laterSection) laterState.sections.push(laterSection);
 
       return h('section', {class: 'bp-section bp-pipeline', 'data-bp-section': 'pipeline'},
         h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.pipeline'))),
@@ -1232,12 +1513,37 @@ export async function blueprintPage(ctx) {
         recLink(project, id), ' ',
         recordKindChip(rec.kind), ' ',
         recordStatusChip(rec), ' ',
-        h('span', {class: 'bp-record-title'}, rec.shortTitle || rec.title || id),
+        h('span', {class: 'bp-record-title'}, richText(rec.shortTitle || rec.title || id)),
       );
       if (rec.reason) {
         head.append(h('span', {class: 'small bp-record-reason'},
-          h('strong', null, lab('meth.label.reason')), ' ', h('span', null, rec.reason),
+          h('strong', null, lab('meth.label.reason')), ' ', h('span', null, richText(rec.reason)),
         ));
+      }
+      const stepKeys = rec.stepKeys || [];
+      let stepsNode = null;
+      if (stepKeys.length) {
+        // The steps this record stands behind, by name, without a click; a long list unfolds.
+        const shown = stepKeys.slice(0, RECORD_STEPS_SHOWN);
+        const rest = stepKeys.slice(RECORD_STEPS_SHOWN);
+        const link = (sk) => h('a', {class: 'bp-step-link', href: '#', 'data-step-link': sk, onclick: (e) => { e.preventDefault?.(); jumpToStep(sk); }}, stepLabelNodes(stepByKey.get(sk) || {key: sk, title: sk}));
+        const list = h('span', {class: 'bp-record-steps small', 'data-record-steps': id},
+          h('span', {class: 'bp-record-steps-label muted'}, lab('meth.blueprint.stepsPrefix')),
+          shown.map((sk, i) => [i ? ', ' : null, link(sk)]),
+        );
+        if (rest.length) {
+          const more = h('span', {class: 'bp-record-steps-rest', hidden: true}, rest.map((sk) => [', ', link(sk)]));
+          const toggle = h('button', {type: 'button', class: 'bp-record-steps-more', 'aria-expanded': 'false', 'data-act': 'record-steps-toggle', onclick: (e) => {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            const open = toggle.getAttribute('aria-expanded') !== 'true';
+            toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) more.removeAttribute('hidden');
+            else more.setAttribute('hidden', '');
+          }}, lab('meth.blueprint.recordSteps.more', {count: rest.length}));
+          list.append(' ', toggle, more);
+        }
+        stepsNode = list;
       }
       head.append(h('span', {class: 'bp-record-more-dots', 'aria-hidden': 'true'}, '…'));
       head.addEventListener('click', (event) => {
@@ -1246,20 +1552,8 @@ export async function blueprintPage(ctx) {
       const actions = h('div', {class: 'bp-record-actions'});
       const line = h('div', {class: 'bp-record-line'},
         h('details', {class: 'bp-record-more', open: isWide() ? true : null}, head, actions),
+        stepsNode,
       );
-      const stepKeys = rec.stepKeys || [];
-      if (stepKeys.length) {
-        const labels = rec.stepLabels || [];
-        actions.append(h('details', {class: 'bp-record-steps'},
-          h('summary', {class: 'btn small ghost', 'data-act': 'record-steps-toggle'}, lab('meth.blueprint.stepsPrefix')),
-          h('div', {class: 'bp-record-steps-list small'},
-            stepKeys.map((sk, i) => [
-              i ? ', ' : null,
-              h('a', {class: 'bp-step-link', href: '#', 'data-step-link': sk, onclick: (e) => { e.preventDefault?.(); jumpToStep(sk); }}, labels[i] || stepTitle(sk)),
-            ]),
-          ),
-        ));
-      }
       if (!demo && !readOnly) {
         const area = h('textarea', {class: 'bp-comment-input', rows: '2'});
         bindAttr(area, 'placeholder', 'meth.blueprint.commentPlaceholder');
@@ -1293,7 +1587,7 @@ export async function blueprintPage(ctx) {
           {value: 'parked', labelKey: 'meth.blueprint.group.parked'},
           {value: 'principle', labelKey: 'meth.blueprint.group.principle'},
           {value: 'overtaken', labelKey: 'meth.blueprint.group.overtaken'},
-          ...((d.proposal.steps || []).map((ps) => ({value: `step:${ps.step_key || ps.key}`, labelKey: 'meth.blueprint.moveStepOption', params: {step: ps.title || ps.step_key || ps.key}}))),
+          ...((d.proposal.steps || []).map((ps) => ({value: `step:${ps.step_key || ps.key}`, labelKey: 'meth.blueprint.moveStepOption', params: {step: plainMath(ps.title || ps.step_key || ps.key)}}))),
         ];
         const moveSel = makeSelect(moveOptions, '', {class: 'bp-move-select'});
         bindAttr(moveSel, 'aria-label', 'meth.blueprint.moveTargetAria', {id});
@@ -1361,28 +1655,49 @@ export async function blueprintPage(ctx) {
     const allRecordsSection = () => {
       const all = d.allRecords || {groups: {}, counts: {}};
       const groups = all.groups || {};
-      const body = [];
+      const folded = [];
+      const counts = [];
+      let unplaced = null;
       let totalShown = 0;
       for (const group of GROUP_ORDER) {
         const entries = groups[group] || [];
         if (!entries.length) continue;
         totalShown += entries.length;
+        counts.push(h('li', {class: 'bp-records-count', 'data-group': group}, groupLabel(group), ' ', chip(String(entries.length), group === 'not_placed' ? 'warn' : 'muted')));
         const groupNode = h('section', {class: `bp-record-group bp-group-${group}${group === 'not_placed' ? ' is-unplaced' : ''}`, 'data-group': group},
           h('h3', {class: 'bp-group-head'}, groupLabel(group), ' ', chip(String(entries.length), group === 'not_placed' ? 'warn' : 'muted')),
           group === 'not_placed' ? h('p', {class: 'small bp-unplaced-hint'}, lab('meth.blueprint.notPlacedHint')) : null,
           h('ul', {class: 'bp-record-list'}, entries.map((rec) => recordRow(rec, group))),
         );
-        body.push(groupNode);
+        // Records nobody has sorted yet stay open; the sorted ones are folded.
+        if (group === 'not_placed') unplaced = groupNode;
+        else folded.push(groupNode);
       }
       const closed = groups.closed || [];
       if (closed.length) {
         totalShown += closed.length;
-        body.push(h('details', {class: 'bp-record-group bp-closed', 'data-group': 'closed'},
+        counts.push(h('li', {class: 'bp-records-count', 'data-group': 'closed'}, groupLabel('closed'), ' ', chip(String(closed.length), 'muted')));
+        folded.push(h('details', {class: 'bp-record-group bp-closed', 'data-group': 'closed'},
           h('summary', {class: 'bp-group-summary'}, h('span', {class: 'bp-group-title'}, groupLabel('closed')), ' ', chip(String(closed.length), 'muted')),
           h('ul', {class: 'bp-record-list'}, closed.map((rec) => recordRow(rec, 'closed'))),
         ));
       }
+      const body = [];
       if (!totalShown) body.push(h('p', {class: 'muted small'}, lab('meth.blueprint.noRecords')));
+      else {
+        if (unplaced) body.push(unplaced);
+        if (folded.length) {
+          const fold = h('details', {class: 'bp-records-fold', open: state.recordsOpen ? true : null},
+            h('summary', {class: 'bp-records-summary', 'data-act': 'records-fold'},
+              h('span', {class: 'bp-records-summary-label'}, lab('meth.blueprint.records.show')),
+              h('ul', {class: 'bp-records-counts'}, counts),
+            ),
+            h('div', {class: 'bp-records-groups'}, folded),
+          );
+          fold.addEventListener('toggle', () => { state.recordsOpen = fold.hasAttribute('open'); });
+          body.push(fold);
+        }
+      }
       return h('section', {class: 'bp-section bp-records', 'data-bp-section': 'records'},
         h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.allRecords'))),
         h('div', {class: 'bp-section-body'}, body),

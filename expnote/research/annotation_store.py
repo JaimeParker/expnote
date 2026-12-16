@@ -245,7 +245,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -1301,6 +1301,7 @@ class AnnotationStore:
         _migrate_v18_to_v19(store, record_event=False)
         _migrate_v19_to_v20(store, record_event=False)
         _migrate_v20_to_v21(store, record_event=False)
+        _migrate_v21_to_v22(store, record_event=False)
         return store
 
     @classmethod
@@ -1343,6 +1344,7 @@ class AnnotationStore:
             _migrate_v18_to_v19(store, record_event=False)
             _migrate_v19_to_v20(store, record_event=False)
             _migrate_v20_to_v21(store, record_event=False)
+            _migrate_v21_to_v22(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -5677,6 +5679,35 @@ def _migrate_v20_to_v21(store, *, record_event=True):
     return True
 
 
+def _migrate_v21_to_v22(store, *, record_event=True):
+    """An optional short label on each Blueprint step (schema v22).
+
+    One additive column: `blueprint_steps.short_label`, empty for every step
+    already stored. The snapshot triggers only forbid UPDATE and DELETE, so the
+    stored versions (and a waiting proposal) keep every value they had."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 22:
+            return False
+        if "short_label" not in _columns(conn, "blueprint_steps"):
+            conn.execute(
+                "ALTER TABLE blueprint_steps "
+                "ADD COLUMN short_label TEXT NOT NULL DEFAULT ''"
+            )
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "22")
+        if record_event:
+            store.event(
+                "store",
+                "blueprint",
+                "migrate",
+                {"schema_version": 21},
+                {"schema_version": 22},
+            )
+    return True
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -5781,4 +5812,5 @@ MIGRATIONS = {
     18: _migrate_v18_to_v19,
     19: _migrate_v19_to_v20,
     20: _migrate_v20_to_v21,
+    21: _migrate_v21_to_v22,
 }

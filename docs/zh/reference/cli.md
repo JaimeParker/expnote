@@ -138,7 +138,9 @@ Blueprint 是项目有序的、经用户批准的步骤流水线，排在一个�
 `settled_unconfirmed`、`only_in_document`、`open`、`under_review`、`in_conflict`、
 `missing`、`postponed`）每次读取时计算、从不存储；已批准的版本是不可变快照，同一时间
 最多有一个提案在等待用户。`show` 渲染当前已批准版本（或待批提案，或用 `--version N`
-查看历史批准版本）。`export-template` 把当前版本的合法 YAML（`--proposal` 时为待批
+查看历史批准版本；`--json` 带每步可选的 `shortLabel`，并在 `flow` 下按 phase 列出从更早
+phase 沿用的步骤及其状态；Markdown 形式与 Web UI 的 Flow 视图一致）。步骤在提案文件、模板和
+diff 中有可选的单行 `short_label`（至多 40 个字符）。`export-template` 把当前版本的合法 YAML（`--proposal` 时为待批
 提案）写到标准输出或 `--out FILE`，自动排除已撤回或其他终态记录以便原样提交给
 `propose`，并报告被排除的记录（`omittedRecords` / `BLUEPRINT_TEMPLATE_OMITTED_RECORDS`）。
 `propose` 校验 YAML 文件并打印简短的逐步语义 diff（加 `--json` 输出 JSON），不加

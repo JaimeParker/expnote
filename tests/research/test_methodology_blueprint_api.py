@@ -470,6 +470,68 @@ def test_proposal_route_creates_new_immutable_revision(world):
         assert json.loads(pages[0]["selected_json"]) == ["Propose"]
 
 
+def test_proposal_route_starts_from_the_approved_version(world):
+    first = world.seed_proposal()
+    world.approve_direct(first["versionId"])
+    data = world.blueprint()
+    assert data["proposal"] is None and data["shown"]["currentVersion"] == 1
+    assert "flow" in data and all("shortLabel" in s for s in data["steps"])
+
+    response = world.post(
+        "/proposal",
+        {
+            "shown": data["shown"],
+            "edits": {"dedup": {"short_label": "Deduplicate", "position": 1}},
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["shown"]["currentVersion"] == 1, "version 1 stays current"
+    assert payload["proposal"]["revision"] == 2
+    assert payload["proposal"]["steps"][0]["short_label"] == "Deduplicate" or any(
+        s["step_key"] == "dedup" and s["short_label"] == "Deduplicate"
+        for s in payload["proposal"]["steps"]
+    )
+    assert [c["stepKey"] for c in payload["proposal"]["diff"]["changes"]] == ["dedup"]
+    assert step_by_key(payload)["dedup"]["shortLabel"] == ""
+
+
+def test_approve_with_edits_is_refused_when_no_proposal_is_waiting(world):
+    first = world.seed_proposal()
+    world.approve_direct(first["versionId"])
+    data = world.blueprint()
+    assert data["proposal"] is None
+
+    def counts():
+        with world.store() as store:
+            return (
+                store.conn.execute(
+                    "SELECT COUNT(*) FROM blueprint_versions"
+                ).fetchone()[0],
+                store.conn.execute("SELECT COUNT(*) FROM user_words").fetchone()[0],
+            )
+
+    before = counts()
+    response = world.post(
+        "/approve",
+        {
+            "shown": data["shown"],
+            "words": "I approve this invented edit.",
+            "edits": {"dedup": {"short_label": "Deduplicate"}},
+        },
+    )
+    assert response.status_code >= 400, response.text
+    assert response.json()["error"]["code"] == "BLUEPRINT_NO_PROPOSAL"
+    assert counts() == before, "nothing was written"
+    assert world.blueprint()["shown"]["currentVersion"] == 1
+    # Starting a proposal with Edit and Save stays possible.
+    started = world.post(
+        "/proposal",
+        {"shown": data["shown"], "edits": {"dedup": {"short_label": "Deduplicate"}}},
+    )
+    assert started.status_code == 200, started.text
+
+
 def test_approve_route_approves_proposal_without_mutating_other_records(world):
     world.seed_proposal()
     data = world.blueprint()

@@ -106,11 +106,42 @@ function makeStep(overrides) {
   };
 }
 
+// The flow the server derives from the steps alone (see `_flow` in methodology_blueprint.py; the
+// Python tests check that side against a real store). Here it is rebuilt from the fixture steps.
+function flowFor(steps, phases = PHASES, parts = PARTS) {
+  const byKey = new Map(steps.map((s) => [s.key, s]));
+  const out = {phases: [], later: [], laterOnlyParts: []};
+  for (const phase of phases) {
+    const own = steps
+      .filter((s) => s.scope === 'now' && s.phase === phase.key)
+      .sort((a, b) => a.position - b.position || a.key.localeCompare(b.key));
+    const carriedOver = [];
+    for (const from of phases) {
+      for (const s of steps.filter((x) => x.scope === 'now' && x.phase === from.key && (x.appliesAlsoTo || []).includes(phase.key))) {
+        carriedOver.push({stepKey: s.key, partKey: s.part, fromPhase: from.key, state: s.state, states: s.states});
+      }
+    }
+    out.phases.push({
+      phaseKey: phase.key, title: phase.title, position: phase.position,
+      total: own.length, settled: own.filter((s) => s.state === 'settled').length,
+      parts: parts
+        .map((p) => ({partKey: p.key, title: p.title, stepKeys: own.filter((s) => s.part === p.key).map((s) => s.key)}))
+        .filter((g) => g.stepKeys.length),
+      carriedOver,
+    });
+  }
+  out.later = steps.filter((s) => s.scope === 'later').map((s) => ({stepKey: s.key, partKey: s.part, extends: s.extends, state: s.state}));
+  const nowParts = new Set(steps.filter((s) => s.scope === 'now').map((s) => s.part));
+  out.laterOnlyParts = parts.filter((p) => !nowParts.has(p.key) && steps.some((s) => s.scope === 'later' && s.part === p.key)).map((p) => p.key);
+  void byKey;
+  return out;
+}
+
 function basePayload() {
   const steps = [
     makeStep({
       key: 'step-dedup', step_key: 'step-dedup', phase: 'prepare', phaseKey: 'prepare', part: 'data', partKey: 'data', position: 1,
-      title: 'Remove duplicates', summary: 'Remove duplicate rows once at loading.',
+      title: 'Remove duplicates', shortLabel: 'Deduplicate', summary: 'Remove duplicate rows once at loading.',
       formula: '$f(x) = x^2$',
       appliesAlsoTo: ['train'], alsoPhases: ['train'],
       state: 'settled', states: ['settled'],
@@ -229,6 +260,7 @@ function basePayload() {
       inConflict: 1, onlyInDocument: 0, missing: 1, postponedLater: 1,
     },
     grid,
+    flow: flowFor(steps),
     attention: ['step-open', 'step-review', 'step-missing'],
     steps,
     phases: clone(PHASES),
@@ -264,6 +296,7 @@ function emptyPayload() {
     defaultDiff: null,
     generatedLine: {scope: 'now', total: 0, settled: 0, notConfirmed: 0, open: 0, underReview: 0, inConflict: 0, onlyInDocument: 0, missing: 0, postponedLater: 0},
     grid: {phases: [], parts: [], cells: []},
+    flow: {phases: [], later: [], laterOnlyParts: []},
     attention: [],
     steps: [],
     phases: [],
@@ -413,22 +446,100 @@ const fakeScope = (root) => {
   assert.match(gen, /1 postponed for later/);
   assert.doesNotMatch(gen, /of 5/);
 
-  // Grid: symbol + text in every cell, never colour alone; same-as cell; risk badge.
-  const grid = root.byClass('bp-grid')[0];
-  assert.equal(grid.byTag('thead')[0].byTag('th').length, 4, 'part column plus three phases');
-  assert.equal(grid.byTag('tbody')[0].byTag('th').length, 3, 'one row header per part');
-  const dedupCell = byAttr(root, 'data-step-target', 'step-dedup')[0];
-  assert.ok(dedupCell);
-  assert.match(byAttr(root, 'data-part', 'data').find((e) => e.getAttribute('data-phase') === 'prepare' && (e.getAttribute('class') || '').includes('bp-cell')).textContent, /●.*settled/);
-  assert.match(byAttr(root, 'data-part', 'data').find((e) => e.getAttribute('data-phase') === 'train' && (e.getAttribute('class') || '').includes('bp-cell')).textContent, /=.*same as Preparation/);
-  assert.match(byAttr(root, 'data-step-target', 'step-review')[0].textContent, /≠.*in conflict/);
-  assert.match(byAttr(root, 'data-step-target', 'step-review')[0].textContent, /! RSK/);
-  const missingCell = byAttr(root, 'data-step-target', 'step-missing')[0];
-  assert.match(missingCell.textContent, /✕.*missing/);
-  const emptyCell = root.query((e) => e.tagName === 'DIV' && e.getAttribute && e.getAttribute('class') === 'bp-cell is-empty')[0];
-  assert.ok(emptyCell);
-  assert.match(emptyCell.textContent, /–.*nothing here/);
+  // Flow view first: phases in order, parts that have steps, one line per own step.
+  const flowView = byAttr(root, 'data-view', 'flow')[0];
+  const tableView = byAttr(root, 'data-view', 'table')[0];
+  assert.equal(flowView.hasAttribute('hidden'), false, 'the page opens on the flow view');
+  assert.equal(tableView.hasAttribute('hidden'), true);
+  const flowPhaseEls = flowView.byClass('bp-flow-phase');
+  assert.deepEqual(flowPhaseEls.map((e) => e.getAttribute('data-phase')), ['prepare', 'train', 'eval']);
+  const phaseEl = (key) => flowPhaseEls.find((e) => e.getAttribute('data-phase') === key);
+  assert.equal(phaseEl('prepare').byClass('bp-flow-progress')[0].textContent, '1 of 2 settled');
+  assert.equal(phaseEl('train').byClass('bp-flow-progress')[0].textContent, '0 of 1 settled', 'later steps are not counted');
+  assert.equal(phaseEl('eval').byClass('bp-flow-progress')[0].textContent, '0 of 1 settled');
+  assert.deepEqual(phaseEl('eval').byClass('bp-flow-group').map((g) => g.getAttribute('data-part')), ['data'], 'a part with no step in a phase is not listed');
+  const ownChips = flowView.byClass('bp-chip').filter((c) => !c.getAttribute('data-carried-from'));
+  assert.deepEqual(ownChips.map((c) => c.getAttribute('data-step-chip')).sort(), ['step-dedup', 'step-missing', 'step-open', 'step-review'], 'every now step once');
+  const flowChip = (key) => flowView.byClass('bp-chip').find((c) => c.getAttribute('data-step-chip') === key && !c.getAttribute('data-carried-from'));
+  assert.match(flowChip('step-dedup').textContent, /Deduplicate/, 'the short label is shown');
+  assert.doesNotMatch(flowChip('step-dedup').textContent, /Remove duplicates/);
+  assert.match(flowChip('step-open').textContent, /Choose loss/, 'without a short label the title is shown');
+  assert.match(flowChip('step-review').textContent, /≠.*Score samples.*in conflict/);
+  assert.equal(flowChip('step-review').byClass('bp-chip-risk').length, 1, 'an open risk is a small mark on its step');
+  assert.equal(flowChip('step-missing').getAttribute('data-attn'), '1');
+  assert.equal(flowChip('step-dedup').getAttribute('data-attn'), '0');
+  // A step that applies to another phase appears there, marked, with its real state.
+  const carriedGroup = phaseEl('train').byClass('is-carried')[0];
+  assert.ok(carriedGroup);
+  const carriedChip = carriedGroup.byClass('bp-chip')[0];
+  assert.equal(carriedChip.getAttribute('data-step-chip'), 'step-dedup');
+  assert.equal(carriedChip.getAttribute('data-carried-from'), 'prepare');
+  assert.equal(carriedChip.getAttribute('data-state'), 'settled');
+  assert.match(carriedChip.textContent, /→.*Deduplicate/);
+  assert.doesNotMatch(root.byClass('bp-where')[0].textContent, /nothing here|same as/i);
+
+  // Table view: the same steps, parts by phases; the choice is remembered.
+  const tableGrid = tableView.byClass('bp-grid')[0];
+  assert.equal(tableGrid.byTag('thead')[0].byTag('th').length, 4, 'part column plus three phases');
+  assert.equal(tableGrid.byTag('tbody')[0].byTag('th').length, 3, 'one row header per part');
+  const tableChips = (cls = 'bp-chip') => tableView.byClass(cls).map((c) => `${c.getAttribute('data-step-chip')}:${c.getAttribute('data-state')}:${c.getAttribute('data-carried-from') || ''}`).sort();
+  const flowChips = flowView.byClass('bp-chip').map((c) => `${c.getAttribute('data-step-chip')}:${c.getAttribute('data-state')}:${c.getAttribute('data-carried-from') || ''}`).sort();
+  assert.deepEqual(tableChips(), flowChips, 'both views show the same steps in the same states');
+  const tableCell = (part, phase) => tableView.byClass('bp-cell').find((e) => e.getAttribute('data-part') === part && e.getAttribute('data-phase') === phase);
+  assert.match(tableCell('data', 'prepare').textContent, /●.*Deduplicate/);
+  assert.match(tableCell('data', 'train').textContent, /→.*Deduplicate/, 'the carried-over step is listed in its own cell');
+  assert.equal(tableCell('model', 'eval').childNodes.length, 0, 'an empty cell is blank');
+  assert.ok(tableCell('model', 'eval').getAttribute('aria-label'), 'an empty cell keeps a label for screen readers');
+  const switchTo = (view) => button(root, `view-${view}`);
+  assert.equal(switchTo('flow').getAttribute('aria-pressed'), 'true');
+  switchTo('table').dispatch('click');
+  assert.equal(tableView.hasAttribute('hidden'), false);
+  assert.equal(flowView.hasAttribute('hidden'), true);
+  assert.equal(switchTo('table').getAttribute('aria-pressed'), 'true');
+  const reopened = (await blueprintPage(makeCtx({resolve: () => basePayload()}).ctx)).node;
+  assert.equal(byAttr(reopened, 'data-view', 'table')[0].hasAttribute('hidden'), false, 'a reload keeps the chosen view');
+  button(reopened, 'view-flow').dispatch('click');
+  switchTo('flow').dispatch('click');
+  assert.equal(flowView.hasAttribute('hidden'), false);
   assert.equal(root.byClass('bp-legend')[0].byTag('li').length, LEGEND_COUNT());
+
+  // Hover and keyboard focus show one card: title, summary, all states, ids, other phases.
+  const card = byAttr(root, 'id', 'bp-card')[0];
+  assert.ok(card.hasAttribute('hidden'));
+  flowChip('step-dedup').dispatch('mouseenter');
+  assert.equal(card.hasAttribute('hidden'), false);
+  assert.match(card.textContent, /Remove duplicates/);
+  assert.match(card.textContent, /Remove duplicate rows once at loading\./);
+  assert.match(card.textContent, /●settled/);
+  assert.match(card.textContent, /Records: DSN-0001 RSK-0001/);
+  assert.match(card.textContent, /Also in: Training/);
+  assert.equal(flowChip('step-dedup').getAttribute('aria-describedby'), 'bp-card');
+  flowChip('step-dedup').dispatch('mouseleave');
+  assert.ok(card.hasAttribute('hidden'));
+  flowChip('step-review').dispatch('focus');
+  assert.match(card.textContent, /≠in conflict · ↻under review/, 'all states are listed');
+  flowChip('step-review').dispatch('blur');
+  assert.ok(card.hasAttribute('hidden'));
+  carriedChip.dispatch('focus');
+  assert.match(card.textContent, /Carried over from Preparation/);
+  carriedChip.dispatch('blur');
+  const laterChip = root.byClass('bp-later-band')[0].byClass('bp-chip')[0];
+  laterChip.dispatch('mouseenter');
+  assert.match(card.textContent, /Schedule threshold/);
+  assert.match(card.textContent, /postponed/);
+  assert.match(card.textContent, /extends Choose loss/);
+  assert.match(card.textContent, /No records/);
+  laterChip.dispatch('mouseleave');
+  // A touch screen has no hover: the first tap pins the card with a button that opens the step.
+  flowChip('step-missing').dispatch('pointerdown', {pointerType: 'touch'});
+  flowChip('step-missing').dispatch('click');
+  assert.equal(card.hasAttribute('hidden'), false);
+  const cardOpen = button(card, 'card-open');
+  assert.ok(cardOpen, 'a pinned card holds an open button');
+  cardOpen.dispatch('click');
+  assert.ok(card.hasAttribute('hidden'));
+  assert.ok((byAttr(root, 'data-step', 'step-missing')[0].getAttribute('class') || '').includes('is-open'), 'the button opens exactly that step');
+  assert.equal(root.byClass('bp-chip').filter((c) => c.getAttribute('aria-describedby')).length, 0);
 
   // (2) Pipeline: outline groups by phase then part; steps compact with IDs and badges.
   const pipeline = root.byClass('bp-pipeline')[0];
@@ -453,7 +564,7 @@ const fakeScope = (root) => {
   assert.ok(sw);
   assert.equal(sw.tagName, 'BUTTON', 'switch is a button, not a dirty input');
   assert.equal(sw.getAttribute('aria-checked'), 'false');
-  assert.equal(root.query((e) => e.tagName === 'INPUT' && ['checkbox', 'radio'].includes(e.getAttribute('type')))[0], undefined);
+  assert.equal(root.query((e) => e.tagName === 'INPUT' && ['checkbox', 'radio'].includes(e.getAttribute('type')) && !root.byClass('bp-step-edit').some((f) => f.contains(e))).length, 0, 'no checkbox outside the edit forms');
   assert.ok(later.byClass('bp-extends')[0].textContent.includes('Choose loss'));
   sw.dispatch('click');
   assert.equal(sw.getAttribute('aria-checked'), 'true');
@@ -462,9 +573,20 @@ const fakeScope = (root) => {
   sw.dispatch('click');
   assert.equal(later.hasAttribute('hidden'), false);
 
-  // Cell click reveals later if hidden, expands & highlights the target step.
-  byAttr(root, 'data-step-target', 'step-later')[0].dispatch('click');
+  // The band of later steps under the view follows the same switch, and a click on a later step
+  // reveals it again if hidden, expanding and highlighting exactly that step.
+  const band = root.byClass('bp-later-band')[0];
+  assert.equal(band.hasAttribute('hidden'), false);
+  const switches = root.query((e) => e.getAttribute && e.getAttribute('role') === 'switch');
+  assert.equal(switches.length, 2, 'one switch by the band and one by the outline');
+  switches[0].dispatch('click');
+  assert.equal(band.hasAttribute('hidden'), true, 'hiding later steps hides the band too');
+  assert.equal(later.hasAttribute('hidden'), true);
+  assert.equal(switches[1].getAttribute('aria-checked'), 'true');
+  assert.match(root.byClass('bp-generated-line')[0].textContent, /Version to build first: 1 of 4 steps settled/, 'the counts do not change');
+  band.byClass('bp-chip')[0].dispatch('click');
   assert.equal(sw.getAttribute('aria-checked'), 'false');
+  assert.equal(band.hasAttribute('hidden'), false);
   assert.equal(later.hasAttribute('hidden'), false);
   const laterStep = stepRow('step-later');
   assert.ok((laterStep.getAttribute('class') || '').includes('is-open'));
@@ -613,6 +735,14 @@ const fakeScope = (root) => {
   assert.ok((unplaced.getAttribute('class') || '').includes('is-unplaced'));
   assert.match(unplaced.textContent, /Nobody has sorted these records yet/);
   assert.match(unplaced.textContent, /QST-0099/);
+  // The list is folded by default and its summary carries the counts per group; Not placed stays open.
+  const fold = root.byClass('bp-records-fold')[0];
+  assert.equal(fold.tagName, 'DETAILS');
+  assert.equal(fold.hasAttribute('open'), false, 'All records, sorted is folded by default');
+  assert.deepEqual(fold.byClass('bp-records-count').map((e) => e.getAttribute('data-group')), ['not_placed', 'now', 'later', 'parked', 'principle', 'overtaken', 'closed']);
+  assert.match(fold.byClass('bp-records-summary')[0].textContent, /Defines a step now\s*2/);
+  assert.equal(fold.contains(unplaced), false, 'Not placed is outside the fold');
+  assert.equal(fold.contains(root.byClass('bp-group-now')[0]), true);
   const closed = root.byClass('bp-closed')[0];
   assert.equal(closed.tagName, 'DETAILS');
   assert.equal(closed.hasAttribute('open'), false);
@@ -636,7 +766,7 @@ const fakeScope = (root) => {
 }
 
 function LEGEND_COUNT() {
-  return 8 + 2 + 1; // 8 states, same, empty, risk badge
+  return 8 + 1 + 1; // 8 states, carried over, risk badge
 }
 
 // ---- waiting proposal: review card, edits, moves, approve/reject, PAGE_STALE --------
@@ -859,7 +989,7 @@ function LEGEND_COUNT() {
   assert.match(overtakenLine.byClass('bp-record-head')[0].textContent, /Overtaken rec/);
   assert.match(overtakenLine.byClass('bp-record-head')[0].textContent, /Reason:.*Replaced by DSN-0003/);
   const nowLine = row('DSN-0002').byClass('bp-record-line')[0];
-  for (const cls of ['bp-record-comment', 'bp-record-move', 'bp-record-steps']) {
+  for (const cls of ['bp-record-comment', 'bp-record-move']) {
     const details = nowLine.byClass(cls)[0];
     assert.ok(details, `${cls} stays on the compact line`);
     assert.equal(details.tagName, 'DETAILS', `${cls} is an accessible closed details control`);
@@ -1133,6 +1263,175 @@ function LEGEND_COUNT() {
   assert.match(principleRow.textContent, /in-force · 生效/);
   root.remove();
   i18n.setLang('mixed');
+}
+
+// ---- flow view with a crowded group, math in text, edits without a waiting proposal ----------
+function crowdedPayload() {
+  const p = basePayload();
+  const extra = [
+    makeStep({
+      key: 'step-split', step_key: 'step-split', phase: 'prepare', phaseKey: 'prepare', part: 'data', partKey: 'data', position: 3,
+      title: 'Split the data by $\\sigma$ bands', shortLabel: 'Split by $\\sigma$', summary: 'Spread of $\\sigma$ decides the split.',
+      state: 'settled_unconfirmed', states: ['settled_unconfirmed'],
+      records: [{id: 'DSN-0010', rec_id: 'DSN-0010', kind: 'decision', title: 'Split rule', shortTitle: 'Split rule for $\\sigma$', status: 'decided', state: 'decided', role: 'settles', note: 'Uses $\\sigma$.'}],
+    }),
+    makeStep({
+      key: 'step-sources', step_key: 'step-sources', phase: 'prepare', phaseKey: 'prepare', part: 'data', partKey: 'data', position: 4,
+      title: 'Which image sources to use for the whole training corpus, in full', summary: 'Not chosen yet.',
+      state: 'missing', states: ['missing'],
+    }),
+  ];
+  p.steps.push(...extra);
+  p.flow = flowFor(p.steps);
+  p.allRecords.groups.now.push({
+    id: 'DSN-0010', rec_id: 'DSN-0010', kind: 'decision', title: 'Split rule', shortTitle: 'Split rule for $\\sigma$', status: 'decided', state: 'decided',
+    stepKeys: ['step-dedup', 'step-open', 'step-split', 'step-sources', 'step-review'], stepLabels: [], reason: '', comments: [],
+  });
+  return p;
+}
+{
+  i18n.setLang('en');
+  const {ctx, posts} = makeCtx({resolve: () => crowdedPayload()});
+  const root = (await blueprintPage(ctx)).node;
+  safe(root);
+  const dataGroup = root.byClass('bp-flow-phase').find((e) => e.getAttribute('data-phase') === 'prepare').byClass('bp-flow-group').find((g) => g.getAttribute('data-part') === 'data');
+  const chips = dataGroup.byClass('bp-chip');
+  assert.deepEqual(chips.map((c) => c.getAttribute('data-step-chip')), ['step-dedup', 'step-split', 'step-sources'], 'steps in their order');
+  const row = (key) => byAttr(root, 'data-step', key)[0];
+  // Clicking the third (or second) step of a group opens that step, not the first one.
+  chips[2].dispatch('click');
+  assert.ok((row('step-sources').getAttribute('class') || '').includes('is-open'));
+  assert.ok(!(row('step-dedup').getAttribute('class') || '').includes('is-open'));
+  chips[1].dispatch('click');
+  assert.ok((row('step-split').getAttribute('class') || '').includes('is-open'));
+  // The title is cut to fit when there is no short label; the card holds all of it.
+  assert.ok(chips[2].byClass('bp-chip-label')[0].textContent.endsWith('…'));
+  assert.ok(chips[2].byClass('bp-chip-label')[0].textContent.length <= 36);
+  chips[2].dispatch('focus');
+  assert.match(byAttr(root, 'id', 'bp-card')[0].textContent, /for the whole training corpus, in full/);
+  chips[2].dispatch('blur');
+  // Math: the short label, the title, the summary and a record's short title render as math spans.
+  const mathOf = (el) => el.byClass('math').map((m) => m.getAttribute('data-tex'));
+  assert.deepEqual(mathOf(chips[1].byClass('bp-chip-label')[0]), ['\\sigma']);
+  assert.deepEqual(mathOf(row('step-split').byClass('bp-step-title')[0]), ['\\sigma']);
+  assert.deepEqual(mathOf(row('step-split').byClass('bp-step-summary')[0]), ['\\sigma']);
+  const rec = byAttr(root, 'data-record', 'DSN-0010').find((e) => (e.getAttribute('class') || '').includes('bp-record'));
+  assert.deepEqual(mathOf(rec.byClass('bp-record-title')[0]), ['\\sigma']);
+  // A record names the steps it stands behind without a click; a long list unfolds.
+  const names = rec.byClass('bp-record-steps')[0];
+  assert.equal(names.byClass('bp-step-link').length, 5, 'all names are links');
+  assert.equal(names.byClass('bp-record-steps-rest')[0].hasAttribute('hidden'), true, 'names past the third are folded');
+  const toggle = names.byClass('bp-record-steps-more')[0];
+  toggle.dispatch('click');
+  assert.equal(names.byClass('bp-record-steps-rest')[0].hasAttribute('hidden'), false);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  // With no proposal waiting the step form starts one: short label and place in the phase.
+  const edit = byAttr(root, 'data-edit-step', 'step-sources')[0];
+  assert.ok(edit, 'a step can be edited while nothing waits');
+  assert.equal(edit.byTag('input').find((i) => i.getAttribute('data-edit-field') === 'position').getAttribute('value'), '4', 'its place within the phase and scope');
+  fill(edit.byTag('input').find((i) => i.getAttribute('data-edit-field') === 'shortLabel'), 'Image sources');
+  fill(edit.byTag('input').find((i) => i.getAttribute('data-edit-field') === 'position'), '1');
+  button(edit, 'save-edit').dispatch('click');
+  await settle();
+  assert.deepEqual(posts.at(-1), [
+    '/projects/mockid/methodology/blueprint/proposal',
+    {shown: basePayload().shown, edits: {'step-sources': {short_label: 'Image sources', position: 1}}},
+  ]);
+  // Read-only demo: no edit forms.
+  const demoRoot = (await blueprintPage({...makeCtx({resolve: () => crowdedPayload()}).ctx, demo: true})).node;
+  assert.equal(byAttr(demoRoot, 'data-edit-step', 'step-sources').length, 0);
+}
+{
+  // Formulas stay formulas wherever a step is named: the later band, the card, the open step,
+  // the step-by-step changes. Only an <option> holds the plain form.
+  i18n.setLang('en');
+  const p = crowdedPayload();
+  p.steps.find((s) => s.key === 'step-later').extends = 'step-split';
+  p.flow = flowFor(p.steps);
+  p.defaultDiff = {
+    ...p.defaultDiff,
+    changes: [{
+      stepKey: 'step-split', key: 'step-split', change: 'reworded', added: false, removed: false, moved: false, reworded: true, stateChanged: false, recordsChanged: false,
+      from: {key: 'step-split', title: 'Split by $\\mu$', shortLabel: 'Split $\\mu$', summary: 'Old $\\mu$ rule.', phase: 'prepare', part: 'data', position: 3, scope: 'now', state: 'settled'},
+      to: {key: 'step-split', title: 'Split by $\\sigma$', shortLabel: 'Split $\\sigma$', summary: 'New $\\sigma$ rule.', phase: 'prepare', part: 'data', position: 3, scope: 'now', state: 'settled'},
+    }],
+  };
+  const {ctx} = makeCtx({resolve: () => p});
+  const root = (await blueprintPage(ctx)).node;
+  safe(root);
+  const mathOf = (el) => el.byClass('math').map((m) => m.getAttribute('data-tex'));
+  // The text around the formulas: a rendered formula keeps its source only inside its own span.
+  const outside = (el) => el.byClass('math').reduce((text, m) => text.replace(m.textContent, ''), el.textContent);
+  const band = root.byClass('bp-later-band')[0];
+  const extendsLine = band.byClass('bp-chip-extends')[0];
+  assert.deepEqual(mathOf(extendsLine), ['\\sigma'], 'the later band renders the formula');
+  assert.ok(!/[$\\]/.test(outside(extendsLine)), outside(extendsLine));
+  assert.match(extendsLine.textContent, /^extends Split by/);
+  const card = byAttr(root, 'id', 'bp-card')[0];
+  const laterChip = band.byClass('bp-chip')[0];
+  laterChip.dispatch('mouseenter');
+  assert.deepEqual(mathOf(card.byClass('bp-card-line').find((l) => /^extends/.test(l.textContent))), ['\\sigma'], 'the card renders it too');
+  assert.ok(!/Also in/.test(card.textContent), 'a later step in its own phase names no other phase');
+  laterChip.dispatch('mouseleave');
+  // The open step shows its short label as a formula.
+  const row = byAttr(root, 'data-step', 'step-split')[0];
+  const labelLine = row.byClass('bp-short-label')[0];
+  assert.deepEqual(mathOf(labelLine), ['\\sigma']);
+  assert.match(labelLine.textContent, /^Short label:/);
+  // The step-by-step changes show the formulas of "from -> to".
+  const item = root.byClass('bp-diff-item').find((e) => e.getAttribute('data-step') === 'step-split');
+  assert.deepEqual(mathOf(item.byClass('bp-diff-label')[0]), ['\\mu', '\\sigma']);
+  const diffLines = item.byClass('small').map((l) => mathOf(l)).filter((m) => m.length);
+  assert.deepEqual(diffLines, [['\\mu', '\\sigma'], ['\\mu', '\\sigma'], ['\\mu', '\\sigma']], 'title, summary and short label');
+  assert.ok(item.byClass('small').every((l) => /→/.test(l.textContent)), 'the arrow stays');
+  // An <option> cannot hold a formula: it gets the plain form.
+  const options = byAttr(root, 'data-step', 'step-later')[0].byTag('option');
+  const splitOption = options.find((o) => o.getAttribute('value') === 'step-split');
+  assert.ok(splitOption, 'the extends list names the step');
+  assert.ok(!splitOption.textContent.includes('$') && !splitOption.textContent.includes('\\'), splitOption.textContent);
+}
+{
+  // A step that applies to another phase says "Also in" only for the other phase.
+  i18n.setLang('en');
+  const {ctx} = makeCtx({resolve: () => basePayload()});
+  const root = (await blueprintPage(ctx)).node;
+  const card = byAttr(root, 'id', 'bp-card')[0];
+  const own = root.byClass('bp-flow-phase').find((e) => e.getAttribute('data-phase') === 'prepare').byClass('bp-chip').find((c) => c.getAttribute('data-step-chip') === 'step-dedup');
+  own.dispatch('mouseenter');
+  assert.match(card.textContent, /Also in: Training/);
+  assert.ok(!/Also in: Preparation/.test(card.textContent));
+  own.dispatch('mouseleave');
+}
+{
+  // A phase title is numbered unless it already starts with a number label ("3. Train", "3) Train",
+  // "3 Train"); "3D scans" only starts with a digit and keeps its number.
+  i18n.setLang('en');
+  for (const [title, numbered] of [['3D scans', true], ['2nd pass', true], ['3. Train', false], ['3) Train', false], ['3 Train', false], ['3', false]]) {
+    const p = basePayload();
+    p.phases[0] = {...p.phases[0], title};
+    p.flow.phases[0] = {...p.flow.phases[0], title};
+    const root = (await blueprintPage(makeCtx({resolve: () => p}).ctx)).node;
+    const flowHead = root.byClass('bp-flow-phase').find((e) => e.getAttribute('data-phase') === 'prepare').byClass('bp-flow-title')[0];
+    const pipeHead = root.byClass('bp-phase').find((e) => e.getAttribute('data-phase') === 'prepare').byClass('bp-phase-head')[0];
+    assert.equal(flowHead.byClass('bp-phase-no').length, numbered ? 1 : 0, `flow heading of ${title}`);
+    assert.equal(pipeHead.byClass('bp-phase-no').length, numbered ? 1 : 0, `pipeline heading of ${title}`);
+    assert.ok(flowHead.textContent.includes(title));
+  }
+}
+{
+  // The table view cuts the same steps by part and phase; a part with only later steps has no row.
+  i18n.setLang('en');
+  const p = basePayload();
+  p.steps = p.steps.filter((s) => s.key !== 'step-review');
+  p.steps.find((s) => s.key === 'step-later').part = 'filter';
+  p.steps.find((s) => s.key === 'step-later').partKey = 'filter';
+  p.flow = flowFor(p.steps);
+  assert.deepEqual(p.flow.laterOnlyParts, ['filter']);
+  const {ctx} = makeCtx({resolve: () => p});
+  const root = (await blueprintPage(ctx)).node;
+  safe(root);
+  assert.deepEqual(root.byClass('bp-grid-part').map((e) => e.textContent), ['Data', 'Model']);
+  assert.match(root.byClass('bp-later-parts')[0].textContent, /Filtering/);
 }
 
 console.log('blueprint page ok');

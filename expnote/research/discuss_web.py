@@ -2706,6 +2706,14 @@ def page_blueprint_approve(store, context, body):
     _validate_blueprint_body_collections(body, check_comments=True)
     typed = typed_words(body)
     proposal = mb.current_proposal(store)
+    if proposal is None:
+        # A version must wait as a proposal before it is approved, edits or not.
+        raise mb._err(
+            "BLUEPRINT_NO_PROPOSAL",
+            "no blueprint proposal is waiting",
+            remediation="start a proposal first, then approve it",
+            exit_code=2,
+        )
     words = ms.page_words(
         ("Approve",),
         shown=_blueprint_controls(),

@@ -384,6 +384,30 @@ def test_methodology_check_is_clean_and_the_queue_holds_the_three_items(
     assert {row["id"]: row["status"] for row in questions} == {"QST-0002": "open"}
 
 
+def test_demo_ships_an_approved_blueprint_and_a_waiting_proposal(sample_clock):
+    ok("demo", "init")
+    data = ok("methodology", "blueprint", "show", "--project", "ppo", "--json")
+    assert data["shown"]["currentVersion"] == 1
+    assert data["shown"]["proposalRevision"] == 2
+    assert data["proposal"]["seq"] == 2
+    states = {step["key"]: step["state"] for step in data["steps"]}
+    assert states == {
+        "one-plan": "settled",
+        "kl-target": "settled",
+        "update-rule": "under_review",
+        "toy-check": "settled",
+        "seed-spread": "only_in_document",
+        "next-arm": "open",
+        "klpen-variant": "postponed",
+    }
+    assert data["allRecords"]["groups"]["not_placed"] == []
+    assert ok("methodology", "check", "--project", "ppo")["counts"] == {
+        "fail": 0,
+        "warn": 0,
+        "info": 0,
+    }
+
+
 def test_validate_and_doctor_are_clean():
     ok("demo", "init")
     validate = ok("validate", "--workspace", "ppo-runs")

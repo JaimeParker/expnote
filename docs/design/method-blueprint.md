@@ -28,7 +28,7 @@ Two invariants define the feature:
    a Decision or approving a Ruling changes the Blueprint's computed display
    immediately.
 
-## 2. Schema v21
+## 2. Schema v21 (and v22)
 
 Schema version 21 is **purely additive**: ten new tables, no rebuild of
 `records` or `links`, no change to any existing constraint or row.
@@ -79,6 +79,19 @@ before `_migrate_v20_to_v21` runs inside a transaction: it executes the additive
 DDL, runs `PRAGMA foreign_key_check`, sets `meta.schema_version = 21` and emits
 a `STORE_MIGRATED` event. `AnnotationStore.memory()` also runs the migration so
 in-memory stores start at v21.
+
+### 2.3 Migration v21 -> v22: step short label
+
+Schema version 22 adds one column, `blueprint_steps.short_label TEXT NOT NULL
+DEFAULT ''` (an optional one-line name of at most 40 characters). The
+migration is a guarded `ALTER TABLE ... ADD COLUMN` (additive, idempotent), then
+`PRAGMA foreign_key_check`, `meta.schema_version = 22` and a `STORE_MIGRATED`
+event. Opening a v21 store first copies it to `annotations.sqlite.v21.bak`.
+Existing versions (including a waiting proposal) keep working unchanged: their
+steps have an empty label and the views fall back to the cut title. The
+immutability triggers are `BEFORE UPDATE/DELETE` only, so the column add and a
+restore are unaffected. The export bundle is generic over table columns, so
+`short_label` travels in the `blueprint_steps` rows.
 
 ## 3. Computed step states
 
@@ -212,7 +225,8 @@ expnote methodology blueprint reject --revision N --agent MODEL (--quote Q | --c
   An explicit `--proposal` requires a waiting proposal. Inactive references
   are omitted and listed in `omittedRecords`.
 - `propose FILE` accepts YAML or JSON keyed as `reason`, `phases`, `parts`,
-  `steps` (`scope: now|later`, `extends`, `also_phases`, `records` with roles,
+  `steps` (`short_label` one line of at most 40 characters, `scope: now|later`,
+  `extends`, `also_phases`, `records` with roles,
   `document`, `disagreement`, `not_needed_because`, `text_still_right`),
   `record_groups` and `record_titles`. It validates unknown/terminal record ids,
   duplicate keys, `later` without a valid `now` `extends`, record-in-both-group-
@@ -220,7 +234,8 @@ expnote methodology blueprint reject --revision N --agent MODEL (--quote Q | --c
   `BLUEPRINT_INVALID` / `BLUEPRINT_UNKNOWN_RECORD` / `BLUEPRINT_DUPLICATE_RECORD`
   / `BLUEPRINT_DUPLICATE_STEP` / `BLUEPRINT_RECORD_CONFLICT` (exit 2). It
   computes a step-by-step semantic diff (`added`, `removed`, `moved`,
-  `reworded`, `stateChanged`, `recordsChanged`, `unchangedCount`, `changes`).
+  `reworded` (a changed short label counts, but never marks the step text
+  stale), `stateChanged`, `recordsChanged`, `unchangedCount`, `changes`).
   Without `--apply` it previews and exits 4; with `--apply` it creates the
   waiting proposal, marking any prior proposal `replaced`.
 - `diff` defaults to previous approved -> current approved (or baseline ->
@@ -244,12 +259,12 @@ Prefix: `/api/research/projects/{project_id}/methodology/blueprint`
 
 | Method & path | Shape / behaviour |
 | --- | --- |
-| `GET /blueprint` | full payload: `exists`, `shown {currentVersion, proposalRevision}`, `current`, `proposal` (with its `diff`), `versions` (newest first), `defaultDiff` (previous -> current), `generatedLine`, `grid`, `attention`, `steps`, `allRecords`, `phases`, `parts`, `emptyCommand` / `emptyHint` |
+| `GET /blueprint` | full payload: `exists`, `shown {currentVersion, proposalRevision}`, `current`, `proposal` (with its `diff`), `versions` (newest first), `defaultDiff` (previous -> current), `generatedLine`, `grid` (cells also list `carriedOver`), `flow`, `attention`, `steps` (each with `shortLabel`), `allRecords`, `phases`, `parts`, `emptyCommand` / `emptyHint` |
 | `GET /blueprint/versions/{version}` | immutable historical approved version with the exact text it had then |
 | `GET /blueprint/diff?from=A&to=B` | step-by-step diff between versions |
-| `POST /blueprint/approve` | `{shown, words?, edits?, moves?, comments?}`; validates the preview, optionally creates an edited revision, then approves with the user's words and returns the refreshed payload |
+| `POST /blueprint/approve` | `{shown, words?, edits?, moves?, comments?}`; validates the preview, optionally creates an edited revision, then approves with the user's words and returns the refreshed payload; with no waiting proposal it is refused with `BLUEPRINT_NO_PROPOSAL` and writes nothing (a version waits as a proposal before it is approved) |
 | `POST /blueprint/reject` | `{shown, words?}`; rejects the waiting proposal with the user's words |
-| `POST /blueprint/proposal` | `{shown, edits?, moves?, words?}`; creates a new immutable proposal revision replacing the prior one in history |
+| `POST /blueprint/proposal` | `{shown, edits?, moves?, words?}`; creates a new immutable proposal revision replacing the prior one in history; with no waiting proposal it starts one from the approved version. An edit may set `short_label` and `position` (1-based place within the step's phase and scope) |
 | `POST /blueprint/steps/{step_key}/comments` | `{shown, body}`; records a comment + user words |
 | `POST /blueprint/records/{record_id}/comments` | `{shown, body}`; same for an All Records row |
 
@@ -287,7 +302,19 @@ When no version is approved the section is omitted cleanly.
   first link in the Methodology header, replacing the old Map slot.
 - `#/p/<project>/methodology/map` remains the generated Link map, reached via a
   secondary **Link map** button on the Blueprint page, with a back link.
-- Four sections: **Where we are** grid, **The pipeline outline** (inline
+- **Where we are** has two views over one payload, a Flow (default) and a
+  Table, chosen with a switch remembered in `localStorage`. The server computes
+  `flow`: per phase `{phaseKey, title, total, settled, parts[{partKey, title,
+  stepKeys}], carriedOver[{stepKey, partKey, fromPhase, state}]}`, plus `later`
+  (the compact band) and `laterOnlyParts` (parts with no row in the table). A
+  step with `also_phases` appears in each of those phases as carried over, with
+  its computed state. A hover/focus card (tap on touch) shows full title,
+  summary, states, records and other phases; a click opens that step in the
+  pipeline. No layout is stored and no diagram library is used.
+- Markdown (`show --format markdown`, `METHODOLOGY.md`) follows the flow: part
+  titles in the grid, carried-over steps marked `→`, each part once per
+  phase, a blank line before each part line.
+- Four sections: **Where we are**, **The pipeline outline** (inline
   Decision answering, **Hide later steps**, **Needs attention**), **What
   changed** (waiting proposal review/approve/reject + immutable versions and
   diffs), and **All records sorted**.

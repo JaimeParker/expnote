@@ -195,8 +195,30 @@ def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
     assert f"{base}/discussions/docs/DOC-0001?version=1" in routes
     blueprint = routes[f"{base}/methodology/blueprint"]["body"]
     data = blueprint.get("data", blueprint)
-    assert data.get("exists") is False
+    # The demo ships an approved v1 and a waiting v2 proposal.
+    assert data.get("exists") is True
+    assert data["shown"]["currentVersion"] == 1
+    assert data["shown"]["proposalRevision"] == 2
+    assert data["current"]["version"] == 1
+    assert [v["version"] for v in data["versions"]] == [1]
+    assert data["proposal"]["seq"] == 2
+    assert data["proposal"]["diff"]["added"] == 2
+    steps = {step["key"]: step["state"] for step in data["steps"]}
+    assert len(steps) == 7
+    assert set(steps.values()) == {
+        "settled",
+        "under_review",
+        "only_in_document",
+        "open",
+        "postponed",
+    }
+    assert steps["klpen-variant"] == "postponed"
     assert "allRecords" in data
+    # The page's "View v1" button fetches the historical version.
+    version = routes[f"{base}/methodology/blueprint/versions/1"]["body"]
+    version = version.get("data", version)
+    assert version["shown"]["shownVersion"] == 1
+    assert version["version"] == 1
     # No bogus bare-local records/record URLs from scoped addresses.
     assert not [
         key

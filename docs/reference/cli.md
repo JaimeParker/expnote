@@ -143,7 +143,11 @@ Questions and Risks behind it. Step states (`settled`, `settled_unconfirmed`,
 `postponed`) are computed on every read and never stored; approved versions are
 immutable snapshots, and at most one proposal waits for the user at a time.
 `show` renders the current approved version (or the waiting proposal, or a
-historical approved `--version N`). `export-template` writes valid YAML for the
+historical approved `--version N`; `--json` carries each step's optional
+`shortLabel` and, per phase under `flow`, the steps carried over from an
+earlier phase with their states; the Markdown form follows the Web UI's flow
+view). A step has an optional one-line `short_label` (at most 40 characters) in
+the proposal file, the template and the diff. `export-template` writes valid YAML for the
 current version (`--proposal` for the waiting one) to stdout or `--out FILE`,
 omitting any withdrawn or otherwise terminal records so the file can be proposed
 unchanged and reporting omitted records (`omittedRecords` /

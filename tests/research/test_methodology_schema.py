@@ -2546,24 +2546,25 @@ def test_the_v19_step_adds_doc_supplements_only():
 def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "22"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute("DROP TABLE doc_supplements")
         conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "22"
         assert "doc_supplements" in tables(store.conn)
         assert (
             store.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
             == 0
         )
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * 3
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * 4
     assert "schema 18" in notices[0]["message"]
     assert "schema 19" in notices[1]["message"]
     assert "schema 20" in notices[2]["message"]
+    assert "schema 21" in notices[3]["message"]
     backup = path.with_name("annotations.sqlite.v18.bak")
     assert st._backup_version(backup) == 18
     with closing(sqlite3.connect(backup)) as conn:
@@ -2669,7 +2670,7 @@ def test_blueprint_immutability_triggers():
 def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "21"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "22"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             conn.execute(f"DROP TABLE {table}")
@@ -2677,13 +2678,14 @@ def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == "21"
+        assert store.meta_get("schema_version") == "22"
         present = tables(store.conn)
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             assert table in present
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * 2
     assert "schema 20" in notices[0]["message"]
+    assert "schema 21" in notices[1]["message"]
     backup = path.with_name("annotations.sqlite.v20.bak")
     assert st._backup_version(backup) == 20
     with closing(sqlite3.connect(backup)) as conn:
