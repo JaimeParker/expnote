@@ -38,7 +38,16 @@ from fastapi.responses import (
 )
 from starlette.middleware.gzip import GZipMiddleware
 
-from expnote.research import adopt, appearance, entities, templates, todo_writes, writes
+from expnote.research import (
+    adopt,
+    app_shell,
+    appearance,
+    entities,
+    templates,
+    themes,
+    todo_writes,
+    writes,
+)
 from expnote.research.bundle import (
     build_bundle,
     byte_size,
@@ -62,6 +71,7 @@ from expnote.research.index import (
     refresh_index,
     snapshot_from_index,
 )
+from expnote.research.note_bodies import displayed_body, is_vault_owned
 from expnote.research.registry import (
     ProjectContext,
     load_registry,
@@ -126,7 +136,7 @@ STATUS_BY_CODE = {
 }
 GUI_ACTOR = "gui"
 TOKEN_HEADER = "x-expnote-token"
-TOKEN_PLACEHOLDER = '<meta name="expnote-token" content="">'
+TOKEN_PLACEHOLDER = app_shell.TOKEN_PLACEHOLDER
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -276,6 +286,7 @@ class ResearchService:
         refresh_interval: float = REFRESH_INTERVAL_SECONDS,
     ):
         self.run_app = run_app
+        self.workspace_name: str | None = None
         self.clock = clock
         self.refresh_interval = refresh_interval
         self._meta_lock = threading.Lock()
@@ -572,11 +583,10 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
 
         key = identity(project_id, effective)
         state = view.cache["workflow"].get(key, {})
-    vault_owned = effective and effective.path.is_relative_to(
-        view.context.resolved.vault_root
+    show_current = (
+        is_vault_owned(view, effective) or row["type"] == "result"
     )
-    show_current = vault_owned or row["type"] == "result"
-    current = stored["body"] if show_current or not effective else effective.body
+    current = displayed_body(view, row, effective)
     if (
         row["type"] == "engineering-decision-log"
         and view.snapshot.separated_decisions
@@ -697,9 +707,102 @@ def _annotated_html_and_payload(
     return html, payload
 
 
+def build_shell_router(service: ResearchService) -> APIRouter:
+    """What the shell itself needs: layout (appearance) and the theme engine."""
+    router = APIRouter()
+    api = "/api/research"
+
+    @router.get(f"{api}/layout")
+    def load_layout() -> JSONResponse:
+        return _ok("layout", appearance.load_layout())
+
+    @router.post(f"{api}/layout")
+    async def save_layout(request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            settings = await _json_body(request)
+            saved = await run_in_threadpool(appearance.save_layout, settings)
+            return _ok("layout", saved)
+        except ResearchError as error:
+            return _failure("layout", error)
+
+    # ---- theme ------------------------------------------------------------------
+
+    def _css(text: str, request: Request) -> Response:
+        etag = '"' + hashlib.sha256(text.encode()).hexdigest()[:32] + '"'
+        headers = {
+            **SECURITY_HEADERS,
+            "Cache-Control": "no-cache",
+            "ETag": etag,
+            "Content-Type": "text/css; charset=utf-8",
+        }
+        if _etag_matches(request.headers.get("if-none-match") or "", etag):
+            return Response(status_code=304, headers=headers)
+        return Response(text, headers=headers)
+
+    @router.get(f"{api}/theme")
+    @_guarded("theme")
+    def load_theme() -> JSONResponse:
+        return _ok("theme", themes.api_payload())
+
+    @router.post(f"{api}/theme")
+    async def save_theme(request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            body = await _json_body(request)
+            data, warnings = await run_in_threadpool(themes.save_from_request, body)
+            return _ok("theme", data, warnings=warnings)
+        except ResearchError as error:
+            return _failure("theme", error)
+
+    @router.get(f"{api}/theme/export")
+    @_guarded("theme")
+    def export_theme() -> JSONResponse:
+        return _ok("theme", themes.export_bundle())
+
+    @router.post(f"{api}/theme/import")
+    async def import_theme(request: Request) -> JSONResponse:
+        """Validate a theme bundle; `apply: true` also saves it."""
+        try:
+            service.authorize_write(request)
+            body = await _json_body(request)
+            config, css, warnings = themes.read_bundle(body.get("bundle"))
+            if body.get("apply"):
+                await run_in_threadpool(themes.save_config, config, css)
+                return _ok("theme", themes.api_payload(), warnings=warnings)
+            return _ok(
+                "theme", {"config": config, "customCss": css or ""}, warnings=warnings
+            )
+        except ResearchError as error:
+            return _failure("theme", error)
+
+    @router.post(f"{api}/theme/reset")
+    async def reset_theme(request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            await run_in_threadpool(themes.reset_theme)
+            return _ok("theme", themes.api_payload())
+        except ResearchError as error:
+            return _failure("theme", error)
+
+    @router.get(f"{api}/theme.css")
+    def theme_css(request: Request) -> Response:
+        state = themes.snapshot()
+        return _css(state["theme_css"], request)
+
+    @router.get(f"{api}/custom.css")
+    def custom_css(request: Request) -> Response:
+        state = themes.snapshot()
+        served = themes.render_custom_css(state["config"], state["custom_css"])
+        return _css(served, request)
+
+    return router
+
+
 def build_router(service: ResearchService) -> APIRouter:
     router = APIRouter()
     api = "/api/research"
+    router.include_router(build_shell_router(service))
 
     # ---- registry -------------------------------------------------------------------
 
@@ -719,20 +822,6 @@ def build_router(service: ResearchService) -> APIRouter:
             "features": {"runApp": service.run_app},
         }
         return _ok("projects", data, registry=str(registry_path()))
-
-    @router.get(f"{api}/layout")
-    def load_layout() -> JSONResponse:
-        return _ok("layout", appearance.load_layout())
-
-    @router.post(f"{api}/layout")
-    async def save_layout(request: Request) -> JSONResponse:
-        try:
-            service.authorize_write(request)
-            settings = await _json_body(request)
-            saved = await run_in_threadpool(appearance.save_layout, settings)
-            return _ok("layout", saved)
-        except ResearchError as error:
-            return _failure("layout", error)
 
     @router.get(f"{api}/projects/{{project_id}}/templates")
     @_guarded("templates")
@@ -2027,29 +2116,10 @@ def _lang_query(request: Request | None) -> str:
     return f"?lang={lang}" if lang in _VALID_LANGS else ""
 
 
-def build_pages_router(service: ResearchService) -> APIRouter:
-    """Static GUI assets under `/research/` and the deep-link redirect."""
+def build_static_router() -> APIRouter:
+    """Static GUI assets under `/research/` (shared by every start mode)."""
     router = APIRouter()
     assets = {p.name: p for p in STATIC_DIR.glob("*") if p.suffix in ASSET_TYPES}
-
-    @router.get("/research")
-    def research_redirect(request: Request) -> RedirectResponse:
-        return RedirectResponse(f"/research/{_lang_query(request)}")
-
-    @router.get("/research/")
-    def research_index() -> HTMLResponse:
-        # The write token is templated in, never an inline script: the CSP stays as is.
-        page = (STATIC_DIR / "research.html").read_text(encoding="utf-8")
-        meta = f'<meta name="expnote-token" content="{service.write_token}">'
-        return HTMLResponse(
-            page.replace(TOKEN_PLACEHOLDER, meta),
-            headers={**SECURITY_HEADERS, "Cache-Control": "no-store"},
-        )
-
-    @router.get("/research/p/{rest:path}")
-    def research_deep_link(rest: str, request: Request) -> RedirectResponse:
-        tail = "/".join(quote(part, safe="") for part in rest.split("/"))
-        return RedirectResponse(f"/research/{_lang_query(request)}#/p/{tail}")
 
     def _serve_static(
         prefix: str, directory: Path, media_types: dict[str, str]
@@ -2077,6 +2147,7 @@ def build_pages_router(service: ResearchService) -> APIRouter:
     _serve_static("katex", STATIC_DIR / "katex", KATEX_TYPES)
     _serve_static("fonts", STATIC_DIR / "fonts", FONT_TYPES)
     _serve_static("mermaid", STATIC_DIR / "mermaid", MERMAID_TYPES)
+    _serve_static("runs", STATIC_DIR / "runs", ASSET_TYPES)
 
     @router.get("/research/{asset}")
     def research_asset(asset: str, request: Request):
@@ -2093,17 +2164,83 @@ def build_pages_router(service: ResearchService) -> APIRouter:
     return router
 
 
+def shell_response(
+    request: Request,
+    service: ResearchService,
+    *,
+    entry: str,
+    has_workspace: bool,
+    has_research: bool,
+    current_name: str | None,
+) -> HTMLResponse:
+    """The one shell document, for `/` and `/research/` alike."""
+    # The write token is templated in, never an inline script: the CSP stays as is.
+    # Theme attributes and links are read now, per request, never cached.
+    page = app_shell.render_shell(
+        app_shell.shell_template(STATIC_DIR),
+        token=service.write_token,
+        bootstrap=app_shell.bootstrap_payload(
+            has_workspace=has_workspace,
+            has_research=has_research,
+            current_name=current_name,
+            entry=entry,
+        ),
+        safe_theme=request.query_params.get("safe_theme") == "1",
+    )
+    return HTMLResponse(
+        page, headers={**SECURITY_HEADERS, "Cache-Control": "no-store"}
+    )
+
+
+def build_pages_router(service: ResearchService) -> APIRouter:
+    """The Research entry page and the deep-link redirect."""
+    router = APIRouter()
+
+    @router.get("/research")
+    def research_redirect(request: Request) -> RedirectResponse:
+        return RedirectResponse(f"/research/{_lang_query(request)}")
+
+    @router.get("/research/")
+    def research_index(request: Request) -> HTMLResponse:
+        return shell_response(
+            request,
+            service,
+            entry=app_shell.ENTRY_RESEARCH,
+            has_workspace=service.run_app,
+            has_research=True,
+            current_name=service.workspace_name,
+        )
+
+    @router.get("/research/p/{rest:path}")
+    def research_deep_link(rest: str, request: Request) -> RedirectResponse:
+        tail = "/".join(quote(part, safe="") for part in rest.split("/"))
+        return RedirectResponse(f"/research/{_lang_query(request)}#/p/{tail}")
+
+    return router
+
+
 def mount_research(
     app: FastAPI,
     *,
     run_app: bool,
     clock: Callable[[], datetime] | None = None,
+    research: bool = True,
+    workspace_name: str | None = None,
 ) -> ResearchService:
-    """Add the research GUI and API to `app` (reads the registry only)."""
+    """Add the GUI shell assets and, with `research`, the Research GUI and API.
+
+    Without `research` (a workspace-only server) only what the shell needs is
+    mounted: static assets plus the layout and theme endpoints.
+    """
     service = ResearchService(run_app=run_app, clock=clock)
+    service.workspace_name = workspace_name
     app.state.research = service
-    app.include_router(build_pages_router(service))
-    app.include_router(build_router(service))
+    app.include_router(build_static_router())
+    if research:
+        app.include_router(build_pages_router(service))
+        app.include_router(build_router(service))
+    else:
+        app.include_router(build_shell_router(service))
     return service
 
 
@@ -2115,6 +2252,18 @@ def create_research_app(clock: Callable[[], datetime] | None = None) -> FastAPI:
     @app.get("/")
     def root(request: Request) -> RedirectResponse:
         return RedirectResponse(f"/research/{_lang_query(request)}")
+
+    @app.get("/api/app/bootstrap")
+    def bootstrap() -> JSONResponse:
+        return JSONResponse(
+            app_shell.bootstrap_payload(
+                has_workspace=False,
+                has_research=True,
+                current_name=None,
+                entry=app_shell.ENTRY_RESEARCH,
+            ),
+            headers={**SECURITY_HEADERS, "Cache-Control": "no-store"},
+        )
 
     mount_research(app, run_app=False, clock=clock)
     return app

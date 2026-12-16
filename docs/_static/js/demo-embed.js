@@ -27,7 +27,7 @@
     return docLang && String(docLang).toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
   }
   function appUrl(base, appName, hash, embed, lang) {
-    var url = new URL(appName + "/index.html", base);
+    var url = new URL("research/index.html", base); // one shell; the Runs views are hash routes
     if (embed) {
       url.searchParams.set("embed", "1");
       url.searchParams.set("theme", currentTheme());
@@ -78,7 +78,7 @@
       currentHash = hash;
       markActive();
       refreshOpenLink();
-      if (iframe.getAttribute("data-app") === appName && iframe.contentWindow) {
+      if (iframe.getAttribute("src") && iframe.contentWindow) {
         iframe.contentWindow.postMessage(
           { type: "expnote-demo:navigate", app: appName, hash: hash }, "*");
         try {

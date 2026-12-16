@@ -1,4 +1,4 @@
-import { h, chip, emptyState, icon, mdBlock, store } from '/research/ui.js';
+import { h, chip, emptyState, icon, led, mdBlock, store, withStyle } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
 import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
 
@@ -760,18 +760,52 @@ export function batchList(batches, project, adapter=null) {
     return typeof replaced==='string'?replaced:legacy;
   };
   return h('ul',{class:'batch-list'},batches.map(batch=>{
-    const stateEl = href(batch) ? h('a',{href:href(batch)},batchState(batch)) : h('span',null,batchState(batch));
+    const stateEl = href(batch) ? h('a',{class:'batch-delivery-link',href:href(batch)},batchState(batch)) : h('span',null,batchState(batch));
     bind(stateEl,'text',()=>batchState(batch));
-    return h('li',{'data-batch':batch.batchId,'data-state':batch.state},
-      h('span',{class:'num'},batch.batchId),' ',
-      stateEl,
-      batch.progress ? bindText(h('p', {class:'small num annotation-progress'}), 'ann.batchState.progress', {
-        ...batch.progress,
-        resolved: batch.progress.userResolved + (batch.progress.agentResolved ?? 0),
-      }) : null,
-      batch.deliveryNote?h('p',{class:'muted small'},batch.deliveryNote):null,
+    const source=batchSource(batch);
+    const date=String((batch.state==='delivered'&&batch.closedAt)||batch.publishedAt||'').slice(0,10);
+    const sourceEl=source?h('span',{class:'batch-source'},source):null;
+    if(sourceEl)bind(sourceEl,'text',()=>batchSource(batch));
+    return h('li',{class:'batch-row','data-batch':batch.batchId,'data-state':batch.state},
+      led(BATCH_TONES[batch.state]?.led||'off'),
+      h('div',{class:'batch-id-col'},h('span',{class:'num batch-id'},batch.batchId),sourceEl),
+      h('div',{class:'batch-main'},
+        h('div',{class:'batch-headline'},stateEl),
+        batch.progress ? batchProgress(batch.progress) : null,
+        batch.deliveryNote?h('p',{class:'batch-note'},batch.deliveryNote):null,
+      ),
+      h('div',{class:'batch-meta-col'},batchChip(batch),date?h('span',{class:'num batch-date'},date):null),
     );
   }));
+}
+
+// A batch's state as light and chip tones (the row's headline carries the full sentence).
+const BATCH_TONES={uninstructed:{led:'warn',chip:'warn'},open:{led:'info',chip:'info'},delivered:{led:'ok',chip:'ok'},notes:{led:'off',chip:'muted'},history:{led:'off',chip:'muted'}};
+function batchChip(batch){
+  const tones=BATCH_TONES[batch.state];
+  if(!tones)return chip(batch.state,'muted');
+  const key=`ann.batchChip.${batch.state}`;
+  return bind(chip(t(key),tones.chip),'text',()=>t(key));
+}
+// "DOC-0102 v1 · 3 annotations": where the batch was published and how many it holds.
+function batchSource(batch){
+  const parts=[];
+  if(batch.docId)parts.push(batch.versionSeq!==null&&batch.versionSeq!==undefined?`${batch.docId} v${batch.versionSeq}`:batch.docId);
+  const count=Array.isArray(batch.annotations)?batch.annotations.length:0;
+  if(count)parts.push(t('ann.batchSource.annotations',{count}));
+  return parts.join(' · ');
+}
+// Delivery progress of a per-item batch: a segmented meter (resolved, awaiting the user's
+// confirmation, still to deliver; widths set through the CSSOM, never a style attribute) and the words.
+function batchProgress(progress){
+  const resolved=(progress.userResolved||0)+(progress.agentResolved||0);
+  const review=progress.pendingUserConfirmation||0;
+  const rest=Math.max(0,(progress.total||0)-resolved-review);
+  const seg=(name,n)=>n>0?withStyle(h('i',{class:`batch-seg ${name}`}),'flex-grow',String(n)):null;
+  return h('div',{class:'batch-progress-block'},
+    resolved+review+rest>0?h('div',{class:'batch-meter','aria-hidden':'true'},seg('is-resolved',resolved),seg('is-review',review),seg('is-pending',rest)):null,
+    bindText(h('p',{class:'small num annotation-progress'}),'ann.batchState.progress',{...progress,resolved}),
+  );
 }
 
 // Annotator adapter contract (optional trailing parameter of annotate();
@@ -877,6 +911,8 @@ function foldPreview(ann) {
   const text = String(ann?.body ?? '').replace(/\s+/g, ' ').trim();
   return text.length > 120 ? `${text.slice(0, 120)}…` : text;
 }
+// The folded row's preview with its `$...$` formulas as math spans (typeset by the page pass).
+export const foldPreviewNodes = (ann) => mathNodes(foldPreview(ann));
 // A thread a reader can send at once: a draft of the active batch, not a
 // note (a note is record-only until it is explicitly recategorised).
 function canSendDraftNow(data, ann) {
@@ -1806,7 +1842,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       // only when there are replies to count. The ANN stays in the head.
       fold.append(
         h('summary', {class:'annotation-thread-summary'},
-          foldQuestion ? h('span', {class:'annotation-thread-preview'}, foldPreview(ann)) : null,
+          foldQuestion ? h('span', {class:'annotation-thread-preview'}, foldPreviewNodes(ann)) : null,
           replies.length ? replyCount : null,
           unread ? unreadChip : null,
         ),

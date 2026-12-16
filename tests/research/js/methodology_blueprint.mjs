@@ -578,11 +578,13 @@ const fakeScope = (root) => {
   const band = root.byClass('bp-later-band')[0];
   assert.equal(band.hasAttribute('hidden'), false);
   const switches = root.query((e) => e.getAttribute && e.getAttribute('role') === 'switch');
-  assert.equal(switches.length, 2, 'one switch by the band and one by the outline');
+  assert.equal(switches.length, 1, 'one switch on the page, with Where we are');
+  assert.ok(root.byClass('bp-where')[0].contains(switches[0]), 'the switch sits in Where we are');
+  assert.equal(root.byClass('bp-pipeline')[0].query((e) => e.getAttribute && e.getAttribute('role') === 'switch').length, 0, 'The pipeline has no switch of its own');
   switches[0].dispatch('click');
   assert.equal(band.hasAttribute('hidden'), true, 'hiding later steps hides the band too');
-  assert.equal(later.hasAttribute('hidden'), true);
-  assert.equal(switches[1].getAttribute('aria-checked'), 'true');
+  assert.equal(later.hasAttribute('hidden'), true, 'and the pipeline follows the same switch');
+  assert.equal(switches[0].getAttribute('aria-checked'), 'true');
   assert.match(root.byClass('bp-generated-line')[0].textContent, /Version to build first: 1 of 4 steps settled/, 'the counts do not change');
   band.byClass('bp-chip')[0].dispatch('click');
   assert.equal(sw.getAttribute('aria-checked'), 'false');
@@ -661,7 +663,7 @@ const fakeScope = (root) => {
   // (3) What changed: version list and embedded default diff; picker calls /diff and stays non-dirty.
   const changed = root.byClass('bp-changed')[0];
   assert.deepEqual(changed.byClass('bp-version-row').map((r) => r.getAttribute('data-version')), ['3', '2', '1']);
-  assert.match(changed.byClass('bp-diff')[0].textContent, /1 added · 0 removed · 1 moved · 1 reworded/);
+  assert.deepEqual(changed.byClass('bp-diff-chip').map((c) => c.textContent), ['1 added', '1 moved', '1 reworded', '2 unchanged'], 'only the counts that are not zero');
   assert.equal(changed.byClass('bp-diff-item').length, 2);
   const fromSel = changed.query((e) => e.tagName === 'SELECT' && e.getAttribute('data-diff-picker') === 'from')[0];
   const toSel = changed.query((e) => e.tagName === 'SELECT' && e.getAttribute('data-diff-picker') === 'to')[0];
@@ -1256,7 +1258,7 @@ function LEGEND_COUNT() {
   i18n.setLang('mixed');
   assert.equal(root.byClass('bp-where')[0].byTag('h2')[0].textContent, 'Where we are · 现在在哪里');
   assert.equal(button(root, 'approve-proposal').textContent, '批准');
-  assert.equal(root.byClass('bp-state-label')[0].textContent, 'settled');
+  assert.equal(root.byClass('bp-state-label')[0].textContent, '已定', 'a state name is one word in the track of its column');
   assert.equal(root.byClass('bp-risk-badge')[0].textContent, '! RSK');
   assert.match(decidedRow.textContent, /decided · 已定/);
   assert.match(decidedRow.textContent, /Decision · 决策/);
@@ -1432,6 +1434,286 @@ function crowdedPayload() {
   safe(root);
   assert.deepEqual(root.byClass('bp-grid-part').map((e) => e.textContent), ['Data', 'Model']);
   assert.match(root.byClass('bp-later-parts')[0].textContent, /Filtering/);
+}
+
+// ---- follow-ups: comment pill and composer, whole-row toggle, one switch, attention first ----
+const stepRowOf = (root, key) => byAttr(root, 'data-step', key).find((e) => (e.getAttribute('class') || '').split(/\s+/).includes('bp-step'));
+const labelText = (el) => el.byClass('bp-comment-label').filter((l) => !l.hasAttribute('hidden')).map((l) => l.textContent).join('');
+{
+  // The step comment control: a short pill on the step line, a composer with a compact send button.
+  i18n.setLang('en');
+  const {ctx, posts} = makeCtx({resolve: () => basePayload()});
+  const root = (await blueprintPage(ctx)).node;
+  safe(root);
+  const pillOf = (key) => stepRowOf(root, key).byClass('bp-comment-trigger')[0];
+  const dedup = stepRowOf(root, 'step-dedup');
+  assert.ok(dedup.byClass('bp-step-line')[0].contains(pillOf('step-dedup')), 'the pill is on the step row, not in the detail');
+  assert.equal(pillOf('step-dedup').tagName, 'BUTTON');
+  assert.equal(labelText(pillOf('step-dedup')), 'Comment');
+  assert.equal(pillOf('step-dedup').byClass('bp-comment-count')[0].textContent, '1', 'the number of comments the step has');
+  assert.equal(pillOf('step-dedup').getAttribute('data-has-comments'), 'true');
+  assert.equal(pillOf('step-open').byClass('bp-comment-count').length, 0, 'no count when there is no comment');
+  assert.equal(pillOf('step-open').hasAttribute('data-has-comments'), false);
+  assert.match(pillOf('step-dedup').getAttribute('aria-label'), /Comment on step Remove duplicates/);
+
+  // Clicking the pill opens the step and puts the cursor in its composer.
+  const area = dedup.byClass('bp-comment-input')[0];
+  let focused = null;
+  area.focus = () => { focused = area; };
+  assert.equal(dedup.byClass('bp-step-detail')[0].hasAttribute('hidden'), true);
+  pillOf('step-dedup').dispatch('click');
+  assert.equal(dedup.byClass('bp-step-detail')[0].hasAttribute('hidden'), false, 'the step opens');
+  assert.equal(dedup.byTag('button')[0].getAttribute('aria-expanded'), 'true');
+  assert.equal(focused, area, 'the composer takes focus');
+  pillOf('step-dedup').dispatch('click');
+  assert.equal(dedup.byClass('bp-step-detail')[0].hasAttribute('hidden'), false, 'a second click keeps it open: the pill never closes the step');
+
+  // Unsent text turns the pill into an amber Draft; clearing it takes the state away.
+  assert.equal(pillOf('step-dedup').hasAttribute('data-draft'), false);
+  fill(area, 'Not sent yet.');
+  assert.equal(pillOf('step-dedup').getAttribute('data-draft'), 'true');
+  assert.equal(labelText(pillOf('step-dedup')), 'Draft');
+  assert.equal(pillOf('step-dedup').byClass('bp-comment-count')[0].textContent, '1', 'the count stays beside Draft');
+  assert.match(pillOf('step-dedup').getAttribute('aria-label'), /unsent draft/);
+  fill(area, '   ');
+  assert.equal(pillOf('step-dedup').hasAttribute('data-draft'), false, 'blank text is not a draft');
+  assert.equal(labelText(pillOf('step-dedup')), 'Comment');
+
+  // The composer: a bar under the textarea, a compact accent send button (never the full width).
+  const form = dedup.byClass('bp-comment-form')[0];
+  const bar = form.byClass('bp-comment-bar')[0];
+  assert.ok(bar, 'the button sits in a bar under the textarea');
+  const send = button(form, 'comment-step');
+  assert.ok(bar.contains(send));
+  assert.ok((send.getAttribute('class') || '').split(/\s+/).includes('bp-comment-submit'));
+  assert.equal(send.textContent.includes('Comment'), true);
+  assert.equal(form.children.filter((c) => c.tagName === 'BUTTON').length, 0, 'no bare button left for the grid to stretch');
+  fill(area, 'Sent with the compact button.');
+  assert.equal(pillOf('step-dedup').getAttribute('data-draft'), 'true');
+  send.dispatch('click');
+  await settle();
+  assert.deepEqual(posts.at(-1)[1].body, 'Sent with the compact button.');
+
+  // The record comment: same bar and send button, and the count on its summary.
+  const rec = (id) => byAttr(root, 'data-record', id).find((e) => (e.getAttribute('class') || '').split(/\s+/).includes('bp-record'));
+  const recComment = rec('DSN-0002').byClass('bp-record-comment')[0];
+  assert.equal(recComment.byTag('summary')[0].byClass('bp-comment-count')[0].textContent, '1');
+  assert.equal(rec('DSN-0001').byClass('bp-record-comment')[0].byTag('summary')[0].byClass('bp-comment-count').length, 0);
+  const recSend = button(rec('DSN-0001'), 'record-comment');
+  assert.ok((recSend.getAttribute('class') || '').split(/\s+/).includes('bp-comment-submit'));
+  assert.ok(rec('DSN-0001').byClass('bp-comment-bar')[0].contains(recSend));
+}
+{
+  // A draft typed in the composer still goes with Approve (collectPendingComments), pill or no pill.
+  i18n.setLang('en');
+  const {ctx, posts} = makeCtx({resolve: () => proposalPayload()});
+  const root = (await blueprintPage(ctx)).node;
+  const dedup = stepRowOf(root, 'step-dedup');
+  fill(dedup.byClass('bp-comment-input')[0], 'Draft that rides with the approval.');
+  assert.equal(dedup.byClass('bp-comment-trigger')[0].getAttribute('data-draft'), 'true');
+  button(root.byClass('bp-proposal-card')[0], 'approve-proposal').dispatch('click');
+  await settle();
+  assert.deepEqual(posts.at(-1)[1].comments, [{targetKind: 'step', targetKey: 'step-dedup', body: 'Draft that rides with the approval.'}]);
+}
+{
+  // zh and mixed: one short word; read-only views keep the count but have no composer.
+  i18n.setLang('zh');
+  const {ctx} = makeCtx({resolve: () => basePayload()});
+  const root = (await blueprintPage(ctx)).node;
+  document.body.appendChild(root);
+  const pill = stepRowOf(root, 'step-dedup').byClass('bp-comment-trigger')[0];
+  assert.equal(labelText(pill), '评论');
+  fill(stepRowOf(root, 'step-dedup').byClass('bp-comment-input')[0], '还没发送');
+  assert.equal(labelText(pill), '草稿');
+  i18n.setLang('mixed');
+  assert.equal(labelText(pill), '草稿');
+  fill(stepRowOf(root, 'step-dedup').byClass('bp-comment-input')[0], '');
+  assert.equal(labelText(pill), '评论');
+  i18n.setLang('en');
+  assert.equal(labelText(pill), 'Comment', 'the label follows the language in place');
+  root.remove();
+  i18n.setLang('mixed');
+  const demoRoot = (await blueprintPage({...makeCtx({resolve: () => basePayload()}).ctx, demo: true})).node;
+  assert.equal(stepRowOf(demoRoot, 'step-dedup').byClass('bp-comment-trigger')[0].byClass('bp-comment-count')[0].textContent, '1');
+  assert.equal(stepRowOf(demoRoot, 'step-open').byClass('bp-comment-trigger').length, 0, 'no pill with nothing to read and nowhere to write');
+  stepRowOf(demoRoot, 'step-dedup').byClass('bp-comment-trigger')[0].dispatch('click');
+  assert.equal(stepRowOf(demoRoot, 'step-dedup').byClass('bp-step-detail')[0].hasAttribute('hidden'), false);
+}
+{
+  // The whole step line toggles the step; links, chips, buttons and the pill do not.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => basePayload()}).ctx)).node;
+  const review = stepRowOf(root, 'step-review');
+  const line = review.byClass('bp-step-line')[0];
+  const toggle = line.byTag('button')[0];
+  assert.equal(toggle.getAttribute('data-step-toggle'), 'step-review', 'the toggle stays a real button');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  const isOpen = () => toggle.getAttribute('aria-expanded') === 'true';
+  line.dispatch('click', {target: line.byClass('bp-step-title')[0]});
+  assert.equal(isOpen(), true, 'a click on the title opens it');
+  assert.equal(review.byClass('bp-step-detail')[0].hasAttribute('hidden'), false);
+  assert.ok((review.getAttribute('class') || '').includes('is-open'));
+  line.dispatch('click', {target: line.byClass('bp-step-summary')[0]});
+  assert.equal(isOpen(), false, 'and closes it again');
+  const link = line.byTag('a')[0];
+  assert.ok(link, 'the row has a record link');
+  line.dispatch('click', {target: link});
+  assert.equal(isOpen(), false, 'a record link does not toggle');
+  const chipEl = line.byClass('bp-state-chip')[0];
+  line.dispatch('click', {target: chipEl});
+  line.dispatch('click', {target: chipEl.children[0]});
+  assert.equal(isOpen(), false, 'a chip, or what is inside it, does not toggle');
+  line.dispatch('click', {target: line.byClass('bp-comment-trigger')[0]});
+  line.dispatch('click', {target: line.byClass('bp-comment-trigger')[0].byClass('bp-comment-label')[0]});
+  assert.equal(isOpen(), false, 'the comment pill does not toggle the row');
+  line.dispatch('click', {target: toggle});
+  assert.equal(isOpen(), false, 'the toggle button is left to its own handler (no double toggle)');
+  toggle.dispatch('click');
+  assert.equal(isOpen(), true, 'the real button still toggles by itself');
+  assert.equal(toggle.getAttribute('aria-controls'), review.byClass('bp-step-detail')[0].getAttribute('id'));
+  // Dragging over text to copy it is not a click on the row.
+  toggle.dispatch('click');
+  assert.equal(isOpen(), false);
+  const keep = globalThis.window.getSelection;
+  globalThis.window.getSelection = () => ({toString: () => 'selected words'});
+  line.dispatch('click', {target: line.byClass('bp-step-title')[0]});
+  assert.equal(isOpen(), false, 'a text selection does not toggle');
+  globalThis.window.getSelection = keep;
+  // A single-phase row can be tapped open from anywhere on its line, later steps included.
+  const laterLine = stepRowOf(root, 'step-later').byClass('bp-step-line')[0];
+  laterLine.dispatch('click', {target: laterLine.byClass('bp-step-text')[0]});
+  assert.equal(laterLine.byTag('button')[0].getAttribute('aria-expanded'), 'true');
+  // The step ids are links styled as pills.
+  assert.ok(line.byClass('bp-step-ids')[0].byTag('a').every((a) => (a.getAttribute('class') || '').split(/\s+/).includes('bp-id-pill')));
+}
+{
+  // Needs attention comes first in The pipeline; the later switch is the one in Where we are.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => basePayload()}).ctx)).node;
+  const body = root.byClass('bp-pipeline')[0].byClass('bp-section-body')[0];
+  const kids = body.children.map((c) => (c.getAttribute('class') || '').split(/\s+/)[0]);
+  assert.equal(kids[0], 'bp-attention', 'Needs attention heads the pipeline');
+  assert.ok(kids.indexOf('bp-outline') > 0);
+  assert.ok(kids.indexOf('bp-later') > kids.indexOf('bp-outline'));
+  assert.equal(body.byClass('bp-controls').length, 0, 'no control row left in the pipeline');
+  assert.equal(root.byClass('bp-where')[0].byClass('bp-controls')[0].query((e) => e.getAttribute && e.getAttribute('role') === 'switch').length, 1);
+  // An empty attention list still sits first.
+  const p = basePayload();
+  p.attention = [];
+  const calm = (await blueprintPage(makeCtx({resolve: () => p}).ctx)).node;
+  assert.equal(calm.byClass('bp-pipeline')[0].byClass('bp-section-body')[0].children[0].getAttribute('class').split(/\s+/)[0], 'bp-attention');
+  // No later step: no switch at all.
+  const q = basePayload();
+  q.steps = q.steps.filter((s) => s.scope !== 'later');
+  q.flow = flowFor(q.steps);
+  const none = (await blueprintPage(makeCtx({resolve: () => q}).ctx)).node;
+  assert.equal(none.query((e) => e.getAttribute && e.getAttribute('role') === 'switch').length, 0);
+}
+{
+  // "View vN" is for the other versions: the current one is already on the page.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => basePayload()}).ctx)).node;
+  const viewOf = (v) => root.byClass('bp-version-row').find((r) => r.getAttribute('data-version') === String(v)).query((e) => e.tagName === 'BUTTON' && e.getAttribute('data-act') === 'view-version');
+  assert.equal(viewOf(3).length, 0, 'the current version has no View link');
+  assert.equal(viewOf(2).length, 1);
+  assert.equal(viewOf(1).length, 1);
+  assert.match(root.byClass('bp-version-row')[0].textContent, /current/, 'it still says current');
+  const one = basePayload();
+  one.versions = one.versions.slice(0, 1);
+  one.defaultDiff = null;
+  const single = (await blueprintPage(makeCtx({resolve: () => one}).ctx)).node;
+  assert.equal(single.byClass('bp-view-version').length, 0, 'a single version offers nothing to view');
+  assert.match(single.byClass('bp-changed')[0].textContent, /v3/);
+}
+{
+  // Math in the two places that still showed raw $...$.
+  i18n.setLang('en');
+  const p = proposalPayload();
+  const mathOf = (el) => el.byClass('math').map((m) => m.getAttribute('data-tex'));
+  p.steps.find((s) => s.key === 'step-open').title = 'Choose $\\sigma$ loss';
+  p.proposal.steps.find((s) => s.key === 'step-open').title = 'Choose $\\sigma$ loss';
+  const root = (await blueprintPage(makeCtx({resolve: () => p}).ctx)).node;
+  safe(root);
+  const editSummary = root.byClass('bp-step-edit').find((e) => e.getAttribute('data-edit-step') === 'step-open').byClass('bp-edit-summary')[0];
+  assert.deepEqual(mathOf(editSummary), ['\\sigma'], 'the Edit wording list renders the step title');
+  assert.ok(!/[$\\]/.test(editSummary.byClass('muted')[0].textContent.replace(editSummary.byClass('math')[0].textContent, '')));
+  const laterRow = stepRowOf(root, 'step-later');
+  const ext = laterRow.byClass('bp-extends')[0];
+  assert.deepEqual(mathOf(ext), ['\\sigma'], 'a later step renders the title of the step it extends');
+  assert.match(ext.textContent, /^extends Choose/);
+  assert.match(ext.textContent, /loss$/);
+  const optionTitles = laterRow.byTag('option').map((o) => o.textContent);
+  assert.ok(optionTitles.every((t) => !t.includes('$')), 'an <option> keeps the plain form');
+}
+{
+  // Diff counts: chips for the counts that are not zero, nothing for the zeros.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => proposalPayload()}).ctx)).node;
+  const card = root.byClass('bp-proposal-card')[0];
+  const chips = card.byClass('bp-diff-counts')[0].byClass('bp-diff-chip');
+  assert.deepEqual(chips.map((c) => c.textContent), ['1 added', '1 reworded']);
+  assert.doesNotMatch(card.textContent, /\b0 removed|\b0 moved|\b0 state changed/);
+  assert.deepEqual(chips.map((c) => c.getAttribute('data-tone')), ['info', 'info']);
+  const p = proposalPayload();
+  p.proposal.diff = {added: 0, removed: 2, moved: 0, reworded: 0, stateChanged: 1, recordsChanged: 0, unchangedCount: 4, changes: []};
+  const other = (await blueprintPage(makeCtx({resolve: () => p}).ctx)).node;
+  const counts = other.byClass('bp-proposal-card')[0].byClass('bp-diff-counts')[0];
+  assert.deepEqual(counts.byClass('bp-diff-chip').map((c) => [c.textContent, c.getAttribute('data-tone')]), [['2 removed', 'bad'], ['1 state changed', 'warn']]);
+  const none = proposalPayload();
+  none.proposal.diff = {added: 0, removed: 0, moved: 0, reworded: 0, stateChanged: 0, recordsChanged: 0, unchangedCount: 5, changes: []};
+  const quiet = (await blueprintPage(makeCtx({resolve: () => none}).ctx)).node;
+  const quietCounts = quiet.byClass('bp-proposal-card')[0].byClass('bp-diff-counts')[0];
+  assert.equal(quietCounts.byClass('bp-diff-chip').length, 0);
+  assert.match(quietCounts.textContent, /No step changed/);
+  i18n.setLang('zh');
+  const zh = (await blueprintPage(makeCtx({resolve: () => proposalPayload()}).ctx)).node;
+  assert.deepEqual(zh.byClass('bp-proposal-card')[0].byClass('bp-diff-chip').map((c) => c.textContent), ['1 个新增', '1 个改写']);
+  i18n.setLang('mixed');
+}
+{
+  // Edit forms sit in a grid: short fields side by side, long ones across; the flow keeps a minimum column.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => proposalPayload()}).ctx)).node;
+  const body = byAttr(root, 'data-edit-step', 'step-dedup')[0].byClass('bp-edit-body')[0];
+  const field = (name) => body.children.find((c) => c.query((e) => e.getAttribute && e.getAttribute('data-edit-field') === name).length);
+  const wide = (el) => (el.getAttribute('class') || '').split(/\s+/).includes('bp-edit-wide');
+  for (const name of ['summary', 'formula']) assert.ok(wide(field(name)), `${name} spans the row`);
+  for (const name of ['title', 'shortLabel', 'position', 'scope', 'disagreement', 'notNeeded']) assert.ok(!wide(field(name)), `${name} shares a row`);
+  assert.ok(wide(body.byClass('bp-edit-check')[0]) && wide(body.byClass('bp-edit-actions')[0]));
+  const flow = root.byClass('bp-flow')[0];
+  assert.match(flow.style.getPropertyValue('--bp-flow-cols'), /^minmax\(13\.5rem, 1fr\) minmax\(13\.5rem, 1fr\) minmax\(13\.5rem, 1fr\)$/, 'a phase never shrinks below a readable column');
+}
+{
+  // The page head is the cockpit's: title block with the instruments beside it.
+  i18n.setLang('en');
+  const root = (await blueprintPage(makeCtx({resolve: () => basePayload()}).ctx)).node;
+  const head = root.byClass('pfd')[0];
+  assert.ok(head, 'the header is a primary flight display');
+  assert.ok(head.contains(root.byClass('bp-link-map')[0]));
+  const gauge = head.byClass('instruments')[0].byClass('gauge')[0];
+  assert.match(gauge.textContent, /1/);
+  assert.match(gauge.textContent, /\/4/);
+  const empty = (await blueprintPage(makeCtx({resolve: () => emptyPayload()}).ctx)).node;
+  assert.equal(empty.byClass('instruments').length, 0, 'no gauge before there is a blueprint');
+  assert.equal(empty.byClass('pfd').length, 1);
+}
+{
+  // Mixed mode no longer leaves the Blueprint labels in English only.
+  i18n.setLang('mixed');
+  const root = (await blueprintPage(makeCtx({resolve: () => proposalPayload()}).ctx)).node;
+  const text = root.textContent;
+  for (const word of ['Proposal waiting', 'Link map', 'Proposed by', 'Show step-by-step changes', 'Hide later steps', 'Needs attention', 'Approved versions']) {
+    assert.ok(!text.includes(word) || /·/.test(text.slice(text.indexOf(word), text.indexOf(word) + word.length + 6)), `${word} has its Chinese half in mixed mode`);
+  }
+  assert.match(root.byClass('title-row')[0].textContent, /待批准/);
+  assert.match(root.byClass('bp-link-map')[0].textContent, /链接图/);
+  assert.match(root.byClass('bp-proposal-meta')[0].textContent, /提出/);
+  assert.match(root.byClass('bp-switch-label')[0].textContent, /隐藏/);
+  assert.match(root.byClass('bp-attention')[0].byTag('h3')[0].textContent, /需要关注/);
+  assert.match(root.byClass('bp-changed')[0].byClass('bp-subhead')[0].textContent, /已批准版本/);
+  assert.match(root.byClass('bp-version-row')[1].textContent, /查看 v2/);
+  assert.match(root.byClass('bp-proposal-changes')[0].byTag('summary')[0].textContent, /展开逐步变更/);
+  assert.equal(root.byClass('bp-state-label').filter((e) => /[a-z]/.test(e.textContent)).length, 0, 'every state name has Chinese in mixed mode');
 }
 
 console.log('blueprint page ok');

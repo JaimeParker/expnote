@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {Element_, installDom, walk} from './dom_shim.mjs';
-import {renderMermaidPanel} from '/research/mermaid-view.js';
+import {
+  clearMermaidCache,
+  mapPaletteToMermaid,
+  mermaidConfig,
+  mountMarkdownMermaid,
+  renderMermaidPanel,
+} from '/research/mermaid-view.js';
+import {notifyThemeChange, onThemeChange, readThemePalette} from '/research/theme-runtime.js';
 
 const dom = installDom();
 let loadCount = 0;
@@ -183,6 +190,7 @@ fullscreen.dispatch('click');
 assert.equal(view.isFullscreen(), false);
 assert.equal(state.fullscreen, false);
 
+clearMermaidCache(); // the same diagram and look would otherwise come from the cache
 renderedSvg = false;
 selector.value = 'flow:first';
 selector.dispatch('change');
@@ -251,4 +259,101 @@ assert.ok(discussionSource.indexOf('mermaidControl.setFullscreen(false)', escape
   assert.ok(btn2('退出全屏') === undefined && btn2('Exit fullscreen'), 'mixed falls back to en chrome');
   view2.destroy();
   console.log('mermaid live language switching preserves SVG and pan/zoom passed');
+}
+
+// ---- theme: cockpit + light keeps the historical config; every other look adds the base
+// theme and the palette, and the two security options never move -------------------------
+{
+  const html = document.documentElement;
+  assert.equal(readThemePalette().isDefault, true);
+  assert.deepEqual(mermaidConfig(), {
+    startOnLoad:false, securityLevel:'strict', htmlLabels:false,
+    flowchart:{htmlLabels:false, useMaxWidth:false, subGraphTitleMargin:{top:8, bottom:20}},
+  });
+  const palette = {
+    preset:'paper', mode:'dark', isDefault:false, bg:'#111', panel:'#222', rule:'#333', ink:'#eee',
+    muted:'#999', accent:'#0af', tint:'rgb(1, 2, 3)', fontBody:'Georgia',
+  };
+  const themed = mermaidConfig(palette);
+  assert.equal(themed.theme, 'base');
+  assert.equal(themed.securityLevel, 'strict');
+  assert.equal(themed.htmlLabels, false);
+  assert.equal(themed.flowchart.htmlLabels, false);
+  assert.equal(themed.themeVariables.darkMode, true);
+  assert.equal(themed.themeVariables.primaryColor, 'rgb(1, 2, 3)');
+  assert.deepEqual(mapPaletteToMermaid(palette), themed.themeVariables);
+  html.setAttribute('data-preset', 'paper');
+  assert.equal(readThemePalette().isDefault, false);
+  assert.equal(mermaidConfig().theme, 'base');
+  html.removeAttribute('data-preset');
+  html.setAttribute('data-theme', 'dark');
+  assert.equal(readThemePalette().mode, 'dark');
+  assert.equal(mermaidConfig().theme, 'base');
+  html.removeAttribute('data-theme');
+  assert.equal(mermaidConfig().theme, undefined);
+  console.log('mermaid theme config passed');
+}
+
+// ---- cache + live theme change: one render per (source, look); a change redraws once
+// after the debounce, keeps the zoom, and an unchanged look is served from the cache --------
+{
+  clearMermaidCache();
+  const html = document.documentElement;
+  const configs = [];
+  let renders = 0;
+  const themedMermaid = {
+    initialize(config) { configs.push(config); },
+    async render() { renders++; return {svg:'<svg />'}; },
+  };
+  const seen = [];
+  const stop = onThemeChange(palette => seen.push(palette.preset));
+  notifyThemeChange();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const live = renderMermaidPanel({diagrams:[diagrams[1]], loadMermaid:async () => themedMermaid});
+  document.body.append(live);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(renders, 1);
+  const stage = live.byClass('mermaid-stage')[0];
+  const liveCanvas = live.byClass('mermaid-canvas')[0];
+  liveCanvas.clientWidth = 1000; liveCanvas.clientHeight = 500;
+  dom.resize(liveCanvas);
+  const zoomIn = live.byTag('button').find(item => item.textContent === '+');
+  zoomIn.dispatch('click');
+  const zoomed = stage.shadowRoot.byTag('svg')[0].getAttribute('viewBox');
+  html.setAttribute('data-preset', 'slate');
+  notifyThemeChange();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(renders, 1, 'debounced: nothing yet');
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.equal(renders, 2);
+  assert.equal(configs.at(-1).theme, 'base');
+  assert.equal(stage.shadowRoot.byTag('svg')[0].getAttribute('viewBox'), zoomed, 'zoom survives');
+  html.removeAttribute('data-preset');
+  notifyThemeChange();
+  await new Promise(resolve => setTimeout(resolve, 320));
+  assert.equal(renders, 2, 'back to a look already rendered: from the cache');
+  assert.equal(seen.at(-1), 'cockpit');
+  stop();
+  live.destroy();
+  console.log('mermaid theme redraw and cache passed');
+}
+
+// ---- Markdown fences: ```mermaid becomes a compact card ------------------------------------
+{
+  const box = document.createElement('div');
+  const pre = document.createElement('pre');
+  const code = document.createElement('code');
+  code.setAttribute('class', 'language-mermaid');
+  code.textContent = 'graph TD; A-->B';
+  pre.append(code);
+  box.append(pre);
+  const panels = mountMarkdownMermaid(box, {loadMermaid:async () => mermaid});
+  assert.equal(panels.length, 1);
+  assert.equal(box.childNodes.filter(node => node.tagName === 'PRE').length, 0, 'the fence was replaced');
+  assert.equal(box.byClass('markdown-mermaid').length, 1);
+  assert.equal(panels[0].byClass('mermaid-selector').length, 0);
+  assert.equal(panels[0].byClass('mermaid-title').length, 0);
+  assert.equal(panels[0].byClass('mermaid-source-panel').length, 1);
+  panels[0].destroy();
+  console.log('markdown mermaid card passed');
 }

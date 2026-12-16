@@ -35,8 +35,9 @@
 // D3 (`./annotation-links.js`, `mountAnnotationLinks(ctx)`) owns the
 // DSN/plan/research/revise controls; this module only hands it the same
 // context object and tolerates its absence.
-import { h, annunciator, chip, clear, documentHref, panel, route } from '/research/ui.js';
-import { t, bind, has, formatError } from '/research/i18n-research.js';
+import { h, chip, clear, documentHref, emptyBox, led, panel, route } from '/research/ui.js';
+import { t, bind, getLang, has, formatError } from '/research/i18n-research.js';
+import { mathNodes } from '/research/math.js';
 
 const L = (key, params) => t(key, params);
 function locSpan(key, params, props) {
@@ -572,82 +573,105 @@ export function mountAnnotationActivity(ctx) {
 
 // ---- the cockpit panel (topic page) ---------------
 
+// One thread: the whole row is a single link to its document version and ANN thread.
+// Left the address and version, then the title with a two-line preview, then the unread count.
 function activityRow(project, item) {
   const label = item.address || item.label || String(item.id || '');
   const href = activityHref(project, item);
-  const linkText = h('span', { class: 'num annotation-activity-item-address' }, label);
-  const link = href
-    ? h('a', {
-        class: 'annotation-activity-item-link',
-        href,
-        'aria-label': L('ann.activity.openAria', { address: label, version: item.versionSeq ?? '—' }),
-      }, linkText)
-    : linkText;
-  if (href) bind(link, 'aria-label', () => L('ann.activity.openAria', { address: label, version: item.versionSeq ?? '—' }));
-  return h('li', { class: 'annotation-activity-item', 'data-ann-id': item.id || '', 'data-address': item.address || '', 'data-doc-id': item.docId || '' },
-    link,
-    item.versionSeq !== null && item.versionSeq !== undefined
-      ? h('span', { class: 'muted small num annotation-activity-item-version' }, ` v${item.versionSeq}`)
-      : null,
-    item.unreadCount > 0 ? locChip('ann.activity.unreadCount', { count: item.unreadCount }, 'warn') : null,
-    item.title && item.title !== label ? h('span', { class: 'annotation-activity-item-title' }, item.title) : null,
-    item.preview ? h('p', { class: 'muted small annotation-activity-item-preview' }, item.preview) : null,
+  const row = h(href ? 'a' : 'div', {
+    class: 'annotation-activity-item-link act-row-link',
+    href: href || null,
+    'aria-label': href ? L('ann.activity.openAria', { address: label, version: item.versionSeq ?? '—' }) : null,
+  },
+    h('span', { class: 'act-addr-col' },
+      h('span', { class: 'num act-addr annotation-activity-item-address' }, label),
+      item.versionSeq !== null && item.versionSeq !== undefined ? h('span', { class: 'num act-ver annotation-activity-item-version' }, `v${item.versionSeq}`) : null,
+    ),
+    h('span', { class: 'act-content' },
+      item.title && item.title !== label ? h('span', { class: 'act-title annotation-activity-item-title' }, mathNodes(item.title)) : null,
+      item.preview ? h('span', { class: 'act-preview annotation-activity-item-preview' }, mathNodes(item.preview)) : null,
+    ),
+    h('span', { class: 'act-trail' },
+      item.unreadCount > 0 ? locChip('ann.activity.unreadCount', { count: item.unreadCount }, 'warn') : null,
+      href ? h('span', { class: 'act-arrow', 'aria-hidden': 'true' }, '→') : null,
+    ),
   );
+  if (href) bind(row, 'aria-label', () => L('ann.activity.openAria', { address: label, version: item.versionSeq ?? '—' }));
+  return h('li', { class: 'annotation-activity-item act-item', 'data-ann-id': item.id || '', 'data-address': item.address || '', 'data-doc-id': item.docId || '' }, row);
 }
 
-// The reusable annunciator + filtered list. Returns null when `activity`
+// In the mixed language a caption reads "English · 中文": two lines, so a narrow cell
+// never breaks a word in the middle. Other languages have one line only.
+function splitCaption(text) {
+  const i = getLang() === 'mixed' ? String(text).indexOf(' · ') : -1;
+  return i > 0 ? [text.slice(0, i), text.slice(i + 3)] : [text, ''];
+}
+function tabLabel(key) {
+  const main = h('span', { class: 'act-tab-main' }, splitCaption(t(key))[0]);
+  const sub = h('span', { class: 'act-tab-sub' }, splitCaption(t(key))[1]);
+  bind(main, 'text', () => splitCaption(t(key))[0]);
+  bind(sub, 'text', () => splitCaption(t(key))[1]);
+  return h('span', { class: 'act-tab-label' }, main, sub);
+}
+
+// The reusable tab bar + filtered list. Returns null when `activity`
 // is absent (an older payload) or, with `hideWhenEmpty`, when the scoped
-// buckets are all empty. Clicking a light filters the list; every row is
-// an explicit link to its own document version and ANN thread. Buckets
-// overlap by design and are never summed into a total.
+// buckets are all empty. Clicking a tab filters the list; every row is
+// a link to its own document version and ANN thread. Buckets overlap by
+// design and are never summed into a total. With all four empty, the tabs
+// are dark and a quiet bar says so (nothing is selected).
 export function annotationActivityPanel({ project, activity, docId = null, hideWhenEmpty = false } = {}) {
   const buckets = normalizeAnnotationActivity(activity, { docId });
   if (!buckets) return null;
   const total = ACTIVITY_BUCKETS.reduce((n, k) => n + buckets[k].length, 0);
   if (hideWhenEmpty && total === 0) return null;
 
-  let active = ACTIVITY_BUCKETS.find((k) => buckets[k].length) || 'unread';
+  let active = total ? ACTIVITY_BUCKETS.find((k) => buckets[k].length) : null;
   const list = h('div', { class: 'annotation-activity-list' });
   const renderList = () => {
     clear(list);
-    const rows = buckets[active] || [];
-    if (!rows.length) {
-      const empty = h('p', { class: 'muted small annotation-activity-empty' }, L('ann.activity.filterEmpty'));
-      bind(empty, 'text', () => L('ann.activity.filterEmpty'));
-      list.append(empty);
+    if (!total) {
+      const text = h('span', null, L('ann.activity.quiet'));
+      bind(text, 'text', () => L('ann.activity.quiet'));
+      list.append(h('div', { class: 'act-quiet-bar' }, led('ok'), text));
       return;
     }
-    list.append(h('ul', { class: 'annotation-activity-items' }, rows.map((item) => activityRow(project, item))));
+    const rows = buckets[active] || [];
+    if (!rows.length) {
+      list.append(emptyBox(locSpan('ann.activity.filterEmpty')));
+      return;
+    }
+    list.append(h('div', { class: 'act-list-wrap', 'data-tone': ACTIVITY_TONES[active] },
+      h('ul', { class: 'annotation-activity-items act-items' }, rows.map((item) => activityRow(project, item)))));
   };
-  const lights = annunciator(
-    ACTIVITY_BUCKETS.map((key) => ({
-      key,
-      label: locSpan(BUCKET_LABEL_KEYS[key]),
-      count: buckets[key].length,
-      tone: buckets[key].length ? ACTIVITY_TONES[key] : 'off',
-      onSelect: () => setActive(key),
-    })),
-    { className: 'annotation-activity-lights' },
-  );
-  function syncLights() {
-    for (const cell of byClassAll(lights, 'ann-cell')) {
-      if (cell.tagName !== 'BUTTON') continue;
-      const on = cell.getAttribute?.('data-key') === active;
-      cell.setAttribute?.('aria-pressed', String(on));
-      const cls = String(cell.getAttribute?.('class') || '').split(/\s+/).filter(Boolean);
-      const next = on ? [...new Set([...cls, 'is-active'])] : cls.filter((c) => c !== 'is-active');
-      cell.setAttribute?.('class', next.join(' '));
+  const tabs = h('div', { class: 'act-tabs annotation-activity-lights', role: 'group' }, ACTIVITY_BUCKETS.map((key) => {
+    const count = buckets[key].length;
+    const tone = count ? ACTIVITY_TONES[key] : 'off';
+    return h('button', {
+      class: 'act-tab', type: 'button', 'data-key': key, 'data-tone': tone, 'aria-pressed': 'false',
+      disabled: total ? null : true, onclick: () => setActive(key),
+    },
+      h('span', { class: 'act-tab-top' }, led(tone), h('span', { class: 'act-tab-count num' }, String(count))),
+      tabLabel(BUCKET_LABEL_KEYS[key]),
+    );
+  }));
+  function syncTabs() {
+    for (const tab of byClassAll(tabs, 'act-tab')) {
+      const on = tab.getAttribute?.('data-key') === active;
+      tab.setAttribute?.('aria-pressed', String(on));
+      const cls = String(tab.getAttribute?.('class') || '').split(/\s+/).filter(Boolean);
+      tab.setAttribute?.('class', (on ? [...new Set([...cls, 'is-active'])] : cls.filter((c) => c !== 'is-active')).join(' '));
     }
   }
   function setActive(key) {
     active = key;
-    syncLights();
+    syncTabs();
     renderList();
     try { node?.setAttribute?.('data-activity-panel', active); } catch { /* before first render */ }
   }
-  const node = panel(locSpan('ann.activity.aria'), [lights, list], {className: 'annotation-activity-panel'});
-  node.setAttribute('data-activity-panel', active);
-  syncLights();
+  const node = panel(locSpan('ann.activity.aria'), [tabs, list], {className: 'annotation-activity-panel'});
+  node.setAttribute('data-activity-panel', active || '');
+  syncTabs();
   renderList();
   return node;
 }

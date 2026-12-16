@@ -2,8 +2,8 @@
 """Export the built-in TRPO-to-PPO sample as a static, read-only web demo.
 
 Materializes the sample in temporary expnote homes, builds the real
-combined FastAPI app (Runs UI at ``/`` plus Research UI under
-``/research/``), crawls every read-only GET endpoint the UIs use, and
+combined FastAPI app (one SPA shell serving both the Runs and the Research
+views), crawls every read-only GET endpoint the UIs use, and
 writes ``snapshot.json`` plus the static assets next to it. Callable from
 Sphinx (see ``docs/conf.py``) and as a CLI. Requests go straight through
 the ASGI interface; no HTTP client dependency is needed.
@@ -125,6 +125,8 @@ def _seeds() -> list[str]:
     urls = [
         "/api/research/projects",
         "/api/research/layout",
+        "/api/research/theme",
+        "/api/app/bootstrap",
         f"{b}/home",
         f"{b}/plans",
         f"{b}/plans?include_archived=true",
@@ -471,27 +473,53 @@ def _expand_payload(
                     enqueue(f"{BASE}/revision-file/{quote(sha, safe='')}")
 
 
-def _rewrite_research_tree(source: Path, dest: Path) -> None:
+_ABS_RESEARCH = re.compile(r"(?<![\w/])/research/")
+_TOKEN_META = re.compile(r'(<meta name="expnote-token" content=")[^"]*(")')
+
+
+def _relative_prefix(depth: int) -> str:
+    return "./" if depth == 0 else "../" * depth
+
+
+def _rewrite_research_tree(source: Path, dest: Path, shell: str | None = None) -> None:
+    """Copy the research static tree with ``/research/`` made relative.
+
+    A module in a sub-directory (``runs/*.js``) reaches the tree root with the
+    matching number of ``../``. ``shell`` is the page the live server renders for
+    ``/research/``; it becomes ``index.html`` with the write token blanked.
+    """
     shutil.copytree(
         source,
         dest,
         ignore=shutil.ignore_patterns("research.html"),
     )
-    rel_re = re.compile(r"(?<![\w/])/research/")
     for path in sorted(dest.rglob("*")):
         if not path.is_file() or path.suffix not in {".js", ".css", ".html"}:
             continue
         text = path.read_text(encoding="utf-8")
-        rewritten = rel_re.sub("./", text)
-        if path.name in {"image-viewer.js", "ui.js"}:
+        prefix = _relative_prefix(len(path.relative_to(dest).parts) - 1)
+        rewritten = _ABS_RESEARCH.sub(prefix, text)
+        if path.name == "charts.js":
+            # Plotly is a build-time asset next to the research tree; its zh-CN locale
+            # ships inside the tree. Both load lazily by local path.
             rewritten = rewritten.replace(
-                'startsWith("/api/research/")', 'startsWith("./media/")'
+                '"/assets/plotly.min.js"', '"../assets/plotly.min.js"'
+            ).replace(
+                '"/assets/plotly-locale-zh-cn.js"', '"./plotly-locale-zh-cn.js"'
             )
         if rewritten != text:
             path.write_text(rewritten, encoding="utf-8")
-    index = rel_re.sub("./", (source / "research.html").read_text(encoding="utf-8"))
+    index = shell if shell is not None else (source / "research.html").read_text(
+        encoding="utf-8"
+    )
+    index = _TOKEN_META.sub(r"\1\2", index)
+    index = _ABS_RESEARCH.sub("./", index)
+    # The switch links stay inside the one static shell.
     index = index.replace(
-        'id="runsLink" href="/" hidden', 'id="runsLink" href="../runs/index.html"'
+        'id="runsLink" href="/"', 'id="runsLink" href="./index.html#/mocs"'
+    )
+    index = index.replace(
+        'id="researchLink" href="./"', 'id="researchLink" href="./index.html"'
     )
     shim = '<script src="../demo-shim.js"></script>'
     module = '<script type="module" src="./research.js"></script>'
@@ -502,30 +530,18 @@ def _rewrite_research_tree(source: Path, dest: Path) -> None:
     (dest / "index.html").write_text(index, encoding="utf-8")
 
 
-_RUNS_SHARED_ASSETS = (
-    "i18n.js",
-    "i18n-common-en.js",
-    "i18n-common-zh.js",
-    "i18n-common-mixed.js",
-    "i18n-runs-en.js",
-    "i18n-runs-zh.js",
-    "i18n-runs-mixed.js",
-    "plotly-locale-zh-cn.js",
-)
-
-
-def _rewrite_runs_page(html: str) -> str:
-    html = html.replace("/assets/plotly.min.js", "../assets/plotly.min.js")
-    for name in _RUNS_SHARED_ASSETS:
-        html = html.replace(f"/assets/{name}", f"../research/{name}")
-    html = html.replace('href="/research/"', 'href="../research/index.html"')
-    # Offline demo: drop any remaining external (blocking) script tags; the
-    # Runs page loads Plotly and its zh-CN locale lazily by local path.
-    html = re.sub(r'<script src="https?://[^"]*"></script>\s*', "", html)
-    shim = '<script src="../demo-shim.js"></script>'
-    if shim not in html:
-        html = html.replace("<head>", f"<head>\n  {shim}", 1)
-    return html
+# Old links to `runs/index.html` keep working: the page forwards (query and hash
+# kept) to the single shell, whose Runs views live under `#/mocs`, `#/run/<id>`...
+_RUNS_STUB = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>expnote runs</title>
+  <script src="../demo-shim.js"></script>
+</head>
+<body></body>
+</html>
+"""
 
 
 async def _crawl(app, out_dir: Path, repo_root: Path, roots: list[str]) -> dict:
@@ -570,15 +586,16 @@ async def _crawl(app, out_dir: Path, repo_root: Path, roots: list[str]) -> dict:
         _expand(found, queued, enqueue)
         _expand_payload(found, key, payload, queued, enqueue)
 
-    # Real static files, the Runs page and Plotly (build-time only).
-    _rewrite_research_tree(repo_root / "expnote/research/static", out_dir / "research")
-    status, _headers, body = await _call(app, "/")
-    if status == 200:
-        runs_dir = out_dir / "runs"
-        runs_dir.mkdir(parents=True, exist_ok=True)
-        (runs_dir / "index.html").write_text(
-            _rewrite_runs_page(body.decode("utf-8")), encoding="utf-8"
-        )
+    # Real static files and the one shell; Plotly comes from the build-time server.
+    status, _headers, shell = await _call(app, "/research/")
+    _rewrite_research_tree(
+        repo_root / "expnote/research/static",
+        out_dir / "research",
+        shell.decode("utf-8") if status == 200 else None,
+    )
+    runs_dir = out_dir / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    (runs_dir / "index.html").write_text(_RUNS_STUB, encoding="utf-8")
     status, _headers, body = await _call(app, "/assets/plotly.min.js")
     if status == 200 and body:
         assets_dir = out_dir / "assets"

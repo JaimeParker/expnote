@@ -22,7 +22,7 @@ import {
   todoRow,
 } from "/research/detail.js";
 import { openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
-import { AnnotatableDocPage } from "/research/doc-page.js";
+import { AnnotatableDocPage, DocumentReaderPage, topicDocHref } from "/research/doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
 import { LISTS } from "/research/lists.js";
@@ -758,14 +758,7 @@ class OverviewDocPage extends AnnotatableDocPage {
       },
     };
   }
-  annotatorHrefFor(ref, env) {
-    if (ref?.kind !== "doc") return null;
-    const docs = env?.topic_docs || this.annotationOf(env).topic_docs || [];
-    const doc = docs.find((x) => x.doc_id === ref.docId);
-    if (!doc || !["plan", "evidence", "result", "analysis"].includes(doc.doc_kind || doc.docKind)) return null;
-    const href = documentHref(this.ctx.project, doc);
-    return ref.section ? `${href}${href.includes("?") ? "&" : "?"}section=${enc(ref.section)}` : href;
-  }
+  annotatorHrefFor(ref, env) { return topicDocHref(this, ref, env); }
   // Fetch the leaf route once (annotations=1); a seed env from the notePage
   // type probe is consumed by the first non-bypass load only, so reloads
   // after writes always refetch.
@@ -972,6 +965,43 @@ function resReviewRecord(fm) {
 
 // ---- annotatable notes (result / analysis) --------------------------------------------------
 
+// The note header and aside are shared by the annotatable leaf (NoteDocPage) and the plain
+// reader (PlainNotePage), so a note looks the same whichever class mounts it.
+function noteHeader(page, env, { review = false } = {}) {
+  const n = env.note;
+  const here = page.hereHref(env);
+  return [
+    pageHead({
+      crumbs: crumbsTo(page.ctx),
+      title: n.title || n.stem,
+      chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
+      meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
+    }),
+    env.revisionHtml ? h("div", { class: "meta-line" },
+      review ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),
+      link(review ? here : here + "?review=1", review ? tt("core.pages.currentSource") : tt("core.pages.reviewVersion")),
+      env.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
+    ) : null,
+    env.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
+    env.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(env.entityHref, tt("core.pages.openStructuredView")))) : null,
+  ];
+}
+
+function noteAside(page, env) {
+  const P = page.ctx.project;
+  const n = env.note;
+  const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
+  return h("aside", { class: "note-aside overview-doc-aside" },
+    reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
+    env.history?.length ? section(tt("core.pages.previousRevisions"), env.history.map((revision) =>
+      h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
+    n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
+      link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
+    section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
+    section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
+  );
+}
+
 class NoteDocPage extends OverviewDocPage {
   htmlOf(env) { return env?.html || ""; }
   titleOf(env) { return env?.note?.title || env?.note?.stem || this.ctx.arg; }
@@ -981,38 +1011,10 @@ class NoteDocPage extends OverviewDocPage {
   async fetch(cacheMode) {
     return this.fetchVia(`${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`, cacheMode);
   }
-  header(env) {
-    const n = env.note;
-    const here = this.hereHref(env);
-    return [
-      pageHead({
-        crumbs: crumbsTo(this.ctx),
-        title: n.title || n.stem,
-        chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
-        meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
-      }),
-      env.revisionHtml ? h("div", { class: "meta-line" },
-        tt("core.pages.obsidianSource"),
-        link(here + "?review=1", tt("core.pages.reviewVersion")),
-        env.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
-      ) : null,
-      env.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
-      env.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(env.entityHref, tt("core.pages.openStructuredView")))) : null,
-    ];
-  }
+  header(env) { return noteHeader(this, env); }
   extraPanels(env, { reader }) {
-    const P = this.ctx.project;
     const n = env.note;
-    const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
-    const aside = h("aside", { class: "note-aside overview-doc-aside" },
-      reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
-      env.history?.length ? section(tt("core.pages.previousRevisions"), env.history.map((revision) =>
-        h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
-      n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
-        link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
-      section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
-      section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
-    );
+    const aside = noteAside(this, env);
     if (this.kindOf() === "result") {
       let shortcut = null;
       if (this._reviewPanel) shortcut = { target: this._reviewPanel, label: tt("core.pages.goToReview") };
@@ -1038,63 +1040,46 @@ export class AnalysisDocPage extends NoteDocPage {
 
 const isAnnotatableNote = (data) => ["result", "research-analysis", "research-guide"].includes(data?.note?.type);
 
-// The legacy note rendering (plain notes, and a result's ?review=1 view):
-// one prose mount of the fetched html, the review panel/record and the
-// aside sections. Annotatable notes go through NoteDocPage instead.
-function legacyNoteView(ctx, data) {
-  const P = ctx.project;
-  const n = data.note;
-  const showingReview = ctx.params?.has?.("review") && Boolean(data.revisionHtml);
-  const proseBox = prose(showingReview ? data.revisionHtml : data.html);
-  const items = outlineOf(proseBox, P, n.stem);
-  const here = route.note(P, n.stem);
-  const reviewPanel = !data.revisionHtml || showingReview ? resReviewPanel(ctx, n) : null;
-  const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
-  const note = h(
-    "div",
-    { class: "note-grid" },
-    h("article", { class: "note-main" }, reviewPanel, proseBox),
-    h(
-      "aside",
-      { class: "note-aside" },
-      reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
-      data.history?.length ? section(tt("core.pages.previousRevisions"), data.history.map((revision) =>
-        h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
-      n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
-        link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
-      items.length ? section(tt("core.pages.contents"), outlineLinks(items, here), { count: items.length, open: items.length < 16, foldKey: "note.outline" }) : null,
-      section(tt("core.pages.linkedFrom"), data.backlinks.length ? h("ul", { class: "related" }, data.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: data.backlinks.length, open: false }),
-      section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
-    ),
-  );
-  const reviewHref = here + "?review=1";
-  let shortcut = null;
-  if (reviewPanel) shortcut = { target: reviewPanel, label: tt("core.pages.goToReview") };
-  else if (!showingReview && data.revisionHtml && n.status === "first-read") {
-    shortcut = { href: reviewHref, label: tt("core.pages.reviewVersion") };
+// A plain note (no annotation block), and a result's read-only ?review=1 view of the
+// submitted revision: the shared reader, with the note header and aside.
+export class PlainNotePage extends DocumentReaderPage {
+  constructor(ctx, opts = {}) {
+    super(ctx, opts);
+    this.review = Boolean(ctx.params?.has?.("review"));
+    this._reviewPanel = null;
   }
-  const node = h(
-    "div",
-    { class: "page note-page" },
-    pageHead({
-      crumbs: crumbsTo(ctx),
-      title: n.title || n.stem,
-      chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
-      meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
-    }),
-    data.revisionHtml ? h("div", { class: "meta-line" },
-      showingReview ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),
-      link(showingReview ? here : reviewHref, showingReview ? tt("core.pages.currentSource") : tt("core.pages.reviewVersion")),
-      data.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
-    ) : null,
-    data.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
-    data.entityHref ? h("div", { class: "notice info" }, icon("branch"), h("div", null, tt("core.pages.ownPageNote"), link(data.entityHref, tt("core.pages.openStructuredView")))) : null,
-    ["result", "evidence"].includes(n.type) ? reviewReader(note, shortcut) : note,
-  );
-  return { node, title: n.title || n.stem };
+  async fetch(cacheMode) {
+    if (this.opts.seedEnv && !this._seedUsed && cacheMode !== "bypass") {
+      this._seedUsed = true;
+      return this.opts.seedEnv;
+    }
+    const res = await this.ctx.api(`${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`, {}, { cacheMode });
+    return res?.data ?? res;
+  }
+  showingReview(env) { return this.review && Boolean(env?.revisionHtml); }
+  htmlOf(env) { return (this.showingReview(env) ? env.revisionHtml : env?.html) || ""; }
+  titleOf(env) { return env?.note?.title || env?.note?.stem || this.ctx.arg; }
+  pageClass() { return "note-page"; }
+  hereHref(env) { return route.note(this.ctx.project, env?.note?.stem || this.ctx.arg); }
+  header(env) { return noteHeader(this, env, { review: this.showingReview(env) }); }
+  placeCards(env) {
+    const show = !env.revisionHtml || this.showingReview(env);
+    this._reviewPanel = show ? resReviewPanel(this.ctx, env.note) : null;
+    return this._reviewPanel;
+  }
+  extraPanels(env, { reader }) {
+    const n = env.note;
+    if (["result", "evidence"].includes(n.type)) {
+      let shortcut = null;
+      if (this._reviewPanel) shortcut = { target: this._reviewPanel, label: tt("core.pages.goToReview") };
+      else if (!this.showingReview(env) && env.revisionHtml && n.status === "first-read") {
+        shortcut = { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
+      }
+      wrapInReviewReader(reader, shortcut);
+    }
+    return noteAside(this, env);
+  }
 }
-
-
 
 async function notePage(ctx) {
   const P = ctx.project;
@@ -1105,9 +1090,10 @@ async function notePage(ctx) {
     // source view take over.
     const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`);
     const data = body.data;
-    if (data.revisionHtml || !isAnnotatableNote(data)) return legacyNoteView(ctx, data);
-    const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
-    const page = new PageClass(ctx, { onToast });
+    const plain = data.revisionHtml || !isAnnotatableNote(data);
+    const Leaf = plain ? PlainNotePage : data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
+    // The plain reader reuses this payload; an annotatable leaf fetches its own (annotations=1).
+    const page = new Leaf(ctx, plain ? { onToast, seedEnv: data } : { onToast });
     const { node, title } = await page.start();
     return { node, title, page, dispose: () => page.destroy() };
   }
@@ -1122,7 +1108,9 @@ async function notePage(ctx) {
     const { node, title } = await page.start();
     return { node, title, page, dispose: () => page.destroy() };
   }
-  return legacyNoteView(ctx, data);
+  const page = new PlainNotePage(ctx, { onToast, seedEnv: data });
+  const { node, title } = await page.start();
+  return { node, title, page, dispose: () => page.destroy() };
 }
 
 async function revisionPage(ctx) {

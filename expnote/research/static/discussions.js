@@ -1,11 +1,11 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {fetchJson} from '/research/request.js';
-import {AnnotatableDocPage, captureScrollAnchor, restoreScrollAnchor} from '/research/doc-page.js';
+import {AnnotatableDocPage, captureScrollAnchor, restoreScrollAnchor, topicDocHref} from '/research/doc-page.js';
 import {supplementsOf, supplementFold, supplementList, supplementContentsSection, supplementSourceBanner, supplementAliasChip, resolveSupplementSource, visibleTopicDocs, rememberReturnPosition, takeReturnPosition, supplementSessionStorage} from '/research/doc-supplements.js';
 import {mathNodes,renderMath} from '/research/math.js';
 import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
@@ -596,15 +596,77 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       }
     }
   }
-  annotatorHrefFor(ref, env) {
-    if (ref?.kind !== 'doc') return null;
-    const docs = env?.topic_docs || this.annotationOf(env).topic_docs || [];
-    const doc = docs.find(x => x.doc_id === ref.docId);
-    if (!doc) return null;
-    if (!['plan', 'evidence', 'result', 'analysis'].includes(doc.doc_kind || doc.docKind)) return null;
-    const href = documentHref(this.ctx.project, doc);
-    return ref.section ? appendQuery(href, {section: ref.section}) : href;
-  }
+  annotatorHrefFor(ref, env) { return topicDocHref(this, ref, env); }
+}
+
+// ---- "Raised here": the records this topic's discussion produced, as a ledger. One group
+// per kind, each row a status light, the id (a link), what it says and its status chip. A row
+// that waits for the user (a proposed Ruling text, an open decision) or a realized risk carries
+// an edge (`data-attention`). An older server sends no `raised`: then there is no panel.
+const RAISED_KINDS=[['rulings','disc.raised.rulingsTitle'],['decisions','disc.raised.decisionsTitle'],['questions','disc.raised.questionsTitle'],['risks','disc.raised.risksTitle'],['findings','disc.raised.findingsTitle']];
+const RAISED_ACTIONS={create:'disc.raised.actionCreate',amend:'disc.raised.actionAmend',retire:'disc.raised.actionRetire'};
+const RAISED_TONES={
+  rulings:{proposed:'warn',approved:'ok',rejected:'bad'},
+  decisions:{open:'warn',review:'warn',decided:'ok',confirmed:'ok',rejected:'bad'},
+  questions:{open:'info',answered:'ok',settled:'ok',resolved:'ok'},
+  risks:{realized:'bad',open:'info',active:'info'},
+};
+const raisedTone=(kind,status)=>(RAISED_TONES[kind]||{})[status]||'off';
+function raisedRow(kind,{id,idHref,idTitle,sub,status,chipTone,title,tag,excerpt,outcome,notes=[]}){
+  const tone=kind==='findings'?'ok':raisedTone(kind,status);
+  const attention=kind==='rulings'&&status==='proposed'||kind==='decisions'&&tone==='warn'?'true':kind==='risks'&&status==='realized'?'bad':null;
+  const idLink=h('a',{class:'num raised-id',href:idHref},id);
+  if(idTitle)bind(idLink,'title',()=>L(idTitle));
+  return h('li',{class:'raised-row','data-raised':id,'data-attention':attention},
+    led(tone),
+    h('div',{class:'raised-id-col'},idLink,sub?h('span',{class:'raised-subid'},sub):null),
+    h('div',{class:'raised-body'},
+      h('div',{class:'raised-title-line'},tag||null,h('span',{class:'raised-title'},mathNodes(title||''))),
+      excerpt?h('div',{class:'raised-excerpt'},mathNodes(excerpt)):null,
+      outcome||null,
+      notes.filter(Boolean),
+    ),
+    h('div',{class:'raised-status-col'},chip(status,chipTone||(tone==='off'?'muted':tone))),
+  );
+}
+export function raisedPanel(raised,project){
+  if(!raised)return null;
+  const recordHref=id=>route.methodologyRecord(project,id);
+  const groups={
+    rulings:(raised.rulingTexts||[]).map(rt=>raisedRow('rulings',{
+      id:rt.ruling,idHref:`${route.methodology(project)}?anchor=${enc(rt.ruling)}`,idTitle:'disc.raised.rulingLinkTitle',sub:rt.label||'',status:rt.status,
+      title:rt.title,tag:RAISED_ACTIONS[rt.action]?h('span',{class:'raised-action-tag'},locSpan(RAISED_ACTIONS[rt.action])):rt.action?h('span',{class:'raised-action-tag'},rt.action):null,
+      excerpt:rt.body,notes:[rt.mergedInto?bindText(h('div',{class:'raised-meta-note'}),'disc.raised.mergedInto',{id:rt.mergedInto}):null],
+    })),
+    decisions:(raised.decisions||[]).map(x=>raisedRow('decisions',{
+      id:x.id,idHref:recordHref(x.id),status:x.status,title:x.title,
+      outcome:x.chosen?h('div',{class:'raised-outcome'},h('span',{class:'raised-outcome-arrow','aria-hidden':'true'},'→'),mathNodes(x.chosen.label)):null,
+    })),
+    questions:(raised.questions||[]).map(x=>raisedRow('questions',{id:x.id,idHref:recordHref(x.id),status:x.status,title:x.text})),
+    risks:(raised.risks||[]).map(x=>raisedRow('risks',{
+      id:x.id,idHref:recordHref(x.id),status:x.status,title:x.statement,
+      notes:[x.fallback?h('div',{class:'raised-meta-note'},locSpan('disc.raised.fallback'),mathNodes(x.fallback)):null],
+    })),
+    findings:(raised.findings||[]).map(x=>raisedRow('findings',{
+      id:x.id,idHref:recordHref(x.id),status:x.grade,chipTone:'muted',title:x.statement,
+      notes:[x.noConsequence?bindText(h('div',{class:'raised-meta-note'}),'disc.raised.noConsequence',{text:x.noConsequence}):null],
+    })),
+  };
+  const present=RAISED_KINDS.filter(([kind])=>groups[kind].length);
+  const total=present.reduce((n,[kind])=>n+groups[kind].length,0);
+  const swatch=kind=>h('i',{class:'raised-swatch','aria-hidden':'true'});
+  return panel(locSpan('disc.raised.title'),
+    total
+      ? h('div',{class:'discuss-raised'},
+          h('div',{class:'raised-summary-strip'},present.map(([kind,title])=>h('span',{class:'raised-summary-item','data-kind':kind},swatch(kind),locSpan(title),h('b',{class:'num'},String(groups[kind].length))))),
+          present.map(([kind,title])=>h('details',{class:'raised-group','data-kind':kind,open:true},
+            h('summary',{class:'raised-group-head'},h('span',{class:'raised-group-chev','aria-hidden':'true'},'▸'),swatch(kind),h('h3',{class:'raised-group-title'},locSpan(title)),h('span',{class:'raised-group-count num'},String(groups[kind].length))),
+            h('ul',{class:'raised-list'},groups[kind]),
+          )),
+        )
+      : emptyBox(locSpan('disc.raised.empty')),
+    {count:total,className:'discuss-raised-panel'},
+  );
 }
 
 export async function discussionsPage(ctx) {
@@ -802,32 +864,12 @@ export async function discussionsPage(ctx) {
       // ---- The records raised in this topic (6.3). An older server sends no `raised`.
       const raised = d.raised;
       const rid = id => h('a', {class:'num', href:route.methodologyRecord(ctx.project, id)}, id);
-      const raisedPanel = raised
-        ? (() => {
-            const parts = [
-              ['disc.raised.rulingsTitle', raised.rulingTexts || [], rt => [bind(h('a', {class:'num', href:`${route.methodology(ctx.project)}?anchor=${enc(rt.ruling)}`}, rt.ruling),'title',()=>L('disc.raised.rulingLinkTitle')), ' ', h('span', {class:'num muted'}, rt.label || ''), ' ', mathNodes(rt.title || ''), ' — ', {create:locSpan('disc.raised.actionCreate'), amend:locSpan('disc.raised.actionAmend'), retire:locSpan('disc.raised.actionRetire')}[rt.action] || rt.action, '：', mathNodes(rt.body || ''), ' ', chip(rt.status, rt.status === 'proposed' ? 'warn' : rt.status === 'approved' ? 'ok' : 'muted'), rt.mergedInto ? bindText(h('span', {class:'muted small'}),'disc.raised.mergedInto',{id:rt.mergedInto}) : null]],
-              ['disc.raised.decisionsTitle', raised.decisions || [], x => [rid(x.id), ' ', mathNodes(x.title || ''), ' ', chip(x.status, x.status === 'open' || x.status === 'review' ? 'warn' : 'muted'), x.chosen ? [' → ', mathNodes(x.chosen.label)] : null]],
-              ['disc.raised.questionsTitle', raised.questions || [], x => [rid(x.id), ' ', mathNodes(x.text || ''), ' ', chip(x.status)]],
-              ['disc.raised.risksTitle', raised.risks || [], x => [rid(x.id), ' ', mathNodes(x.statement || ''), ' ', chip(x.status), x.fallback ? h('span', {class:'muted small'}, locSpan('disc.raised.fallback'), mathNodes(x.fallback)) : null]],
-              ['disc.raised.findingsTitle', raised.findings || [], x => [rid(x.id), ' ', chip(x.grade), ' ', mathNodes(x.statement || ''), x.noConsequence ? bindText(h('span', {class:'muted small'}),'disc.raised.noConsequence',{text:x.noConsequence}) : null]],
-            ];
-            const total = parts.reduce((n, [, items]) => n + items.length, 0);
-            return panel(locSpan('disc.raised.title'),
-              total
-                ? h('div', {class:'discuss-raised'}, parts.filter(([, items]) => items.length).map(([title, items, line]) => h('section', {class:'discuss-raised-part'},
-                    h('h3', null, locSpan(title), ` (${items.length})`),
-                    h('ul', null, items.map(x => h('li', {'data-raised':x.id || x.ruling || ''}, line(x)))),
-                  )))
-                : emptyState(locSpan('disc.raised.empty')),
-              {count:total, className:'discuss-raised-panel'},
-            );
-          })()
-        : null;
+      const raisedSection = raisedPanel(raised, ctx.project);
 
       // Batches published with the options dialog (or waiting for an instruction);
       // batches published before the dialog are history.
       const liveBatches = (d.batches || []).filter(b => b.state !== 'history');
-      const batchPanel = liveBatches.length ? panel(locSpan('disc.batches.title'), batchList(liveBatches, ctx.project), {count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, className:'discuss-batches-panel'}) : null;
+      const batchPanel = liveBatches.length ? panel(locSpan('disc.batches.title'), batchList(liveBatches, ctx.project), {count:liveBatches.length, tone:liveBatches.some(b => b.state === 'uninstructed') ? 'warn' : 'muted', className:'discuss-batches-panel'}) : null;
 
       // An older server sends no `glossary`: then there is no panel.
       const glossary = Array.isArray(d.glossary) ? glossaryPanel(d.glossary, {act}) : null;
@@ -988,9 +1030,9 @@ export async function discussionsPage(ctx) {
         {key:'brief', el:asSection(brief, 'brief'), count:(d.briefs || []).length || null, label:locSpan('disc.index.brief')},
         {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:locSpan('disc.rounds.title')},
         {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:locSpan('disc.docs.title')},
-        {key:'raised', el:asSection(raisedPanel, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:locSpan('disc.raised.title')},
+        {key:'raised', el:asSection(raisedSection, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:locSpan('disc.raised.title')},
         {key:'activity', el:asSection(activity, 'activity'), label:locSpan('ann.activity.aria')},
-        {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.filter(b => b.state === 'open' || b.state === 'uninstructed').length, label:locSpan('disc.batches.title')},
+        {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.length, label:locSpan('disc.batches.title')},
         {key:'undecided', el:asSection(undecidedPanel, 'undecided'), count:needsDecisions.length, label:locSpan('disc.undecided.title')},
         {key:'glossary', el:asSection(glossary, 'glossary'), count:Array.isArray(d.glossary) ? d.glossary.filter(x => x.status === 'proposed').length : null, label:locSpan('disc.glossary.title')},
         {key:'find', el:asSection(findPanel, 'find'), count:null, label:locSpan('disc.find.title')},

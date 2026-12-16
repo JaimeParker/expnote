@@ -9,6 +9,7 @@
 // shown), so ?ann= resolution keeps working on the child's own page.
 import {h, chip, documentHref} from '/research/ui.js';
 import {t, bind} from '/research/i18n-research.js';
+import {mathNodes} from '/research/math.js';
 
 function bindText(el, key, params) {
   bind(el, 'text', () => t(key, typeof params === 'function' ? params() : params));
@@ -167,7 +168,7 @@ export function supplementList(project, parentDoc, entries, {onNavigate} = {}) {
     return h('li', {class: 'doc-supplement-item', 'data-slot': e.slot || null, 'data-address': alias || null, 'data-doc-id': e.docId || null},
       h('span', {class: 'num doc-supplement-alias'}, alias),
       ' ',
-      href ? h('a', {class: 'doc-supplement-link', href, title: alias || null, onclick: onNavigate ? (event) => onNavigate(e, event) : null}, label) : h('span', {class: 'doc-supplement-label'}, label),
+      href ? h('a', {class: 'doc-supplement-link', href, title: alias || null, onclick: onNavigate ? (event) => onNavigate(e, event) : null}, mathNodes(label)) : h('span', {class: 'doc-supplement-label'}, mathNodes(label)),
       e.versionSeq !== null && e.versionSeq !== undefined ? [' ', chip(`v${e.versionSeq}`, 'muted')] : null,
     );
   }));
@@ -208,7 +209,7 @@ export function supplementSourceBanner(project, source) {
     bindText(h('strong', null), 'disc.supplements.sourceTitle'),
     ' ',
     bindText(h('span', null), 'disc.supplements.ofParent', {slot: e.slot || alias, parent: e.docId}),
-    e.title ? [' ', h('span', {class: 'discuss-supplement-source-title'}, e.title)] : null,
+    e.title ? [' ', h('span', {class: 'discuss-supplement-source-title'}, mathNodes(e.title))] : null,
     alias ? [' ', h('span', {class: 'num discuss-supplement-alias'}, alias)] : null,
     e.versionSeq !== null && e.versionSeq !== undefined ? [' ', chip(`v${e.versionSeq}`, 'info')] : null,
     href ? bindText(h('a', {class: 'btn small discuss-supplement-back', href}), 'disc.supplements.backToSource') : null);

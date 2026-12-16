@@ -38,6 +38,8 @@ globalThis.ExpnoteI18n.register("runs", "en", {
   "runs.compare.showAll": "Show all metrics",
   "runs.compare.showCommon": "Show common metrics",
   "runs.compare.summary": "{runCount} runs, {metricCount} {modeLabel} metrics.",
+  "runs.conflict.copyDraft": "Copy draft",
+  "runs.conflict.openLatest": "Open latest in a new window",
   "runs.doc.body": "Body",
   "runs.doc.noBody": "No document body recorded.",
   "runs.doc.relatedRuns": "Related Runs",
@@ -155,4 +157,5 @@ globalThis.ExpnoteI18n.register("runs", "en", {
   "runs.wandb.hint": "Uses metadata.wandb_url and does not write to SQL.",
   "runs.wandb.noMetrics": "No numeric non-system W&B metrics were found.",
   "runs.wandb.status": "{path}: {count} metric groups from {samples} sampled history rows ({source}).",
+  "runs.workspace.readonly": "Read-only view of the linked workspace {name}.",
 });

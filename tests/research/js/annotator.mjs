@@ -1105,7 +1105,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
     assert.ok(pub < dr && dr < act && act < pul, `${label} priority order must be published < draft < active < pulse (got ${pub},${dr},${act},${pul})`);
   }
   const inkRule = css.match(/\.math\.annotation-formula-(?:active|draft|published|pulse)[^{]*\.katex[^{]*\{([^}]*)\}/g) || [];
-  assert.ok(inkRule.some(rule => /color:\s*#171717\s*!important/.test(rule)), 'highlighted formula glyphs forced to #171717 ink');
+  assert.ok(inkRule.some(rule => /color:\s*(?:#171717|var\(--ann-hl-ink\))\s*!important/.test(rule)), 'highlighted formula glyphs forced to the dark ink (#171717 by default)');
   assert.ok(!inkRule.some(rule => /font-(size|weight)|margin|padding|letter-spacing|line-height/.test(rule)), 'ink rule must not change layout');
   console.log('formula highlight CSS priority and forced ink passed');
 }

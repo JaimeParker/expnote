@@ -461,9 +461,9 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   });
   assert.ok(panel);
   dom.body.append(panel);
-  const cells = panel.byClass('ann-cell');
+  const cells = panel.byClass('act-tab');
   const toneOf = (key) => cells.find((c) => c.getAttribute('data-key') === key).getAttribute('data-tone');
-  const countOf = (key) => cells.find((c) => c.getAttribute('data-key') === key).byClass('ann-count')[0].textContent;
+  const countOf = (key) => cells.find((c) => c.getAttribute('data-key') === key).byClass('act-tab-count')[0].textContent;
   assert.equal(toneOf('unread'), 'warn');
   assert.equal(toneOf('awaiting'), 'off', 'zero is dark');
   assert.equal(toneOf('review'), 'warn');

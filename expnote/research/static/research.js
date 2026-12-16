@@ -6,6 +6,8 @@ import { baseOf, nav, parseHash, redirectHash } from "/research/nav.js";
 import { PAGES } from "/research/pages.js";
 import { RequestTimeout, fetchJsonCached, invalidateProject as invalidateNavProject, prefetchNavJson } from "/research/request.js";
 import { createRevisitRefresh, hasWorkInProgress } from "/research/revisit.js";
+import { RUNS_KINDS, readBootstrap, rootIsRuns } from "/research/bootstrap.js";
+import { installThemeRuntime, onThemeChange, setEscapeHandler } from "/research/theme-runtime.js";
 import { getScrollRestoration, initScrollRestoration, normalizeRouteKey } from "/research/scroll-restore.js";
 import { clear, errorBox, h, icon, route, setLaneOrder, skeleton } from "/research/ui.js";
 
@@ -106,6 +108,9 @@ async function prefetchPath(path, params = {}) {
 }
 
 export const state = { projects: [], features: {}, project: null };
+// What this server can show (Runs views, Research projects) and where the shell was opened.
+const boot = readBootstrap();
+const runsHome = rootIsRuns(boot);
 
 const main = document.getElementById("main");
 const topnav = document.getElementById("topnav");
@@ -138,14 +143,38 @@ function setTitle(kind, title) {
   applyTitle();
 }
 
-let runsLinkBase = null;
+// The Runs <-> Research switch: two same-origin pages of one shell (`/` and `/research/`).
+// The hrefs templated into the page are captured once (the static demo rewrites them) and
+// the language is re-applied from that base.
+const switchBases = new Map();
 function updateRunsLink() {
+  if (typeof document.getElementById !== "function") return;
+  for (const id of ["runsLink", "researchLink"]) {
+    const link = document.getElementById(id);
+    if (!link) continue;
+    if (!switchBases.has(id)) switchBases.set(id, link.getAttribute("href") || (id === "runsLink" ? "/" : "/research/"));
+    link.setAttribute("href", withLangHref(switchBases.get(id)));
+  }
+}
+
+// Show the switch only when both halves exist; mark the half the route is in.
+let switchVisible = false;
+function markAppSwitch(inRuns) {
+  if (typeof document.getElementById !== "function") return;
+  const runs = document.getElementById("runsLink");
+  const research = document.getElementById("researchLink");
+  if (!runs || !research || !switchVisible) return;
+  (inRuns ? runs : research).setAttribute("aria-current", "page");
+  (inRuns ? research : runs).removeAttribute("aria-current");
+}
+
+function showAppSwitch(visible) {
+  const box = typeof document.getElementById === "function" ? document.getElementById("appSwitch") : null;
   const runs = typeof document.getElementById === "function" ? document.getElementById("runsLink") : null;
-  if (!runs) return;
-  // Capture the templated href once (the static demo rewrites it to
-  // "../runs/index.html") and always derive the language URL from that base.
-  if (runsLinkBase === null) runsLinkBase = runs.getAttribute("href") || "/";
-  runs.setAttribute("href", withLangHref(runsLinkBase));
+  switchVisible = visible;
+  if (box) { if (visible) box.removeAttribute("hidden"); else box.setAttribute("hidden", ""); }
+  markAppSwitch(runsHome);
+  if (runs && visible && !box) runs.removeAttribute("hidden");
 }
 
 function wireLanguageSwitch() {
@@ -166,6 +195,8 @@ function wireLanguageSwitch() {
   if (searchInput) bind(searchInput, "placeholder", (api) => api.t("common.search.placeholder"));
   const runsLink = document.getElementById("runsLink");
   if (runsLink) bind(runsLink, "text", (api) => api.t("common.nav.runs"));
+  const researchLink = document.getElementById("researchLink");
+  if (researchLink) bind(researchLink, "text", (api) => api.t("common.nav.research"));
   updateRunsLink();
   onLangChange(() => {
     applyTitle();
@@ -189,8 +220,15 @@ function wireLanguageSwitch() {
 
 export { parseHash };
 
+// The Runs views load on demand: a Research-only session never fetches them.
+const runsPage = async (ctx) => (await import("/research/runs/index.js")).runsPage(ctx);
+
 function resolveRoute({ parts, params }) {
-  if (!parts.length) return { kind: "home", page: PAGES.home, ctx: { params } };
+  if (!parts.length) {
+    if (runsHome) return { kind: "runs", page: runsPage, ctx: { params, parts: ["mocs"] } };
+    return { kind: "home", page: PAGES.home, ctx: { params } };
+  }
+  if (boot.hasWorkspace && RUNS_KINDS.has(parts[0])) return { kind: "runs", page: runsPage, ctx: { params, parts } };
   if (parts[0] !== "p" || !parts[1]) return null;
   const project = parts[1];
   const kind = parts[2];
@@ -220,7 +258,7 @@ nav.onWriteHash = (nextHash) => {
 const laneLoaded = new Set();
 const laneLoading = new Map();
 const laneEpochs = new Map();
-const NO_LANE_KINDS = new Set(["home", "methodology", "m"]);
+const NO_LANE_KINDS = new Set(["home", "methodology", "m", "runs"]);
 
 // Plan colours follow the plan list order, so fetch lightweight plan IDs once per project.
 // The epoch fences a load that was in flight when invalidateProject ran: its (possibly
@@ -248,7 +286,15 @@ function ensureLanes(project) {
   return pending;
 }
 
+// A view that holds an unsaved draft says so through `isDirty()`; one showing an edit form
+// says so through `isEditing()` (a background refresh must not replace it).
+const viewOf = (view) => view?.page || view;
+const viewDirty = (view) => Boolean(viewOf(view)?.isDirty?.() || view?.isDirty?.());
+const viewEditing = (view) => Boolean(viewOf(view)?.isEditing?.() || view?.isEditing?.());
+let shownHash = null;
+
 async function show({ silent = false } = {}) {
+  if (silent && viewEditing(nav.view)) return;
   const fromHistory = historyNav;
   historyNav = false;
   // `#section` inside a rendered note is an in-page anchor, not a route.
@@ -271,6 +317,11 @@ async function show({ silent = false } = {}) {
     // new key, so flush the outgoing selection under its key, then switch.
     try { getScrollRestoration().syncRouteKey(window.location.hash); } catch { /* headless */ }
     nav.view.select(parsed.params.get("sel") || null);
+    return;
+  }
+  // Leaving a page with an unsaved draft asks first; declining puts the old hash back.
+  if (!silent && nav.view && viewDirty(nav.view) && !window.confirm(t("common.dirty.leave"))) {
+    if (shownHash !== null && window.history && window.history.replaceState) window.history.replaceState(null, "", shownHash);
     return;
   }
   const token = ++navigation;
@@ -299,6 +350,7 @@ async function show({ silent = false } = {}) {
     ? (path, params = {}, options = {}) => api(path, params, { signal: controller.signal, ...(silent ? { cacheMode: "bypass" } : fromHistory ? {} : { cacheMode: "miss" }), ...options })
     : api;
   const match = resolveRoute(parsed);
+  markAppSwitch(match?.kind === "runs");
   state.project = match && match.ctx.project ? match.ctx.project : state.project;
   updateChrome(parsed);
   if (!match) {
@@ -319,6 +371,7 @@ async function show({ silent = false } = {}) {
     const view = await match.page({
       ...match.ctx,
       state,
+      signal: controller ? controller.signal : undefined,
       api: pageApi,
       post,
       invalidateProject: (project = match.ctx.project) => invalidateProject(project),
@@ -346,6 +399,7 @@ async function show({ silent = false } = {}) {
     if (nav.view && nav.view !== view) nav.view.dispose?.();
     nav.view = view;
     nav.baseKey = baseOf(hash);
+    shownHash = hash || "#/";
     setTitle("page", view.titleFn || view.title);
     const restoreVersion = view.page?.scrollRestoreVersionOf?.(view.page.env) ?? view.page?._scrollRestoreVersion ?? view.contentVersion ?? null;
     // Every mounted route reports its content identity (or clears it):
@@ -380,6 +434,7 @@ async function show({ silent = false } = {}) {
 // ---- chrome: project switcher, section links, search ----------------------------------------
 
 function renderSwitcher() {
+  if (!boot.hasResearch) { clear(switchBox); return; }
   const label = h("span", { class: "sr-only" }, t("common.project.label"));
   bind(label, "text", (api) => api.t("common.project.label"));
   clear(switchBox).append(label);
@@ -452,6 +507,9 @@ function markTabOverflow() {
   const more = topnav.scrollWidth - topnav.clientWidth - topnav.scrollLeft > 4;
   if (more) topnav.setAttribute("data-more", "");
   else topnav.removeAttribute("data-more");
+  // Tabs hidden on the left too (scrolled, or the current tab kept in view): fade that edge as well.
+  if (topnav.scrollLeft > 4) topnav.setAttribute("data-less", "");
+  else topnav.removeAttribute("data-less");
 }
 
 const KEYS = [
@@ -534,6 +592,12 @@ function wireKeys(settings, closeImage) {
     if (typing || event.target.closest?.(".review-dock, .review-divider")) return;
     if (event.key === "/") {
       event.preventDefault();
+      // The field is squeezed out of a crowded top bar: take the Search page instead.
+      const project = state.project || (state.projects[0] && state.projects[0].id);
+      if (searchInput.getClientRects().length === 0 && project) {
+        window.location.hash = route.search(project, { q: "" });
+        return;
+      }
       searchInput.focus();
       searchInput.select();
     } else if (event.key === "?") {
@@ -559,6 +623,15 @@ async function start() {
       markTabOverflow();
     },
   });
+  installThemeRuntime();
+  setEscapeHandler(() => settings.openTheme());
+  onThemeChange((palette) => { try { viewOf(nav.view)?.onThemeChange?.(palette); } catch { /* a page that cannot restyle keeps its look */ } });
+  // Closing the tab with an unsaved draft asks, like leaving the page does.
+  window.addEventListener("beforeunload", (event) => {
+    if (!viewDirty(nav.view)) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
   wireKeys(settings, wireImageViewer(main));
   // A tab left open goes stale; refresh it on return unless the user has work in progress.
   // The revisit first drops the routed project's cached responses, so external edits made
@@ -573,14 +646,18 @@ async function start() {
     // setHomeLayout reparents its panels in place, preserving drafts), and the Settings
     // button stays disabled until then, so no draft can start from the defaults.
     settings.load().catch(() => {});
-    const body = await api("/projects");
-    state.projects = body.data.projects;
-    state.features = body.data.features || {};
-    const runs = document.getElementById("runsLink");
-    if (state.features.runApp) runs.removeAttribute("hidden");
+    if (boot.hasResearch) {
+      const body = await api("/projects");
+      state.projects = body.data.projects;
+      state.features = body.data.features || {};
+      const active = state.projects.find((p) => p.active) || state.projects[0];
+      state.project = state.project || (active && active.id) || null;
+    }
+    // A server that declares what it has decides; otherwise (demo, tests) the projects
+    // payload does, as it always did.
+    showAppSwitch(boot.declared ? boot.hasWorkspace && boot.hasResearch : Boolean(state.features.runApp));
     updateRunsLink();
-    const active = state.projects.find((p) => p.active) || state.projects[0];
-    state.project = state.project || (active && active.id) || null;
+    if (!boot.hasResearch || (boot.declared && !state.projects.length)) document.getElementById("searchForm")?.setAttribute("hidden", "");
   } catch (error) {
     clear(main).append(errorBox(error, () => window.location.reload()));
     return;

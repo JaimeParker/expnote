@@ -116,14 +116,17 @@ Ruling、Decision、Question 和 Risk。步骤状态总是由这些记录实时�
    的列，表头写明“已定 n/m”，有步骤的 part 各列一次，最后是“沿用”组；步骤多的 phase
    更宽或分两列，窄屏上各 phase 上下堆叠。*Table* 是 parts × phases 网格：空格保持空白，
    只含 `later` 步骤的 part 没有行（表下用一行淡色文字点出这些 part）。`later` 步骤放在
-   一个紧凑的条带里，随 **Hide later steps** 开关折叠。
+   一个紧凑的条带里。页面上唯一的 **Hide later steps** 开关就在这里，条带和流水线中
+   的 later 步骤都随它折叠。
 2. **流水线提纲** —— 按顺序列出各 phase 及其步骤（标题、摘要、状态符号、关联记录、
    开放风险标记、文字可能过期的提示）。步骤上开放或审阅中的 Decision 可以在它的
-   卡片上直接回答。**Hide later steps** 开关折叠 `scope: later` 的步骤，
-   **Needs attention** 列出状态为 `open`、`in_conflict` 或 `missing` 的步骤。
+   卡片上直接回答。**Needs attention** 位于该部分顶部，列出状态为 `open`、
+   `in_conflict` 或 `missing` 的步骤。点击步骤行的任意位置（链接、标签和按钮除外）即可
+   展开或收起；行首的 `▸` 按钮在键盘上起同样作用。行上的 **Comment** 胶囊显示该步骤已有
+   的评论数（有未发送文字时显示琥珀色的 **Draft**），点击后展开步骤并把光标放进评论框。
 3. **What changed** —— 待批提案（同一时间只有一份）及其原因和逐步 diff，带
    **Approve** / **Reject** 按钮；用户自己的点击会记录其原话，批准后的版本成为不可变
-   快照。已批准的版本可按版本号查看，并能比较任意两个版本的差异。
+   快照。已批准的版本可按版本号查看（当前版本就是页面本身，所以没有 *View* 按钮），并能比较任意两个版本的差异。
 4. **All records sorted** —— 每条生效中的 Ruling、Decision、Question、Risk 恰好出现
    一次。该部分默认折叠，每组带计数；*Not placed* 非空时始终展开。分组：*Not placed*、
    *Defines a step now*、*Later stage*、*Parked*、*Principle*、*Overtaken*、*Closed*。

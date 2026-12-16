@@ -5,9 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="expnote-token" content="">
+  <!--expnote-bootstrap-->
   <title>expnote research</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/research/research.css">
+  <link rel="stylesheet" href="/research/themes.css">
+  <link rel="stylesheet" href="/research/runs/runs.css">
+  <!--expnote-theme-links-->
   <!-- Critical-path modules for the entry script below: preload them while the shell
        parses instead of discovering them one hop at a time. Absolute /research/ hrefs
        are deliberate: the static demo export rewrites them to relative paths. -->
@@ -20,8 +24,12 @@
   <link rel="modulepreload" href="/research/settings.js">
   <link rel="modulepreload" href="/research/revisit.js">
   <link rel="modulepreload" href="/research/scroll-restore.js">
+  <link rel="modulepreload" href="/research/theme-runtime.js">
+  <link rel="modulepreload" href="/research/bootstrap.js">
+  <link rel="modulepreload" href="/research/page-view.js">
 </head>
 <body>
+  <!--expnote-theme-guard-->
   <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to content</a>
   <header class="topbar" id="topbar">
     <a class="brand" href="#/" aria-label="Research home" data-i18n-attr="aria-label:common.brand.home">
@@ -37,7 +45,10 @@
       <input id="searchInput" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="common.search.placeholder"
              placeholder="Search notes  ( / )">
     </form>
-    <a class="runs-link" id="runsLink" href="/" hidden data-i18n="common.nav.runs">Runs</a>
+    <nav class="app-switch" id="appSwitch" aria-label="Workspace or research" data-i18n-attr="aria-label:common.nav.switch" hidden>
+      <a class="runs-link" id="runsLink" href="/" data-i18n="common.nav.runs">Runs</a>
+      <a class="research-link" id="researchLink" href="/research/" data-i18n="common.nav.research">Research</a>
+    </nav>
     <button class="help-button" id="helpButton" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts ( ? )" data-i18n-attr="title:common.help.title,aria-label:common.help.label">?</button>
     <div class="settings-controls" id="settingsControls">
       <select id="langSwitch" class="lang-switch" aria-label="Language" data-i18n-attr="aria-label:common.lang.label"></select>

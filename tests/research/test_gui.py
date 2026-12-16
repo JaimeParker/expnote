@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -617,6 +618,31 @@ def test_static_assets_have_no_external_or_inline_code():
             assert "@import" not in text and "url(http" not in text, path.name
 
 
+def test_sized_reading_tables_wrap_and_scroll_inside_their_wrapper():
+    static = Path(__file__).parents[2] / "expnote/research/static"
+    css = (static / "research.css").read_text(encoding="utf-8")
+    # The wrapper is as wide as the column budgets ask, never wider than the column.
+    assert re.search(
+        r"\.reading-table\[data-sized\][^{]*"
+        r"\{ inline-size: min\(100%, var\(--tbl-pref\)\); \}",
+        css,
+    )
+    # Text wraps (long tokens break anywhere); nothing is clipped or ellipsised.
+    assert re.search(
+        r"\.reading-table :is\(th, td\) \{[^}]*overflow-wrap: anywhere", css
+    )
+    assert re.search(
+        r"\.reading-table\[data-sized\] thead th \{[^}]*white-space: normal", css
+    )
+    table_rules = "".join(re.findall(r"\.reading-table[^{]*\{[^}]*\}", css))
+    assert "text-overflow" not in table_rules
+    # The scroll fallback stays on the table's own wrapper.
+    assert re.search(r"\.reading-table \{[^}]*overflow: auto", css)
+    # CSP: widths are set through CSSOM, never a style attribute.
+    ui = (static / "ui.js").read_text(encoding="utf-8")
+    assert 'style.setProperty("width"' in ui and 'setAttribute("style"' not in ui
+
+
 def test_compact_table_headers_and_topbar_do_not_clip():
     css = (
         Path(__file__).parents[2] / "expnote/research/static/research.css"
@@ -630,7 +656,7 @@ def test_compact_table_headers_and_topbar_do_not_clip():
     ), "compact/numeric thead nowrap rule missing"
     # The topbar shrinks its nav/controls cleanly instead of clipping the
     # settings button at desktop widths.
-    assert "gap: clamp(8px, 1.1vw, 18px)" in css
+    assert "gap: clamp(6px, .85vw, 16px)" in css
     assert ".topnav {" in css and "min-width: 0" in css
     assert ".settings-controls" in css and "flex: 0 1 auto" in css
     assert "max-width: 9.5rem" in css
@@ -698,15 +724,18 @@ def test_create_app_mounts_research_only_when_projects_exist(tmp_path, world):
     assert serves(app, "/research/") and has_run_app(app)
     plain = create_app(workspace, research=False)
     assert not serves(plain, "/research/") and has_run_app(plain)
-    assert 'href="/research/"' in TestClient(app).get("/").text
-    assert 'href="/research/"' not in TestClient(plain).get("/").text
+    # One shell serves `/`; what the server can show is declared in its bootstrap.
+    assert TestClient(app).get("/api/app/bootstrap").json()["hasResearch"] is True
+    assert TestClient(plain).get("/api/app/bootstrap").json()["hasResearch"] is False
+    assert '"hasResearch":true' in html.unescape(TestClient(app).get("/").text)
+    assert '"hasResearch":false' in html.unescape(TestClient(plain).get("/").text)
 
 
 def test_create_app_without_registered_projects_has_no_research(tmp_path):
     assert research_available() is False
     app = create_app(tmp_path)
     assert not serves(app, "/research/")
-    assert "<!--research-nav-->" not in TestClient(app).get("/").text
+    assert TestClient(app).get("/api/app/bootstrap").json()["hasResearch"] is False
 
 
 def test_web_command_serves_research_only_without_a_workspace(world, monkeypatch):

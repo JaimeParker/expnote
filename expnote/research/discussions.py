@@ -11,6 +11,7 @@ from datetime import datetime
 
 from expnote.research import annotation_address, annotation_export
 from expnote.research.annotation_store import AnnotationStore, conflict
+from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.storage_paths import document_dir, file_key, file_path
@@ -160,8 +161,6 @@ REMEDIATION_FALLBACK = f"see `expnote discuss --help` and {GUIDE_REF}"
 # Document kinds: discussion docs belong to a topic; Overview docs are the
 # vault documents (plan/evidence/result/analysis) with a NULL topic. Every
 # topic projection filters on these, never on ``topic_id is None`` groups.
-DISCUSSION_DOC_KINDS = ("summary", "report", "note")
-OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
 
 
 def _row_get(row, key):

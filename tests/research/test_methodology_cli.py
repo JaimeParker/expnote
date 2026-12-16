@@ -936,7 +936,10 @@ def test_one_web_server_serves_the_research_pages_and_the_workspace_page(
     app = create_app(workspace)
     client = TestClient(app)
     index = client.get("/")
-    assert index.status_code == 200 and "#/doc/" in index.text
+    assert index.status_code == 200 and "/research/research.js" in index.text
     assert client.get("/research/").status_code == 200
+    # The shell's Runs views open an analysis at `#/doc/<id>`.
+    runs_routes = client.get("/research/runs/index.js")
+    assert runs_routes.status_code == 200 and "#/doc/" in runs_routes.text
     # The page the analysis link opens reads `/api/docs/<id>` of this server.
     assert "/api/docs/{doc_id}" in {getattr(r, "path", None) for r in app.routes}

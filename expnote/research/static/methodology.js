@@ -778,11 +778,11 @@ function oldRulingView(row) {
   );
 }
 
-function scalarFields(row, title, hidden = new Set()) {
+export function scalarFields(row, title, hidden = new Set()) {
   const fields = Object.entries(row || {}).filter(([key, value]) => !hidden.has(key) && SCALAR(value) && value !== '' && value !== null);
   return fields.length
     ? h('details', {class: 'm-fields'}, h('summary', {class: 'small'}, title.startsWith('meth.') ? lab(title) : title),
-        h('dl', {class: 'm-field-list small'}, fields.map(([key, value]) => [h('dt', null, key), h('dd', null, String(value))])))
+        h('dl', {class: 'm-field-list small'}, fields.map(([key, value]) => [h('dt', null, key), h('dd', null, words(String(value)))])))
     : null;
 }
 

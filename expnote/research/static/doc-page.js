@@ -2,18 +2,20 @@
 // head of each class. Leaves are wired by Track T6; this module must not
 // import pages.js/discussions.js.
 //
-//   DocPage -> VersionedDocPage -> AnnotatableDocPage
+//   PageView -> DocumentReaderPage (alias DocPage) -> VersionedDocPage -> AnnotatableDocPage
+//   DocumentReaderPage -> EditableDocPage (SQLite documents edited in place)
 //
 // ctx: router context {project, arg, kind, params.get(), api(path, params?,
 // options?) -> envelope (.data payload), invalidateProject?, onToast?}.
 // env: fetched payload; Overview payloads carry the annotation block at
 // env.annotation, methodology payloads are the block (annotationOf hides it).
-import { h, prose, clear, store, invalidateProject } from '/research/ui.js';
+import { h, prose, clear, store, invalidateProject, documentHref } from '/research/ui.js';
 import { annotate } from '/research/annotator.js';
 import { diffView, versionSeqOf } from '/research/diff-view.js';
 import { fetchJson } from '/research/request.js';
 import { t, bind, getLang, onLangChange } from '/research/i18n-research.js';
 import { nav } from '/research/nav.js';
+import { PageView } from '/research/page-view.js';
 
 const enc = encodeURIComponent;
 // Resizable reader columns (only on pages whose resizableReaderStoreKey()
@@ -352,6 +354,18 @@ export function restoreLostFocus(root, pending, docEl) {
   try { target.focus?.({ preventScroll: true }); } catch { try { target.focus?.(); } catch { return false; } }
   return true;
 }
+// Where a cross-document reference in an annotation opens: the topic document it names
+// (plan / evidence / result / analysis), at `ref.section` when given; null otherwise.
+// Shared by every annotatable page that resolves `kind: "doc"` references.
+export function topicDocHref(page, ref, env) {
+  if (ref?.kind !== 'doc') return null;
+  const docs = env?.topic_docs || page.annotationOf(env).topic_docs || [];
+  const doc = docs.find(x => x.doc_id === ref.docId);
+  if (!doc || !['plan', 'evidence', 'result', 'analysis'].includes(doc.doc_kind || doc.docKind)) return null;
+  const href = documentHref(page.ctx.project, doc);
+  return ref.section ? `${href}${href.includes('?') ? '&' : '?'}section=${encodeURIComponent(ref.section)}` : href;
+}
+
 export function annotationOf(env) {
   if (!env) return {};
   return env.annotation || env;
@@ -410,17 +424,12 @@ export function makeWrite(ctx, base) {
   };
 }
 
-export class DocPage {
+export class DocumentReaderPage extends PageView {
+  static nodeClass = 'page doc-page';
   // opts (all optional, subclass methods win): {node, onToast, fetchPath,
   // fetchParams, pageClass, proseClass, outlineStoreKey}
   constructor(ctx, opts = {}) {
-    this.ctx = ctx;
-    this.opts = opts;
-    this.node = opts.node || h('div', { class: 'page doc-page' });
-    this.generation = 0;
-    this.destroyed = false;
-    this.env = null;
-    this.titleText = '';
+    super(ctx, opts);
     this._observers = new Set();
     this._removalObserver = null;
     this._outlineItems = [];
@@ -766,35 +775,7 @@ export class DocPage {
     (opts.stagedHandles || this._readerHandles)[target] = handle;
     return handle;
   }
-  notify(msg, opts2) {
-    const fn = this.opts.onToast || this.ctx?.onToast;
-    if (typeof fn === 'function') fn(msg, opts2);
-    this.lastToast = msg;
-  }
-  // --- lifecycle ------------------------------------------------------------
-  async load({ cacheMode = 'miss' } = {}) {
-    if (this.destroyed) return null;
-    const token = ++this.generation;
-    // No teardown before the fetch: if it fails (or a newer load wins),
-    // the mounted render, its handles and their bookkeeping stay exactly
-    // as they were. render() tears the old ones down once the new render
-    // is actually mounted.
-    const env = await this.fetch(cacheMode);
-    if (token !== this.generation || this.destroyed) return null; // stale load: discard
-    this.env = env;
-    this.titleText = this.titleOf(env);
-    await this.render(env, token);
-    return env;
-  }
-  reload() { return this.load({ cacheMode: 'bypass' }); }
-  async start() { await this.load(); return { node: this.node, title: this.titleText, page: this }; }
-  destroy() {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    this.generation++;
-    this._cleanupObservers();
-  }
-  unmount() { this.destroy(); }
+  onDestroy() { this._cleanupObservers(); }
   _cleanupObservers() {
     for (const obs of this._observers) { try { obs.disconnect(); } catch { /* already gone */ } }
     this._observers.clear();
@@ -812,7 +793,13 @@ export class DocPage {
   // Outline entries from the mounted prose. Headings keep their server id;
   // missing ids get `doc-h-{n}` names that cannot collide with existing ids
   // on the page or with each other.
-  outlineOf(content, extraRoot) {
+  // Which headings feed the Contents outline. Research documents keep h2/h3; a leaf
+  // whose bodies start at h1 (SQLite documents) overrides this.
+  outlineSelector(env, content) { return 'h2, h3'; } // eslint-disable-line no-unused-vars
+  // Options for the prose() mount; `mermaid: false` leaves ```mermaid fences as code
+  // for documents whose DOM is anchored by annotations.
+  proseOptions(env) { return { mermaid: false }; } // eslint-disable-line no-unused-vars
+  outlineOf(content, extraRoot, selector = 'h2, h3') {
     const items = [];
     if (!content?.querySelectorAll) return items;
     const used = new Set();
@@ -826,7 +813,7 @@ export class DocPage {
     // the still-visible old tree do not shift the generated heading ids.
     collect(extraRoot || this.node);
     let n = 0;
-    for (const el of content.querySelectorAll('h2, h3')) {
+    for (const el of content.querySelectorAll(selector)) {
       const existing = el.id || el.getAttribute?.('id');
       if (existing) el.id = existing;
       if (!existing) {
@@ -962,10 +949,10 @@ export class DocPage {
     if (stale()) return null;
     captureHook();
     // Exactly one prose() mount per load: chunked KaTeX sees a single tree.
-    const content = prose(this.htmlOf(env), this.proseClass(env));
+    const content = prose(this.htmlOf(env), this.proseClass(env), this.proseOptions(env));
     const layout = this.anchorLayoutOf(env);
     if (layout) { content.setAttribute?.('data-anchor-layout', String(layout)); if (content.dataset) content.dataset.anchorLayout = String(layout); }
-    const items = this.outlineOf(content, staging);
+    const items = this.outlineOf(content, staging, this.outlineSelector(env, content));
     const topCards = await this.placeCards(env, content);
     if (stale()) return null;
     captureHook();
@@ -1204,6 +1191,8 @@ export class DocPage {
     }
   }
 }
+
+export const DocPage = DocumentReaderPage;
 
 export class VersionedDocPage extends DocPage {
   annotationOf(env) { return annotationOf(env); }

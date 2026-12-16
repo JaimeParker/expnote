@@ -99,6 +99,7 @@ markdown_table_app = typer.Typer(help="Manage existing Markdown MOC section tabl
 sync_app = typer.Typer(help="Refresh W&B run status and legacy projections.")
 import_app = typer.Typer(help="Import external metadata.")
 workspace_app = typer.Typer(help="Manage expnote workspaces.")
+theme_app = typer.Typer(help="Recover the Web UI theme.")
 
 app.add_typer(topic_app, name="topic", rich_help_panel="Run registry")
 app.add_typer(run_app, name="run", rich_help_panel="Run registry")
@@ -118,6 +119,7 @@ app.add_typer(sync_app, name="sync", rich_help_panel="Setup and maintenance")
 app.add_typer(sample_app, name="demo", rich_help_panel="Setup and maintenance")
 app.add_typer(import_app, name="import", rich_help_panel="Setup and maintenance")
 app.add_typer(workspace_app, name="workspace", rich_help_panel="Setup and maintenance")
+app.add_typer(theme_app, name="theme", rich_help_panel="Setup and maintenance")
 app.add_typer(
     research_cli.project_app, name="project", rich_help_panel="Research layer (vault)"
 )
@@ -4462,6 +4464,31 @@ def validate(
     _emit(result, json_output)
 
 
+@theme_app.command("reset")
+def theme_reset(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    """Reset the Web UI theme to the default `cockpit` look.
+
+    Clears saved color/font tokens, switches custom CSS off and empties it. The
+    escape hatch when a theme makes Settings unusable (the page also opens in safe
+    mode with `?safe_theme=1`). Writes `theme-config.json` and `custom.css` in the
+    config home and one audit line to its `events.jsonl`.
+    """
+    from expnote.research import themes
+    from expnote.research.errors import ResearchError
+
+    try:
+        result = themes.reset_theme()
+    except ResearchError as error:
+        typer.echo(error.message, err=True)
+        raise typer.Exit(error.exit_code) from error
+    if json_output:
+        _emit(result, True)
+    else:
+        typer.echo("Theme reset to cockpit; custom CSS is off.")
+
+
 @app.command(rich_help_panel="Setup and maintenance")
 def web(
     workspace: WorkspaceOption = None,
@@ -4600,7 +4627,10 @@ def web(
         app_obj = create_research_app()
     else:
         app_obj = create_app(
-            ctx.root, state_dir=ctx.workspace_dir, research=not no_research
+            ctx.root,
+            state_dir=ctx.workspace_dir,
+            research=not no_research,
+            workspace_name=ctx.name,
         )
     typer.echo(f"expnote web: {url}")
     if open_browser and os.environ.get("EXPNOTE_NO_BROWSER") != "1":

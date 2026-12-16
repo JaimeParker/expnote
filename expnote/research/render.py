@@ -21,7 +21,7 @@ from bisect import bisect_left
 from collections import OrderedDict
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import markdown
 from markdown.blockprocessors import BlockProcessor
@@ -62,6 +62,18 @@ MATH_RE = re.compile(
     r"|\$\$(?P<block>(?:\\.|[^$\\]|\$(?!\$))+?)\$\$"
     r"|(?<!\$)\$(?=[^\s$])"
     r"(?P<inline>(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?)(?<!\s)\$(?!\d)",
+    re.S,
+)
+# The `runs_doc` profile reads training logs, where shell text such as `$HOME/$USER`
+# is common: a `$` opens math only after a non-word character and closes only
+# before a non-word one, so the lone-dollar prose stays prose.
+MATH_RE_STRICT = re.compile(
+    r"(?P<code>(?<![\\`])(`++)(?:(?!\n[ \t]*\n).)+?(?<!`)\2(?!`))"
+    r"|(?P<escaped>\\\\)"
+    r"|(?P<dollar>\\\$)"
+    r"|\$\$(?P<block>(?:\\.|[^$\\]|\$(?!\$))+?)\$\$"
+    r"|(?<![\w$])\$(?=[^\s$])"
+    r"(?P<inline>(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?)(?<!\s)\$(?!\w)",
     re.S,
 )
 TABLE_ROW = re.compile(r"[ \t]*\|")
@@ -427,9 +439,10 @@ class StashMath(Preprocessor):
     math with a bare `|` is left as text, since the row splits there as in Obsidian.
     """
 
-    def __init__(self, md, cells: bool):
+    def __init__(self, md, cells: bool, pattern: re.Pattern = MATH_RE):
         super().__init__(md)
         self.cells = cells
+        self.pattern = pattern
         self.tokens: list[MathToken] = []
         self.math_index = 0
 
@@ -475,10 +488,10 @@ class StashMath(Preprocessor):
         text = "\n".join(lines)
         out, last = [], 0
         for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(text):
-            out.append(MATH_RE.sub(self._swap, text[last : fence.start()]))
+            out.append(self.pattern.sub(self._swap, text[last : fence.start()]))
             out.append(fence.group(0))
             last = fence.end()
-        out.append(MATH_RE.sub(self._swap, text[last:]))
+        out.append(self.pattern.sub(self._swap, text[last:]))
         return "".join(out).split("\n")
 
 
@@ -855,6 +868,306 @@ def render_inline_cells(
             segments.append(single.group(1) if lone else html)
         rendered.append("<br>".join(segments))
     return rendered
+
+
+# ---- the `runs_doc` profile: workspace Analysis / Doc prose ------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class RenderProfile:
+    """How one kind of document body is rendered by the single engine.
+
+    `research_full` (vault notes) is the engine above. `runs_doc` renders the
+    workspace Run Analysis and Doc bodies kept in SQLite: raw HTML stays
+    escaped text, HTML comments and `- [ ]` lines are left as written, math,
+    headings (for the outline) and `mermaid` fences are on, `{{chart:id}}` lines
+    expand to chart sections, `[[run_id]]` / bare run ids link to the run page and
+    images point at the doc's asset endpoint.
+    """
+
+    name: str
+    strip_comments: bool
+    doc_charts: bool
+    workspace_run_links: bool
+    strict_math: bool
+    doc_assets: bool
+
+
+RESEARCH_FULL = RenderProfile(
+    "research_full",
+    strip_comments=True,
+    doc_charts=False,
+    workspace_run_links=False,
+    strict_math=False,
+    doc_assets=False,
+)
+RUNS_DOC = RenderProfile(
+    "runs_doc",
+    strip_comments=False,
+    doc_charts=True,
+    workspace_run_links=True,
+    strict_math=True,
+    doc_assets=True,
+)
+PROFILES = {RESEARCH_FULL.name: RESEARCH_FULL, RUNS_DOC.name: RUNS_DOC}
+
+DOC_CHART_LINE = re.compile(r"^[ ]{0,3}\{\{\s*chart:([A-Za-z0-9_.-]+)\s*\}\}[ \t]*$")
+CHART_TOKEN = re.compile("^\x02expnotechart:(\\d+)\x03$")
+DOC_ASSET_EXTS = frozenset(IMAGE_EXTS)
+_RUN_MARK = re.compile("\x02expnoterun:(.*?)\x03")
+_RUN_ANCHOR = re.compile(r'<a data-run-link="([^"]*)" href="([^"]*)">')
+
+
+def doc_asset_image_url(doc_id: str, name: str) -> str:
+    """The same-origin URL of an image kept beside a workspace doc."""
+    return f"/api/docs/{quote(doc_id, safe='')}/assets/{quote(name, safe='/')}"
+
+
+class DocChartExtension(Extension):
+    """`{{chart:id}}` on its own line becomes a block `<section class="doc-chart">`.
+
+    Two steps keep it out of code and out of the heading outline: a preprocessor
+    (ahead of math, skipping fenced code) swaps the line for a stash sentinel, and
+    a treeprocessor (after math expansion) replaces the paragraph that holds only
+    that sentinel. A `{{chart:id}}` anywhere else stays literal text.
+    """
+
+    def extendMarkdown(self, md):  # noqa: N802 - markdown API
+        charts: list[str] = []
+        md.preprocessors.register(_ChartLines(md, charts), "doc_chart_lines", 28)
+        md.treeprocessors.register(_ChartSections(md, charts), "doc_chart_sections", 7)
+
+
+class _ChartLines(Preprocessor):
+    def __init__(self, md, charts):
+        super().__init__(md)
+        self.charts = charts
+
+    def _prose(self, text: str) -> str:
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            match = DOC_CHART_LINE.match(line)
+            if match:
+                self.charts.append(match.group(1))
+                lines[i] = f"\n\x02expnotechart:{len(self.charts) - 1}\x03\n"
+        return "\n".join(lines)
+
+    def run(self, lines):
+        self.charts.clear()
+        text = "\n".join(lines)
+        out, last = [], 0
+        for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(text):
+            out.append(self._prose(text[last : fence.start()]))
+            out.append(fence.group(0))
+            last = fence.end()
+        out.append(self._prose(text[last:]))
+        return "".join(out).split("\n")
+
+
+class _ChartSections(Treeprocessor):
+    def __init__(self, md, charts):
+        super().__init__(md)
+        self.charts = charts
+
+    def run(self, root):
+        if not self.charts:
+            return root
+        for parent in list(root.iter()):
+            for index, child in enumerate(list(parent)):
+                match = (
+                    CHART_TOKEN.match(child.text or "")
+                    if child.tag == "p" and len(child) == 0
+                    else None
+                )
+                if not match:
+                    continue
+                parent[index] = self._section(self.charts[int(match[1])], child.tail)
+        return root
+
+    @staticmethod
+    def _section(chart_id: str, tail) -> etree.Element:
+        section = etree.Element(
+            "section", {"class": "doc-chart", "data-chart-id": chart_id}
+        )
+        title = etree.SubElement(section, "div", {"class": "doc-chart-title"})
+        etree.SubElement(title, "code").text = chart_id
+        body = etree.SubElement(section, "div", {"class": "doc-chart-body"})
+        body.text = "Loading chart..."
+        section.tail = tail
+        return section
+
+
+class WorkspaceRunLinkPattern(Treeprocessor):
+    """`[[run_id]]` and bare active run ids become `<a data-run-link>` to the run.
+
+    It walks the finished tree (text outside code, links and math), so a run id in
+    a code span, a link label or a URL is left alone; `[[unknown]]` loses its
+    brackets. Run links keep the legacy shape `<a href="#/run/ID" data-run-link="ID">`.
+    """
+
+    SKIP = frozenset({"code", "pre", "a", "script", "style"})
+
+    def __init__(self, md, active_run_ids):
+        super().__init__(md)
+        self.active = frozenset(active_run_ids or ())
+
+    def _mark(self, text: str) -> str:
+        from expnote.links import _render_run_links
+
+        return _render_run_links(
+            text,
+            self.active,
+            active_wikilink=lambda run_id: f"\x02expnoterun:{run_id}\x03",
+            active_bare=lambda run_id: f"\x02expnoterun:{run_id}\x03",
+            inactive_wikilink=lambda run_id: run_id,
+        )
+
+    @staticmethod
+    def _anchor(run_id: str) -> etree.Element:
+        link = etree.Element(
+            "a", {"href": "#/run/" + quote(run_id, safe=""), "data-run-link": run_id}
+        )
+        link.text = run_id
+        return link
+
+    def _split(self, parent, node, field, position):
+        value = getattr(node, field)
+        if not value:
+            return
+        marked = self._mark(value)
+        if marked == value:
+            return
+        chunks = _RUN_MARK.split(marked)
+        setattr(node, field, chunks[0])
+        for run_id, tail in zip(chunks[1::2], chunks[2::2], strict=True):
+            link = self._anchor(run_id)
+            link.tail = tail
+            parent.insert(position, link)
+            position += 1
+
+    def run(self, root):
+        self._walk(root)
+        return root
+
+    def _walk(self, el):
+        if el.tag in self.SKIP or (
+            el.tag == "span" and "math" in (el.get("class") or "").split()
+        ):
+            return
+        children = list(el)
+        self._split(el, el, "text", 0)
+        for child in children:
+            self._walk(child)
+            self._split(el, child, "tail", list(el).index(child) + 1)
+
+
+class RunsSanitizeLinks(SanitizeLinks):
+    """`SanitizeLinks` for workspace docs: images resolve to the doc's assets."""
+
+    def __init__(self, md, doc_id):
+        super().__init__(md, None)
+        self.doc_id = doc_id
+
+    @staticmethod
+    def _anchor(el) -> None:
+        href = (el.get("href") or "").strip()
+        lowered = href.lower()
+        if lowered.startswith(SAFE_SCHEMES):
+            el.set("target", "_blank")
+            el.set("rel", "noopener noreferrer")
+        elif (
+            not href.startswith(("#", "/"))
+            or unquote(href).startswith(("//", "/\\"))
+        ) and "class" not in el.attrib and "data-run-link" not in el.attrib:
+            el.attrib.pop("href", None)
+            el.tag = "span"
+            el.set("class", "wl missing")
+            el.set("title", "link target is not allowed here")
+
+    def _image(self, el) -> None:
+        src = (el.get("src") or "").strip()
+        alt = el.get("alt") or src
+        name = local_target(src)
+        if (
+            name
+            and self.doc_id
+            and not name.startswith("/")
+            and ".." not in name.split("/")
+            and name.rsplit(".", 1)[-1].lower() in DOC_ASSET_EXTS
+        ):
+            el.set("src", doc_asset_image_url(self.doc_id, name.removeprefix("./")))
+            el.set("class", "embed")
+            el.set("loading", "lazy")
+            return
+        if name and name.startswith("/api/docs/"):
+            el.set("src", name)
+            el.set("class", "embed")
+            el.set("loading", "lazy")
+            return
+        el.attrib.clear()
+        el.text = alt
+        if src.lower().startswith(SAFE_SCHEMES):
+            el.tag = "a"
+            el.set("href", src)
+            el.set("target", "_blank")
+            el.set("rel", "noopener noreferrer")
+        else:
+            el.tag = "span"
+            el.set("class", "wl missing")
+            el.set("title", "image outside the doc is not shown")
+
+
+class RunsDocExtension(Extension):
+    def __init__(self, profile, active_run_ids, doc_id):
+        super().__init__()
+        self.profile = profile
+        self.active_run_ids = active_run_ids
+        self.doc_id = doc_id
+
+    def extendMarkdown(self, md):  # noqa: N802 - markdown API
+        profile = self.profile
+        md.preprocessors.deregister("html_block")
+        md.inlinePatterns.deregister("html")
+        if profile.strip_comments:
+            md.preprocessors.register(StripComments(md), "strip_comments", 30)
+        pattern = MATH_RE_STRICT if profile.strict_math else MATH_RE
+        math = StashMath(md, False, pattern)
+        md.preprocessors.register(math, "stash_math", 29)
+        md.treeprocessors.register(ExpandMath(md, math), "expand_math", 8)
+        if profile.workspace_run_links:
+            md.treeprocessors.register(
+                WorkspaceRunLinkPattern(md, self.active_run_ids), "run_links", 6
+            )
+        md.treeprocessors.register(
+            RunsSanitizeLinks(md, self.doc_id if profile.doc_assets else None),
+            "sanitize_links",
+            0,
+        )
+
+
+def render_runs_markdown(
+    text: str,
+    active_run_ids=None,
+    *,
+    doc_id: str | None = None,
+    profile: RenderProfile = RUNS_DOC,
+) -> str:
+    """HTML for a workspace Run analysis or Doc body (the `runs_doc` profile)."""
+    extensions = ["fenced_code", "sane_lists", "tables", "toc"]
+    if profile.doc_charts:
+        extensions.append(DocChartExtension())
+    extensions.append(RunsDocExtension(profile, active_run_ids, doc_id))
+    engine = markdown.Markdown(
+        extensions=extensions,
+        extension_configs={
+            "toc": {"slugify": slugify_unicode, "anchorlink": False},
+            "tables": {"use_align_attribute": True},
+        },
+        output_format="html",
+    )
+    html = engine.convert(text or "")
+    # The serializer sorts attributes; keep the legacy `href` then `data-run-link`.
+    return _RUN_ANCHOR.sub(r'<a href="\2" data-run-link="\1">', html)
 
 
 class AnnotateMetadata(Treeprocessor):

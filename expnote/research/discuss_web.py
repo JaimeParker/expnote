@@ -573,7 +573,6 @@ def round_payload(store, context, round_id):
         if r["topic_id"] != round_id:
             continue
         round_versions = [v for v in all_versions if v["round_no"] == r["round_no"]]
-        round_doc_ids = {v["doc_id"] for v in round_versions}
         row["rounds"].append(
             dict(
                 r,
@@ -584,11 +583,7 @@ def round_payload(store, context, round_id):
                 map_diff=[
                     c for c in row["map"]["changes"] if c["round_no"] == r["round_no"]
                 ],
-                docs=[
-                    d
-                    for d in row["docs"]
-                    if d["round_no"] == r["round_no"] or d["doc_id"] in round_doc_ids
-                ],
+                docs=round_docs(store, r, row["docs"], round_versions),
                 versions=round_versions,
                 replies=[
                     dict(reply, refs=json.loads(reply["refs_json"]))
@@ -607,6 +602,38 @@ def round_payload(store, context, round_id):
     # The methodology records raised in this topic (6.3).
     row["raised"] = raised_in_topic(store, context, round_id)
     return row
+
+
+def round_docs(store, round_row, docs, round_versions):
+    """The documents of one round, without its supporting documents: a
+    document is left out when every version of it taking part in the round is
+    bound as a supplement (owned or not) of a main-document version that takes
+    part in the same round. The filter is per (doc_id, version_seq), never by
+    document id: a document that supports at one version still shows for any
+    other version. Every document stays in the topic's `docs` list."""
+    from expnote.research import doc_supplements
+
+    seqs = {}
+    for v in round_versions:
+        seqs.setdefault(v["doc_id"], set()).add(v["version_seq"])
+    for d in docs:
+        if d["round_no"] == round_row["round_no"]:
+            seqs.setdefault(d["doc_id"], {d["current_version_seq"]})
+    supporting = {
+        (e["docId"], e["versionSeq"])
+        for doc_id, versions in seqs.items()
+        for seq in versions
+        for e in doc_supplements.list_for(store, doc_id, seq)
+    }
+    shown = []
+    for d in docs:
+        if d["doc_id"] not in seqs:
+            continue
+        pairs = {(d["doc_id"], seq) for seq in seqs[d["doc_id"]]}
+        if pairs <= supporting:
+            continue
+        shown.append(d)
+    return shown
 
 
 def round_close_words(store, round_row):

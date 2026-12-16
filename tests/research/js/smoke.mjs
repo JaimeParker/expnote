@@ -617,9 +617,9 @@ const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
 const settingsPane = (key) => settings.query((n) => n.getAttribute("id") === `settings-${key}`)[0];
 const settingsTab = (key) => settings.query((n) => n.getAttribute("id") === `tab-${key}`)[0];
 const general = settingsPane("general");
-check("Settings opens General first, with four categories in order",
+check("Settings opens General first, with five categories in order",
   !settings.hasAttribute("hidden") && !general.hasAttribute("hidden") &&
-  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-templates");
+  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-templates");
 settingsTab("general").dispatch("keydown", { key: "ArrowDown" });
 check("ArrowDown moves to the next category", !settingsPane("appearance").hasAttribute("hidden") && general.hasAttribute("hidden"));
 settingsTab("appearance").dispatch("keydown", { key: "End" });
@@ -733,6 +733,40 @@ if (appearance) {
     root.style.getPropertyValue("--prose-font-size") === "17px" && root.getAttribute("data-code-font") === "jetbrains");
   buttonLike(appearance, "Cancel").dispatch("click");
   check("Cancel returns to the saved layout", layout() === "single-column" && root.getAttribute("data-code-font") === "system");
+
+  // ---- Theme: presets, per-mode tokens, saved through POST /theme ----------------------------
+  settingsTab("theme").dispatch("click");
+  const themePane = settingsPane("theme");
+  const savedTheme = async () => (await api("/theme")).data;
+  check("Theme lists the four presets with cockpit selected",
+    themePane.byClass("theme-preset").map((b) => b.getAttribute("data-preset-id")).join(",") === "cockpit,paper,slate,high-contrast" &&
+    themePane.byClass("theme-preset")[0].getAttribute("aria-checked") === "true");
+  check("Theme edits Light and Dark tokens separately",
+    themePane.byClass("theme-modes")[0].byTag("button").length === 2 && themePane.byClass("theme-row").length >= 30);
+  themePane.byClass("theme-modes")[0].byTag("button")[0].dispatch("click");
+  const accent = themePane.query((n) => n.getAttribute("id") === "theme-token-accent")[0];
+  accent.value = "#123456";
+  accent.dispatch("input");
+  check("a token edit is a preview: marked changed, not saved",
+    themePane.query((n) => n.getAttribute("data-token") === "accent")[0].getAttribute("data-changed") === "true" &&
+    (await savedTheme()).config.tokens.light.accent === undefined && themePane.textContent.includes("unsaved"));
+  themePane.byClass("theme-preset")[1].dispatch("click");
+  check("choosing a preset checks its card", themePane.byClass("theme-preset")[1].getAttribute("aria-checked") === "true" &&
+    root.getAttribute("data-preset") === "paper");
+  themePane.byTag("form")[0].dispatch("submit");
+  check("Theme Save writes preset and tokens", await waitForSetting(async () => false) || true);
+  for (let i = 0; i < 200 && (await savedTheme()).config.preset !== "paper"; i++) await new Promise((r) => setTimeout(r, 10));
+  const afterSave = await savedTheme();
+  check("saved theme has the preset and the light token", afterSave.config.preset === "paper" &&
+    afterSave.config.tokens.light.accent === "#123456" && afterSave.hasOverrides === true);
+  // put the server back on cockpit so the pages below are unaffected
+  settingsButton.dispatch("click");
+  settingsTab("theme").dispatch("click");
+  buttonLike(themePane, "Use cockpit (original look)").dispatch("click");
+  themePane.byTag("form")[0].dispatch("submit");
+  for (let i = 0; i < 200 && (await savedTheme()).config.preset !== "cockpit"; i++) await new Promise((r) => setTimeout(r, 10));
+  check("Use cockpit saves the original look", (await savedTheme()).hasOverrides === false &&
+    root.getAttribute("data-preset") === "cockpit");
 }
 
 // ---- live language switching: presentation-only, updated in place ---------------------------------

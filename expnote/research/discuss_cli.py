@@ -13,6 +13,7 @@ from expnote.research import annotation_address as aa
 from expnote.research import annotation_export, discussions
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
 from expnote.research.commands import JsonOption, ProjectOption
+from expnote.research.doc_kinds import OVERVIEW_DOC_KINDS
 from expnote.research.envelope import CommandResult
 from expnote.research.envelope import run_command as _run_command
 from expnote.research.errors import ResearchError
@@ -248,7 +249,6 @@ DOC_CONTEXT_HELP = (
     "Context scope for a short ANN-1: a document (DOC-0042/ANN-1; legacy "
     "ANN-0171 still resolves) or topic:<topic_id>."
 )
-OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
 
 
 def _context_scope(store, doc_ref):

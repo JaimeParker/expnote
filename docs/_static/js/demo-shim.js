@@ -1,4 +1,4 @@
-/* Read-only demo shim: loaded before both real UIs (research and runs).
+/* Read-only demo shim: loaded before the single expnote shell (Runs and Research views).
    Serves API responses from ../snapshot.json (next to demo-shim.js),
    implements search/filtering client-side, blocks writes with a 403
    plus a toast, rewrites media URLs to local files, and syncs theme /
@@ -11,7 +11,18 @@
 
   var origFetch = window.fetch.bind(window);
   var pathNow = window.location.pathname || "";
-  var app = /\/runs(\/|$)/.test(pathNow) ? "runs" : "research";
+  // Old `runs/index.html` links forward to the one shell (query kept; the Runs views
+  // live under the same page: #/mocs, #/run/<id>, #/doc/<id>, #/benchmark/<id>).
+  if (/\/runs(\/index\.html)?$/.test(pathNow)) {
+    var target = new URL("../research/index.html", window.location.href);
+    target.search = window.location.search;
+    target.hash = window.location.hash || "#/mocs";
+    window.location.replace(target.toString());
+    return;
+  }
+  // Which half of the shell is showing, for the docs host's pills.
+  var RUNS_HASH = /^#\/(mocs|moc|topic|runs|run|docs|doc|benchmarks|benchmark|w)(\/|$|\?)/;
+  function currentApp() { return RUNS_HASH.test(window.location.hash || "") ? "runs" : "research"; }
   var BASE = "/api/research/projects/ppo";
   var params0 = new URLSearchParams(window.location.search);
   var embedded = params0.get("embed") === "1";
@@ -36,7 +47,7 @@
   function postLang() {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
-        { type: "expnote-demo:langchange", app: app, lang: currentLang(), hash: window.location.hash }, "*");
+        { type: "expnote-demo:langchange", app: currentApp(), lang: currentLang(), hash: window.location.hash }, "*");
     }
   }
   var i18nHooked = false;
@@ -51,14 +62,6 @@
   }
   window.addEventListener("expnote:langchange", postLang);
 
-  var RUNS_DARK_CSS = [
-    'html[data-expnote-demo-theme="dark"]{color-scheme:dark;--ink:#e4e9ee;--muted:#a3adb8;--subtle:#7d8898;--line:rgba(255,255,255,.14);--line-strong:rgba(255,255,255,.22);--panel:rgba(34,40,50,.82);--panel-strong:rgba(34,40,50,.96);--accent:#8fb4f8;--accent-soft:#14243f;}',
-    'html[data-expnote-demo-theme="dark"] body{background:linear-gradient(135deg,#151a21,#1b2029 55%,#17211f);}',
-    'html[data-expnote-demo-theme="dark"] aside{background:rgba(27,32,41,.72);}',
-    'html[data-expnote-demo-theme="dark"] .hero{background:linear-gradient(135deg,rgba(34,40,50,.95),rgba(27,32,41,.85));}',
-    'html[data-expnote-demo-theme="dark"] input,html[data-expnote-demo-theme="dark"] select,html[data-expnote-demo-theme="dark"] textarea{background:rgba(34,40,50,.9);color:var(--ink);}',
-    'html[data-expnote-demo-theme="dark"] .nav-item,html[data-expnote-demo-theme="dark"] .top-button{color:#cbd5e1;}',
-  ].join("\n");
   var EMBED_CSS = [
     'html[data-expnote-embed="1"]{scrollbar-width:thin;}',
     'html[data-expnote-embed="1"] body{min-height:0;}',
@@ -66,7 +69,6 @@
     "#expnote-demo-toast.is-visible{opacity:1;transform:translate(-50%,0);}",
   ].join("\n");
 
-  var themeStyle = null;
   var forcedTheme = null;
   var applyingTheme = false;
   function ensureStyle(id, css) {
@@ -85,12 +87,8 @@
     var root = document.documentElement;
     applyingTheme = true;
     root.setAttribute("data-expnote-demo-theme", t);
-    if (app === "research") root.setAttribute("data-theme", t);
-    else root.style.colorScheme = t;
+    root.setAttribute("data-theme", t);
     applyingTheme = false;
-    if (app === "runs") {
-      themeStyle = ensureStyle("expnote-demo-runs-theme", t === "dark" ? RUNS_DARK_CSS : "");
-    }
   }
   if (embedded) {
     document.documentElement.setAttribute("data-expnote-embed", "1");
@@ -98,7 +96,7 @@
   } else {
     ensureStyle("expnote-demo-embed-css", EMBED_CSS);
   }
-  if (app === "research" && typeof MutationObserver === "function") {
+  if (typeof MutationObserver === "function") {
     new MutationObserver(function () {
       if (forcedTheme && !applyingTheme &&
           document.documentElement.getAttribute("data-theme") !== forcedTheme) {
@@ -113,21 +111,21 @@
     var d = event.data;
     if (!d || typeof d !== "object") return;
     if (d.type === "expnote-demo:theme") applyTheme(d.theme);
-    else if (d.type === "expnote-demo:navigate" && d.app === app && typeof d.hash === "string") {
+    else if (d.type === "expnote-demo:navigate" && typeof d.hash === "string") {
       if (window.location.hash !== d.hash) window.location.hash = d.hash;
     }
   });
   window.addEventListener("hashchange", function () {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
-        { type: "expnote-demo:navigate", app: app, hash: window.location.hash, lang: currentLang() }, "*");
+        { type: "expnote-demo:navigate", app: currentApp(), hash: window.location.hash, lang: currentLang() }, "*");
     }
   });
   function postReady() {
     hookI18n();
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
-        { type: "expnote-demo:ready", app: app, hash: window.location.hash, lang: currentLang() }, "*");
+        { type: "expnote-demo:ready", app: currentApp(), hash: window.location.hash, lang: currentLang() }, "*");
     }
   }
 
@@ -457,7 +455,10 @@
   };
 
   var RESEARCH_IMG = /^\/api\/research\/projects\/[^\/]+\/(?:image|attachment)\/(.+)$/;
-  var DOC_ASSET = /^\/api\/docs\/([^\/]+)\/assets\/(.+)$/;
+  var DOC_ASSET = /^\/api\/docs\/([^\/]+)\/assets\/([^?#]+)(?:[?#].*)?$/;
+  // The shell trusts these local image prefixes (ui.js `isTrustedLocalImage`) once the
+  // API URLs above are rewritten to the exported files.
+  window.__EXPNOTE_LOCAL_IMAGE_PREFIXES__ = ["./media/", "../assets/docs/"];
   function rewriteUrl(value) {
     if (typeof value !== "string") return value;
     var m = value.match(RESEARCH_IMG);
@@ -465,7 +466,7 @@
       var name = m[1];
       try { name = decodeURIComponent(name); } catch (e) { /* keep raw */ }
       name = name.split("/").pop();
-      return (app === "runs" ? "../research/media/" : "./media/") + name;
+      return "./media/" + name;
     }
     m = value.match(DOC_ASSET);
     if (m) return "../assets/docs/" + m[1] + "/" + m[2];
@@ -484,9 +485,9 @@
               .replace(/\/api\/research\/projects\/[^/\s"']+\/(?:image|attachment)\/([^\s"'?#]+)/g,
                 function (_m, name) {
                   var base2 = name.split("/").pop();
-                  return (app === "runs" ? "../research/media/" : "./media/") + base2;
+                  return "./media/" + base2;
                 })
-              .replace(/\/api\/docs\/([^/\s"']+)\/assets\/([^\s"'?#]+)/g, "../assets/docs/$1/$2");
+              .replace(/\/api\/docs\/([^/\s"']+)\/assets\/([^\s"'?#]+)(\?ws=[\w-]+)?/g, "../assets/docs/$1/$2");
           }
           return htmlDesc.set.call(this, value);
         },
@@ -564,7 +565,7 @@
     hookI18n();
     [0, 300, 1000, 2500].forEach(function (ms) { setTimeout(hookI18n, ms); });
     rewriteNode(document.body || document.documentElement);
-    document.querySelectorAll('a[href^="../runs/"], a[href^="../research/"]').forEach(preserveEmbedParams);
+    document.querySelectorAll('a[href^="../research/"]').forEach(preserveEmbedParams);
   });
 
   if (document.readyState === "loading") {

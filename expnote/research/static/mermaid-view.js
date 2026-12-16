@@ -1,5 +1,6 @@
 import {h, chip} from '/research/ui.js';
 import {t, bind, onLangChange} from '/research/i18n-research.js';
+import {onThemeChange, readThemePalette} from '/research/theme-runtime.js';
 function bindText(el,key,params){ bind(el,'text',()=>t(key, typeof params==='function'?params():params)); return el; }
 
 const MERMAID_URL = '/research/mermaid/mermaid.min.js';
@@ -11,6 +12,92 @@ const SAFE_PRESENTATION = new Set([
 ]);
 let renderSequence = 0;
 let mermaidLoad;
+
+// Rendered SVG text by (source, palette): switching theme back and forth, or reopening a
+// diagram, does not run Mermaid again. Oldest entry goes first once 32 are held.
+const CACHE_LIMIT = 32;
+const THEME_DEBOUNCE_MS = 180;
+const renderCache = new Map();
+
+function hashText(text) {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}:${text.length}`;
+}
+
+function cacheGet(key) {
+  if (!renderCache.has(key)) return undefined;
+  const value = renderCache.get(key);
+  renderCache.delete(key);
+  renderCache.set(key, value);
+  return value;
+}
+
+function cacheSet(key, value) {
+  renderCache.set(key, value);
+  while (renderCache.size > CACHE_LIMIT) renderCache.delete(renderCache.keys().next().value);
+}
+
+export function clearMermaidCache() {
+  renderCache.clear();
+}
+
+// Palette -> Mermaid `base` theme variables.
+export function mapPaletteToMermaid(palette) {
+  return {
+    darkMode: palette.mode === 'dark',
+    background: palette.panel,
+    fontFamily: palette.fontBody,
+    primaryColor: palette.tint || palette.panel,
+    primaryTextColor: palette.ink,
+    primaryBorderColor: palette.accent,
+    secondaryColor: palette.panel,
+    secondaryTextColor: palette.ink,
+    secondaryBorderColor: palette.rule,
+    tertiaryColor: palette.bg,
+    tertiaryTextColor: palette.ink,
+    tertiaryBorderColor: palette.rule,
+    lineColor: palette.muted,
+    textColor: palette.ink,
+    mainBkg: palette.tint || palette.panel,
+    nodeBorder: palette.accent,
+    clusterBkg: palette.panel,
+    clusterBorder: palette.rule,
+    edgeLabelBackground: palette.panel,
+    titleColor: palette.ink,
+    noteBkgColor: palette.panel,
+    noteTextColor: palette.ink,
+    noteBorderColor: palette.rule,
+  };
+}
+
+// The configuration object handed to `mermaid.initialize`. With the built-in cockpit look in
+// light mode (no preset, tokens or CSS of the user's) it is exactly the historical object; any
+// other appearance adds the `base` theme and the palette. The two security options are fixed.
+export function mermaidConfig(palette = readThemePalette()) {
+  const config = {
+    startOnLoad:false,
+    securityLevel:'strict',
+    htmlLabels:false,
+    flowchart:{
+      htmlLabels:false,
+      useMaxWidth:false,
+      subGraphTitleMargin:{top:8, bottom:20},
+    },
+  };
+  if (palette && !palette.isDefault) {
+    config.theme = 'base';
+    if (palette.bg) config.themeVariables = mapPaletteToMermaid(palette);
+  }
+  return config;
+}
 
 function setClass(element, name, on) {
   if (element.classList) {
@@ -168,6 +255,8 @@ export function renderMermaidPanel({
   // of a closed <details>): an IntersectionObserver, the details' open state as
   // seen by the mutation observer below, or an explicit root.startRendering().
   lazy = false,
+  // A bare card (no title row, selector or summary) for a ```mermaid fence in prose.
+  compact = false,
 } = {}) {
   const rows = Array.isArray(diagrams) ? diagrams : [];
   const mem = state || {};
@@ -190,7 +279,7 @@ export function renderMermaidPanel({
   const toolbar = h('div', {class:'mermaid-toolbar'});
   const header = h('div', {class:'mermaid-header'});
   const tools = h('div', {class:'map-control-group mermaid-tools'});
-  const selector = rows.length > 1 ? h('select', {
+  const selector = rows.length > 1 && !compact ? h('select', {
     class:'mermaid-selector',
   }, rows.map((row, index) => h('option', {
     value:row.diagram_id,
@@ -219,6 +308,12 @@ export function renderMermaidPanel({
   let started = !lazy;
   let destroyed = false;
   let visibilityObserver = null;
+  let themeVisible = true;
+  let themeObserver = null;
+  let themeDirty = false;
+  let themeTimer = null;
+  let unsubscribeTheme = null;
+  let restoreView = null;
 
   function viewportSize() {
     const rect = canvas.getBoundingClientRect?.();
@@ -307,6 +402,10 @@ export function renderMermaidPanel({
     renderId++;
     unsubscribeLang?.();
     unsubscribeLang = null;
+    unsubscribeTheme?.();
+    unsubscribeTheme = null;
+    themeObserver?.disconnect();
+    clearTimeout(themeTimer);
     observer?.disconnect();
     disconnectObserver?.disconnect();
     visibilityObserver?.disconnect();
@@ -346,6 +445,12 @@ export function renderMermaidPanel({
     fitBox = computeFitBox();
     viewport = {...fitBox};
     isFitted = true;
+    const keep = restoreView;
+    restoreView = null;
+    if (keep && !keep.isFitted && keep.natural.w === natural.w && keep.natural.h === natural.h) {
+      viewport = keep.viewport;
+      isFitted = false;
+    }
     updateViewport();
   }
 
@@ -367,37 +472,36 @@ export function renderMermaidPanel({
     current = rows.find((row) => row.diagram_id === selectedId);
     mem.selectedId = selectedId;
     sourceCode.textContent = selectedSource();
-    const roundChip = current ? chip(t('disc.mermaid.roundChip',{round:current.round_no ?? '—'})) : null;
+    const roundChip = current && !compact ? chip(t('disc.mermaid.roundChip',{round:current.round_no ?? '—'})) : null;
     if (roundChip) bind(roundChip,'text',()=>t('disc.mermaid.roundChip',{round:current.round_no ?? '—'}));
     header.replaceChildren(
-      ...[
+      ...(compact ? [] : [
         current ? h('h3', {class:'mermaid-title'}, current.title) : null,
         roundChip,
         current ? chip(`v${current.version}`) : null,
-      ].filter(Boolean),
+      ]).filter(Boolean),
     );
     source.textContent = '';
     status.textContent = '';
     if (!current) return;
     try {
-      mermaid = mermaid || await loadMermaid();
-      if (thisRender !== renderId || destroyed) return;
-      mermaid.initialize({
-        startOnLoad:false,
-        securityLevel:'strict',
-        htmlLabels:false,
-        flowchart:{
-          htmlLabels:false,
-          useMaxWidth:false,
-          subGraphTitleMargin:{top:8, bottom:20},
-        },
-      });
-      const result = await mermaid.render(
-        `expnote-mermaid-${++renderSequence}`,
-        sourceWithoutUnsafeConfig(selectedSource()),
-      );
-      if (thisRender !== renderId || destroyed) return;
-      const cleaned = cleanSvg(result.svg);
+      const palette = readThemePalette();
+      const key = hashText(`${palette.fingerprint}\n${selectedSource()}`);
+      let svgText = cacheGet(key);
+      if (svgText === undefined) {
+        mermaid = mermaid || await loadMermaid();
+        if (thisRender !== renderId || destroyed) return;
+        mermaid.initialize(mermaidConfig(palette));
+        const result = await mermaid.render(
+          `expnote-mermaid-${++renderSequence}`,
+          sourceWithoutUnsafeConfig(selectedSource()),
+        );
+        if (thisRender !== renderId || destroyed) return;
+        svgText = result.svg;
+        cacheSet(key, svgText);
+      }
+      themeDirty = false;
+      const cleaned = cleanSvg(svgText);
       natural = cleaned.natural.w > 0 && cleaned.natural.h > 0
         ? cleaned.natural
         : {x:0, y:0, w:640, h:360};
@@ -511,7 +615,7 @@ export function renderMermaidPanel({
   bind(copyButton,'text',()=>t('disc.mermaid.copy'));
   tools.append(minus, zoomLabel, plus, fitButton, actualButton, fullscreenButton, sourceToggle, copyButton);
   toolbar.append(...[selector, header, tools].filter(Boolean));
-  if (current?.summary) {
+  if (current?.summary && !compact) {
     const summary = h('p', {class:'mermaid-summary muted small'}, current.summary);
     toolbar.append(summary);
   }
@@ -554,6 +658,27 @@ export function renderMermaidPanel({
     });
     disconnectObserver.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['open']});
   }
+  // A theme change re-renders what is on screen once (debounced); a diagram scrolled out of
+  // view is only marked stale and redrawn when it comes back. Pan, zoom and fullscreen stay.
+  function themeChanged() {
+    clearTimeout(themeTimer);
+    themeTimer = setTimeout(() => {
+      if (destroyed || !started || !root.isConnected) return;
+      if (!themeVisible) { themeDirty = true; return; }
+      restoreView = {viewport:{...viewport}, isFitted, natural:{...natural}};
+      renderDiagram();
+    }, THEME_DEBOUNCE_MS);
+  }
+  unsubscribeTheme = onThemeChange(themeChanged);
+  if (typeof IntersectionObserver === 'function') {
+    try {
+      themeObserver = new IntersectionObserver((entries) => {
+        themeVisible = entries.some((entry) => entry.isIntersecting);
+        if (themeVisible && themeDirty && started && !destroyed) themeChanged();
+      });
+      themeObserver.observe(root);
+    } catch { themeObserver = null; }
+  }
   // A lazy panel inside a closed <details> must not load Mermaid until the fold
   // opens: start on intersection, on the details opening, or explicitly.
   function maybeStartWhenOpen() {
@@ -582,4 +707,32 @@ export function renderMermaidPanel({
   });
   if (started) renderDiagram();
   return root;
+}
+
+// The `<pre><code class="language-mermaid">` blocks of a rendered Markdown tree.
+export function mermaidFences(container) {
+  return [...(container.querySelectorAll?.('code') || [])].filter((code) =>
+    code.parentNode?.tagName === 'PRE'
+    && (code.getAttribute('class') || '').split(/\s+/).includes('language-mermaid'));
+}
+
+// Markdown prose: every ```mermaid fence becomes a compact, zoomable diagram card. Only the
+// text of the fence reaches Mermaid (through `protectedSource`), rendered lazily when visible.
+export function mountMarkdownMermaid(container, options = {}) {
+  const blocks = mermaidFences(container);
+  const panels = [];
+  blocks.forEach((code, index) => {
+    const pre = code.parentNode;
+    if (!pre?.parentNode) return;
+    const panel = renderMermaidPanel({
+      ...options,
+      diagrams:[{diagram_id:`md-${index}`, title:'', mermaid:code.textContent || '', version:1}],
+      lazy:true,
+      compact:true,
+    });
+    setClass(panel, 'markdown-mermaid', true);
+    pre.replaceWith(panel);
+    panels.push(panel);
+  });
+  return panels;
 }

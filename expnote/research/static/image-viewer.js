@@ -1,7 +1,7 @@
 import { bind, t } from "/research/i18n-research.js";
-import { h, icon } from "/research/ui.js";
+import { h, icon, isTrustedLocalImage } from "/research/ui.js";
 
-const localImage = (image) => image?.getAttribute("src")?.startsWith("/api/research/");
+const localImage = (image) => isTrustedLocalImage(image?.getAttribute("src"));
 const shortcuts = new WeakMap();
 
 export function reviewReader(content, shortcut = null) {

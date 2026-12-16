@@ -66,6 +66,33 @@ export function mathNodes(text) {
   );
 }
 
+// Server-escaped HTML fields (run purpose/result, notes) carry `$...$` as plain text.
+// Inside every `[data-math-text]` element, text nodes become math spans through
+// mathNodes, so the page-level pass draws them. Code and finished formulas are left
+// alone, and a second call finds nothing left to change.
+const MATH_TEXT_SKIP = new Set(["CODE", "PRE", "SCRIPT", "STYLE", "TEXTAREA"]);
+export function mathifyText(root) {
+  const texts = [];
+  const collect = (node, active) => {
+    for (const child of [...(node.childNodes || [])]) {
+      if (child.nodeType === 3) {
+        if (active && child.data.includes("$")) texts.push(child);
+      } else if (child.nodeType === 1) {
+        const tag = String(child.tagName || "").toUpperCase();
+        const cls = ` ${child.getAttribute?.("class") || ""} `;
+        if (MATH_TEXT_SKIP.has(tag) || cls.includes(" math ")) continue;
+        collect(child, active || child.hasAttribute?.("data-math-text"));
+      }
+    }
+  };
+  if (root) collect(root, root.hasAttribute?.("data-math-text") === true);
+  for (const text of texts) {
+    const nodes = mathNodes(text.data);
+    if (nodes.some((node) => node.nodeType === 1)) text.replaceWith(...nodes);
+  }
+  return root;
+}
+
 let katexPromise = null;
 let translatePromise = null;
 

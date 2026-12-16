@@ -2,7 +2,7 @@
 // across parts and phases, the ordered pipeline, approved-version changes, and every live
 // record under its group. States are never typed here: they come computed from the server
 // payload; this module only renders them and sends user acts with what the page showed.
-import {h, chip, clear, commandBlock, dayLabel, holdCard, icon, mutate, pageHead, pressedButton, route, store} from '/research/ui.js';
+import {h, chip, clear, commandBlock, dayLabel, gauge, holdCard, icon, mutate, pageHead, pfd, pressedButton, route, store} from '/research/ui.js';
 import {mathNodes, mathSpan, renderMath, tokenizeMath} from '/research/math.js';
 import {t, bind, formatError} from '/research/i18n-research.js';
 import {toast} from '/research/actions.js';
@@ -25,6 +25,8 @@ const ATTENTION_STATES = new Set(['missing', 'open', 'in_conflict', 'under_revie
 const VIEW_KEY = 'blueprintView';
 const RECORD_STEPS_SHOWN = 3;
 const LABEL_LIMIT = 40;
+// A phase column in the flow never gets narrower than this; a long method scrolls sideways instead.
+const FLOW_MIN_COL = '13.5rem';
 const TITLE_LIMIT = 34;
 // A phase title that already starts with its own number ("3. Train", "3) Train", "3 Train"), not one
 // that merely starts with a digit ("3D scans").
@@ -203,11 +205,11 @@ function recLink(project, id) {
   return a;
 }
 
-function commentList(comments) {
+export function commentList(comments) {
   if (!comments || !comments.length) return h('p', {class: 'muted small'}, lab('meth.blueprint.noComments'));
   return h('ul', {class: 'bp-comments-list'},
     comments.map((c) => h('li', {class: 'bp-comment', 'data-comment': String(c.commentId ?? c.comment_id ?? '')},
-      h('p', {class: 'bp-comment-body'}, c.body || ''),
+      h('p', {class: 'bp-comment-body'}, richText(c.body || '')),
       h('p', {class: 'bp-comment-meta small muted'},
         [c.version !== null && c.version !== undefined ? `v${c.version}` : '', c.at || c.createdAt || ''].filter(Boolean).join(' · '),
       ),
@@ -231,17 +233,23 @@ function makeSelect(options, current, attrs = {}) {
   return sel;
 }
 
-function diffCountParams(diff) {
+// The counts of a diff that are not zero, each with the tone its step flag has below.
+const DIFF_COUNTS = [
+  ['added', 'info'],
+  ['removed', 'bad'],
+  ['moved', 'muted'],
+  ['reworded', 'info'],
+  ['stateChanged', 'warn'],
+  ['recordsChanged', 'muted'],
+];
+
+function diffCounts(diff, {withUnchanged = false} = {}) {
   const d = diff || {};
-  return {
-    added: d.added || 0,
-    removed: d.removed || 0,
-    moved: d.moved || 0,
-    reworded: d.reworded || 0,
-    stateChanged: d.stateChanged || 0,
-    recordsChanged: d.recordsChanged || 0,
-    unchangedCount: d.unchangedCount || 0,
-  };
+  const chips = DIFF_COUNTS
+    .filter(([field]) => d[field])
+    .map(([field, tone]) => chipLab(`meth.blueprint.diffCount.${field}`, tone, {count: d[field]}, {class: 'chip bp-diff-chip'}));
+  if (withUnchanged && d.unchangedCount) chips.push(chipLab('meth.blueprint.diffCount.unchanged', 'muted', {count: d.unchangedCount}, {class: 'chip bp-diff-chip'}));
+  return h('p', {class: 'bp-diff-counts small'}, chips.length ? chips : lab('meth.blueprint.diffNoChanges'));
 }
 
 function diffChangeItem(change) {
@@ -284,9 +292,9 @@ function diffChangesList(diff) {
   return h('ul', {class: 'bp-diff-list'}, changes.map(diffChangeItem));
 }
 
-function diffBlock(diff, summaryKey) {
+function diffBlock(diff) {
   return h('div', {class: 'bp-diff'},
-    h('p', {class: 'bp-diff-counts small'}, lab(summaryKey, diffCountParams(diff))),
+    diffCounts(diff, {withUnchanged: true}),
     diffChangesList(diff),
   );
 }
@@ -328,6 +336,28 @@ function recordDetailItem(project, step, rec, actDecision, readOnly) {
     ));
   }
   return item;
+}
+
+// The composer of a comment: the text box, and under it a bar with a compact send button.
+function commentForm(area, act, onSend) {
+  return h('div', {class: 'bp-comment-form'},
+    area,
+    h('div', {class: 'bp-comment-bar'},
+      h('button', {type: 'button', class: 'bp-comment-submit', 'data-act': act, onclick: onSend}, icon('send'), lab('meth.blueprint.addComment')),
+    ),
+  );
+}
+
+// Does a click on `target` belong to something inside the row (a link, a button, a chip, a form control)?
+const OWN_ACT_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY', 'OPTION']);
+function clickKeepsOwnAct(target) {
+  for (let el = target; el; el = el.parentNode || el.parent) {
+    if (OWN_ACT_TAGS.has(el.tagName)) return true;
+    const cls = typeof el.getAttribute === 'function' ? el.getAttribute('class') || '' : '';
+    if (cls.split(/\s+/).includes('chip')) return true;
+    if (cls.split(/\s+/).includes('bp-step-line')) return false;
+  }
+  return false;
 }
 
 export async function blueprintPage(ctx) {
@@ -442,6 +472,7 @@ export async function blueprintPage(ctx) {
 
     const stepRefs = new Map();
     const laterState = {switches: [], sections: []};
+    const hasLater = steps.some((s) => s.scope === 'later');
 
     const setStepExpanded = (key, open) => {
       if (open) state.expanded.add(key);
@@ -467,7 +498,7 @@ export async function blueprintPage(ctx) {
       }
     }
 
-    // The "Hide later steps" switch; the page holds two, one by each list of later steps.
+    // The "Hide later steps" switch: one on the page, in Where we are; the pipeline's later steps follow it.
     function laterSwitch() {
       const btn = h('button', {
         type: 'button',
@@ -603,7 +634,16 @@ export async function blueprintPage(ctx) {
       if (d.proposal) headChips.push(chipLab('meth.blueprint.proposalWaitingPill', 'warn'));
       if (!current && !d.proposal) headChips.push(chipLab('meth.blueprint.notSetUpPill', 'muted'));
     }
-    const head = pageHead({
+    const settledLine = d.generatedLine || {};
+    const gauges = d.exists && settledLine.total
+      ? [gauge({
+          label: lab('meth.blueprint.gaugeSettled'),
+          value: settledLine.settled || 0,
+          of: settledLine.total,
+          share: (settledLine.settled || 0) / settledLine.total,
+        })]
+      : [];
+    const head = pfd(pageHead({
       crumbs: [
         {label: lab('meth.blueprint.backToMethodology'), href: route.methodology(project)},
         {label: lab('meth.blueprint.title')},
@@ -612,7 +652,7 @@ export async function blueprintPage(ctx) {
       chips: headChips,
       meta: headMeta,
       actions: h('a', {class: 'btn small bp-link-map', href: route.methodologyMap(project)}, icon('branch'), ' ', lab('meth.blueprint.linkMap')),
-    });
+    }), gauges, {className: 'bp-head'});
 
     const historicalBanner = state.viewingVersion !== null
       ? h('div', {class: 'notice info bp-historical-banner', role: 'status'},
@@ -803,14 +843,14 @@ export async function blueprintPage(ctx) {
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editTitle')), titleInput),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editShortLabel')), labelInput),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editPosition')), placeInput),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editSummary')), summaryArea),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editFormula')), formulaArea),
+        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, lab('meth.blueprint.editSummary')), summaryArea),
+        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, lab('meth.blueprint.editFormula')), formulaArea),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editDisagreement')), disagreeInput),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editNotNeeded')), notNeededInput),
         h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editScope')), scopeSel),
         extendsField,
-        h('label', {class: 'field check bp-edit-check'}, stillRight, ' ', h('span', null, lab('meth.blueprint.editTextStillRight'))),
-        h('div', {class: 'm-actions bp-edit-actions'},
+        h('label', {class: 'field check bp-edit-check bp-edit-wide'}, stillRight, ' ', h('span', null, lab('meth.blueprint.editTextStillRight'))),
+        h('div', {class: 'm-actions bp-edit-actions bp-edit-wide'},
           h('button', {type: 'button', class: 'btn small primary', 'data-act': 'save-edit', onclick: save}, lab('meth.blueprint.saveEdit')),
           h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'cancel-edit', onclick: resetFields}, lab('meth.blueprint.cancelEdit')),
         ),
@@ -824,7 +864,7 @@ export async function blueprintPage(ctx) {
       panelBody.append(
         h('p', {class: 'small muted bp-proposal-meta'}, lab('meth.blueprint.proposalBy', {author, date})),
         proposal.reason ? h('p', {class: 'bp-proposal-reason'}, h('strong', null, lab('meth.label.reason')), ' ', h('span', null, proposal.reason)) : null,
-        proposal.diff ? h('p', {class: 'bp-diff-counts small'}, lab('meth.blueprint.proposalDiffSummary', diffCountParams(proposal.diff))) : null,
+        proposal.diff ? diffCounts(proposal.diff) : null,
         proposal.diff ? h('details', {class: 'bp-proposal-changes'},
           h('summary', {class: 'small'}, lab('meth.blueprint.showChanges')),
           diffChangesList(proposal.diff),
@@ -869,7 +909,7 @@ export async function blueprintPage(ctx) {
         const stepList = (proposal.steps || []).map((ps) => {
           const key = ps.step_key || ps.key;
           return h('details', {class: 'bp-step-edit', 'data-edit-step': key},
-            h('summary', {class: 'btn small bp-edit-summary'}, lab('meth.blueprint.editWording'), ' ', h('span', {class: 'muted'}, ps.title || key)),
+            h('summary', {class: 'btn small bp-edit-summary'}, lab('meth.blueprint.editWording'), ' ', h('span', {class: 'muted'}, richText(ps.title || key))),
             editFormBody(ps),
           );
         });
@@ -1019,9 +1059,9 @@ export async function blueprintPage(ctx) {
       // ---- the flow view
       const buildFlow = () => {
         const countOf = (p) => p.parts.reduce((n, g) => n + g.stepKeys.length, 0) + (p.carriedOver || []).length;
-        const cols = flowPhases.map((p) => (countOf(p) > 9 ? 'minmax(0, 1.7fr)' : 'minmax(0, 1fr)'));
+        const cols = flowPhases.map((p) => (countOf(p) > 9 ? `minmax(${FLOW_MIN_COL}, 1.7fr)` : `minmax(${FLOW_MIN_COL}, 1fr)`));
         const wrap = h('div', {class: 'bp-flow', 'data-phases': String(flowPhases.length)});
-        wrap.style.setProperty('--bp-flow-cols', cols.join(' ') || 'minmax(0, 1fr)');
+        wrap.style.setProperty('--bp-flow-cols', cols.join(' ') || `minmax(${FLOW_MIN_COL}, 1fr)`);
         let phaseNo = 0;
         for (const phase of flowPhases) {
           phaseNo += 1;
@@ -1141,7 +1181,7 @@ export async function blueprintPage(ctx) {
       bindAttr(legend, 'aria-label', 'meth.blueprint.legendAria');
       const sectionBody = h('div', {class: 'bp-section-body'},
         genLine,
-        h('div', {class: 'bp-controls'}, viewSwitch, laterBand ? laterSwitch() : null),
+        h('div', {class: 'bp-controls'}, viewSwitch, hasLater ? laterSwitch() : null),
         flowBox,
         tableBox,
         laterBand,
@@ -1172,7 +1212,11 @@ export async function blueprintPage(ctx) {
       const meta = [];
       for (const st of secondary) meta.push(stateChip(st));
       if (recs.length) {
-        meta.push(h('span', {class: 'bp-step-ids'}, recs.map((rec, i) => [i ? ' ' : null, recLink(project, rec.id || rec.rec_id)])));
+        meta.push(h('span', {class: 'bp-step-ids'}, recs.map((rec, i) => {
+          const link = recLink(project, rec.id || rec.rec_id);
+          if (link) addClass(link, 'bp-id-pill');
+          return [i ? ' ' : null, link];
+        })));
       }
       if ((step.risks || []).length || (step.riskIds || []).length) {
         meta.push(h('span', {class: 'bp-risk-badge', 'data-tone': (step.risks || []).some((r) => r.status === 'realized') ? 'bad' : 'warn'}, lab('meth.blueprint.riskBadge')));
@@ -1180,7 +1224,44 @@ export async function blueprintPage(ctx) {
       if (step.stale) meta.push(h('span', {class: 'bp-badge bp-stale-badge', 'data-tone': 'warn'}, lab('meth.blueprint.staleBadge')));
       if ((step.superseded || []).length) meta.push(h('span', {class: 'bp-badge bp-superseded-badge', 'data-tone': 'bad'}, lab('meth.blueprint.supersededBadge')));
       if ((step.newRecords || []).length) meta.push(h('span', {class: 'bp-badge bp-new-badge', 'data-tone': 'info'}, lab('meth.blueprint.newBadge')));
-      if (step.scope === 'later' && step.extends) meta.push(h('span', {class: 'bp-extends small muted'}, lab('meth.blueprint.extends', {step: stepTitle(step.extends)})));
+      if (step.scope === 'later' && step.extends) meta.push(h('span', {class: 'bp-extends small muted'}, labRich('meth.blueprint.extends', {step: richText(stepTitle(step.extends))})));
+
+      // The comment pill: how many comments the step has, and a Draft state while text is unsent.
+      // Opening the step and focusing its composer is all it does; it never closes the step.
+      const canComment = !demo && !readOnly;
+      const commentCount = (step.comments || []).length;
+      const draftTag = `step:${key}`;
+      const pillTitle = plainMath(step.title || key);
+      let pill = null;
+      let areaRef = null;
+      const syncPill = () => {
+        if (!pill) return;
+        const draft = state.draftComments.has(draftTag);
+        if (draft) pill.setAttribute('data-draft', 'true');
+        else pill.removeAttribute('data-draft');
+        for (const el of pill.querySelectorAll('.bp-comment-draft')) { if (draft) el.removeAttribute('hidden'); else el.setAttribute('hidden', ''); }
+        for (const el of pill.querySelectorAll('.bp-comment-name')) { if (draft) el.setAttribute('hidden', ''); else el.removeAttribute('hidden'); }
+        pill.setAttribute('aria-label', draft
+          ? tx('meth.blueprint.commentPillDraftAria', {step: pillTitle, count: commentCount})
+          : tx('meth.blueprint.commentPillAria', {step: pillTitle, count: commentCount}));
+      };
+      if (canComment || commentCount) {
+        pill = h('button', {type: 'button', class: 'bp-comment-trigger', 'data-act': 'comment-pill', 'data-has-comments': commentCount ? 'true' : null},
+          icon('reply'),
+          h('span', {class: 'bp-comment-label bp-comment-name'}, lab('meth.blueprint.addComment')),
+          h('span', {class: 'bp-comment-label bp-comment-draft', hidden: true}, lab('meth.blueprint.draftBadge')),
+          commentCount ? h('span', {class: 'bp-comment-count'}, String(commentCount)) : null,
+        );
+        bind(pill, 'aria-label', (api) => api.t(state.draftComments.has(draftTag) ? 'meth.blueprint.commentPillDraftAria' : 'meth.blueprint.commentPillAria', {step: pillTitle, count: commentCount}));
+        pill.addEventListener('click', () => {
+          setStepExpanded(key, true);
+          if (!areaRef) return;
+          areaRef.focus?.();
+          areaRef.scrollIntoView?.({block: 'nearest'});
+        });
+        syncPill();
+        meta.push(pill);
+      }
 
       const line = h('div', {class: 'bp-step-line'},
         h('button', {type: 'button', class: 'bp-step-toggle', 'aria-expanded': expanded ? 'true' : 'false', 'aria-controls': detailId, 'data-step-toggle': key}, h('span', {class: 'bp-chevron', 'aria-hidden': 'true'}, '▸')),
@@ -1192,6 +1273,14 @@ export async function blueprintPage(ctx) {
         ),
         h('span', {class: 'bp-step-meta'}, meta),
       );
+      // The whole line toggles the step. Links, buttons, chips and form controls keep their own acts,
+      // and a drag over the text to copy it is not a click.
+      line.addEventListener('click', (event) => {
+        if (clickKeepsOwnAct(event.target)) return;
+        const selected = globalThis.window?.getSelection?.();
+        if (selected && String(selected.toString()).trim()) return;
+        setStepExpanded(key, !state.expanded.has(key));
+      });
 
       const detail = [];
       if (step.formula) detail.push(formulaBlock(step.formula));
@@ -1290,25 +1379,23 @@ export async function blueprintPage(ctx) {
         h('h4', {class: 'bp-detail-heading'}, lab('meth.blueprint.commentsHeading'), ' ', chip(String((step.comments || []).length), 'muted')),
         commentList(step.comments || []),
       );
-      if (!demo && !readOnly) {
+      if (canComment) {
         const area = h('textarea', {class: 'bp-comment-input', rows: '2'});
+        areaRef = area;
         bindAttr(area, 'placeholder', 'meth.blueprint.commentPlaceholder');
         bindAttr(area, 'aria-label', 'meth.blueprint.stepCommentsAria', {step: step.title || key});
         commentRefs.push({kind: 'step', key, area});
         area.addEventListener('input', () => {
-          const tag = `step:${key}`;
           const body = fieldValue(area).trim();
-          if (body) state.draftComments.set(tag, {kind: 'step', key, body});
-          else state.draftComments.delete(tag);
+          if (body) state.draftComments.set(draftTag, {kind: 'step', key, body});
+          else state.draftComments.delete(draftTag);
+          syncPill();
         });
-        commentsWrap.append(h('div', {class: 'bp-comment-form'},
-          area,
-          h('button', {type: 'button', class: 'btn small', 'data-act': 'comment-step', onclick: () => {
-            const body = fieldValue(area).trim();
-            if (!body) return;
-            sendComment(`step:${key}`, `steps/${enc(key)}/comments`, body);
-          }}, lab('meth.blueprint.addComment')),
-        ));
+        commentsWrap.append(commentForm(area, 'comment-step', () => {
+          const body = fieldValue(area).trim();
+          if (!body) return;
+          sendComment(draftTag, `steps/${enc(key)}/comments`, body);
+        }));
       }
       detail.push(commentsWrap);
 
@@ -1411,8 +1498,6 @@ export async function blueprintPage(ctx) {
       }
       if (!nowSteps.length) outline.append(h('p', {class: 'muted small'}, lab('meth.blueprint.noNowSteps')));
 
-      const switchBtn = laterSwitch();
-
       const laterSection = laterSteps.length
         ? h('section', {class: 'bp-later', 'data-scope': 'later', hidden: state.hideLater},
             h('h3', {class: 'bp-later-head'}, lab('meth.blueprint.laterHeading'), ' ', chip(String(laterSteps.length), 'muted')),
@@ -1424,10 +1509,9 @@ export async function blueprintPage(ctx) {
       return h('section', {class: 'bp-section bp-pipeline', 'data-bp-section': 'pipeline'},
         h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.pipeline'))),
         h('div', {class: 'bp-section-body'},
-          h('div', {class: 'bp-controls'}, switchBtn),
+          needsAttentionNode(),
           outline,
           laterSection,
-          needsAttentionNode(),
         ),
       );
     };
@@ -1445,7 +1529,8 @@ export async function blueprintPage(ctx) {
                 ver.approvedBy ? [' ', lab('meth.blueprint.byAuthor', {by: ver.approvedBy})] : null,
                 ver.reason ? h('span', {class: 'bp-version-reason muted'}, ` — ${ver.reason}`) : null,
               ),
-              h('button', {type: 'button', class: 'btn small bp-view-version', 'data-act': 'view-version', 'data-version': ver.version, onclick: () => viewVersion(ver.version)}, lab('meth.blueprint.viewVersion', {version: ver.version})),
+              // The current version is the one on the page: nothing to view.
+              ver.version === latestVersion ? null : h('button', {type: 'button', class: 'btn small bp-view-version', 'data-act': 'view-version', 'data-version': ver.version, onclick: () => viewVersion(ver.version)}, lab('meth.blueprint.viewVersion', {version: ver.version})),
             )),
           )
         : h('p', {class: 'muted small'}, lab('meth.blueprint.noVersions'));
@@ -1483,7 +1568,7 @@ export async function blueprintPage(ctx) {
               h('label', {class: 'bp-diff-picker'}, h('span', null, lab('meth.blueprint.diffFrom')), ' ', fromSel),
               h('label', {class: 'bp-diff-picker'}, h('span', null, lab('meth.blueprint.diffTo')), ' ', toSel),
             ),
-            diffShown ? diffBlock(diffShown, 'meth.blueprint.diffSummaryFull') : h('p', {class: 'muted small'}, lab('meth.blueprint.diffNone')),
+            diffShown ? diffBlock(diffShown) : h('p', {class: 'muted small'}, lab('meth.blueprint.diffNone')),
           );
         };
         paintDiffPanel = paint;
@@ -1566,16 +1651,17 @@ export async function blueprintPage(ctx) {
           else state.draftComments.delete(tag);
         });
         actions.append(h('details', {class: 'bp-record-comment'},
-          h('summary', {class: 'btn small ghost', 'data-act': 'record-comment-toggle'}, lab('meth.blueprint.addComment')),
-          rec.comments && rec.comments.length ? h('div', {class: 'bp-record-comments'}, commentList(rec.comments)) : null,
-          h('div', {class: 'bp-comment-form'},
-            area,
-            h('button', {type: 'button', class: 'btn small', 'data-act': 'record-comment', onclick: () => {
-              const body = fieldValue(area).trim();
-              if (!body) return;
-              sendComment(`record:${id}`, `records/${enc(id)}/comments`, body);
-            }}, lab('meth.blueprint.addComment')),
+          h('summary', {class: 'btn small ghost', 'data-act': 'record-comment-toggle'},
+            rec.comments && rec.comments.length ? icon('reply') : null,
+            lab('meth.blueprint.addComment'),
+            rec.comments && rec.comments.length ? h('span', {class: 'bp-comment-count'}, String(rec.comments.length)) : null,
           ),
+          rec.comments && rec.comments.length ? h('div', {class: 'bp-record-comments'}, commentList(rec.comments)) : null,
+          commentForm(area, 'record-comment', () => {
+            const body = fieldValue(area).trim();
+            if (!body) return;
+            sendComment(`record:${id}`, `records/${enc(id)}/comments`, body);
+          }),
         ));
       } else if (rec.comments && rec.comments.length) {
         actions.append(h('div', {class: 'bp-record-comments'}, commentList(rec.comments)));

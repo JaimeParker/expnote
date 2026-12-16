@@ -41,26 +41,22 @@ import re
 from urllib.parse import quote
 
 from expnote.db import now_iso
-from expnote.research import annotation_address, discussions, entities
+from expnote.research import annotation_address, discussions, doc_kinds, entities
 from expnote.research.annotation_store import (
     annotation_awaiting,
     conflict,
     dump,
 )
+from expnote.research.doc_kinds import (  # noqa: F401 - re-exported
+    DISCUSSION_DOC_KINDS,
+    OVERVIEW_DOC_KINDS,
+)
 from expnote.research.errors import ResearchError
+from expnote.research.note_bodies import is_vault_owned, stored_body
 from expnote.research.render import LinkResolver, page_url
 from expnote.research.storage_paths import file_key as storage_file_key
 from expnote.research.textkit import fold
 from expnote.research.view import ProjectView, open_view
-
-try:  # T2 defines the kind tuples in discussions.py; fall back until then.
-    from expnote.research.discussions import (
-        DISCUSSION_DOC_KINDS,
-        OVERVIEW_DOC_KINDS,
-    )
-except ImportError:  # pragma: no cover - exercised only before T2 lands
-    DISCUSSION_DOC_KINDS = ("summary", "report", "note")
-    OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
 
 ANALYSIS_TYPES = ("research-analysis", "research-guide")
 ANNOTATION_KINDS = ("comment", "edit_suggestion", "agent_question", "approval")
@@ -275,6 +271,26 @@ class VersionedDoc(BaseDoc):
             return []
         return discussions.versions(store, doc_id)
 
+    @staticmethod
+    def pick_version(history, seq):
+        """The recorded version `seq` of `history`; NOT_FOUND when absent."""
+        row = next((v for v in history if v["version_seq"] == seq), None)
+        if row is None:
+            raise _not_found("document version not found")
+        return row
+
+    @staticmethod
+    def version_annotations(store, doc_id, seq, *, ordered=False):
+        """The annotation rows recorded on `doc_id` at version `seq`."""
+        rows = [
+            a
+            for a in store.rows("annotations")
+            if a.get("doc_id") == doc_id and a.get("version_seq") == seq
+        ]
+        if ordered:
+            rows.sort(key=lambda a: (a.get("local_no") or 0, a.get("number") or 0))
+        return rows
+
     def version_row(self, store, seq):
         row = next(
             (v for v in self.versions(store) if v["version_seq"] == seq), None
@@ -406,14 +422,8 @@ def load_document(view, kind, ident, *, store=None):
     `result`, `analysis`) by `ident`. Raises ResearchError NOT_FOUND /
     AMBIGUOUS. An optional `store` resolves methodology rows and Overview
     documents addressed by DOC id."""
-    classes = {
-        "methodology": MethodologyDoc,
-        "plan": PlanDoc,
-        "evidence": EvidenceDoc,
-        "result": ResultDoc,
-        "analysis": AnalysisDoc,
-    }
-    cls = classes.get(kind)
+    name = doc_kinds.class_name(kind)
+    cls = globals().get(name) if name else None
     if cls is None:
         raise _bad_value(f"unknown document kind: {kind!r}")
     if (
@@ -571,14 +581,8 @@ class MethodologyDoc(AnnotatableDoc):
         doc = self._row(store)
         history = discussions.versions(store, self.doc_id)
         seq = version or int(doc["current_version_seq"])
-        selected = next((v for v in history if v["version_seq"] == seq), None)
-        if selected is None:
-            raise _not_found("document version not found")
-        ann_rows = [
-            a
-            for a in store.rows("annotations")
-            if a.get("doc_id") == self.doc_id and a.get("version_seq") == seq
-        ]
+        selected = self.pick_version(history, seq)
+        ann_rows = self.version_annotations(store, self.doc_id, seq)
         topic_docs = self._topic_docs(store, doc)
         carried_rows = self._carried_rows(store, doc, seq, topic_docs)
         context_scope = annotation_address.scope_for_doc(self.doc_id)
@@ -863,11 +867,7 @@ class OverviewDoc(AnnotatableDoc):
         current_text = self.body()
         current_sha = _sha256(current_text)
         if version is not None:
-            selected = next(
-                (v for v in history if v["version_seq"] == version), None
-            )
-            if selected is None:
-                raise _not_found("document version not found")
+            selected = self.pick_version(history, version)
             shown_sha = selected["sha256"]
             version_seq = int(version)
             matched_seq = int(version)
@@ -879,12 +879,9 @@ class OverviewDoc(AnnotatableDoc):
         readonly = shown_sha != current_sha
         ann_rows = []
         if doc_id is not None and matched_seq is not None:
-            ann_rows = [
-                a
-                for a in store.rows("annotations")
-                if a.get("doc_id") == doc_id and a.get("version_seq") == matched_seq
-            ]
-            ann_rows.sort(key=lambda a: (a.get("local_no") or 0, a.get("number") or 0))
+            ann_rows = self.version_annotations(
+                store, doc_id, matched_seq, ordered=True
+            )
         context_scope = (
             annotation_address.scope_for_doc(doc_id) if doc_id else None
         )
@@ -1096,12 +1093,10 @@ class _IndexedNoteDoc(OverviewDoc):
 
     def _stored_body(self):
         resolver, row = self._candidates(self.view, self.ident)
+        fallback = self.note.body if self.note is not None else ""
         if row is None:
-            return self.note.body if self.note is not None else ""
-        stored = self.view.conn.execute(
-            "SELECT body FROM notes WHERE file_id = ?", (row["file_id"],)
-        ).fetchone()
-        return stored["body"] if stored else self.note.body
+            return fallback
+        return stored_body(self.view, row["file_id"], fallback)
 
     def _effective_note(self):
         return self.note
@@ -1186,19 +1181,13 @@ class AnalysisDoc(_IndexedNoteDoc):
     def body(self):
         resolver, row = self._candidates(self.view, self.ident)
         effective = self._effective_note()
-        vault_owned = bool(
-            effective
-            and effective.path.is_relative_to(self.view.context.resolved.vault_root)
-        )
-        if vault_owned or row is None:
-            if row is not None:
-                stored = self.view.conn.execute(
-                    "SELECT body FROM notes WHERE file_id = ?", (row["file_id"],)
-                ).fetchone()
-                if stored:
-                    return stored["body"]
+        if row is None:
             return effective.body if effective is not None else ""
-        return effective.body if effective is not None else self._stored_body()
+        if effective is None:
+            return self._stored_body()
+        if is_vault_owned(self.view, effective):
+            return stored_body(self.view, row["file_id"], effective.body)
+        return effective.body
 
     def page_href(self, version=None, ann=None):
         stem = self.note.stem if self.note else self.ident

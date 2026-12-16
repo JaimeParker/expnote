@@ -4,6 +4,7 @@
 // node. The older hand-made topic maps and the roadmap are listed read only in an archive area.
 import {h, s, chip, clear, emptyState, pageHead, panel, route, table} from '/research/ui.js';
 import {t, bind} from '/research/i18n-research.js';
+import {mathNodes} from '/research/math.js';
 
 // Live-localized label helpers (presentation only; geometry and authored statements
 // on the map never change with the language).
@@ -189,11 +190,11 @@ export function roundedPath(points) {
 
 // Details of one node, shown beside the map for the node hovered or focused (spec 9.1):
 // its state, group, the number of sources it cites and where it was raised.
-function nodeDetail(project, n) {
+export function nodeDetail(project, n) {
   const raised = n.raisedIn || [];
   return [
     h('p', null, h('a', {href: recordHref(project, n.id)}, h('strong', null, n.id)), ' ', chip(n.kind, 'muted'), ' ', chip(n.state)),
-    h('p', null, n.title),
+    h('p', null, mathNodes(String(n.title ?? ''))),
     n.group ? h('p', {class: 'small muted', 'data-detail': 'group'}, lab(n.kind === 'ruling' ? 'meth.map.detail.groupRuling' : 'meth.map.detail.groupTopic', {group: n.group})) : null,
     h('p', {class: 'small', 'data-detail': 'sources'}, lab('meth.map.detail.sourcesCount', {count: n.sourceCount ?? (n.sources || []).length})),
     h('p', {class: 'small', 'data-detail': 'raised'}, lab('meth.raised.prefix'), raised.length ? raised.map((id, i) => [i ? ', ' : null, h('a', {href: recordHref(project, id)}, id)]) : h('span', {class: 'muted'}, '—')),

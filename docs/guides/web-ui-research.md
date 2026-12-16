@@ -140,18 +140,23 @@ Four sections top to bottom:
    crowded phases get a wider or two-column box and the phases stack on a
    narrow screen. *Table* is the parts × phases grid; empty cells stay blank
    and a part holding only `later` steps has no row (one quiet line under the
-   table names such parts). `later` steps sit in one compact band that follows
-   the **Hide later steps** switch.
+   table names such parts). `later` steps sit in one compact band. The one
+   **Hide later steps** switch on the page lives here; the band and the later
+   steps in the pipeline follow it.
 2. **The pipeline outline** — phases in order with their steps (title, summary,
    symbols, linked records, open-risk marks, staleness "text may be out of
    date"). An open or under-review Decision on a step can be answered inline on
-   its card. The **Hide later steps** switch folds `scope: later` steps away,
-   and **Needs attention** lists the steps whose state is `open`, `in_conflict`
-   or `missing`.
+   its card. **Needs attention** heads the section and lists the steps whose
+   state is `open`, `in_conflict` or `missing`. Clicking anywhere on a step's
+   row (except its links, chips and buttons) opens or closes it; the row's
+   `▸` button does the same from the keyboard. A **Comment** pill on the row
+   shows how many comments the step has (an amber **Draft** while text is
+   unsent) and opens the step with the cursor in its comment box.
 3. **What changed** — a waiting proposal (one at a time) with its reason and a
    step-by-step diff, and **Approve** / **Reject** buttons; the user's own click
    records their words, and the approved version becomes an immutable snapshot.
-   Approved versions stay browsable by version, with a diff between any two.
+   Approved versions stay browsable by version (the current one is already
+   the page, so it has no *View* button), with a diff between any two.
 4. **All records sorted** — every live Ruling, Decision, Question and Risk once.
    The section is folded by default with a count per group; *Not placed* stays
    open whenever it is non-empty. Groups: *Not placed*, *Defines a step now*,

@@ -89,14 +89,20 @@ def render_chart(
     chart_id: str,
     *,
     refresh: bool = False,
+    read_only: bool = False,
 ) -> dict[str, Any]:
+    """Render one chart.
+
+    `read_only` (a linked workspace) never runs a script or writes: a Python chart is
+    served from its cached outputs, else reported as not rendered.
+    """
     try:
         chart = _chart_by_id(ctx, chart_id)
         chart_type = chart.get("type") or "series"
         if chart_type == "series":
             return _series_chart(ctx, chart)
         if chart_type == "python":
-            return _python_chart(ctx, chart, refresh=refresh)
+            return _python_chart(ctx, chart, refresh=refresh, read_only=read_only)
         raise DocChartError(
             "unsupported_chart_type",
             f"unsupported chart type: {chart_type}",
@@ -231,12 +237,19 @@ def _python_chart(
     chart: dict[str, Any],
     *,
     refresh: bool,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     script = _asset_path(ctx, _required_str(chart, "script"))
     png = _asset_path(ctx, _required_str(chart, "png"))
     plotly = _asset_path(ctx, _required_str(chart, "plotly"))
     cached = png.exists() and plotly.exists()
-    if refresh or not cached:
+    if read_only:
+        if not cached:
+            raise DocChartError(
+                "read_only_not_rendered",
+                "This chart is not rendered yet; the workspace is read-only here.",
+            )
+    elif refresh or not cached:
         _run_python_chart(ctx, script, _timeout_seconds(chart.get("timeout_seconds")))
         cached = False
     if not png.exists():

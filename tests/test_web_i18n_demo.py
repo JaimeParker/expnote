@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from expnote.web import _I18N_ASSETS, _INDEX_HTML, create_app
+from expnote.web import _I18N_ASSETS, create_app
 
 _REPO = Path(__file__).parent.parent
 
@@ -37,9 +37,6 @@ def test_i18n_assets_serve_with_research_disabled(tmp_path):
         assert response.status_code == 200, name
         assert response.media_type == "application/javascript"
         assert len(response.body) > 0, name
-    # The Runs page itself references every allowlisted asset.
-    for name in _I18N_ASSETS:
-        assert f"/assets/{name}" in _INDEX_HTML
 
 
 def test_unknown_asset_returns_404(tmp_path):
@@ -49,23 +46,44 @@ def test_unknown_asset_returns_404(tmp_path):
     assert excinfo.value.status_code == 404
 
 
-def test_runs_page_rewrite_maps_i18n_assets_to_research_dir():
+def test_exported_shell_is_relative_and_loads_plotly_lazily(tmp_path):
     module = _load_export_module()
-    rewritten = module._rewrite_runs_page(_INDEX_HTML)
-    for name in module._RUNS_SHARED_ASSETS:
-        assert f"../research/{name}" in rewritten, name
-        assert f"/assets/{name}" not in rewritten.replace(
-            "../assets/plotly.min.js", ""
-        ), name
-    assert "https://" not in rewritten
-    # Plotly and its locale load lazily from local demo paths, never as
-    # blocking head scripts.
-    assert "const PLOTLY_SRC = '../assets/plotly.min.js';" in rewritten
-    assert "../research/plotly-locale-zh-cn.js" in rewritten
-    assert '<script src="../assets/plotly.min.js"></script>' not in rewritten
-    assert '<script src="../research/plotly-locale-zh-cn.js"></script>' not in rewritten
-    # No external Plotly locale URL remains (only the local rewrite above).
-    assert "cdn" not in rewritten.split("plotly-locale-zh-cn.js")[0][-500:]
+    out = tmp_path / "research"
+    static = _REPO / "expnote" / "research" / "static"
+    module._rewrite_research_tree(static, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "https://" not in index
+    assert 'src="/' not in index and 'href="/' not in index.replace(
+        'href="data:,"', ""
+    )
+    assert 'id="runsLink" href="./index.html#/mocs"' in index
+    assert '<script src="../demo-shim.js"></script>' in index
+    assert "plotly" not in index.lower()
+    # Modules in sub-directories reach the tree root with the matching ../ depth.
+    runs_index = (out / "runs" / "index.js").read_text(encoding="utf-8")
+    assert 'from "../runs/doc-page.js"' in runs_index
+    assert "/research/" not in runs_index
+    charts = (out / "runs" / "charts.js").read_text(encoding="utf-8")
+    assert 'const PLOTLY_SRC = "../assets/plotly.min.js";' in charts
+    assert 'const PLOTLY_LOCALE_SRC = "./plotly-locale-zh-cn.js";' in charts
+    assert (out / "plotly-locale-zh-cn.js").is_file()
+    for path in out.rglob("*.js"):
+        assert 'from "/research/' not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_exported_shell_blanks_the_write_token(tmp_path):
+    module = _load_export_module()
+    out = tmp_path / "research"
+    shell = (
+        '<html><head><meta name="expnote-token" content="secret-token"></head>'
+        "<body></body></html>"
+    )
+    module._rewrite_research_tree(
+        _REPO / "expnote" / "research" / "static", out, shell
+    )
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "secret-token" not in index
+    assert 'name="expnote-token" content=""' in index
 
 
 def test_exported_research_tree_contains_i18n_and_plotly_locale(tmp_path):
@@ -90,15 +108,17 @@ def test_static_assets_support_conditional_get(tmp_path):
         assert cached.headers["etag"] == etag
 
 
-def test_live_index_has_no_blocking_plotly_or_external_scripts(tmp_path):
+def test_live_shell_has_no_blocking_plotly_or_external_scripts(tmp_path):
     from fastapi.testclient import TestClient
 
     page = TestClient(create_app(tmp_path, research=False)).get("/").text
-    assert '<script src="/assets/plotly.min.js">' not in page
-    assert '<script src="/assets/plotly-locale-zh-cn.js">' not in page
+    assert "plotly" not in page.lower()
     assert "https://" not in page
-    assert "const PLOTLY_SRC = '/assets/plotly.min.js';" in page
-    assert "const PLOTLY_LOCALE_SRC = '/assets/plotly-locale-zh-cn.js';" in page
+    charts = (
+        _REPO / "expnote/research/static/runs/charts.js"
+    ).read_text(encoding="utf-8")
+    assert 'const PLOTLY_SRC = "/assets/plotly.min.js";' in charts
+    assert 'const PLOTLY_LOCALE_SRC = "/assets/plotly-locale-zh-cn.js";' in charts
 
 
 def test_demo_crawl_keys_scoped_annotations_by_doc_and_address():
@@ -184,6 +204,15 @@ def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
     routes = snapshot["routes"]
     base = module.BASE
     assert f"{base}/plans/PLAN-001?annotations=1" in routes
+    # One shell: bootstrap and theme routes are seeded; Runs is a forwarder.
+    assert "/api/app/bootstrap" in routes
+    assert "/api/research/theme" in routes
+    boot = routes["/api/app/bootstrap"]["body"]
+    assert boot["hasWorkspace"] is True and boot["hasResearch"] is True
+    assert "demo-shim.js" in (out / "runs" / "index.html").read_text(encoding="utf-8")
+    assert "runs/index.js" in (out / "research" / "research.js").read_text(
+        encoding="utf-8"
+    ).replace("./runs/", "runs/")
     assert any(
         key.startswith(f"{base}/ev/EV--PLAN-001") and "annotations=1" in key
         for key in routes

@@ -1,12 +1,14 @@
 import { wireAppearance } from "/research/appearance.js";
 import { LANGUAGES, bind, getLang, onLangChange, setLang, t } from "/research/i18n-research.js";
 import { wireTemplates } from "/research/templates.js";
+import { wireThemeEditor } from "/research/theme-editor.js";
 import { h, icon } from "/research/ui.js";
 
 const TAB_KEYS = {
   General: "common.settings.tab.general",
   Appearance: "common.settings.tab.appearance",
   Typography: "common.settings.tab.typography",
+  Theme: "common.settings.tab.theme",
   Templates: "common.settings.tab.templates",
 };
 
@@ -85,6 +87,13 @@ export function wireSettings({ api, post, onApply, currentProject }) {
     },
   });
 
+  const theme = wireThemeEditor({
+    pane: panes.Theme, api, post, alert: saveAlert,
+    onDone() {
+      if (!templates.dirty()) close();
+    },
+  });
+
   function select(name) {
     category = name;
     panel.setAttribute("data-category", name.toLowerCase());
@@ -97,6 +106,7 @@ export function wireSettings({ api, post, onApply, currentProject }) {
     }
     if (name === "Templates") templates.open(project);
     else if (name === "Appearance" || name === "Typography") appearance.open();
+    else if (name === "Theme") theme.open();
     tabs[name].focus();
   }
 
@@ -105,9 +115,10 @@ export function wireSettings({ api, post, onApply, currentProject }) {
   }
 
   function close() {
-    if (!isOpen() || appearance.isSaving() || templates.isSaving() || !templates.canDiscard()) return;
+    if (!isOpen() || appearance.isSaving() || theme.isSaving() || templates.isSaving() || !templates.canDiscard()) return;
     templates.reset();
     appearance.cancel();
+    theme.cancel();
     panel.setAttribute("hidden", "");
     toggle.setAttribute("aria-expanded", "false");
     toggle.focus();
@@ -125,8 +136,18 @@ export function wireSettings({ api, post, onApply, currentProject }) {
   });
   container.append(panel);
 
+  // The Alt+Shift+T escape hatch: show Settings on the Theme tab.
+  function openTheme() {
+    if (!isOpen()) {
+      project = currentProject();
+      panel.removeAttribute("hidden");
+      toggle.setAttribute("aria-expanded", "true");
+    }
+    select("Theme");
+  }
+
   return {
-    isOpen, close,
+    isOpen, close, openTheme,
     projectChanged() {
       if (isOpen() && project !== currentProject()) close();
     },
@@ -136,7 +157,7 @@ export function wireSettings({ api, post, onApply, currentProject }) {
       // route does not wait for this (see start() in research.js); enabling the button
       // in `finally` keeps that true even if the load itself fails unexpectedly.
       try {
-        await appearance.load();
+        await Promise.all([appearance.load(), theme.load()]);
       } finally {
         toggle.removeAttribute("disabled");
       }

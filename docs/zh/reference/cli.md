@@ -404,6 +404,18 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 页面路由、hash 和用户卡片见 {doc}`Web UI：运行 <../guides/web-ui-runs>` 与
 {doc}`Web UI：研究 <../guides/web-ui-research>`。
 
+### 主题恢复
+
+```bash
+expnote theme reset [--json]
+```
+
+设置 > 主题把状态保存在配置目录：`theme-config.json`（预设与浅色/深色配色）和
+`custom.css`（你自己的 CSS，至多 64 KB）。`theme reset` 写入默认的 `cockpit` 预设、
+不带任何配色，关闭并清空自定义 CSS，并在配置目录的 `events.jsonl` 追加一行
+`theme.reset`。`--json` 输出 `{custom_css_enabled, had_custom_state, preset, reset}`。
+主题让页面无法使用时，也可以用 `?safe_theme=1` 打开页面，或按 `Alt+Shift+T`。
+
 (zh-cli-layer-5)=
 
 ## 第五层 —— 检查、指南与下一步

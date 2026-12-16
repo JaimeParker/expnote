@@ -197,6 +197,72 @@ def test_overview_docs_pages():
     assert done.stdout.strip().endswith("ok")
 
 
+def test_theme_runtime_preview_escape_hatch_and_contrast():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "theme_runtime.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_runs_modules_bootstrap_routes_charts_and_editable_page():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "runs_modules.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_shared_math_pass_and_plain_text_spots():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "shared_math.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_reading_table_column_budgets_are_csp_safe():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "reading_table.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+def test_topic_sections_raised_activity_and_batches():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "topic_sections.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")
+
+
+
 def test_mermaid_panel_interaction_and_sanitization():
     done = subprocess.run(
         ["node", "--import", "./register.mjs", "mermaid_view.mjs"],

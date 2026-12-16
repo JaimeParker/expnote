@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+from expnote.research import doc_kinds
+from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS  # noqa: F401
 from expnote.research.render import locate_anchor
-
-DISCUSSION_DOC_KINDS = ("summary", "report", "note")
-OVERVIEW_DOC_KINDS = ("plan", "evidence", "result", "analysis")
 
 
 def doc_page_target(doc, *, project_id=None, version=None, ann=None):
@@ -32,19 +31,18 @@ def doc_page_target(doc, *, project_id=None, version=None, ann=None):
     kind = doc.get("doc_kind") if isinstance(doc, dict) else None
     doc_id = doc.get("doc_id") if isinstance(doc, dict) else None
     stem = Path(str(doc.get("file_key") or "")).stem if isinstance(doc, dict) else ""
+    prefix = doc_kinds.route_prefix(kind)
+    page_kind = doc_kinds.page_kind(kind)
     if kind in DISCUSSION_DOC_KINDS:
-        page_kind, ident, path = "methodology", doc_id, f"methodology/doc/{doc_id}"
-    elif kind == "plan":
-        ident = doc.get("note_uid") or doc.get("slug") or stem
-        page_kind, path = "plan", f"plan/{quote(str(ident), safe='')}"
-    elif kind == "evidence":
-        ident = doc.get("slug") or stem
-        page_kind, path = "evidence", f"ev/{quote(str(ident), safe='')}"
-    elif kind in ("result", "analysis"):
-        ident = doc.get("slug") or stem
-        page_kind, path = "note", f"note/{quote(str(ident), safe='')}"
-    else:
+        ident, path = doc_id, f"{prefix}/{doc_id}"
+    elif prefix is None:
         page_kind, ident, path = kind, doc_id, str(doc_id)
+    else:
+        if kind == "plan":
+            ident = doc.get("note_uid") or doc.get("slug") or stem
+        else:
+            ident = doc.get("slug") or stem
+        path = f"{prefix}/{quote(str(ident), safe='')}"
     query = []
     if version is not None:
         query.append(f"v={version}")

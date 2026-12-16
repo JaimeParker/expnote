@@ -443,6 +443,20 @@ Page routes, hashes and the user's cards are described in
 {doc}`Web UI: runs <../guides/web-ui-runs>` and
 {doc}`Web UI: research <../guides/web-ui-research>`.
 
+### Theme recovery
+
+```bash
+expnote theme reset [--json]
+```
+
+Settings > Theme keeps its state in the config home: `theme-config.json` (preset
+and Light/Dark tokens) and `custom.css` (your own CSS, at most 64 KB).
+`theme reset` writes the default `cockpit` preset with no tokens, turns custom CSS
+off and empties it, and appends one `theme.reset` line to the config home's
+`events.jsonl`. `--json` prints `{custom_css_enabled, had_custom_state, preset,
+reset}`. When a theme makes the page unusable you can also open it with
+`?safe_theme=1` or press `Alt+Shift+T`.
+
 (en-cli-layer-5)=
 
 ## Layer 5 — Checks, guides and next steps

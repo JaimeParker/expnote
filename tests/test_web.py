@@ -23,7 +23,6 @@ from expnote.wandb_live import (
     parse_wandb_run_url,
 )
 from expnote.web import (
-    _INDEX_HTML,
     _active_run_ids,
     _doc_runs,
     _docs,
@@ -530,15 +529,6 @@ def test_web_queries_include_linked_text_html(tmp_path):
     assert "[[missing]]" not in runs[0]["relation_html"]
 
 
-def test_web_index_disables_browser_cache(tmp_path):
-    app = create_app(tmp_path)
-    route = next(route for route in app.routes if getattr(route, "path", None) == "/")
-
-    response = route.endpoint()
-
-    assert response.headers["Cache-Control"] == "no-store"
-
-
 def test_web_static_assets_conditional_get(tmp_path):
     from fastapi.testclient import TestClient
 
@@ -555,252 +545,6 @@ def test_web_static_assets_conditional_get(tmp_path):
         stale = client.get(path, headers={"If-None-Match": '"stale"'})
         assert stale.status_code == 200, path
         assert stale.content == first.content
-
-
-def test_web_index_lazy_plotly_icons_and_startup(tmp_path):
-    # No blocking external/head scripts; Plotly + locale load on demand.
-    assert '<script src="/assets/plotly.min.js">' not in _INDEX_HTML
-    assert '<script src="/assets/plotly-locale-zh-cn.js">' not in _INDEX_HTML
-    assert "https://" not in _INDEX_HTML
-    assert "async function ensurePlotly()" in _INDEX_HTML
-    assert "async function ensurePlotlyLocale()" in _INDEX_HTML
-    assert "Plotly.register(window.ExpnotePlotlyZhCn)" in _INDEX_HTML
-    # Local inline icons replace the former icon-script dependency.
-    assert "window.lucide" not in _INDEX_HTML
-    assert "document.querySelectorAll('i[data-lucide]')" in _INDEX_HTML
-    assert "purgeStalePlots" in _INDEX_HTML
-    # Single startup: setting the default hash via location would fire a
-    # second hashchange render; replaceState does not.
-    assert "history.replaceState(null, '', '#/')" in _INDEX_HTML
-    home_start = _INDEX_HTML.index("async function loadHome")
-    home_end = _INDEX_HTML.index("function weeklyRunBars", home_start)
-    home = _INDEX_HTML[home_start:home_end]
-    assert "Promise.all" in home
-    assert "const [, cache, runStats, benchmarks]" in home
-    assert "routeApi(seq, '/api/wandb/cache')" in home
-    assert "routeApi(seq, '/api/stats')" in home
-    assert "routeApi(seq, '/api/benchmarks')" in home
-    assert "routeController?.abort()" in _INDEX_HTML
-    assert "signal: routeController.signal" in _INDEX_HTML
-    assert "routeStale(seq)" in _INDEX_HTML
-    # Doc charts try lazy Plotly first and only then fall back to the PNG.
-    payload_start = _INDEX_HTML.index("async function renderDocChartPayload")
-    payload = _INDEX_HTML[
-        payload_start : _INDEX_HTML.index("function docChartMeta", payload_start)
-    ]
-    assert payload.index("await ensurePlotly()") < payload.index("data.png_url")
-
-
-def test_web_index_reload_scroll_restoration_is_adaptive_and_user_cancellable():
-    start = _INDEX_HTML.index("Reload scroll restoration")
-    helper = _INDEX_HTML[start : _INDEX_HTML.index("const I18nApi", start)]
-    # Manual restoration at boot, reload detection, and bfcache skip.
-    manual = 'if ("scrollRestoration" in history) history.scrollRestoration = "manual";'
-    assert manual in helper
-    nav_type = 'performance.getEntriesByType?.("navigation")?.[0]?.type === "reload"'
-    assert nav_type in helper
-    assert "performance?.navigation?.type === 1" in helper
-    assert 'window.addEventListener("pageshow"' in helper
-    assert "e.persisted" in helper
-    # Per-tab session snapshots only (never localStorage for scroll), bounded.
-    assert '"expnote.runs.scroll.v1"' in helper
-    assert "sessionStorage.getItem(SCROLL_STORE_KEY)" in helper
-    assert "sessionStorage.setItem(SCROLL_STORE_KEY" in helper
-    assert "localStorage" not in helper
-    assert "SCROLL_MAX_ROUTES = 25" in helper
-    assert "SCROLL_TTL_MS = 30 * 60 * 1000" in helper
-    fields = (
-        "y,", "maxScroll,", "scrollHeight,", "viewportW:", "viewportH,",
-        "ratio:", "asideTop:", "ts:",
-    )
-    for field in fields:
-        assert field in helper
-    assert 'window.location.hash || "#/"' in helper
-    assert "requestAnimationFrame" in helper
-    assert "150" in helper
-    assert helper.count('addEventListener("scroll", scheduleScrollCapture') == 2
-    assert 'window.addEventListener("pagehide", flushScrollCapture)' in helper
-    assert '"visibilitychange"' in helper and '"hidden"' in helper
-    # Capture is suppressed while renderRoute loads / a restore is settling.
-    assert "if (scrollBlockCapture || !scrollCurrentRouteKey) return;" in helper
-    render_start = _INDEX_HTML.index("async function renderRoute()")
-    render_end = _INDEX_HTML.index("const LOCAL_ICONS", render_start)
-    render = _INDEX_HTML[render_start:render_end]
-    assert "scrollBlockCapture = true;" in render
-    assert "scrollBootReload || popstateFresh" in render
-    assert "scrollPopstateAt <= 250" in render
-    assert "startScrollRestore(restoreSnap, restoreKey)" in render
-    assert "scrollRouteKey() === restoreKey" in render
-    assert "top: 0" in render
-    begin_start = _INDEX_HTML.index("function beginRoute()")
-    begin_end = _INDEX_HTML.index("function routeStale", begin_start)
-    begin = _INDEX_HTML[begin_start:begin_end]
-    assert "cancelScrollRestore();" in begin
-    # Adaptive target computation.
-    assert "s.y <= 120" in helper
-    assert "s.ratio < 0.01" in helper
-    assert "newMax <= 0" in helper
-    assert "s.maxScroll - s.y <= 8" in helper
-    assert "> 0.10" in helper and "> 0.25" in helper
-    assert "s.ratio * newMax" in helper
-    assert "scrollClamp(s.y, 0, newMax)" in helper
-    assert 'behavior: "instant"' in helper
-    assert "window.scrollTo(0, targetY)" in helper
-    assert "side.scrollTop = scrollClamp(s.asideTop" in helper
-    # Short ResizeObserver settle window for late chart rendering.
-    assert "ResizeObserver" in helper
-    assert "1500" in helper
-    assert "setTimeout(finishScrollRestore, 200)" in helper
-    assert "Math.abs(h - restore.lastH) <= 8" in helper
-    # Golden rule of user agency: trusted input cancels any pending restore.
-    cancel_events = (
-        '"wheel"', '"touchstart"', '"touchmove"', '"pointerdown"', '"keydown"',
-    )
-    for event_name in cancel_events:
-        assert event_name in helper
-    assert "e.isTrusted" in helper
-    assert "cancelScrollRestoreOnInput" in helper
-    for key_name in ("ArrowDown", "PageDown", "Home", "End"):
-        assert key_name in helper
-    assert '"popstate"' in helper
-    # P2-3: capture is keyed by the mounted route, never the live hash, so a
-    # pending flush after a hash mutation cannot poison the incoming route.
-    assert "scrollCurrentRouteKey = null" in helper
-    capture_start = helper.index("function captureScrollNow()")
-    capture_end = helper.index("function scheduleScrollCapture()", capture_start)
-    capture = helper[capture_start:capture_end]
-    assert "key = scrollCurrentRouteKey" in capture
-    assert "scrollRouteKey()" not in capture
-    assert "!scrollCurrentRouteKey" in capture
-    assert "scrollCurrentRouteKey = restoreKey;" in render
-    assert render.index("scrollCurrentRouteKey = restoreKey;") < render.index(
-        "startScrollRestore(restoreSnap, restoreKey)"
-    )
-    nav_start = _INDEX_HTML.index("function navigate(hash)")
-    navigate = _INDEX_HTML[nav_start : _INDEX_HTML.index("let mocsPromise", nav_start)]
-    assert navigate.index("flushOutgoingScrollCapture();") < navigate.index(
-        "scrollBlockCapture = true;"
-    ) < navigate.index("window.location.hash = hash;")
-    assert "function flushOutgoingScrollCapture()" in helper
-    flush_outgoing = (
-        "if (!scrollBlockCapture && scrollCurrentRouteKey) "
-        "flushScrollCapture();"
-    )
-    assert flush_outgoing in helper
-    popstate_start = helper.index('window.addEventListener("popstate"')
-    popstate_line = helper[popstate_start : helper.index("\n", popstate_start)]
-    assert popstate_line.index("flushOutgoingScrollCapture();") < popstate_line.index(
-        "scrollBlockCapture = true;"
-    )
-    assert "function renderRouteOnHashChange()" in _INDEX_HTML
-    hashchange = _INDEX_HTML[
-        _INDEX_HTML.index("function renderRouteOnHashChange()") : _INDEX_HTML.index(
-            "window.addEventListener('hashchange', renderRouteOnHashChange);"
-        )
-    ]
-    assert hashchange.index("flushOutgoingScrollCapture();") < hashchange.index(
-        "scrollBlockCapture = true;"
-    ) < hashchange.index("renderRoute();")
-    # P2-4: a trusted gesture during loading cancels the not-yet-started
-    # restore (pre-mount), not only an already-active settle.
-    assert "scrollUserCancelled = false" in helper
-    assert "scrollUserCancelled = false;" in begin
-    cancel_start = helper.index("function cancelScrollRestoreOnInput(e)")
-    cancel_fn = helper[cancel_start : helper.index("\n", cancel_start)]
-    assert "scrollUserCancelled = true;" in cancel_fn
-    assert "if (scrollActiveRestore) cancelScrollRestore();" in cancel_fn
-    assert "e.isTrusted && scrollActiveRestore" not in helper
-    assert "!scrollUserCancelled" in render
-    assert render.index("!scrollUserCancelled") < render.index(
-        "startScrollRestore(restoreSnap, restoreKey)"
-    )
-    cap_line = helper[helper.index("restore.cap = setTimeout") :]
-    cap_line = cap_line[: cap_line.index("\n")]
-    assert "1500" in cap_line
-    assert "finishScrollRestore()" in cap_line
-    assert "applyScrollRestore(snap)" not in cap_line
-    # P2-6: same-route re-renders preserve scroll instead of resetting to top.
-    assert "const prevKey = scrollCurrentRouteKey;" in render
-    assert "const curKey = scrollRouteKey();" in render
-    assert "prevKey === curKey" in render
-    assert "!scrollBootReload" in render and "!popstateFresh" in render
-    same_start = render.index("else if (sameRoute)")
-    same_branch = render[same_start : render.index("else {", same_start)]
-    assert "const savedSameRouteY = sameRoute ? (window.scrollY || 0) : 0;" in render
-    assert "top: savedSameRouteY" in same_branch
-    assert "top: 0" not in same_branch
-    assert same_start < render.index("top: 0")
-    assert "if (route() === hash)" in navigate
-    # No external CDNs introduced by the helper.
-    assert "https://" not in _INDEX_HTML
-
-
-def test_web_index_has_routes_and_topic_table_without_metadata():
-    assert "https://unpkg.com/lucide" not in _INDEX_HTML
-    assert "window.lucide" not in _INDEX_HTML
-    assert "LOCAL_ICONS" in _INDEX_HTML
-    assert "function refreshIcons()" in _INDEX_HTML
-    hashchange_listener = (
-        "window.addEventListener('hashchange', "
-        "renderRouteOnHashChange)"
-    )
-    assert hashchange_listener in _INDEX_HTML
-    assert "history.back()" in _INDEX_HTML
-    assert "#/topic/" in _INDEX_HTML
-    assert "#/run/" in _INDEX_HTML
-    assert "#/doc/" in _INDEX_HTML
-    assert "MOC overview" in _INDEX_HTML
-    assert "All runs" in _INDEX_HTML
-    assert "All docs" in _INDEX_HTML
-    assert 'data-lucide="layout-dashboard"' in _INDEX_HTML
-    assert 'data-lucide="arrow-left"' in _INDEX_HTML
-    assert 'table data-table="topic-runs"' in _INDEX_HTML
-    assert '<col class="col-purpose">' in _INDEX_HTML
-    assert '<col class="col-relation">' in _INDEX_HTML
-    assert '<col class="col-result">' in _INDEX_HTML
-    assert 'data-cell="purpose"' in _INDEX_HTML
-    assert 'data-cell="relation"' in _INDEX_HTML
-    assert "table-layout: auto" in _INDEX_HTML
-    assert '<option value="running"' in _INDEX_HTML
-    assert '<option value="finished"' in _INDEX_HTML
-    assert '<option value="failed"' in _INDEX_HTML
-    assert "enum.run.${raw}" in _INDEX_HTML
-    assert 'data-run-status="${esc(raw)}"' in _INDEX_HTML
-    assert "[data-run-status]" in _INDEX_HTML
-    assert "reasonMessage(item.reason, item.message || '')" in _INDEX_HTML
-    assert "data-reason" in _INDEX_HTML
-    assert "nth-child" not in _INDEX_HTML
-    assert '<th data-i18n="runs.table.relation">' in _INDEX_HTML
-    topic_table_start = _INDEX_HTML.index('table data-table="topic-runs"')
-    topic_table_end = _INDEX_HTML.index("</table>", topic_table_start)
-    assert "metadata" not in _INDEX_HTML[topic_table_start:topic_table_end]
-    assert "topic_title" not in _INDEX_HTML[topic_table_start:topic_table_end]
-    assert 'table data-table="doc-runs"' in _INDEX_HTML
-    assert "r.run_id" in _INDEX_HTML
-    assert "r.purpose_html" in _INDEX_HTML
-    assert "r.relation_html" in _INDEX_HTML
-    assert "r.result_html" in _INDEX_HTML
-    doc_run_func_start = _INDEX_HTML.index("function docRunTable")
-    doc_run_func_end = _INDEX_HTML.index("function docTable", doc_run_func_start)
-    assert "showRole" in _INDEX_HTML[doc_run_func_start:doc_run_func_end]
-    assert "showNote" in _INDEX_HTML[doc_run_func_start:doc_run_func_end]
-    assert "<colgroup>" not in _INDEX_HTML[doc_run_func_start:doc_run_func_end]
-    assert 'table[data-table="topic-runs"] { min-width: 1080px' in _INDEX_HTML
-    assert (
-        'table[data-table="doc-runs"] { min-width: 100%; table-layout: auto; }'
-        in _INDEX_HTML
-    )
-    doc_run_table_start = _INDEX_HTML.index('table data-table="doc-runs"')
-    doc_run_table_end = _INDEX_HTML.index("</table>", doc_run_table_start)
-    assert "topic_title" not in _INDEX_HTML[doc_run_table_start:doc_run_table_end]
-
-
-def test_web_index_formats_run_detail_as_reading_sections():
-    assert 'class="run-sections"' in _INDEX_HTML
-    assert "detail-grid" not in _INDEX_HTML
-    assert '<ul class="metadata-list">' in _INDEX_HTML
-    assert "key === 'wandb_url'" in _INDEX_HTML
-    assert 'target="_blank" rel="noreferrer"' in _INDEX_HTML
 
 
 def test_wandb_run_url_parsing_accepts_run_urls():
@@ -1349,86 +1093,6 @@ def test_web_wandb_cache_stats_and_clear(tmp_path):
     assert not cache_dir.exists()
 
 
-def test_web_index_has_wandb_live_chart_controls():
-    assert '<script src="/assets/plotly.min.js"></script>' not in _INDEX_HTML
-    assert "const PLOTLY_SRC = '/assets/plotly.min.js';" in _INDEX_HTML
-    assert "const PLOTLY_LOCALE_SRC = '/assets/plotly-locale-zh-cn.js';" in _INDEX_HTML
-    assert '<script src="/assets/plotly-locale-zh-cn.js"></script>' not in _INDEX_HTML
-    assert 'data-i18n="runs.wandb.fetch"' in _INDEX_HTML
-    assert "Split metrics" not in _INDEX_HTML
-    assert "Combine group" not in _INDEX_HTML
-    assert 'data-i18n="runs.wandb.compare"' in _INDEX_HTML
-    assert 'data-i18n="runs.compare.show"' in _INDEX_HTML
-    # Legacy mixed footnote moved to the runs catalog (exact 16e06d4 literal).
-    _runs_mixed = (
-        Path(__file__).parent.parent
-        / "expnote/research/static/i18n-runs-mixed.js"
-    ).read_text(encoding="utf-8")
-    _runs_en = (
-        Path(__file__).parent.parent / "expnote/research/static/i18n-runs-en.js"
-    ).read_text(encoding="utf-8")
-    assert "* 星标为relation中记录的推荐对比实验" in _runs_mixed
-    assert "* 星标为relation中记录的推荐对比实验" not in _runs_en
-    assert "[hidden] { display: none !important; }" in _INDEX_HTML
-    assert "hidden disabled>" in _INDEX_HTML
-    assert "$('wandbCharts').innerHTML = ''" in _INDEX_HTML
-    assert "cachedLabel(data.cached)" in _INDEX_HTML or "cachedLabel(" in _INDEX_HTML
-    assert 'data-i18n="runs.home.wandbCache"' in _INDEX_HTML
-    assert 'data-i18n="runs.home.clearCache"' in _INDEX_HTML
-    assert "Plotly.react" in _INDEX_HTML
-    assert "Plotly.newPlot" not in _INDEX_HTML or "function renderPlot" in _INDEX_HTML
-    assert "/api/wandb/cache" in _INDEX_HTML
-    assert "method: 'DELETE'" in _INDEX_HTML
-    assert "/api/runs/" in _INDEX_HTML
-    assert "/wandb" in _INDEX_HTML
-    assert "/api/wandb/compare?" in _INDEX_HTML
-    assert "Plotly.newPlot" in _INDEX_HTML
-    assert "loadWandbCharts" in _INDEX_HTML
-    assert "wandbChartMode" not in _INDEX_HTML
-    assert "tensorboardChartMode" not in _INDEX_HTML
-    assert "state.wandbChartData = data" in _INDEX_HTML
-    assert "state.wandbCompareMode = 'intersection'" in _INDEX_HTML
-    assert "toggleWandbChartMode" not in _INDEX_HTML
-    assert "toggleTensorboardChartMode" not in _INDEX_HTML
-    assert "openWandbCompareModal" in _INDEX_HTML
-    assert "toggleWandbCompareMetricMode" in _INDEX_HTML
-    assert "comparisonMetrics" in _INDEX_HTML
-    assert "colorForRun" in _INDEX_HTML
-    assert "renderCombinedMetricCharts" not in _INDEX_HTML
-    assert "renderSplitMetricCharts" in _INDEX_HTML
-    assert "wandb-chart-grid" in _INDEX_HTML
-    assert "modal-backdrop" in _INDEX_HTML
-    assert "checkbox" in _INDEX_HTML
-    assert 'data-i18n="runs.compare.current"' in _INDEX_HTML
-    assert "wandb-chart-card" in _INDEX_HTML
-    assert "wandb-chart-title" in _INDEX_HTML
-    assert "repeat(auto-fit, minmax(320px, 1fr))" in _INDEX_HTML
-    assert "${idPrefix}-chart-split-${groupIndex}-${chartIndex}" in _INDEX_HTML
-    assert "wandb-compare-chart-${index}" in _INDEX_HTML
-    assert "state.currentRun && state.wandbChartData" in _INDEX_HTML
-    assert "wandbLayout(chart.metric, false)" not in _INDEX_HTML
-
-
-def test_web_index_has_run_and_doc_edit_controls():
-    assert "function renderRunEditForm" in _INDEX_HTML
-    assert "function saveRunEdit" in _INDEX_HTML
-    assert "function renderDocEditForm" in _INDEX_HTML
-    assert "function saveDocEdit" in _INDEX_HTML
-    assert "method: 'PATCH'" in _INDEX_HTML
-    assert "expected_updated_at" in _INDEX_HTML
-    assert "runPurpose" in _INDEX_HTML
-    assert "runRelation" in _INDEX_HTML
-    assert "runResult" in _INDEX_HTML
-    assert "runAnalysis" in _INDEX_HTML
-    assert "docTitle" in _INDEX_HTML
-    assert "docBody" in _INDEX_HTML
-    assert 'data-i18n="runs.actions.edit"' in _INDEX_HTML
-    assert 'data-i18n="runs.actions.save"' in _INDEX_HTML
-    assert 'data-i18n="runs.actions.cancel"' in _INDEX_HTML
-    assert 'id="langSwitch"' in _INDEX_HTML
-    assert "ExpnoteI18n" in _INDEX_HTML
-
-
 def test_web_benchmark_endpoints_expose_matrix_data(tmp_path):
     _workspace(tmp_path)
     assert (
@@ -1536,23 +1200,6 @@ def test_web_benchmark_endpoints_expose_matrix_data(tmp_path):
     assert cell["run_id"] == "finalrun"
     assert cell["status"] == "finished"
     assert cell["result"] == "82% success"
-
-
-def test_web_index_has_benchmark_route_and_matrix_table():
-    assert "#/benchmark/" in _INDEX_HTML
-    assert "#/benchmarks" in _INDEX_HTML
-    assert "function renderBenchmarkMatrix" in _INDEX_HTML
-    assert 'table data-table="benchmark-matrix"' in _INDEX_HTML
-    assert "All benchmarks" in _INDEX_HTML
-    assert "routeApi(seq, '/api/benchmarks')" in _INDEX_HTML
-    assert 'data-i18n="runs.home.benchmarks"' in _INDEX_HTML
-
-
-def test_web_index_has_tensorboard_panel():
-    assert "tensorboard-panel" in _INDEX_HTML
-    assert "function tensorboardPanel" in _INDEX_HTML
-    assert "function renderTensorboardCharts" in _INDEX_HTML
-    assert "hasTensorboardDir" in _INDEX_HTML
 
 
 def test_tensorboard_scalars_group_by_tag_prefix_single_run():
@@ -2049,3 +1696,24 @@ def test_fetch_tensorboard_charts_reports_missing_path(tmp_path):
         fetch_tensorboard_charts(str(tmp_path / "missing"), samples=1000)
 
     assert excinfo.value.reason == "path_not_found"
+
+
+def test_web_doc_assets_serve_media_only_with_a_sandbox_csp(tmp_path):
+    from fastapi.testclient import TestClient
+
+    _workspace(tmp_path)
+    assets = tmp_path / ".expnote" / "doc-assets" / "summary"
+    assets.mkdir(parents=True)
+    (assets / "curve.png").write_bytes(b"\x89PNG")
+    (assets / "charts.json").write_text("[]", encoding="utf-8")
+    (assets / "plot.py").write_text("print(1)", encoding="utf-8")
+    client = TestClient(create_app(tmp_path, research=False))
+
+    image = client.get("/api/docs/summary/assets/curve.png")
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/png"
+    assert image.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert image.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/docs/summary/assets/charts.json").status_code == 404
+    assert client.get("/api/docs/summary/assets/plot.py").status_code == 404
+    assert client.get("/api/docs/summary/assets/missing.png").status_code == 404

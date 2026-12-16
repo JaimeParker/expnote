@@ -6,6 +6,7 @@ Use actual published documents and version pins in a temporary project.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from minivault import build_vault, make_context
 from test_discussions import command
@@ -215,3 +216,66 @@ def test_historical_annotation_link_uses_the_rendered_parent_version(tmp_path):
                 version_seq=version,
             )
             assert f'data-address="{target}/ANN-1"' in html
+
+
+# ---- Rounds list the documents of a round, not their supporting documents ----
+
+
+def round_doc_ids(client):
+    data = client.get(P + f"/topics/{TOPIC}").json()["data"]
+    (round_row,) = data["rounds"]
+    return [d["doc_id"] for d in round_row["docs"]], [d["doc_id"] for d in data["docs"]]
+
+
+def bind_child(main, child, *, owned):
+    with AnnotationStore.open("mockid") as store:
+        doc_supplements.bind(
+            store,
+            main["doc_id"],
+            1,
+            [
+                {
+                    "slot": "S01",
+                    "docId": child["doc_id"],
+                    "versionSeq": 1,
+                    "owned": owned,
+                }
+            ],
+        )
+
+
+def plain_world(tmp_path):
+    registered_vault(tmp_path)
+    command("topic", "new", TOPIC, "--title", "Round", "--apply")
+    main = publish_doc(tmp_path, "01_main.md", MAIN_TEXT)
+    child = publish_doc(tmp_path, "02_child.md", CHILD_TEXT)
+    other = publish_doc(tmp_path, "03_other.md", "# Other\n\nStands alone.\n")
+    client = TestClient(create_research_app(), base_url="http://127.0.0.1:8812")
+    return client, main, child, other
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_rounds_hide_owned_and_unowned_supplements(tmp_path, owned):
+    client, main, child, other = plain_world(tmp_path)
+    in_round, listed = round_doc_ids(client)
+    assert set(in_round) == {main["doc_id"], child["doc_id"], other["doc_id"]}
+    bind_child(main, child, owned=owned)
+    in_round, listed = round_doc_ids(client)
+    # The parent and an unrelated document stay; the bound child goes,
+    # whatever its `owned` flag says.
+    assert set(in_round) == {main["doc_id"], other["doc_id"]}
+    # The Documents list is unaffected: it still shows every document.
+    assert set(listed) == {main["doc_id"], child["doc_id"], other["doc_id"]}
+
+
+def test_rounds_filter_by_version_never_by_bare_doc_id(tmp_path):
+    client, main, child, other = plain_world(tmp_path)
+    bind_child(main, child, owned=True)
+    source = tmp_path / "child-v2.md"
+    source.write_text(CHILD_TEXT.replace("# Child", "# Child v2"))
+    republish_doc(child, source)
+    in_round, listed = round_doc_ids(client)
+    # The child supports at v1 only; its unbound v2 is a document of the round.
+    assert child["doc_id"] in in_round
+    assert main["doc_id"] in in_round
+    assert child["doc_id"] in listed

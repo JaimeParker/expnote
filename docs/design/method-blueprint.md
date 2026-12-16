@@ -315,7 +315,8 @@ When no version is approved the section is omitted cleanly.
   titles in the grid, carried-over steps marked `→`, each part once per
   phase, a blank line before each part line.
 - Four sections: **Where we are**, **The pipeline outline** (inline
-  Decision answering, **Hide later steps**, **Needs attention**), **What
+  Decision answering, **Needs attention** at the top, a **Comment** pill per step
+  row; the one **Hide later steps** switch sits in Where we are), **What
   changed** (waiting proposal review/approve/reject + immutable versions and
   diffs), and **All records sorted**.
 - All UI chrome keys live under `meth.blueprint.*` in the three i18n catalogs.

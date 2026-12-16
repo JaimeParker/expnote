@@ -1,0 +1,262 @@
+/* Runs views (MOCs, runs, docs, benchmarks) inside the shared shell.
+   Every rule lives in `@layer runs` and under `.runs-view`, so nothing here can touch the
+   Research pages, and it consumes the same semantic tokens (--ground, --panel, --rule,
+   --ink, --muted, --accent, ...) the theme engine edits: presets, saved tokens and custom
+   CSS restyle Runs for free. The layer order is declared in research.css. */
+@layer runs {
+  .runs-view {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+    --runs-soft: color-mix(in srgb, var(--accent) 9%, var(--panel));
+    --runs-line: var(--rule);
+    --runs-card: var(--panel);
+  }
+  .runs-view [hidden] { display: none !important; }
+
+  /* ---- sidebar ---- */
+  .runs-view .runs-side {
+    position: sticky;
+    top: calc(var(--bar-h) + 16px);
+    max-height: calc(100dvh - var(--bar-h) - 32px);
+    overflow: auto;
+    padding: 12px;
+    border: 1px solid var(--runs-line);
+    border-radius: 10px;
+    background: var(--runs-card);
+  }
+  .runs-view .runs-side .label {
+    margin: 12px 0 6px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  .runs-view .runs-side .label:first-child { margin-top: 0; }
+  .runs-view .nav-item {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin: 2px 0;
+    padding: 8px 9px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .runs-view .nav-item:hover,
+  .runs-view .nav-item.active { background: var(--runs-soft); color: var(--accent); }
+  .runs-view .nav-item .nav-text { min-width: 0; overflow-wrap: anywhere; }
+  .runs-view .nav-item code { display: block; margin-top: 2px; border: 0; background: transparent; padding: 0; color: var(--muted); font-size: 11px; }
+  .runs-view .expnote-icon { width: 16px; height: 16px; stroke-width: 2.2; flex: none; }
+
+  /* ---- toolbar ---- */
+  .runs-view .runs-main { min-width: 0; }
+  .runs-view .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding: 8px;
+    border: 1px solid var(--runs-line);
+    border-radius: 10px;
+    background: var(--runs-card);
+  }
+  .runs-view .toolbar-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; }
+  .runs-view .top-button,
+  .runs-view .wandb-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .runs-view .top-button:hover,
+  .runs-view .top-button.active { background: var(--runs-soft); color: var(--accent); }
+  .runs-view .wandb-button { background: var(--accent); color: var(--accent-contrast); }
+  .runs-view .wandb-button:disabled { opacity: .64; cursor: wait; }
+  .runs-view .toolbar input,
+  .runs-view .toolbar select,
+  .runs-view .edit-field input,
+  .runs-view .edit-field textarea {
+    border: 1px solid var(--runs-line);
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: var(--panel);
+    color: var(--ink);
+    font: inherit;
+  }
+  .runs-view .toolbar input { min-width: 160px; flex: 1 1 180px; margin-left: auto; }
+  .runs-view .edit-field textarea { width: 100%; min-height: 92px; resize: vertical; }
+
+  /* ---- content blocks ---- */
+  .runs-view .hero {
+    padding: 20px 22px;
+    border: 1px solid var(--runs-line);
+    border-radius: 12px;
+    background: var(--runs-card);
+  }
+  .runs-view .hero h1 { margin: 0; font-size: 1.7rem; line-height: 1.2; }
+  .runs-view h2 { margin: 22px 0 10px; font-size: 1.05rem; }
+  .runs-view h3 { margin: 0 0 8px; font-size: .95rem; }
+  .runs-view .muted { color: var(--muted); }
+  .runs-view .subtle { color: var(--muted); }
+  .runs-view .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .runs-view .grid-stack { grid-template-columns: 1fr; }
+  .runs-view .card {
+    padding: 14px;
+    border: 1px solid var(--runs-line);
+    border-radius: 10px;
+    background: var(--runs-card);
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+  }
+  .runs-view .card-button { width: 100%; cursor: pointer; }
+  .runs-view .card-button:hover { border-color: var(--accent); }
+  .runs-view .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .runs-view .stat { min-width: 118px; padding: 10px 12px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
+  .runs-view .stat strong { display: block; font-size: 1.25rem; }
+  .runs-view .stat-bars { display: flex; flex-direction: column; gap: 6px; max-width: 480px; margin-top: 14px; }
+  .runs-view .stat-bar { display: grid; grid-template-columns: 64px 1fr 28px; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  .runs-view .stat-bar-track { height: 10px; overflow: hidden; border-radius: 6px; background: var(--runs-line); }
+  .runs-view .stat-bar-fill { display: block; height: 100%; border-radius: 6px; background: var(--accent); }
+  .runs-view .empty { padding: 18px; border: 1px dashed var(--runs-line); border-radius: 10px; color: var(--muted); }
+  .runs-view .error { color: var(--red); }
+
+  /* ---- tables ---- */
+  .runs-view .table-wrap { overflow: auto; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
+  .runs-view table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; }
+  .runs-view table[data-table="topic-runs"] { min-width: 1080px; table-layout: fixed; }
+  .runs-view table[data-table="docs"] { min-width: 720px; }
+  .runs-view table[data-table="benchmark-matrix"] { width: auto; table-layout: fixed; }
+  .runs-view table[data-table="benchmark-matrix"] th,
+  .runs-view table[data-table="benchmark-matrix"] td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .runs-view table[data-table="benchmark-matrix"] th[data-cell="task"] { overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
+  .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button { display: flex; width: 100%; min-width: 0; }
+  .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button code { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .runs-view .resizable-th { position: relative; }
+  .runs-view .col-resizer { position: absolute; top: 0; right: 0; z-index: 2; width: 8px; height: 100%; cursor: col-resize; }
+  .runs-view .col-resizer:hover,
+  .runs-view .col-resizer.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .runs-view col.col-run { width: 190px; }
+  .runs-view col.col-status { width: 100px; }
+  .runs-view col.col-role { width: 90px; }
+  .runs-view col.col-updated { width: 170px; }
+  .runs-view col.col-moc { width: 220px; }
+  .runs-view col.col-purpose { width: 28%; }
+  .runs-view col.col-relation { width: 34%; }
+  .runs-view col.col-result { width: 30%; }
+  .runs-view col.col-note { width: 22%; }
+  .runs-view th,
+  .runs-view td { padding: 10px 12px; border-bottom: 1px solid var(--runs-line); text-align: left; vertical-align: top; }
+  .runs-view th { position: sticky; top: 0; z-index: 1; background: var(--runs-card); color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+  .runs-view td { overflow-wrap: anywhere; }
+  .runs-view td[data-cell="status"],
+  .runs-view td[data-cell="role"],
+  .runs-view td[data-cell="updated"] { white-space: nowrap; }
+  .runs-view tbody tr:hover { background: var(--runs-soft); }
+  .runs-view tbody tr:last-child td { border-bottom: 0; }
+  .runs-view .link-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
+  .runs-view .link-button code { white-space: normal; overflow-wrap: anywhere; }
+  .runs-view code { border: 1px solid var(--runs-line); border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); padding: 1px 5px; }
+  .runs-view .badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border: 1px solid var(--runs-line); border-radius: 999px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .runs-view .badge::before { content: ""; width: 6px; height: 6px; margin-right: 6px; border-radius: 999px; background: currentColor; opacity: .74; }
+  .runs-view .status-running { border-color: color-mix(in srgb, var(--amber) 30%, transparent); background: color-mix(in srgb, var(--amber) 10%, var(--panel)); color: var(--amber); }
+  .runs-view .status-finished { border-color: color-mix(in srgb, var(--green) 30%, transparent); background: color-mix(in srgb, var(--green) 10%, var(--panel)); color: var(--green); }
+  .runs-view .status-failed { border-color: color-mix(in srgb, var(--red) 30%, transparent); background: color-mix(in srgb, var(--red) 10%, var(--panel)); color: var(--red); }
+  .runs-view .pill { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border: 1px solid var(--runs-line); border-radius: 999px; background: var(--panel); color: var(--muted); }
+
+  /* ---- run / doc records ---- */
+  .runs-view .run-sections { display: grid; gap: 12px; margin-top: 16px; }
+  .runs-view .record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+  .runs-view .edit-form { display: grid; gap: 12px; max-width: 1040px; margin-top: 16px; padding: 16px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
+  .runs-view .edit-field { display: grid; gap: 6px; }
+  .runs-view .edit-field label { font-size: 12px; font-weight: 800; }
+  .runs-view .edit-title { width: min(100%, 680px); }
+  .runs-view .edit-status { color: var(--muted); }
+  .runs-view .edit-status.error { color: var(--red); }
+  .runs-view .conflict-banner { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--amber) 10%, var(--panel)); }
+  .runs-view .markdown { max-width: 1040px; padding: 18px 20px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
+  .runs-view .markdown p { margin: 0 0 12px; }
+  .runs-view .markdown pre { overflow: auto; padding: 13px 14px; border-radius: 8px; }
+  .runs-view .metadata-list { margin: 0; padding-left: 18px; }
+  .runs-view .metadata-list li { margin: 4px 0; }
+  .runs-view .runs-doc { min-width: 0; }
+  .runs-view .runs-doc .doc-page { padding: 0; }
+  /* Runs docs have no annotations rail, so give the reader the full two-column width. */
+  .runs-view .runs-doc .doc-reader { grid-template-columns: 200px minmax(0, 1fr); align-items: start; }
+  .runs-view .runs-doc .doc-reader > .outline-side {
+    display: block; grid-column: 1; position: sticky; top: calc(var(--bar-h) + 1rem);
+    max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; padding-right: 8px;
+  }
+  .runs-view .runs-doc .doc-reader > .discussion-main { grid-column: 2; }
+  .runs-view .runs-doc .doc-reader .outline-fold { display: none; }
+  .runs-view .runs-doc .doc-reader.is-outline-hidden,
+  .runs-view .runs-doc .doc-reader.is-no-outline { grid-template-columns: minmax(0, 1fr); }
+  .runs-view .runs-doc .doc-reader.is-outline-hidden > .discussion-main,
+  .runs-view .runs-doc .doc-reader.is-no-outline > .discussion-main { grid-column: 1; }
+  @media (max-width: 1080px) {
+    .runs-view .runs-doc .doc-reader { grid-template-columns: minmax(0, 1fr); }
+    .runs-view .runs-doc .doc-reader > .outline-side { display: none; }
+    .runs-view .runs-doc .doc-reader > .discussion-main { grid-column: 1; }
+    .runs-view .runs-doc .doc-reader .outline-fold { display: block; }
+  }
+
+  /* ---- charts ---- */
+  .runs-view .wandb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .runs-view .wandb-status { color: var(--muted); }
+  .runs-view .cache-badge-cached { color: var(--green); }
+  .runs-view .cache-badge-live { color: var(--accent); }
+  .runs-view .wandb-group { margin-top: 16px; }
+  .runs-view .wandb-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+  .runs-view .wandb-chart-card { overflow: hidden; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--media-bg); }
+  .runs-view .wandb-chart-title { padding: 10px 12px 0; font-size: 12px; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; }
+  .runs-view .wandb-chart { min-height: 360px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--media-bg); }
+  .runs-view .wandb-chart-grid .wandb-chart { min-height: 280px; border: 0; border-radius: 0; }
+  .runs-view .doc-chart { margin: 18px 0; overflow: hidden; border: 1px solid var(--runs-line); border-radius: 8px; background: var(--media-bg); }
+  .runs-view .doc-chart-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--runs-line); }
+  .runs-view .doc-chart-title { font-size: 13px; font-weight: 800; overflow-wrap: anywhere; }
+  .runs-view .doc-chart-body { min-height: 220px; padding: 12px; }
+  .runs-view .doc-chart-plot { min-height: 360px; }
+  .runs-view .doc-chart-image { max-width: 100%; height: auto; border: 1px solid var(--runs-line); border-radius: 6px; }
+  .runs-view .doc-chart-error { color: var(--red); white-space: pre-wrap; }
+  .runs-view .compare-panel { margin-top: 18px; }
+  .runs-view .compare-summary { margin: 0 0 10px; color: var(--muted); }
+
+  /* ---- compare dialog (appended to the page body, so not under .runs-view) ---- */
+  .runs-modal-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgb(17 24 39 / 34%); }
+  .runs-modal-backdrop .modal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(760px, 100%); max-height: min(720px, calc(100vh - 36px)); overflow: hidden; border: 1px solid var(--rule); border-radius: 12px; background: var(--panel); color: var(--ink); }
+  .runs-modal-backdrop .modal-header,
+  .runs-modal-backdrop .modal-footer { padding: 14px 16px; }
+  .runs-modal-backdrop .modal-header { border-bottom: 1px solid var(--rule); }
+  .runs-modal-backdrop .modal-footer { border-top: 1px solid var(--rule); }
+  .runs-modal-backdrop .modal-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .runs-modal-backdrop .modal-title h3 { margin: 0; font-size: 1rem; }
+  .runs-modal-backdrop .modal-body { overflow: auto; padding: 8px 16px; }
+  .runs-modal-backdrop .compare-row { display: grid; grid-template-columns: 28px minmax(150px, .34fr) minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .runs-modal-backdrop .compare-row:last-child { border-bottom: 0; }
+  .runs-modal-backdrop .compare-run { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .runs-modal-backdrop .compare-purpose { color: var(--muted); overflow-wrap: anywhere; }
+  .runs-modal-backdrop .star { color: var(--amber); font-weight: 900; }
+
+  @media (max-width: 860px) {
+    .runs-view { grid-template-columns: 1fr; }
+    .runs-view .runs-side { position: static; max-height: none; }
+    .runs-view .toolbar input { width: 100%; min-width: 0; margin-left: 0; }
+  }
+}

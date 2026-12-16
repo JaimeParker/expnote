@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import re
 
+from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS
+
 # (table, title column, visible states, state column) per record kind. A plan has
 # no table: it is a node once a live link touches it, unless it is exempt.
 _KINDS = {
@@ -30,7 +32,6 @@ LAYERS = ("ruling", "decision", "question", "risk", "plan", "finding")
 # node's detail, not drawn.
 _NOT_DRAWN = {"raised-in"}
 _TITLE_LIMIT = 120
-DISCUSSION_DOC_KINDS = ("summary", "report", "note")
 
 
 def _short(text):

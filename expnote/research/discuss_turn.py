@@ -24,10 +24,8 @@ import re
 
 from expnote.research import annotation_address
 from expnote.research.annotation_store import annotation_awaiting, dump
+from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS
 from expnote.research.errors import ResearchError
-
-# Discussion document kinds; Overview docs (NULL topic) are never in them.
-DISCUSSION_DOC_KINDS = ("summary", "report", "note")
 
 BRIEF_LIMIT = 2000
 GUIDE = "docs/guides/discussion-agent-guide.md"

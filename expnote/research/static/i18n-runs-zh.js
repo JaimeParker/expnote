@@ -38,6 +38,8 @@ globalThis.ExpnoteI18n.register("runs", "zh", {
   "runs.compare.showAll": "显示全部指标",
   "runs.compare.showCommon": "显示共同指标",
   "runs.compare.summary": "{runCount} 条运行记录，{metricCount} 个{modeLabel}指标。",
+  "runs.conflict.copyDraft": "复制草稿",
+  "runs.conflict.openLatest": "在新窗口打开最新版本",
   "runs.doc.body": "正文",
   "runs.doc.noBody": "暂无文档正文。",
   "runs.doc.relatedRuns": "关联运行记录",
@@ -155,4 +157,5 @@ globalThis.ExpnoteI18n.register("runs", "zh", {
   "runs.wandb.hint": "使用 metadata.wandb_url，不写入 SQL。",
   "runs.wandb.noMetrics": "未找到数值型的非系统 W&B 指标。",
   "runs.wandb.status": "{path}：共 {count} 组指标，采样自 {samples} 行历史记录（{source}）。",
+  "runs.workspace.readonly": "关联工作区 {name} 的只读视图。",
 });
