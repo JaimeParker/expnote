@@ -1,4 +1,4 @@
-/* Runs views (MOCs, runs, docs, benchmarks) inside the shared shell.
+/* Runs views (collections, runs, docs, benchmarks) inside the shared shell.
    Every rule lives in `@layer runs` and under `.runs-view`, so nothing here can touch the
    Research pages, and it consumes the same semantic tokens (--ground, --panel, --rule,
    --ink, --muted, --accent, ...) the theme engine edits: presets, saved tokens and custom

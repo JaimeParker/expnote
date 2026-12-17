@@ -87,11 +87,20 @@ def make_workspace(base: Path) -> Workspace:
     outside.mkdir()
     s = str(state)
     cli("init", "--workspace-dir", s, "--obsidian-root", str(root),
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", s, "--moc-id", "m", "--title", "M")
-    cli("topic", "add", "MockTopic", "--workspace-dir", s, "--moc-id", "m")
+        "--notes-dir", "Notes")  # fmt: skip
+    cli(
+        "collection",
+        "add",
+        "--workspace-dir",
+        s,
+        "--collection-id",
+        "m",
+        "--title",
+        "M",
+    )
+    cli("topic", "add", "MockTopic", "--workspace-dir", s, "--collection-id", "m")
     for run_id in ("run-a", "run-b"):
-        cli("run", "add", "--workspace-dir", s, "--moc-id", "m",
+        cli("run", "add", "--workspace-dir", s, "--collection-id", "m",
             "--topic", "MockTopic", "--run-id", run_id, "--purpose", "p")  # fmt: skip
     return Workspace(base, root, state, outside)
 

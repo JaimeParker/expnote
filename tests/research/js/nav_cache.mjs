@@ -359,4 +359,17 @@ assert.equal(isNavCacheable(DECISIONS, "POST"), false, "writes are never cached"
   assert.equal(invalidated, 1);
 }
 
+// --- the Runs hashes of the old MOC name redirect to the Collection ones (bookmarks) ---
+{
+  const { redirectHash } = await import("/research/nav.js");
+  assert.equal(redirectHash("#/mocs"), "#/collections");
+  assert.equal(redirectHash("#/mocs?q=a"), "#/collections?q=a");
+  assert.equal(redirectHash("#/moc/default"), "#/collection/default");
+  assert.equal(redirectHash("#/moc/baseline-moc?sel=3"), "#/collection/baseline-moc?sel=3", "query and id kept");
+  assert.equal(redirectHash("#/moc/a%20b#top"), "#/collection/a%20b#top", "encoding and fragment kept");
+  for (const kept of ["#/collections", "#/collection/default", "#/moccasin", "#/mocsx", "#/topic/moc", "#/runs?q=moc", "#/p/mockid/plans", "#/"]) {
+    assert.equal(redirectHash(kept), null, kept);
+  }
+}
+
 console.log("ok");

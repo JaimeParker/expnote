@@ -12,16 +12,16 @@
   var origFetch = window.fetch.bind(window);
   var pathNow = window.location.pathname || "";
   // Old `runs/index.html` links forward to the one shell (query kept; the Runs views
-  // live under the same page: #/mocs, #/run/<id>, #/doc/<id>, #/benchmark/<id>).
+  // live under the same page: #/collections, #/run/<id>, #/doc/<id>, #/benchmark/<id>).
   if (/\/runs(\/index\.html)?$/.test(pathNow)) {
     var target = new URL("../research/index.html", window.location.href);
     target.search = window.location.search;
-    target.hash = window.location.hash || "#/mocs";
+    target.hash = window.location.hash || "#/collections";
     window.location.replace(target.toString());
     return;
   }
   // Which half of the shell is showing, for the docs host's pills.
-  var RUNS_HASH = /^#\/(mocs|moc|topic|runs|run|docs|doc|benchmarks|benchmark|w)(\/|$|\?)/;
+  var RUNS_HASH = /^#\/(collections|collection|topic|runs|run|docs|doc|benchmarks|benchmark|w)(\/|$|\?)/;
   function currentApp() { return RUNS_HASH.test(window.location.hash || "") ? "runs" : "research"; }
   var BASE = "/api/research/projects/ppo";
   var params0 = new URLSearchParams(window.location.search);
@@ -358,7 +358,7 @@
     var baseList = matchBody(new URL("/api/runs", "http://x"), "/api/runs") || [];
     var q = (u.searchParams.get("q") || "").toLowerCase();
     return baseList.filter(function (run) {
-      if (u.searchParams.get("moc_id") && run.moc_id !== u.searchParams.get("moc_id")) return false;
+      if (u.searchParams.get("collection_id") && run.collection_id !== u.searchParams.get("collection_id")) return false;
       if (u.searchParams.get("topic_id") && run.topic_id !== u.searchParams.get("topic_id")) return false;
       if (u.searchParams.get("status") && run.status !== u.searchParams.get("status")) return false;
       if (q && JSON.stringify(run).toLowerCase().indexOf(q) < 0) return false;
@@ -369,7 +369,7 @@
     var baseList = matchBody(new URL("/api/docs", "http://x"), "/api/docs") || [];
     var q = (u.searchParams.get("q") || "").toLowerCase();
     return baseList.filter(function (doc) {
-      if (u.searchParams.get("moc_id") && doc.moc_id !== u.searchParams.get("moc_id")) return false;
+      if (u.searchParams.get("collection_id") && doc.collection_id !== u.searchParams.get("collection_id")) return false;
       if (q && JSON.stringify(doc).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });

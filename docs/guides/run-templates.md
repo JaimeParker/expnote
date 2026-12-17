@@ -241,7 +241,7 @@ Foxglove and Rerun are opened by link: put `http(s)` or `foxglove://` URLs in a
 - **Benchmarks.** The matrix row and column headings come from the template of the
   linked runs when they share one (the robotics presets say *Task* and
   *Controller / policy*), otherwise *Rows* and *Columns*.
-- **Run notes and MOC Markdown** in the vault are unchanged for every template.
+- **Run notes and collection Markdown** in the vault are unchanged for every template.
 
 ## Your own templates
 

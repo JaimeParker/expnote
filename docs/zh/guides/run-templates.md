@@ -213,7 +213,7 @@ Foxglove 和 Rerun 通过链接打开：把 `http(s)` 或 `foxglove://` 链接�
   显示。
 - **benchmark。** 当关联的 run 共用同一个模板时，矩阵的行、列标题取自该模板（机器人
   预设写的是*任务*和*控制器 / 策略*），否则显示*行*和*列*。
-- **vault 中的 run 笔记与 MOC Markdown** 对所有模板都保持不变。
+- **vault 中的 run 笔记与合集 Markdown** 对所有模板都保持不变。
 
 ## 你自己的模板
 

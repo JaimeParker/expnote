@@ -1,10 +1,10 @@
-// Runs REST client: the /api/runs, /api/docs, /api/benchmarks, /api/mocs endpoints.
+// Runs REST client: the /api/runs, /api/docs, /api/benchmarks, /api/collections endpoints.
 // FastAPI answers errors as {"detail": ...}; every failure becomes an AppError whose
 // message is already in the interface language (localizedDetail below).
 import { getLang, has, t } from "/research/i18n-research.js";
 
 const DETAIL_ERROR_KEYS = {
-  "MOC not found": "runs.error.mocNotFound",
+  "Collection not found": "runs.error.collectionNotFound",
   "Run not found": "runs.error.runNotFound",
   "Doc not found": "runs.error.docNotFound",
   "Benchmark not found": "runs.error.benchmarkNotFound",

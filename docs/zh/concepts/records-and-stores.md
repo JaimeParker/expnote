@@ -18,7 +18,7 @@ expnote 把实验的**记录**放在 SQLite，把关于实验的**笔记**放在
 | 事实 | 存储 | 以谁为准 | 用什么改 |
 | --- | --- | --- | --- |
 | 一次 run，及其 purpose、result、metadata | run 登记库（`expnote.sqlite`） | SQLite | `expnote run add/update`、runs 界面 |
-| topic、MOC、artifact、run 之间的关系 | run 登记库 | SQLite | `expnote topic`、`expnote moc`、`expnote artifact` |
+| topic、合集、artifact、run 之间的关系 | run 登记库 | SQLite | `expnote topic`、`expnote collection`、`expnote artifact` |
 | 覆盖多个 run 的分析文档 | run 登记库 | SQLite（正文 + 图表定义） | `expnote doc add/update`、文档页 |
 | benchmark 的任务、算法与格子 | run 登记库 | SQLite | `expnote benchmark` |
 | 计划、执行计划、证据页、结论、偏差 | 研究文件夹（`vault`；任何普通本地目录；不需要 `.obsidian/`） | 它在磁盘上的那个 Markdown 文件 | 你的编辑器，然后 `expnote check` |

@@ -8,7 +8,7 @@
     "mixed": "* 星标为relation中记录的推荐对比实验",
     "zh": "* 星标为 relation 中记录的推荐对比实验"
   },
-  "runs.nav.mocOverview": {
+  "runs.nav.overview": {
     "en": "Overview",
     "mixed": "Overview"
   }

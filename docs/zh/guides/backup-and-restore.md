@@ -7,7 +7,7 @@
 | --- | --- | --- |
 | methodology 记录、文档正文、批注、批次、用户的话 | 项目状态目录里的 `annotations.sqlite` | 导出包（完整） |
 | execution decision 及其事件日志 | `decisions.sqlite` + `ops/decisions.jsonl` | `decision export` / `decision restore` |
-| run 登记表：MOC、topic、run、文档、benchmark | run 工作区（`expnote.sqlite`） | `workspace pack` / `workspace unpack` |
+| run 登记表：合集、topic、run、文档、benchmark | run 工作区（`expnote.sqlite`） | `workspace pack` / `workspace unpack` |
 | 你编写的 Markdown：plan、exec plan、evidence、result、TODO | vault 或研究项目目录 | 你自己的同步或 Git |
 
 审计文件 `events.jsonl` 就在库旁边；备份状态目录时一起带走。
@@ -122,10 +122,13 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
 - `unpack` 必须给 `--workspace` 或 `--workspace-dir`，目标非空且没有 `--replace`
   时拒绝，并会重写本地路径配置。
 - `--no-obsidian` 为纯 Web 工作区去掉 Obsidian 投影配置，不能与 `--obsidian-root`、
-  `--notes-dir`、`--docs-dir`、`--moc-path` 同时使用。
+  `--notes-dir`、`--docs-dir`、`--index-path` 同时使用。
 - 归档里缺少 `state/config.toml`、或没有 `expnote-pack.json` 的，在解压任何东西
   之前就被拒绝。
 - 文档图表资源（`doc-assets/<doc_id>/`）在工作区目录里，因此随归档一起走。
+- MOC 改名为合集之后第一次打开工作区，会在 `expnote.sqlite` 旁留下
+  `expnote.pre-collection-<stamp>.sqlite`；它属于状态目录，所以 `pack` 也会带上它
+  （{doc}`collection-rename`）。
 
 ## 5. `adopt` 的备份
 

@@ -198,3 +198,4 @@ later fixes it, but the rollback window will show missing text.
 - `STORE_MIGRATED`, `ALREADY_ADOPTED`, `LOAD_ALREADY_DONE` in context:
   {doc}`troubleshooting`.
 - The adopt command surface: {doc}`agent-protocol`.
+- The run registry's own one-time migration (MOC → Collection): {doc}`collection-rename`.

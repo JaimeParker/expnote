@@ -9,7 +9,7 @@ SQLite 数据库。
 
 ```text
 工作区
-└── MOC            内容地图：一组有名字的 topic（“Control experiments”）
+└── 合集           一组有名字的 topic（“Control experiments”）
     └── topic      一个实验问题（“Pendulum reproduction”）
         └── run    一次执行：一个 seed、一份配置、一个结果（“sac00001”）
             ├── artifact    这次 run 产出的文件
@@ -21,7 +21,7 @@ SQLite 数据库。
 └── benchmark      任务（行）× 算法（列），每个格子链接一次 run
 ```
 
-一次 run 只属于一个 topic，一个 topic 只属于一个 MOC。层级就到这里，这是故意的：
+一次 run 只属于一个 topic，一个 topic 只属于一个合集。层级就到这里，这是故意的：
 再往下叠，就等于把目录树编码进数据库，以后想从别的角度看都不方便。
 
 ## 一次 run 的字段
@@ -43,7 +43,7 @@ SQLite 数据库。
 Relation 一栏不只是说明，还能当导航用。
 
 ```bash
-expnote run add --workspace my-runs --moc-id main --topic "Pendulum reproduction" \
+expnote run add --workspace my-runs --collection-id main --topic "Pendulum reproduction" \
   --run-id sac00001 --purpose "Check whether SAC reaches the target on Pendulum-v1" \
   --status running --meta algo=sac --meta env_id=Pendulum-v1 --meta-json seed=1
 
@@ -55,7 +55,7 @@ expnote run query --workspace my-runs --status finished \
   --where "metadata.env_id = 'Pendulum-v1'" --json
 ```
 
-`run query` 按状态、topic、MOC 和 metadata 过滤；`run stats` 做汇总；`run diff`
+`run query` 按状态、topic、合集和 metadata 过滤；`run stats` 做汇总；`run diff`
 逐字段比较两条记录。`run refresh` 会去训练跟踪平台重读一次状态，`run delete`
 只是把记录藏起来而不销毁：被删除的 run 会从列表、查询、benchmark 矩阵和投影中
 消失。
@@ -74,7 +74,7 @@ rig。见 {doc}`../guides/run-templates`。
 定义的**图表（而不是图片）。
 
 ```bash
-expnote doc add --workspace my-runs --doc-id two-arms --moc-id main \
+expnote doc add --workspace my-runs --doc-id two-arms --collection-id main \
   --title "Two-arm analysis" --run-id sac00001 --run-id ppo00001 \
   --body-file body.md
 ```

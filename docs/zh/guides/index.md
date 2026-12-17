@@ -11,23 +11,24 @@
 
 | 指南 | 回答的问题 |
 | --- | --- |
-| {doc}`web-ui-runs` | 怎么读和改 `/` 上的 Run Registry？MOC、run、doc、benchmark、图表。 |
+| {doc}`web-ui-runs` | 怎么读和改 `/` 上的 Run Registry？合集、run、doc、benchmark、图表。 |
 | {doc}`web-ui-research` | 怎么读和用 `/research/` 上的 Research Web UI？总览、Methodology、记录页、发布对话框。 |
 | {doc}`run-templates` | 怎么给 topic 选模板、记录机器人评测、附加视频和日志、维护带版本的 rig？ |
 | {doc}`run-templates-extending` | 怎么写自己的模板、字段类型或页面组件？ |
 | {doc}`agent-protocol` | agent 能做什么、用哪些参数、一个回合按什么顺序做？ |
 | {doc}`backup-and-restore` | 哪种备份是完整的、哪种是部分的，各自怎么恢复？ |
 | {doc}`upgrade-and-rollback` | 库怎么迁移，怎么安全地回到旧代码？ |
+| {doc}`collection-rename` | MOC 改名为合集：改了什么、自动迁移做了什么、要重启或更新什么？ |
 | {doc}`troubleshooting` | `validate`、`check`、`methodology check` 或 `doctor` 为什么报警，接下来该跑什么？ |
 
 前两篇写给用浏览器的人；两篇运行模板指南讲一个 topic 记录什么、以及怎样扩展它。`agent-protocol` 写给运行 `expnote methodology` 的模型。
-后三篇写给要把项目维持几个月的人。
+后四篇写给要把项目维持几个月的人。
 
 ## 这些指南怎么配合
 
 用户在浏览器里工作，agent 在终端里工作，两边写同一批 SQLite 库：
 
-- Run Registry（`/`）读 run 工作区：MOC、topic、run、分析文档和 benchmark 矩阵。
+- Run Registry（`/`）读 run 工作区：合集、topic、run、分析文档和 benchmark 矩阵。
 - Research Web UI（`/research/`）读研究项目：plan、exec plan、evidence、result、
   execution decision、TODO，以及用户真正动手的 methodology 页面。
 - agent 把用户的话记进 methodology 库，页面把它们显示出来。页面上没有任何东西
@@ -84,5 +85,6 @@ run-templates-extending
 agent-protocol
 backup-and-restore
 upgrade-and-rollback
+collection-rename
 troubleshooting
 ```

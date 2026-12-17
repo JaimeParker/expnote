@@ -41,9 +41,13 @@ export function writeHash(hash, { push = false } = {}) {
 // that named a decision (`dq`) opens that record, and a `#ANN-n` fragment (the old link to
 // an annotation) opens the annotation's record page. The plans dashboard was the project
 // home before the Overview: a project hash with its filter (`?status=`) opens Plans with it.
+// The Runs hashes of the old name keep working too (bookmarks): `#/mocs` is `#/collections`
+// and `#/moc/<id>[?...]` is `#/collection/<id>[?...]`, the rest of the hash kept as it is.
 // Null for any other hash.
 export function redirectHash(hash) {
   if (!hash || !hash.startsWith("#/")) return null;
+  const legacy = hash.match(/^#\/(mocs?)(?=[/?#]|$)/);
+  if (legacy) return `#/${legacy[1] === "mocs" ? "collections" : "collection"}${hash.slice(legacy[0].length)}`;
   const cut = hash.indexOf("#", 1);
   const fragment = cut < 0 ? "" : hash.slice(cut + 1);
   const { parts, params } = parseHash(cut < 0 ? hash : hash.slice(0, cut));

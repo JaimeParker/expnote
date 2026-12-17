@@ -1,7 +1,7 @@
 # Run Registry Web UI
 
 Run Registry 是 expnote 在 `/` 上提供的页面：一个 run 工作区的 SQLite 记录
-（MOC、topic、run、分析文档、benchmark 矩阵），带编辑控件和图表。Research Web UI
+（合集、topic、run、分析文档、benchmark 矩阵），带编辑控件和图表。Research Web UI
 在旁边的 `/research/`（{doc}`web-ui-research`）。
 
 ```bash
@@ -23,8 +23,8 @@ expnote web --restart                        # 停掉该端口的服务器，再
 
 两个区域在每个页面上都可见。
 
-**侧边栏。** `Workspace` 列出四个登记表级视图：*MOC overview*、*All runs*、
-*All docs*、*All benchmarks*。`SQL MOCs` 每个 MOC 一个按钮，标题下面印着 MOC id；
+**侧边栏。** `Workspace` 列出四个登记表级视图：*Overview*、*All runs*、
+*All docs*、*All benchmarks*。`Collections` 每个合集一个按钮，标题下面印着合集 id；
 当前所在的按钮会高亮。
 
 **工具栏。** *Back*（浏览器历史）、同样四个视图按钮、一个搜索框和一个状态筛选。
@@ -32,24 +32,24 @@ expnote web --restart                        # 停掉该端口的服务器，再
 作用于 run 列表。两者在回车或离开输入框时重新查询。
 
 ```{figure} /_static/img/ui-runs.svg
-:alt: `/` 上 Run Registry 页面的示意：侧边栏的四个工作区视图、MOC 总览计数、包含 t2p-trpo-s1 与 t2p-ppo-s1 的 run 表、TRPO 与 PPO-clip 已填而 Adaptive-KL 仍为空的 trpo-vs-ppo benchmark 矩阵，以及 t2p-analysis 的图表卡片。
+:alt: `/` 上 Run Registry 页面的示意：侧边栏的四个工作区视图、总览计数、包含 t2p-trpo-s1 与 t2p-ppo-s1 的 run 表、TRPO 与 PPO-clip 已填而 Adaptive-KL 仍为空的 trpo-vs-ppo benchmark 矩阵，以及 t2p-analysis 的图表卡片。
 :width: 100%
 
 示例工作区 `ppo-runs` 在页面上的样子：总览计数、run 表、还有一个空列的
 benchmark 矩阵，以及一篇文档的图表。
 ```
 
-## `#/` —— MOC 总览
+## `#/` —— 总览
 
 落地页回答“这个工作区里有什么”：
 
-- 计数：多少个 MOC、多少个 benchmark，以及每种 run 状态一张卡片；
+- 计数：多少个合集、多少个 benchmark，以及每种 run 状态一张卡片；
 - 本地 W&B 图表缓存的大小，带一个 **Clear W&B cache** 按钮（只删缓存的图表数据，
   从不删记录）；
 - 一个 *New runs per week* 条形列表，按 run 的创建日期统计；
-- 每个 MOC 一张卡片（标题、id、摘要），每个 benchmark 一张卡片。
+- 每个合集一张卡片（标题、id、摘要），每个 benchmark 一张卡片。
 
-点 MOC 卡片打开 `#/moc/<id>`，点 benchmark 卡片打开 `#/benchmark/<id>`。
+点合集卡片打开 `#/collection/<id>`，点 benchmark 卡片打开 `#/benchmark/<id>`。
 
 ## `#/runs` —— 所有 run
 
@@ -64,7 +64,7 @@ benchmark 矩阵，以及一篇文档的图表。
 
 ## `#/docs` —— 所有分析文档
 
-`doc`、`MOC`、`updated`。搜索框按标题和正文过滤。点一行打开 `#/doc/<id>`。
+`doc`、`collection`、`updated`。搜索框按标题和正文过滤。点一行打开 `#/doc/<id>`。
 
 ## `#/benchmarks` 与 `#/benchmark/<id>`
 
@@ -72,14 +72,14 @@ benchmark 矩阵，以及一篇文档的图表。
 一列一个 algorithm，格子里是关联的 run id，空单元格显示破折号。点格子打开那条
 run。列宽可以拖动，宽度按 benchmark 记在浏览器里，所以宽矩阵下次打开还是可读的。
 
-## `#/moc/<id>` —— 单个 MOC
+## `#/collection/<id>` —— 单个合集
 
-MOC 头部重复 id 和摘要，然后是 *Topics* 网格（每个 topic 一张卡片）和这个 MOC 级
+合集头部重复 id 和摘要，然后是 *Topics* 网格（每个 topic 一张卡片）和这个合集级
 分析文档的 *Docs* 表。
 
 ## `#/topic/<id>` —— 单个 topic
 
-topic 页是按 topic 限定的 run 表，头部是 topic 标题和它所属的 MOC。想“这个想法
+topic 页是按 topic 限定的 run 表，头部是 topic 标题和它所属的合集。想“这个想法
 下的所有 run”而不带全工作区搜索时，就打开这页。
 
 ## `#/run/<id>` —— 单条 run
@@ -237,7 +237,7 @@ expnote web --demo          # 或者：expnote demo open
 
 在 `ppo-runs` 里可以对着真实的（合成的）对象看到：
 
-- MOC `default`，topic *Two-arm baseline*；
+- 合集 `default`，topic *Two-arm baseline*；
 - run `t2p-trpo-s1`、`t2p-trpo-s2`、`t2p-ppo-s1`、`t2p-ppo-s2`，每条都有 purpose、
   与另一臂的 relation、合成 result 以及 `arm`/`seed` 元数据；
 - 分析文档 `t2p-analysis`（“Two-arm analysis”），关联四条 run，正文里有两个
@@ -257,7 +257,7 @@ run 的附件是登记的路径，不是副本。模板有*影像与图表*或*�
 
 ## 这页不做的事
 
-- 不创建 run、文档或 benchmark；用 `run`、`doc`、`benchmark`、`moc` 命令。
+- 不创建 run、文档或 benchmark；用 `run`、`doc`、`benchmark`、`collection` 命令。
 - 不做软删除。
 - 不碰研究 vault。run 页和 Research Web UI 是由同一个进程提供的两个应用。
 

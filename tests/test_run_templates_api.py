@@ -39,8 +39,8 @@ def web(ws):
 
 
 def add_run(state, run_id, topic="MockTopic", *extra):
-    cli("run", "add", "--workspace-dir", state, "--moc-id", "m", "--topic", topic,
-        "--run-id", run_id, "--purpose", "p", *extra)  # fmt: skip
+    cli("run", "add", "--workspace-dir", state, "--collection-id", "m",
+        "--topic", topic, "--run-id", run_id, "--purpose", "p", *extra)  # fmt: skip
 
 
 def entry(web, template_id):
@@ -125,7 +125,7 @@ def test_endpoint_reports_layers_shadows_errors_and_topic_counts(web, ws):
         json.dumps({**BLOCKS["ml-rl"], "id": "bad", "colour": 1})
     )
     (user / "worse.json").write_text("{")
-    cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     data = web.get("/api/run-templates").json()
     ml = next(t for t in data["templates"] if t["id"] == "ml-rl")
@@ -198,7 +198,7 @@ def test_abstract_template_in_the_database_is_an_error_too(web, ws):
 
 
 def test_list_payloads_carry_template_id_and_hide_the_raw_column(web, ws):
-    cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     add_run(ws, "r-plain")
     add_run(ws, "r-arm", "Arm")
@@ -206,12 +206,12 @@ def test_list_payloads_carry_template_id_and_hide_the_raw_column(web, ws):
     assert rows["r-plain"]["template_id"] == "ml-rl"
     assert rows["r-arm"]["template_id"] == "robotics-policy-eval"
     assert all("template" not in r for r in rows.values())
-    topics = {t["title"]: t for t in web.get("/api/mocs/m/topics").json()}
+    topics = {t["title"]: t for t in web.get("/api/collections/m/topics").json()}
     assert topics["MockTopic"]["template_id"] == "ml-rl"
     assert topics["Arm"]["template_id"] == "robotics-policy-eval"
     assert all("template" not in t for t in topics.values())
-    moc = web.get("/api/mocs/m").json()
-    assert {t["title"]: t["template_id"] for t in moc["topics"]} == {
+    collection = web.get("/api/collections/m").json()
+    assert {t["title"]: t["template_id"] for t in collection["topics"]} == {
         "MockTopic": "ml-rl", "Arm": "robotics-policy-eval",
     }  # fmt: skip
     arm = topics["Arm"]["id"]
@@ -251,7 +251,7 @@ def benchmark(ws, runs):
 
 
 def test_benchmark_template_id_is_the_shared_template_else_null(web, ws):
-    cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     add_run(ws, "a1", "Arm", "--status", "finished")
     add_run(ws, "a2", "Arm", "--status", "finished")
@@ -346,7 +346,7 @@ def test_old_workspace_without_the_column_still_serves_every_payload(ws, tmp_pat
     client = TestClient(create_app(ws.parent, state_dir=ws, research=False))
     assert client.get("/api/runs/r1").json()["template_id"] == "ml-rl"
     assert client.get("/api/runs").json()[0]["template_id"] == "ml-rl"
-    assert client.get("/api/mocs/m/topics").json()[0]["template_id"] == "ml-rl"
+    assert client.get("/api/collections/m/topics").json()[0]["template_id"] == "ml-rl"
     assert client.get("/api/run-templates").json()["templates"]
 
 

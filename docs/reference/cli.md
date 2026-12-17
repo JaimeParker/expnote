@@ -31,7 +31,7 @@ the three is `USER_WORDS_REQUIRED` (exit `7`). See {doc}`JSON envelope <json-env
 ## Layer 1 — Run registry and benchmarks
 
 SQLite is the source of truth for topics, runs, artifacts, analysis documents,
-MOCs and benchmarks. All Layer 1 commands take `--workspace <name>` or
+collections and benchmarks. All Layer 1 commands take `--workspace <name>` or
 `--workspace-dir <path>` instead of `--project`.
 
 | Command | Purpose |
@@ -39,7 +39,7 @@ MOCs and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote init` | create the workspace store (`expnote.sqlite`, `events.jsonl`, `config.toml`) |
 | `expnote validate` | read-only counts, stale `running` runs (`--stale-running-days`, default `2`) and missing metadata |
 | `expnote workspace use <name>` / `list` | switch or list registered workspaces |
-| `expnote topic add TITLE` / `list` / `update` / `delete` | topics; `add` takes `--moc-id` (default `default`), `--summary` and `--template ID`; `update` takes `--template ID` or `--clear-template` |
+| `expnote topic add TITLE` / `list` / `update` / `delete` | topics; `add` takes `--collection-id` (default `default`), `--summary` and `--template ID`; `update` takes `--template ID` or `--clear-template` |
 | `expnote topic set-schema` / `schema` / `history` | the topic's metadata schema and its history |
 | `expnote run add` / `create` | record a run: `--run-id`, `--topic` or `--topic-id`, `--purpose`, `--relation`, `--result`, `--analysis` or `--analysis-file`, `--status` (default `running`), `--meta key=value`, `--meta-json key=json`, `--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | read runs |
@@ -51,10 +51,10 @@ MOCs and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | the versioned setup record; every revision is immutable; `run add` and `run update` take `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | user-level folders the Web UI may serve registered images, videos and PDFs from; audit events go to the config home's `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*` |
-| `expnote moc add` / `list` / `show` / `update` / `delete`, `moc topic add` / `list` | MOC records and their topics |
+| `expnote collection add` / `list` / `show` / `update` / `delete`, `collection topic add` / `list` | collection records and their topics |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark matrices |
 | `expnote benchmark task add` / `list` / `delete`, `benchmark algo add` / `list` / `delete` | a benchmark's axes |
-| `expnote markdown sync`, `markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | existing Markdown projections; managed cells only inside `expnote:moc-table` markers under a `##` heading |
+| `expnote markdown sync`, `markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | existing Markdown projections; managed cells only inside `expnote:collection-table` markers under a `##` heading |
 | `expnote sync markdown` / `all` / `wandb-status` | legacy projection refresh and W&B status refresh |
 | `expnote import rlgarden` | import external metadata through an adapter |
 

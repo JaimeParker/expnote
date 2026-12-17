@@ -9,7 +9,7 @@
 | 页面 | 回答什么 |
 | --- | --- |
 | {doc}`records-and-stores` | 三个存储各存什么，某个事实以谁为准？ |
-| {doc}`run-registry` | MOC、topic、run、分析文档、benchmark 矩阵怎么拼在一起？ |
+| {doc}`run-registry` | 合集、topic、run、分析文档、benchmark 矩阵怎么拼在一起？ |
 | {doc}`research-loop` | 计划如何变成执行、证据、结论和 Finding？每一步的闸门是什么？ |
 | {doc}`methodology-records` | Ruling、Decision、Question、Finding、Risk、协作约定、术语分别是什么，怎么连？ |
 | {doc}`documents-and-rounds` | 文档正文存在哪里，版本是什么，批注批次和轮次怎么运作？ |

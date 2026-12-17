@@ -9,7 +9,7 @@ expnote 是三个存储，加同一套命令行上的两个界面。一旦你知
 
 | 存储 | 存什么 | 在哪里 | 用什么操作 |
 | --- | --- | --- | --- |
-| **run 登记库** | topic、run、artifact、relation、分析文档、benchmark 矩阵、MOC | 工作区里的 `expnote.sqlite`（`~/.local/share/expnote/workspaces/<name>/`） | `expnote run`、`expnote doc`、`expnote benchmark`、`expnote web` |
+| **run 登记库** | topic、run、artifact、relation、分析文档、benchmark 矩阵、合集 | 工作区里的 `expnote.sqlite`（`~/.local/share/expnote/workspaces/<name>/`） | `expnote run`、`expnote doc`、`expnote benchmark`、`expnote web` |
 | **本地 Markdown 研究文件夹（`vault`）** | 手写的 Markdown：profile、计划、执行计划、证据页、结论、偏差 | 你选定的普通本地文件夹（一个普通的 `.md` 文件夹；Obsidian 可选，不需要 `.obsidian/`） | `expnote plan`、`expnote exec`、`expnote ev`、`expnote res`、`expnote check` |
 | **方法记录库** | Ruling、Decision、Question、Finding、Risk、协作约定、术语、来源引用、链接、文档、批注批次、轮次 | expnote 数据目录下按项目分放的 `annotations.sqlite`（外加 `decisions.sqlite`） | `expnote methodology`、`/research/` 里的方法记录页 |
 
@@ -27,9 +27,9 @@ Obsidian：
 
 ```bash
 expnote init --workspace my-runs
-expnote moc add --workspace my-runs --moc-id main --title "Main"
-expnote topic add "Batch warmup" --workspace my-runs --moc-id main
-expnote run add --workspace my-runs --moc-id main --topic "Batch warmup" \
+expnote collection add --workspace my-runs --collection-id main --title "Main"
+expnote topic add "Batch warmup" --workspace my-runs --collection-id main
+expnote run add --workspace my-runs --collection-id main --topic "Batch warmup" \
   --run-id run00001 --purpose "Baseline batch size" --status running
 expnote web --workspace my-runs
 ```

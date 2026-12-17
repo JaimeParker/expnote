@@ -51,13 +51,19 @@ expnote 在研究文件夹之外保留两个根目录：**配置目录**记录�
 
 ```text
 ~/.local/share/expnote/workspaces/<name>/
-  expnote.sqlite             主题、运行、关系、附件、试验台（rig）、文档、MOC、benchmark
+  expnote.sqlite             主题、运行、关系、附件、试验台（rig）、文档、合集、benchmark
   events.jsonl               只追加的审计日志
   config.toml                工作区设置（obsidian_root、projection、目录）
   cache/
   doc-assets/<doc_id>/charts.*  {{ chart:<id> }} 背后的 Web 专用图表数据
   run-templates/<id>.json    仅此工作区使用的运行模板（优先级最高）
 ```
+
+对合集层的写操作会向工作区的 `events.jsonl` 追加这些审计事件：`collection.add`、
+`collection.update`、`collection.delete`（载荷键 `collection_id`），以及每次迁移一条的
+`schema.migrate`（`from`、`to`、`backup`）。MOC 改名为合集之前写入的行保留旧名字
+`moc.add` / `moc.update` / `moc.delete` 和 `moc_id`；日志从不改写。见
+{doc}`../guides/collection-rename`。
 
 `expnote init` 创建这个目录；`expnote workspace use <name>` 把它设为默认；
 `expnote workspace pack` 与 `unpack` 把它搬到另一台设备，并改写 `config.toml`

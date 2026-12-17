@@ -94,7 +94,7 @@ expnote 能做什么
    完整的可追溯链路。
 
 .. figure:: ../_static/img/architecture.svg
-   :alt: expnote 的两层结构总览：独立的、使用 SQLite 的实验登记库，包含 workspace、MOC、run、doc 与 benchmark；可选的科研与方法记录层，其中方法记录（RUL、DSN、QST、FND、RSK）存放在 SQLite 中，而科研循环笔记（PLAN、EXEC、EV、RES）是普通的本地 Markdown 文件；一个进程同时提供 / 上的 Run Registry、/research/ 上的 Research UI 和 expnote --json 的 agent 协议。
+   :alt: expnote 的两层结构总览：独立的、使用 SQLite 的实验登记库，包含 workspace、合集、run、doc 与 benchmark；可选的科研与方法记录层，其中方法记录（RUL、DSN、QST、FND、RSK）存放在 SQLite 中，而科研循环笔记（PLAN、EXEC、EV、RES）是普通的本地 Markdown 文件；一个进程同时提供 / 上的 Run Registry、/research/ 上的 Research UI 和 expnote --json 的 agent 协议。
    :width: 100%
 
    实验登记可以单独使用；科研层通过带类型的链接挂到它上面，同一个进程提供两个
@@ -109,7 +109,7 @@ expnote 能做什么
       :link-type: doc
       :shadow: none
 
-      run、topic、MOC 都存在 SQLite 里，``Purpose``、``Relation``、``Result``、
+      run、topic、合集都存在 SQLite 里，``Purpose``、``Relation``、``Result``、
       ``Metadata``、``Analysis`` 都是正式字段。跨 run 的分析文档用版本化的 CSV
       数据画图；benchmark 以任务为行、算法为列，每个格子链接一次 run，空着的
       格子就是还没做的对照。

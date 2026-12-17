@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from collections.abc import Iterable
@@ -10,7 +11,15 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+
+_BACKUP_TAG = "pre-collection"
+_LEGACY_SEED_SUMMARY = "Migrated default MOC."
+_SEED_SUMMARY = "Migrated default collection."
+
+
+class DatabaseSchemaError(RuntimeError):
+    """The workspace database cannot be opened by this expnote."""
 
 
 @dataclass(frozen=True)
@@ -42,7 +51,14 @@ def connect(root: Path, state_dir: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(paths.db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn)
+    try:
+        _refuse_newer_schema(conn, paths.db_path)
+        migrated = migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
+    if migrated is not None:
+        append_event(root, "schema.migrate", migrated, state_dir=state_dir)
     return conn
 
 
@@ -51,8 +67,51 @@ def connect_readonly(root: Path, state_dir: Path | None = None) -> sqlite3.Conne
     uri = f"{paths.db_path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
+    try:
+        _refuse_newer_schema(conn, paths.db_path)
+        legacy = _has_legacy_collection_shape(conn)
+    except BaseException:
+        conn.close()
+        raise
+    if legacy:
+        # A read must see the new names: upgrade (with a backup) first.
+        conn.close()
+        if not _is_writable(paths.db_path):
+            raise DatabaseSchemaError(
+                f"{paths.db_path} uses the pre-collection schema (MOC) and is "
+                "not writable, so it cannot be upgraded here. Make the file and "
+                "its directory writable and run any expnote command once "
+                "(for example `expnote validate`)."
+            )
+        connect(root, state_dir).close()
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def _is_writable(db_path: Path) -> bool:
+    return os.access(db_path, os.W_OK) and os.access(db_path.parent, os.W_OK)
+
+
+def _refuse_newer_schema(conn: sqlite3.Connection, db_path: Path) -> None:
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+    ).fetchone()
+    if exists is None:
+        return
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key = 'schema_version'"
+    ).fetchone()
+    try:
+        version = int(row[0]) if row is not None else 0
+    except (TypeError, ValueError):
+        return
+    if version > SCHEMA_VERSION:
+        raise DatabaseSchemaError(
+            f"{db_path} has schema version {version}, newer than the "
+            f"{SCHEMA_VERSION} this expnote understands. Upgrade expnote."
+        )
 
 
 @contextmanager
@@ -84,7 +143,6 @@ def init_store(
     notes_dir: str,
     docs_dir: str | None = None,
     index_path: str,
-    moc_path: str | None = None,
     project: str | None = None,
     obsidian_enabled: bool = True,
 ) -> None:
@@ -112,11 +170,7 @@ def init_store(
                         if obsidian_enabled
                         else []
                     ),
-                    (
-                        f'moc_path = "{_toml_string(moc_path)}"'
-                        if moc_path is not None
-                        else f'index_path = "{_toml_string(index_path)}"'
-                    ),
+                    f'index_path = "{_toml_string(index_path)}"',
                     "",
                 ]
             ),
@@ -126,8 +180,14 @@ def init_store(
         migrate(conn)
 
 
-def migrate(conn: sqlite3.Connection) -> None:
+def migrate(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """Bring the schema up to date. Idempotent.
+
+    Returns the ``schema.migrate`` event payload when the MOC -> collection
+    rename ran in this call, else None.
+    """
     conn.execute("PRAGMA foreign_keys = OFF")
+    migrated = _rename_moc_to_collection(conn)
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS meta (
@@ -135,7 +195,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             value TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS mocs (
+        CREATE TABLE IF NOT EXISTS collections (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
@@ -146,13 +206,13 @@ def migrate(conn: sqlite3.Connection) -> None:
 
         CREATE TABLE IF NOT EXISTS topics (
             id TEXT PRIMARY KEY,
-            moc_id TEXT NOT NULL REFERENCES mocs(id),
+            collection_id TEXT NOT NULL REFERENCES collections(id),
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             deleted_at TEXT,
-            UNIQUE(moc_id, title)
+            UNIQUE(collection_id, title)
         );
 
         CREATE TABLE IF NOT EXISTS topic_schemas (
@@ -190,16 +250,16 @@ def migrate(conn: sqlite3.Connection) -> None:
             metadata_json TEXT NOT NULL DEFAULT '{}'
         );
 
-        CREATE TABLE IF NOT EXISTS moc_entries (
+        CREATE TABLE IF NOT EXISTS collection_entries (
             id TEXT PRIMARY KEY,
-            moc_path TEXT NOT NULL,
+            collection_path TEXT NOT NULL,
             section TEXT NOT NULL,
             run_id TEXT NOT NULL REFERENCES runs(id),
             position INTEGER NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             deleted_at TEXT,
-            UNIQUE(moc_path, section, run_id)
+            UNIQUE(collection_path, section, run_id)
         );
 
         CREATE TABLE IF NOT EXISTS relations (
@@ -224,7 +284,7 @@ def migrate(conn: sqlite3.Connection) -> None:
 
         CREATE TABLE IF NOT EXISTS docs (
             id TEXT PRIMARY KEY,
-            moc_id TEXT NOT NULL REFERENCES mocs(id),
+            collection_id TEXT NOT NULL REFERENCES collections(id),
             title TEXT NOT NULL,
             body TEXT NOT NULL DEFAULT '',
             body_rendered_hash TEXT NOT NULL DEFAULT '',
@@ -291,12 +351,12 @@ def migrate(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    _ensure_default_moc(conn)
-    _add_column_if_missing(conn, "topics", "moc_id", "TEXT")
-    _assign_legacy_mocs(conn)
+    _ensure_default_collection(conn)
+    _add_column_if_missing(conn, "topics", "collection_id", "TEXT")
+    _assign_legacy_collections(conn)
     _rebuild_topics_if_needed(conn)
-    _add_column_if_missing(conn, "docs", "moc_id", "TEXT")
-    _assign_legacy_doc_mocs(conn)
+    _add_column_if_missing(conn, "docs", "collection_id", "TEXT")
+    _assign_legacy_doc_collections(conn)
     _rebuild_docs_if_needed(conn)
     _add_column_if_missing(conn, "runs", "analysis", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(
@@ -311,6 +371,157 @@ def migrate(conn: sqlite3.Connection) -> None:
     )
     _migrate_run_templates(conn)
     conn.execute("PRAGMA foreign_keys = ON")
+    return migrated
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _can_drop_columns() -> bool:
+    return sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def _has_legacy_collection_shape(conn: sqlite3.Connection) -> bool:
+    """True when the database still carries the pre-collection (MOC) names:
+    the old tables, or a stray ``moc_id`` column an older expnote added."""
+    tables = _table_names(conn)
+    if "mocs" in tables or "moc_entries" in tables:
+        return True
+    for table in ("topics", "docs"):
+        if table not in tables:
+            continue
+        columns = _column_names(conn, table)
+        if "moc_id" not in columns:
+            continue
+        # A stray column next to collection_id can only be dropped on 3.35+.
+        if "collection_id" not in columns or _can_drop_columns():
+            return True
+    return False
+
+
+def _rename_moc_to_collection(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """Step 0 of migrate(): MOC -> collection, schema 6 -> 7.
+
+    Every rename is shape-detected, so the step is idempotent and resumable,
+    and it runs in one transaction. The file is copied first. Tables and
+    columns that an older expnote re-created after an earlier migration
+    ("shadow" state) are merged into the new ones and dropped.
+    """
+    if not _has_legacy_collection_shape(conn):
+        return None
+    from_version = _stored_schema_version(conn)
+    backup = _backup_database(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _has_legacy_collection_shape(conn):  # re-check under the lock
+            _rename_tables_and_columns(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return {
+        "from": from_version,
+        "to": SCHEMA_VERSION,
+        "backup": str(backup) if backup is not None else None,
+    }
+
+
+def _stored_schema_version(conn: sqlite3.Connection) -> int:
+    if "meta" not in _table_names(conn):
+        return 6
+    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return 6
+
+
+def _backup_database(conn: sqlite3.Connection) -> Path | None:
+    """Copy the database next to itself before the first DDL; None for an
+    in-memory or temporary database."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    file = row[2] if row is not None else ""
+    if not file:
+        return None
+    source = Path(file)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = source.with_name(f"{source.stem}.{_BACKUP_TAG}-{stamp}{source.suffix}")
+    counter = 1
+    while target.exists():
+        counter += 1
+        target = source.with_name(
+            f"{source.stem}.{_BACKUP_TAG}-{stamp}-{counter}{source.suffix}"
+        )
+    copy = sqlite3.connect(target)
+    try:
+        conn.backup(copy)
+    finally:
+        copy.close()
+    return target
+
+
+def _rename_tables_and_columns(conn: sqlite3.Connection) -> None:
+    tables = _table_names(conn)
+    if "mocs" in tables:
+        if "collections" in tables:
+            conn.execute(
+                """
+                INSERT INTO collections(
+                    id, title, summary, created_at, updated_at, deleted_at
+                )
+                SELECT id, title, summary, created_at, updated_at, deleted_at
+                FROM mocs WHERE true
+                ON CONFLICT DO NOTHING
+                """
+            )
+            conn.execute("DROP TABLE mocs")
+        else:
+            conn.execute("ALTER TABLE mocs RENAME TO collections")
+    for table in ("topics", "docs"):
+        if table not in tables:
+            continue
+        columns = _column_names(conn, table)
+        if "moc_id" not in columns:
+            continue
+        if "collection_id" in columns:
+            if _can_drop_columns():
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN moc_id")
+        else:
+            conn.execute(f"ALTER TABLE {table} RENAME COLUMN moc_id TO collection_id")
+    if "moc_entries" in tables:
+        if "collection_entries" in tables:
+            conn.execute(
+                """
+                INSERT INTO collection_entries(
+                    id, collection_path, section, run_id, position,
+                    created_at, updated_at, deleted_at
+                )
+                SELECT id, moc_path, section, run_id, position,
+                    created_at, updated_at, deleted_at
+                FROM moc_entries WHERE true
+                ON CONFLICT DO NOTHING
+                """
+            )
+            conn.execute("DROP TABLE moc_entries")
+        else:
+            conn.execute("ALTER TABLE moc_entries RENAME TO collection_entries")
+            conn.execute(
+                "ALTER TABLE collection_entries "
+                "RENAME COLUMN moc_path TO collection_path"
+            )
+    if "collections" in _table_names(conn):
+        conn.execute(
+            "UPDATE collections SET summary = ? WHERE id = 'default' AND summary = ?",
+            (_SEED_SUMMARY, _LEGACY_SEED_SUMMARY),
+        )
 
 
 def _migrate_run_templates(conn: sqlite3.Connection) -> None:
@@ -346,32 +557,35 @@ def _migrate_run_templates(conn: sqlite3.Connection) -> None:
     )
 
 
-def _ensure_default_moc(conn: sqlite3.Connection) -> None:
+def _ensure_default_collection(conn: sqlite3.Connection) -> None:
     ts = now_iso()
     conn.execute(
         """
-        INSERT INTO mocs(id, title, summary, created_at, updated_at)
-        VALUES('default', 'Default', 'Migrated default MOC.', ?, ?)
+        INSERT INTO collections(id, title, summary, created_at, updated_at)
+        VALUES('default', 'Default', ?, ?, ?)
         ON CONFLICT(id) DO NOTHING
         """,
-        (ts, ts),
+        (_SEED_SUMMARY, ts, ts),
     )
 
 
-def _assign_legacy_mocs(conn: sqlite3.Connection) -> None:
+def _assign_legacy_collections(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(topics)")}
-    if "moc_id" not in columns:
+    if "collection_id" not in columns:
         return
     ts = now_iso()
     legacy_rows = conn.execute(
         """
-        SELECT DISTINCT moc_entries.moc_path, moc_entries.section, runs.topic_id
-        FROM moc_entries
-        JOIN runs ON runs.id = moc_entries.run_id
+        SELECT DISTINCT
+            collection_entries.collection_path,
+            collection_entries.section,
+            runs.topic_id
+        FROM collection_entries
+        JOIN runs ON runs.id = collection_entries.run_id
         JOIN topics ON topics.id = runs.topic_id
-        WHERE moc_entries.deleted_at IS NULL
-            AND topics.moc_id IS NULL
-        ORDER BY moc_entries.moc_path ASC, moc_entries.section ASC
+        WHERE collection_entries.deleted_at IS NULL
+            AND topics.collection_id IS NULL
+        ORDER BY collection_entries.collection_path ASC, collection_entries.section ASC
         """
     ).fetchall()
     seen_topics: set[str] = set()
@@ -379,44 +593,53 @@ def _assign_legacy_mocs(conn: sqlite3.Connection) -> None:
         topic_id = str(row["topic_id"])
         if topic_id in seen_topics:
             continue
-        moc_id = _slug_moc_id(str(row["moc_path"]))
+        collection_id = _slug_collection_id(str(row["collection_path"]))
         conn.execute(
             """
-            INSERT INTO mocs(id, title, summary, created_at, updated_at)
+            INSERT INTO collections(id, title, summary, created_at, updated_at)
             VALUES(?, ?, '', ?, ?)
             ON CONFLICT(id) DO NOTHING
             """,
-            (moc_id, _moc_title_from_path(str(row["moc_path"])), ts, ts),
+            (
+                collection_id,
+                _collection_title_from_path(str(row["collection_path"])),
+                ts,
+                ts,
+            ),
         )
         conn.execute(
-            "UPDATE topics SET moc_id = ?, title = ? WHERE id = ?",
-            (moc_id, str(row["section"]), topic_id),
+            "UPDATE topics SET collection_id = ?, title = ? WHERE id = ?",
+            (collection_id, str(row["section"]), topic_id),
         )
         seen_topics.add(topic_id)
-    conn.execute("UPDATE topics SET moc_id = 'default' WHERE moc_id IS NULL")
+    conn.execute(
+        "UPDATE topics SET collection_id = 'default' WHERE collection_id IS NULL"
+    )
 
 
-def _assign_legacy_doc_mocs(conn: sqlite3.Connection) -> None:
+def _assign_legacy_doc_collections(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(docs)")}
-    if "moc_id" not in columns:
+    if "collection_id" not in columns:
         return
     doc_columns = {row["name"] for row in conn.execute("PRAGMA table_info(docs)")}
     if "topic_id" in doc_columns:
         conn.execute(
             """
             UPDATE docs
-            SET moc_id = (
-                SELECT topics.moc_id FROM topics WHERE topics.id = docs.topic_id
+            SET collection_id = (
+                SELECT topics.collection_id FROM topics WHERE topics.id = docs.topic_id
             )
-            WHERE moc_id IS NULL
+            WHERE collection_id IS NULL
             """
         )
-    conn.execute("UPDATE docs SET moc_id = 'default' WHERE moc_id IS NULL")
+    conn.execute(
+        "UPDATE docs SET collection_id = 'default' WHERE collection_id IS NULL"
+    )
 
 
 def _rebuild_topics_if_needed(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(topics)")}
-    if "moc_id" not in columns:
+    if "collection_id" not in columns:
         return
     indexes = conn.execute("PRAGMA index_list(topics)").fetchall()
     has_legacy_unique_title = False
@@ -435,20 +658,20 @@ def _rebuild_topics_if_needed(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE topics_new (
             id TEXT PRIMARY KEY,
-            moc_id TEXT NOT NULL REFERENCES mocs(id),
+            collection_id TEXT NOT NULL REFERENCES collections(id),
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             deleted_at TEXT,
-            UNIQUE(moc_id, title)
+            UNIQUE(collection_id, title)
         );
         INSERT INTO topics_new(
-            id, moc_id, title, summary, created_at, updated_at, deleted_at
+            id, collection_id, title, summary, created_at, updated_at, deleted_at
         )
         SELECT
             id,
-            COALESCE(moc_id, 'default'),
+            COALESCE(collection_id, 'default'),
             title,
             summary,
             created_at,
@@ -469,7 +692,7 @@ def _rebuild_docs_if_needed(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE docs_new (
             id TEXT PRIMARY KEY,
-            moc_id TEXT NOT NULL REFERENCES mocs(id),
+            collection_id TEXT NOT NULL REFERENCES collections(id),
             title TEXT NOT NULL,
             body TEXT NOT NULL DEFAULT '',
             body_rendered_hash TEXT NOT NULL DEFAULT '',
@@ -479,12 +702,12 @@ def _rebuild_docs_if_needed(conn: sqlite3.Connection) -> None:
             deleted_at TEXT
         );
         INSERT INTO docs_new(
-            id, moc_id, title, body, body_rendered_hash, metadata_json,
+            id, collection_id, title, body, body_rendered_hash, metadata_json,
             created_at, updated_at, deleted_at
         )
         SELECT
             id,
-            COALESCE(moc_id, 'default'),
+            COALESCE(collection_id, 'default'),
             title,
             body,
             body_rendered_hash,
@@ -499,14 +722,14 @@ def _rebuild_docs_if_needed(conn: sqlite3.Connection) -> None:
     )
 
 
-def _slug_moc_id(path: str) -> str:
+def _slug_collection_id(path: str) -> str:
     stem = PurePosixPath(path).stem or path
     slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in stem)
     slug = "-".join(part for part in slug.split("-") if part)
     return slug or "default"
 
 
-def _moc_title_from_path(path: str) -> str:
+def _collection_title_from_path(path: str) -> str:
     return PurePosixPath(path).stem or path or "Default"
 
 

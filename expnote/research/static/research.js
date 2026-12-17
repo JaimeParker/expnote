@@ -225,7 +225,7 @@ const runsPage = async (ctx) => (await import("/research/runs/index.js")).runsPa
 
 function resolveRoute({ parts, params }) {
   if (!parts.length) {
-    if (runsHome) return { kind: "runs", page: runsPage, ctx: { params, parts: ["mocs"] } };
+    if (runsHome) return { kind: "runs", page: runsPage, ctx: { params, parts: ["collections"] } };
     return { kind: "home", page: PAGES.home, ctx: { params } };
   }
   if (boot.hasWorkspace && RUNS_KINDS.has(parts[0])) return { kind: "runs", page: runsPage, ctx: { params, parts } };

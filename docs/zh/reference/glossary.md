@@ -19,12 +19,12 @@
 
 **工作区（Workspace）**
 : 一个运行登记库：数据目录下的一个 `expnote.sqlite`、一个 `events.jsonl`、一个
-  `config.toml`。它保存主题、运行、附件、分析文档、MOC 和 benchmark。
+  `config.toml`。它保存主题、运行、附件、分析文档、合集和 benchmark。
   `--workspace <name>` 用于选定它。工作区不是项目；一个项目可以关联一个工作区。
 
-**MOC**
-: 运行登记中的目录（map-of-content）记录，是第一层组织单位，主题归属于某个 MOC。
-  `expnote moc`。
+**合集（Collection）**
+: 运行登记中一组有名字的主题，是第一层组织单位，主题归属于某个合集。
+  `expnote collection`。
 
 **运行模板（Run template）**
 : 一个 JSON 文件，告诉运行登记某个主题的运行使用哪些类型化字段、区块、列表列和状态。

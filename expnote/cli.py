@@ -40,12 +40,12 @@ from expnote.db import (
     transaction,
 )
 from expnote.markdown import (
-    diff_moc_section,
-    ensure_curated_moc_target,
+    diff_collection_section,
+    ensure_curated_collection_target,
     projection_conflicts,
     run_note_filename,
+    sync_collection_section,
     sync_markdown,
-    sync_moc_section,
 )
 from expnote.research import cli as research_cli
 from expnote.research import commands as research_commands
@@ -73,7 +73,7 @@ from expnote.workspace import (
 
 app = typer.Typer(
     help="Local-first experiment notes in two parts: a run registry (SQLite: "
-    "topics, runs, artifacts, analysis docs, MOCs, benchmarks) and a research "
+    "topics, runs, artifacts, analysis docs, collections, benchmarks) and a research "
     "layer over a plain local Markdown folder (plans, exec-plans, decisions, "
     "evidence, results, deviations, TODOs). Obsidian is optional: no "
     ".obsidian/ folder is required.",
@@ -92,13 +92,13 @@ doc_app = typer.Typer(
     help="Manage analysis documents and Web-only doc charts. "
     "See `expnote guide agent` for the charts.json schemas."
 )
-moc_app = typer.Typer(help="Manage SQL MOC records.")
-moc_topic_app = typer.Typer(help="Manage topics inside a SQL MOC.")
+collection_app = typer.Typer(help="Manage collection records.")
+collection_topic_app = typer.Typer(help="Manage topics inside a collection.")
 benchmark_app = typer.Typer(help="Manage benchmark tasks x algos matrices.")
 benchmark_task_app = typer.Typer(help="Manage tasks inside a benchmark.")
 benchmark_algo_app = typer.Typer(help="Manage algos inside a benchmark.")
 markdown_app = typer.Typer(help="Manage existing Markdown projections.")
-markdown_table_app = typer.Typer(help="Manage existing Markdown MOC section tables.")
+markdown_table_app = typer.Typer(help="Manage existing Markdown collection tables.")
 sync_app = typer.Typer(help="Refresh W&B run status and legacy projections.")
 import_app = typer.Typer(help="Import external metadata.")
 workspace_app = typer.Typer(help="Manage expnote workspaces.")
@@ -109,8 +109,8 @@ app.add_typer(run_app, name="run", rich_help_panel="Run registry")
 app.add_typer(relation_app, name="relation", rich_help_panel="Run registry")
 app.add_typer(artifact_app, name="artifact", rich_help_panel="Run registry")
 app.add_typer(doc_app, name="doc", rich_help_panel="Run registry")
-app.add_typer(moc_app, name="moc", rich_help_panel="Run registry")
-moc_app.add_typer(moc_topic_app, name="topic")
+app.add_typer(collection_app, name="collection", rich_help_panel="Run registry")
+collection_app.add_typer(collection_topic_app, name="topic")
 app.add_typer(benchmark_app, name="benchmark", rich_help_panel="Run registry")
 benchmark_app.add_typer(benchmark_task_app, name="task")
 benchmark_app.add_typer(benchmark_algo_app, name="algo")
@@ -232,8 +232,8 @@ _AGENT_GUIDE = {
     "workflows": {
         "create_run": [
             "init",
-            "moc add",
-            "topic add --moc-id",
+            "collection add",
+            "topic add --collection-id",
             "topic set-schema when the topic has required metadata fields",
             "import rlgarden <config.json> for rl-garden runs",
             "run add --from <run_id> for sibling runs",
@@ -254,7 +254,7 @@ _AGENT_GUIDE = {
             "benchmark matrix <id> --json",
         ],
         "create_doc": [
-            "doc add --doc-id <id> --moc-id <moc_id> --title <title>",
+            "doc add --doc-id <id> --collection-id <collection_id> --title <title>",
             "doc link <doc_id> <run_id>",
             "write workspace-dir/doc-assets/<doc_id>/charts.json when needed",
             "add {{ chart:<chart_id> }} placeholders to doc body",
@@ -294,9 +294,9 @@ _AGENT_GUIDE = {
         "doc.link": "Attach a run to a document",
         "doc.unlink": "Detach a run from a document",
         "doc.delete": "Soft-delete an analysis document",
-        "moc.add": "Create a SQL-backed first-level MOC record",
-        "moc.show": "Read a SQL-backed MOC with topics and docs",
-        "moc.topic.add": "Create a topic inside a SQL MOC",
+        "collection.add": "Create a SQL-backed first-level collection record",
+        "collection.show": "Read a SQL-backed collection with topics and docs",
+        "collection.topic.add": "Create a topic inside a collection",
         "benchmark.add": "Create a task-by-algorithm benchmark",
         "benchmark.link": "Link a finished or failed run to a benchmark cell",
         "benchmark.matrix": "Display the benchmark matrix",
@@ -310,10 +310,10 @@ _AGENT_GUIDE = {
         "artifact.delete": "Delete an artifact record",
         "relation.add": "Add a typed relation between two runs",
         "relation.delete": "Delete a relation",
-        "moc.list": "List SQL MOC records",
-        "moc.update": "Update a SQL MOC title or summary",
-        "moc.delete": "Soft-delete a SQL MOC",
-        "moc.topic.list": "List topics inside a SQL MOC",
+        "collection.list": "List collection records",
+        "collection.update": "Update a collection title or summary",
+        "collection.delete": "Soft-delete a collection",
+        "collection.topic.list": "List topics inside a collection",
         "benchmark.list": "List benchmarks",
         "benchmark.show": "Show one benchmark with its tasks, algos and cells",
         "benchmark.update": "Update a benchmark title or summary",
@@ -351,13 +351,14 @@ _AGENT_GUIDE = {
     },
     "examples": {
         "init": "expnote init --workspace <name>",
-        "create_moc": (
-            "expnote moc add --workspace <name> "
-            "--moc-id <moc_id> --title <title> --json"
+        "create_collection": (
+            "expnote collection add --workspace <name> "
+            "--collection-id <collection_id> --title <title> --json"
         ),
         "create_run": (
             "expnote run add --workspace <name> "
-            "--moc-id <moc_id> --topic <topic> --run-id <id> --purpose <text> "
+            "--collection-id <collection_id> --topic <topic> --run-id <id> "
+            "--purpose <text> "
             "--meta-json seed=1 --json"
         ),
         "clone_run": (
@@ -393,7 +394,7 @@ _AGENT_GUIDE = {
         "show_field": ("expnote run show <id> --workspace <name> --field status"),
         "create_doc": (
             "expnote doc add --workspace <name> "
-            "--doc-id <id> --moc-id <moc_id> --title <title> "
+            "--doc-id <id> --collection-id <collection_id> --title <title> "
             "--run-id <run_id> --body <text> --json"
         ),
         "show_doc": ("expnote doc show <id> --workspace <name> --json"),
@@ -563,12 +564,12 @@ _AGENT_GUIDE = {
             "<field> <op> <literal> with op one of =, !=, <, <=, >, >=; "
             "literals are single-quoted strings, numbers, true/false, or "
             "null (= and != become IS [NOT] NULL); fields are the built-in "
-            "run/topic/moc fields or metadata.<key>"
+            "run/topic/collection fields or metadata.<key>"
         ),
         "order_by": (
             "--order-by takes one built-in field (id, purpose, relation, "
             "result, analysis, status, started_at, updated_at, topic, "
-            "topic_title, moc_id, moc_title) plus optional ASC/DESC; "
+            "topic_title, collection_id, collection_title) plus optional ASC/DESC; "
             "metadata keys are not orderable"
         ),
         "stats": "run stats --group-by takes a built-in field or "
@@ -597,10 +598,10 @@ _AGENT_GUIDE = {
             "finished or failed"
         ),
         "generated_ids": (
-            "Topics, schemas, doc-runs, moc entries and benchmark "
+            "Topics, schemas, doc-runs, collection entries and benchmark "
             "tasks/algos/cells get generated ids of the form "
             "<prefix>_<12 hex chars>; runs use the id you pass "
-            "(--run-id/--id), moc/doc/benchmark ids are the ones you pass"
+            "(--run-id/--id), collection/doc/benchmark ids are the ones you pass"
         ),
     },
     "benchmark_selectors": (
@@ -1018,7 +1019,7 @@ def _render_agent_guide() -> str:
             "- Use expnote workspace use <name> before follow-up commands",
             "",
             "Minimal workflow:",
-            "init -> moc add -> topic add --moc-id -> run add",
+            "init -> collection add -> topic add --collection-id -> run add",
             "expnote web --no-open",
             "For rl-garden runs, prefer expnote import rlgarden <config.json>.",
             "For sibling runs, prefer expnote run add --from <existing_run_id>.",
@@ -1035,7 +1036,7 @@ def _render_agent_guide() -> str:
             "expnote run update <run_id> --metadata-json '{\"seed\":1}'",
             "expnote run refresh <run_id> --apply --json",
             "expnote doc show <doc_id> --json",
-            "expnote doc add --doc-id <doc_id> --moc-id <moc_id> "
+            "expnote doc add --doc-id <doc_id> --collection-id <collection_id> "
             "--title <title> --run-id <run_id> --body <text> --json",
             "expnote doc update <doc_id> --append-body <text> --json",
             "",
@@ -1091,7 +1092,7 @@ def _render_agent_guide() -> str:
             "(repeat --required-meta; omit it to clear).",
             "Status is free text set manually; only benchmark link needs a "
             "terminal finished/failed run. Generated ids look like "
-            "topic_<12 hex chars>; run/moc/doc/benchmark ids are yours.",
+            "topic_<12 hex chars>; run/collection/doc/benchmark ids are yours.",
             "Benchmark selectors: exactly one of --task/--task-id and one "
             "of --algo/--algo-id; link upserts the cell.",
             "Imports and refresh: import rlgarden needs schema_version 3 "
@@ -1161,35 +1162,38 @@ def _render_agent_guide() -> str:
     )
 
 
-def _moc_id_exists(conn: sqlite3.Connection, moc_id: str) -> str:
+def _collection_id_exists(conn: sqlite3.Connection, collection_id: str) -> str:
     row = conn.execute(
-        "SELECT id FROM mocs WHERE id = ? AND deleted_at IS NULL", (moc_id,)
+        "SELECT id FROM collections WHERE id = ? AND deleted_at IS NULL",
+        (collection_id,),
     ).fetchone()
     if row is None:
-        raise typer.BadParameter(f"MOC not found: {moc_id}")
+        raise typer.BadParameter(f"Collection not found: {collection_id}")
     return str(row["id"])
 
 
 def _topic_id(
     conn: sqlite3.Connection,
     title: str,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
 ) -> str:
     params: list[object] = [title]
-    moc_clause = ""
-    if moc_id is not None:
-        moc_clause = "AND moc_id = ?"
-        params.append(moc_id)
+    collection_clause = ""
+    if collection_id is not None:
+        collection_clause = "AND collection_id = ?"
+        params.append(collection_id)
     rows = conn.execute(
         f"""
         SELECT id FROM topics
-        WHERE title = ? {moc_clause} AND deleted_at IS NULL
+        WHERE title = ? {collection_clause} AND deleted_at IS NULL
         ORDER BY created_at DESC, id DESC
         """,
         params,
     ).fetchall()
-    if len(rows) > 1 and moc_id is None:
-        raise typer.BadParameter("--moc-id is required for duplicate topic title")
+    if len(rows) > 1 and collection_id is None:
+        raise typer.BadParameter(
+            "--collection-id is required for duplicate topic title"
+        )
     row = rows[0] if rows else None
     if row is None:
         raise typer.BadParameter(f"topic not found: {title}")
@@ -1199,7 +1203,7 @@ def _topic_id(
 def _topic_id_or_title(
     conn: sqlite3.Connection,
     value: str,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
 ) -> str:
     row = conn.execute(
         "SELECT id FROM topics WHERE id = ? AND deleted_at IS NULL",
@@ -1207,7 +1211,7 @@ def _topic_id_or_title(
     ).fetchone()
     if row is not None:
         return str(row["id"])
-    return _topic_id(conn, value, moc_id=moc_id)
+    return _topic_id(conn, value, collection_id=collection_id)
 
 
 def _topic_id_exists(conn: sqlite3.Connection, topic_id: str) -> str:
@@ -1223,7 +1227,7 @@ def _resolve_topic_id(
     conn: sqlite3.Connection,
     topic: str | None,
     topic_id: str | None,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
 ) -> str:
     if topic is not None and topic_id is not None:
         raise typer.BadParameter("--topic and --topic-id cannot be used together")
@@ -1232,7 +1236,7 @@ def _resolve_topic_id(
     if topic_id is not None:
         return _topic_id_exists(conn, topic_id)
     assert topic is not None
-    return _topic_id(conn, topic, moc_id=moc_id)
+    return _topic_id(conn, topic, collection_id=collection_id)
 
 
 GUIDE_TOPICS = ("agent", "research", "methodology")
@@ -1288,13 +1292,6 @@ def init(
             help="Generated auto-index path relative to workspace-dir.",
         ),
     ] = "index.md",
-    moc_path: Annotated[
-        str | None,
-        typer.Option(
-            "--moc-path",
-            help="Legacy generated auto-index path relative to obsidian-root.",
-        ),
-    ] = None,
     project: Annotated[str | None, typer.Option(help="Project name.")] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1317,7 +1314,6 @@ def init(
         notes_dir=notes_dir,
         docs_dir=docs_dir,
         index_path=index_path,
-        moc_path=moc_path,
         project=project or workspace_name,
         obsidian_enabled=obsidian_root is not None,
     )
@@ -1326,7 +1322,6 @@ def init(
         workspace_dir=state_dir,
         set_active=True,
     )
-    output_index_path = moc_path or index_path
     append_event(
         root,
         "init",
@@ -1336,8 +1331,8 @@ def init(
             "obsidian_root": str(obsidian_root.resolve()) if obsidian_root else None,
             "notes_dir": notes_dir if obsidian_root is not None else None,
             "docs_dir": output_docs_dir if obsidian_root is not None else None,
-            "index_path": output_index_path,
-            "index_scope": "obsidian_root" if moc_path is not None else "workspace_dir",
+            "index_path": index_path,
+            "index_scope": "workspace_dir",
         },
         state_dir=state_dir,
     )
@@ -1348,8 +1343,8 @@ def init(
             "obsidian_root": str(obsidian_root.resolve()) if obsidian_root else None,
             "notes_dir": notes_dir if obsidian_root is not None else None,
             "docs_dir": output_docs_dir if obsidian_root is not None else None,
-            "index_path": output_index_path,
-            "index_scope": "obsidian_root" if moc_path is not None else "workspace_dir",
+            "index_path": index_path,
+            "index_scope": "workspace_dir",
         },
         json_output,
     )
@@ -1437,13 +1432,6 @@ def workspace_unpack(
             help="Replacement auto-index path relative to workspace-dir.",
         ),
     ] = None,
-    moc_path: Annotated[
-        str | None,
-        typer.Option(
-            "--moc-path",
-            help="Replacement legacy auto-index path relative to obsidian-root.",
-        ),
-    ] = None,
     replace: Annotated[
         bool,
         typer.Option("--replace", help="Replace an existing target workspace-dir."),
@@ -1461,16 +1449,11 @@ def workspace_unpack(
         raise typer.BadParameter("--workspace or --workspace-dir is required")
     if no_obsidian and obsidian_root is not None:
         raise typer.BadParameter("--no-obsidian and --obsidian-root cannot be combined")
-    has_obsidian_path_arg = any(
-        item is not None for item in [notes_dir, docs_dir, moc_path]
-    )
+    has_obsidian_path_arg = any(item is not None for item in [notes_dir, docs_dir])
     if no_obsidian and has_obsidian_path_arg:
         raise typer.BadParameter(
-            "--no-obsidian cannot be combined with --notes-dir, "
-            "--docs-dir, or --moc-path"
+            "--no-obsidian cannot be combined with --notes-dir or --docs-dir"
         )
-    if index_path is not None and moc_path is not None:
-        raise typer.BadParameter("--index-path and --moc-path cannot be combined")
     if obsidian_root is not None:
         _refuse_research_vault_root(obsidian_root.expanduser().resolve())
 
@@ -1523,10 +1506,7 @@ def workspace_unpack(
         config["docs_dir"] = docs_dir
     if index_path is not None:
         config["index_path"] = index_path
-        config.pop("moc_path", None)
-    if moc_path is not None:
-        config["moc_path"] = moc_path
-        config.pop("index_path", None)
+        config.pop("moc_path", None)  # legacy key, superseded
     _write_simple_config(config_path, config)
 
     write_workspace_config(
@@ -1648,13 +1628,15 @@ def _usable_template(workspace_dir: Path, template: str | None) -> str | None:
     return entry.id
 
 
-@topic_app.command("add", help="Create a topic under a MOC and print its generated id.")
+@topic_app.command(
+    "add", help="Create a topic under a collection and print its generated id."
+)
 def topic_add(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str, typer.Option("--collection-id", help="Parent collection id.")
     ] = "default",
     summary: Annotated[str, typer.Option(help="Short topic summary.")] = "",
     template: Annotated[
@@ -1673,29 +1655,34 @@ def topic_add(
     ts = now_iso()
     topic_id = new_id("topic")
     with transaction(root, state_dir=state_dir) as conn:
-        _moc_id_exists(conn, moc_id)
+        _collection_id_exists(conn, collection_id)
         conn.execute(
             """
             INSERT INTO topics(
-                id, moc_id, title, summary, created_at, updated_at, template
+                id, collection_id, title, summary, created_at, updated_at, template
             )
             VALUES(?, ?, ?, ?, ?, ?, ?)
             """,
-            (topic_id, moc_id, title, summary, ts, ts, template),
+            (topic_id, collection_id, title, summary, ts, ts, template),
         )
-    payload = {"id": topic_id, "moc_id": moc_id, "title": title, "summary": summary}
+    payload = {
+        "id": topic_id,
+        "collection_id": collection_id,
+        "title": title,
+        "summary": summary,
+    }
     if template is not None:
         payload["template"] = template
     append_event(root, "topic.add", payload, state_dir=state_dir)
     _emit(payload, json_output)
 
 
-@topic_app.command("list", help="List topics, optionally filtered by MOC.")
+@topic_app.command("list", help="List topics, optionally filtered by collection.")
 def topic_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Filter by SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Filter by collection id.")
     ] = None,
     include_deleted: Annotated[
         bool, typer.Option(help="Include soft-deleted rows.")
@@ -1709,17 +1696,17 @@ def topic_list(
     params: list[object] = []
     if not include_deleted:
         clauses.append("topics.deleted_at IS NULL")
-    if moc_id is not None:
-        clauses.append("topics.moc_id = ?")
-        params.append(moc_id)
+    if collection_id is not None:
+        clauses.append("topics.collection_id = ?")
+        params.append(collection_id)
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     with readonly_transaction(root, state_dir=state_dir) as conn:
         rows = [
             row_to_dict(row)
             for row in conn.execute(
                 f"""
-                SELECT topics.*, mocs.title AS moc_title
-                FROM topics JOIN mocs ON mocs.id = topics.moc_id
+                SELECT topics.*, collections.title AS collection_title
+                FROM topics JOIN collections ON collections.id = topics.collection_id
                 {where}
                 ORDER BY topics.created_at DESC, topics.title DESC
                 """,
@@ -1734,8 +1721,8 @@ def topic_update(
     title: Annotated[str, typer.Argument(help="Existing topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Parent collection id.")
     ] = None,
     new_title: Annotated[str | None, typer.Option(help="New title.")] = None,
     summary: Annotated[str | None, typer.Option(help="New summary.")] = None,
@@ -1762,7 +1749,7 @@ def topic_update(
     template = _usable_template(state_dir, template)
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        tid = _topic_id(conn, title, moc_id=moc_id)
+        tid = _topic_id(conn, title, collection_id=collection_id)
         old_row = conn.execute("SELECT * FROM topics WHERE id = ?", (tid,)).fetchone()
         old_data = row_to_dict(old_row)
         if template is not None or clear_template:
@@ -1827,8 +1814,8 @@ def topic_set_schema(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Parent collection id.")
     ] = None,
     required_meta: Annotated[
         list[str] | None,
@@ -1847,7 +1834,7 @@ def topic_set_schema(
     ts = now_iso()
     algorithm_key = algorithm or ""
     with transaction(root, state_dir=state_dir) as conn:
-        tid = _topic_id(conn, title, moc_id=moc_id)
+        tid = _topic_id(conn, title, collection_id=collection_id)
         existing = conn.execute(
             """
             SELECT id FROM topic_schemas
@@ -1891,8 +1878,8 @@ def topic_schema(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Parent collection id.")
     ] = None,
     algorithm: Annotated[
         str | None,
@@ -1902,7 +1889,7 @@ def topic_schema(
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
     with readonly_transaction(ctx.root, state_dir=ctx.workspace_dir) as conn:
-        tid = _topic_id(conn, title, moc_id=moc_id)
+        tid = _topic_id(conn, title, collection_id=collection_id)
         rows = _topic_schema_rows(conn, tid, algorithm=algorithm or None)
     _emit([_schema_payload(row) for row in rows], json_output)
 
@@ -1912,14 +1899,15 @@ def topic_history(
     topic: Annotated[str, typer.Argument(help="Topic title or id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id for title lookup.")
+    collection_id: Annotated[
+        str | None,
+        typer.Option("--collection-id", help="Parent collection id for title lookup."),
     ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
     with readonly_transaction(ctx.root, state_dir=ctx.workspace_dir) as conn:
-        tid = _topic_id_or_title(conn, topic, moc_id=moc_id)
+        tid = _topic_id_or_title(conn, topic, collection_id=collection_id)
         rows = conn.execute(
             """
             SELECT *
@@ -1944,8 +1932,8 @@ def topic_delete(
     title: Annotated[str, typer.Argument(help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Parent collection id.")
     ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1954,7 +1942,7 @@ def topic_delete(
     state_dir = ctx.workspace_dir
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        tid = _topic_id(conn, title, moc_id=moc_id)
+        tid = _topic_id(conn, title, collection_id=collection_id)
         conn.execute(
             "UPDATE topics SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (ts, ts, tid),
@@ -1983,9 +1971,11 @@ def run_add(
         str | None,
         typer.Option("--topic-id", help="Topic id. Mutually exclusive with --topic."),
     ] = None,
-    moc_id: Annotated[
+    collection_id: Annotated[
         str | None,
-        typer.Option("--moc-id", help="Parent SQL MOC id when using --topic."),
+        typer.Option(
+            "--collection-id", help="Parent collection id when using --topic."
+        ),
     ] = None,
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -2047,7 +2037,7 @@ def run_add(
         run_id=run_id,
         topic=topic,
         topic_id=topic_id,
-        moc_id=moc_id,
+        collection_id=collection_id,
         purpose=purpose or "",
         relation=relation,
         result=result,
@@ -2073,7 +2063,7 @@ def _insert_run(
     run_id: str,
     topic: str | None = None,
     topic_id: str | None = None,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
     purpose: str,
     relation: str,
     result: str,
@@ -2083,7 +2073,7 @@ def _insert_run(
 ) -> dict[str, object]:
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        tid = _resolve_topic_id(conn, topic, topic_id, moc_id=moc_id)
+        tid = _resolve_topic_id(conn, topic, topic_id, collection_id=collection_id)
         conn.execute(
             """
             INSERT INTO runs(
@@ -2107,11 +2097,11 @@ def _insert_run(
         )
         row = conn.execute(
             """
-            SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                mocs.title AS moc_title
+            SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+                collections.title AS collection_title
             FROM runs
             JOIN topics ON runs.topic_id = topics.id
-            JOIN mocs ON topics.moc_id = mocs.id
+            JOIN collections ON topics.collection_id = collections.id
             WHERE runs.id = ?
             """,
             (run_id,),
@@ -2121,14 +2111,16 @@ def _insert_run(
     return data
 
 
-@run_app.command("list", help="List runs, optionally filtered by topic, MOC or status.")
+@run_app.command(
+    "list", help="List runs, optionally filtered by topic, collection or status."
+)
 def run_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     topic: Annotated[str | None, typer.Option(help="Filter by topic title.")] = None,
     status: Annotated[str | None, typer.Option(help="Filter by run status.")] = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Filter by SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Filter by collection id.")
     ] = None,
     include_deleted: Annotated[
         bool, typer.Option(help="Include soft-deleted rows.")
@@ -2143,7 +2135,7 @@ def run_list(
         state_dir=state_dir,
         topic=topic,
         status=status,
-        moc_id=moc_id,
+        collection_id=collection_id,
         include_deleted=include_deleted,
     )
     _emit(rows, json_output)
@@ -2155,7 +2147,7 @@ def _list_runs(
     state_dir: Path | None,
     topic: str | None = None,
     status: str | None = None,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
     include_deleted: bool = False,
 ) -> list[dict[str, object]]:
     params: list[object] = []
@@ -2168,20 +2160,20 @@ def _list_runs(
     if status is not None:
         clauses.append("runs.status = ?")
         params.append(status)
-    if moc_id is not None:
-        clauses.append("topics.moc_id = ?")
-        params.append(moc_id)
+    if collection_id is not None:
+        clauses.append("topics.collection_id = ?")
+        params.append(collection_id)
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     with readonly_transaction(root, state_dir=state_dir) as conn:
         return [
             row_to_dict(row)
             for row in conn.execute(
                 f"""
-                SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                    mocs.title AS moc_title
+                SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+                    collections.title AS collection_title
                 FROM runs
                 JOIN topics ON runs.topic_id = topics.id
-                JOIN mocs ON topics.moc_id = mocs.id
+                JOIN collections ON topics.collection_id = collections.id
                 {where}
                 ORDER BY runs.started_at DESC, runs.id DESC
                 """,
@@ -2196,8 +2188,8 @@ def run_status(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     topic: Annotated[str | None, typer.Option(help="Filter by topic title.")] = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Filter by SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Filter by collection id.")
     ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -2209,7 +2201,7 @@ def run_status(
         state_dir=state_dir,
         topic=topic,
         status=status,
-        moc_id=moc_id,
+        collection_id=collection_id,
         include_deleted=False,
     )
     _emit(rows, json_output)
@@ -2231,11 +2223,11 @@ def run_show(
     with readonly_transaction(root, state_dir=state_dir) as conn:
         row = conn.execute(
             """
-            SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                mocs.title AS moc_title
+            SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+                collections.title AS collection_title
             FROM runs
             JOIN topics ON runs.topic_id = topics.id
-            JOIN mocs ON topics.moc_id = mocs.id
+            JOIN collections ON topics.collection_id = collections.id
             WHERE runs.id = ?
             """,
             (run_id,),
@@ -2479,7 +2471,7 @@ _RUN_ID_FK_COLUMNS: list[tuple[str, str]] = [
     ("artifacts", "run_id"),
     ("doc_runs", "run_id"),
     ("benchmark_cells", "run_id"),
-    ("moc_entries", "run_id"),
+    ("collection_entries", "run_id"),
 ]
 
 _ID_TOKEN_CHARS = "A-Za-z0-9_-"
@@ -2754,11 +2746,11 @@ def run_query(
             row_to_dict(row)
             for row in conn.execute(
                 f"""
-                SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                    mocs.title AS moc_title
+                SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+                    collections.title AS collection_title
                 FROM runs
                 JOIN topics ON runs.topic_id = topics.id
-                JOIN mocs ON topics.moc_id = mocs.id
+                JOIN collections ON topics.collection_id = collections.id
                 WHERE runs.deleted_at IS NULL AND ({where_sql})
                 ORDER BY {order_sql}
                 LIMIT ?
@@ -2801,7 +2793,7 @@ def run_stats(
                     COUNT(*) AS count
                 FROM runs
                 JOIN topics ON runs.topic_id = topics.id
-                JOIN mocs ON topics.moc_id = mocs.id
+                JOIN collections ON topics.collection_id = collections.id
                 WHERE runs.deleted_at IS NULL AND ({where_sql})
                 GROUP BY group_value
                 ORDER BY count DESC, group_value ASC
@@ -2919,7 +2911,9 @@ def _format_run_diff(result: dict[str, object]) -> str:
 )
 def doc_add(
     doc_id: Annotated[str, typer.Option("--doc-id", help="Stable document id.")],
-    moc_id: Annotated[str, typer.Option("--moc-id", help="Parent SQL MOC id.")],
+    collection_id: Annotated[
+        str, typer.Option("--collection-id", help="Parent collection id.")
+    ],
     title: Annotated[str, typer.Option("--title", help="Document title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -2955,22 +2949,22 @@ def doc_add(
     body = _resolve_text_option(body, body_file, "--body")
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        _moc_id_exists(conn, moc_id)
+        _collection_id_exists(conn, collection_id)
         conn.execute(
             """
             INSERT INTO docs(
-                id, moc_id, title, body, metadata_json, created_at, updated_at
+                id, collection_id, title, body, metadata_json, created_at, updated_at
             )
             VALUES(?, ?, ?, ?, ?, ?, ?)
             """,
-            (doc_id, moc_id, title, body or "", "{}", ts, ts),
+            (doc_id, collection_id, title, body or "", "{}", ts, ts),
         )
         seen_run_ids: set[str] = set()
         position = 1
         for run_id in run_ids or []:
             if run_id in seen_run_ids:
                 continue
-            _require_run_in_moc(conn, run_id, moc_id)
+            _require_run_in_collection(conn, run_id, collection_id)
             seen_run_ids.add(run_id)
             conn.execute(
                 """
@@ -3002,12 +2996,12 @@ def doc_show(
     _emit(data, json_output)
 
 
-@doc_app.command("list", help="List analysis documents, optionally by MOC.")
+@doc_app.command("list", help="List analysis documents, optionally by collection.")
 def doc_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Filter by SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Filter by collection id.")
     ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -3015,16 +3009,16 @@ def doc_list(
     root = ctx.root
     state_dir = ctx.workspace_dir
     params: list[object] = []
-    moc_clause = ""
-    if moc_id is not None:
-        moc_clause = "AND docs.moc_id = ?"
-        params.append(moc_id)
+    collection_clause = ""
+    if collection_id is not None:
+        collection_clause = "AND docs.collection_id = ?"
+        params.append(collection_id)
     with readonly_transaction(root, state_dir=state_dir) as conn:
         rows = conn.execute(
             f"""
-            SELECT docs.*, mocs.title AS moc_title
-            FROM docs JOIN mocs ON docs.moc_id = mocs.id
-            WHERE docs.deleted_at IS NULL {moc_clause}
+            SELECT docs.*, collections.title AS collection_title
+            FROM docs JOIN collections ON docs.collection_id = collections.id
+            WHERE docs.deleted_at IS NULL {collection_clause}
             ORDER BY docs.updated_at DESC, docs.id DESC
             """,
             params,
@@ -3163,7 +3157,7 @@ def doc_link(
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
         doc = _require_doc_row(conn, doc_id)
-        _require_run_in_moc(conn, run_id, str(doc["moc_id"]))
+        _require_run_in_collection(conn, run_id, str(doc["collection_id"]))
         existing = conn.execute(
             "SELECT position, deleted_at FROM doc_runs WHERE doc_id = ? AND run_id = ?",
             (doc_id, run_id),
@@ -3478,13 +3472,15 @@ def artifact_delete(
     _emit(payload, json_output)
 
 
-@moc_app.command("add", help="Create a SQL MOC record.")
-def sql_moc_add(
-    moc_id: Annotated[str, typer.Option("--moc-id", help="Stable SQL MOC id.")],
-    title: Annotated[str, typer.Option("--title", help="MOC title.")],
+@collection_app.command("add", help="Create a collection record.")
+def sql_collection_add(
+    collection_id: Annotated[
+        str, typer.Option("--collection-id", help="Stable collection id.")
+    ],
+    title: Annotated[str, typer.Option("--title", help="Collection title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    summary: Annotated[str, typer.Option(help="Short MOC summary.")] = "",
+    summary: Annotated[str, typer.Option(help="Short collection summary.")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3494,19 +3490,21 @@ def sql_moc_add(
     with transaction(root, state_dir=state_dir) as conn:
         conn.execute(
             """
-            INSERT INTO mocs(id, title, summary, created_at, updated_at)
+            INSERT INTO collections(id, title, summary, created_at, updated_at)
             VALUES(?, ?, ?, ?, ?)
             """,
-            (moc_id, title, summary, ts, ts),
+            (collection_id, title, summary, ts, ts),
         )
-        row = conn.execute("SELECT * FROM mocs WHERE id = ?", (moc_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM collections WHERE id = ?", (collection_id,)
+        ).fetchone()
     data = row_to_dict(row)
-    append_event(root, "moc.add", data, state_dir=state_dir)
+    append_event(root, "collection.add", data, state_dir=state_dir)
     _emit(data, json_output)
 
 
-@moc_app.command("list", help="List SQL MOC records.")
-def sql_moc_list(
+@collection_app.command("list", help="List collection records.")
+def sql_collection_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     include_deleted: Annotated[
@@ -3522,15 +3520,15 @@ def sql_moc_list(
         rows = [
             row_to_dict(row)
             for row in conn.execute(
-                f"SELECT * FROM mocs {where} ORDER BY updated_at DESC, id ASC"
+                f"SELECT * FROM collections {where} ORDER BY updated_at DESC, id ASC"
             )
         ]
     _emit(rows, json_output)
 
 
-@moc_app.command("show", help="Show a SQL MOC with its topics and docs.")
-def sql_moc_show(
-    moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
+@collection_app.command("show", help="Show a collection with its topics and docs.")
+def sql_collection_show(
+    collection_id: Annotated[str, typer.Argument(help="collection id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -3539,13 +3537,13 @@ def sql_moc_show(
     root = ctx.root
     state_dir = ctx.workspace_dir
     with readonly_transaction(root, state_dir=state_dir) as conn:
-        data = _moc_data(conn, moc_id)
+        data = _collection_data(conn, collection_id)
     _emit(data, json_output)
 
 
-@moc_app.command("update", help="Update a SQL MOC's title or summary.")
-def sql_moc_update(
-    moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
+@collection_app.command("update", help="Update a collection's title or summary.")
+def sql_collection_update(
+    collection_id: Annotated[str, typer.Argument(help="collection id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     title: Annotated[str | None, typer.Option("--title", help="New title.")] = None,
@@ -3557,26 +3555,28 @@ def sql_moc_update(
     state_dir = ctx.workspace_dir
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        _moc_id_exists(conn, moc_id)
+        _collection_id_exists(conn, collection_id)
         if title is not None:
             conn.execute(
-                "UPDATE mocs SET title = ?, updated_at = ? WHERE id = ?",
-                (title, ts, moc_id),
+                "UPDATE collections SET title = ?, updated_at = ? WHERE id = ?",
+                (title, ts, collection_id),
             )
         if summary is not None:
             conn.execute(
-                "UPDATE mocs SET summary = ?, updated_at = ? WHERE id = ?",
-                (summary, ts, moc_id),
+                "UPDATE collections SET summary = ?, updated_at = ? WHERE id = ?",
+                (summary, ts, collection_id),
             )
-        row = conn.execute("SELECT * FROM mocs WHERE id = ?", (moc_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM collections WHERE id = ?", (collection_id,)
+        ).fetchone()
     data = row_to_dict(row)
-    append_event(root, "moc.update", data, state_dir=state_dir)
+    append_event(root, "collection.update", data, state_dir=state_dir)
     _emit(data, json_output)
 
 
-@moc_app.command("delete", help="Soft-delete a SQL MOC.")
-def sql_moc_delete(
-    moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
+@collection_app.command("delete", help="Soft-delete a collection.")
+def sql_collection_delete(
+    collection_id: Annotated[str, typer.Argument(help="collection id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -3586,19 +3586,19 @@ def sql_moc_delete(
     state_dir = ctx.workspace_dir
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        _moc_id_exists(conn, moc_id)
+        _collection_id_exists(conn, collection_id)
         conn.execute(
-            "UPDATE mocs SET deleted_at = ?, updated_at = ? WHERE id = ?",
-            (ts, ts, moc_id),
+            "UPDATE collections SET deleted_at = ?, updated_at = ? WHERE id = ?",
+            (ts, ts, collection_id),
         )
-    payload = {"id": moc_id, "deleted_at": ts}
-    append_event(root, "moc.delete", payload, state_dir=state_dir)
+    payload = {"id": collection_id, "deleted_at": ts}
+    append_event(root, "collection.delete", payload, state_dir=state_dir)
     _emit(payload, json_output)
 
 
-@moc_topic_app.command("add", help="Create a topic inside a SQL MOC.")
-def moc_topic_add(
-    moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
+@collection_topic_app.command("add", help="Create a topic inside a collection.")
+def collection_topic_add(
+    collection_id: Annotated[str, typer.Argument(help="collection id.")],
     title: Annotated[str, typer.Option("--title", help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
@@ -3609,15 +3609,15 @@ def moc_topic_add(
         title=title,
         workspace=workspace,
         workspace_dir=workspace_dir,
-        moc_id=moc_id,
+        collection_id=collection_id,
         summary=summary,
         json_output=json_output,
     )
 
 
-@moc_topic_app.command("list", help="List topics inside a SQL MOC.")
-def moc_topic_list(
-    moc_id: Annotated[str, typer.Argument(help="SQL MOC id.")],
+@collection_topic_app.command("list", help="List topics inside a collection.")
+def collection_topic_list(
+    collection_id: Annotated[str, typer.Argument(help="collection id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -3625,7 +3625,7 @@ def moc_topic_list(
     topic_list(
         workspace=workspace,
         workspace_dir=workspace_dir,
-        moc_id=moc_id,
+        collection_id=collection_id,
         include_deleted=False,
         json_output=json_output,
     )
@@ -4084,47 +4084,49 @@ def benchmark_matrix_command(
 
 
 @markdown_table_app.command(
-    "add", help="Add a run entry to a Markdown MOC section table."
+    "add", help="Add a run entry to a Markdown collection table."
 )
-def moc_add(
+def collection_add(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    _preflight_moc_section_target(root, moc_path)
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    _preflight_collection_section_target(root, collection_path)
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
         _require_run(conn, run_id)
-        position = _next_moc_position(conn, moc_path, section)
-        entry_id = new_id("moc")
+        position = _next_collection_position(conn, collection_path, section)
+        entry_id = new_id("collection")
         conn.execute(
             """
-            INSERT INTO moc_entries(
-                id, moc_path, section, run_id, position,
+            INSERT INTO collection_entries(
+                id, collection_path, section, run_id, position,
                 created_at, updated_at, deleted_at
             )
             VALUES(?, ?, ?, ?, ?, ?, ?, NULL)
-            ON CONFLICT(moc_path, section, run_id) DO UPDATE SET
+            ON CONFLICT(collection_path, section, run_id) DO UPDATE SET
                 position = excluded.position,
                 updated_at = excluded.updated_at,
                 deleted_at = NULL
             """,
-            (entry_id, moc_path, section, run_id, position, ts, ts),
+            (entry_id, collection_path, section, run_id, position, ts, ts),
         )
-        _normalize_moc_positions(conn, moc_path, section, ts)
-    sync_result = _sync_moc_section_or_error(root, state_dir, moc_path, section)
+        _normalize_collection_positions(conn, collection_path, section, ts)
+    sync_result = _sync_collection_section_or_error(
+        root, state_dir, collection_path, section
+    )
     payload = {
-        "moc_path": moc_path,
+        "collection_path": collection_path,
         "section": section,
         "run_id": run_id,
         "position": position,
@@ -4134,67 +4136,71 @@ def moc_add(
 
 
 @markdown_table_app.command(
-    "remove", help="Remove a run entry from a Markdown MOC section table."
+    "remove", help="Remove a run entry from a Markdown collection table."
 )
-def moc_remove(
+def collection_remove(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    _preflight_moc_section_target(root, moc_path)
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    _preflight_collection_section_target(root, collection_path)
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
         conn.execute(
             """
-            UPDATE moc_entries
+            UPDATE collection_entries
             SET deleted_at = ?, updated_at = ?
-            WHERE moc_path = ? AND section = ? AND run_id = ?
+            WHERE collection_path = ? AND section = ? AND run_id = ?
             """,
-            (ts, ts, moc_path, section, run_id),
+            (ts, ts, collection_path, section, run_id),
         )
-        _normalize_moc_positions(conn, moc_path, section, ts)
-    sync_result = _sync_moc_section_or_error(root, state_dir, moc_path, section)
-    payload = {"moc_path": moc_path, "section": section, "run_id": run_id}
+        _normalize_collection_positions(conn, collection_path, section, ts)
+    sync_result = _sync_collection_section_or_error(
+        root, state_dir, collection_path, section
+    )
+    payload = {"collection_path": collection_path, "section": section, "run_id": run_id}
     append_event(root, "markdown.table.remove", payload, state_dir=state_dir)
     _emit({**payload, "sync": sync_result}, json_output)
 
 
 @markdown_table_app.command(
-    "update", help="Move a run entry within a Markdown MOC section table."
+    "update", help="Move a run entry within a Markdown collection table."
 )
-def moc_update(
+def collection_update(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     position: Annotated[int, typer.Option(help="New table position.")] = 1,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    _preflight_moc_section_target(root, moc_path)
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    _preflight_collection_section_target(root, collection_path)
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
-        _move_moc_entry(conn, moc_path, section, run_id, position, ts)
-    sync_result = _sync_moc_section_or_error(root, state_dir, moc_path, section)
+        _move_collection_entry(conn, collection_path, section, run_id, position, ts)
+    sync_result = _sync_collection_section_or_error(
+        root, state_dir, collection_path, section
+    )
     payload = {
-        "moc_path": moc_path,
+        "collection_path": collection_path,
         "section": section,
         "run_id": run_id,
         "position": position,
@@ -4204,26 +4210,28 @@ def moc_update(
 
 
 @markdown_table_app.command(
-    "list", help="List entries of a Markdown MOC section table."
+    "list", help="List entries of a Markdown collection table."
 )
-def moc_list(
+def collection_list(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str | None, typer.Option(help="MOC level-two heading.")] = None,
+    section: Annotated[
+        str | None, typer.Option(help="Collection level-two heading.")
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path:
-        raise typer.BadParameter("--moc-path is required")
-    params: list[object] = [moc_path]
+    if not collection_path:
+        raise typer.BadParameter("--collection-path is required")
+    params: list[object] = [collection_path]
     section_clause = ""
     if section is not None:
-        section_clause = "AND moc_entries.section = ?"
+        section_clause = "AND collection_entries.section = ?"
         params.append(section)
     with readonly_transaction(root, state_dir=state_dir) as conn:
         rows = [
@@ -4231,22 +4239,22 @@ def moc_list(
             for row in conn.execute(
                 f"""
                 SELECT
-                    moc_entries.*,
+                    collection_entries.*,
                     runs.purpose,
                     runs.relation,
                     runs.result,
                     runs.status
-                FROM moc_entries
-                JOIN runs ON runs.id = moc_entries.run_id
+                FROM collection_entries
+                JOIN runs ON runs.id = collection_entries.run_id
                 WHERE
-                    moc_entries.moc_path = ?
+                    collection_entries.collection_path = ?
                     {section_clause}
-                    AND moc_entries.deleted_at IS NULL
+                    AND collection_entries.deleted_at IS NULL
                     AND runs.deleted_at IS NULL
                 ORDER BY
-                    moc_entries.section ASC,
-                    moc_entries.position ASC,
-                    moc_entries.created_at ASC
+                    collection_entries.section ASC,
+                    collection_entries.position ASC,
+                    collection_entries.created_at ASC
                 """,
                 params,
             )
@@ -4255,28 +4263,33 @@ def moc_list(
 
 
 @markdown_table_app.command(
-    "sections", help="List registered Markdown MOC section tables."
+    "sections", help="List registered Markdown collection tables."
 )
-def moc_sections(
+def collection_sections(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path:
-        raise typer.BadParameter("--moc-path is required")
-    _emit(_registered_moc_sections(root, state_dir, moc_path=moc_path), json_output)
+    if not collection_path:
+        raise typer.BadParameter("--collection-path is required")
+    _emit(
+        _registered_collection_sections(
+            root, state_dir, collection_path=collection_path
+        ),
+        json_output,
+    )
 
 
 @markdown_table_app.command(
-    "add-topic", help="Add a topic entry to a Markdown MOC section table."
+    "add-topic", help="Add a topic entry to a Markdown collection table."
 )
-def moc_add_topic(
+def collection_add_topic(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     topic: Annotated[
@@ -4290,27 +4303,28 @@ def moc_add_topic(
         str | None,
         typer.Option("--topic-id", help="Topic id. Mutually exclusive with --topic."),
     ] = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    _preflight_moc_section_target(root, moc_path)
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    _preflight_collection_section_target(root, collection_path)
     ts = now_iso()
     added: list[str] = []
     skipped: list[str] = []
     with transaction(root, state_dir=state_dir) as conn:
         resolved_topic_id = _resolve_topic_id(conn, topic, topic_id)
         active_entries = {
-            str(row["run_id"]) for row in _active_moc_entries(conn, moc_path, section)
+            str(row["run_id"])
+            for row in _active_collection_entries(conn, collection_path, section)
         }
-        position = _next_moc_position(conn, moc_path, section)
+        position = _next_collection_position(conn, collection_path, section)
         rows = conn.execute(
             """
             SELECT id FROM runs
@@ -4326,24 +4340,34 @@ def moc_add_topic(
                 continue
             conn.execute(
                 """
-                INSERT INTO moc_entries(
-                    id, moc_path, section, run_id, position,
+                INSERT INTO collection_entries(
+                    id, collection_path, section, run_id, position,
                     created_at, updated_at, deleted_at
                 )
                 VALUES(?, ?, ?, ?, ?, ?, ?, NULL)
-                ON CONFLICT(moc_path, section, run_id) DO UPDATE SET
+                ON CONFLICT(collection_path, section, run_id) DO UPDATE SET
                     position = excluded.position,
                     updated_at = excluded.updated_at,
                     deleted_at = NULL
                 """,
-                (new_id("moc"), moc_path, section, run_id, position, ts, ts),
+                (
+                    new_id("collection"),
+                    collection_path,
+                    section,
+                    run_id,
+                    position,
+                    ts,
+                    ts,
+                ),
             )
             added.append(run_id)
             position += 1
-        _normalize_moc_positions(conn, moc_path, section, ts)
-    sync_result = _sync_moc_section_or_error(root, state_dir, moc_path, section)
+        _normalize_collection_positions(conn, collection_path, section, ts)
+    sync_result = _sync_collection_section_or_error(
+        root, state_dir, collection_path, section
+    )
     payload = {
-        "moc_path": moc_path,
+        "collection_path": collection_path,
         "section": section,
         "topic": topic,
         "topic_id": topic_id,
@@ -4355,39 +4379,39 @@ def moc_add_topic(
 
 
 @markdown_table_app.command(
-    "diff", help="Show pending changes to a Markdown MOC section table."
+    "diff", help="Show pending changes to a Markdown collection table."
 )
-def moc_diff(
+def collection_diff(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    result = diff_moc_section(root, state_dir, moc_path, section)
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    result = diff_collection_section(root, state_dir, collection_path, section)
     if json_output:
         _emit(result, True)
     else:
-        _emit(_format_moc_diff(result), False)
+        _emit(_format_collection_diff(result), False)
 
 
 @markdown_table_app.command(
-    "sync", help="Write a Markdown MOC section table from SQLite."
+    "sync", help="Write a Markdown collection table from SQLite."
 )
-def moc_sync(
+def collection_sync(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_path: Annotated[
-        str, typer.Option(help="Curated MOC path relative to root.")
+    collection_path: Annotated[
+        str, typer.Option(help="Curated collection path relative to root.")
     ] = "",
-    section: Annotated[str, typer.Option(help="MOC level-two heading.")] = "",
+    section: Annotated[str, typer.Option(help="Collection level-two heading.")] = "",
     allow_empty: Annotated[
         bool,
         typer.Option(
@@ -4400,18 +4424,22 @@ def moc_sync(
     ctx = _workspace_context(workspace, workspace_dir, require_obsidian=True)
     root = ctx.root
     state_dir = ctx.workspace_dir
-    if not moc_path or not section:
-        raise typer.BadParameter("--moc-path and --section are required")
-    _preflight_moc_section_target(root, moc_path)
-    if not allow_empty and not _moc_section_seen(root, state_dir, moc_path, section):
+    if not collection_path or not section:
+        raise typer.BadParameter("--collection-path and --section are required")
+    _preflight_collection_section_target(root, collection_path)
+    if not allow_empty and not _collection_section_seen(
+        root, state_dir, collection_path, section
+    ):
         raise typer.BadParameter(
-            "no registered MOC entries for section. "
+            "no registered collection entries for section. "
             "Use `expnote markdown table sections`, "
             "`expnote markdown table add`, or "
             "`expnote markdown table add-topic`; pass --allow-empty "
             "to create an empty section."
         )
-    result = _sync_moc_section_or_error(root, state_dir, moc_path, section)
+    result = _sync_collection_section_or_error(
+        root, state_dir, collection_path, section
+    )
     _emit(result, json_output)
 
 
@@ -4453,12 +4481,13 @@ def sync_markdown_command(
         )
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    registered = _registered_moc_sections(root, state_dir)
-    result["curated_moc_sections"] = {
+    registered = _registered_collection_sections(root, state_dir)
+    result["curated_collection_sections"] = {
         "registered": len(registered),
         "synced": 0,
         "hint": (
-            "sync markdown does not update curated MOCs; use expnote sync all"
+            "sync markdown does not update curated collection tables; "
+            "use expnote sync all"
             if registered
             else ""
         ),
@@ -4468,7 +4497,10 @@ def sync_markdown_command(
 
 @sync_app.command(
     "all",
-    help="Legacy: sync projections and registered MOC sections (--pull-docs errors).",
+    help=(
+        "Legacy: sync projections and registered collection sections "
+        "(--pull-docs errors)."
+    ),
 )
 def sync_all_command(
     workspace: WorkspaceOption = None,
@@ -4503,14 +4535,14 @@ def sync_all_command(
         )
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    sections = _registered_moc_sections(root, state_dir)
+    sections = _registered_collection_sections(root, state_dir)
     synced = [
-        _sync_moc_section_or_error(
-            root, state_dir, str(item["moc_path"]), str(item["section"])
+        _sync_collection_section_or_error(
+            root, state_dir, str(item["collection_path"]), str(item["section"])
         )
         for item in sections
     ]
-    result["curated_moc_sections"] = {
+    result["curated_collection_sections"] = {
         "registered": len(sections),
         "synced": len(synced),
         "sections": synced,
@@ -4592,21 +4624,21 @@ def sync_wandb_status_command(
     _emit(result, json_output)
 
 
-def _sync_moc_section_or_error(
+def _sync_collection_section_or_error(
     root: Path,
     state_dir: Path | None,
-    moc_path: str,
+    collection_path: str,
     section: str,
 ) -> dict[str, Any]:
     try:
-        return sync_moc_section(root, state_dir, moc_path, section)
+        return sync_collection_section(root, state_dir, collection_path, section)
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
 
-def _preflight_moc_section_target(root: Path, moc_path: str) -> None:
+def _preflight_collection_section_target(root: Path, collection_path: str) -> None:
     try:
-        ensure_curated_moc_target(root / moc_path)
+        ensure_curated_collection_target(root / collection_path)
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -5199,8 +5231,8 @@ def import_rlgarden(
     topic: Annotated[str, typer.Option(help="Topic title.")],
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
-    moc_id: Annotated[
-        str | None, typer.Option("--moc-id", help="Parent SQL MOC id.")
+    collection_id: Annotated[
+        str | None, typer.Option("--collection-id", help="Parent collection id.")
     ] = None,
     status: Annotated[str, typer.Option(help="Initial status.")] = "running",
     purpose: Annotated[str | None, typer.Option(help="Override purpose.")] = None,
@@ -5233,7 +5265,7 @@ def import_rlgarden(
         state_dir=state_dir,
         run_id=run_id if run_id is not None else fields["run_id"],
         topic=topic,
-        moc_id=moc_id,
+        collection_id=collection_id,
         purpose=purpose if purpose is not None else fields["purpose"],
         relation=relation,
         result=result,
@@ -5268,8 +5300,8 @@ _RUN_QUERY_FIELDS = {
     "updated_at": "runs.updated_at",
     "topic": "topics.title",
     "topic_title": "topics.title",
-    "moc_id": "topics.moc_id",
-    "moc_title": "mocs.title",
+    "collection_id": "topics.collection_id",
+    "collection_title": "collections.title",
 }
 _RUN_QUERY_OPERATORS = {"=", "!=", "<", "<=", ">", ">="}
 _RUN_WHERE_RE = re.compile(
@@ -5291,8 +5323,8 @@ _RUN_SHOW_FIELDS = {
     "topic_id",
     "topic_title",
     "topic",
-    "moc_id",
-    "moc_title",
+    "collection_id",
+    "collection_title",
     "purpose",
     "relation",
     "result",
@@ -5464,7 +5496,7 @@ def _doc_runs(conn: sqlite3.Connection, doc_id: str) -> list[dict[str, object]]:
                 runs.purpose,
                 runs.result,
                 topics.title AS topic_title,
-                topics.moc_id
+                topics.collection_id
             FROM doc_runs
             JOIN runs ON runs.id = doc_runs.run_id
             JOIN topics ON topics.id = runs.topic_id
@@ -5482,8 +5514,8 @@ def _doc_runs(conn: sqlite3.Connection, doc_id: str) -> list[dict[str, object]]:
 def _require_doc_row(conn: sqlite3.Connection, doc_id: str) -> sqlite3.Row:
     row = conn.execute(
         """
-        SELECT docs.*, mocs.title AS moc_title
-        FROM docs JOIN mocs ON docs.moc_id = mocs.id
+        SELECT docs.*, collections.title AS collection_title
+        FROM docs JOIN collections ON docs.collection_id = collections.id
         WHERE docs.id = ? AND docs.deleted_at IS NULL
         """,
         (doc_id,),
@@ -5501,42 +5533,45 @@ def _require_run(conn: sqlite3.Connection, run_id: str) -> None:
         raise typer.BadParameter(f"run not found: {run_id}")
 
 
-def _require_run_in_moc(
+def _require_run_in_collection(
     conn: sqlite3.Connection,
     run_id: str,
-    moc_id: str,
+    collection_id: str,
 ) -> None:
     row = conn.execute(
         """
         SELECT runs.id
         FROM runs JOIN topics ON topics.id = runs.topic_id
         WHERE runs.id = ?
-            AND topics.moc_id = ?
+            AND topics.collection_id = ?
             AND runs.deleted_at IS NULL
             AND topics.deleted_at IS NULL
         """,
-        (run_id, moc_id),
+        (run_id, collection_id),
     ).fetchone()
     if row is None:
-        raise typer.BadParameter(f"run not found in MOC {moc_id}: {run_id}")
+        raise typer.BadParameter(
+            f"run not found in collection {collection_id}: {run_id}"
+        )
 
 
-def _moc_data(conn: sqlite3.Connection, moc_id: str) -> dict[str, object]:
+def _collection_data(conn: sqlite3.Connection, collection_id: str) -> dict[str, object]:
     row = conn.execute(
-        "SELECT * FROM mocs WHERE id = ? AND deleted_at IS NULL", (moc_id,)
+        "SELECT * FROM collections WHERE id = ? AND deleted_at IS NULL",
+        (collection_id,),
     ).fetchone()
     if row is None:
-        raise typer.BadParameter(f"MOC not found: {moc_id}")
+        raise typer.BadParameter(f"Collection not found: {collection_id}")
     data = row_to_dict(row)
     data["topics"] = [
         row_to_dict(topic)
         for topic in conn.execute(
             """
             SELECT * FROM topics
-            WHERE moc_id = ? AND deleted_at IS NULL
+            WHERE collection_id = ? AND deleted_at IS NULL
             ORDER BY created_at DESC, title DESC
             """,
-            (moc_id,),
+            (collection_id,),
         )
     ]
     data["docs"] = [
@@ -5544,10 +5579,10 @@ def _moc_data(conn: sqlite3.Connection, moc_id: str) -> dict[str, object]:
         for doc in conn.execute(
             """
             SELECT * FROM docs
-            WHERE moc_id = ? AND deleted_at IS NULL
+            WHERE collection_id = ? AND deleted_at IS NULL
             ORDER BY updated_at DESC, id DESC
             """,
-            (moc_id,),
+            (collection_id,),
         )
     ]
     return data
@@ -5793,49 +5828,53 @@ def _normalize_doc_run_positions(
         )
 
 
-def _next_moc_position(conn: sqlite3.Connection, moc_path: str, section: str) -> int:
+def _next_collection_position(
+    conn: sqlite3.Connection, collection_path: str, section: str
+) -> int:
     row = conn.execute(
         """
         SELECT COALESCE(MAX(position), 0) + 1
-        FROM moc_entries
-        WHERE moc_path = ? AND section = ? AND deleted_at IS NULL
+        FROM collection_entries
+        WHERE collection_path = ? AND section = ? AND deleted_at IS NULL
         """,
-        (moc_path, section),
+        (collection_path, section),
     ).fetchone()
     return int(row[0])
 
 
-def _move_moc_entry(
+def _move_collection_entry(
     conn: sqlite3.Connection,
-    moc_path: str,
+    collection_path: str,
     section: str,
     run_id: str,
     position: int,
     ts: str,
 ) -> None:
-    entries = _active_moc_entries(conn, moc_path, section)
+    entries = _active_collection_entries(conn, collection_path, section)
     target = next((entry for entry in entries if entry["run_id"] == run_id), None)
     if target is None:
-        raise typer.BadParameter(f"MOC entry not found: {run_id}")
+        raise typer.BadParameter(f"collection entry not found: {run_id}")
 
     entries = [entry for entry in entries if entry["run_id"] != run_id]
     insert_at = min(max(position, 1), len(entries) + 1) - 1
     entries.insert(insert_at, target)
-    _write_moc_positions(conn, entries, ts)
+    _write_collection_positions(conn, entries, ts)
 
 
-def _normalize_moc_positions(
+def _normalize_collection_positions(
     conn: sqlite3.Connection,
-    moc_path: str,
+    collection_path: str,
     section: str,
     ts: str,
 ) -> None:
-    _write_moc_positions(conn, _active_moc_entries(conn, moc_path, section), ts)
+    _write_collection_positions(
+        conn, _active_collection_entries(conn, collection_path, section), ts
+    )
 
 
-def _active_moc_entries(
+def _active_collection_entries(
     conn: sqlite3.Connection,
-    moc_path: str,
+    collection_path: str,
     section: str,
 ) -> list[sqlite3.Row]:
     return [
@@ -5843,79 +5882,79 @@ def _active_moc_entries(
         for row in conn.execute(
             """
             SELECT id, run_id
-            FROM moc_entries
-            WHERE moc_path = ? AND section = ? AND deleted_at IS NULL
+            FROM collection_entries
+            WHERE collection_path = ? AND section = ? AND deleted_at IS NULL
             ORDER BY position ASC, created_at ASC
             """,
-            (moc_path, section),
+            (collection_path, section),
         )
     ]
 
 
-def _write_moc_positions(
+def _write_collection_positions(
     conn: sqlite3.Connection,
     entries: list[sqlite3.Row],
     ts: str,
 ) -> None:
     for index, entry in enumerate(entries, start=1):
         conn.execute(
-            "UPDATE moc_entries SET position = ?, updated_at = ? WHERE id = ?",
+            "UPDATE collection_entries SET position = ?, updated_at = ? WHERE id = ?",
             (index, ts, entry["id"]),
         )
 
 
-def _registered_moc_sections(
+def _registered_collection_sections(
     root: Path,
     state_dir: Path | None,
     *,
-    moc_path: str | None = None,
+    collection_path: str | None = None,
 ) -> list[dict[str, object]]:
     params: list[object] = []
-    moc_clause = ""
-    if moc_path is not None:
-        moc_clause = "AND moc_path = ?"
-        params.append(moc_path)
+    collection_clause = ""
+    if collection_path is not None:
+        collection_clause = "AND collection_path = ?"
+        params.append(collection_path)
     with readonly_transaction(root, state_dir=state_dir) as conn:
         return [
             {
-                "moc_path": str(row["moc_path"]),
+                "collection_path": str(row["collection_path"]),
                 "section": str(row["section"]),
                 "rows": int(row["rows"]),
             }
             for row in conn.execute(
                 f"""
-                SELECT moc_path, section, COUNT(*) AS rows
-                FROM moc_entries
-                WHERE deleted_at IS NULL {moc_clause}
-                GROUP BY moc_path, section
-                ORDER BY moc_path ASC, section ASC
+                SELECT collection_path, section, COUNT(*) AS rows
+                FROM collection_entries
+                WHERE deleted_at IS NULL {collection_clause}
+                GROUP BY collection_path, section
+                ORDER BY collection_path ASC, section ASC
                 """,
                 params,
             )
         ]
 
 
-def _moc_section_seen(
+def _collection_section_seen(
     root: Path,
     state_dir: Path | None,
-    moc_path: str,
+    collection_path: str,
     section: str,
 ) -> bool:
     with readonly_transaction(root, state_dir=state_dir) as conn:
         row = conn.execute(
             """
-            SELECT 1 FROM moc_entries
-            WHERE moc_path = ? AND section = ?
+            SELECT 1 FROM collection_entries
+            WHERE collection_path = ? AND section = ?
             LIMIT 1
             """,
-            (moc_path, section),
+            (collection_path, section),
         ).fetchone()
     return row is not None
 
 
-def _format_moc_diff(result: dict[str, object]) -> str:
+def _format_collection_diff(result: dict[str, object]) -> str:
     lines = [
-        f"MOC: {result['moc_path']}",
+        f"Collection: {result['collection_path']}",
         f"Section: {result['section']}",
         f"Changed: {result['changed']}",
     ]
@@ -5963,7 +6002,7 @@ def _stale_running_runs(
     cutoff = datetime.now(UTC) - timedelta(days=stale_running_days)
     rows = conn.execute(
         """
-        SELECT runs.*, topics.title AS topic_title, topics.moc_id
+        SELECT runs.*, topics.title AS topic_title, topics.collection_id
         FROM runs
         JOIN topics ON topics.id = runs.topic_id
         WHERE runs.deleted_at IS NULL
@@ -5984,7 +6023,7 @@ def _stale_running_runs(
                 "run_id": row["id"],
                 "topic_id": row["topic_id"],
                 "topic_title": row["topic_title"],
-                "moc_id": row["moc_id"],
+                "collection_id": row["collection_id"],
                 "started_at": row["started_at"],
                 "age_days": age_days,
             }
@@ -5998,7 +6037,7 @@ def _runs_missing_required_metadata(
     diagnostics = []
     rows = conn.execute(
         """
-        SELECT runs.*, topics.title AS topic_title, topics.moc_id
+        SELECT runs.*, topics.title AS topic_title, topics.collection_id
         FROM runs
         JOIN topics ON topics.id = runs.topic_id
         WHERE runs.deleted_at IS NULL
@@ -6015,7 +6054,7 @@ def _runs_missing_required_metadata(
                     "run_id": row["id"],
                     "topic_id": row["topic_id"],
                     "topic_title": row["topic_title"],
-                    "moc_id": row["moc_id"],
+                    "collection_id": row["collection_id"],
                     "missing_metadata": missing,
                 }
             )

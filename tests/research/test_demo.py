@@ -671,7 +671,8 @@ def test_remove_refuses_a_directory_that_is_not_the_sample(tmp_path):
 
 def test_robotics_demo_runs_show_the_run_template_feature(client):
     topics = {
-        row["title"]: row for row in client.get("/api/mocs/default/topics").json()
+        row["title"]: row
+        for row in client.get("/api/collections/default/topics").json()
     }
     robotics = topics["Arm policy evaluation (robotics)"]
     assert robotics["template_id"] == "robotics-policy-eval"

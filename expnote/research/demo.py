@@ -184,23 +184,23 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
     topic_ids = {topic["title"]: topic["id"] for topic in seed["topics"]}
     with transaction(workspace_dir, state_dir=workspace_dir) as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO mocs(id, title, summary, created_at, updated_at) "
-            "VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO collections("
+            "id, title, summary, created_at, updated_at) VALUES(?,?,?,?,?)",
             (
-                seed["moc"]["id"],
-                seed["moc"]["title"],
-                seed["moc"]["summary"],
+                seed["collection"]["id"],
+                seed["collection"]["title"],
+                seed["collection"]["summary"],
                 stamp,
                 stamp,
             ),
         )
         for topic in seed["topics"]:
             conn.execute(
-                "INSERT OR REPLACE INTO topics(id, moc_id, title, summary, template, "
-                "created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO topics(id, collection_id, title, summary, "
+                "template, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
                 (
                     topic["id"],
-                    seed["moc"]["id"],
+                    seed["collection"]["id"],
                     topic["title"],
                     topic["summary"],
                     topic.get("template"),
@@ -268,9 +268,9 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
         for doc in seed["docs"]:
             body = (assets / doc["body"]).read_text(encoding="utf-8")
             conn.execute(
-                "INSERT OR REPLACE INTO docs(id, moc_id, title, body, metadata_json, "
-                "created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
-                (doc["id"], doc["moc"], doc["title"], body, "{}", stamp, stamp),
+                "INSERT OR REPLACE INTO docs(id, collection_id, title, body, "
+                "metadata_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                (doc["id"], doc["collection"], doc["title"], body, "{}", stamp, stamp),
             )
             for position, run_id in enumerate(doc["runs"]):
                 conn.execute(

@@ -52,7 +52,7 @@ const {isTrustedLocalImage} = await import('/research/ui.js');
   assert.equal(rootIsRuns(runsOnly), true, 'no research: the shell is the Runs app');
   assert.equal(rootIsRuns(readBootstrap(meta(JSON.stringify({hasWorkspace: false, hasResearch: true, entryContext: 'root'})))), false);
   assert.equal(readBootstrap(meta('{broken')).declared, false, 'a corrupt meta falls back to legacy');
-  for (const kind of ['run', 'doc', 'benchmark', 'moc', 'topic', 'runs', 'docs', 'benchmarks', 'mocs', 'w']) assert.ok(RUNS_KINDS.has(kind), kind);
+  for (const kind of ['run', 'doc', 'benchmark', 'collection', 'topic', 'runs', 'docs', 'benchmarks', 'collections', 'w']) assert.ok(RUNS_KINDS.has(kind), kind);
   assert.equal(RUNS_KINDS.has('plan'), false);
 }
 

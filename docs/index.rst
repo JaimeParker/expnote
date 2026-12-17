@@ -95,7 +95,7 @@ What expnote can do
    the research and methodology layer adds the paper trail when you want it.
 
 .. figure:: _static/img/architecture.svg
-   :alt: Two-layer expnote overview: a standalone experiment registry in SQLite with workspace, MOC, runs, docs and benchmarks; an optional research and methodology layer in which methodology records (RUL, DSN, QST, FND, RSK) live in SQLite while research-loop notes (PLAN, EXEC, EV, RES) are plain local Markdown files; one process serving the Run Registry at /, the Research UI at /research/ and the expnote --json agent protocol.
+   :alt: Two-layer expnote overview: a standalone experiment registry in SQLite with workspace, collection, runs, docs and benchmarks; an optional research and methodology layer in which methodology records (RUL, DSN, QST, FND, RSK) live in SQLite while research-loop notes (PLAN, EXEC, EV, RES) are plain local Markdown files; one process serving the Run Registry at /, the Research UI at /research/ and the expnote --json agent protocol.
    :width: 100%
 
    The registry stands alone; the research layer links to it through typed
@@ -110,7 +110,7 @@ What expnote can do
       :link-type: doc
       :shadow: none
 
-      Runs, topics and MOCs in SQLite, with ``Purpose``, ``Relation``, ``Result``,
+      Runs, topics and collections in SQLite, with ``Purpose``, ``Relation``, ``Result``,
       ``Metadata`` and ``Analysis`` as first-class fields. Cross-run analysis
       documents draw their charts from versioned CSV series, and a benchmark
       matrix keeps tasks as rows, algorithms as columns, and every cell linked

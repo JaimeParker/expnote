@@ -1,8 +1,8 @@
 // Runs routes: hash route kind -> page factory. research.js loads this module on demand,
 // so a Research-only session never downloads it.
 //
-//   #/mocs            MOC overview (also `#/` when the shell was opened at `/`)
-//   #/moc/<id>        one MOC            #/topic/<id>  runs of a topic
+//   #/collections       Collections overview (also `#/` when the shell was opened at `/`)
+//   #/collection/<id>   one collection         #/topic/<id>  runs of a topic
 //   #/runs  #/docs  #/benchmarks         lists (?q=, ?status=)
 //   #/run/<id>  #/doc/<id>  #/benchmark/<id>
 //   #/w/<ws>/run/<id>  #/w/<ws>/doc/<id>   a linked workspace's record, read-only
@@ -10,7 +10,7 @@
 // A run opens in TemplatePage, whatever its template (ml-rl and untagged runs included).
 import { SqliteDocPage } from "/research/runs/doc-page.js";
 import { BenchmarkPage } from "/research/runs/benchmark-page.js";
-import { BenchmarksListPage, DocsListPage, MocOverviewPage, MocPage, RunsListPage, TopicPage } from "/research/runs/list-pages.js";
+import { BenchmarksListPage, DocsListPage, CollectionsOverviewPage, CollectionPage, RunsListPage, TopicPage } from "/research/runs/list-pages.js";
 import { TemplatePage } from "/research/runs/template-page.js";
 import { api, enc } from "/research/runs/api.js";
 import { DEFAULT_TEMPLATE_ID, templateIdOf } from "/research/runs/template-api.js";
@@ -21,8 +21,8 @@ import "/research/runs/components/index.js";
 export { RUNS_KINDS } from "/research/bootstrap.js";
 
 const PAGES = {
-  mocs: MocOverviewPage,
-  moc: MocPage,
+  collections: CollectionsOverviewPage,
+  collection: CollectionPage,
   topic: TopicPage,
   runs: RunsListPage,
   run: TemplatePage,

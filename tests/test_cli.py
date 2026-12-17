@@ -83,7 +83,9 @@ def _events(tmp_path: Path) -> list[dict[str, object]]:
     ]
 
 
-def _moc_rows(tmp_path: Path, moc_path: str, section: str) -> list[dict[str, object]]:
+def _collection_rows(
+    tmp_path: Path, collection_path: str, section: str
+) -> list[dict[str, object]]:
     conn = sqlite3.connect(tmp_path / ".expnote" / "expnote.sqlite")
     conn.row_factory = sqlite3.Row
     try:
@@ -92,18 +94,18 @@ def _moc_rows(tmp_path: Path, moc_path: str, section: str) -> list[dict[str, obj
             for row in conn.execute(
                 """
                 SELECT run_id, position
-                FROM moc_entries
-                WHERE moc_path = ? AND section = ? AND deleted_at IS NULL
+                FROM collection_entries
+                WHERE collection_path = ? AND section = ? AND deleted_at IS NULL
                 ORDER BY position ASC, created_at ASC
                 """,
-                (moc_path, section),
+                (collection_path, section),
             )
         ]
     finally:
         conn.close()
 
 
-def _moc_table_ids(path: Path) -> list[str]:
+def _collection_table_ids(path: Path) -> list[str]:
     return [
         part.split("]]", 1)[0]
         for part in path.read_text(encoding="utf-8").split("[[")[1:]
@@ -139,7 +141,10 @@ def test_guide_agent_human_output_mentions_core_workflow():
 
     assert result.exit_code == 0, result.output
     assert "SQLite is the source of truth" in result.output
-    assert "init -> moc add -> topic add --moc-id -> run add" in result.output
+    assert (
+        "init -> collection add -> topic add --collection-id -> run add"
+        in result.output
+    )
     assert "expnote web --no-open" in result.output
     assert "expnote benchmark matrix" in result.output
     for legacy_command in (
@@ -256,8 +261,8 @@ def test_init_with_external_state_dir_keeps_state_out_of_root(tmp_path):
             str(root),
             "--notes-dir",
             "10 Projects/AI Lab RFT 项目/ManiSkill Training/runs",
-            "--moc-path",
-            "10 Projects/AI Lab RFT 项目/ManiSkill Training MOC.md",
+            "--index-path",
+            "ManiSkill Training Index.md",
             "--json",
         ],
     )
@@ -277,9 +282,8 @@ def test_init_with_external_state_dir_keeps_state_out_of_root(tmp_path):
     config = (state_dir / "config.toml").read_text(encoding="utf-8")
     assert f'obsidian_root = "{root.resolve()}"' in config
     assert f'state_dir = "{state_dir.resolve()}"' in config
-    assert (
-        'moc_path = "10 Projects/AI Lab RFT 项目/ManiSkill Training MOC.md"' in config
-    )
+    assert 'index_path = "ManiSkill Training Index.md"' in config
+    assert "moc_path" not in config
 
 
 def test_init_supports_index_path_alias(tmp_path):
@@ -330,7 +334,7 @@ def test_workspace_registry_supports_active_workspace(tmp_path):
         }
     ]
 
-    result = runner.invoke(app, ["moc", "list", "--json"])
+    result = runner.invoke(app, ["collection", "list", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["id"] == "default"
 
@@ -473,12 +477,18 @@ def test_workspace_unpack_no_obsidian_and_replace(tmp_path, monkeypatch):
             str(source_root),
             "--notes-dir",
             "Project/runs",
-            "--moc-path",
-            "Project MOC.md",
             "--json",
         ],
     )
     assert result.exit_code == 0, result.output
+    # the legacy auto-index key (inside the vault) travels with the archive
+    source_config = source_state / "config.toml"
+    source_config.write_text(
+        source_config.read_text(encoding="utf-8").replace(
+            'index_path = "index.md"', 'moc_path = "Project MOC.md"'
+        ),
+        encoding="utf-8",
+    )
     archive_path = tmp_path / "workspace.tar.gz"
     result = runner.invoke(
         app,
@@ -506,7 +516,6 @@ def test_workspace_unpack_no_obsidian_and_replace(tmp_path, monkeypatch):
     assert result.exit_code != 0
     assert "--no-obsidian cannot be combined" in result.output
 
-    moc_state = tmp_path / "moc-state"
     result = runner.invoke(
         app,
         [
@@ -514,20 +523,15 @@ def test_workspace_unpack_no_obsidian_and_replace(tmp_path, monkeypatch):
             "unpack",
             str(archive_path),
             "--workspace",
-            "moc-workspace",
+            "legacy-flag",
             "--workspace-dir",
-            str(moc_state),
-            "--obsidian-root",
-            str(tmp_path / "target-vault"),
-            "--moc-path",
-            "New MOC.md",
-            "--json",
+            str(tmp_path / "legacy-flag-state"),
+            "--collection-path",
+            "New Index.md",
         ],
     )
-    assert result.exit_code == 0, result.output
-    config = (moc_state / "config.toml").read_text(encoding="utf-8")
-    assert 'moc_path = "New MOC.md"' in config
-    assert "index_path" not in config
+    assert result.exit_code == 2  # clean break: the flag is gone
+    assert "No such option" in result.output
 
     target_state.mkdir()
     (target_state / "old.txt").write_text("old", encoding="utf-8")
@@ -838,7 +842,7 @@ def test_existing_schema_migrates_on_mutating_cli_use(tmp_path):
     )
 
     assert result.exit_code != 0
-    assert "no such table: mocs" in str(result.exception)
+    assert "no such table: collections" in str(result.exception)
 
     result = runner.invoke(
         app,
@@ -872,7 +876,7 @@ def test_existing_schema_migrates_on_mutating_cli_use(tmp_path):
         "topic_schemas",
         "topic_history",
     }
-    assert version == "6"
+    assert version == "7"
 
 
 def test_external_state_dir_supports_cli_workflow(tmp_path):
@@ -938,11 +942,17 @@ def test_validate_reports_projection_conflicts(tmp_path):
             str(tmp_path / ".expnote"),
             "--obsidian-root",
             str(tmp_path),
-            "--moc-path",
-            "notes/experiments.md",
         ],
     )
     assert result.exit_code == 0, result.output
+    # a workspace from before the rename keeps its index inside the vault
+    config_path = tmp_path / ".expnote" / "config.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'index_path = "index.md"', 'moc_path = "notes/experiments.md"'
+        ),
+        encoding="utf-8",
+    )
     result = runner.invoke(
         app, ["topic", "add", "topic", "--workspace-dir", str(tmp_path / ".expnote")]
     )
@@ -957,7 +967,7 @@ def test_validate_reports_projection_conflicts(tmp_path):
             "run1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
+            "--collection-path",
             "notes/experiments.md",
             "--section",
             "topic",
@@ -974,7 +984,7 @@ def test_validate_reports_projection_conflicts(tmp_path):
     assert data["ok"] is False
     assert data["projection_conflicts"]
     assert data["projection_conflicts"][0]["kind"] == (
-        "auto_index_contains_curated_moc_table"
+        "auto_index_contains_collection_table"
     )
 
 
@@ -1208,7 +1218,7 @@ def test_doc_crud_and_run_links(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "compare1",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Compare seeds",
@@ -1225,7 +1235,7 @@ def test_doc_crud_and_run_links(tmp_path):
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["id"] == "compare1"
-    assert data["moc_id"] == "default"
+    assert data["collection_id"] == "default"
     assert data["title"] == "Compare seeds"
     assert data["body"] == "Initial comparison"
     assert [row["run_id"] for row in data["runs"]] == ["run2", "run1"]
@@ -1330,7 +1340,7 @@ def test_doc_add_reads_body_from_file(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "filedoc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "File-backed doc",
@@ -1356,7 +1366,7 @@ def test_doc_add_reads_body_from_stdin(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "stdindoc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Stdin-backed doc",
@@ -1385,7 +1395,7 @@ def test_doc_add_body_file_strips_trailing_newlines(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "trimdoc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Trimmed doc",
@@ -1413,7 +1423,7 @@ def test_doc_add_rejects_body_and_body_file(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "conflictdoc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Conflict doc",
@@ -1440,7 +1450,7 @@ def test_doc_add_body_file_missing_path(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "missingdoc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Missing file doc",
@@ -1465,7 +1475,7 @@ def test_doc_update_reads_body_from_file(tmp_path):
                 str(tmp_path / ".expnote"),
                 "--doc-id",
                 "updatedoc",
-                "--moc-id",
+                "--collection-id",
                 "default",
                 "--title",
                 "Update doc",
@@ -1508,7 +1518,7 @@ def test_doc_update_appends_body_from_file(tmp_path):
                 str(tmp_path / ".expnote"),
                 "--doc-id",
                 "appenddoc",
-                "--moc-id",
+                "--collection-id",
                 "default",
                 "--title",
                 "Append doc",
@@ -1551,7 +1561,7 @@ def test_doc_update_rejects_body_and_body_file(tmp_path):
                 str(tmp_path / ".expnote"),
                 "--doc-id",
                 "conflictupdatedoc",
-                "--moc-id",
+                "--collection-id",
                 "default",
                 "--title",
                 "Conflict update doc",
@@ -1593,7 +1603,7 @@ def test_doc_update_rejects_body_file_and_append_body(tmp_path):
                 str(tmp_path / ".expnote"),
                 "--doc-id",
                 "crossconflictdoc",
-                "--moc-id",
+                "--collection-id",
                 "default",
                 "--title",
                 "Cross conflict doc",
@@ -1623,7 +1633,7 @@ def test_doc_update_rejects_body_file_and_append_body(tmp_path):
     assert "--body and --append-body cannot be used together" in result.output
 
 
-def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
+def test_sql_collection_crud_and_collection_scoped_topics(tmp_path):
     assert (
         runner.invoke(
             app, ["init", "--workspace-dir", str(tmp_path / ".expnote")]
@@ -1634,14 +1644,14 @@ def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
     result = runner.invoke(
         app,
         [
-            "moc",
+            "collection",
             "add",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-id",
+            "--collection-id",
             "baseline",
             "--title",
-            "Baseline MOC",
+            "Baseline Collection",
             "--summary",
             "Offline to online baselines",
             "--json",
@@ -1650,7 +1660,7 @@ def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["id"] == "baseline"
 
-    for moc_id in ["baseline", "default"]:
+    for collection_id in ["baseline", "default"]:
         result = runner.invoke(
             app,
             [
@@ -1659,8 +1669,8 @@ def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
                 "Same Topic",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
-                moc_id,
+                "--collection-id",
+                collection_id,
                 "--json",
             ],
         )
@@ -1669,7 +1679,7 @@ def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
     result = runner.invoke(
         app,
         [
-            "moc",
+            "collection",
             "show",
             "baseline",
             "--workspace-dir",
@@ -1683,7 +1693,7 @@ def test_sql_moc_crud_and_moc_scoped_topics(tmp_path):
     assert [topic["title"] for topic in data["topics"]] == ["Same Topic"]
 
 
-def test_doc_link_rejects_cross_moc_run(tmp_path):
+def test_doc_link_rejects_cross_collection_run(tmp_path):
     assert (
         runner.invoke(
             app, ["init", "--workspace-dir", str(tmp_path / ".expnote")]
@@ -1694,14 +1704,14 @@ def test_doc_link_rejects_cross_moc_run(tmp_path):
         runner.invoke(
             app,
             [
-                "moc",
+                "collection",
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "other",
                 "--title",
-                "Other MOC",
+                "Other Collection",
             ],
         ).exit_code
         == 0
@@ -1715,7 +1725,7 @@ def test_doc_link_rejects_cross_moc_run(tmp_path):
                 "Other Topic",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "other",
             ],
         ).exit_code
@@ -1734,7 +1744,7 @@ def test_doc_link_rejects_cross_moc_run(tmp_path):
             str(tmp_path / ".expnote"),
             "--doc-id",
             "default-doc",
-            "--moc-id",
+            "--collection-id",
             "default",
             "--title",
             "Default Doc",
@@ -1756,7 +1766,7 @@ def test_doc_link_rejects_cross_moc_run(tmp_path):
         ],
     )
     assert result.exit_code != 0
-    assert "run not found in MOC default" in result.output
+    assert "run not found in collection default" in result.output
 
 
 def test_duplicate_run_id_errors(tmp_path):
@@ -1872,7 +1882,7 @@ def test_topic_schema_round_trips_and_validate_reports_missing_metadata(tmp_path
             "run_id": "run1",
             "topic_id": schema["topic_id"],
             "topic_title": "topic",
-            "moc_id": "default",
+            "collection_id": "default",
             "missing_metadata": ["algorithm", "env_id", "seed"],
         }
     ]
@@ -3252,10 +3262,10 @@ def test_dotted_metadata_key_compiles_to_a_quoted_json_path():
     )
 
 
-def test_moc_add_list_remove_and_diff(tmp_path):
+def test_collection_add_list_remove_and_diff(tmp_path):
     _init_with_topic(tmp_path)
-    _add_run(tmp_path, "moc1", purpose="p1")
-    moc_path = "Inbox/Test MOC.md"
+    _add_run(tmp_path, "collection1", purpose="p1")
+    collection_path = "Inbox/Test Collection.md"
 
     result = runner.invoke(
         app,
@@ -3263,11 +3273,11 @@ def test_moc_add_list_remove_and_diff(tmp_path):
             "markdown",
             "table",
             "add",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
@@ -3275,10 +3285,10 @@ def test_moc_add_list_remove_and_diff(tmp_path):
     )
     assert result.exit_code == 0, result.output
 
-    moc = (tmp_path / moc_path).read_text(encoding="utf-8")
-    assert "## StackCube" in moc
-    assert "<!-- expnote:moc-table:start -->" in moc
-    assert "[[moc1]]" in moc
+    collection = (tmp_path / collection_path).read_text(encoding="utf-8")
+    assert "## StackCube" in collection
+    assert "<!-- expnote:collection-table:start -->" in collection
+    assert "[[collection1]]" in collection
 
     result = runner.invoke(
         app,
@@ -3288,15 +3298,15 @@ def test_moc_add_list_remove_and_diff(tmp_path):
             "list",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
         ],
     )
     assert result.exit_code == 0, result.output
-    assert [row["run_id"] for row in json.loads(result.output)] == ["moc1"]
+    assert [row["run_id"] for row in json.loads(result.output)] == ["collection1"]
 
     result = runner.invoke(
         app,
@@ -3306,8 +3316,8 @@ def test_moc_add_list_remove_and_diff(tmp_path):
             "diff",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
@@ -3322,24 +3332,26 @@ def test_moc_add_list_remove_and_diff(tmp_path):
             "markdown",
             "table",
             "remove",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "[[moc1]]" not in (tmp_path / moc_path).read_text(encoding="utf-8")
+    assert "[[collection1]]" not in (tmp_path / collection_path).read_text(
+        encoding="utf-8"
+    )
 
 
 def test_query_commands_work_with_readonly_database(tmp_path):
     _init_with_topic(tmp_path)
     _add_run(tmp_path, "readonly1", status="running", purpose="readonly purpose")
-    moc_path = "Inbox/Readonly MOC.md"
+    collection_path = "Inbox/Readonly Collection.md"
     workspace_args = ["--workspace-dir", str(tmp_path / ".expnote")]
     assert (
         runner.invoke(
@@ -3364,7 +3376,7 @@ def test_query_commands_work_with_readonly_database(tmp_path):
                 *workspace_args,
                 "--doc-id",
                 "readonly-doc",
-                "--moc-id",
+                "--collection-id",
                 "default",
                 "--title",
                 "Readonly doc",
@@ -3386,8 +3398,8 @@ def test_query_commands_work_with_readonly_database(tmp_path):
                 "add",
                 "readonly1",
                 *workspace_args,
-                "--moc-path",
-                moc_path,
+                "--collection-path",
+                collection_path,
                 "--section",
                 "Readonly",
                 "--json",
@@ -3414,8 +3426,8 @@ def test_query_commands_work_with_readonly_database(tmp_path):
             "status = 'running'",
             "--json",
         ],
-        ["moc", "list", *workspace_args, "--json"],
-        ["moc", "show", "default", *workspace_args, "--json"],
+        ["collection", "list", *workspace_args, "--json"],
+        ["collection", "show", "default", *workspace_args, "--json"],
         ["doc", "list", *workspace_args, "--json"],
         ["doc", "show", "readonly-doc", *workspace_args, "--json"],
         ["artifact", "list", "readonly1", *workspace_args, "--json"],
@@ -3424,8 +3436,8 @@ def test_query_commands_work_with_readonly_database(tmp_path):
             "table",
             "list",
             *workspace_args,
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--json",
         ],
         [
@@ -3433,8 +3445,8 @@ def test_query_commands_work_with_readonly_database(tmp_path):
             "table",
             "sections",
             *workspace_args,
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--json",
         ],
         [
@@ -3442,8 +3454,8 @@ def test_query_commands_work_with_readonly_database(tmp_path):
             "table",
             "diff",
             *workspace_args,
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "Readonly",
             "--json",
@@ -3463,21 +3475,21 @@ def test_query_commands_work_with_readonly_database(tmp_path):
     ).read_text(encoding="utf-8") == events_before
 
 
-def test_moc_sections_lists_registered_sections(tmp_path):
+def test_collection_sections_lists_registered_sections(tmp_path):
     _init_with_topic(tmp_path)
-    _add_run(tmp_path, "moc1", purpose="p1")
-    moc_path = "Inbox/Test MOC.md"
+    _add_run(tmp_path, "collection1", purpose="p1")
+    collection_path = "Inbox/Test Collection.md"
     result = runner.invoke(
         app,
         [
             "markdown",
             "table",
             "add",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "260728-StackCube",
         ],
@@ -3492,23 +3504,23 @@ def test_moc_sections_lists_registered_sections(tmp_path):
             "sections",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--json",
         ],
     )
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == [
-        {"moc_path": moc_path, "section": "260728-StackCube", "rows": 1}
+        {"collection_path": collection_path, "section": "260728-StackCube", "rows": 1}
     ]
 
 
-def test_moc_add_topic_registers_active_topic_runs(tmp_path):
+def test_collection_add_topic_registers_active_topic_runs(tmp_path):
     _init_with_topic(tmp_path)
     for run_id in ["a", "b", "c"]:
         _add_run(tmp_path, run_id, purpose=f"purpose {run_id}")
-    moc_path = "Inbox/Test MOC.md"
+    collection_path = "Inbox/Test Collection.md"
 
     result = runner.invoke(
         app,
@@ -3520,8 +3532,8 @@ def test_moc_add_topic_registers_active_topic_runs(tmp_path):
             str(tmp_path / ".expnote"),
             "--topic",
             "topic",
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "260728-Topic",
             "--json",
@@ -3532,7 +3544,7 @@ def test_moc_add_topic_registers_active_topic_runs(tmp_path):
     assert data["added"] == ["a", "b", "c"]
     assert data["skipped"] == []
     assert data["sync"]["rows"] == 3
-    assert _moc_table_ids(tmp_path / moc_path) == ["a", "b", "c"]
+    assert _collection_table_ids(tmp_path / collection_path) == ["a", "b", "c"]
 
     result = runner.invoke(
         app,
@@ -3544,8 +3556,8 @@ def test_moc_add_topic_registers_active_topic_runs(tmp_path):
             str(tmp_path / ".expnote"),
             "--topic",
             "topic",
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "260728-Topic",
             "--json",
@@ -3555,16 +3567,16 @@ def test_moc_add_topic_registers_active_topic_runs(tmp_path):
     data = json.loads(result.output)
     assert data["added"] == []
     assert data["skipped"] == ["a", "b", "c"]
-    assert _moc_rows(tmp_path, moc_path, "260728-Topic") == [
+    assert _collection_rows(tmp_path, collection_path, "260728-Topic") == [
         {"run_id": "a", "position": 1},
         {"run_id": "b", "position": 2},
         {"run_id": "c", "position": 3},
     ]
 
 
-def test_moc_sync_rejects_unregistered_empty_section(tmp_path):
+def test_collection_sync_rejects_unregistered_empty_section(tmp_path):
     _init_with_topic(tmp_path)
-    moc_path = "Inbox/Test MOC.md"
+    collection_path = "Inbox/Test Collection.md"
 
     result = runner.invoke(
         app,
@@ -3574,8 +3586,8 @@ def test_moc_sync_rejects_unregistered_empty_section(tmp_path):
             "sync",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "Wrong Section",
             "--json",
@@ -3583,13 +3595,13 @@ def test_moc_sync_rejects_unregistered_empty_section(tmp_path):
     )
 
     assert result.exit_code != 0
-    assert "no registered MOC entries" in result.output
-    assert not (tmp_path / moc_path).exists()
+    assert "no registered collection entries" in result.output
+    assert not (tmp_path / collection_path).exists()
 
 
-def test_moc_sync_allow_empty_creates_empty_section(tmp_path):
+def test_collection_sync_allow_empty_creates_empty_section(tmp_path):
     _init_with_topic(tmp_path)
-    moc_path = "Inbox/Test MOC.md"
+    collection_path = "Inbox/Test Collection.md"
 
     result = runner.invoke(
         app,
@@ -3599,8 +3611,8 @@ def test_moc_sync_allow_empty_creates_empty_section(tmp_path):
             "sync",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "Empty",
             "--allow-empty",
@@ -3610,24 +3622,24 @@ def test_moc_sync_allow_empty_creates_empty_section(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["rows"] == 0
-    assert "## Empty" in (tmp_path / moc_path).read_text(encoding="utf-8")
+    assert "## Empty" in (tmp_path / collection_path).read_text(encoding="utf-8")
 
 
-def test_sync_all_updates_registered_curated_mocs(tmp_path):
+def test_sync_all_updates_registered_curated_collections(tmp_path):
     _init_with_topic(tmp_path)
-    _add_run(tmp_path, "moc1", purpose="old")
-    moc_path = "Inbox/Test MOC.md"
+    _add_run(tmp_path, "collection1", purpose="old")
+    collection_path = "Inbox/Test Collection.md"
     result = runner.invoke(
         app,
         [
             "markdown",
             "table",
             "add",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
         ],
@@ -3639,7 +3651,7 @@ def test_sync_all_updates_registered_curated_mocs(tmp_path):
         [
             "run",
             "update",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
             "--purpose",
@@ -3654,29 +3666,29 @@ def test_sync_all_updates_registered_curated_mocs(tmp_path):
     )
     assert result.exit_code == 0, result.output
     markdown_data = json.loads(result.output)
-    assert markdown_data["curated_moc_sections"]["synced"] == 0
-    assert markdown_data["curated_moc_sections"]["registered"] == 1
-    assert "old" in (tmp_path / moc_path).read_text(encoding="utf-8")
+    assert markdown_data["curated_collection_sections"]["synced"] == 0
+    assert markdown_data["curated_collection_sections"]["registered"] == 1
+    assert "old" in (tmp_path / collection_path).read_text(encoding="utf-8")
 
     result = runner.invoke(
         app, ["sync", "all", "--workspace-dir", str(tmp_path / ".expnote"), "--json"]
     )
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["curated_moc_sections"]["synced"] == 1
-    assert "new" in (tmp_path / moc_path).read_text(encoding="utf-8")
+    assert data["curated_collection_sections"]["synced"] == 1
+    assert "new" in (tmp_path / collection_path).read_text(encoding="utf-8")
 
 
-def test_moc_update_normalizes_positions(tmp_path):
+def test_collection_update_normalizes_positions(tmp_path):
     _init_with_topic(tmp_path)
     for run_id in ["a", "b", "c"]:
         _add_run(tmp_path, run_id, purpose=f"purpose {run_id}")
-    moc_path = "Inbox/Test MOC.md"
+    collection_path = "Inbox/Test Collection.md"
     common = [
         "--workspace-dir",
         str(tmp_path / ".expnote"),
-        "--moc-path",
-        moc_path,
+        "--collection-path",
+        collection_path,
         "--section",
         "StackCube",
     ]
@@ -3698,17 +3710,17 @@ def test_moc_update_normalizes_positions(tmp_path):
         ["markdown", "table", "update", "c", *common, "--position", "1", "--json"],
     )
     assert result.exit_code == 0, result.output
-    rows = _moc_rows(tmp_path, moc_path, "StackCube")
+    rows = _collection_rows(tmp_path, collection_path, "StackCube")
     assert [row["run_id"] for row in rows] == ["c", "a", "b"]
     assert [row["position"] for row in rows] == [1, 2, 3]
-    assert _moc_table_ids(tmp_path / moc_path) == ["c", "a", "b"]
+    assert _collection_table_ids(tmp_path / collection_path) == ["c", "a", "b"]
 
     result = runner.invoke(
         app,
         ["markdown", "table", "update", "a", *common, "--position", "99", "--json"],
     )
     assert result.exit_code == 0, result.output
-    rows = _moc_rows(tmp_path, moc_path, "StackCube")
+    rows = _collection_rows(tmp_path, collection_path, "StackCube")
     assert [row["run_id"] for row in rows] == ["c", "b", "a"]
     assert [row["position"] for row in rows] == [1, 2, 3]
 
@@ -3717,13 +3729,13 @@ def test_moc_update_normalizes_positions(tmp_path):
         ["markdown", "table", "update", "a", *common, "--position", "0", "--json"],
     )
     assert result.exit_code == 0, result.output
-    rows = _moc_rows(tmp_path, moc_path, "StackCube")
+    rows = _collection_rows(tmp_path, collection_path, "StackCube")
     assert [row["run_id"] for row in rows] == ["a", "c", "b"]
     assert [row["position"] for row in rows] == [1, 2, 3]
 
     result = runner.invoke(app, ["markdown", "table", "remove", "c", *common, "--json"])
     assert result.exit_code == 0, result.output
-    rows = _moc_rows(tmp_path, moc_path, "StackCube")
+    rows = _collection_rows(tmp_path, collection_path, "StackCube")
     assert [row["run_id"] for row in rows] == ["a", "b"]
     assert [row["position"] for row in rows] == [1, 2]
 
@@ -3743,30 +3755,30 @@ def test_moc_update_normalizes_positions(tmp_path):
     assert result.exit_code != 0
 
 
-def test_moc_diff_reports_manual_table_changes(tmp_path):
+def test_collection_diff_reports_manual_table_changes(tmp_path):
     _init_with_topic(tmp_path)
-    _add_run(tmp_path, "moc1", purpose="p1")
-    moc_path = "Inbox/Test MOC.md"
+    _add_run(tmp_path, "collection1", purpose="p1")
+    collection_path = "Inbox/Test Collection.md"
     result = runner.invoke(
         app,
         [
             "markdown",
             "table",
             "add",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
         ],
     )
     assert result.exit_code == 0, result.output
 
-    path = tmp_path / moc_path
+    path = tmp_path / collection_path
     path.write_text(
-        path.read_text(encoding="utf-8").replace("[[moc1]]", "[[manual]]"),
+        path.read_text(encoding="utf-8").replace("[[collection1]]", "[[manual]]"),
         encoding="utf-8",
     )
     result = runner.invoke(
@@ -3777,8 +3789,8 @@ def test_moc_diff_reports_manual_table_changes(tmp_path):
             "diff",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
@@ -3788,21 +3800,21 @@ def test_moc_diff_reports_manual_table_changes(tmp_path):
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["changed"] is True
-    assert data["missing"] == ["moc1"]
+    assert data["missing"] == ["collection1"]
     assert data["stale"] == ["manual"]
 
 
-def test_moc_diff_reads_observed_ids_from_run_column_only(tmp_path):
+def test_collection_diff_reads_observed_ids_from_run_column_only(tmp_path):
     _init_with_topic(tmp_path)
-    _add_run(tmp_path, "moc1", purpose="p1")
+    _add_run(tmp_path, "collection1", purpose="p1")
     _add_run(tmp_path, "compare1", purpose="comparison")
-    moc_path = "Inbox/Test MOC.md"
+    collection_path = "Inbox/Test Collection.md"
     result = runner.invoke(
         app,
         [
             "run",
             "update",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
             "--relation",
@@ -3818,11 +3830,11 @@ def test_moc_diff_reads_observed_ids_from_run_column_only(tmp_path):
             "markdown",
             "table",
             "add",
-            "moc1",
+            "collection1",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
         ],
@@ -3837,8 +3849,8 @@ def test_moc_diff_reads_observed_ids_from_run_column_only(tmp_path):
             "diff",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            moc_path,
+            "--collection-path",
+            collection_path,
             "--section",
             "StackCube",
             "--json",
@@ -3847,17 +3859,17 @@ def test_moc_diff_reads_observed_ids_from_run_column_only(tmp_path):
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["observed"] == ["moc1"]
+    assert data["observed"] == ["collection1"]
     assert data["missing"] == []
     assert data["stale"] == []
 
 
-def test_moc_diff_reports_projection_conflict(tmp_path):
+def test_collection_diff_reports_projection_conflict(tmp_path):
     _init_with_topic(tmp_path)
-    path = tmp_path / "Inbox" / "Managed MOC.md"
+    path = tmp_path / "Inbox" / "Managed Collection.md"
     path.parent.mkdir(parents=True)
     path.write_text(
-        "<!-- expnote:managed:start -->\n\n# Experiment MOC\n\n"
+        "<!-- expnote:managed:start -->\n\n# Experiment Collections\n\n"
         "<!-- expnote:managed:end -->\n",
         encoding="utf-8",
     )
@@ -3870,8 +3882,8 @@ def test_moc_diff_reports_projection_conflict(tmp_path):
             "diff",
             "--workspace-dir",
             str(tmp_path / ".expnote"),
-            "--moc-path",
-            "Inbox/Managed MOC.md",
+            "--collection-path",
+            "Inbox/Managed Collection.md",
             "--section",
             "StackCube",
             "--json",
@@ -3880,7 +3892,7 @@ def test_moc_diff_reports_projection_conflict(tmp_path):
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["conflicts"][0]["kind"] == "curated_moc_contains_auto_index"
+    assert data["conflicts"][0]["kind"] == "collection_table_contains_auto_index"
 
 
 def test_run_query_supports_topic_alias_and_limit(tmp_path):

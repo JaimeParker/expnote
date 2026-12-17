@@ -46,14 +46,14 @@ def _workspace(tmp_path: Path) -> None:
         runner.invoke(
             cli_app,
             [
-                "moc",
+                "collection",
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--title",
-                "Baseline MOC",
+                "Baseline Collection",
             ],
         ).exit_code
         == 0
@@ -67,7 +67,7 @@ def _workspace(tmp_path: Path) -> None:
                 "CalQL",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
             ],
         ).exit_code
@@ -81,7 +81,7 @@ def _workspace(tmp_path: Path) -> None:
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--topic",
                 "CalQL",
@@ -109,7 +109,7 @@ def _workspace(tmp_path: Path) -> None:
                 str(tmp_path / ".expnote"),
                 "--doc-id",
                 "summary",
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--title",
                 "Summary",
@@ -141,18 +141,18 @@ def _events(tmp_path: Path) -> list[dict[str, object]]:
     ]
 
 
-def test_web_queries_expose_sql_moc_and_run_detail(tmp_path):
+def test_web_queries_expose_sql_collection_and_run_detail(tmp_path):
     _workspace(tmp_path)
     with transaction(tmp_path) as conn:
         topics = _topics(conn, "baseline")
-        docs = _docs(conn, moc_id="baseline")
-        runs = _runs(conn, moc_id="baseline")
+        docs = _docs(conn, collection_id="baseline")
+        runs = _runs(conn, collection_id="baseline")
         doc_runs = _doc_runs(conn, "summary")
 
     assert topics[0]["title"] == "CalQL"
     assert docs[0]["id"] == "summary"
     assert runs[0]["id"] == "wandb123"
-    assert runs[0]["moc_id"] == "baseline"
+    assert runs[0]["collection_id"] == "baseline"
     assert runs[0]["topic_title"] == "CalQL"
     assert runs[0]["metadata"] == {"seed": 1}
     assert doc_runs[0]["run_id"] == "wandb123"
@@ -166,7 +166,7 @@ def test_web_get_endpoints_work_with_readonly_database(tmp_path):
     app = create_app(tmp_path)
 
     try:
-        assert _route(app, "/api/mocs").endpoint()[0]["id"] == "baseline"
+        assert _route(app, "/api/collections").endpoint()[0]["id"] == "baseline"
         assert _route(app, "/api/runs").endpoint()[0]["id"] == "wandb123"
         assert (
             _route(app, "/api/runs/{run_id}").endpoint("wandb123")["id"]
@@ -301,7 +301,7 @@ def test_web_stats_endpoint_reports_status_and_weekly_counts(tmp_path):
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--topic",
                 "CalQL",
@@ -339,7 +339,7 @@ def test_web_stats_endpoint_splits_statuses_by_template(tmp_path):
         "topic",
         "add",
         "Eval",
-        "--moc-id",
+        "--collection-id",
         "baseline",
         "--template",
         "robotics-policy-eval",
@@ -348,7 +348,7 @@ def test_web_stats_endpoint_splits_statuses_by_template(tmp_path):
         tmp_path,
         "run",
         "add",
-        "--moc-id",
+        "--collection-id",
         "baseline",
         "--topic",
         "Eval",
@@ -369,15 +369,23 @@ def test_web_stats_endpoint_splits_statuses_by_template(tmp_path):
     assert {row["status"]: row["count"] for row in data["by_status"]} == {"running": 2}
 
 
-def test_web_mocs_endpoint_counts_topics_runs_and_last_activity(tmp_path):
+def test_web_collections_endpoint_counts_topics_runs_and_last_activity(tmp_path):
     _workspace(tmp_path)
-    _cli(tmp_path, "moc", "add", "--moc-id", "empty", "--title", "Empty MOC")
+    _cli(
+        tmp_path,
+        "collection",
+        "add",
+        "--collection-id",
+        "empty",
+        "--title",
+        "Empty Collection",
+    )
     for run_id in ("r2", "gone"):
         _cli(
             tmp_path,
             "run",
             "add",
-            "--moc-id",
+            "--collection-id",
             "baseline",
             "--topic",
             "CalQL",
@@ -387,15 +395,22 @@ def test_web_mocs_endpoint_counts_topics_runs_and_last_activity(tmp_path):
     _cli(tmp_path, "run", "delete", "gone")
     app = create_app(tmp_path)
 
-    mocs = {row["id"]: row for row in _route(app, "/api/mocs").endpoint()}
+    collections = {row["id"]: row for row in _route(app, "/api/collections").endpoint()}
 
-    assert mocs["baseline"]["topic_count"] == 1
-    assert mocs["baseline"]["run_count"] == 2  # the soft-deleted run is not counted
-    assert mocs["empty"]["topic_count"] == 0
-    assert mocs["empty"]["run_count"] == 0
+    assert collections["baseline"]["topic_count"] == 1
+    assert (
+        collections["baseline"]["run_count"] == 2
+    )  # the soft-deleted run is not counted
+    assert collections["empty"]["topic_count"] == 0
+    assert collections["empty"]["run_count"] == 0
     # `updated_at` keeps its meaning; the last activity never precedes it.
-    assert mocs["baseline"]["last_activity_at"] >= mocs["baseline"]["updated_at"]
-    assert mocs["empty"]["last_activity_at"] == mocs["empty"]["updated_at"]
+    assert (
+        collections["baseline"]["last_activity_at"]
+        >= collections["baseline"]["updated_at"]
+    )
+    assert (
+        collections["empty"]["last_activity_at"] == collections["empty"]["updated_at"]
+    )
 
 
 def test_web_doc_body_replaces_chart_placeholders(tmp_path):
@@ -599,7 +614,7 @@ def test_web_queries_include_linked_text_html(tmp_path):
     )
     with transaction(tmp_path) as conn:
         active_run_ids = _active_run_ids(conn)
-        runs = _runs(conn, moc_id="baseline", active_run_ids=active_run_ids)
+        runs = _runs(conn, collection_id="baseline", active_run_ids=active_run_ids)
 
     assert 'href="#/run/wandb123"' in runs[0]["purpose_html"]
     assert "missing" in runs[0]["relation_html"]
@@ -1090,7 +1105,7 @@ def test_web_wandb_compare_endpoint_returns_successes_and_errors(tmp_path, monke
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--topic",
                 "CalQL",
@@ -1180,7 +1195,7 @@ def test_web_benchmark_endpoints_expose_matrix_data(tmp_path):
                 "add",
                 "--workspace-dir",
                 str(tmp_path / ".expnote"),
-                "--moc-id",
+                "--collection-id",
                 "baseline",
                 "--topic",
                 "CalQL",

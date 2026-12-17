@@ -72,11 +72,21 @@ def ws(tmp_path):
     state = tmp_path / ".expnote"
     s = str(state)
     cli("init", "--workspace-dir", s, "--obsidian-root", str(tmp_path),
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", s, "--moc-id", "m", "--title", "M")
-    cli("topic", "add", "MockTopic", "--workspace-dir", s, "--moc-id", "m")
-    cli("run", "add", "--workspace-dir", s, "--moc-id", "m", "--topic", "MockTopic",
-        "--run-id", "run-a", "--purpose", "p", "--meta", "seed=1")  # fmt: skip
+        "--notes-dir", "Notes")  # fmt: skip
+    cli(
+        "collection",
+        "add",
+        "--workspace-dir",
+        s,
+        "--collection-id",
+        "m",
+        "--title",
+        "M",
+    )
+    cli("topic", "add", "MockTopic", "--workspace-dir", s, "--collection-id", "m")
+    cli("run", "add", "--workspace-dir", s, "--collection-id", "m",
+        "--topic", "MockTopic", "--run-id", "run-a", "--purpose", "p",
+        "--meta", "seed=1")  # fmt: skip
     cli("artifact", "add", "run-a", "clip.mp4", "--kind", "video",
         "--workspace-dir", s)  # fmt: skip
     return tmp_path, state
@@ -132,7 +142,7 @@ def test_ddl_migrates_twice(ws):
         "id", "rig_id", "rev", "content_json", "content_hash", "note", "created_at",
     }  # fmt: skip
     version = conn.execute("SELECT value FROM meta WHERE key='schema_version'")
-    assert version.fetchone()[0] == str(SCHEMA_VERSION) == "6"
+    assert version.fetchone()[0] == str(SCHEMA_VERSION) == "7"
 
 
 def test_old_database_migrates_without_changing_output(ws):

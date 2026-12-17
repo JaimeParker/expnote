@@ -167,7 +167,7 @@ def test_sync_commands_refuse_research_vault(research_workspace, command):
     assert _markdown_files(vault) == []
 
 
-def test_curated_moc_commands_refuse_and_record_nothing(research_workspace):
+def test_curated_collection_commands_refuse_and_record_nothing(research_workspace):
     vault, state = research_workspace
     result = _invoke(
         "markdown",
@@ -176,8 +176,8 @@ def test_curated_moc_commands_refuse_and_record_nothing(research_workspace):
         "run1",
         "--workspace-dir",
         str(state),
-        "--moc-path",
-        "Inbox/MOC.md",
+        "--collection-path",
+        "Inbox/Collection.md",
         "--section",
         "Section",
     )
@@ -190,8 +190,8 @@ def test_curated_moc_commands_refuse_and_record_nothing(research_workspace):
         "sections",
         "--workspace-dir",
         str(state),
-        "--moc-path",
-        "Inbox/MOC.md",
+        "--collection-path",
+        "Inbox/Collection.md",
         "--json",
     )
     assert result.exit_code != 0, result.output

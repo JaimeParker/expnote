@@ -27,6 +27,11 @@
       "title": "TRPO vs PPO-clip"
     }
   ],
+  "collection": {
+    "id": "default",
+    "summary": "Migrated default collection.",
+    "title": "Default"
+  },
   "docAssets": {
     "t2p-analysis": [
       "charts.json",
@@ -38,8 +43,8 @@
   "docs": [
     {
       "body": "doc-assets/t2p-analysis/doc.md",
+      "collection": "default",
       "id": "t2p-analysis",
-      "moc": "default",
       "runs": [
         "t2p-trpo-s1",
         "t2p-trpo-s2",
@@ -49,11 +54,6 @@
       "title": "Two-arm analysis"
     }
   ],
-  "moc": {
-    "id": "default",
-    "summary": "Migrated default MOC.",
-    "title": "Default"
-  },
   "notesDir": "notes",
   "project": "ppo-runs",
   "rigs": [

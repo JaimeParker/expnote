@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" role="img" font-family="Lato, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
-  <title>Schematic of the expnote Run Registry web page: the MOC overview, the run table, the benchmark matrix with one empty algorithm column, and the analysis document chart card</title>
+  <title>Schematic of the expnote Run Registry web page: the overview, the run table, the benchmark matrix with one empty algorithm column, and the analysis document chart card</title>
 
   <rect x="0.5" y="0.5" width="899" height="559" rx="14" fill="#f4f6f9" stroke="#e1e7ed"/>
 
@@ -16,22 +16,22 @@
   <rect x="20" y="68" width="168" height="474" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
   <text x="38" y="92" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">WORKSPACE</text>
   <rect x="32" y="102" width="144" height="26" rx="7" fill="#e6f2f1"/>
-  <text x="44" y="119" font-size="12" font-weight="700" fill="#0e6b66">MOC overview</text>
+  <text x="44" y="119" font-size="12" font-weight="700" fill="#0e6b66">Overview</text>
   <text x="44" y="147" font-size="12" fill="#5b6b7a">All runs</text>
   <text x="44" y="171" font-size="12" fill="#5b6b7a">All docs</text>
   <text x="44" y="195" font-size="12" fill="#5b6b7a">All benchmarks</text>
-  <text x="38" y="228" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">SQL MOCS</text>
+  <text x="38" y="228" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">COLLECTIONS</text>
   <rect x="32" y="238" width="144" height="40" rx="7" fill="#f7f9fb" stroke="#e1e7ed"/>
   <text x="44" y="256" font-size="12" font-weight="700" fill="#2c3a47">default</text>
-  <text x="44" y="271" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#64727f">moc: default</text>
+  <text x="44" y="271" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#64727f">collection: default</text>
   <text x="38" y="310" font-size="10" font-weight="700" letter-spacing="1" fill="#64727f">TOPICS</text>
   <text x="44" y="332" font-size="12" fill="#5b6b7a">Two-arm baseline</text>
   <rect x="32" y="498" width="144" height="28" rx="7" fill="#f7f9fb" stroke="#e1e7ed"/>
   <text x="44" y="516" font-size="11" fill="#5b6b7a">SQLite &#183; no Markdown</text>
 
-  <!-- ================= main : MOC overview ================= -->
+  <!-- ================= main : overview ================= -->
   <rect x="200" y="68" width="680" height="140" rx="10" fill="#ffffff" stroke="#d7dfe6"/>
-  <text x="220" y="94" font-size="15" font-weight="700" fill="#16202a">MOC overview</text>
+  <text x="220" y="94" font-size="15" font-weight="700" fill="#16202a">Overview</text>
   <text x="860" y="93" text-anchor="end" font-size="11" fill="#64727f">what is in this workspace</text>
 
   <g>

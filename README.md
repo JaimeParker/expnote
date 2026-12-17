@@ -130,20 +130,20 @@ PYTHONPATH=. python -m expnote.cli --help
 ```bash
 expnote init --workspace stackcube-demo
 
-expnote moc add \
+expnote collection add \
   --workspace stackcube-demo \
-  --moc-id stackcube \
+  --collection-id stackcube \
   --title "StackCube training" \
   --json
 
 expnote topic add "260703-StackCube SAC reproduction" \
   --workspace stackcube-demo \
-  --moc-id stackcube \
+  --collection-id stackcube \
   --json
 
 expnote run add \
   --workspace stackcube-demo \
-  --moc-id stackcube \
+  --collection-id stackcube \
   --topic "260703-StackCube SAC reproduction" \
   --run-id a7zf90k7 \
   --purpose "Reproduce seed=1 trajectory on current main" \
@@ -196,12 +196,12 @@ the Web UI. Follow the [training and benchmarks tutorial](docs/tutorials/experim
 
 Use `doc` commands when one analysis document compares or summarizes multiple
 runs. SQLite stores the document body and run links. Open the document under
-its MOC in the Web UI.
+its collection in the Web UI.
 
 ```bash
 expnote doc add \
   --doc-id calql-baseline-summary \
-  --moc-id calql \
+  --collection-id calql \
   --title "Cal-QL baseline summary" \
   --run-id a7zf90k7 \
   --run-id 53ojw3kc \
@@ -303,7 +303,7 @@ expnote web --workspace stackcube-demo --detach --no-open
 A detached start remembers its arguments per port; `expnote web --restart`
 stops that server and starts it again with the same arguments.
 
-The Web UI shows MOCs, topics, runs, benchmark matrices, and MOC-level
+The Web UI shows collections, topics, runs, benchmark matrices, and collection-level
 analysis documents. It defaults to
 `127.0.0.1`; pass `--host 0.0.0.0` only when you explicitly want LAN access.
 

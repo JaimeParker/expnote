@@ -9,7 +9,7 @@ compare?* It is a SQLite database with a small, fixed shape.
 
 ```text
 workspace
-└── MOC            a map of content: a named group of topics ("Control experiments")
+└── collection     a named group of topics ("Control experiments")
     └── topic      one experimental question ("Pendulum reproduction")
         └── run    one execution: a seed, a config, a result ("sac00001")
             ├── artifact    a file produced by the run
@@ -21,7 +21,7 @@ workspace
 └── benchmark      tasks (rows) × algorithms (columns) of linked runs
 ```
 
-A run belongs to exactly one topic, and a topic to one MOC. That is the whole
+A run belongs to exactly one topic, and a topic to one collection. That is the whole
 hierarchy, on purpose: deeper nesting tends to encode a folder tree into a
 database that then cannot be browsed from another angle.
 
@@ -44,7 +44,7 @@ The square-bracket form `[[sac00001]]` is rendered as a link to that run in the
 Web UI, which makes the relation column a navigation aid rather than prose.
 
 ```bash
-expnote run add --workspace my-runs --moc-id main --topic "Pendulum reproduction" \
+expnote run add --workspace my-runs --collection-id main --topic "Pendulum reproduction" \
   --run-id sac00001 --purpose "Check whether SAC reaches the target on Pendulum-v1" \
   --status running --meta algo=sac --meta env_id=Pendulum-v1 --meta-json seed=1
 
@@ -56,7 +56,7 @@ expnote run query --workspace my-runs --status finished \
   --where "metadata.env_id = 'Pendulum-v1'" --json
 ```
 
-`run query` filters on status, topic, MOC and metadata; `run stats` summarises;
+`run query` filters on status, topic, collection and metadata; `run stats` summarises;
 `run diff` compares two records field by field. `run refresh` re-reads the state
 of a run tracked in a training tracker, and `run delete` hides a run without
 destroying its row: deleted runs disappear from lists, queries, benchmark
@@ -77,7 +77,7 @@ An analysis document is a cross-run write-up stored in the registry: Markdown
 body, linked runs, and **charts defined as data** rather than as images.
 
 ```bash
-expnote doc add --workspace my-runs --doc-id two-arms --moc-id main \
+expnote doc add --workspace my-runs --doc-id two-arms --collection-id main \
   --title "Two-arm analysis" --run-id sac00001 --run-id ppo00001 \
   --body-file body.md
 ```

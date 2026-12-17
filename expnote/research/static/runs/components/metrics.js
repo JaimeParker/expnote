@@ -179,7 +179,7 @@ function mountPanel(el, ctx, source) {
   async function openCompare() {
     const run = c.run;
     if (!(run && data)) return;
-    compareRuns = await c.api.get(`/api/runs?moc_id=${enc(run.moc_id)}`);
+    compareRuns = await c.api.get(`/api/runs?collection_id=${enc(run.collection_id)}`);
     if (dead) return;
     const picks = recommended(run);
     const rows = compareRuns.map((row) => {

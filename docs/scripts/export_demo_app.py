@@ -151,7 +151,7 @@ def _seeds() -> list[str]:
         f"{b}/methodology/blueprint/versions/1",
         f"{b}/methodology/batch-actions",
         f"{b}/discussions",
-        "/api/mocs",
+        "/api/collections",
         "/api/stats",
         "/api/runs",
         "/api/docs",
@@ -185,7 +185,7 @@ class _Found:
         self.run_ids: set[str] = set()
         self.run_doc_ids: set[str] = set()
         self.benchmark_ids: set[str] = set()
-        self.moc_ids: set[str] = set()
+        self.collection_ids: set[str] = set()
         self.run_topic_ids: set[str] = set()
         self.charts: set[tuple[str, str]] = set()
         self.assets: set[str] = set()
@@ -197,7 +197,7 @@ def _collect(payload, src_key: str, found: _Found) -> None:
     path = urlsplit(src_key).path
     charts_match = _CHARTS_RE.match(path)
     is_runs_ui = path.startswith(
-        ("/api/runs", "/api/mocs", "/api/topics", "/api/docs", "/api/benchmarks")
+        ("/api/runs", "/api/collections", "/api/topics", "/api/docs", "/api/benchmarks")
     )
 
     def visit(node, key: str | None) -> None:
@@ -212,8 +212,8 @@ def _collect(payload, src_key: str, found: _Found) -> None:
                         found.run_doc_ids.add(child)
                     elif path == "/api/benchmarks":
                         found.benchmark_ids.add(child)
-                    elif path == "/api/mocs":
-                        found.moc_ids.add(child)
+                    elif path == "/api/collections":
+                        found.collection_ids.add(child)
                     elif charts_match:
                         found.charts.add((charts_match.group(1), child))
                 visit(child, child_key)
@@ -327,10 +327,10 @@ def _expand(found: _Found, queued: set[str], enqueue) -> None:
     for benchmark_id in sorted(found.benchmark_ids):
         enc_b = quote(benchmark_id, safe="")
         once("benchmark", benchmark_id, f"/api/benchmarks/{enc_b}")
-    for moc_id in sorted(found.moc_ids):
-        enc = quote(moc_id, safe="")
-        once("moc", moc_id, f"/api/mocs/{enc}")
-        once("moc-topics", moc_id, f"/api/mocs/{enc}/topics")
+    for collection_id in sorted(found.collection_ids):
+        enc = quote(collection_id, safe="")
+        once("collection", collection_id, f"/api/collections/{enc}")
+        once("collection-topics", collection_id, f"/api/collections/{enc}/topics")
     for topic_id in sorted(found.run_topic_ids):
         once("run-topic", topic_id, f"/api/topics/{quote(topic_id, safe='')}/runs")
     for asset in sorted(found.assets):
@@ -540,7 +540,7 @@ def _rewrite_research_tree(source: Path, dest: Path, shell: str | None = None) -
     index = _ABS_RESEARCH.sub("./", index)
     # The switch links stay inside the one static shell.
     index = index.replace(
-        'id="runsLink" href="/"', 'id="runsLink" href="./index.html#/mocs"'
+        'id="runsLink" href="/"', 'id="runsLink" href="./index.html#/collections"'
     )
     index = index.replace(
         'id="researchLink" href="./"', 'id="researchLink" href="./index.html"'
@@ -555,7 +555,8 @@ def _rewrite_research_tree(source: Path, dest: Path, shell: str | None = None) -
 
 
 # Old links to `runs/index.html` keep working: the page forwards (query and hash
-# kept) to the single shell, whose Runs views live under `#/mocs`, `#/run/<id>`...
+# kept) to the single shell, whose Runs views live under `#/collections`,
+# `#/run/<id>`...
 _RUNS_STUB = """<!doctype html>
 <html lang="en">
 <head>

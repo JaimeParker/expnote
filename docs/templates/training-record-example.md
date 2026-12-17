@@ -15,16 +15,16 @@ and the commands that write it. The metrics are synthetic.
 
 ```bash
 expnote init --workspace example-runs
-expnote moc add --workspace example-runs \
-  --moc-id example --title "Example training"
-expnote topic add "Two-arm baseline" --workspace example-runs --moc-id example
+expnote collection add --workspace example-runs \
+  --collection-id example --title "Example training"
+expnote topic add "Two-arm baseline" --workspace example-runs --collection-id example
 ```
 
 Create the run when it starts:
 
 ```bash
 expnote run add --workspace example-runs \
-  --moc-id example --topic "Two-arm baseline" --run-id ex000001 \
+  --collection-id example --topic "Two-arm baseline" --run-id ex000001 \
   --purpose "Train arm A on the toy task, seed 1" \
   --relation "Baseline arm for the arm B comparison" \
   --status running \
@@ -68,7 +68,7 @@ keeps the old text; `--analysis` replaces the whole field.
 When the comparison outgrows one field, write a document:
 
 ```bash
-expnote doc add --workspace example-runs --moc-id example \
+expnote doc add --workspace example-runs --collection-id example \
   --doc-id two-arm-summary --title "Two-arm summary" \
   --run-id ex000001 --run-id ex000002 \
   --body "Both arms share the task and the seed set." --json

@@ -20,7 +20,7 @@ import * as registry from "/research/runs/registry.js";
 import { getFieldType } from "/research/runs/field-types.js";
 import { DEFAULT_TEMPLATE_ID, loadTemplates, pickTemplate, resolveLabel, statusesOf } from "/research/runs/template-api.js";
 
-const BASE_FIELDS = new Set(["id", "purpose", "relation", "result", "analysis", "status", "moc_title", "topic_title"]);
+const BASE_FIELDS = new Set(["id", "purpose", "relation", "result", "analysis", "status", "collection_title", "topic_title"]);
 const TEXT_FIELDS = new Set(["purpose", "relation", "result", "analysis"]); // what PATCH accepts today
 const DOM_ID = /^[A-Za-z][\w-]*$/;
 
@@ -182,7 +182,7 @@ export class TemplatePage extends RunsPage {
 
   heroHtml(r, template) {
     const status = (template.hide || []).includes("status") ? "" : `${statusBadge(r.status, statusesOf(template))} `;
-    return hero(`<code>${esc(r.id)}</code>`, `${status}${esc(r.moc_title)} / ${esc(r.topic_title)}`);
+    return hero(`<code>${esc(r.id)}</code>`, `${status}${esc(r.collection_title)} / ${esc(r.topic_title)}`);
   }
 
   // `template_error` from the server, or an id this client could not resolve.

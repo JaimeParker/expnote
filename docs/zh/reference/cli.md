@@ -30,7 +30,7 @@
 
 ## 第一层 —— 运行登记与 benchmark
 
-主题、运行、附件、分析文档、MOC 和 benchmark 都以 SQLite 为准。第一层的所有命令用
+主题、运行、附件、分析文档、合集和 benchmark 都以 SQLite 为准。第一层的所有命令用
 `--workspace <name>` 或 `--workspace-dir <path>` 指定工作区，而不是 `--project`。
 
 | 命令 | 用途 |
@@ -38,7 +38,7 @@
 | `expnote init` | 创建工作区库（`expnote.sqlite`、`events.jsonl`、`config.toml`） |
 | `expnote validate` | 只读检查：计数、长期 `running` 的运行（`--stale-running-days`，默认 `2`）、缺失元数据 |
 | `expnote workspace use <name>` / `list` | 切换或列出已登记的工作区 |
-| `expnote topic add TITLE` / `list` / `update` / `delete` | 主题；`add` 接受 `--moc-id`（默认 `default`）、`--summary` 和 `--template ID`；`update` 接受 `--template ID` 或 `--clear-template` |
+| `expnote topic add TITLE` / `list` / `update` / `delete` | 主题；`add` 接受 `--collection-id`（默认 `default`）、`--summary` 和 `--template ID`；`update` 接受 `--template ID` 或 `--clear-template` |
 | `expnote topic set-schema` / `schema` / `history` | 主题的元数据 schema 及其历史 |
 | `expnote run add` / `create` | 记录一次运行：`--run-id`、`--topic` 或 `--topic-id`、`--purpose`、`--relation`、`--result`、`--analysis` 或 `--analysis-file`、`--status`（默认 `running`）、`--meta key=value`、`--meta-json key=json`、`--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | 读取运行 |
@@ -50,10 +50,10 @@
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | 带版本的试验台（setup）记录；每个版本不可变；`run add` 和 `run update` 接受 `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | 用户级目录：Web UI 只能从这些目录（及工作区目录）提供已登记的图片、视频和 PDF；审计事件写入配置目录的 `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表 |
-| `expnote moc add` / `list` / `show` / `update` / `delete`，`moc topic add` / `list` | MOC 记录及其主题 |
+| `expnote collection add` / `list` / `show` / `update` / `delete`，`collection topic add` / `list` | 合集记录及其主题 |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark 矩阵 |
 | `expnote benchmark task add` / `list` / `delete`，`benchmark algo add` / `list` / `delete` | benchmark 的两条轴 |
-| `expnote markdown sync`，`markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | 已有的 Markdown 投影；受管单元格只在 `##` 标题下 `expnote:moc-table` 标记内 |
+| `expnote markdown sync`，`markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | 已有的 Markdown 投影；受管单元格只在 `##` 标题下 `expnote:collection-table` 标记内 |
 | `expnote sync markdown` / `all` / `wandb-status` | 旧投影刷新与 W&B 状态刷新 |
 | `expnote import rlgarden` | 通过 adapter 导入外部元数据 |
 

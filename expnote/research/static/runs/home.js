@@ -1,4 +1,4 @@
-// The Runs home (`#/mocs`), cockpit style like the Methodology page and the project Overview:
+// The Runs home (`#/collections`), cockpit style like the Methodology page and the project Overview:
 // a primary display (title, one summary line and three gauges), a row of status lights (one per
 // run status, each leading to the runs with that status), then the collections, the benchmarks
 // and a column chart of the new runs per week. Read-only apart from clearing the W&B cache.
@@ -6,7 +6,7 @@
 import { bind, t } from "/research/i18n-research.js";
 import { annunciator, clear, gauge, h, pageHead, pfd, withStyle } from "/research/ui.js";
 import { pickTemplate, statusesOf } from "/research/runs/template-api.js";
-import { benchmarkTable, formatBytes, go, hashFor, mocTable, paint, statusLabel, statusTone } from "/research/runs/layout.js";
+import { benchmarkTable, formatBytes, go, hashFor, collectionTable, paint, statusLabel, statusTone } from "/research/runs/layout.js";
 
 const DAY = 86400000;
 const SPARK_WEEKS = 12;
@@ -146,9 +146,9 @@ function declaredFor(status, runStats, templates) {
 // The tone a status light takes: a neutral status is a dark light.
 const lightTone = (tone) => (tone === "neutral" ? "off" : tone);
 
-// `data`: `{mocs, cache, runStats, benchmarks, templates, clearCache}`; `templates` is the
+// `data`: `{collections, cache, runStats, benchmarks, templates, clearCache}`; `templates` is the
 // payload of `/api/run-templates`. Returns the node of the whole page.
-export function homeView({ mocs, cache, runStats, benchmarks, templates, clearCache }) {
+export function homeView({ collections, cache, runStats, benchmarks, templates, clearCache }) {
   const byStatus = (runStats.by_status || []).map((s) => {
     const declared = declaredFor(s.status, runStats, templates);
     return { ...s, declared, tone: lightTone(statusTone(s.status, declared)) };
@@ -156,7 +156,7 @@ export function homeView({ mocs, cache, runStats, benchmarks, templates, clearCa
   const totalRuns = byStatus.reduce((n, s) => n + (Number(s.count) || 0), 0);
   const series = padWeeks(weekSeries(runStats.by_week, Date.now()), SPARK_WEEKS);
   const latest = series.length ? series[series.length - 1] : null;
-  const topics = runStats.topics ?? mocs.reduce((n, m) => n + (Number(m.topic_count) || 0), 0);
+  const topics = runStats.topics ?? collections.reduce((n, m) => n + (Number(m.topic_count) || 0), 0);
 
   // ---- the primary display ----
   const clearButton = h("button", { class: "cache-clear", type: "button", "data-action": "clear-cache" }, lab("runs.home.clearCache"));
@@ -185,7 +185,7 @@ export function homeView({ mocs, cache, runStats, benchmarks, templates, clearCa
     crumbs: [{ labelKey: "runs.home.eyebrow" }],
     title: lab("runs.home.title"),
     meta: [
-      summaryLine({ runs: totalRuns, topics, collections: mocs.length, benchmarks: benchmarks.length }),
+      summaryLine({ runs: totalRuns, topics, collections: collections.length, benchmarks: benchmarks.length }),
       h("span", { class: "runs-head-links" }, link(hashFor(null, "runs"), "runs.nav.allRuns"), link(hashFor(null, "docs"), "runs.nav.allDocs"), link(hashFor(null, "benchmarks"), "runs.nav.allBenchmarks")),
     ],
   }), instruments, { className: "runs-head" });
@@ -208,7 +208,7 @@ export function homeView({ mocs, cache, runStats, benchmarks, templates, clearCa
   }
 
   const node = h("div", { class: "cockpit-page runs-home" }, head, lights,
-    section("runs-collections", "runs.home.mocs", mocs.length, htmlBody(mocTable(mocs))),
+    section("runs-collections", "runs.home.collections", collections.length, htmlBody(collectionTable(collections))),
     benchmarks.length ? section("runs-benchmarks", "runs.home.benchmarks", benchmarks.length, htmlBody(benchmarkTable(benchmarks))) : null,
     section("runs-activity", "runs.home.newRunsPerWeek", "",
       series.length ? weekChart(series) : h("div", { class: "empty" }, lab("runs.home.noActivity"))));

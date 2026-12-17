@@ -56,7 +56,7 @@ def test_exported_shell_is_relative_and_loads_plotly_lazily(tmp_path):
     assert 'src="/' not in index and 'href="/' not in index.replace(
         'href="data:,"', ""
     )
-    assert 'id="runsLink" href="./index.html#/mocs"' in index
+    assert 'id="runsLink" href="./index.html#/collections"' in index
     assert '<script src="../demo-shim.js"></script>' in index
     assert "plotly" not in index.lower()
     # Modules in sub-directories reach the tree root with the matching ../ depth.

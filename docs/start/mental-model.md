@@ -10,7 +10,7 @@ itself.
 
 | Store | What it holds | Where it lives | Reached with |
 | --- | --- | --- | --- |
-| **Run registry** | topics, runs, artifacts, relations, analysis documents, benchmark matrices, MOCs | `expnote.sqlite` in a workspace (`~/.local/share/expnote/workspaces/<name>/`) | `expnote run`, `expnote doc`, `expnote benchmark`, `expnote web` |
+| **Run registry** | topics, runs, artifacts, relations, analysis documents, benchmark matrices, collections | `expnote.sqlite` in a workspace (`~/.local/share/expnote/workspaces/<name>/`) | `expnote run`, `expnote doc`, `expnote benchmark`, `expnote web` |
 | **Research folder (`vault`)** | authored Markdown: profile, plans, exec plans, evidence pages, results, deviations | the plain local folder you chose (a normal folder of `.md` files; Obsidian optional, no `.obsidian/` required) | `expnote plan`, `expnote exec`, `expnote ev`, `expnote res`, `expnote check` |
 | **Methodology store** | Rulings, Decisions, Questions, Findings, Risks, agreements, terms, source references, links, documents, annotation batches, rounds | `annotations.sqlite` (plus `decisions.sqlite`) in the expnote data home, per project | `expnote methodology`, the methodology page in `/research/` |
 
@@ -31,9 +31,9 @@ methodology, no Obsidian:
 
 ```bash
 expnote init --workspace my-runs
-expnote moc add --workspace my-runs --moc-id main --title "Main"
-expnote topic add "Batch warmup" --workspace my-runs --moc-id main
-expnote run add --workspace my-runs --moc-id main --topic "Batch warmup" \
+expnote collection add --workspace my-runs --collection-id main --title "Main"
+expnote topic add "Batch warmup" --workspace my-runs --collection-id main
+expnote run add --workspace my-runs --collection-id main --topic "Batch warmup" \
   --run-id run00001 --purpose "Baseline batch size" --status running
 expnote web --workspace my-runs
 ```

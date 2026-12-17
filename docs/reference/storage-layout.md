@@ -53,13 +53,20 @@ with.
 
 ```text
 ~/.local/share/expnote/workspaces/<name>/
-  expnote.sqlite             topics, runs, relations, artifacts, rigs, docs, MOCs, benchmarks
+  expnote.sqlite             topics, runs, relations, artifacts, rigs, docs, collections, benchmarks
   events.jsonl               append-only audit log
   config.toml                workspace settings (obsidian_root, projection, folders)
   cache/
   doc-assets/<doc_id>/charts.*  Web-only chart series behind {{ chart:<id> }}
   run-templates/<id>.json    run templates for this workspace only (highest priority)
 ```
+
+Writes to the collection layer append these audit events to the workspace's
+`events.jsonl`: `collection.add`, `collection.update`, `collection.delete`
+(payload key `collection_id`), and, once per migration, `schema.migrate` (`from`,
+`to`, `backup`). Lines written before the MOC → Collection rename keep the old
+names `moc.add` / `moc.update` / `moc.delete` and `moc_id`; the log is never
+rewritten. See {doc}`../guides/collection-rename`.
 
 `expnote init` creates this directory; `expnote workspace use <name>` makes it the
 default; `expnote workspace pack` and `unpack` move it to another device and

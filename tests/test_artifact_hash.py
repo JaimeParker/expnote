@@ -18,7 +18,7 @@ DIGEST = hashlib.sha256(DATA).hexdigest()
 @pytest.fixture
 def ws(tmp_path):
     state = make_workspace(tmp_path)
-    cli("run", "add", "--workspace-dir", state, "--moc-id", "m", "--topic",
+    cli("run", "add", "--workspace-dir", state, "--collection-id", "m", "--topic",
         "MockTopic", "--run-id", "run-a", "--purpose", "p")  # fmt: skip
     (tmp_path / "clip.mp4").write_bytes(DATA)
     return state

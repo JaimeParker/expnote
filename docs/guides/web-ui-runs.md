@@ -1,7 +1,7 @@
 # Run Registry Web UI
 
 The Run Registry is the page expnote serves at `/`: the SQLite records of a run
-workspace (MOCs, topics, runs, analysis documents, benchmark matrices) with edit
+workspace (collections, topics, runs, analysis documents, benchmark matrices) with edit
 controls and charts. The Research Web UI lives beside it at `/research/`
 ({doc}`web-ui-research`).
 
@@ -29,9 +29,9 @@ with yourself: `/` then `#/run/t2p-trpo-s1` is the run page for that run.
 
 Two regions stay visible on every page.
 
-**Sidebar.** `Workspace` lists the four registry-level views: *MOC overview*,
-*All runs*, *All docs*, *All benchmarks*. `SQL MOCs` lists one button per MOC,
-with the MOC id printed under its title; the button marks the route you are on.
+**Sidebar.** `Workspace` lists the four registry-level views: *Overview*,
+*All runs*, *All docs*, *All benchmarks*. `Collections` lists one button per
+collection, with the collection id printed under its title; the button marks the route you are on.
 
 **Toolbar.** *Back* (browser history), the four view buttons again, a search box
 and a status filter. The search box filters the run list and the document list;
@@ -39,24 +39,24 @@ the status filter (`running`, `finished`, `failed`) applies to the run list. Bot
 re-run when you press Enter or leave the field.
 
 ```{figure} ../_static/img/ui-runs.svg
-:alt: Schematic of the Run Registry page at /: the sidebar with the four workspace views, the MOC overview counts, the all-runs table with t2p-trpo-s1 and t2p-ppo-s1, the trpo-vs-ppo benchmark matrix with TRPO and PPO-clip filled and an empty Adaptive-KL cell, and the t2p-analysis chart card.
+:alt: Schematic of the Run Registry page at /: the sidebar with the four workspace views, the overview counts, the all-runs table with t2p-trpo-s1 and t2p-ppo-s1, the trpo-vs-ppo benchmark matrix with TRPO and PPO-clip filled and an empty Adaptive-KL cell, and the t2p-analysis chart card.
 :width: 100%
 
 The sample workspace `ppo-runs` as the page draws it: overview counts, the run
 table, a benchmark matrix with one column still empty, and a document chart.
 ```
 
-## `#/` — MOC overview
+## `#/` — Overview
 
 The landing page answers "what is in this workspace":
 
-- counts: how many MOCs, how many benchmarks, and one card per run status;
+- counts: how many collections, how many benchmarks, and one card per run status;
 - the size of the local W&B chart cache, with a **Clear W&B cache** button (it
   only deletes cached chart payloads, never records);
 - a *New runs per week* bar list, built from run creation dates;
-- one card per MOC (title, id, summary) and one card per benchmark.
+- one card per collection (title, id, summary) and one card per benchmark.
 
-Clicking a MOC card opens `#/moc/<id>`, clicking a benchmark card opens
+Clicking a collection card opens `#/collection/<id>`, clicking a benchmark card opens
 `#/benchmark/<id>`.
 
 ## `#/runs` — all runs
@@ -76,7 +76,7 @@ template.
 
 ## `#/docs` — all analysis documents
 
-`doc`, `MOC`, `updated`. The search box filters by title and body. Clicking a row
+`doc`, `collection`, `updated`. The search box filters by title and body. Clicking a row
 opens `#/doc/<id>`.
 
 ## `#/benchmarks` and `#/benchmark/<id>`
@@ -87,15 +87,15 @@ run id or an em dash when the cell is still empty. Clicking a cell opens that
 run. Column widths can be dragged; the widths are remembered in the browser, per
 benchmark, so a wide matrix stays readable between visits.
 
-## `#/moc/<id>` — one MOC
+## `#/collection/<id>` — one collection
 
-The MOC header repeats the id and summary, then a *Topics* grid (one card per
-topic) and a *Docs* table for the MOC-level analysis documents.
+The collection header repeats the id and summary, then a *Topics* grid (one card per
+topic) and a *Docs* table for the collection-level analysis documents.
 
 ## `#/topic/<id>` — one topic
 
 The topic page is a run table scoped to the topic, with the topic title and its
-MOC in the header. It is the page to open when you want "every run of this idea",
+collection in the header. It is the page to open when you want "every run of this idea",
 without the workspace-wide search.
 
 ## `#/run/<id>` — one run
@@ -267,7 +267,7 @@ expnote web --demo          # or: expnote demo open
 
 In `ppo-runs` you can see, on real (synthetic) objects:
 
-- MOC `default` with topic *Two-arm baseline*;
+- Collection `default` with topic *Two-arm baseline*;
 - runs `t2p-trpo-s1`, `t2p-trpo-s2`, `t2p-ppo-s1`, `t2p-ppo-s2`, each with a
   purpose, a relation to the other arm, a synthetic result and `arm`/`seed`
   metadata;
@@ -292,7 +292,7 @@ register files, hash them and verify them: {doc}`run-templates`.
 ## What the page does not do
 
 - It does not create runs, documents or benchmarks; use the `run`, `doc`,
-  `benchmark` and `moc` commands, or edit the sample.
+  `benchmark` and `collection` commands, or edit the sample.
 - It does not soft-delete anything.
 - It does not touch the research vault. A run page and the Research Web UI are
   separate applications served by one process.

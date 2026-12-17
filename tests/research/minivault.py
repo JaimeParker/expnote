@@ -793,7 +793,8 @@ def make_workspace(name: str, *, runs=(), docs=()) -> Path:
             if topic not in topics:
                 topics[topic] = f"topic{len(topics)}"
                 conn.execute(
-                    "INSERT INTO topics(id, moc_id, title, created_at, updated_at) "
+                    "INSERT INTO topics("
+                    "id, collection_id, title, created_at, updated_at) "
                     "VALUES(?, 'default', ?, ?, ?)",
                     (topics[topic], topic, stamp, stamp),
                 )
@@ -812,7 +813,8 @@ def make_workspace(name: str, *, runs=(), docs=()) -> Path:
             )
         for doc in docs:
             conn.execute(
-                "INSERT INTO docs(id, moc_id, title, body, created_at, updated_at) "
+                "INSERT INTO docs("
+                "id, collection_id, title, body, created_at, updated_at) "
                 "VALUES(?, 'default', ?, ?, ?, ?)",
                 (doc["id"], doc["title"], doc["body"], stamp, stamp),
             )

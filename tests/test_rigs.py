@@ -41,11 +41,11 @@ def events(state: Path, kind: str | None = None) -> list[dict]:
 def ws(tmp_path):
     state = tmp_path / ".expnote"
     cli("init", "--workspace-dir", state, "--obsidian-root", tmp_path,
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", state, "--moc-id", "m", "--title", "M",
-        )  # fmt: skip
-    cli("topic", "add", "MlTopic", "--workspace-dir", state, "--moc-id", "m")
-    cli("topic", "add", "RobotTopic", "--workspace-dir", state, "--moc-id", "m",
+        "--notes-dir", "Notes")  # fmt: skip
+    cli("collection", "add", "--workspace-dir", state, "--collection-id", "m",
+        "--title", "M")  # fmt: skip
+    cli("topic", "add", "MlTopic", "--workspace-dir", state, "--collection-id", "m")
+    cli("topic", "add", "RobotTopic", "--workspace-dir", state, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     return tmp_path, state
 
@@ -274,15 +274,15 @@ def test_run_add_rig_pins_the_current_revision(ws):
     add_rig(state)
     cli("rig", "revise", "rig-a", "--set", "safety=2", "--workspace-dir", state)
     run = cli_json("run", "add", "--run-id", "r1", "--topic", "RobotTopic",
-                   "--moc-id", "m", "--rig", "rig-a",
+                   "--collection-id", "m", "--rig", "rig-a",
                    "--workspace-dir", state)  # fmt: skip
     assert run["metadata"]["robotics.rig"] == {"id": "rig-a", "rev": 2}
     by_id = cli_json("run", "add", "--run-id", "r2", "--topic", "RobotTopic",
-                     "--moc-id", "m", "--rig", "rig-a@1", "--meta", "k=v",
+                     "--collection-id", "m", "--rig", "rig-a@1", "--meta", "k=v",
                      "--workspace-dir", state)  # fmt: skip
     assert by_id["metadata"] == {"k": "v", "robotics.rig": {"id": "rig-a", "rev": 1}}
     alias = cli_json("run", "create", "--run-id", "r3", "--topic", "RobotTopic",
-                     "--moc-id", "m", "--rig", "rig-a@2",
+                     "--collection-id", "m", "--rig", "rig-a@2",
                      "--workspace-dir", state)  # fmt: skip
     assert alias["metadata"]["robotics.rig"]["rev"] == 2
 
@@ -290,7 +290,7 @@ def test_run_add_rig_pins_the_current_revision(ws):
 def test_run_update_rig_repins(ws):
     _, state = ws
     add_rig(state)
-    cli("run", "add", "--run-id", "r1", "--topic", "RobotTopic", "--moc-id", "m",
+    cli("run", "add", "--run-id", "r1", "--topic", "RobotTopic", "--collection-id", "m",
         "--rig", "rig-a@1", "--workspace-dir", state)  # fmt: skip
     cli("rig", "revise", "rig-a", "--set", "safety=2", "--workspace-dir", state)
     out = cli_json("run", "update", "r1", "--rig", "rig-a", "--workspace-dir", state)
@@ -302,7 +302,7 @@ def test_run_update_rig_repins(ws):
 def test_run_rig_errors_are_exit_2_and_write_nothing(ws):
     _, state = ws
     add_rig(state)
-    base = ["run", "add", "--moc-id", "m", "--workspace-dir", state, "--run-id"]
+    base = ["run", "add", "--collection-id", "m", "--workspace-dir", state, "--run-id"]
     # a template without a ref-rig field
     no_field = cli(*base, "r1", "--topic", "MlTopic", "--rig", "rig-a", ok=False)
     assert no_field.exit_code == 2 and "ref-rig" in no_field.output
@@ -322,7 +322,7 @@ def test_run_rig_errors_are_exit_2_and_write_nothing(ws):
 def test_run_without_rig_is_unchanged(ws):
     _, state = ws
     run = cli_json("run", "add", "--run-id", "r1", "--topic", "MlTopic",
-                   "--moc-id", "m", "--meta", "seed=1",
+                   "--collection-id", "m", "--meta", "seed=1",
                    "--workspace-dir", state)  # fmt: skip
     assert run["metadata"] == {"seed": "1"}
 

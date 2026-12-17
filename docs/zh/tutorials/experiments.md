@@ -23,7 +23,7 @@ topic、分析文档以及任务 × 算法表都存在同一个 SQLite 工作区
 - **工作区（workspace）** —— 一个目录里的 SQLite 数据库（`expnote.sqlite`）、
   它的 `events.jsonl` 审计日志和 `config.toml`。用 `--workspace NAME` 选择已注册的
   工作区。
-- **MOC** —— map of content，最外层的分组。`expnote init` 会自动创建 MOC
+- **合集（Collection）** —— 一组有名字的主题，最外层的分组。`expnote init` 会自动创建合集
   `default`。
 - **Topic** —— 把回答同一个问题的 run 分到一组，例如 *Two-arm baseline*。
 - **Run** —— 一条训练或评估记录：purpose、与其他 run 的 relation、一行结果、
@@ -82,7 +82,7 @@ expnote web: http://localhost:8765
 
 把上面打印的地址加上这些 hash 逐个浏览：
 
-- `#/moc/default` —— MOC 和它下面的 topic *Two-arm baseline*。
+- `#/collection/default` —— 合集和它下面的 topic *Two-arm baseline*。
 - `#/run/t2p-ppo-s2` —— run 页面：purpose、relation、result、analysis，以及带类型
   的 metadata（`arm`、`seed`、`synthetic`）。
 - `#/doc/t2p-analysis` —— *Two-arm analysis*，两张图分别由 `returns.csv` 和
@@ -99,18 +99,18 @@ expnote web: http://localhost:8765
 
 ```bash
 expnote init --workspace t2p-runs
-expnote topic add "Two-arm baseline" --workspace t2p-runs --moc-id default \
+expnote topic add "Two-arm baseline" --workspace t2p-runs --collection-id default \
   --summary "TRPO and PPO-clip on one toy task"
 ```
 
-`init` 同时创建了 MOC `default`；`expnote workspace list` 会打印后面画图需要的工作区
+`init` 同时创建了合集 `default`；`expnote workspace list` 会打印后面画图需要的工作区
 目录。
 
 每个臂、每个 seed 登记一条 run。Result 只写一行主要指标，解释放在 Analysis 里；
 每个 seed 单独一条 run：
 
 ```bash
-expnote run add --workspace t2p-runs --moc-id default --topic "Two-arm baseline" \
+expnote run add --workspace t2p-runs --collection-id default --topic "Two-arm baseline" \
   --run-id t2p-trpo-s1 --purpose "TRPO arm, seed 1" \
   --relation "Same toy task and update budget as the other arm." \
   --status finished --result "Synthetic final mean return" \
@@ -159,7 +159,7 @@ synthetic: they follow the textbook shape of each update rule.
 {{ chart:kl }}
 NOTE
 
-expnote doc add --workspace t2p-runs --doc-id t2p-analysis --moc-id default \
+expnote doc add --workspace t2p-runs --doc-id t2p-analysis --collection-id default \
   --title "Two-arm analysis" --body-file /tmp/t2p-analysis.md \
   --run-id t2p-trpo-s1 --run-id t2p-trpo-s2 \
   --run-id t2p-ppo-s1 --run-id t2p-ppo-s2

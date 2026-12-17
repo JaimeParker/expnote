@@ -568,13 +568,13 @@ def test_linked_workspace_file_with_ws_key(ws, tmp_path, monkeypatch):
     other_state = other_root / ".expnote"
     other_args = ["--workspace-dir", str(other_state)]
     cli("init", *other_args, "--obsidian-root", str(other_root))
-    cli("moc", "add", *other_args, "--moc-id", "m2", "--title", "M2")
-    cli("topic", "add", "T2", *other_args, "--moc-id", "m2")
+    cli("collection", "add", *other_args, "--collection-id", "m2", "--title", "M2")
+    cli("topic", "add", "T2", *other_args, "--collection-id", "m2")
     cli(
         "run",
         "add",
         *other_args,
-        "--moc-id",
+        "--collection-id",
         "m2",
         "--topic",
         "T2",
@@ -634,7 +634,7 @@ def test_doc_asset_route_is_unchanged(ws, client):
         "doc",
         "add",
         *args,
-        "--moc-id",
+        "--collection-id",
         "m",
         "--doc-id",
         "d1",

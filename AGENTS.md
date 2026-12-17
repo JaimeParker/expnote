@@ -17,8 +17,10 @@
 - Do not add future-facing abstractions, configuration, or integrations unless
   they are required by the task.
 - For legacy workspaces, preserve user-authored Markdown outside expnote managed
-  blocks. Import Analysis edits only when explicitly requested. Manage MOC
-  tables only inside `expnote:moc-table` markers under `##` headings.
+  blocks. Import Analysis edits only when explicitly requested. Manage collection
+  tables only inside `expnote:collection-table` markers under `##` headings. Old
+  `expnote:moc-table` blocks are still read, and are converted in place on the
+  next explicit sync.
 - Keep command output deterministic, especially for `--json`.
 - Mutating CLI commands should write audit events to the configured
   `events.jsonl`.

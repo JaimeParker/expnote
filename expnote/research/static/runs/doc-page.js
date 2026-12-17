@@ -53,7 +53,7 @@ export class SqliteDocPage extends EditableDocPage {
       ? `<div class="record-actions"><button class="top-button" type="button" data-action="edit"><i data-lucide="edit-3"></i><span data-i18n="runs.actions.edit">${T("runs.actions.edit")}</span></button><span class="edit-status" id="docEditStatus"></span></div>`
       : "";
     const notice = env.readonly ? `<p class="muted readonly-note" data-i18n="runs.workspace.readonly">${T("runs.workspace.readonly", { name: env.workspace_key || "" })}</p>` : "";
-    const node = fragment(`${hero(esc(env.title), `<code>${esc(env.id)}</code> ${esc(env.moc_title || "")}`)}${notice}${edit}`);
+    const node = fragment(`${hero(esc(env.title), `<code>${esc(env.id)}</code> ${esc(env.collection_title || "")}`)}${notice}${edit}`);
     node.querySelector('[data-action="edit"]')?.addEventListener("click", () => this.beginEdit());
     return node;
   }

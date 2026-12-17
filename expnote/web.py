@@ -267,45 +267,45 @@ def create_app(
             request,
         )
 
-    @app.get("/api/mocs")
-    def api_mocs() -> list[dict[str, Any]]:
+    @app.get("/api/collections")
+    def api_collections() -> list[dict[str, Any]]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
             return [
                 row_to_dict(row)
                 for row in conn.execute(
                     """
                     SELECT
-                        mocs.*,
+                        collections.*,
                         (
                             SELECT COUNT(*) FROM topics
-                            WHERE topics.moc_id = mocs.id
+                            WHERE topics.collection_id = collections.id
                                 AND topics.deleted_at IS NULL
                         ) AS topic_count,
                         (
                             SELECT COUNT(*) FROM runs
                             JOIN topics ON topics.id = runs.topic_id
-                            WHERE topics.moc_id = mocs.id
+                            WHERE topics.collection_id = collections.id
                                 AND topics.deleted_at IS NULL
                                 AND runs.deleted_at IS NULL
                         ) AS run_count,
                         MAX(
-                            mocs.updated_at,
+                            collections.updated_at,
                             COALESCE((
                                 SELECT MAX(topics.updated_at) FROM topics
-                                WHERE topics.moc_id = mocs.id
+                                WHERE topics.collection_id = collections.id
                                     AND topics.deleted_at IS NULL
                             ), ''),
                             COALESCE((
                                 SELECT MAX(runs.updated_at) FROM runs
                                 JOIN topics ON topics.id = runs.topic_id
-                                WHERE topics.moc_id = mocs.id
+                                WHERE topics.collection_id = collections.id
                                     AND topics.deleted_at IS NULL
                                     AND runs.deleted_at IS NULL
                             ), '')
                         ) AS last_activity_at
-                    FROM mocs
-                    WHERE mocs.deleted_at IS NULL
-                    ORDER BY mocs.updated_at DESC, mocs.id ASC
+                    FROM collections
+                    WHERE collections.deleted_at IS NULL
+                    ORDER BY collections.updated_at DESC, collections.id ASC
                     """
                 )
             ]
@@ -339,8 +339,8 @@ def create_app(
             topics = conn.execute(
                 """
                 SELECT COUNT(*) FROM topics
-                JOIN mocs ON mocs.id = topics.moc_id
-                WHERE topics.deleted_at IS NULL AND mocs.deleted_at IS NULL
+                JOIN collections ON collections.id = topics.collection_id
+                WHERE topics.deleted_at IS NULL AND collections.deleted_at IS NULL
                 """
             ).fetchone()[0]
             return {
@@ -350,25 +350,25 @@ def create_app(
                 "by_template_status": status_counts_by_template(conn, state_root),
             }
 
-    @app.get("/api/mocs/{moc_id}")
-    def api_moc(moc_id: str) -> dict[str, Any]:
+    @app.get("/api/collections/{collection_id}")
+    def api_collection(collection_id: str) -> dict[str, Any]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
             row = conn.execute(
-                "SELECT * FROM mocs WHERE id = ? AND deleted_at IS NULL",
-                (moc_id,),
+                "SELECT * FROM collections WHERE id = ? AND deleted_at IS NULL",
+                (collection_id,),
             ).fetchone()
             if row is None:
-                raise HTTPException(status_code=404, detail="MOC not found")
+                raise HTTPException(status_code=404, detail="Collection not found")
             data = row_to_dict(row)
-            data["topics"] = _topics(conn, moc_id, state_root)
-            data["docs"] = _docs(conn, moc_id=moc_id)
+            data["topics"] = _topics(conn, collection_id, state_root)
+            data["docs"] = _docs(conn, collection_id=collection_id)
             return data
 
-    @app.get("/api/mocs/{moc_id}/topics")
-    def api_moc_topics(moc_id: str) -> list[dict[str, Any]]:
+    @app.get("/api/collections/{collection_id}/topics")
+    def api_collection_topics(collection_id: str) -> list[dict[str, Any]]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
-            _require_moc(conn, moc_id)
-            return _topics(conn, moc_id, state_root)
+            _require_collection(conn, collection_id)
+            return _topics(conn, collection_id, state_root)
 
     @app.get("/api/topics/{topic_id}/runs")
     def api_topic_runs(topic_id: str) -> list[dict[str, Any]]:
@@ -382,7 +382,7 @@ def create_app(
 
     @app.get("/api/runs")
     def api_runs(
-        moc_id: str | None = None,
+        collection_id: str | None = None,
         topic_id: str | None = None,
         status: str | None = None,
         q: str | None = None,
@@ -390,7 +390,7 @@ def create_app(
         with readonly_transaction(root, state_dir=state_dir) as conn:
             return _runs(
                 conn,
-                moc_id=moc_id,
+                collection_id=collection_id,
                 topic_id=topic_id,
                 status=status,
                 q=q,
@@ -642,11 +642,11 @@ def create_app(
 
     @app.get("/api/docs")
     def api_docs(
-        moc_id: str | None = None,
+        collection_id: str | None = None,
         q: str | None = None,
     ) -> list[dict[str, Any]]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
-            return _docs(conn, moc_id=moc_id, q=q)
+            return _docs(conn, collection_id=collection_id, q=q)
 
     @app.get("/api/docs/{doc_id}")
     def api_doc(doc_id: str, ws: str | None = None) -> Any:
@@ -791,11 +791,11 @@ def create_app(
                         runs.result,
                         runs.purpose,
                         topics.title AS topic_title,
-                        mocs.title AS moc_title
+                        collections.title AS collection_title
                     FROM benchmark_cells
                     JOIN runs ON runs.id = benchmark_cells.run_id
                     JOIN topics ON topics.id = runs.topic_id
-                    JOIN mocs ON mocs.id = topics.moc_id
+                    JOIN collections ON collections.id = topics.collection_id
                     WHERE benchmark_cells.benchmark_id = ?
                         AND benchmark_cells.deleted_at IS NULL
                         AND runs.deleted_at IS NULL
@@ -856,11 +856,11 @@ def _run_detail(
 ) -> dict[str, Any]:
     row = conn.execute(
         f"""
-        SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-            mocs.title AS moc_title, {template_column(conn)} AS template
+        SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+            collections.title AS collection_title, {template_column(conn)} AS template
         FROM runs
         JOIN topics ON topics.id = runs.topic_id
-        JOIN mocs ON mocs.id = topics.moc_id
+        JOIN collections ON collections.id = topics.collection_id
         WHERE runs.id = ? AND runs.deleted_at IS NULL
         """,
         (run_id,),
@@ -906,8 +906,8 @@ def _doc_detail(
 ) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT docs.*, mocs.title AS moc_title
-        FROM docs JOIN mocs ON mocs.id = docs.moc_id
+        SELECT docs.*, collections.title AS collection_title
+        FROM docs JOIN collections ON collections.id = docs.collection_id
         WHERE docs.id = ? AND docs.deleted_at IS NULL
         """,
         (doc_id,),
@@ -963,12 +963,12 @@ def _check_expected_updated_at(current: str, expected: str) -> None:
         )
 
 
-def _require_moc(conn: sqlite3.Connection, moc_id: str) -> None:
+def _require_collection(conn: sqlite3.Connection, collection_id: str) -> None:
     row = conn.execute(
-        "SELECT id FROM mocs WHERE id = ? AND deleted_at IS NULL", (moc_id,)
+        "SELECT id FROM collections WHERE id = ? AND deleted_at IS NULL", (collection_id,)
     ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="MOC not found")
+        raise HTTPException(status_code=404, detail="Collection not found")
 
 
 def _require_doc(conn: sqlite3.Connection, doc_id: str) -> None:
@@ -980,20 +980,20 @@ def _require_doc(conn: sqlite3.Connection, doc_id: str) -> None:
 
 
 def _topics(
-    conn: sqlite3.Connection, moc_id: str, workspace_dir: Path | None = None
+    conn: sqlite3.Connection, collection_id: str, workspace_dir: Path | None = None
 ) -> list[dict[str, Any]]:
     rows = [
         row_to_dict(row)
         for row in conn.execute(
             """
-            SELECT topics.*, mocs.title AS moc_title
-            FROM topics JOIN mocs ON mocs.id = topics.moc_id
-            WHERE topics.moc_id = ?
+            SELECT topics.*, collections.title AS collection_title
+            FROM topics JOIN collections ON collections.id = topics.collection_id
+            WHERE topics.collection_id = ?
                 AND topics.deleted_at IS NULL
-                AND mocs.deleted_at IS NULL
+                AND collections.deleted_at IS NULL
             ORDER BY topics.created_at DESC, topics.title DESC
             """,
-            (moc_id,),
+            (collection_id,),
         )
     ]
     return annotate_rows(rows, workspace_dir)
@@ -1002,7 +1002,7 @@ def _topics(
 def _runs(
     conn: sqlite3.Connection,
     *,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
     topic_id: str | None = None,
     status: str | None = None,
     q: str | None = None,
@@ -1011,9 +1011,9 @@ def _runs(
 ) -> list[dict[str, Any]]:
     clauses = ["runs.deleted_at IS NULL", "topics.deleted_at IS NULL"]
     params: list[Any] = []
-    if moc_id is not None:
-        clauses.append("topics.moc_id = ?")
-        params.append(moc_id)
+    if collection_id is not None:
+        clauses.append("topics.collection_id = ?")
+        params.append(collection_id)
     if topic_id is not None:
         clauses.append("runs.topic_id = ?")
         params.append(topic_id)
@@ -1033,11 +1033,11 @@ def _runs(
         _render_run_text_fields(row_to_dict(row), active_run_ids)
         for row in conn.execute(
             f"""
-            SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                mocs.title AS moc_title, {template_column(conn)} AS template
+            SELECT runs.*, topics.title AS topic_title, topics.collection_id,
+                collections.title AS collection_title, {template_column(conn)} AS template
             FROM runs
             JOIN topics ON topics.id = runs.topic_id
-            JOIN mocs ON mocs.id = topics.moc_id
+            JOIN collections ON collections.id = topics.collection_id
             WHERE {where}
             ORDER BY runs.started_at DESC, runs.id DESC
             LIMIT 500
@@ -1051,16 +1051,16 @@ def _runs(
 def _docs(
     conn: sqlite3.Connection,
     *,
-    moc_id: str | None = None,
+    collection_id: str | None = None,
     run_id: str | None = None,
     q: str | None = None,
 ) -> list[dict[str, Any]]:
-    clauses = ["docs.deleted_at IS NULL", "mocs.deleted_at IS NULL"]
+    clauses = ["docs.deleted_at IS NULL", "collections.deleted_at IS NULL"]
     params: list[Any] = []
-    joins = "JOIN mocs ON mocs.id = docs.moc_id"
-    if moc_id is not None:
-        clauses.append("docs.moc_id = ?")
-        params.append(moc_id)
+    joins = "JOIN collections ON collections.id = docs.collection_id"
+    if collection_id is not None:
+        clauses.append("docs.collection_id = ?")
+        params.append(collection_id)
     if run_id is not None:
         joins += " JOIN doc_runs ON doc_runs.doc_id = docs.id"
         clauses.append("doc_runs.run_id = ?")
@@ -1075,7 +1075,7 @@ def _docs(
         row_to_dict(row)
         for row in conn.execute(
             f"""
-            SELECT docs.*, mocs.title AS moc_title
+            SELECT docs.*, collections.title AS collection_title
             FROM docs {joins}
             WHERE {where}
             ORDER BY docs.updated_at DESC, docs.id DESC
@@ -1098,7 +1098,7 @@ def _doc_runs(
         for row in conn.execute(
             """
             SELECT doc_runs.*, runs.status, runs.purpose, runs.relation, runs.result,
-                topics.title AS topic_title, topics.moc_id
+                topics.title AS topic_title, topics.collection_id
             FROM doc_runs
             JOIN runs ON runs.id = doc_runs.run_id
             JOIN topics ON topics.id = runs.topic_id

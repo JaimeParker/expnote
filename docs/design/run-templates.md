@@ -1,5 +1,7 @@
 # Run templates and the shared component registry — contract
 
+> MOC was renamed to Collection (see the [upgrade note](../guides/collection-rename.md)).
+
 - **Status**: Implementation contract, `v1` (Phase 0 of the plan in §13).
 - **Scope**: the run record (`expnote/*.py`) and the Runs Web UI (`expnote/research/static/runs/`).
 - **Audience**: the agents implementing the lanes in §13. Follow this page literally.

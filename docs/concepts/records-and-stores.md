@@ -19,7 +19,7 @@ stay readable with no expnote installed.
 | Fact | Store | Authoritative copy | Edited with |
 | --- | --- | --- | --- |
 | a run, its purpose, result, metadata | run registry (`expnote.sqlite`) | SQLite | `expnote run add/update`, the runs UI |
-| a topic, a MOC, artifacts, run relations | run registry | SQLite | `expnote topic`, `expnote moc`, `expnote artifact` |
+| a topic, a collection, artifacts, run relations | run registry | SQLite | `expnote topic`, `expnote collection`, `expnote artifact` |
 | an analysis document over several runs | run registry | SQLite (body + chart definitions) | `expnote doc add/update`, the document page |
 | a benchmark's tasks, algorithms and cells | run registry | SQLite | `expnote benchmark` |
 | a plan, exec plan, evidence page, result, deviation | research folder (`vault`; any plain local folder; no `.obsidian/` required) | the Markdown file where it lives on disk | your editor, then `expnote check` |

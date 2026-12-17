@@ -22,12 +22,12 @@ has a profile note and, usually, a linked run-registry workspace.
 **Workspace**
 : A run-registry store: one `expnote.sqlite`, one `events.jsonl`, one
   `config.toml`, under the data home. It holds topics, runs, artifacts, analysis
-  documents, MOCs and benchmarks. `--workspace <name>` selects one. A workspace is
+  documents, collections and benchmarks. `--workspace <name>` selects one. A workspace is
   not a project; a project may link one.
 
-**MOC**
-: A map-of-content record in the run registry. It is the first level of
-  organisation, and topics belong to a MOC. `expnote moc`.
+**Collection**
+: A named group of topics in the run registry. It is the first level of
+  organisation, and topics belong to a collection. `expnote collection`.
 
 **Run template**
 : A JSON file that tells the Run Registry which typed fields, sections, list

@@ -10,7 +10,7 @@ stands alone if you are here for a specific question.
 | Page | Answers |
 | --- | --- |
 | {doc}`records-and-stores` | Which of the three stores holds what, and which one is authoritative for a given fact? |
-| {doc}`run-registry` | How do MOCs, topics, runs, analysis documents and benchmark matrices fit together? |
+| {doc}`run-registry` | How do collections, topics, runs, analysis documents and benchmark matrices fit together? |
 | {doc}`research-loop` | How does a plan become an execution, evidence, a result and a finding, and what gates each step? |
 | {doc}`methodology-records` | What are Rulings, Decisions, Questions, Findings, Risks, agreements and terms, and how are they linked? |
 | {doc}`documents-and-rounds` | Where does a document's text live, what is a version, and how do annotation batches and rounds work? |

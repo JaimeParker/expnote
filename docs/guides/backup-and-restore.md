@@ -8,7 +8,7 @@ each one carries, and gives the restore command for each loss.
 | --- | --- | --- |
 | Methodology records, document texts, annotations, batches, user words | `annotations.sqlite` in the project's state directory | the export bundle (complete) |
 | Execution decisions and their event log | `decisions.sqlite` + `ops/decisions.jsonl` | `decision export` / `decision restore` |
-| Run registry: MOCs, topics, runs, docs, benchmarks | the run workspace (`expnote.sqlite`) | `workspace pack` / `workspace unpack` |
+| Run registry: collections, topics, runs, docs, benchmarks | the run workspace (`expnote.sqlite`) | `workspace pack` / `workspace unpack` |
 | Authored Markdown: plans, exec plans, evidence, results, TODOs | the vault or research project folder | your own sync or Git |
 
 The audit file `events.jsonl` sits beside the stores; a backup of the state
@@ -138,11 +138,14 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
   without `--replace`, and rewrites the local path configuration.
 - `--no-obsidian` drops the Obsidian projection keys for a web-only workspace and
   cannot be combined with `--obsidian-root`, `--notes-dir`, `--docs-dir` or
-  `--moc-path`.
+  `--index-path`.
 - An archive whose `state/config.toml` is missing, or that carries no
   `expnote-pack.json`, is refused before anything is extracted.
 - The doc chart assets (`doc-assets/<doc_id>/`) live inside the workspace
   directory and therefore travel with it.
+- The first open after the MOC → Collection upgrade leaves
+  `expnote.pre-collection-<stamp>.sqlite` beside `expnote.sqlite`; it is part of
+  the state directory, so `pack` carries it too ({doc}`collection-rename`).
 
 ## 5. The `adopt` backup
 

@@ -26,8 +26,8 @@ they say nothing about real training.
 - **Workspace** — the SQLite database (`expnote.sqlite`), its `events.jsonl`
   audit log, and `config.toml`, in one directory. `--workspace NAME` selects a
   registered one.
-- **MOC** — a map of content, the outermost grouping. `expnote init` creates the
-  MOC `default` for you.
+- **Collection** — a named group of topics, the outermost grouping. `expnote init`
+  creates the collection `default` for you.
 - **Topic** — groups the runs that answer one question, for example
   *Two-arm baseline*.
 - **Run** — one training or evaluation record: purpose, relation to the other
@@ -88,7 +88,7 @@ expnote web: http://localhost:8765
 
 Browse these pages (append the hash to the URL the command printed):
 
-- `#/moc/default` — the MOC and its topic *Two-arm baseline*.
+- `#/collection/default` — the collection and its topic *Two-arm baseline*.
 - `#/run/t2p-ppo-s2` — a run page: purpose, relation, result, analysis, and
   typed metadata (`arm`, `seed`, `synthetic`).
 - `#/doc/t2p-analysis` — *Two-arm analysis*, with two charts filled from
@@ -106,18 +106,18 @@ and add the topic:
 
 ```bash
 expnote init --workspace t2p-runs
-expnote topic add "Two-arm baseline" --workspace t2p-runs --moc-id default \
+expnote topic add "Two-arm baseline" --workspace t2p-runs --collection-id default \
   --summary "TRPO and PPO-clip on one toy task"
 ```
 
-`init` also creates the MOC `default`; `expnote workspace list` prints the
+`init` also creates the collection `default`; `expnote workspace list` prints the
 workspace directory you need later for chart data.
 
 Register one run per arm and seed. Write one headline metric in Result and put
 interpretation in Analysis; keep each seed a separate run:
 
 ```bash
-expnote run add --workspace t2p-runs --moc-id default --topic "Two-arm baseline" \
+expnote run add --workspace t2p-runs --collection-id default --topic "Two-arm baseline" \
   --run-id t2p-trpo-s1 --purpose "TRPO arm, seed 1" \
   --relation "Same toy task and update budget as the other arm." \
   --status finished --result "Synthetic final mean return" \
@@ -167,7 +167,7 @@ synthetic: they follow the textbook shape of each update rule.
 {{ chart:kl }}
 NOTE
 
-expnote doc add --workspace t2p-runs --doc-id t2p-analysis --moc-id default \
+expnote doc add --workspace t2p-runs --doc-id t2p-analysis --collection-id default \
   --title "Two-arm analysis" --body-file /tmp/t2p-analysis.md \
   --run-id t2p-trpo-s1 --run-id t2p-trpo-s2 \
   --run-id t2p-ppo-s1 --run-id t2p-ppo-s2

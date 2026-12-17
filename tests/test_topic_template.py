@@ -43,16 +43,19 @@ def test_topic_list_json_is_byte_identical_when_no_template_is_set(ws):
     out = cli("topic", "list", "--json", "--workspace-dir", ws).stdout
     assert '"template"' not in out
     assert set(json.loads(out)[0]) == {
-        "created_at", "deleted_at", "id", "moc_id", "moc_title", "summary",
-        "title", "updated_at",
+        "created_at", "deleted_at", "id", "collection_id", "collection_title",
+        "summary", "title", "updated_at",
     }  # fmt: skip
-    added = cli_json("topic", "add", "Plain", "--workspace-dir", ws, "--moc-id", "m")
-    assert set(added) == {"id", "moc_id", "summary", "title"}
+    added = cli_json(
+        "topic", "add", "Plain", "--workspace-dir", ws, "--collection-id", "m"
+    )
+    assert set(added) == {"id", "collection_id", "summary", "title"}
     assert "template" not in events(ws)[-1]["payload"]
 
 
 def test_add_with_template_round_trips_through_list_and_events(ws):
-    added = cli_json("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    added = cli_json("topic", "add", "Arm", "--workspace-dir", ws,
+                     "--collection-id", "m",
                      "--template", "robotics-policy-eval")  # fmt: skip
     assert added["template"] == "robotics-policy-eval"
     assert by_title(ws, "Arm")["template"] == "robotics-policy-eval"
@@ -63,13 +66,13 @@ def test_add_with_template_round_trips_through_list_and_events(ws):
 
 
 def test_explicit_default_template_is_stored(ws):
-    cli("topic", "add", "Explicit", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Explicit", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "ml-rl")  # fmt: skip
     assert by_title(ws, "Explicit")["template"] == "ml-rl"
 
 
 def test_unknown_template_exits_2_and_lists_the_ids(ws):
-    result = cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    result = cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
                  "--template", "ghost", ok=False)  # fmt: skip
     assert result.exit_code == 2
     assert "unknown template 'ghost'" in result.output
@@ -85,7 +88,7 @@ def test_unknown_template_exits_2_and_lists_the_ids(ws):
 
 
 def test_abstract_templates_cannot_be_attached(ws):
-    result = cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    result = cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
                  "--template", "robotics", ok=False)  # fmt: skip
     assert result.exit_code == 2
     assert "abstract" in result.output and "robotics-policy-eval" in result.output
@@ -139,7 +142,7 @@ def test_template_and_clear_template_conflict(ws):
 
 
 def run_add(state, run_id, *extra, ok=True):
-    return cli("run", "add", "--workspace-dir", state, "--moc-id", "m",
+    return cli("run", "add", "--workspace-dir", state, "--collection-id", "m",
                "--topic", "MockTopic", "--run-id", run_id, "--purpose", "p",
                *extra, ok=ok)  # fmt: skip
 

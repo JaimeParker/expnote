@@ -6,10 +6,10 @@
 //   hasResearch    research projects are mounted
 //   entryContext   "root" (opened at `/`) or "research" (opened at `/research/`)
 //
-// `#/` means: the Runs MOC overview when the shell was opened at `/` and a workspace is
+// `#/` means: the Runs collections overview when the shell was opened at `/` and a workspace is
 // attached (or there is no Research at all); otherwise the Research project index.
 
-export const RUNS_KINDS = new Set(["mocs", "moc", "topic", "runs", "run", "docs", "doc", "benchmarks", "benchmark", "w"]);
+export const RUNS_KINDS = new Set(["collections", "collection", "topic", "runs", "run", "docs", "doc", "benchmarks", "benchmark", "w"]);
 
 const LEGACY = { hasWorkspace: false, hasResearch: true, entryContext: "research", defaultWorkspace: null, linkedWorkspaces: [], declared: false };
 
@@ -33,7 +33,7 @@ export function readBootstrap(doc = typeof document !== "undefined" ? document :
   }
 }
 
-// Does a bare `#/` open the Runs MOC overview?
+// Does a bare `#/` open the Runs collections overview?
 export function rootIsRuns(boot) {
   if (!boot.hasWorkspace) return false;
   return !boot.hasResearch || boot.entryContext === "root";

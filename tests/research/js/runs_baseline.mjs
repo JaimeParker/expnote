@@ -57,13 +57,13 @@ let runs = {};
 const reply = (status, body) => ({ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body});
 globalThis.fetch = async (url) => {
   const path = String(url).split('?')[0];
-  if (path === '/api/mocs') return reply(200, []);
+  if (path === '/api/collections') return reply(200, []);
   if (path in runs) return reply(200, runs[path]);
   return reply(404, {detail: 'Not found'});
 };
 
 const run = {
-  id: 'mock-run-1', status: 'finished', moc_title: 'Baseline', topic_title: 'MockTopic', updated_at: 'u1',
+  id: 'mock-run-1', status: 'finished', collection_title: 'Baseline', topic_title: 'MockTopic', updated_at: 'u1',
   purpose: 'Train', purpose_html: 'Train $x^2$', relation: 'After [[mock-run-0]]', relation_html: 'After mock-run-0',
   result: 'ok', result_html: 'ok', analysis: '', analysis_html: '', metadata: {seed: 1, algo: 'sac'}, docs: [],
 };
@@ -82,7 +82,7 @@ const open = async (record, ws = null) => {
   const page = await open({...run, readonly: true, workspace_key: 'w0123456789'}, 'w0123456789');
   const node = page.node;
   const hero = node.byClass('hero')[0];
-  // hero: id in <code>, status badge, "moc / topic"
+  // hero: id in <code>, status badge, "collection / topic"
   assert.equal(hero.children[0].tagName, 'H1');
   assert.equal(text(hero.children[0].children[0]), 'mock-run-1');
   assert.equal(hero.children[0].children[0].tagName, 'CODE');

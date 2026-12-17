@@ -64,7 +64,7 @@ globalThis.fetch = async (url, init = {}) => {
 const asStatus = (status, body = {detail: 'x'}) => Object.assign([], {status, body});
 const count = (prefix) => calls.filter((c) => c.path.startsWith(prefix)).length;
 const exact = (path) => calls.filter((c) => c.path === path).length;
-const reset = (next = {}) => { calls.length = 0; routes = {'/api/mocs': [], ...next}; api.forgetTemplates(); };
+const reset = (next = {}) => { calls.length = 0; routes = {'/api/collections': [], ...next}; api.forgetTemplates(); };
 
 const doc = readFileSync(new URL('../../../docs/design/run-templates.md', import.meta.url), 'utf8');
 const contract = Object.fromEntries([...doc.matchAll(/```json template=([\w-]+)\n([\s\S]*?)\n```/g)].map((m) => [m[1], JSON.parse(m[2])]));
@@ -223,7 +223,7 @@ const PAYLOAD = {schema_version: 1, default: 'ml-rl', templates: [entry({...api.
 // ---- TemplatePage ------------------------------------------------------------------------------------------------------
 registry.define({id: 'tt-boom', version: 1, accepts: {}, needs: [], render() { throw new Error('kaboom'); }});
 const RUN = {
-  id: 'lab-run-1', template_id: 'lab-x', status: 'planned', moc_id: 'm', moc_title: 'Moc', topic_title: 'Topic',
+  id: 'lab-run-1', template_id: 'lab-x', status: 'planned', collection_id: 'm', collection_title: 'Collection', topic_title: 'Topic',
   purpose: 'Does X help?', purpose_html: 'Does X help?', relation: 'After r0', relation_html: 'After r0', result: 'n/a', result_html: 'n/a',
   analysis: '', analysis_html: '', updated_at: '2026-01-01T00:00:00Z',
   metadata: {'lab.operator': 'ann', 'lab.success': {k: 14, n: 20}, other: 1, wandb_url: 'https://example.test/e/p/r'}, docs: [],
@@ -282,7 +282,7 @@ const open = async (run = RUN, extra = {}) => {
   assert.equal(after[at - 1].tagName, 'H2');
   assert.equal(after[at - 1].getAttribute('data-i18n'), 'runs.run.relatedDocs');
   assert.ok(after.indexOf(body) < at);
-  // hero: status badge with the template's tone + label, then moc / topic
+  // hero: status badge with the template's tone + label, then collection / topic
   const hero = node.byClass('hero')[0];
   const badge = hero.byClass('badge')[0];
   assert.equal(badge.getAttribute('data-run-status'), 'planned');

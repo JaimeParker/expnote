@@ -28,12 +28,21 @@ def cli_json(*args):
 
 
 def make_workspace(tmp_path: Path) -> Path:
-    """A synthetic workspace (`MockTopic` under MOC `m`); returns the state dir."""
+    """A workspace (`MockTopic` under collection `m`); returns the state dir."""
     state = tmp_path / ".expnote"
     cli("init", "--workspace-dir", state, "--obsidian-root", tmp_path,
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", state, "--moc-id", "m", "--title", "M")
-    cli("topic", "add", "MockTopic", "--workspace-dir", state, "--moc-id", "m")
+        "--notes-dir", "Notes")  # fmt: skip
+    cli(
+        "collection",
+        "add",
+        "--workspace-dir",
+        state,
+        "--collection-id",
+        "m",
+        "--title",
+        "M",
+    )
+    cli("topic", "add", "MockTopic", "--workspace-dir", state, "--collection-id", "m")
     return state
 
 
@@ -99,16 +108,16 @@ def test_list_json_is_deterministic_and_shaped(ws):
 
 
 def test_list_counts_topics_by_the_template_they_render_with(ws):
-    cli("topic", "add", "Arm", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Arm", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
-    cli("topic", "add", "Gone", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Gone", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     cli("topic", "delete", "Gone", "--workspace-dir", ws)
     by_id = rows(ws)
     assert by_id["robotics-policy-eval"]["topics"] == 1
     assert by_id["ml-rl"]["topics"] == 1  # the untemplated topic
     lab = put_project_template(ws, {**BLOCKS["robotics-policy-eval"], "id": "lab"})
-    cli("topic", "add", "Lab", "--workspace-dir", ws, "--moc-id", "m",
+    cli("topic", "add", "Lab", "--workspace-dir", ws, "--collection-id", "m",
         "--template", "lab")  # fmt: skip
     assert rows(ws)["lab"]["topics"] == 1
     lab.unlink()

@@ -1,4 +1,4 @@
-// Runs layout: the sidebar (workspace links + SQL MOCs), the toolbar (search, status),
+// Runs layout: the sidebar (workspace links + SQL collections), the toolbar (search, status),
 // hash links and the HTML fragments the Runs pages share. No inline handlers: links and
 // buttons carry `data-nav="<hash>"` and one delegated listener per frame follows them.
 import { bind, getLang, t } from "/research/i18n-research.js";
@@ -200,8 +200,8 @@ export function docRunTable(rows, ws) {
 
 export function docTable(rows, ws) {
   if (!rows.length) return emptyKey("runs.table.noDocs");
-  const body = rows.map((d) => `<tr><td data-cell="doc">${navButton(hashFor(ws, "doc", d.id), `<code>${esc(d.id)}</code>`)}<br>${esc(d.title)}</td><td data-cell="moc">${esc(d.moc_title || "")}</td><td data-cell="updated">${esc(d.updated_at || "")}</td></tr>`).join("");
-  return `<table data-table="docs"><thead><tr>${th("runs.table.doc", "text")}${th("runs.table.moc", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
+  const body = rows.map((d) => `<tr><td data-cell="doc">${navButton(hashFor(ws, "doc", d.id), `<code>${esc(d.id)}</code>`)}<br>${esc(d.title)}</td><td data-cell="collection">${esc(d.collection_title || "")}</td><td data-cell="updated">${esc(d.updated_at || "")}</td></tr>`).join("");
+  return `<table data-table="docs"><thead><tr>${th("runs.table.doc", "text")}${th("runs.table.collection", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 // A long summary shows its first two lines; the whole text is the cell's tooltip.
@@ -213,36 +213,36 @@ export function benchmarkTable(rows) {
   return `<table data-table="benchmarks"><thead><tr>${th("runs.table.benchmark", "text")}${th("runs.table.id", "id")}${th("runs.table.summary", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-// The collections (MOCs) of the Runs home: one row each, with how much each holds. `/api/mocs`
+// The collections of the Runs home: one row each, with how much each holds. `/api/collections`
 // sends the counts and the last activity; a server without them leaves those cells empty.
-export function mocTable(rows) {
-  if (!rows.length) return emptyKey("runs.nav.noMocs");
+export function collectionTable(rows) {
+  if (!rows.length) return emptyKey("runs.nav.noCollections");
   const count = (value) => (value === undefined || value === null ? "" : String(value));
-  const body = rows.map((m) => `<tr><td data-cell="title">${navButton(hashFor(null, "moc", m.id), esc(m.title))}</td><td data-cell="id"><code>${esc(m.id)}</code></td><td data-cell="summary">${m.summary ? esc(m.summary) : `<span class="muted" data-i18n="runs.common.noSummary">${esc(t("runs.common.noSummary"))}</span>`}</td><td data-cell="topics">${count(m.topic_count)}</td><td data-cell="runs">${count(m.run_count)}</td><td data-cell="updated">${esc(String(m.last_activity_at || m.updated_at || "").slice(0, 10))}</td></tr>`).join("");
-  return `<table data-table="mocs"><thead><tr>${th("runs.table.moc", "text")}${th("runs.table.id", "id")}${th("runs.table.summary", "text")}${th("runs.table.topics", "num")}${th("runs.table.runs", "num")}${th("runs.table.lastActivity", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
+  const body = rows.map((m) => `<tr><td data-cell="title">${navButton(hashFor(null, "collection", m.id), esc(m.title))}</td><td data-cell="id"><code>${esc(m.id)}</code></td><td data-cell="summary">${m.summary ? esc(m.summary) : `<span class="muted" data-i18n="runs.common.noSummary">${esc(t("runs.common.noSummary"))}</span>`}</td><td data-cell="topics">${count(m.topic_count)}</td><td data-cell="runs">${count(m.run_count)}</td><td data-cell="updated">${esc(String(m.last_activity_at || m.updated_at || "").slice(0, 10))}</td></tr>`).join("");
+  return `<table data-table="collections"><thead><tr>${th("runs.table.collection", "text")}${th("runs.table.id", "id")}${th("runs.table.summary", "text")}${th("runs.table.topics", "num")}${th("runs.table.runs", "num")}${th("runs.table.lastActivity", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-// ---- MOC list (the sidebar) -------------------------------------------------------
+// ---- Collection list (the sidebar) -------------------------------------------------------
 
-let mocsPromise = null;
-let mocsAt = 0;
-const MOC_TTL_MS = 30_000;
+let collectionsPromise = null;
+let collectionsAt = 0;
+const COLLECTIONS_TTL_MS = 30_000;
 
-export function ensureMocs(signal) {
-  if (!mocsPromise || Date.now() - mocsAt > MOC_TTL_MS) {
-    mocsAt = Date.now();
-    mocsPromise = api("/api/mocs", { signal }).catch((error) => { mocsPromise = null; throw error; });
+export function ensureCollections(signal) {
+  if (!collectionsPromise || Date.now() - collectionsAt > COLLECTIONS_TTL_MS) {
+    collectionsAt = Date.now();
+    collectionsPromise = api("/api/collections", { signal }).catch((error) => { collectionsPromise = null; throw error; });
   }
-  return mocsPromise;
+  return collectionsPromise;
 }
 
-export function forgetMocs() { mocsPromise = null; }
+export function forgetCollections() { collectionsPromise = null; }
 
 // ---- frame -----------------------------------------------------------------
 
 const routeOf = (hash) => {
   const clean = String(hash || "#/").split("?")[0];
-  return clean === "#/" || clean === "" ? "#/mocs" : clean;
+  return clean === "#/" || clean === "" ? "#/collections" : clean;
 };
 
 function sideNavItem(route, icon, key) {
@@ -253,9 +253,9 @@ function toolButton(route, icon, key) {
   return `<button class="top-button" data-route="${route}" data-nav="${route}"><i data-lucide="${icon}"></i><span data-i18n="${key}">${esc(t(key))}</span></button>`;
 }
 
-function mocNavHtml(mocs) {
-  if (!mocs.length) return `<div class="empty" data-i18n="runs.nav.noMocs">${esc(t("runs.nav.noMocs"))}</div>`;
-  return mocs.map((m) => `<button class="nav-item" data-route="${hashFor(null, "moc", m.id)}" data-nav="${hashFor(null, "moc", m.id)}"><i data-lucide="database"></i><span class="nav-text">${esc(m.title)}<code>${esc(m.id)}</code></span></button>`).join("");
+function collectionNavHtml(collections) {
+  if (!collections.length) return `<div class="empty" data-i18n="runs.nav.noCollections">${esc(t("runs.nav.noCollections"))}</div>`;
+  return collections.map((m) => `<button class="nav-item" data-route="${hashFor(null, "collection", m.id)}" data-nav="${hashFor(null, "collection", m.id)}"><i data-lucide="database"></i><span class="nav-text">${esc(m.title)}<code>${esc(m.id)}</code></span></button>`).join("");
 }
 
 export function markActive(root, hash = window.location.hash) {
@@ -285,9 +285,9 @@ export function runsFrame({ params, signal } = {}) {
   const node = h("div", { class: "runs-view" });
   const side = h("aside", { class: "runs-side", "aria-label": t("runs.nav.workspace") });
   bind(side, "aria-label", (api) => api.t("runs.nav.workspace"));
-  side.innerHTML = `<p class="label" data-i18n="runs.nav.workspace">${esc(t("runs.nav.workspace"))}</p>${sideNavItem("#/mocs", "layout-dashboard", "runs.nav.mocOverview")}${sideNavItem("#/runs", "activity", "runs.nav.allRuns")}${sideNavItem("#/docs", "file-text", "runs.nav.allDocs")}${sideNavItem("#/benchmarks", "table", "runs.nav.allBenchmarks")}<p class="label" data-i18n="runs.nav.sqlMocs">${esc(t("runs.nav.sqlMocs"))}</p><div class="moc-nav"></div>`;
+  side.innerHTML = `<p class="label" data-i18n="runs.nav.workspace">${esc(t("runs.nav.workspace"))}</p>${sideNavItem("#/collections", "layout-dashboard", "runs.nav.overview")}${sideNavItem("#/runs", "activity", "runs.nav.allRuns")}${sideNavItem("#/docs", "file-text", "runs.nav.allDocs")}${sideNavItem("#/benchmarks", "table", "runs.nav.allBenchmarks")}<p class="label" data-i18n="runs.nav.collections">${esc(t("runs.nav.collections"))}</p><div class="collection-nav"></div>`;
   const toolbar = h("div", { class: "toolbar" });
-  toolbar.innerHTML = `<div class="toolbar-group"><button class="top-button" type="button" data-action="back"><i data-lucide="arrow-left"></i><span data-i18n="runs.toolbar.back">${esc(t("runs.toolbar.back"))}</span></button></div><div class="toolbar-group">${toolButton("#/mocs", "library", "runs.toolbar.mocs")}${toolButton("#/runs", "list-filter", "runs.toolbar.runs")}${toolButton("#/docs", "book-open", "runs.toolbar.docs")}${toolButton("#/benchmarks", "table", "runs.toolbar.benchmarks")}</div>`;
+  toolbar.innerHTML = `<div class="toolbar-group"><button class="top-button" type="button" data-action="back"><i data-lucide="arrow-left"></i><span data-i18n="runs.toolbar.back">${esc(t("runs.toolbar.back"))}</span></button></div><div class="toolbar-group">${toolButton("#/collections", "library", "runs.toolbar.collections")}${toolButton("#/runs", "list-filter", "runs.toolbar.runs")}${toolButton("#/docs", "book-open", "runs.toolbar.docs")}${toolButton("#/benchmarks", "table", "runs.toolbar.benchmarks")}</div>`;
   const search = h("input", { type: "search", class: "runs-search", placeholder: t("runs.search.placeholder"), "aria-label": t("runs.search.placeholder") });
   bind(search, "placeholder", (api) => api.t("runs.search.placeholder"));
   const status = h("select", { class: "runs-status", "aria-label": t("runs.status.any") });
@@ -320,15 +320,15 @@ export function runsFrame({ params, signal } = {}) {
   status.addEventListener("change", filter);
   refreshIcons(node);
   markActive(node);
-  ensureMocs(signal).then((mocs) => {
-    const box = side.querySelector(".moc-nav");
+  ensureCollections(signal).then((collections) => {
+    const box = side.querySelector(".collection-nav");
     if (!box) return;
-    box.innerHTML = mocNavHtml(mocs);
+    box.innerHTML = collectionNavHtml(collections);
     refreshIcons(box);
     markActive(node);
   }).catch(() => {
-    const box = side.querySelector(".moc-nav");
-    if (box) box.innerHTML = mocNavHtml([]);
+    const box = side.querySelector(".collection-nav");
+    if (box) box.innerHTML = collectionNavHtml([]);
   });
   return { node, main, side, toolbar, status };
 }

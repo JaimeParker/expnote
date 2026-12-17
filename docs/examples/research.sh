@@ -180,13 +180,13 @@ expnote exec advance PLAN-001-S1 --to running --no-quiet --apply
 # end execution
 
 # start runs
-expnote moc add --workspace warmup-runs --moc-id warmup --title "Warmup study"
-expnote topic add "Peak loss" --workspace warmup-runs --moc-id warmup
+expnote collection add --workspace warmup-runs --collection-id warmup --title "Warmup study"
+expnote topic add "Peak loss" --workspace warmup-runs --collection-id warmup
 
-expnote run add --workspace warmup-runs --moc-id warmup --topic "Peak loss" \
+expnote run add --workspace warmup-runs --collection-id warmup --topic "Peak loss" \
   --run-id warm0001 --purpose "Demonstrate the no-warmup arm" --status finished \
   --result "Peak synthetic loss 1.20 over steps 1–5" --meta arm=none
-expnote run add --workspace warmup-runs --moc-id warmup --topic "Peak loss" \
+expnote run add --workspace warmup-runs --collection-id warmup --topic "Peak loss" \
   --run-id warm0002 --purpose "Demonstrate the linear-warmup arm" --status finished \
   --result "Peak synthetic loss 0.67 over steps 1–5" --meta arm=linear
 

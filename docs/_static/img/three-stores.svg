@@ -21,8 +21,8 @@
     <rect x="48" y="244" width="228" height="28" rx="6" fill="#eef2f6" stroke="#d9e0e7"/>
     <text x="60" y="263">doc-assets/</text>
   </g>
-  <text x="48" y="300" font-size="12.5" fill="#5b6b7a">Runs, topics, MOCs, documents</text>
-  <text x="48" y="319" font-size="12.5" fill="#5b6b7a">and benchmark cells.</text>
+  <text x="48" y="300" font-size="12.5" fill="#5b6b7a">Runs, topics, collections,</text>
+  <text x="48" y="319" font-size="12.5" fill="#5b6b7a">documents and benchmark cells.</text>
   <text x="48" y="341" font-size="11.5" font-weight="700" fill="#0e6b66">authoritative &#183; SQLite</text>
 
   <!-- ============ store 2 ============ -->

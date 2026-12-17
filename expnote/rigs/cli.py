@@ -389,7 +389,7 @@ def _topic_template_column(
                 )
             topic_id = source["topic_id"]
         topic_id = _resolve_topic_id(
-            conn, topic, topic_id, moc_id=kwargs.get("moc_id")
+            conn, topic, topic_id, collection_id=kwargs.get("collection_id")
         )
     row = conn.execute(
         "SELECT template FROM topics WHERE id = ?", (topic_id,)

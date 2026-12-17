@@ -47,7 +47,7 @@ const attrs = (html, attr) => [...html.matchAll(new RegExp(`${attr}="([^"]*)"`, 
 
 // ---- a stubbed server ------------------------------------------------------------------------------------
 const calls = [];
-let routes = {'/api/mocs': []};
+let routes = {'/api/collections': []};
 const reply = (status, body) => ({ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body});
 globalThis.fetch = async (url) => {
   const path = String(url);
@@ -55,7 +55,7 @@ globalThis.fetch = async (url) => {
   const key = path in routes ? path : path.split('?')[0];
   return key in routes ? reply(200, routes[key]) : reply(404, {detail: 'Not found'});
 };
-const reset = (next = {}) => { calls.length = 0; routes = {'/api/mocs': [], ...next}; api.forgetTemplates(); };
+const reset = (next = {}) => { calls.length = 0; routes = {'/api/collections': [], ...next}; api.forgetTemplates(); };
 const asked = (prefix) => calls.filter((c) => c.startsWith(prefix)).length;
 
 const LAB = {

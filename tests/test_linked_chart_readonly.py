@@ -21,10 +21,10 @@ def _linked(tmp_path, monkeypatch, *, cached: bool):
     other_state = other_root / ".expnote"
     for step in (
         ["init", "--workspace-dir", str(other_state)],
-        ["moc", "add", "--workspace-dir", str(other_state), "--moc-id", "m2",
-         "--title", "M2"],
+        ["collection", "add", "--workspace-dir", str(other_state),
+         "--collection-id", "m2", "--title", "M2"],
         [
-            "doc", "add", "--workspace-dir", str(other_state), "--moc-id", "m2",
+            "doc", "add", "--workspace-dir", str(other_state), "--collection-id", "m2",
             "--doc-id", "far-doc", "--title", "Far", "--body", "{{chart:c1}}",
         ],
     ):  # fmt: skip

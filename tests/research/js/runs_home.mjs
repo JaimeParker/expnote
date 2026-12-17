@@ -74,13 +74,13 @@ const stats = {
     {template_id: 'lab-x', status: 'planned', count: 2}, {template_id: 'ml-rl', status: 'failed', count: 1},
   ],
 };
-const mocs = [
+const collections = [
   {id: 'a', title: 'Alpha', summary: 'First', topic_count: 3, run_count: 9, updated_at: '2026-01-01T00:00:00+00:00', last_activity_at: '2026-03-02T10:00:00+00:00'},
   {id: 'b', title: 'Beta', summary: '', topic_count: 1, run_count: 3, updated_at: '2026-02-01T00:00:00+00:00', last_activity_at: '2026-02-01T00:00:00+00:00'},
 ];
 const benchmarks = [{id: 'bm', title: 'Bench', summary: 'x'.repeat(300), updated_at: '2026-01-02'}];
 let cleared = 0;
-const data = {mocs, cache: {bytes: 2048}, runStats: stats, benchmarks, templates, clearCache: async () => { cleared += 1; return {bytes: 0}; }};
+const data = {collections, cache: {bytes: 2048}, runStats: stats, benchmarks, templates, clearCache: async () => { cleared += 1; return {bytes: 0}; }};
 
 const node = homeView(data);
 assert.ok(node.byClass('pfd').length === 1);
@@ -110,7 +110,7 @@ assert.deepEqual(cells.map((c) => [attr(c, 'data-key'), attr(c, 'data-tone'), te
 assert.ok(cells.every((c) => c.tagName === 'BUTTON'));
 globalThis.window = globalThis.window || globalThis;
 let went = null;
-Object.defineProperty(globalThis.window, 'location', {configurable: true, value: {get hash() { return went || '#/mocs'; }, set hash(v) { went = v; }}});
+Object.defineProperty(globalThis.window, 'location', {configurable: true, value: {get hash() { return went || '#/collections'; }, set hash(v) { went = v; }}});
 cells[3].dispatch('click');
 assert.equal(went, '#/runs?status=failed');
 
@@ -119,9 +119,9 @@ const sections = node.byClass('runs-section');
 assert.deepEqual(sections.map((s) => [text(s.byClass('runs-section-head')[0].query((e) => e.tagName === 'H2')[0]), s.byClass('count').length ? text(s.byClass('count')[0]) : null]),
   [['Collections', '2'], ['Benchmarks', '1'], ['New runs per week', null]]);
 const rowsOf = (section) => section.query((e) => e.tagName === 'TR').slice(1);
-const moc = rowsOf(sections[0]).map((r) => r.query((e) => e.tagName === 'TD').map((c) => text(c)));
-assert.deepEqual(moc, [['Alpha', 'a', 'First', '3', '9', '2026-03-02'], ['Beta', 'b', 'No summary recorded.', '1', '3', '2026-02-01']]);
-assert.ok(sections[0].query((e) => e.tagName === 'BUTTON' && attr(e, 'data-nav') === '#/moc/a').length);
+const collection = rowsOf(sections[0]).map((r) => r.query((e) => e.tagName === 'TD').map((c) => text(c)));
+assert.deepEqual(collection, [['Alpha', 'a', 'First', '3', '9', '2026-03-02'], ['Beta', 'b', 'No summary recorded.', '1', '3', '2026-02-01']]);
+assert.ok(sections[0].query((e) => e.tagName === 'BUTTON' && attr(e, 'data-nav') === '#/collection/a').length);
 const clamp = sections[1].byClass('clamp-2')[0];
 assert.equal(attr(clamp, 'title'), 'x'.repeat(300));
 assert.ok(sections[1].query((e) => attr(e, 'data-nav') === '#/benchmark/bm').length);
@@ -139,7 +139,7 @@ assert.equal(cleared, 1);
 assert.equal(text(node.byClass('gauge')[2].byClass('gauge-value')[0]), '0 B');
 
 // no benchmarks: no section; no runs: no lights, an empty activity box; old server: legacy tones
-const bare = homeView({...data, benchmarks: [], runStats: {by_status: [{status: 'running', count: 1}, {status: 'weird', count: 1}], by_week: []}, templates: null, mocs: []});
+const bare = homeView({...data, benchmarks: [], runStats: {by_status: [{status: 'running', count: 1}, {status: 'weird', count: 1}], by_week: []}, templates: null, collections: []});
 assert.deepEqual(bare.byClass('runs-section').map((s) => { const c = s.byClass('runs-section-head')[0].byClass('count')[0]; return c ? text(c) : null; }), ['0', null]);
 assert.deepEqual(bare.byClass('ann-cell').map((c) => attr(c, 'data-tone')), ['warn', 'off']);
 assert.ok(bare.byClass('empty').length >= 2);

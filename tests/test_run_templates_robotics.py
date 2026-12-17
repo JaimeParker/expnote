@@ -131,9 +131,18 @@ def test_cli_validate_and_list_show_the_robotics_templates(tmp_path):
 def test_abstract_robotics_cannot_be_a_topic_template(tmp_path):
     state = tmp_path / ".expnote"
     cli("init", "--workspace-dir", state, "--obsidian-root", tmp_path,
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", state, "--moc-id", "m", "--title", "M")
-    bad = cli("topic", "add", "T", "--workspace-dir", state, "--moc-id", "m",
+        "--notes-dir", "Notes")  # fmt: skip
+    cli(
+        "collection",
+        "add",
+        "--workspace-dir",
+        state,
+        "--collection-id",
+        "m",
+        "--title",
+        "M",
+    )
+    bad = cli("topic", "add", "T", "--workspace-dir", state, "--collection-id", "m",
               "--template", "robotics", ok=False)  # fmt: skip
     assert bad.exit_code != 0
 
@@ -168,9 +177,18 @@ def test_validate_metadata_for_each_preset(tmp_path):
 def ws(tmp_path):
     state = tmp_path / ".expnote"
     cli("init", "--workspace-dir", state, "--obsidian-root", tmp_path,
-        "--notes-dir", "Notes", "--moc-path", "Notes MOC.md")  # fmt: skip
-    cli("moc", "add", "--workspace-dir", state, "--moc-id", "m", "--title", "M")
-    cli("topic", "add", "MockEval", "--workspace-dir", state, "--moc-id", "m",
+        "--notes-dir", "Notes")  # fmt: skip
+    cli(
+        "collection",
+        "add",
+        "--workspace-dir",
+        state,
+        "--collection-id",
+        "m",
+        "--title",
+        "M",
+    )
+    cli("topic", "add", "MockEval", "--workspace-dir", state, "--collection-id", "m",
         "--template", "robotics-policy-eval")  # fmt: skip
     (tmp_path / "trial-1.mp4").write_bytes(VIDEO)
     (tmp_path / "trials.jsonl").write_text('{"trial_id": "t1", "outcome": "success"}\n')
@@ -193,8 +211,9 @@ def test_robotics_run_end_to_end(ws):
         "robotics.operator": "op-a",
     }
     run = cli_json("run", "add", "--run-id", "r1", "--topic", "MockEval",
-                   "--moc-id", "m", "--purpose", "does it pick?", "--rig", "rig-a@1",
-                   "--metadata-json", json.dumps(meta), *s)  # fmt: skip
+                   "--collection-id", "m", "--purpose", "does it pick?",
+                   "--rig", "rig-a@1", "--metadata-json", json.dumps(meta),
+                   *s)  # fmt: skip
     assert run["metadata"]["robotics.rig"] == {"id": "rig-a", "rev": 1}
     assert run["metadata"]["robotics.success"] == meta["robotics.success"]
     # artifacts by path + hash, not copied
@@ -246,7 +265,7 @@ def test_robotics_run_warns_on_stderr_about_missing_required_fields(ws):
     _, state = ws
     result = runner.invoke(
         app,
-        ["run", "add", "--run-id", "r2", "--topic", "MockEval", "--moc-id", "m",
+        ["run", "add", "--run-id", "r2", "--topic", "MockEval", "--collection-id", "m",
          "--json", "--workspace-dir", str(state)],
     )  # fmt: skip
     assert result.exit_code == 0

@@ -181,3 +181,4 @@ expnote methodology doc write-revisions --apply
 - 实际场景里的 `STORE_MIGRATED`、`ALREADY_ADOPTED`、`LOAD_ALREADY_DONE`：
   {doc}`troubleshooting`。
 - adopt 的命令面：{doc}`agent-protocol`。
+- run 登记库自己的一次性迁移（MOC 改名为合集）：{doc}`collection-rename`。

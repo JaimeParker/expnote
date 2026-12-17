@@ -62,7 +62,7 @@ const click = (el) => el.dispatch('click');
 // ---- docs ---------------------------------------------------------------------------------------------
 {
   const docs = await load('docs');
-  const run = {docs: [{id: 'doc-a', title: 'A <b>doc</b>', moc_title: 'M', updated_at: '2026-01-01'}]};
+  const run = {docs: [{id: 'doc-a', title: 'A <b>doc</b>', collection_title: 'M', updated_at: '2026-01-01'}]};
   const m = await mount(docs, {run, options: {}});
   assert.ok(m.el.innerHTML.includes('<table data-table="docs">'));
   assert.ok(m.el.innerHTML.includes('data-nav="#/doc/doc-a"'));
@@ -370,7 +370,7 @@ const click = (el) => el.dispatch('click');
   const api = fakeApi({
     '/api/runs/run-1/wandb': (path) => (path.includes('cached_only') ? {available: false} : {available: true, cached: false, run_path: 'e/p/r', groups, samples: 12}),
   });
-  const run = {id: 'run-1', moc_id: 'moc-1', relation: 'After [[run-0]]', metadata: {wandb_url: 'https://wandb.example/e/p/r'}};
+  const run = {id: 'run-1', collection_id: 'collection-1', relation: 'After [[run-0]]', metadata: {wandb_url: 'https://wandb.example/e/p/r'}};
   const m = await mount(metrics, {run, api, options: {source: 'wandb'}});
   assert.equal(api.calls[0], '/api/runs/run-1/wandb?cached_only=true', 'a cached panel is looked up first');
   const byId = (id) => all(m.el, (e) => e.getAttribute('id') === id)[0];
