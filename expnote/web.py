@@ -36,6 +36,7 @@ from expnote.run_templates.web import (
     annotate_rows,
     annotate_run_detail,
     benchmark_template_id,
+    status_counts_by_template,
     template_column,
 )
 from expnote.tensorboard_live import (
@@ -273,9 +274,38 @@ def create_app(
                 row_to_dict(row)
                 for row in conn.execute(
                     """
-                    SELECT * FROM mocs
-                    WHERE deleted_at IS NULL
-                    ORDER BY updated_at DESC, id ASC
+                    SELECT
+                        mocs.*,
+                        (
+                            SELECT COUNT(*) FROM topics
+                            WHERE topics.moc_id = mocs.id
+                                AND topics.deleted_at IS NULL
+                        ) AS topic_count,
+                        (
+                            SELECT COUNT(*) FROM runs
+                            JOIN topics ON topics.id = runs.topic_id
+                            WHERE topics.moc_id = mocs.id
+                                AND topics.deleted_at IS NULL
+                                AND runs.deleted_at IS NULL
+                        ) AS run_count,
+                        MAX(
+                            mocs.updated_at,
+                            COALESCE((
+                                SELECT MAX(topics.updated_at) FROM topics
+                                WHERE topics.moc_id = mocs.id
+                                    AND topics.deleted_at IS NULL
+                            ), ''),
+                            COALESCE((
+                                SELECT MAX(runs.updated_at) FROM runs
+                                JOIN topics ON topics.id = runs.topic_id
+                                WHERE topics.moc_id = mocs.id
+                                    AND topics.deleted_at IS NULL
+                                    AND runs.deleted_at IS NULL
+                            ), '')
+                        ) AS last_activity_at
+                    FROM mocs
+                    WHERE mocs.deleted_at IS NULL
+                    ORDER BY mocs.updated_at DESC, mocs.id ASC
                     """
                 )
             ]
@@ -306,7 +336,19 @@ def create_app(
                     """
                 )
             ]
-            return {"by_status": by_status, "by_week": by_week}
+            topics = conn.execute(
+                """
+                SELECT COUNT(*) FROM topics
+                JOIN mocs ON mocs.id = topics.moc_id
+                WHERE topics.deleted_at IS NULL AND mocs.deleted_at IS NULL
+                """
+            ).fetchone()[0]
+            return {
+                "by_status": by_status,
+                "by_week": by_week,
+                "topics": topics,
+                "by_template_status": status_counts_by_template(conn, state_root),
+            }
 
     @app.get("/api/mocs/{moc_id}")
     def api_moc(moc_id: str) -> dict[str, Any]:

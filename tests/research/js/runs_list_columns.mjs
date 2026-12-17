@@ -84,9 +84,9 @@ const row = (id, extra = {}) => ({id, status: 'finished', purpose: 'P', purpose_
   const html = layout.topicRunTable([row('mock-run-1', {purpose_html: undefined, result_html: undefined})], null);
   const nav = '<button class="link-button" title="mock-run-1" data-nav="#/run/mock-run-1"><code>mock-run-1</code></button>';
   const expected = '<table data-table="topic-runs"><thead><tr>'
-    + '<th data-col="id" data-i18n="runs.table.run">run</th><th data-col="fit" data-i18n="runs.table.status">status</th>'
-    + '<th data-col="text" data-i18n="runs.table.purpose">purpose</th><th data-col="text" data-i18n="runs.table.relation">relation</th>'
-    + '<th data-col="text" data-i18n="runs.table.result">result</th></tr></thead><tbody><tr>'
+    + '<th data-col="id" data-i18n="runs.table.run">Run</th><th data-col="fit" data-i18n="runs.table.status">Status</th>'
+    + '<th data-col="text" data-i18n="runs.table.purpose">Purpose</th><th data-col="text" data-i18n="runs.table.relation">Relation</th>'
+    + '<th data-col="text" data-i18n="runs.table.result">Result</th></tr></thead><tbody><tr>'
     + `<td data-cell="run">${nav}</td><td data-cell="status"><span class="badge status-finished" data-run-status="finished">finished</span></td>`
     + '<td data-cell="purpose" data-math-text>P</td><td data-cell="relation" data-math-text>R</td><td data-cell="result" data-math-text>ok</td></tr></tbody></table>';
   assert.equal(html, expected);
@@ -131,8 +131,8 @@ const row = (id, extra = {}) => ({id, status: 'finished', purpose: 'P', purpose_
   const html = layout.topicRunTable(rows, null, view);
   assert.deepEqual(attrs(html, 'data-cell').slice(0, 6), ['run', 'status', 'operator', 'success', 'when', 'result']);
   assert.deepEqual([...html.matchAll(/<th([^>]*)>([^<]*)<\/th>/g)].map((m) => [m[1].trim(), m[2]]), [
-    ['data-col="id" data-i18n="runs.table.run"', 'run'], ['data-col="fit" data-i18n="runs.table.status"', 'status'],
-    ['data-col="text"', 'Operator'], ['data-col="num"', 'Success'], ['', 'Updated'], ['data-col="text" data-i18n="runs.table.result"', 'result'],
+    ['data-col="id" data-i18n="runs.table.run"', 'Run'], ['data-col="fit" data-i18n="runs.table.status"', 'Status'],
+    ['data-col="text"', 'Operator'], ['data-col="num"', 'Success'], ['', 'Updated'], ['data-col="text" data-i18n="runs.table.result"', 'Result'],
   ], 'inline labels are text, @keys are data-i18n; `col` hints kept, a missing one omitted');
   assert.ok(html.startsWith('<table data-table="topic-runs">'));
   assert.ok(html.includes('<td data-cell="operator">ann &lt;o&gt;</td>'), 'metadata values are escaped');
@@ -197,7 +197,7 @@ const row = (id, extra = {}) => ({id, status: 'finished', purpose: 'P', purpose_
   // a template topic: its columns, its statuses in the filter
   page = await open(TopicPage, 't1', [row('lab-1', {template_id: 'lab-x', status: 'planned', metadata: {'lab.operator': 'ann'}})]);
   assert.equal(asked('/api/run-templates'), 1);
-  assert.deepEqual(page.node.byTag('th').map((th) => text(th)), ['run', 'status', 'Operator', 'Success', 'Updated', 'result']);
+  assert.deepEqual(page.node.byTag('th').map((th) => text(th)), ['Run', 'Status', 'Operator', 'Success', 'Updated', 'Result']);
   assert.ok(page.node.byTag('td').some((td) => td.getAttribute('data-cell') === 'operator' && text(td) === 'ann'));
   const filter = page.frame.status.byTag('option').map((o) => o.getAttribute('value'));
   assert.deepEqual(filter, ['', 'running', 'finished', 'failed', 'planned', 'aborted', 'odd']);

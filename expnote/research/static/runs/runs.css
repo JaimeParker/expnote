@@ -129,17 +129,56 @@
     font: inherit;
     text-align: left;
   }
-  .runs-view .card-button { width: 100%; cursor: pointer; }
+  /* A long unbroken id or title wraps inside its card instead of widening the whole page. */
+  .runs-view .card-button { width: 100%; min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
   .runs-view .card-button:hover { border-color: var(--accent); }
   .runs-view .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
   .runs-view .stat { min-width: 118px; padding: 10px 12px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
   .runs-view .stat strong { display: block; font-size: 1.25rem; }
-  .runs-view .stat-bars { display: flex; flex-direction: column; gap: 6px; max-width: 480px; margin-top: 14px; }
-  .runs-view .stat-bar { display: grid; grid-template-columns: 64px 1fr 28px; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
-  .runs-view .stat-bar-track { height: 10px; overflow: hidden; border-radius: 6px; background: var(--runs-line); }
-  .runs-view .stat-bar-fill { display: block; height: 100%; border-radius: 6px; background: var(--accent); }
   .runs-view .empty { padding: 18px; border: 1px dashed var(--runs-line); border-radius: 10px; color: var(--muted); }
   .runs-view .error { color: var(--red); }
+
+  /* ---- the Runs home: cockpit head, status lights, sections (home.js) ----
+     The head, gauges and lights are the shared cockpit classes of research.css (.pfd, .gauge,
+     .annunciator); only what is specific to this page is here. */
+  .runs-view .runs-home { gap: 20px; min-width: 0; }
+  .runs-view .runs-head-links { display: inline-flex; flex-wrap: wrap; gap: 2px 0; }
+  .runs-view .runs-head-links a + a::before { content: "\00b7"; margin-inline: 10px; color: var(--muted); }
+  .runs-view .runs-lights { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr)); }
+  .runs-view .runs-gauge-runs { min-inline-size: 11rem; }
+  .runs-view .runs-spark { display: flex; align-items: flex-end; gap: 3px; block-size: 1.7rem; }
+  .runs-view .runs-spark-col { display: flex; align-items: flex-end; flex: none; inline-size: 9px; block-size: 100%; }
+  .runs-view .runs-spark-bar { display: block; inline-size: 100%; block-size: calc(var(--h, 0) * 100%); min-block-size: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
+  .runs-view .runs-spark-bar.is-zero { block-size: 2px; background: var(--rule); }
+  .runs-view .cache-clear {
+    justify-self: start; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: var(--font-small);
+    font-weight: 600; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    text-underline-offset: 2px; cursor: pointer;
+  }
+  .runs-view .cache-clear:hover { text-decoration-color: currentColor; }
+  .runs-view .cache-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+  .runs-view .cache-clear:disabled { opacity: .6; cursor: wait; }
+
+  /* A section: the title, a hairline, the count at the far right (the Methodology sections). */
+  .runs-view .runs-section { display: grid; gap: 10px; min-width: 0; }
+  .runs-view .runs-section-head { display: flex; align-items: center; gap: 12px; }
+  .runs-view .runs-section-head h2 { margin: 0; font-size: 1.25rem; letter-spacing: -.01em; }
+  .runs-view .runs-section-head::after { content: ""; flex: 1; order: 1; block-size: 1px; min-inline-size: 1rem; background: var(--rule); }
+  .runs-view .runs-section-head > .count { order: 2; margin: 0; font: 600 .78rem var(--font-mono); font-variant-numeric: tabular-nums; }
+  .runs-view .runs-section-body { min-width: 0; }
+  /* A long summary keeps two lines; its tooltip holds the rest. */
+  .runs-view .clamp-2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+
+  /* New runs per week: one column per week over the full width. Heights come from --h. */
+  .runs-view .runs-weeks { position: relative; padding: 26px 24px 32px; overflow: hidden; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); }
+  .runs-view .runs-weeks-peak { position: absolute; inset-block-start: 9px; inset-inline-start: 14px; color: var(--muted); font: .7rem var(--font-mono); }
+  .runs-view .runs-weeks-plot { display: flex; align-items: flex-end; gap: 3px; block-size: 140px; border-block-end: 1px solid var(--rule); }
+  .runs-view .runs-week-col { position: relative; display: flex; align-items: flex-end; flex: 1 1 0; min-inline-size: 3px; block-size: 100%; }
+  .runs-view .runs-week-bar { display: block; inline-size: 100%; block-size: calc(var(--h, 0) * 100%); min-block-size: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
+  .runs-view .runs-week-bar.is-zero { block-size: 2px; background: var(--rule); }
+  .runs-view .runs-week-col:hover .runs-week-bar:not(.is-zero) { background: color-mix(in srgb, var(--accent) 70%, var(--ink)); }
+  .runs-view .runs-week-tick { position: absolute; inset-block-start: 100%; inset-inline-start: 50%; margin-block-start: 7px; transform: translateX(-50%); color: var(--muted); font: .68rem var(--font-mono); white-space: nowrap; pointer-events: none; }
+  @media (max-width: 600px) { .runs-view .runs-week-tick[data-minor] { display: none; } }
 
   /* ---- tables ----
      The shared table component (research.css, `.xt`) sizes and frames every Runs list. Only the

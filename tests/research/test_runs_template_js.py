@@ -48,7 +48,12 @@ def _node(script: str) -> str:
 @needs_node
 @pytest.mark.parametrize(
     "script",
-    ["runs_registry.mjs", "runs_template_page.mjs", "runs_list_columns.mjs"],
+    [
+        "runs_registry.mjs",
+        "runs_template_page.mjs",
+        "runs_list_columns.mjs",
+        "runs_home.mjs",
+    ],
 )
 def test_run_template_modules_under_node(script):
     assert _node(script).endswith("ok")

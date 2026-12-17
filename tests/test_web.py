@@ -319,6 +319,83 @@ def test_web_stats_endpoint_reports_status_and_weekly_counts(tmp_path):
     by_status = {row["status"]: row["count"] for row in data["by_status"]}
     assert by_status == {"running": 1, "finished": 1}
     assert sum(row["count"] for row in data["by_week"]) == 2
+    assert data["topics"] == 1
+    assert data["by_template_status"] == [
+        {"template_id": "ml-rl", "status": "finished", "count": 1},
+        {"template_id": "ml-rl", "status": "running", "count": 1},
+    ]
+
+
+def _cli(tmp_path: Path, *args: str) -> None:
+    workspace = str(tmp_path / ".expnote")
+    result = runner.invoke(cli_app, [*args, "--workspace-dir", workspace])
+    assert result.exit_code == 0, args
+
+
+def test_web_stats_endpoint_splits_statuses_by_template(tmp_path):
+    _workspace(tmp_path)
+    _cli(
+        tmp_path,
+        "topic",
+        "add",
+        "Eval",
+        "--moc-id",
+        "baseline",
+        "--template",
+        "robotics-policy-eval",
+    )
+    _cli(
+        tmp_path,
+        "run",
+        "add",
+        "--moc-id",
+        "baseline",
+        "--topic",
+        "Eval",
+        "--run-id",
+        "r-eval",
+        "--status",
+        "running",
+    )
+    app = create_app(tmp_path)
+
+    data = _route(app, "/api/stats").endpoint()
+
+    split = data["by_template_status"]
+    robotics = {"template_id": "robotics-policy-eval", "status": "running", "count": 1}
+    assert robotics in split
+    assert {"template_id": "ml-rl", "status": "running", "count": 1} in split
+    # The existing keys are unchanged and count every run once, whatever its template.
+    assert {row["status"]: row["count"] for row in data["by_status"]} == {"running": 2}
+
+
+def test_web_mocs_endpoint_counts_topics_runs_and_last_activity(tmp_path):
+    _workspace(tmp_path)
+    _cli(tmp_path, "moc", "add", "--moc-id", "empty", "--title", "Empty MOC")
+    for run_id in ("r2", "gone"):
+        _cli(
+            tmp_path,
+            "run",
+            "add",
+            "--moc-id",
+            "baseline",
+            "--topic",
+            "CalQL",
+            "--run-id",
+            run_id,
+        )
+    _cli(tmp_path, "run", "delete", "gone")
+    app = create_app(tmp_path)
+
+    mocs = {row["id"]: row for row in _route(app, "/api/mocs").endpoint()}
+
+    assert mocs["baseline"]["topic_count"] == 1
+    assert mocs["baseline"]["run_count"] == 2  # the soft-deleted run is not counted
+    assert mocs["empty"]["topic_count"] == 0
+    assert mocs["empty"]["run_count"] == 0
+    # `updated_at` keeps its meaning; the last activity never precedes it.
+    assert mocs["baseline"]["last_activity_at"] >= mocs["baseline"]["updated_at"]
+    assert mocs["empty"]["last_activity_at"] == mocs["empty"]["updated_at"]
 
 
 def test_web_doc_body_replaces_chart_placeholders(tmp_path):

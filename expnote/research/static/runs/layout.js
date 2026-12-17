@@ -87,14 +87,34 @@ export function hero(title, subtitle, stats = "") {
 // template does not list (free text is always valid) keeps the legacy look.
 const TONES = new Set(["neutral", "info", "ok", "warn", "bad"]);
 
+// The legacy look of the three built-in statuses (the `.status-*` rules of runs.css).
+const LEGACY_TONES = { running: "warn", finished: "ok", failed: "bad" };
+
+const declaredStatus = (statuses, raw) => (Array.isArray(statuses) ? statuses.find((s) => s && s.id === raw) : null) || null;
+
+// The words for a status: the template's label, else the shared `enum.run.*` word, else the status itself.
+export function statusLabel(status, statuses = null) {
+  const raw = String(status || "unknown");
+  const declared = declaredStatus(statuses, raw);
+  if (declared && declared.label !== undefined && declared.label !== null) return resolveLabel(declared.label);
+  const key = `enum.run.${raw}`;
+  return t(key) === key ? raw : t(key);
+}
+
+// The tone of a status in the badge vocabulary (neutral | info | ok | warn | bad): what the
+// template declares, else the legacy look of the built-in statuses, else neutral.
+export function statusTone(status, statuses = null) {
+  const raw = String(status || "unknown");
+  const declared = declaredStatus(statuses, raw);
+  if (declared && TONES.has(declared.tone)) return declared.tone;
+  return LEGACY_TONES[raw.toLowerCase()] || "neutral";
+}
+
 export function statusBadge(status, statuses = null) {
   const raw = String(status || "unknown");
-  const key = `enum.run.${raw}`;
-  const declared = Array.isArray(statuses) ? statuses.find((s) => s && s.id === raw) : null;
-  let label = t(key) === key ? raw : t(key);
-  if (declared && declared.label !== undefined && declared.label !== null) label = resolveLabel(declared.label);
+  const declared = declaredStatus(statuses, raw);
   const tone = declared && TONES.has(declared.tone) ? ` data-tone="${declared.tone}"` : "";
-  return `<span class="badge status-${esc(raw.toLowerCase())}" data-run-status="${esc(raw)}"${tone}>${esc(label)}</span>`;
+  return `<span class="badge status-${esc(raw.toLowerCase())}" data-run-status="${esc(raw)}"${tone}>${esc(statusLabel(raw, statuses))}</span>`;
 }
 
 export function formatBytes(bytes) {
@@ -184,10 +204,22 @@ export function docTable(rows, ws) {
   return `<table data-table="docs"><thead><tr>${th("runs.table.doc", "text")}${th("runs.table.moc", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
+// A long summary shows its first two lines; the whole text is the cell's tooltip.
+const clamped = (text) => (text ? `<span class="clamp-2" title="${esc(text)}">${esc(text)}</span>` : "");
+
 export function benchmarkTable(rows) {
   if (!rows.length) return emptyKey("runs.benchmarks.empty");
-  const body = rows.map((b) => `<tr><td data-cell="doc">${navButton(hashFor(null, "benchmark", b.id), `<code>${esc(b.id)}</code>`)}<br>${esc(b.title)}</td><td data-cell="updated">${esc(b.updated_at || "")}</td></tr>`).join("");
-  return `<table data-table="benchmarks"><thead><tr>${th("runs.table.benchmark", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
+  const body = rows.map((b) => `<tr><td data-cell="title">${navButton(hashFor(null, "benchmark", b.id), esc(b.title || b.id))}</td><td data-cell="id"><code>${esc(b.id)}</code></td><td data-cell="summary">${clamped(b.summary)}</td><td data-cell="updated">${esc(String(b.updated_at || "").slice(0, 10))}</td></tr>`).join("");
+  return `<table data-table="benchmarks"><thead><tr>${th("runs.table.benchmark", "text")}${th("runs.table.id", "id")}${th("runs.table.summary", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+// The collections (MOCs) of the Runs home: one row each, with how much each holds. `/api/mocs`
+// sends the counts and the last activity; a server without them leaves those cells empty.
+export function mocTable(rows) {
+  if (!rows.length) return emptyKey("runs.nav.noMocs");
+  const count = (value) => (value === undefined || value === null ? "" : String(value));
+  const body = rows.map((m) => `<tr><td data-cell="title">${navButton(hashFor(null, "moc", m.id), esc(m.title))}</td><td data-cell="id"><code>${esc(m.id)}</code></td><td data-cell="summary">${m.summary ? esc(m.summary) : `<span class="muted" data-i18n="runs.common.noSummary">${esc(t("runs.common.noSummary"))}</span>`}</td><td data-cell="topics">${count(m.topic_count)}</td><td data-cell="runs">${count(m.run_count)}</td><td data-cell="updated">${esc(String(m.last_activity_at || m.updated_at || "").slice(0, 10))}</td></tr>`).join("");
+  return `<table data-table="mocs"><thead><tr>${th("runs.table.moc", "text")}${th("runs.table.id", "id")}${th("runs.table.summary", "text")}${th("runs.table.topics", "num")}${th("runs.table.runs", "num")}${th("runs.table.lastActivity", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 // ---- MOC list (the sidebar) -------------------------------------------------------

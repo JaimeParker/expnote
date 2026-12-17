@@ -104,6 +104,29 @@ def template_column(conn: sqlite3.Connection) -> str:
     return "topics.template" if "template" in columns else "NULL"
 
 
+def status_counts_by_template(
+    conn: sqlite3.Connection, workspace_dir: Path | None
+) -> list[dict[str, Any]]:
+    """Runs per (template id, status): the Runs home picks each status's tone."""
+    ids = TemplateIds(workspace_dir)
+    counts: dict[tuple[str, str], int] = {}
+    for row in conn.execute(
+        f"""
+        SELECT {template_column(conn)} AS template, runs.status AS status,
+            COUNT(*) AS count
+        FROM runs JOIN topics ON topics.id = runs.topic_id
+        WHERE runs.deleted_at IS NULL AND topics.deleted_at IS NULL
+        GROUP BY template, runs.status
+        """
+    ):
+        key = (ids.id_for(row["template"]), row["status"])
+        counts[key] = counts.get(key, 0) + row["count"]
+    return [
+        {"template_id": template_id, "status": status, "count": count}
+        for (template_id, status), count in sorted(counts.items())
+    ]
+
+
 def annotate_rows(
     rows: list[dict[str, Any]], workspace_dir: Path | None
 ) -> list[dict[str, Any]]:

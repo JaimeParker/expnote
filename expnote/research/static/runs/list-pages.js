@@ -1,53 +1,32 @@
-// Runs list-style pages: the MOC overview, one MOC, one topic, and the run, doc and
-// benchmark lists.
+// Runs list-style pages: the Runs home (the collections overview, see home.js), one
+// collection, one topic, and the run, doc and benchmark lists.
 import { t } from "/research/i18n-research.js";
 import { enc, esc } from "/research/runs/api.js";
-import { addStatusOptions, ensureMocs, benchmarkTable, docTable, emptyKey, formatBytes, hashFor, hero, paint, topicRunTable } from "/research/runs/layout.js";
+import { benchmarkTable, addStatusOptions, docTable, emptyKey, ensureMocs, hashFor, hero, paint, topicRunTable } from "/research/runs/layout.js";
+import { paintHome } from "/research/runs/home.js";
 import { RunsPage } from "/research/runs/page.js";
-import { statusesOf, templatesForRows } from "/research/runs/template-api.js";
+import { loadTemplates, statusesOf, templatesForRows } from "/research/runs/template-api.js";
 
 const T = (key, params) => esc(t(key, params));
 const span = (key) => `<span data-i18n="${key}">${T(key)}</span>`;
 const stat = (key, value) => `<div class="stat"><span class="muted" data-i18n="${key}">${T(key)}</span><strong>${value}</strong></div>`;
-
-function weeklyRunBars(byWeek) {
-  if (!byWeek || !byWeek.length) return "";
-  const maxCount = Math.max(...byWeek.map((w) => w.count));
-  const rows = byWeek.map((w) => `<div class="stat-bar"><span>${esc(w.week)}</span><span class="stat-bar-track"><span class="stat-bar-fill" data-pct="${maxCount ? Math.round((w.count / maxCount) * 100) : 0}"></span></span><span>${w.count}</span></div>`).join("");
-  return `<h2 data-i18n="runs.home.newRunsPerWeek">${T("runs.home.newRunsPerWeek")}</h2><div class="stat-bars">${rows}</div>`;
-}
-
-// Widths come from data-pct through the CSSOM: no inline style attribute under the CSP.
-function applyBarWidths(root) {
-  for (const fill of root.querySelectorAll(".stat-bar-fill[data-pct]")) fill.style.setProperty("width", `${fill.getAttribute("data-pct")}%`);
-}
 
 const cardButton = (hash, title, id, summary) => `<button class="card card-button" data-nav="${esc(hash)}"><h3>${esc(title)}</h3>${id ? `<code>${esc(id)}</code>` : ""}<p class="muted">${esc(summary || t("runs.common.noSummary"))}</p></button>`;
 
 export class MocOverviewPage extends RunsPage {
   titleOf() { return t("runs.nav.mocOverview"); }
   async fetch() {
-    const [mocs, cache, runStats, benchmarks] = await Promise.all([
+    const [mocs, cache, runStats, benchmarks, templates] = await Promise.all([
       ensureMocs(this.ctx?.signal),
       this.get("/api/wandb/cache"),
       this.get("/api/stats"),
       this.get("/api/benchmarks"),
+      loadTemplates({ ws: this.ws, signal: this.ctx?.signal }),
     ]);
-    return { mocs, cache, runStats, benchmarks };
+    return { mocs, cache, runStats, benchmarks, templates };
   }
-  async paint({ mocs, cache, runStats, benchmarks }, main) {
-    const statusStats = runStats.by_status.map((s) => `<div class="stat"><span class="muted">${esc(s.status || t("runs.common.unknown"))}</span><strong>${s.count}</strong></div>`).join("");
-    const stats = `<div class="stats">${stat("runs.home.mocs", mocs.length)}${stat("runs.home.benchmarks", benchmarks.length)}${statusStats}<div class="stat"><span class="muted" data-i18n="runs.home.wandbCache">${T("runs.home.wandbCache")}</span><strong class="wandb-cache-size">${formatBytes(cache.bytes)}</strong><button class="top-button" type="button" data-action="clear-cache"><span data-i18n="runs.home.clearCache">${T("runs.home.clearCache")}</span></button></div></div>`;
-    const benchmarksSection = benchmarks.length
-      ? `<h2 data-i18n="runs.home.benchmarks">${T("runs.home.benchmarks")}</h2><div class="grid">${benchmarks.map((b) => cardButton(hashFor(null, "benchmark", b.id), b.title, b.id, b.summary)).join("")}</div>`
-      : "";
-    paint(main, `${hero(span("runs.home.title"), span("runs.home.subtitle"), stats)}${weeklyRunBars(runStats.by_week)}<h2 data-i18n="runs.home.mocs">${T("runs.home.mocs")}</h2><div class="grid">${mocs.map((m) => cardButton(hashFor(null, "moc", m.id), m.title, m.id, m.summary)).join("")}</div>${benchmarksSection}`);
-    applyBarWidths(main);
-    main.querySelector('[data-action="clear-cache"]')?.addEventListener("click", async () => {
-      const next = await this.get("/api/wandb/cache", { method: "DELETE" });
-      const target = main.querySelector(".wandb-cache-size");
-      if (target) target.textContent = formatBytes(next.bytes);
-    });
+  async paint(env, main) {
+    paintHome(main, { ...env, clearCache: () => this.get("/api/wandb/cache", { method: "DELETE" }) });
   }
 }
 
