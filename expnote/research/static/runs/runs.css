@@ -165,6 +165,22 @@
   .runs-view .status-running { border-color: color-mix(in srgb, var(--amber) 30%, transparent); background: color-mix(in srgb, var(--amber) 10%, var(--panel)); color: var(--amber); }
   .runs-view .status-finished { border-color: color-mix(in srgb, var(--green) 30%, transparent); background: color-mix(in srgb, var(--green) 10%, var(--panel)); color: var(--green); }
   .runs-view .status-failed { border-color: color-mix(in srgb, var(--red) 30%, transparent); background: color-mix(in srgb, var(--red) 10%, var(--panel)); color: var(--red); }
+  /* A template-declared status carries a tone (contract D8); it wins over the legacy status-* colour. */
+  .runs-view .badge[data-tone="neutral"] { border-color: var(--runs-line); background: color-mix(in srgb, var(--ink) 6%, var(--panel)); color: var(--muted); }
+  .runs-view .badge[data-tone="info"] { border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--accent); }
+  .runs-view .badge[data-tone="ok"] { border-color: color-mix(in srgb, var(--green) 30%, transparent); background: color-mix(in srgb, var(--green) 10%, var(--panel)); color: var(--green); }
+  .runs-view .badge[data-tone="warn"] { border-color: color-mix(in srgb, var(--amber) 30%, transparent); background: color-mix(in srgb, var(--amber) 10%, var(--panel)); color: var(--amber); }
+  .runs-view .badge[data-tone="bad"] { border-color: color-mix(in srgb, var(--red) 30%, transparent); background: color-mix(in srgb, var(--red) 10%, var(--panel)); color: var(--red); }
+
+  /* Template sections: a placeholder or an error card stands in for one component only. */
+  .runs-view .run-unavailable { padding: 10px 12px; border: 1px dashed var(--runs-line); border-radius: 8px; color: var(--muted); }
+  .runs-view .run-unavailable[data-state="error"] { border-color: color-mix(in srgb, var(--red) 40%, transparent); color: var(--red); }
+  .runs-view .template-note { margin: 0 0 10px; }
+
+  /* The benchmark matrix corner names its axes (columns above, rows below). */
+  .runs-view .bm-corner { display: grid; gap: 2px; padding-right: 10px; color: var(--muted); font-size: 12px; font-weight: 600; text-align: right; }
+  .runs-view .bm-corner-row { text-align: left; }
+
   .runs-view .pill { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border: 1px solid var(--runs-line); border-radius: 999px; background: var(--panel); color: var(--muted); }
 
   /* ---- run / doc records ---- */

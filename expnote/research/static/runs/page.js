@@ -5,6 +5,7 @@ import { t } from "/research/i18n-research.js";
 import { clear } from "/research/ui.js";
 import { api, esc, localizedError } from "/research/runs/api.js";
 import { paint, runsFrame } from "/research/runs/layout.js";
+import { tr } from "/research/runs/template-api.js";
 
 export class RunsPage extends PageView {
   static nodeClass = "page runs-page";
@@ -43,5 +44,13 @@ export class RunsPage extends PageView {
   readonlyNotice(env) {
     if (!env?.readonly) return "";
     return `<p class="muted readonly-note" data-i18n="runs.workspace.readonly">${esc(t("runs.workspace.readonly", { name: env.workspace_key || "" }))}</p>`;
+  }
+
+  // The topic names a template this server cannot resolve: the record is shown with the
+  // default and says why (`template_error` of contract 7.2).
+  templateNotice(env) {
+    const error = env?.template_error;
+    if (!error) return "";
+    return `<p class="muted template-note">${esc(tr("runs.tpl.templateFallback", { id: error.requested || "" }))}</p>`;
   }
 }

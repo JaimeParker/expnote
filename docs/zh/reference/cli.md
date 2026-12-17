@@ -38,13 +38,17 @@
 | `expnote init` | 创建工作区库（`expnote.sqlite`、`events.jsonl`、`config.toml`） |
 | `expnote validate` | 只读检查：计数、长期 `running` 的运行（`--stale-running-days`，默认 `2`）、缺失元数据 |
 | `expnote workspace use <name>` / `list` | 切换或列出已登记的工作区 |
-| `expnote topic add TITLE` / `list` / `update` / `delete` | 主题；`add` 接受 `--moc-id`（默认 `default`）和 `--summary` |
+| `expnote topic add TITLE` / `list` / `update` / `delete` | 主题；`add` 接受 `--moc-id`（默认 `default`）、`--summary` 和 `--template ID`；`update` 接受 `--template ID` 或 `--clear-template` |
 | `expnote topic set-schema` / `schema` / `history` | 主题的元数据 schema 及其历史 |
 | `expnote run add` / `create` | 记录一次运行：`--run-id`、`--topic` 或 `--topic-id`、`--purpose`、`--relation`、`--result`、`--analysis` 或 `--analysis-file`、`--status`（默认 `running`）、`--meta key=value`、`--meta-json key=json`、`--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | 读取运行 |
 | `expnote run update` / `refresh` / `rename` / `delete` | 修改运行；`rename` 会同时改写外键、正文中的字面编号和笔记 |
 | `expnote relation add` / `delete` | 运行之间的关系 |
-| `expnote artifact add` / `list` / `delete` | 运行附件 |
+| `expnote artifact add` / `list` / `delete` | 运行附件；`add` 接受 `--kind`、`--note`、`--hash`（记录本地文件的 SHA-256 和大小，不复制文件）、`--sha256 HEX` 和 `--meta-json OBJECT` |
+| `expnote artifact verify RUN_ID [--artifact-id ID]` | 只读：每个附件为 `ok`、`missing`、`changed`、`no-hash`、`remote` 或 `unsupported` |
+| `expnote run-template list` / `show ID` / `validate [PATH]` | 只读：列出可解析的模板（内置、用户、项目）、显示一个解析后的模板，或检查所有文件或单个文件的加载问题（有错误时退出码 1） |
+| `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | 带版本的试验台（setup）记录；每个版本不可变；`run add` 和 `run update` 接受 `--rig ID[@REV]` |
+| `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | 用户级目录：Web UI 只能从这些目录（及工作区目录）提供已登记的图片、视频和 PDF；审计事件写入配置目录的 `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表 |
 | `expnote moc add` / `list` / `show` / `update` / `delete`，`moc topic add` / `list` | MOC 记录及其主题 |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark 矩阵 |

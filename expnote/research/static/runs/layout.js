@@ -1,12 +1,14 @@
 // Runs layout: the sidebar (workspace links + SQL MOCs), the toolbar (search, status),
 // hash links and the HTML fragments the Runs pages share. No inline handlers: links and
 // buttons carry `data-nav="<hash>"` and one delegated listener per frame follows them.
-import { bind, t } from "/research/i18n-research.js";
+import { bind, getLang, t } from "/research/i18n-research.js";
 import { nav } from "/research/nav.js";
 import { mathifyText } from "/research/math.js";
 import { enhanceTables } from "/research/table.js";
 import { clear, h } from "/research/ui.js";
 import { api, enc, esc } from "/research/runs/api.js";
+import { getFieldType } from "/research/runs/field-types.js";
+import { ML_RL, resolveLabel, statusesOf, templateIdOf } from "/research/runs/template-api.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -81,11 +83,18 @@ export function hero(title, subtitle, stats = "") {
   return `<div class="hero"><h1>${title}</h1><p class="muted">${subtitle}</p>${stats}</div>`;
 }
 
-export function statusBadge(status) {
+// A template may declare its statuses with a tone (D8): `[{id, label?, tone?}]`. A status the
+// template does not list (free text is always valid) keeps the legacy look.
+const TONES = new Set(["neutral", "info", "ok", "warn", "bad"]);
+
+export function statusBadge(status, statuses = null) {
   const raw = String(status || "unknown");
   const key = `enum.run.${raw}`;
-  const label = t(key) === key ? raw : t(key);
-  return `<span class="badge status-${esc(raw.toLowerCase())}" data-run-status="${esc(raw)}">${esc(label)}</span>`;
+  const declared = Array.isArray(statuses) ? statuses.find((s) => s && s.id === raw) : null;
+  let label = t(key) === key ? raw : t(key);
+  if (declared && declared.label !== undefined && declared.label !== null) label = resolveLabel(declared.label);
+  const tone = declared && TONES.has(declared.tone) ? ` data-tone="${declared.tone}"` : "";
+  return `<span class="badge status-${esc(raw.toLowerCase())}" data-run-status="${esc(raw)}"${tone}>${esc(label)}</span>`;
 }
 
 export function formatBytes(bytes) {
@@ -102,11 +111,62 @@ export const idForRun = (row) => row.id || row.run_id;
 const th = (key, col = "") => `<th${col ? ` data-col="${col}"` : ""} data-i18n="${key}">${esc(t(key))}</th>`;
 const navButton = (hash, inner, title = "") => `<button class="link-button"${title ? ` title="${esc(title)}"` : ""} data-nav="${esc(hash)}">${inner}</button>`;
 
-export function topicRunTable(rows, ws) {
+// ---- run lists: the columns come from the template (3.1 ColumnDef) ---------------------------
+
+const COL_HINTS = new Set(["id", "fit", "num", "text"]);
+
+// The default list (the ml-rl columns, from the one built-in ml-rl template): what a template
+// without `list.columns`, and a list that mixes templates, shows.
+const DEFAULT_COLUMNS = ML_RL.list.columns;
+
+// What a list row holds for a ColumnDef `source`.
+function sourceValue(row, source) {
+  if (source.startsWith("metadata:")) return (row.metadata || {})[source.slice("metadata:".length)];
+  if (source === "id") return idForRun(row);
+  if (source === "topic") return row.topic_title;
+  return row[source];
+}
+
+const headerOf = (column) => {
+  const label = column.label;
+  const hint = COL_HINTS.has(column.col) ? ` data-col="${column.col}"` : "";
+  if (typeof label === "string" && label.startsWith("@")) return `<th${hint} data-i18n="${esc(label.slice(1))}">${esc(resolveLabel(label))}</th>`;
+  return `<th${hint}>${esc(resolveLabel(label))}</th>`;
+};
+
+// One cell. `render`: run-link | status | math-text | text | a field type id.
+function cellOf(row, column, ws, statuses) {
+  const cellAttr = `data-cell="${esc(column.id)}"`;
+  const value = sourceValue(row, column.source);
+  switch (column.render) {
+    case "run-link": return `<td ${cellAttr}>${navButton(hashFor(ws, "run", idForRun(row)), `<code>${esc(idForRun(row))}</code>`, idForRun(row))}</td>`;
+    case "status": return `<td ${cellAttr}>${statusBadge(value, statuses)}</td>`;
+    case "math-text": return `<td ${cellAttr} data-math-text>${row[`${column.source}_html`] || esc(value)}</td>`;
+    case "text": case undefined: case null: {
+      const plain = value !== null && typeof value === "object" ? getFieldType("json").format(value) : value;
+      return `<td ${cellAttr}>${esc(plain ?? "")}</td>`;
+    }
+    default: {
+      if (value === undefined || value === null || value === "") return `<td ${cellAttr}></td>`;
+      const def = { key: column.source.replace(/^metadata:/, ""), type: column.render, ...(column.def || {}) };
+      return `<td ${cellAttr}>${esc(getFieldType(column.render).format(value, def, getLang()))}</td>`;
+    }
+  }
+}
+
+// `view` = `{ byId }` from templatesForRows (resolved templates by id), or null for a list of
+// plain ml-rl runs. Rows of one template use its `list.columns`; a list that mixes templates
+// uses the default columns, with each row's status shown in its own template's statuses.
+export function topicRunTable(rows, ws, view = null) {
   if (!rows.length) return emptyKey("runs.table.noRuns");
-  const body = rows.map((r) => `<tr><td data-cell="run">${navButton(hashFor(ws, "run", idForRun(r)), `<code>${esc(idForRun(r))}</code>`, idForRun(r))}</td><td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose" data-math-text>${r.purpose_html || esc(r.purpose)}</td><td data-cell="relation" data-math-text>${r.relation_html || esc(r.relation)}</td><td data-cell="result" data-math-text>${r.result_html || esc(r.result)}</td></tr>`).join("");
-  const heads = [["run", "id"], ["status", "fit"], ["purpose", "text"], ["relation", "text"], ["result", "text"]];
-  return `<table data-table="topic-runs"><thead><tr>${heads.map(([k, col]) => th(`runs.table.${k}`, col)).join("")}</tr></thead><tbody>${body}</tbody></table>`;
+  const ids = new Set(rows.map(templateIdOf));
+  const template = (ids.size === 1 && view?.byId?.get([...ids][0])) || null;
+  const hidden = new Set((template && template.hide) || []);
+  const declared = template && template.list && template.list.columns;
+  const columns = (declared && declared.length ? declared : DEFAULT_COLUMNS).filter((c) => !hidden.has(c.source));
+  const statusesFor = (row) => statusesOf(view?.byId?.get(templateIdOf(row)));
+  const body = rows.map((r) => `<tr>${columns.map((c) => cellOf(r, c, ws, statusesFor(r))).join("")}</tr>`).join("");
+  return `<table data-table="topic-runs"><thead><tr>${columns.map(headerOf).join("")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 export function docRunTable(rows, ws) {
@@ -175,6 +235,18 @@ export function markActive(root, hash = window.location.hash) {
   }
 }
 
+// Statuses a template declares can be filtered too: add the ones the select does not have yet.
+export function addStatusOptions(select, statuses) {
+  if (!select) return;
+  const have = new Set(Array.from(select.querySelectorAll("option")).map((o) => o.getAttribute("value")));
+  for (const entry of statuses || []) {
+    if (!entry || !entry.id || have.has(entry.id)) continue;
+    have.add(entry.id);
+    const text = entry.label !== undefined && entry.label !== null ? resolveLabel(entry.label) : entry.id;
+    select.append(h("option", { value: entry.id }, text));
+  }
+}
+
 // The shell of every Runs page: `{ node, main }`. `params` seeds the search/status inputs;
 // changing them navigates to the matching list, so the URL always says what is shown.
 export function runsFrame({ params, signal } = {}) {
@@ -192,7 +264,10 @@ export function runsFrame({ params, signal } = {}) {
     status.append(option);
   }
   search.value = params?.get?.("q") || "";
-  status.value = params?.get?.("status") || "";
+  // Free-text statuses are valid: a `?status=` the list does not know keeps its own option.
+  const wanted = params?.get?.("status") || "";
+  if (wanted) addStatusOptions(status, [{ id: wanted }]);
+  status.value = wanted;
   toolbar.append(search, status);
   const main = h("div", { class: "runs-body", id: "view" });
   node.append(side, h("div", { class: "runs-main" }, toolbar, main));
@@ -223,7 +298,7 @@ export function runsFrame({ params, signal } = {}) {
     const box = side.querySelector(".moc-nav");
     if (box) box.innerHTML = mocNavHtml([]);
   });
-  return { node, main, side, toolbar };
+  return { node, main, side, toolbar, status };
 }
 
 // Every Runs table is a framed list: one component sizes the columns from the cell text.

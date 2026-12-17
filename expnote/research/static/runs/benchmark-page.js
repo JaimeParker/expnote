@@ -6,6 +6,7 @@
 import { enc, esc } from "/research/runs/api.js";
 import { emptyKey, hashFor, hero, paint } from "/research/runs/layout.js";
 import { RunsPage } from "/research/runs/page.js";
+import { DEFAULT_TEMPLATE_ID, loadTemplates, pickTemplate, resolveLabel, tr } from "/research/runs/template-api.js";
 
 const DEFAULT_WIDTH = { task: 220, algo: 120 };
 const MIN_WIDTH = { task: 100, algo: 60 };
@@ -48,7 +49,25 @@ export class BenchmarkPage extends RunsPage {
   }
 
   titleOf(env) { return env?.title || ""; }
-  fetch() { return this.get(`/api/benchmarks/${enc(this.ctx.arg)}`); }
+
+  async fetch() {
+    const b = await this.get(`/api/benchmarks/${enc(this.ctx.arg)}`);
+    this.corner = await this.cornerFor(b);
+    return b;
+  }
+
+  // The matrix corner names the axes (D9): the template's labels, or "Rows" / "Columns" when a
+  // template gives none. Plain ml-rl benchmarks (no `template_id`) keep today's empty corner.
+  async cornerFor(b) {
+    const id = b.template_id;
+    if (!id || id === DEFAULT_TEMPLATE_ID) return null;
+    const payload = await loadTemplates({ ws: this.ws, signal: this.ctx?.signal });
+    const labels = pickTemplate(payload, id).template.benchmark || {};
+    return {
+      row: labels.row_label ? resolveLabel(labels.row_label) : tr("runs.tpl.rowLabel"),
+      col: labels.col_label ? resolveLabel(labels.col_label) : tr("runs.tpl.colLabel"),
+    };
+  }
 
   onDestroy() {
     this.dropSheet();
@@ -81,7 +100,8 @@ export class BenchmarkPage extends RunsPage {
     const cellMap = {};
     (b.cells || []).forEach((c) => { cellMap[`${c.task_id}::${c.algo_id}`] = c; });
     const cols = `<colgroup><col class="col-task" data-col-idx="0">${algos.map((a, i) => `<col class="col-algo" data-col-idx="${i + 1}" data-algo-id="${esc(a.id)}">`).join("")}</colgroup>`;
-    const header = `<th class="resizable-th"><span class="col-resizer" data-col="task"></span></th>${algos.map((a) => `<th class="resizable-th" title="${esc(a.title)}">${esc(a.title)}<span class="col-resizer" data-col="algo" data-algo-id="${esc(a.id)}"></span></th>`).join("")}`;
+    const corner = this.corner ? `<span class="bm-corner"><span class="bm-corner-col">${esc(this.corner.col)}</span><span class="bm-corner-row">${esc(this.corner.row)}</span></span>` : "";
+    const header = `<th class="resizable-th">${corner}<span class="col-resizer" data-col="task"></span></th>${algos.map((a) => `<th class="resizable-th" title="${esc(a.title)}">${esc(a.title)}<span class="col-resizer" data-col="algo" data-algo-id="${esc(a.id)}"></span></th>`).join("")}`;
     const rows = tasks.map((task) => {
       const cells = algos.map((a) => {
         const c = cellMap[`${task.id}::${a.id}`];

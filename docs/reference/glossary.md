@@ -29,6 +29,15 @@ has a profile note and, usually, a linked run-registry workspace.
 : A map-of-content record in the run registry. It is the first level of
   organisation, and topics belong to a MOC. `expnote moc`.
 
+**Run template**
+: A JSON file that tells the Run Registry which typed fields, sections, list
+  columns and statuses a topic's runs use. `topic add --template ID`; the default
+  is `ml-rl`. `expnote run-template`; see {doc}`../guides/run-templates`.
+
+**Rig**
+: A versioned, immutable setup record (platform, sensors, firmware, calibration)
+  that runs reference as id plus revision. `expnote rig`.
+
 **`vault` layout**
 : The default project placement in which authored research-loop notes
   (`PLAN`, `exec`, `EV`, `RES`) live under the project folder inside the

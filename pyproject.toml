@@ -42,11 +42,13 @@ artifacts = [
   "expnote/research/static/*.html",
   "expnote/research/static/*.js",
   "expnote/research/static/*.css",
+  "expnote/research/static/runs/**",
   "expnote/research/static/katex/**",
   "expnote/research/static/fonts/**",
   "expnote/research/static/mermaid/**",
   "expnote/research/static/panzoom/**",
   "expnote/research/demo-data/**/*",
+  "expnote/run_templates/data/*.json",
 ]
 
 [tool.ruff]

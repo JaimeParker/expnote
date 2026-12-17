@@ -8,6 +8,7 @@ homes; nothing is taken from a user's project.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -170,6 +171,7 @@ def _refuse_inside_vault(root: Path, meta: dict) -> None:
 
 def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
     from expnote.db import append_event, init_store, now_iso, transaction
+    from expnote.rigs import store as rigs
 
     init_store(
         workspace_dir,
@@ -179,7 +181,7 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
         project=seed["project"],
     )
     stamp = now_iso()
-    topic_id = seed["topics"][0]["id"]
+    topic_ids = {topic["title"]: topic["id"] for topic in seed["topics"]}
     with transaction(workspace_dir, state_dir=workspace_dir) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO mocs(id, title, summary, created_at, updated_at) "
@@ -192,18 +194,20 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                 stamp,
             ),
         )
-        conn.execute(
-            "INSERT OR REPLACE INTO topics(id, moc_id, title, summary, created_at, "
-            "updated_at) VALUES(?,?,?,?,?,?)",
-            (
-                topic_id,
-                seed["moc"]["id"],
-                seed["topics"][0]["title"],
-                seed["topics"][0]["summary"],
-                stamp,
-                stamp,
-            ),
-        )
+        for topic in seed["topics"]:
+            conn.execute(
+                "INSERT OR REPLACE INTO topics(id, moc_id, title, summary, template, "
+                "created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                (
+                    topic["id"],
+                    seed["moc"]["id"],
+                    topic["title"],
+                    topic["summary"],
+                    topic.get("template"),
+                    stamp,
+                    stamp,
+                ),
+            )
         for run in seed["runs"]:
             conn.execute(
                 "INSERT OR REPLACE INTO runs(id, topic_id, purpose, relation, result, "
@@ -211,7 +215,7 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     run["id"],
-                    topic_id,
+                    topic_ids[run["topic"]],
                     run["purpose"],
                     run["relation"],
                     run["result"],
@@ -222,6 +226,45 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                     json.dumps(run["metadata"], ensure_ascii=False, sort_keys=True),
                 ),
             )
+            for artifact in run.get("artifacts", []):
+                source = assets / seed["runFiles"] / Path(artifact["uri"]).name
+                data = source.read_bytes()
+                conn.execute(
+                    "INSERT OR REPLACE INTO artifacts(id, run_id, kind, uri, note, "
+                    "created_at, sha256, size_bytes, metadata_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        artifact["id"],
+                        run["id"],
+                        artifact["kind"],
+                        artifact["uri"],
+                        artifact["note"],
+                        stamp,
+                        hashlib.sha256(data).hexdigest(),
+                        len(data),
+                        json.dumps(
+                            artifact.get("metadata", {}), sort_keys=True
+                        ),
+                    ),
+                )
+        for rig in seed.get("rigs", []):
+            for number, revision in enumerate(rig["revisions"], start=1):
+                if number == 1:
+                    rigs.add_rig(
+                        conn,
+                        rig["id"],
+                        title=rig["title"],
+                        summary=rig["summary"],
+                        content=revision["content"],
+                        note=revision["note"],
+                    )
+                else:
+                    rigs.revise_rig(
+                        conn,
+                        rig["id"],
+                        content=revision["content"],
+                        note=revision["note"],
+                    )
         for doc in seed["docs"]:
             body = (assets / doc["body"]).read_text(encoding="utf-8")
             conn.execute(
@@ -288,6 +331,8 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                         stamp,
                     ),
                 )
+    if seed.get("runFiles") and assets.joinpath(seed["runFiles"]).is_dir():
+        _copy_tree(assets / seed["runFiles"], workspace_dir / seed["runFiles"])
     doc_assets = workspace_dir / "doc-assets"
     if seed.get("docAssets") and assets.joinpath("doc-assets").is_dir():
         _copy_tree(assets / "doc-assets", doc_assets)
@@ -299,6 +344,7 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
             "runs": [run["id"] for run in seed["runs"]],
             "docs": [doc["id"] for doc in seed["docs"]],
             "benchmarks": [item["id"] for item in seed["benchmarks"]],
+            "rigs": [rig["id"] for rig in seed.get("rigs", [])],
         },
         state_dir=workspace_dir,
     )

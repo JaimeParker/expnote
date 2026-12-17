@@ -309,7 +309,41 @@ def migrate(conn: sqlite3.Connection) -> None:
         "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
         (str(SCHEMA_VERSION),),
     )
+    _migrate_run_templates(conn)
     conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _migrate_run_templates(conn: sqlite3.Connection) -> None:
+    """Additive schema for run templates, rigs and artifact hashes (see
+    docs/design/run-templates.md section 2.2). Idempotent."""
+    _add_column_if_missing(conn, "topics", "template", "TEXT")
+    _add_column_if_missing(conn, "artifacts", "sha256", "TEXT")
+    _add_column_if_missing(conn, "artifacts", "size_bytes", "INTEGER")
+    _add_column_if_missing(
+        conn, "artifacts", "metadata_json", "TEXT NOT NULL DEFAULT '{}'"
+    )
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS rigs (
+            id          TEXT PRIMARY KEY,
+            title       TEXT NOT NULL,
+            summary     TEXT NOT NULL DEFAULT '',
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            deleted_at  TEXT
+        );
+        CREATE TABLE IF NOT EXISTS rig_revisions (
+            id           TEXT PRIMARY KEY,
+            rig_id       TEXT NOT NULL REFERENCES rigs(id),
+            rev          INTEGER NOT NULL,
+            content_json TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            note         TEXT NOT NULL DEFAULT '',
+            created_at   TEXT NOT NULL,
+            UNIQUE(rig_id, rev)
+        );
+        """
+    )
 
 
 def _ensure_default_moc(conn: sqlite3.Connection) -> None:
@@ -530,8 +564,19 @@ def row_to_dict(
     include_internal: bool = False,
 ) -> dict[str, Any]:
     data = dict(row)
+    # Run-template columns are omitted while empty so every pinned output of
+    # an untemplated workspace stays byte-identical (contract section 2.2).
+    if data.get("template", 0) is None:
+        del data["template"]
+    is_artifact = "sha256" in data
+    if is_artifact:
+        for key in ("sha256", "size_bytes"):
+            if data[key] is None:
+                del data[key]
     if "metadata_json" in data:
-        data["metadata"] = json.loads(data.pop("metadata_json") or "{}")
+        metadata = json.loads(data.pop("metadata_json") or "{}")
+        if not (is_artifact and not metadata):
+            data["metadata"] = metadata
     if not include_internal:
         data.pop("analysis_rendered_hash", None)
         data.pop("body_rendered_hash", None)

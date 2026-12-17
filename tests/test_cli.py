@@ -9,6 +9,8 @@ import tarfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+import typer
 from typer.testing import CliRunner
 
 from expnote.cli import app
@@ -3186,6 +3188,70 @@ def test_run_query_supports_metadata_fields(tmp_path):
         assert [row["id"] for row in json.loads(result.output)] == expected_ids
 
 
+def test_run_query_supports_dotted_namespaced_metadata_keys(tmp_path):
+    _init_with_topic(tmp_path)
+    ws = str(tmp_path / ".expnote")
+    for run_id, commit, k in (("old", "abc123", 7), ("new", "def456", 9)):
+        result = runner.invoke(
+            app,
+            [
+                "run", "add", "--workspace-dir", ws, "--topic", "topic",
+                "--run-id", run_id,
+                "--meta", f"robotics.git_commit={commit}",
+                "--meta-json", f"robotics.success_k={k}",
+                "--meta", "seed=1",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+
+    cases = [
+        ("metadata.robotics.git_commit = 'def456'", ["new"]),
+        ("metadata.robotics.success_k >= 8", ["new"]),
+        ("metadata.robotics.success_k < 8 AND metadata.seed = '1'", ["old"]),
+        ("metadata.robotics.missing = null", ["new", "old"]),
+        ("metadata.seed = '1'", ["new", "old"]),
+    ]
+    for where, expected_ids in cases:
+        result = runner.invoke(
+            app,
+            [
+                "run", "query", "--workspace-dir", ws, "--where", where,
+                "--order-by", "id ASC", "--json",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, (where, result.output)
+        assert sorted(row["id"] for row in json.loads(result.output)) == sorted(
+            expected_ids
+        ), where
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "metadata.robotics.",
+        "metadata..x",
+        "metadata.robotics..x",
+        "metadata.Robotics.x y",
+        "metadata.robotics.x'",
+        "metadata.robotics.x\"",
+    ],
+)
+def test_run_query_rejects_malformed_dotted_metadata_keys(tmp_path, field):
+    from expnote.cli import _compile_run_query_field
+
+    with pytest.raises(typer.BadParameter):
+        _compile_run_query_field(field)
+
+
+def test_dotted_metadata_key_compiles_to_a_quoted_json_path():
+    from expnote.cli import _compile_run_query_field
+
+    assert (
+        _compile_run_query_field("metadata.robotics.git_commit")
+        == "json_extract(runs.metadata_json, '$.\"robotics.git_commit\"')"
+    )
+
+
 def test_moc_add_list_remove_and_diff(tmp_path):
     _init_with_topic(tmp_path)
     _add_run(tmp_path, "moc1", purpose="p1")
@@ -3882,7 +3948,7 @@ def test_run_query_rejects_unsupported_restricted_syntax(tmp_path):
         ["--where", "status = 'running' OR id = 'run1'"],
         ["--where", "(status = 'running')"],
         ["--where", "lower(status) = 'running'"],
-        ["--where", "metadata.hparams.lr = 0.0003"],
+        ["--where", "metadata.hparams..lr = 0.0003"],
         ["--where", "unknown = 'x'"],
         ["--order-by", "unknown ASC"],
         ["--order-by", "id SIDEWAYS"],

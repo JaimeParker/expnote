@@ -60,6 +60,14 @@ expnote run query --workspace my-runs --status finished \
 只是把记录藏起来而不销毁：被删除的 run 会从列表、查询、benchmark 矩阵和投影中
 消失。
 
+## 模板：同一种记录，不同的领域
+
+每个 topic 都可以指定一个**运行模板**（`expnote topic add … --template ID`）。上面的
+记录结构不变；模板只是增加类型化的 metadata 字段、选择 run 页面显示哪些区块，并替换
+部分用词。没有指定模板的 topic 使用默认的 `ml-rl`，也就是现在的页面。例如机器人评测
+会把成功率记成带置信区间的 `k/n`、把控制指标连同它们的定义一起记录，并引用带版本的
+rig。见 {doc}`../guides/run-templates`。
+
 ## 分析文档
 
 分析文档是存在登记库里的跨 run 总结：Markdown 正文、关联的 run，以及**用数据

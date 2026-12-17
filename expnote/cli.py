@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,7 @@ import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import unquote, urlparse
 
 import typer
 
@@ -31,6 +33,7 @@ from expnote.db import (
     now_iso,
     parse_meta,
     parse_meta_json,
+    paths_for,
     read_config,
     readonly_transaction,
     row_to_dict,
@@ -199,7 +202,6 @@ app.add_typer(
     rich_help_panel="Research layer (vault)",
 )
 
-
 WorkspaceOption = Annotated[
     str | None,
     typer.Option("--workspace", "-w", help="Registered workspace name."),
@@ -268,7 +270,13 @@ _AGENT_GUIDE = {
     },
     "commands": {
         "init": "Create a SQLite workspace",
-        "topic.add": "Create a training or experiment topic",
+        "topic.add": "Create a training or experiment topic (--template picks "
+        "a run template)",
+        "topic.update": "Update a topic's title, summary or run template "
+        "(--template, --clear-template)",
+        "run-template.list": "List run templates (id, source, shadows, topics)",
+        "run-template.show": "Show one resolved run template",
+        "run-template.validate": "Check every loadable template or one JSON file",
         "run.add": "Create a SQL-backed run record",
         "run.show": "Read SQL-backed Purpose, Relation, Result, Metadata, Analysis",
         "run.update": "Update structured run fields and metadata",
@@ -296,7 +304,8 @@ _AGENT_GUIDE = {
         "run.delete": "Soft-delete a run",
         "run.diff": "Compare two runs field by field",
         "run.stats": "Count runs grouped by a field or metadata key",
-        "artifact.add": "Attach an artifact URI/kind to a run",
+        "artifact.add": "Attach an artifact URI/kind to a run (--hash/--sha256 "
+        "record its digest, --meta-json saves a JSON object)",
         "artifact.list": "List a run's artifacts",
         "artifact.delete": "Delete an artifact record",
         "relation.add": "Add a typed relation between two runs",
@@ -641,6 +650,23 @@ _AGENT_GUIDE = {
             "bodies are never imported); use --pull-analysis or doc update"
         ),
     },
+    "run_templates": {
+        "description": (
+            "A topic may use a run template: typed, flat metadata keys (for "
+            "example robotics.success) plus labels and page sections. No "
+            "template means ml-rl, which changes nothing."
+        ),
+        "attach": "expnote topic add <title> --template <id>; "
+        "topic update <title> --template <id> | --clear-template",
+        "inspect": "expnote run-template list|show <id>|validate [file] --json",
+        "write_values": "run add|update --meta-json "
+        "'robotics.success={\"k\":14,\"n\":20}'; types validate and format "
+        "but never rewrite stored values",
+        "warnings": "template problems print as `Warning:` on stderr only; "
+        "stdout, --json and exit codes are unchanged",
+        "layers": "<workspace-dir>/run-templates/ wins, then the user config "
+        "home run-templates/, then built-ins",
+    },
     "run_record_template": {
         "description": (
             "One finished run record showing good Purpose, Relation, "
@@ -854,6 +880,48 @@ def _run_creation_warnings(
     return warnings
 
 
+def _template_problems(
+    conn: sqlite3.Connection,
+    catalog: object,
+    topic_id: str,
+    metadata: dict[str, object],
+) -> list[str]:
+    """Template problems for one run's metadata (an unusable template included)."""
+    from expnote.run_templates import topic_template, validate_metadata
+
+    row = conn.execute(
+        "SELECT template FROM topics WHERE id = ?", (topic_id,)
+    ).fetchone()
+    requested = row["template"] if row is not None else None
+    shown = topic_template(requested, catalog)  # type: ignore[arg-type]
+    problems = [f"template: {shown.error}"] if shown.error else []
+    return problems + validate_metadata(shown.resolved, metadata)
+
+
+def _warn_template(
+    root: Path, state_dir: Path | None, run_data: dict[str, object]
+) -> None:
+    """Template field problems for a run just written, on stderr (never stdout,
+    never the exit code). Untemplated topics skip the catalog entirely."""
+    from expnote.run_templates import load_catalog
+
+    try:
+        with readonly_transaction(root, state_dir=state_dir) as conn:
+            row = conn.execute(
+                "SELECT template FROM topics WHERE id = ?", (run_data["topic_id"],)
+            ).fetchone()
+            if row is None or not row["template"]:
+                return
+            catalog = load_catalog(paths_for(root, state_dir).state_dir)
+            problems = _template_problems(
+                conn, catalog, str(run_data["topic_id"]), dict(run_data["metadata"])
+            )
+    except sqlite3.Error:
+        return
+    for problem in problems:
+        typer.echo(f"Warning: {problem}", err=True)
+
+
 def _looks_like_benchmark_metadata(metadata: dict[str, object]) -> bool:
     keys = set(metadata)
     return bool({"env_id", "task", "task_id"} & keys and {"algorithm", "algo"} & keys)
@@ -1040,6 +1108,23 @@ def _render_agent_guide() -> str:
             "Artifacts and relations: artifact add/list/delete attach files "
             "or URIs to runs; relation add/delete link runs. Demo: "
             "expnote demo init|open|reset|remove manages the sample.",
+            "Artifact hashes: artifact add <run_id> <path> --kind video "
+            "--hash records sha256 and size without copying the file "
+            "(--sha256 <hex> records a given digest; relative paths are "
+            "relative to the workspace root); --meta-json '{\"label\":\"cam1\"}' "
+            "saves a JSON object with the artifact.",
+            "Run templates: a topic may use a template "
+            "(expnote topic add|update <title> --template <id>; "
+            "--clear-template). No template means ml-rl, which changes "
+            "nothing. expnote run-template list|show <id>|validate [file] "
+            "--json inspects them. Template fields are flat metadata keys "
+            "such as robotics.success, written with --meta-json "
+            "(robotics.success='{\"k\":14,\"n\":20}'); types validate and "
+            "format but never rewrite stored values. run add|update print "
+            "template problems as `Warning:` lines on stderr only; stdout, "
+            "--json and exit codes do not change. Files live in "
+            "<workspace-dir>/run-templates/ (wins), then the user config "
+            "home, then built-ins.",
             "Legacy projections: the sync family and the older markdown "
             "family both maintain legacy Markdown projections (SQLite "
             "stays the truth); --pull-docs always errors, use "
@@ -1535,6 +1620,34 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
     return True
 
 
+def _usable_template(workspace_dir: Path, template: str | None) -> str | None:
+    """A template id a topic may use, else exit 2 listing the available ids."""
+    if template is None:
+        return None
+    from expnote.run_templates.resolve import (
+        TemplateNotFound,
+        entry_or_error,
+        load_catalog,
+    )
+
+    catalog = load_catalog(workspace_dir)
+    try:
+        entry = entry_or_error(catalog, template)
+    except TemplateNotFound as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if entry.abstract:
+        usable = ", ".join(
+            tid
+            for tid in catalog.usable_ids()
+            if catalog.entries[tid].extends == entry.id
+        )
+        raise typer.BadParameter(
+            f"template '{template}' is abstract; use one of its presets"
+            + (f": {usable}" if usable else "")
+        )
+    return entry.id
+
+
 @topic_app.command("add", help="Create a topic under a MOC and print its generated id.")
 def topic_add(
     title: Annotated[str, typer.Argument(help="Topic title.")],
@@ -1544,23 +1657,35 @@ def topic_add(
         str, typer.Option("--moc-id", help="Parent SQL MOC id.")
     ] = "default",
     summary: Annotated[str, typer.Option(help="Short topic summary.")] = "",
+    template: Annotated[
+        str | None,
+        typer.Option(
+            "--template",
+            help="Run template for this topic's runs (see `run-template list`).",
+        ),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
     root = ctx.root
     state_dir = ctx.workspace_dir
+    template = _usable_template(state_dir, template)
     ts = now_iso()
     topic_id = new_id("topic")
     with transaction(root, state_dir=state_dir) as conn:
         _moc_id_exists(conn, moc_id)
         conn.execute(
             """
-            INSERT INTO topics(id, moc_id, title, summary, created_at, updated_at)
-            VALUES(?, ?, ?, ?, ?, ?)
+            INSERT INTO topics(
+                id, moc_id, title, summary, created_at, updated_at, template
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?)
             """,
-            (topic_id, moc_id, title, summary, ts, ts),
+            (topic_id, moc_id, title, summary, ts, ts, template),
         )
     payload = {"id": topic_id, "moc_id": moc_id, "title": title, "summary": summary}
+    if template is not None:
+        payload["template"] = template
     append_event(root, "topic.add", payload, state_dir=state_dir)
     _emit(payload, json_output)
 
@@ -1614,16 +1739,37 @@ def topic_update(
     ] = None,
     new_title: Annotated[str | None, typer.Option(help="New title.")] = None,
     summary: Annotated[str | None, typer.Option(help="New summary.")] = None,
+    template: Annotated[
+        str | None,
+        typer.Option(
+            "--template",
+            help="Run template for this topic's runs (see `run-template list`).",
+        ),
+    ] = None,
+    clear_template: Annotated[
+        bool,
+        typer.Option(
+            "--clear-template", help="Go back to the default template (ml-rl)."
+        ),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
     root = ctx.root
     state_dir = ctx.workspace_dir
+    if template is not None and clear_template:
+        raise typer.BadParameter("--template and --clear-template cannot be combined")
+    template = _usable_template(state_dir, template)
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
         tid = _topic_id(conn, title, moc_id=moc_id)
         old_row = conn.execute("SELECT * FROM topics WHERE id = ?", (tid,)).fetchone()
         old_data = row_to_dict(old_row)
+        if template is not None or clear_template:
+            conn.execute(
+                "UPDATE topics SET template = ?, updated_at = ? WHERE id = ?",
+                (template, ts, tid),
+            )
         if new_title is not None:
             conn.execute(
                 "UPDATE topics SET title = ?, updated_at = ? WHERE id = ?",
@@ -1638,8 +1784,8 @@ def topic_update(
         new_data = row_to_dict(row)
         changed_fields = [
             field
-            for field in ("title", "summary")
-            if old_data[field] != new_data[field]
+            for field in ("title", "summary", "template")
+            if old_data.get(field) != new_data.get(field)
         ]
         if changed_fields:
             conn.execute(
@@ -1656,12 +1802,12 @@ def topic_update(
                     ts,
                     json.dumps(changed_fields, ensure_ascii=False, sort_keys=True),
                     json.dumps(
-                        {field: old_data[field] for field in changed_fields},
+                        {field: old_data.get(field) for field in changed_fields},
                         ensure_ascii=False,
                         sort_keys=True,
                     ),
                     json.dumps(
-                        {field: new_data[field] for field in changed_fields},
+                        {field: new_data.get(field) for field in changed_fields},
                         ensure_ascii=False,
                         sort_keys=True,
                     ),
@@ -1916,6 +2062,7 @@ def run_add(
         manual_metadata_count=manual_count,
         cloned_from=run_from,
     )
+    _warn_template(root, state_dir, data)
     _emit_with_warnings(data, warnings, json_output)
 
 
@@ -2214,6 +2361,7 @@ def run_update(
     warnings = []
     if missing:
         warnings.append("run is missing topic schema metadata: " + ", ".join(missing))
+    _warn_template(root, state_dir, data)
     _emit_with_warnings(data, warnings, json_output)
 
 
@@ -3163,6 +3311,31 @@ def relation_delete(
     _emit(payload, json_output)
 
 
+_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _local_artifact_path(root: Path, uri: str) -> Path:
+    """The file an artifact URI names: `file:` or a plain path (relative paths
+    resolve against the workspace root, as the media route does)."""
+    if uri.startswith("file:"):
+        path = Path(unquote(urlparse(uri).path))
+    elif re.match(r"^[A-Za-z][A-Za-z0-9+.\-]+:", uri):
+        raise typer.BadParameter("--hash needs a local file, not a remote URI")
+    else:
+        path = Path(uri).expanduser()
+    return path if path.is_absolute() else root / path
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
 @artifact_app.command("add", help="Attach an artifact (URI and kind) to a run.")
 def artifact_add(
     run_id: Annotated[str, typer.Argument(help="Run id.")],
@@ -3171,22 +3344,90 @@ def artifact_add(
     workspace: WorkspaceOption = None,
     workspace_dir: WorkspaceDirOption = None,
     note: Annotated[str, typer.Option(help="Artifact note.")] = "",
+    sha256: Annotated[
+        str | None,
+        typer.Option("--sha256", help="Record this SHA-256 (64 hex) for the file."),
+    ] = None,
+    hash_file: Annotated[
+        bool,
+        typer.Option(
+            "--hash",
+            help="Stream the local file and record its SHA-256 and size "
+            "(the file is not copied).",
+        ),
+    ] = False,
+    meta_json: Annotated[
+        str | None,
+        typer.Option(
+            "--meta-json",
+            help="JSON object saved with the artifact (label, camera, t_start...).",
+        ),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
     root = ctx.root
     state_dir = ctx.workspace_dir
+    if sha256 is not None and hash_file:
+        raise typer.BadParameter("--sha256 and --hash cannot be combined")
+    digest: str | None = None
+    size_bytes: int | None = None
+    if sha256 is not None:
+        if not _SHA256.match(sha256):
+            raise typer.BadParameter("--sha256 must be 64 hexadecimal characters")
+        digest = sha256.lower()
+    if hash_file:
+        path = _local_artifact_path(root, uri)
+        if not path.is_file():
+            raise typer.BadParameter(f"--hash needs an existing local file: {uri}")
+        try:
+            digest, size_bytes = _hash_file(path)
+        except OSError as exc:
+            raise typer.BadParameter(f"could not read {uri}: {exc.strerror}") from exc
+    metadata: dict[str, object] = {}
+    if meta_json is not None:
+        try:
+            parsed = json.loads(meta_json)
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"--meta-json is not valid JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise typer.BadParameter("--meta-json must be a JSON object")
+        metadata = parsed
     aid = new_id("art")
     ts = now_iso()
     with transaction(root, state_dir=state_dir) as conn:
         conn.execute(
             """
-            INSERT INTO artifacts(id, run_id, kind, uri, note, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
+            INSERT INTO artifacts(
+                id, run_id, kind, uri, note, created_at,
+                sha256, size_bytes, metadata_json
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (aid, run_id, kind, uri, note, ts),
+            (
+                aid,
+                run_id,
+                kind,
+                uri,
+                note,
+                ts,
+                digest,
+                size_bytes,
+                json.dumps(metadata, ensure_ascii=False, sort_keys=True),
+            ),
         )
-    payload = {"id": aid, "run_id": run_id, "kind": kind, "uri": uri}
+    payload: dict[str, object] = {
+        "id": aid,
+        "run_id": run_id,
+        "kind": kind,
+        "uri": uri,
+    }
+    if digest is not None:
+        payload["sha256"] = digest
+    if size_bytes is not None:
+        payload["size_bytes"] = size_bytes
+    if metadata:
+        payload["metadata"] = metadata
     append_event(root, "artifact.add", payload, state_dir=state_dir)
     _emit(payload, json_output)
 
@@ -4446,6 +4687,7 @@ def validate(
             else []
         )
         missing_required_metadata = _runs_missing_required_metadata(conn)
+        template_report = _template_report(conn, state_dir)
     conflicts = (
         projection_conflicts(root, state_dir=state_dir)
         if ctx.obsidian_root is not None and ctx.projection_refusal is None
@@ -4459,9 +4701,65 @@ def validate(
         "stale_running_runs": stale_running_runs,
         "missing_required_metadata": missing_required_metadata,
     }
+    if template_report:
+        result["templates"] = template_report
     if ctx.projection_refusal is not None:
         result["projection_disabled"] = ctx.projection_refusal
     _emit(result, json_output)
+
+
+def _template_report(
+    conn: sqlite3.Connection, workspace_dir: Path | None
+) -> list[dict[str, object]]:
+    """Template field problems per non-default topic; empty (and so omitted from
+    `validate`) while every topic uses the default template."""
+    from expnote.run_templates import (
+        DEFAULT_TEMPLATE_ID,
+        load_catalog,
+        topic_template,
+        validate_metadata,
+    )
+
+    try:
+        topics = conn.execute(
+            """
+            SELECT id, template FROM topics
+            WHERE deleted_at IS NULL AND template IS NOT NULL AND template != ''
+                AND template != ?
+            ORDER BY id
+            """,
+            (DEFAULT_TEMPLATE_ID,),
+        ).fetchall()
+    except sqlite3.OperationalError:  # a workspace from before the column
+        return []
+    if not topics:
+        return []
+    catalog = load_catalog(workspace_dir)
+    report: list[dict[str, object]] = []
+    for topic in topics:
+        shown = topic_template(topic["template"], catalog)
+        runs = []
+        for run in conn.execute(
+            """
+            SELECT id, metadata_json FROM runs
+            WHERE topic_id = ? AND deleted_at IS NULL ORDER BY id
+            """,
+            (topic["id"],),
+        ):
+            problems = validate_metadata(
+                shown.resolved, json.loads(run["metadata_json"] or "{}")
+            )
+            if problems:
+                runs.append({"run_id": run["id"], "problems": problems})
+        report.append(
+            {
+                "topic_id": topic["id"],
+                "template": topic["template"],
+                "error": shown.error,
+                "runs": runs,
+            }
+        )
+    return report
 
 
 @theme_app.command("reset")
@@ -4977,7 +5275,7 @@ _RUN_QUERY_OPERATORS = {"=", "!=", "<", "<=", ">", ">="}
 _RUN_WHERE_RE = re.compile(
     r"""
     \s*
-    (?P<field>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)?)
+    (?P<field>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_.-]*)?)
     \s*
     (?P<op>!=|<=|>=|=|<|>)
     \s*
@@ -4986,6 +5284,8 @@ _RUN_WHERE_RE = re.compile(
     """,
     re.VERBOSE,
 )
+_RUN_LEGACY_METADATA_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_RUN_METADATA_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 _RUN_SHOW_FIELDS = {
     "id",
     "topic_id",
@@ -5097,7 +5397,12 @@ def _compile_run_query_field(field: str) -> str:
     metadata_prefix = "metadata."
     if field.startswith(metadata_prefix):
         key = field.removeprefix(metadata_prefix)
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", key):
+        # The key is validated down to [A-Za-z0-9_.-], so the quoted JSON path
+        # cannot be broken out of. Dotted keys are flat namespaced keys
+        # (run-templates contract 2.1), not nested objects.
+        if _RUN_LEGACY_METADATA_KEY_RE.fullmatch(key) or _RUN_METADATA_KEY_RE.fullmatch(
+            key
+        ):
             return f"json_extract(runs.metadata_json, '$.\"{key}\"')"
     raise typer.BadParameter("unsupported query expression")
 
@@ -5732,6 +6037,14 @@ def _count_active(conn: sqlite3.Connection, table: str) -> int:
         f"SELECT COUNT(*) FROM {table} WHERE deleted_at IS NULL"
     ).fetchone()
     return int(row[0])
+
+
+# Extensions plug in once every built-in command is registered (contract 8.1).
+from expnote.ext_cli import register_extensions  # noqa: E402
+
+register_extensions(
+    app, groups={"artifact": artifact_app, "topic": topic_app, "run": run_app}
+)
 
 
 if __name__ == "__main__":

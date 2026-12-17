@@ -31,6 +31,11 @@ say so in their titles and text.
 - **A run registry workspace** (`ppo-runs`) with the four synthetic runs, a
   benchmark matrix (TRPO and PPO-clip linked; Adaptive-KL still open) and a
   cross-run analysis document backed by two standard-library CSV series.
+- **A robotics run-template example** in the same workspace: the topic
+  "Arm policy evaluation (robotics)" uses the `robotics-policy-eval` template and
+  holds two synthetic runs (`rt-eval-a`, `rt-eval-b`) that pin revision 1 and 2 of
+  the rig `demo-arm`, with success k/n, failure counts, a per-trial `.jsonl`
+  artifact and one tiny generated PNG (no video).
 
 ## How to use it
 

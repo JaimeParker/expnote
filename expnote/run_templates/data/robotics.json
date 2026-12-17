@@ -1,0 +1,165 @@
+{
+  "kind": "expnote-run-template",
+  "schema_version": 1,
+  "id": "robotics",
+  "version": 1,
+  "label": ["Robotics (section library)", "机器人（章节库）"],
+  "abstract": true,
+  "extends": null,
+  "namespace": "robotics",
+  "validation": "warn",
+  "labels": {"purpose": ["Question", "研究问题"]},
+  "statuses": [
+    {"id": "planned", "label": ["planned", "计划中"], "tone": "neutral"},
+    {"id": "running", "label": "@enum.run.running", "tone": "info"},
+    {"id": "finished", "label": "@enum.run.finished", "tone": "ok"},
+    {"id": "failed", "label": "@enum.run.failed", "tone": "bad"},
+    {"id": "aborted", "label": ["aborted", "已中止"], "tone": "warn"}
+  ],
+  "fields": [
+    {"key": "robotics.rig", "type": "ref-rig", "label": ["Rig", "试验台"]},
+    {"key": "robotics.rig_overrides", "type": "table", "label": ["Per-run deviations", "本次偏离"], "columns": [
+      {"key": "key", "type": "text", "label": ["Item", "项"]}, {"key": "value", "type": "text", "label": ["Value", "值"]}, {"key": "reason", "type": "text", "label": ["Reason", "原因"]}]},
+    {"key": "robotics.payload", "type": "qty", "label": ["Payload", "负载"]},
+    {"key": "robotics.battery_start", "type": "qty", "label": ["Battery at start", "起始电量"]},
+    {"key": "robotics.battery_end", "type": "qty", "label": ["Battery at end", "结束电量"]},
+    {"key": "robotics.git_commit", "type": "text", "label": ["Git commit", "Git 提交"]},
+    {"key": "robotics.git_dirty", "type": "bool", "label": ["Working tree dirty", "工作区有未提交修改"]},
+    {"key": "robotics.ros_distro", "type": "text", "label": ["ROS distro", "ROS 发行版"]},
+    {"key": "robotics.sim_version", "type": "text", "label": ["Simulator version", "仿真器版本"]},
+    {"key": "robotics.firmware", "type": "table", "label": ["Firmware / drivers", "固件 / 驱动"], "columns": [
+      {"key": "name", "type": "text", "label": ["Name", "名称"]}, {"key": "version", "type": "text", "label": ["Version", "版本"]}]},
+    {"key": "robotics.seeds", "type": "list", "item": "int", "label": ["Seeds", "随机种子"]},
+    {"key": "robotics.calibration_date", "type": "date", "label": ["Calibration date", "标定日期"]},
+    {"key": "robotics.calibration_residual", "type": "kv", "label": ["Calibration residual", "标定残差"], "columns": [
+      {"key": "trans_mm", "type": "float", "label": ["Translation", "平移"], "unit": "mm"}, {"key": "rot_deg", "type": "float", "label": ["Rotation", "旋转"], "unit": "deg"}]},
+    {"key": "robotics.time_sync", "type": "enum", "values": ["ok", "unknown", "drift"], "label": ["Time sync", "时间同步"]},
+    {"key": "robotics.operator", "type": "text", "label": ["Operator(s)", "操作员"]},
+    {"key": "robotics.policy", "type": "kv", "label": ["Policy", "策略"], "columns": [
+      {"key": "model", "type": "text", "label": ["Model", "模型"]}, {"key": "checkpoint", "type": "path", "label": ["Checkpoint", "检查点"]},
+      {"key": "step", "type": "int", "label": ["Step", "步数"]}, {"key": "selection_rule", "type": "text", "label": ["Selection rule", "选取规则"]},
+      {"key": "training_run", "type": "ref-run", "label": ["Training run", "训练记录"]}, {"key": "dataset", "type": "text", "label": ["Dataset id@rev", "数据集 id@版本"]}]},
+    {"key": "robotics.task", "type": "text", "label": ["Task / instruction", "任务 / 指令"]},
+    {"key": "robotics.success_criteria", "type": "longtext", "label": ["Success criteria (written before trials)", "成功判据（试验前写定）"]},
+    {"key": "robotics.scene", "type": "kv", "label": ["Scene", "场景"], "columns": [
+      {"key": "description", "type": "text", "label": ["Description", "描述"]}, {"key": "object_set", "type": "list", "item": "text", "label": ["Objects", "物体"]},
+      {"key": "initial_condition_policy", "type": "text", "label": ["Initial conditions", "初始条件"]}]},
+    {"key": "robotics.distribution", "type": "enum", "values": ["in_dist", "ood", "mixed"], "label": ["Distribution", "分布"]},
+    {"key": "robotics.n_trials_planned", "type": "int", "label": ["Planned trials", "计划试验数"]},
+    {"key": "robotics.ordering", "type": "enum", "values": ["interleaved", "blocked", "one_session", "multi_day"], "label": ["Ordering", "试验顺序"]},
+    {"key": "robotics.blinding", "type": "enum", "values": ["none", "operator_blind", "double_blind"], "label": ["Blinding", "盲法"]},
+    {"key": "robotics.reset", "type": "kv", "label": ["Reset procedure", "复位方式"], "columns": [
+      {"key": "type", "type": "enum", "values": ["manual", "auto", "policy"], "label": ["Type", "类型"]}, {"key": "avg_time_s", "type": "float", "label": ["Avg time", "平均耗时"], "unit": "s"}]},
+    {"key": "robotics.infra_fault_policy", "type": "enum", "values": ["exclude_and_log", "count_as_failure"], "label": ["Infrastructure faults", "基础设施故障处理"]},
+    {"key": "robotics.trial_timeout", "type": "qty", "label": ["Trial timeout", "单次试验时限"]},
+    {"key": "robotics.failure_taxonomy", "type": "list", "item": "text", "label": ["Failure categories", "失败类别"]},
+    {"key": "robotics.success", "type": "ratio", "label": ["Success rate", "成功率"]},
+    {"key": "robotics.progress_mean", "type": "kv", "label": ["Progress score", "进度得分"], "columns": [
+      {"key": "mean", "type": "float", "label": ["Mean", "均值"]}, {"key": "sd", "type": "float", "label": ["SD", "标准差"]}]},
+    {"key": "robotics.comparison", "type": "kv", "label": ["A/B comparison", "A/B 对比"], "columns": [
+      {"key": "vs", "type": "ref-run", "label": ["Versus", "对比对象"]}, {"key": "method", "type": "text", "label": ["Method", "方法"]},
+      {"key": "only_a", "type": "int", "label": ["Only A", "仅 A 成功"]}, {"key": "only_b", "type": "int", "label": ["Only B", "仅 B 成功"]},
+      {"key": "both", "type": "int", "label": ["Both", "都成功"]}, {"key": "neither", "type": "int", "label": ["Neither", "都失败"]}]},
+    {"key": "robotics.controller", "type": "kv", "label": ["Controller", "控制器"], "columns": [
+      {"key": "type", "type": "text", "label": ["Type", "类型"]}, {"key": "ts", "type": "qty", "label": ["Sample time Ts", "采样周期 Ts"]},
+      {"key": "u_max", "type": "qty", "label": ["Saturation", "饱和限幅"]}]},
+    {"key": "robotics.controller_params", "type": "table", "label": ["Controller parameters", "控制器参数"], "columns": [
+      {"key": "name", "type": "text", "label": ["Name", "名称"]}, {"key": "value", "type": "float", "label": ["Value", "值"]}, {"key": "unit", "type": "text", "label": ["Unit", "单位"]}]},
+    {"key": "robotics.plant_model", "type": "kv", "label": ["Plant model", "被控对象模型"], "columns": [
+      {"key": "form", "type": "enum", "values": ["tf", "ss", "fit"], "label": ["Form", "形式"]}, {"key": "fit_run", "type": "ref-run", "label": ["sysID run", "辨识记录"]},
+      {"key": "fit_pct", "type": "float", "label": ["Fit", "拟合度"], "unit": "%"}]},
+    {"key": "robotics.reference_signal", "type": "kv", "label": ["Reference signal", "参考信号"], "columns": [
+      {"key": "type", "type": "text", "label": ["Type", "类型"]}, {"key": "amplitude", "type": "qty", "label": ["Amplitude", "幅值"]}, {"key": "duration", "type": "qty", "label": ["Duration", "时长"]}]},
+    {"key": "robotics.disturbance_tests", "type": "table", "label": ["Disturbance tests", "扰动测试"], "columns": [
+      {"key": "type", "type": "text", "label": ["Type", "类型"]}, {"key": "magnitude", "type": "qty", "label": ["Magnitude", "幅度"]}, {"key": "t", "type": "qty", "label": ["Time", "时刻"]}]},
+    {"key": "robotics.repeats", "type": "int", "label": ["Repeats", "重复次数"]},
+    {"key": "robotics.definitions", "type": "kv", "label": ["Metric definitions", "指标定义"], "columns": [
+      {"key": "rise_low_pct", "type": "float", "label": ["Rise: low", "上升下限"], "unit": "%"}, {"key": "rise_high_pct", "type": "float", "label": ["Rise: high", "上升上限"], "unit": "%"},
+      {"key": "settle_band_pct", "type": "float", "label": ["Settling band", "调节带"], "unit": "%"}, {"key": "sse_window_samples", "type": "int", "label": ["Steady-state window", "稳态窗口"], "unit": "samples"}]},
+    {"key": "robotics.step_response", "type": "kv", "requires": ["robotics.definitions"], "label": ["Step response", "阶跃响应"], "columns": [
+      {"key": "rise_time", "type": "qty", "label": ["Rise time", "上升时间"]}, {"key": "overshoot_pct", "type": "float", "label": ["Overshoot", "超调"], "unit": "%"},
+      {"key": "settling_time", "type": "qty", "label": ["Settling time", "调节时间"]}, {"key": "sse", "type": "qty", "label": ["Steady-state error", "稳态误差"]}]},
+    {"key": "robotics.tracking", "type": "kv", "label": ["Tracking error", "跟踪误差"], "columns": [
+      {"key": "rmse", "type": "qty", "label": ["RMSE", "RMSE"]}, {"key": "iae", "type": "qty", "label": ["IAE", "IAE"]}, {"key": "itae", "type": "qty", "label": ["ITAE", "ITAE"]}]},
+    {"key": "robotics.control_effort", "type": "kv", "label": ["Control effort", "控制量"], "columns": [
+      {"key": "peak_u", "type": "qty", "label": ["Peak u", "峰值"]}, {"key": "rms_u", "type": "qty", "label": ["RMS u", "均方根"]}]},
+    {"key": "robotics.margins", "type": "kv", "label": ["Margins", "裕度"], "columns": [
+      {"key": "gain_margin_db", "type": "float", "label": ["Gain margin", "增益裕度"], "unit": "dB"}, {"key": "phase_margin_deg", "type": "float", "label": ["Phase margin", "相位裕度"], "unit": "deg"},
+      {"key": "bandwidth_hz", "type": "float", "label": ["Bandwidth", "带宽"], "unit": "Hz"}]},
+    {"key": "robotics.route", "type": "kv", "label": ["Route / mission", "路线 / 任务"], "columns": [
+      {"key": "map_id", "type": "text", "label": ["Map", "地图"]}, {"key": "waypoints_file", "type": "path", "label": ["Waypoints", "路点文件"]},
+      {"key": "length", "type": "qty", "label": ["Length", "长度"]}, {"key": "goal_radius", "type": "qty", "label": ["Goal radius", "到达半径"]}]},
+    {"key": "robotics.environment", "type": "table", "label": ["Environment", "环境条件"], "columns": [
+      {"key": "key", "type": "text", "label": ["Condition", "条件"]}, {"key": "value", "type": "text", "label": ["Value", "值"]}]},
+    {"key": "robotics.loops_planned", "type": "int", "label": ["Planned loops / legs", "计划圈数 / 段数"]},
+    {"key": "robotics.localization", "type": "kv", "label": ["Localization", "定位"], "columns": [
+      {"key": "ate_rmse", "type": "qty", "label": ["ATE RMSE", "ATE RMSE"]}, {"key": "rpe_rmse", "type": "qty", "label": ["RPE RMSE", "RPE RMSE"]},
+      {"key": "rpe_delta", "type": "qty", "label": ["RPE delta", "RPE 间隔"]}, {"key": "align_mode", "type": "text", "label": ["Alignment", "对齐方式"]}]},
+    {"key": "robotics.navigation", "type": "kv", "label": ["Navigation", "导航"], "columns": [
+      {"key": "spl", "type": "float", "label": ["SPL", "SPL"]}, {"key": "distance", "type": "qty", "label": ["Distance", "里程"]}, {"key": "duration", "type": "qty", "label": ["Duration", "时长"]},
+      {"key": "collisions", "type": "text", "label": ["Collisions (n, per)", "碰撞（次数，分母）"]}, {"key": "interventions", "type": "text", "label": ["Interventions (n, per)", "接管（次数，分母）"]}]},
+    {"key": "robotics.incidents", "type": "table", "label": ["Incidents", "事件"], "columns": [
+      {"key": "time", "type": "text", "label": ["Time", "时间"]}, {"key": "type", "type": "enum", "values": ["estop", "collision", "fault", "takeover", "other"], "label": ["Type", "类型"]},
+      {"key": "severity", "type": "enum", "values": ["low", "medium", "high"], "label": ["Severity", "严重度"]}, {"key": "trial", "type": "text", "label": ["Trial", "试验"]}, {"key": "note", "type": "text", "label": ["Note", "备注"]}]},
+    {"key": "robotics.damage_wear", "type": "longtext", "label": ["Damage / wear", "损伤 / 磨损"]},
+    {"key": "robotics.safety_config", "type": "longtext", "label": ["Safety configuration", "安全配置"]},
+    {"key": "robotics.dataset", "type": "text", "label": ["Dataset id@rev", "数据集 id@版本"]},
+    {"key": "robotics.viewer_links", "type": "table", "label": ["Viewer links", "查看器链接"], "columns": [
+      {"key": "tool", "type": "enum", "values": ["foxglove", "rerun", "wandb", "other"], "label": ["Tool", "工具"]}, {"key": "label", "type": "text", "label": ["Label", "说明"]},
+      {"key": "url", "type": "url", "label": ["URL", "链接"]}]},
+    {"key": "robotics.data_notes", "type": "longtext", "label": ["Data notes", "数据备注"]}
+  ],
+  "list": {"columns": [
+    {"id": "run", "source": "id", "label": "@runs.table.run", "col": "id", "render": "run-link"},
+    {"id": "status", "source": "status", "label": "@runs.table.status", "col": "fit", "render": "status"},
+    {"id": "purpose", "source": "purpose", "label": "@runs.table.purpose", "col": "text", "render": "math-text"},
+    {"id": "result", "source": "result", "label": "@runs.table.result", "col": "text", "render": "math-text"}
+  ]},
+  "sections": [
+    {"id": "purpose", "component": "text", "title": "@runs.run.purpose", "options": {"field": "purpose"}, "editable": true, "edit": {"rows": 4}},
+    {"id": "relation", "component": "text", "title": "@runs.run.relation", "options": {"field": "relation"}, "editable": true, "edit": {"rows": 4}},
+    {"id": "result", "component": "text", "title": "@runs.run.result", "options": {"field": "result"}, "editable": true, "edit": {"rows": 3}},
+    {"id": "platform", "component": "rig-card", "title": ["Platform / hardware", "平台 / 硬件"], "options": {"field": "robotics.rig"}},
+    {"id": "platform_extra", "component": "kv", "title": ["Run-specific hardware state", "本次硬件状态"], "options": {"fields": ["robotics.rig_overrides", "robotics.payload", "robotics.battery_start", "robotics.battery_end", "robotics.calibration_date", "robotics.calibration_residual", "robotics.time_sync"]}},
+    {"id": "software", "component": "kv", "title": ["Software and versions", "软件与版本"], "options": {"fields": ["robotics.git_commit", "robotics.git_dirty", "robotics.ros_distro", "robotics.sim_version", "robotics.firmware", "robotics.seeds"]}},
+    {"id": "policy", "component": "kv", "title": ["Policy under test", "被测策略"], "options": {"fields": ["robotics.policy", "robotics.dataset"]}},
+    {"id": "task", "component": "kv", "title": ["Task and scene", "任务与场景"], "options": {"fields": ["robotics.task", "robotics.success_criteria", "robotics.scene", "robotics.distribution"]}},
+    {"id": "protocol", "component": "kv", "title": ["Protocol", "试验协议"], "options": {"fields": ["robotics.n_trials_planned", "robotics.ordering", "robotics.blinding", "robotics.reset", "robotics.infra_fault_policy", "robotics.trial_timeout", "robotics.operator", "robotics.failure_taxonomy"]}},
+    {"id": "controller", "component": "kv", "title": ["Controller and plant", "控制器与被控对象"], "options": {"fields": ["robotics.controller", "robotics.controller_params", "robotics.plant_model", "robotics.reference_signal", "robotics.disturbance_tests", "robotics.repeats"]}},
+    {"id": "mission", "component": "kv", "title": ["Route and environment", "路线与环境"], "options": {"fields": ["robotics.route", "robotics.environment", "robotics.loops_planned", "robotics.operator"]}},
+    {"id": "trials", "component": "table", "title": ["Per-trial outcomes", "逐次试验结果"], "options": {"artifact_kind": "trials", "columns": [
+      {"key": "trial_id", "type": "text", "label": ["Trial", "试验"]},
+      {"key": "condition", "type": "text", "label": ["Condition", "条件"]},
+      {"key": "outcome", "type": "enum", "values": ["success", "partial", "failure", "aborted_safety", "invalid_infra"], "label": ["Outcome", "结果"]},
+      {"key": "progress", "type": "float", "label": ["Progress", "进度"]},
+      {"key": "failure_category", "type": "text", "label": ["Failure", "失败类别"]},
+      {"key": "duration_s", "type": "float", "label": ["Duration (s)", "耗时 (s)"]},
+      {"key": "interventions", "type": "int", "label": ["Interventions", "接管"]},
+      {"key": "note", "type": "text", "label": ["Note", "备注"]}]}},
+    {"id": "success", "component": "kv", "title": ["Success", "成功率"], "options": {"fields": ["robotics.success", "robotics.progress_mean", "robotics.comparison"]}},
+    {"id": "control_metrics", "component": "kv", "title": ["Control metrics", "控制指标"], "options": {"fields": ["robotics.definitions", "robotics.step_response", "robotics.tracking", "robotics.control_effort", "robotics.margins"]}},
+    {"id": "field_metrics", "component": "kv", "title": ["Localization and navigation", "定位与导航"], "options": {"fields": ["robotics.success", "robotics.localization", "robotics.navigation"]}},
+    {"id": "media", "component": "media", "title": ["Media", "影像与图表"], "options": {"artifact_kinds": ["video", "image", "plot", "pdf"], "layout": "grid"}},
+    {"id": "safety", "component": "kv", "title": ["Safety and incidents", "安全与事件"], "options": {"fields": ["robotics.incidents", "robotics.damage_wear", "robotics.safety_config"]}},
+    {"id": "data", "component": "files", "title": ["Data and logs", "数据与日志"], "options": {"artifact_kinds": ["bag", "dataset", "checkpoint", "log", "calibration", "trials", "plot-data", "viewer-link"], "fields": ["robotics.viewer_links", "robotics.data_notes"]}},
+    {"id": "metadata", "component": "metadata", "title": "@runs.run.metadata", "options": {"exclude_prefixes": ["robotics."]}},
+    {"id": "analysis", "component": "markdown", "title": "@runs.run.analysis", "options": {"field": "analysis"}, "editable": true, "edit": {"rows": 12}},
+    {"id": "docs", "component": "docs", "title": "@runs.run.relatedDocs", "region": "after", "options": {}}
+  ],
+  "benchmark": {"row_label": ["Task", "任务"], "col_label": ["Controller / policy", "控制器 / 策略"]},
+  "rig": {"fields": [
+    {"key": "platform", "type": "kv", "label": ["Platform", "平台"], "columns": [
+      {"key": "name", "type": "text", "label": ["Name", "名称"]}, {"key": "serial", "type": "text", "label": ["Serial", "序列号"]}]},
+    {"key": "end_effector", "type": "kv", "label": ["End effector", "末端执行器"], "columns": [
+      {"key": "model", "type": "text", "label": ["Model", "型号"]}, {"key": "fingertips", "type": "text", "label": ["Fingertips", "指尖"]}, {"key": "wear", "type": "text", "label": ["Wear", "磨损"]}]},
+    {"key": "sensors", "type": "table", "label": ["Sensors", "传感器"], "columns": [
+      {"key": "id", "type": "text", "label": ["Id", "编号"]}, {"key": "model", "type": "text", "label": ["Model", "型号"]}, {"key": "serial", "type": "text", "label": ["Serial", "序列号"]}]},
+    {"key": "versions", "type": "table", "label": ["Firmware / drivers", "固件 / 驱动"], "columns": [
+      {"key": "name", "type": "text", "label": ["Name", "名称"]}, {"key": "version", "type": "text", "label": ["Version", "版本"]}]},
+    {"key": "calibration", "type": "table", "label": ["Calibration", "标定"], "columns": [
+      {"key": "name", "type": "text", "label": ["Item", "项"]}, {"key": "file", "type": "path", "label": ["File", "文件"]}, {"key": "date", "type": "date", "label": ["Date", "日期"]},
+      {"key": "residual", "type": "text", "label": ["Residual", "残差"]}]},
+    {"key": "safety", "type": "longtext", "label": ["Safety configuration", "安全配置"]},
+    {"key": "workspace_photo", "type": "path", "label": ["Workspace photo", "工作区照片"]}
+  ]}
+}

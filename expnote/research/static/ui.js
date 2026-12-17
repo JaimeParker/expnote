@@ -654,7 +654,7 @@ export { TABLE_BUDGET, columnBudgets, enhanceTables, fitTable, readingTable, ref
 // Images the server itself serves (research attachments, Runs doc assets, and any
 // prefix the static demo registers) get the figure wrapper and the enlarge viewer.
 // The one definition ui.js and image-viewer.js share.
-const LOCAL_IMAGE_PATTERNS = [/^\/api\/research\//, /^\/api\/docs\/[^/?#]+\/assets\//];
+const LOCAL_IMAGE_PATTERNS = [/^\/api\/research\//, /^\/api\/docs\/[^/?#]+\/assets\//, /^\/api\/runs\/[^/?#]+\/artifacts\/[^/?#]+\/file/];
 export function isTrustedLocalImage(src) {
   if (typeof src !== "string" || !src) return false;
   if (LOCAL_IMAGE_PATTERNS.some((pattern) => pattern.test(src))) return true;

@@ -1,0 +1,16 @@
+{
+  "kind": "expnote-run-template", "schema_version": 1, "id": "robotics-control-tuning", "version": 1,
+  "label": ["Robotics: control tuning", "机器人：控制调参"], "extends": "robotics", "preset": "control_tuning",
+  "fields": [
+    {"key": "robotics.controller", "required": true}, {"key": "robotics.controller_params", "required": true},
+    {"key": "robotics.plant_model", "required": true}, {"key": "robotics.reference_signal", "required": true},
+    {"key": "robotics.definitions", "required": true}, {"key": "robotics.step_response", "required": true},
+    {"key": "robotics.control_effort", "required": true}
+  ],
+  "sections": [
+    {"use": "purpose"}, {"use": "relation"}, {"use": "result"}, {"use": "platform"},
+    {"use": "software"}, {"use": "controller"}, {"use": "control_metrics"},
+    {"use": "media", "options": {"artifact_kinds": ["plot", "image", "video"]}}, {"use": "data"},
+    {"use": "metadata"}, {"use": "analysis"}, {"use": "docs"}
+  ]
+}

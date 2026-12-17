@@ -17,6 +17,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from expnote.db import (
     append_event,
     now_iso,
+    paths_for,
     readonly_transaction,
     row_to_dict,
     transaction,
@@ -31,6 +32,12 @@ from expnote.doc_charts import (
 from expnote.links import render_html_run_links
 from expnote.research import app_shell
 from expnote.research.render import render_runs_markdown
+from expnote.run_templates.web import (
+    annotate_rows,
+    annotate_run_detail,
+    benchmark_template_id,
+    template_column,
+)
 from expnote.tensorboard_live import (
     TensorboardLiveError,
     fetch_tensorboard_charts,
@@ -200,7 +207,7 @@ def create_app(
         w_root, w_dir, key = workspace_for(ws)
         try:
             with readonly_transaction(w_root, state_dir=w_dir) as conn:
-                data = loader(conn, item_id)
+                data = loader(conn, item_id, paths_for(w_root, w_dir).state_dir, key)
         except HTTPException as exc:
             if exc.status_code != 404 or ws:
                 raise
@@ -220,7 +227,7 @@ def create_app(
             key = matches[0][0]
             w_root, w_dir, _ = workspace_for(key)
             with readonly_transaction(w_root, state_dir=w_dir) as conn:
-                data = loader(conn, item_id)
+                data = loader(conn, item_id, paths_for(w_root, w_dir).state_dir, key)
         if key is not None:
             data = {**_tag_assets(data, kind, key), "workspace_key": key, "readonly": True}
         return data
@@ -311,7 +318,7 @@ def create_app(
             if row is None:
                 raise HTTPException(status_code=404, detail="MOC not found")
             data = row_to_dict(row)
-            data["topics"] = _topics(conn, moc_id)
+            data["topics"] = _topics(conn, moc_id, state_root)
             data["docs"] = _docs(conn, moc_id=moc_id)
             return data
 
@@ -319,12 +326,17 @@ def create_app(
     def api_moc_topics(moc_id: str) -> list[dict[str, Any]]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
             _require_moc(conn, moc_id)
-            return _topics(conn, moc_id)
+            return _topics(conn, moc_id, state_root)
 
     @app.get("/api/topics/{topic_id}/runs")
     def api_topic_runs(topic_id: str) -> list[dict[str, Any]]:
         with readonly_transaction(root, state_dir=state_dir) as conn:
-            return _runs(conn, topic_id=topic_id, active_run_ids=_active_run_ids(conn))
+            return _runs(
+                conn,
+                topic_id=topic_id,
+                active_run_ids=_active_run_ids(conn),
+                workspace_dir=state_root,
+            )
 
     @app.get("/api/runs")
     def api_runs(
@@ -341,6 +353,7 @@ def create_app(
                 status=status,
                 q=q,
                 active_run_ids=_active_run_ids(conn),
+                workspace_dir=state_root,
             )
 
     @app.get("/api/wandb/cache")
@@ -388,7 +401,7 @@ def create_app(
                 "SELECT * FROM runs WHERE id = ?",
                 (run_id,),
             ).fetchone()
-            data = _run_detail(conn, run_id)
+            data = _run_detail(conn, run_id, state_root, None)
         append_event(root, "run.update", row_to_dict(event_row), state_dir=state_dir)
         return data
 
@@ -748,8 +761,14 @@ def create_app(
                     (benchmark_id,),
                 )
             ]
+            data["template_id"] = benchmark_template_id(conn, benchmark_id, state_root)
             return data
 
+    from expnote.ext_web import ExtContext, mount_extensions
+
+    mount_extensions(
+        app, ExtContext(root, state_dir, state_root, workspace_for, workspace_name)
+    )
     return app
 
 
@@ -787,11 +806,16 @@ def render_inline_text(text: str, active_run_ids: set[str] | None = None) -> str
     return linked.replace("\n", "<br>")
 
 
-def _run_detail(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
+def _run_detail(
+    conn: sqlite3.Connection,
+    run_id: str,
+    workspace_dir: Path | None = None,
+    ws_key: str | None = None,
+) -> dict[str, Any]:
     row = conn.execute(
-        """
+        f"""
         SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-            mocs.title AS moc_title
+            mocs.title AS moc_title, {template_column(conn)} AS template
         FROM runs
         JOIN topics ON topics.id = runs.topic_id
         JOIN mocs ON mocs.id = topics.moc_id
@@ -829,10 +853,15 @@ def _run_detail(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
         )
     ]
     data["docs"] = _docs(conn, run_id=run_id)
-    return data
+    return annotate_run_detail(data, workspace_dir, ws_key)
 
 
-def _doc_detail(conn: sqlite3.Connection, doc_id: str) -> dict[str, Any]:
+def _doc_detail(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    workspace_dir: Path | None = None,
+    ws_key: str | None = None,
+) -> dict[str, Any]:
     row = conn.execute(
         """
         SELECT docs.*, mocs.title AS moc_title
@@ -908,8 +937,10 @@ def _require_doc(conn: sqlite3.Connection, doc_id: str) -> None:
         raise HTTPException(status_code=404, detail="Doc not found")
 
 
-def _topics(conn: sqlite3.Connection, moc_id: str) -> list[dict[str, Any]]:
-    return [
+def _topics(
+    conn: sqlite3.Connection, moc_id: str, workspace_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    rows = [
         row_to_dict(row)
         for row in conn.execute(
             """
@@ -923,6 +954,7 @@ def _topics(conn: sqlite3.Connection, moc_id: str) -> list[dict[str, Any]]:
             (moc_id,),
         )
     ]
+    return annotate_rows(rows, workspace_dir)
 
 
 def _runs(
@@ -933,6 +965,7 @@ def _runs(
     status: str | None = None,
     q: str | None = None,
     active_run_ids: set[str] | None = None,
+    workspace_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     clauses = ["runs.deleted_at IS NULL", "topics.deleted_at IS NULL"]
     params: list[Any] = []
@@ -954,12 +987,12 @@ def _runs(
         params.extend([like, like, like, like, like])
     where = " AND ".join(clauses)
     active_run_ids = active_run_ids or set()
-    return [
+    rows = [
         _render_run_text_fields(row_to_dict(row), active_run_ids)
         for row in conn.execute(
             f"""
             SELECT runs.*, topics.title AS topic_title, topics.moc_id,
-                mocs.title AS moc_title
+                mocs.title AS moc_title, {template_column(conn)} AS template
             FROM runs
             JOIN topics ON topics.id = runs.topic_id
             JOIN mocs ON mocs.id = topics.moc_id
@@ -970,6 +1003,7 @@ def _runs(
             params,
         )
     ]
+    return annotate_rows(rows, workspace_dir)
 
 
 def _docs(

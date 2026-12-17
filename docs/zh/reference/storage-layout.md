@@ -12,6 +12,9 @@ expnote 在研究文件夹之外保留两个根目录：**配置目录**记录�
 ~/.config/expnote/
   config.toml                工作区登记：active_workspace、workspace.<name>.dir
   projects.toml              项目登记：active_project、projects.<id>.*
+  run-templates/<id>.json    你自己的运行模板（所有工作区；项目目录里的同名文件优先）
+  run-media.json             工作区之外、Web UI 可提供媒体文件的目录
+  events.jsonl               用户级设置的审计事件（`run-media.root.add` 等）
 
 ~/.local/share/expnote/
   workspaces/<name>/         一个运行登记工作区
@@ -48,11 +51,12 @@ expnote 在研究文件夹之外保留两个根目录：**配置目录**记录�
 
 ```text
 ~/.local/share/expnote/workspaces/<name>/
-  expnote.sqlite             主题、运行、关系、附件、文档、MOC、benchmark
+  expnote.sqlite             主题、运行、关系、附件、试验台（rig）、文档、MOC、benchmark
   events.jsonl               只追加的审计日志
   config.toml                工作区设置（obsidian_root、projection、目录）
   cache/
   doc-assets/<doc_id>/charts.*  {{ chart:<id> }} 背后的 Web 专用图表数据
+  run-templates/<id>.json    仅此工作区使用的运行模板（优先级最高）
 ```
 
 `expnote init` 创建这个目录；`expnote workspace use <name>` 把它设为默认；

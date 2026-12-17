@@ -2,8 +2,9 @@
 // benchmark lists.
 import { t } from "/research/i18n-research.js";
 import { enc, esc } from "/research/runs/api.js";
-import { ensureMocs, benchmarkTable, docTable, emptyKey, formatBytes, hashFor, hero, paint, topicRunTable } from "/research/runs/layout.js";
+import { addStatusOptions, ensureMocs, benchmarkTable, docTable, emptyKey, formatBytes, hashFor, hero, paint, topicRunTable } from "/research/runs/layout.js";
 import { RunsPage } from "/research/runs/page.js";
+import { statusesOf, templatesForRows } from "/research/runs/template-api.js";
 
 const T = (key, params) => esc(t(key, params));
 const span = (key) => `<span data-i18n="${key}">${T(key)}</span>`;
@@ -63,6 +64,14 @@ export class MocPage extends RunsPage {
   }
 }
 
+// The templates the rows use (null for a list of plain ml-rl runs: no extra request), and the
+// statuses they declare added to the toolbar's filter.
+async function runListView(page, runs) {
+  const view = await templatesForRows(runs, { ws: page.ws, signal: page.ctx?.signal });
+  if (view) for (const template of view.byId.values()) addStatusOptions(page.frame?.status, statusesOf(template));
+  return view;
+}
+
 export class TopicPage extends RunsPage {
   titleOf(env) { return env?.[0]?.topic_title || t("runs.topic.titleDefault"); }
   async fetch() {
@@ -70,9 +79,10 @@ export class TopicPage extends RunsPage {
     return this.get(`/api/topics/${enc(this.ctx.arg)}/runs`);
   }
   async paint(runs, main) {
+    const view = await runListView(this, runs);
     const title = runs[0] ? esc(runs[0].topic_title) : T("runs.topic.titleDefault");
     const subtitle = runs[0] ? `${esc(runs[0].moc_title)} / <code>${esc(runs[0].moc_id)}</code>` : span("runs.topic.noRunsYet");
-    paint(main, `${hero(title, subtitle, `<div class="stats">${stat("runs.topic.runs", runs.length)}</div>`)}<h2 data-i18n="runs.topic.runs">${T("runs.topic.runs")}</h2>${topicRunTable(runs, null)}`);
+    paint(main, `${hero(title, subtitle, `<div class="stats">${stat("runs.topic.runs", runs.length)}</div>`)}<h2 data-i18n="runs.topic.runs">${T("runs.topic.runs")}</h2>${topicRunTable(runs, null, view)}`);
   }
 }
 
@@ -89,7 +99,8 @@ export class RunsListPage extends RunsPage {
     return this.get(`/api/runs?${listQuery(this.ctx?.params, ["q", "status"])}`);
   }
   async paint(runs, main) {
-    paint(main, `${hero(span("runs.list.title"), span("runs.list.subtitle"), `<div class="stats">${stat("runs.list.rows", runs.length)}</div>`)}${topicRunTable(runs, null)}`);
+    const view = await runListView(this, runs);
+    paint(main, `${hero(span("runs.list.title"), span("runs.list.subtitle"), `<div class="stats">${stat("runs.list.rows", runs.length)}</div>`)}${topicRunTable(runs, null, view)}`);
   }
 }
 

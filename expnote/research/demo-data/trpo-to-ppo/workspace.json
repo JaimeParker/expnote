@@ -56,6 +56,106 @@
   },
   "notesDir": "notes",
   "project": "ppo-runs",
+  "rigs": [
+    {
+      "id": "demo-arm",
+      "revisions": [
+        {
+          "content": {
+            "calibration": [
+              {
+                "date": "2026-01-10",
+                "file": "calib/hand_eye_v1.yaml",
+                "name": "hand-eye",
+                "residual": "1.8 mm / 0.6 deg"
+              }
+            ],
+            "end_effector": {
+              "fingertips": "rubber, new",
+              "model": "parallel gripper",
+              "wear": "none"
+            },
+            "platform": {
+              "name": "Demo arm A",
+              "serial": "DEMO-0001"
+            },
+            "safety": "Speed limit 0.25 m/s; light curtain on the workspace edge.",
+            "sensors": [
+              {
+                "id": "cam0",
+                "model": "RGB camera",
+                "serial": "DEMO-C0"
+              },
+              {
+                "id": "ft0",
+                "model": "wrist force sensor",
+                "serial": "DEMO-F0"
+              }
+            ],
+            "versions": [
+              {
+                "name": "controller firmware",
+                "version": "1.4.0"
+              },
+              {
+                "name": "driver",
+                "version": "0.9.2"
+              }
+            ]
+          },
+          "note": "initial setup"
+        },
+        {
+          "content": {
+            "calibration": [
+              {
+                "date": "2026-02-02",
+                "file": "calib/hand_eye_v2.yaml",
+                "name": "hand-eye",
+                "residual": "0.9 mm / 0.3 deg"
+              }
+            ],
+            "end_effector": {
+              "fingertips": "rubber, replaced",
+              "model": "parallel gripper",
+              "wear": "none"
+            },
+            "platform": {
+              "name": "Demo arm A",
+              "serial": "DEMO-0001"
+            },
+            "safety": "Speed limit 0.25 m/s; light curtain on the workspace edge.",
+            "sensors": [
+              {
+                "id": "cam0",
+                "model": "RGB camera",
+                "serial": "DEMO-C0"
+              },
+              {
+                "id": "ft0",
+                "model": "wrist force sensor",
+                "serial": "DEMO-F0"
+              }
+            ],
+            "versions": [
+              {
+                "name": "controller firmware",
+                "version": "1.4.0"
+              },
+              {
+                "name": "driver",
+                "version": "0.9.2"
+              }
+            ]
+          },
+          "note": "recalibrated hand-eye, new fingertips"
+        }
+      ],
+      "summary": "A made-up single-arm pick-and-place cell used by the robotics demo runs",
+      "title": "Demo arm cell (synthetic)"
+    }
+  ],
+  "runFiles": "run-files",
   "runs": [
     {
       "analysis": "Synthetic data: the return curve follows the textbook shape of the clipped update.",
@@ -112,6 +212,120 @@
       "result": "Synthetic final mean return",
       "status": "finished",
       "topic": "Two-arm baseline"
+    },
+    {
+      "analysis": "Synthetic data. Run A was recorded before the hand-eye recalibration, so it points at revision 1 of the rig.",
+      "id": "rt-eval-a",
+      "metadata": {
+        "robotics.data_notes": "Failures (9 of 20): slip 4, missed_grasp 3, timeout 2. Per-trial table not recorded for this run.",
+        "robotics.failure_taxonomy": [
+          "slip",
+          "missed_grasp",
+          "timeout",
+          "drop",
+          "estop"
+        ],
+        "robotics.git_commit": "3f2a9c1",
+        "robotics.git_dirty": false,
+        "robotics.infra_fault_policy": "exclude_and_log",
+        "robotics.n_trials_planned": 20,
+        "robotics.operator": "demo-operator",
+        "robotics.ordering": "interleaved",
+        "robotics.policy": {
+          "checkpoint": "ckpt/demo_step_40000.pt",
+          "model": "synthetic-bc-policy",
+          "selection_rule": "last checkpoint",
+          "step": 40000
+        },
+        "robotics.rig": {
+          "id": "demo-arm",
+          "rev": 1
+        },
+        "robotics.success": {
+          "ci_method": "wilson",
+          "k": 11,
+          "n": 20
+        },
+        "robotics.success_criteria": "Block rests on the plate within 20 s with no human contact.",
+        "robotics.task": "Pick the red block and place it on the plate",
+        "synthetic": "true"
+      },
+      "purpose": "Baseline pick-and-place evaluation on the first rig revision",
+      "relation": "Reference for rt-eval-b: same policy, task and 20 initial conditions.",
+      "result": "11/20 successful trials (synthetic)",
+      "status": "finished",
+      "topic": "Arm policy evaluation (robotics)"
+    },
+    {
+      "analysis": "Synthetic data. Run B uses revision 2 of the rig (new calibration, replaced fingertips), so the rig card shows no newer-revision note; run A's card does.",
+      "artifacts": [
+        {
+          "id": "art-rt-eval-b-trials",
+          "kind": "trials",
+          "metadata": {
+            "label": "trials"
+          },
+          "note": "Per-trial outcomes (synthetic)",
+          "uri": "run-files/rt-eval-b-trials.jsonl"
+        },
+        {
+          "id": "art-rt-eval-b-plot",
+          "kind": "image",
+          "metadata": {
+            "label": "success A vs B"
+          },
+          "note": "Success counts, run A vs run B (synthetic)",
+          "uri": "run-files/rt-eval-success.png"
+        }
+      ],
+      "id": "rt-eval-b",
+      "metadata": {
+        "robotics.comparison": {
+          "both": 9,
+          "method": "paired counts on the same 20 initial conditions",
+          "neither": 4,
+          "only_a": 2,
+          "only_b": 5,
+          "vs": "rt-eval-a"
+        },
+        "robotics.data_notes": "Failures (6 of 20): slip 2, missed_grasp 1, timeout 1, drop 1 (partial), estop 1 (aborted_safety). Rows in the per-trial file.",
+        "robotics.failure_taxonomy": [
+          "slip",
+          "missed_grasp",
+          "timeout",
+          "drop",
+          "estop"
+        ],
+        "robotics.git_commit": "3f2a9c1",
+        "robotics.git_dirty": false,
+        "robotics.infra_fault_policy": "exclude_and_log",
+        "robotics.n_trials_planned": 20,
+        "robotics.operator": "demo-operator",
+        "robotics.ordering": "interleaved",
+        "robotics.policy": {
+          "checkpoint": "ckpt/demo_step_40000.pt",
+          "model": "synthetic-bc-policy",
+          "selection_rule": "last checkpoint",
+          "step": 40000
+        },
+        "robotics.rig": {
+          "id": "demo-arm",
+          "rev": 2
+        },
+        "robotics.success": {
+          "ci_method": "wilson",
+          "k": 14,
+          "n": 20
+        },
+        "robotics.success_criteria": "Block rests on the plate within 20 s with no human contact.",
+        "robotics.task": "Pick the red block and place it on the plate",
+        "synthetic": "true"
+      },
+      "purpose": "Re-run the evaluation after recalibrating the hand-eye transform",
+      "relation": "Paired with rt-eval-a: same policy, task and 20 initial conditions; the rig is revision 2.",
+      "result": "14/20 successful trials (synthetic)",
+      "status": "finished",
+      "topic": "Arm policy evaluation (robotics)"
     }
   ],
   "topics": [
@@ -119,6 +333,12 @@
       "id": "topic-two-arm-baseline",
       "summary": "TRPO and PPO-clip on one toy task",
       "title": "Two-arm baseline"
+    },
+    {
+      "id": "topic-arm-policy-eval",
+      "summary": "Synthetic pick-and-place policy evaluation: 20 trials per run, one rig recalibrated between runs",
+      "template": "robotics-policy-eval",
+      "title": "Arm policy evaluation (robotics)"
     }
   ],
   "workspace": "ppo-runs"

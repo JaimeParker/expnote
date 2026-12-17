@@ -57,6 +57,11 @@ benchmark 矩阵，以及一篇文档的图表。
 `purpose`、`relation`、`result`。run id 是详情页链接；`purpose`、`relation` 和
 `result` 按行内 Markdown 渲染，所以 `[[other_run]]` 会变成链接，行内代码保留格式。
 
+上面这些列是默认模板的。用了其他模板的 topic（{doc}`run-templates`）会带上自己的列、
+状态标签和 benchmark 标题。当列表里的 run 全都用同一个模板时，列表采用该模板的列；
+混合了多种模板的列表（例如 *All runs*）保持上面的默认列，而每个状态徽章仍然遵循
+它自己那条 run 所用模板。
+
 ## `#/docs` —— 所有分析文档
 
 `doc`、`MOC`、`updated`。搜索框按标题和正文过滤。点一行打开 `#/doc/<id>`。
@@ -79,7 +84,14 @@ topic 页是按 topic 限定的 run 表，头部是 topic 标题和它所属的 
 
 ## `#/run/<id>` —— 单条 run
 
-区块依次是：
+下面是默认 `ml-rl` 页面的区块。topic 用了其他模板（{doc}`run-templates`）时，页面显示
+该模板列出的区块：例如机器人预设会增加*平台 / 硬件*（固定的 rig 版本）、*试验协议*、
+*逐次试验结果*、带置信区间的*成功率*、*控制指标*、*影像与图表*和*数据与日志*，并把
+Purpose 叫作*研究问题*。编辑表单里的 Purpose、Relation、Result、Analysis 文本框，
+以及保存与 409 的行为，对所有模板都一样。如果页面指定的模板加载不了，会显示默认
+页面并附一条说明。
+
+`ml-rl` 的区块依次是：
 
 | 区块 | 内容 |
 | --- | --- |
@@ -107,7 +119,7 @@ topic 页是按 topic 限定的 run 表，头部是 topic 标题和它所属的 
   `409 Record changed since it was loaded. Refresh before saving.`，
   消息显示在按钮旁边，什么都没写。刷新页面，重做你的修改，再保存一次。
 
-Metadata、status 和 run 身份不在这页编辑，用 CLI：
+Metadata、模板字段、status 和 run 身份不在这页编辑，用 CLI：
 
 ```bash
 expnote run update t2p-trpo-s1 --workspace ppo-runs --status finished \
@@ -235,6 +247,14 @@ expnote web --demo          # 或者：expnote demo open
 
 示例里的每个数字都是合成的。`expnote demo reset` 重建它，`expnote demo remove` 删除它。
 
+## run 页上的影像与文件
+
+run 的附件是登记的路径，不是副本。模板有*影像与图表*或*数据与日志*区块时，图片和
+视频直接从登记的文件播放，PDF 在新标签页打开，其余一切（bag、日志、数据集）显示为
+带路径、大小和哈希状态的文件条。工作区之外的文件，只有它所在的目录是媒体根目录
+（`expnote run-media add-root`）时才会显示。怎样登记、计算哈希和校验文件，见
+{doc}`run-templates`。
+
 ## 这页不做的事
 
 - 不创建 run、文档或 benchmark；用 `run`、`doc`、`benchmark`、`moc` 命令。
@@ -246,3 +266,5 @@ expnote web --demo          # 或者：expnote demo open
 - 全部登记表命令：{doc}`../reference/cli`。
 - 文件都在哪：{doc}`../reference/storage-layout`。
 - Research 页面：{doc}`web-ui-research`。
+- 模板、rig 和影像：{doc}`run-templates`；写你自己的模板：
+  {doc}`run-templates-extending`。

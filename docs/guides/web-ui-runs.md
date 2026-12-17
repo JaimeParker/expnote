@@ -67,6 +67,13 @@ is a link to its detail page; `purpose`, `relation` and `result` are rendered as
 inline Markdown, so `[[other_run]]` becomes a link and inline code keeps its
 formatting.
 
+The columns above are the default template's. A topic that uses another template
+({doc}`run-templates`) brings its own columns, status labels and benchmark
+headings. When every run in a list uses the same template, the list uses that
+template's columns; a list that mixes templates (for example *All runs*) keeps
+the default columns above, and each status badge still follows its own run's
+template.
+
 ## `#/docs` — all analysis documents
 
 `doc`, `MOC`, `updated`. The search box filters by title and body. Clicking a row
@@ -93,7 +100,16 @@ without the workspace-wide search.
 
 ## `#/run/<id>` — one run
 
-Sections, in order:
+The sections below are the default `ml-rl` page. A topic with a different
+template ({doc}`run-templates`) shows the sections that template lists instead:
+the robotics presets, for example, add *Platform / hardware* (the pinned rig
+revision), *Protocol*, *Per-trial outcomes*, *Success* with a confidence
+interval, *Control metrics*, *Media* and *Data and logs*, and call Purpose
+*Question*. The Purpose, Relation, Result and Analysis text areas of the edit
+form and the save/409 behaviour are the same for every template. A page that
+names a template which cannot be loaded shows the default page with a note.
+
+Sections, in order for `ml-rl`:
 
 | Section | Content |
 | --- | --- |
@@ -122,7 +138,8 @@ the record's `updated_at` as `expected_updated_at`:
   appears next to the button and nothing is written. Reload the page, re-apply
   your edit, save again.
 
-Metadata, status and run identity are not edited on this page. Use the CLI:
+Metadata, template fields, status and run identity are not edited on this page.
+Use the CLI:
 
 ```bash
 expnote run update t2p-trpo-s1 --workspace ppo-runs --status finished \
@@ -263,6 +280,15 @@ In `ppo-runs` you can see, on real (synthetic) objects:
 Every number in the sample is synthetic. `expnote demo reset` rebuilds it,
 `expnote demo remove` deletes it.
 
+## Media and files on a run page
+
+A run's artifacts are registered paths, never copies. When the template has a
+*Media* or *Data and logs* section, images and videos play from the registered
+file, a PDF opens in a new tab, and everything else (bags, logs, datasets) is a
+file chip with its path, size and hash state. A file outside the workspace shows
+only when its folder is a media root (`expnote run-media add-root`). How to
+register files, hash them and verify them: {doc}`run-templates`.
+
 ## What the page does not do
 
 - It does not create runs, documents or benchmarks; use the `run`, `doc`,
@@ -276,3 +302,5 @@ Every number in the sample is synthetic. `expnote demo reset` rebuilds it,
 - Every registry command: {doc}`../reference/cli`.
 - Where the files live: {doc}`../reference/storage-layout`.
 - Research pages: {doc}`web-ui-research`.
+- Templates, rigs and media: {doc}`run-templates`; writing your own:
+  {doc}`run-templates-extending`.

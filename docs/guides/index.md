@@ -8,18 +8,21 @@ Read {doc}`../tutorials/index` first if expnote is new; these pages assume you
 already know what a run record, a methodology record and a document are
 ({doc}`../concepts/records-and-stores`).
 
-## The six operational guides
+## The guides
 
 | Guide | Answers |
 | --- | --- |
 | {doc}`web-ui-runs` | How do I read and edit the Run Registry at `/`? MOCs, runs, docs, benchmarks, charts. |
 | {doc}`web-ui-research` | How do I read and use the Research Web UI at `/research/`? Overview, Methodology, records, the publish dialog. |
+| {doc}`run-templates` | How do I choose a template for a topic, record a robot evaluation, attach video and logs, and keep a versioned rig? |
+| {doc}`run-templates-extending` | How do I write my own template, field type or page component? |
 | {doc}`agent-protocol` | What is an agent allowed to do, with which flags, and in which order during a turn? |
 | {doc}`backup-and-restore` | Which backup is complete, which is partial, and how do I restore each one? |
 | {doc}`upgrade-and-rollback` | How does the store migrate, and how do I go back to older code safely? |
 | {doc}`troubleshooting` | Why did `validate`, `check`, `methodology check` or `doctor` complain, and what do I run next? |
 
-The first two are for the person using the browser. `agent-protocol` is for the
+The first two are for the person using the browser; the run-template guides cover
+what a topic records and how to extend it. `agent-protocol` is for the
 model running `expnote methodology`. The last three are for whoever keeps a
 project alive over months.
 
@@ -87,6 +90,8 @@ newer description of the current model.
 
 web-ui-runs
 web-ui-research
+run-templates
+run-templates-extending
 agent-protocol
 backup-and-restore
 upgrade-and-rollback

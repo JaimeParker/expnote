@@ -1,0 +1,1612 @@
+{
+ "kind": "expnote-run-field-format-cases",
+ "note": "Each case: format(value, def, lang) must give `expected` in Python (expnote/run_templates/fields.py) and in JS (static/runs/field-types.js). JSON-typed values avoid whole floats (2.0), which JS cannot tell from ints.",
+ "cases": [
+  {
+   "name": "scalar string",
+   "def": {
+    "type": "scalar"
+   },
+   "value": "sac",
+   "lang": "en",
+   "expected": "sac"
+  },
+  {
+   "name": "scalar number",
+   "def": {
+    "type": "scalar"
+   },
+   "value": 1,
+   "lang": "en",
+   "expected": "1"
+  },
+  {
+   "name": "scalar true",
+   "def": {
+    "type": "scalar"
+   },
+   "value": true,
+   "lang": "en",
+   "expected": "true"
+  },
+  {
+   "name": "scalar float",
+   "def": {
+    "type": "scalar"
+   },
+   "value": 0.1,
+   "lang": "en",
+   "expected": "0.1"
+  },
+  {
+   "name": "scalar null",
+   "def": {
+    "type": "scalar"
+   },
+   "value": null,
+   "lang": "en",
+   "expected": "null"
+  },
+  {
+   "name": "scalar object",
+   "def": {
+    "type": "scalar"
+   },
+   "value": {
+    "b": 1,
+    "a": [
+     1,
+     2
+    ]
+   },
+   "lang": "en",
+   "expected": "{\"a\": [1, 2], \"b\": 1}"
+  },
+  {
+   "name": "text",
+   "def": {
+    "type": "text"
+   },
+   "value": "hello",
+   "lang": "en",
+   "expected": "hello"
+  },
+  {
+   "name": "longtext",
+   "def": {
+    "type": "longtext"
+   },
+   "value": "a\nb",
+   "lang": "en",
+   "expected": "a\nb"
+  },
+  {
+   "name": "path",
+   "def": {
+    "type": "path"
+   },
+   "value": "/data/x",
+   "lang": "en",
+   "expected": "/data/x"
+  },
+  {
+   "name": "date",
+   "def": {
+    "type": "date"
+   },
+   "value": "2026-03-04",
+   "lang": "en",
+   "expected": "2026-03-04"
+  },
+  {
+   "name": "url",
+   "def": {
+    "type": "url"
+   },
+   "value": "https://example.test/a",
+   "lang": "en",
+   "expected": "https://example.test/a"
+  },
+  {
+   "name": "int",
+   "def": {
+    "type": "int"
+   },
+   "value": 12,
+   "lang": "en",
+   "expected": "12"
+  },
+  {
+   "name": "int numeric string",
+   "def": {
+    "type": "int"
+   },
+   "value": "007",
+   "lang": "en",
+   "expected": "7"
+  },
+  {
+   "name": "int whole float",
+   "def": {
+    "type": "int"
+   },
+   "value": 3.0,
+   "lang": "en",
+   "expected": "3"
+  },
+  {
+   "name": "int negative",
+   "def": {
+    "type": "int"
+   },
+   "value": -4,
+   "lang": "en",
+   "expected": "-4"
+  },
+  {
+   "name": "int bad",
+   "def": {
+    "type": "int"
+   },
+   "value": "x",
+   "lang": "en",
+   "expected": "x"
+  },
+  {
+   "name": "int bool",
+   "def": {
+    "type": "int"
+   },
+   "value": true,
+   "lang": "en",
+   "expected": "true"
+  },
+  {
+   "name": "int plus string",
+   "def": {
+    "type": "int"
+   },
+   "value": "+5",
+   "lang": "en",
+   "expected": "5"
+  },
+  {
+   "name": "int spaced",
+   "def": {
+    "type": "int"
+   },
+   "value": " 8 ",
+   "lang": "en",
+   "expected": "8"
+  },
+  {
+   "name": "int hex string",
+   "def": {
+    "type": "int"
+   },
+   "value": "0x10",
+   "lang": "en",
+   "expected": "0x10"
+  },
+  {
+   "name": "float string",
+   "def": {
+    "type": "float"
+   },
+   "value": "3.50",
+   "lang": "en",
+   "expected": "3.5"
+  },
+  {
+   "name": "float whole",
+   "def": {
+    "type": "float"
+   },
+   "value": 3.0,
+   "lang": "en",
+   "expected": "3"
+  },
+  {
+   "name": "float tenth",
+   "def": {
+    "type": "float"
+   },
+   "value": 0.1,
+   "lang": "en",
+   "expected": "0.1"
+  },
+  {
+   "name": "float third",
+   "def": {
+    "type": "float"
+   },
+   "value": 0.30000000000000004,
+   "lang": "en",
+   "expected": "0.30000000000000004"
+  },
+  {
+   "name": "float small",
+   "def": {
+    "type": "float"
+   },
+   "value": 1e-05,
+   "lang": "en",
+   "expected": "1e-05"
+  },
+  {
+   "name": "float tiny",
+   "def": {
+    "type": "float"
+   },
+   "value": 1.5e-07,
+   "lang": "en",
+   "expected": "1.5e-07"
+  },
+  {
+   "name": "float edge small",
+   "def": {
+    "type": "float"
+   },
+   "value": 0.0001,
+   "lang": "en",
+   "expected": "0.0001"
+  },
+  {
+   "name": "float exp string",
+   "def": {
+    "type": "float"
+   },
+   "value": "1e3",
+   "lang": "en",
+   "expected": "1000"
+  },
+  {
+   "name": "float negative",
+   "def": {
+    "type": "float"
+   },
+   "value": -2.5,
+   "lang": "en",
+   "expected": "-2.5"
+  },
+  {
+   "name": "float long",
+   "def": {
+    "type": "float"
+   },
+   "value": 1234567.891,
+   "lang": "en",
+   "expected": "1234567.891"
+  },
+  {
+   "name": "float bad",
+   "def": {
+    "type": "float"
+   },
+   "value": "x",
+   "lang": "en",
+   "expected": "x"
+  },
+  {
+   "name": "float null",
+   "def": {
+    "type": "float"
+   },
+   "value": null,
+   "lang": "en",
+   "expected": "null"
+  },
+  {
+   "name": "float zero",
+   "def": {
+    "type": "float"
+   },
+   "value": 0,
+   "lang": "en",
+   "expected": "0"
+  },
+  {
+   "name": "float neg zero",
+   "def": {
+    "type": "float"
+   },
+   "value": -0.0,
+   "lang": "en",
+   "expected": "0"
+  },
+  {
+   "name": "float big",
+   "def": {
+    "type": "float"
+   },
+   "value": 123456789012.5,
+   "lang": "en",
+   "expected": "123456789012.5"
+  },
+  {
+   "name": "float dot string",
+   "def": {
+    "type": "float"
+   },
+   "value": ".5",
+   "lang": "en",
+   "expected": "0.5"
+  },
+  {
+   "name": "float unit",
+   "def": {
+    "type": "float",
+    "unit": "mm"
+   },
+   "value": 2.5,
+   "lang": "en",
+   "expected": "2.5 mm"
+  },
+  {
+   "name": "int unit",
+   "def": {
+    "type": "int",
+    "unit": "s"
+   },
+   "value": 3,
+   "lang": "en",
+   "expected": "3 s"
+  },
+  {
+   "name": "text ignores unit",
+   "def": {
+    "type": "text",
+    "unit": "mm"
+   },
+   "value": "t",
+   "lang": "en",
+   "expected": "t"
+  },
+  {
+   "name": "float bad keeps no unit",
+   "def": {
+    "type": "float",
+    "unit": "mm"
+   },
+   "value": "x",
+   "lang": "en",
+   "expected": "x"
+  },
+  {
+   "name": "bool true en",
+   "def": {
+    "type": "bool"
+   },
+   "value": true,
+   "lang": "en",
+   "expected": "yes"
+  },
+  {
+   "name": "bool false en",
+   "def": {
+    "type": "bool"
+   },
+   "value": false,
+   "lang": "en",
+   "expected": "no"
+  },
+  {
+   "name": "bool true zh",
+   "def": {
+    "type": "bool"
+   },
+   "value": true,
+   "lang": "zh",
+   "expected": "是"
+  },
+  {
+   "name": "bool false zh",
+   "def": {
+    "type": "bool"
+   },
+   "value": false,
+   "lang": "zh",
+   "expected": "否"
+  },
+  {
+   "name": "bool true mixed",
+   "def": {
+    "type": "bool"
+   },
+   "value": true,
+   "lang": "mixed",
+   "expected": "yes"
+  },
+  {
+   "name": "bool false mixed",
+   "def": {
+    "type": "bool"
+   },
+   "value": false,
+   "lang": "mixed",
+   "expected": "no"
+  },
+  {
+   "name": "bool not bool",
+   "def": {
+    "type": "bool"
+   },
+   "value": "yes",
+   "lang": "en",
+   "expected": "yes"
+  },
+  {
+   "name": "enum literal",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "other",
+   "lang": "en",
+   "expected": "other"
+  },
+  {
+   "name": "enum labelled en",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "success",
+   "lang": "en",
+   "expected": "Success"
+  },
+  {
+   "name": "enum labelled zh",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "success",
+   "lang": "zh",
+   "expected": "成功"
+  },
+  {
+   "name": "enum dict label zh",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "failure",
+   "lang": "zh",
+   "expected": "失败"
+  },
+  {
+   "name": "enum dict label mixed",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "failure",
+   "lang": "mixed",
+   "expected": "Failure"
+  },
+  {
+   "name": "enum unknown",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": "weird",
+   "lang": "en",
+   "expected": "weird"
+  },
+  {
+   "name": "enum not text",
+   "def": {
+    "type": "enum",
+    "values": [
+     {
+      "id": "success",
+      "label": [
+       "Success",
+       "成功"
+      ]
+     },
+     {
+      "id": "failure",
+      "label": {
+       "en": "Failure",
+       "zh": "失败"
+      }
+     },
+     "other"
+    ]
+   },
+   "value": 5,
+   "lang": "en",
+   "expected": "5"
+  },
+  {
+   "name": "qty int",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": 2,
+    "unit": "kg"
+   },
+   "lang": "en",
+   "expected": "2 kg"
+  },
+  {
+   "name": "qty float",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": 2.5,
+    "unit": "kg"
+   },
+   "lang": "en",
+   "expected": "2.5 kg"
+  },
+  {
+   "name": "qty no unit",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": 2.5,
+    "unit": ""
+   },
+   "lang": "en",
+   "expected": "2.5"
+  },
+  {
+   "name": "qty whole float",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": 2.0,
+    "unit": "m"
+   },
+   "lang": "en",
+   "expected": "2 m"
+  },
+  {
+   "name": "qty numeric string",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": "3.50",
+    "unit": "m"
+   },
+   "lang": "en",
+   "expected": "3.5 m"
+  },
+  {
+   "name": "qty bad",
+   "def": {
+    "type": "qty"
+   },
+   "value": {
+    "value": "x",
+    "unit": "m"
+   },
+   "lang": "en",
+   "expected": "{\"unit\": \"m\", \"value\": \"x\"}"
+  },
+  {
+   "name": "qty not object",
+   "def": {
+    "type": "qty"
+   },
+   "value": "2 kg",
+   "lang": "en",
+   "expected": "2 kg"
+  },
+  {
+   "name": "ratio 14/20",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20
+   },
+   "lang": "en",
+   "expected": "14/20 = 70.0% (Wilson 95% CI 48.1–85.5%)"
+  },
+  {
+   "name": "ratio 11/20",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 11,
+    "n": 20
+   },
+   "lang": "en",
+   "expected": "11/20 = 55.0% (Wilson 95% CI 34.2–74.2%)"
+  },
+  {
+   "name": "ratio 0/10",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 0,
+    "n": 10
+   },
+   "lang": "en",
+   "expected": "0/10 = 0.0% (Wilson 95% CI 0.0–27.8%)"
+  },
+  {
+   "name": "ratio 10/10",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 10,
+    "n": 10
+   },
+   "lang": "en",
+   "expected": "10/10 = 100.0% (Wilson 95% CI 72.2–100.0%)"
+  },
+  {
+   "name": "ratio 5/5",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 5,
+    "n": 5
+   },
+   "lang": "en",
+   "expected": "5/5 = 100.0% (Wilson 95% CI 56.6–100.0%)"
+  },
+  {
+   "name": "ratio 45/50",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 45,
+    "n": 50
+   },
+   "lang": "en",
+   "expected": "45/50 = 90.0% (Wilson 95% CI 78.6–95.7%)"
+  },
+  {
+   "name": "ratio 1/16",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 1,
+    "n": 16
+   },
+   "lang": "en",
+   "expected": "1/16 = 6.2% (Wilson 95% CI 1.1–28.3%)"
+  },
+  {
+   "name": "ratio 3/16",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 3,
+    "n": 16
+   },
+   "lang": "en",
+   "expected": "3/16 = 18.8% (Wilson 95% CI 6.6–43.0%)"
+  },
+  {
+   "name": "ratio 7/16",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 7,
+    "n": 16
+   },
+   "lang": "en",
+   "expected": "7/16 = 43.8% (Wilson 95% CI 23.1–66.8%)"
+  },
+  {
+   "name": "ratio 1/8",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 1,
+    "n": 8
+   },
+   "lang": "en",
+   "expected": "1/8 = 12.5% (Wilson 95% CI 2.2–47.1%)"
+  },
+  {
+   "name": "ratio 1/3",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 1,
+    "n": 3
+   },
+   "lang": "en",
+   "expected": "1/3 = 33.3% (Wilson 95% CI 6.1–79.2%)"
+  },
+  {
+   "name": "ratio 2/3",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 2,
+    "n": 3
+   },
+   "lang": "en",
+   "expected": "2/3 = 66.7% (Wilson 95% CI 20.8–93.9%)"
+  },
+  {
+   "name": "ratio 1/1",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 1,
+    "n": 1
+   },
+   "lang": "en",
+   "expected": "1/1 = 100.0% (Wilson 95% CI 20.7–100.0%)"
+  },
+  {
+   "name": "ratio 0/1",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 0,
+    "n": 1
+   },
+   "lang": "en",
+   "expected": "0/1 = 0.0% (Wilson 95% CI 0.0–79.3%)"
+  },
+  {
+   "name": "ratio 13/16",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 13,
+    "n": 16
+   },
+   "lang": "en",
+   "expected": "13/16 = 81.2% (Wilson 95% CI 57.0–93.4%)"
+  },
+  {
+   "name": "ratio 9/16",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 9,
+    "n": 16
+   },
+   "lang": "en",
+   "expected": "9/16 = 56.2% (Wilson 95% CI 33.2–76.9%)"
+  },
+  {
+   "name": "ratio zero n",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 0,
+    "n": 0
+   },
+   "lang": "en",
+   "expected": "0/0"
+  },
+  {
+   "name": "ratio level 0.90",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20,
+    "ci_level": 0.9
+   },
+   "lang": "en",
+   "expected": "14/20 = 70.0% (Wilson 90% CI 51.6–83.6%)"
+  },
+  {
+   "name": "ratio level 0.99",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20,
+    "ci_level": 0.99
+   },
+   "lang": "en",
+   "expected": "14/20 = 70.0% (Wilson 99% CI 41.6–88.4%)"
+  },
+  {
+   "name": "ratio level 0.95",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20,
+    "ci_level": 0.95
+   },
+   "lang": "en",
+   "expected": "14/20 = 70.0% (Wilson 95% CI 48.1–85.5%)"
+  },
+  {
+   "name": "ratio level unsupported",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20,
+    "ci_level": 0.8
+   },
+   "lang": "en",
+   "expected": "14/20"
+  },
+  {
+   "name": "ratio method other",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 3,
+    "n": 4,
+    "ci_method": "clopper-pearson"
+   },
+   "lang": "en",
+   "expected": "3/4"
+  },
+  {
+   "name": "ratio method wilson",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 3,
+    "n": 4,
+    "ci_method": "wilson"
+   },
+   "lang": "en",
+   "expected": "3/4 = 75.0% (Wilson 95% CI 30.1–95.4%)"
+  },
+  {
+   "name": "ratio k over n",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 5,
+    "n": 4
+   },
+   "lang": "en",
+   "expected": "{\"k\": 5, \"n\": 4}"
+  },
+  {
+   "name": "ratio string k n",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": "3",
+    "n": "4"
+   },
+   "lang": "en",
+   "expected": "{\"k\": \"3\", \"n\": \"4\"}"
+  },
+  {
+   "name": "ratio not object",
+   "def": {
+    "type": "ratio"
+   },
+   "value": "nope",
+   "lang": "en",
+   "expected": "nope"
+  },
+  {
+   "name": "ratio missing n",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 3
+   },
+   "lang": "en",
+   "expected": "{\"k\": 3}"
+  },
+  {
+   "name": "ratio zh label stays en",
+   "def": {
+    "type": "ratio"
+   },
+   "value": {
+    "k": 14,
+    "n": 20
+   },
+   "lang": "zh",
+   "expected": "14/20 = 70.0% (Wilson 95% CI 48.1–85.5%)"
+  },
+  {
+   "name": "list text",
+   "def": {
+    "type": "list",
+    "item": "text"
+   },
+   "value": [
+    "a",
+    "b"
+   ],
+   "lang": "en",
+   "expected": "a, b"
+  },
+  {
+   "name": "list default json",
+   "def": {
+    "type": "list"
+   },
+   "value": [
+    "a",
+    1,
+    null
+   ],
+   "lang": "en",
+   "expected": "\"a\", 1, null"
+  },
+  {
+   "name": "list of qty",
+   "def": {
+    "type": "list",
+    "item": "qty"
+   },
+   "value": [
+    {
+     "value": 1,
+     "unit": "m"
+    },
+    {
+     "value": 2.5,
+     "unit": "m"
+    }
+   ],
+   "lang": "en",
+   "expected": "1 m, 2.5 m"
+  },
+  {
+   "name": "list not list",
+   "def": {
+    "type": "list"
+   },
+   "value": "a",
+   "lang": "en",
+   "expected": "a"
+  },
+  {
+   "name": "list empty",
+   "def": {
+    "type": "list",
+    "item": "text"
+   },
+   "value": [],
+   "lang": "en",
+   "expected": ""
+  },
+  {
+   "name": "kv known and extra",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {
+    "note": "n",
+    "trans_mm": 1.5,
+    "zz": 2
+   },
+   "lang": "en",
+   "expected": "Translation: 1.5 mm; Note: n; zz: 2"
+  },
+  {
+   "name": "kv zh",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {
+    "trans_mm": 1.5
+   },
+   "lang": "zh",
+   "expected": "平移: 1.5 mm"
+  },
+  {
+   "name": "kv extras sorted",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {
+    "b": "x",
+    "a": {
+     "y": 1,
+     "x": [
+      1,
+      2
+     ]
+    },
+    "c": null
+   },
+   "lang": "en",
+   "expected": "a: {\"x\": [1, 2], \"y\": 1}; b: x; c: null"
+  },
+  {
+   "name": "kv null known skipped",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {
+    "note": null,
+    "trans_mm": 2
+   },
+   "lang": "en",
+   "expected": "Translation: 2 mm"
+  },
+  {
+   "name": "kv empty string kept",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {
+    "note": ""
+   },
+   "lang": "en",
+   "expected": "Note: "
+  },
+  {
+   "name": "kv not object",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": "oops",
+   "lang": "en",
+   "expected": "oops"
+  },
+  {
+   "name": "kv column without type",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "free",
+      "label": "Free"
+     }
+    ]
+   },
+   "value": {
+    "free": "s"
+   },
+   "lang": "en",
+   "expected": "Free: \"s\""
+  },
+  {
+   "name": "kv column without label",
+   "def": {
+    "type": "kv",
+    "columns": [
+     {
+      "key": "free",
+      "type": "int"
+     }
+    ]
+   },
+   "value": {
+    "free": 4
+   },
+   "lang": "en",
+   "expected": "free: 4"
+  },
+  {
+   "name": "table rows",
+   "def": {
+    "type": "table",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": [
+    {
+     "note": "a"
+    },
+    {
+     "note": "b",
+     "trans_mm": 2
+    }
+   ],
+   "lang": "en",
+   "expected": "Note: a\nTranslation: 2 mm, Note: b"
+  },
+  {
+   "name": "table non-object row",
+   "def": {
+    "type": "table",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": [
+    {
+     "note": "a"
+    },
+    "x",
+    3
+   ],
+   "lang": "en",
+   "expected": "Note: a\nx\n3"
+  },
+  {
+   "name": "table extras",
+   "def": {
+    "type": "table",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": [
+    {
+     "note": "a",
+     "z": true
+    }
+   ],
+   "lang": "en",
+   "expected": "Note: a, z: true"
+  },
+  {
+   "name": "table not list",
+   "def": {
+    "type": "table",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": {},
+   "lang": "en",
+   "expected": "{}"
+  },
+  {
+   "name": "table empty",
+   "def": {
+    "type": "table",
+    "columns": [
+     {
+      "key": "trans_mm",
+      "type": "float",
+      "label": [
+       "Translation",
+       "平移"
+      ],
+      "unit": "mm"
+     },
+     {
+      "key": "note",
+      "type": "text",
+      "label": "Note"
+     }
+    ]
+   },
+   "value": [],
+   "lang": "en",
+   "expected": ""
+  },
+  {
+   "name": "ref-rig",
+   "def": {
+    "type": "ref-rig"
+   },
+   "value": {
+    "id": "rig-a",
+    "rev": 3
+   },
+   "lang": "en",
+   "expected": "rig-a@3"
+  },
+  {
+   "name": "ref-rig bad rev",
+   "def": {
+    "type": "ref-rig"
+   },
+   "value": {
+    "id": "rig-a",
+    "rev": 0
+   },
+   "lang": "en",
+   "expected": "{\"id\": \"rig-a\", \"rev\": 0}"
+  },
+  {
+   "name": "ref-rig not object",
+   "def": {
+    "type": "ref-rig"
+   },
+   "value": "rig-a",
+   "lang": "en",
+   "expected": "rig-a"
+  },
+  {
+   "name": "ref-run wiki",
+   "def": {
+    "type": "ref-run"
+   },
+   "value": "[[run-a]]",
+   "lang": "en",
+   "expected": "run-a"
+  },
+  {
+   "name": "ref-run plain",
+   "def": {
+    "type": "ref-run"
+   },
+   "value": "run-a",
+   "lang": "en",
+   "expected": "run-a"
+  },
+  {
+   "name": "ref-run spaced",
+   "def": {
+    "type": "ref-run"
+   },
+   "value": "  [[ run-a ]] ",
+   "lang": "en",
+   "expected": "run-a"
+  },
+  {
+   "name": "ref-run empty",
+   "def": {
+    "type": "ref-run"
+   },
+   "value": "",
+   "lang": "en",
+   "expected": ""
+  },
+  {
+   "name": "ref-run number",
+   "def": {
+    "type": "ref-run"
+   },
+   "value": 5,
+   "lang": "en",
+   "expected": "5"
+  },
+  {
+   "name": "json object",
+   "def": {
+    "type": "json"
+   },
+   "value": {
+    "b": 1,
+    "a": [
+     1,
+     {
+      "d": null,
+      "c": "é\n"
+     }
+    ]
+   },
+   "lang": "en",
+   "expected": "{\"a\": [1, {\"c\": \"é\\n\", \"d\": null}], \"b\": 1}"
+  },
+  {
+   "name": "json string",
+   "def": {
+    "type": "json"
+   },
+   "value": "s",
+   "lang": "en",
+   "expected": "\"s\""
+  },
+  {
+   "name": "json bool",
+   "def": {
+    "type": "json"
+   },
+   "value": false,
+   "lang": "en",
+   "expected": "false"
+  },
+  {
+   "name": "json float",
+   "def": {
+    "type": "json"
+   },
+   "value": [
+    0.5,
+    1e-05,
+    12.25
+   ],
+   "lang": "en",
+   "expected": "[0.5, 1e-05, 12.25]"
+  },
+  {
+   "name": "json unicode",
+   "def": {
+    "type": "json"
+   },
+   "value": {
+    "k": "中文"
+   },
+   "lang": "en",
+   "expected": "{\"k\": \"中文\"}"
+  },
+  {
+   "name": "json null",
+   "def": {
+    "type": "json"
+   },
+   "value": null,
+   "lang": "en",
+   "expected": "null"
+  },
+  {
+   "name": "unknown type reads as json",
+   "def": {
+    "type": "no-such-type"
+   },
+   "value": {
+    "b": 1,
+    "a": 2
+   },
+   "lang": "en",
+   "expected": "{\"a\": 2, \"b\": 1}"
+  }
+ ]
+}

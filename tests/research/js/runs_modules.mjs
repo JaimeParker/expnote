@@ -245,9 +245,10 @@ const {isTrustedLocalImage} = await import('/research/ui.js');
 }
 
 {
-  const {RunRecordPage} = await import('/research/runs/run-page.js');
+  const {TemplatePage} = await import('/research/runs/template-page.js');
   const names = ['expected_updated_at', 'purpose', 'relation', 'result', 'analysis'];
-  const run = Object.create(RunRecordPage.prototype);
+  const run = Object.create(TemplatePage.prototype);
+  run.fields = {purpose: {}, relation: {}, result: {}, analysis: {}};
   run.node = document.createElement('div');
   const status = document.createElement('span'); status.setAttribute('id', 'runEditStatus');
   const button = document.createElement('button'); button.setAttribute('type', 'submit');

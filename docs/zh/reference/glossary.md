@@ -26,6 +26,15 @@
 : 运行登记中的目录（map-of-content）记录，是第一层组织单位，主题归属于某个 MOC。
   `expnote moc`。
 
+**运行模板（Run template）**
+: 一个 JSON 文件，告诉运行登记某个主题的运行使用哪些类型化字段、区块、列表列和状态。
+  `topic add --template ID`；默认是 `ml-rl`。`expnote run-template`；见
+  {doc}`../guides/run-templates`。
+
+**Rig（试验台记录）**
+: 带版本、不可变的试验台记录（平台、传感器、固件、标定），运行以“id 加版本”引用它。
+  `expnote rig`。
+
 **`vault` 布局**
 : 默认的项目放置方式：手写的科研循环笔记（`PLAN`、`exec`、`EV`、`RES`）位于
   研究文件夹内的项目目录下。它不要求 Obsidian。

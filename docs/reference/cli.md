@@ -39,13 +39,17 @@ MOCs and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote init` | create the workspace store (`expnote.sqlite`, `events.jsonl`, `config.toml`) |
 | `expnote validate` | read-only counts, stale `running` runs (`--stale-running-days`, default `2`) and missing metadata |
 | `expnote workspace use <name>` / `list` | switch or list registered workspaces |
-| `expnote topic add TITLE` / `list` / `update` / `delete` | topics; `add` takes `--moc-id` (default `default`) and `--summary` |
+| `expnote topic add TITLE` / `list` / `update` / `delete` | topics; `add` takes `--moc-id` (default `default`), `--summary` and `--template ID`; `update` takes `--template ID` or `--clear-template` |
 | `expnote topic set-schema` / `schema` / `history` | the topic's metadata schema and its history |
 | `expnote run add` / `create` | record a run: `--run-id`, `--topic` or `--topic-id`, `--purpose`, `--relation`, `--result`, `--analysis` or `--analysis-file`, `--status` (default `running`), `--meta key=value`, `--meta-json key=json`, `--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | read runs |
 | `expnote run update` / `refresh` / `rename` / `delete` | change runs; `rename` rewrites foreign keys, literal id mentions and notes |
 | `expnote relation add` / `delete` | relations between runs |
-| `expnote artifact add` / `list` / `delete` | run artifacts |
+| `expnote artifact add` / `list` / `delete` | run artifacts; `add` takes `--kind`, `--note`, `--hash` (record SHA-256 and size of the local file without copying it), `--sha256 HEX` and `--meta-json OBJECT` |
+| `expnote artifact verify RUN_ID [--artifact-id ID]` | read-only: each artifact is `ok`, `missing`, `changed`, `no-hash`, `remote` or `unsupported` |
+| `expnote run-template list` / `show ID` / `validate [PATH]` | read-only: the templates that resolve (built-in, user, project), one resolved template, or the load problems of every file or of one file (exit 1 on errors) |
+| `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | the versioned setup record; every revision is immutable; `run add` and `run update` take `--rig ID[@REV]` |
+| `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | user-level folders the Web UI may serve registered images, videos and PDFs from; audit events go to the config home's `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*` |
 | `expnote moc add` / `list` / `show` / `update` / `delete`, `moc topic add` / `list` | MOC records and their topics |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark matrices |

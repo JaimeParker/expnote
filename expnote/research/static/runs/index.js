@@ -6,10 +6,17 @@
 //   #/runs  #/docs  #/benchmarks         lists (?q=, ?status=)
 //   #/run/<id>  #/doc/<id>  #/benchmark/<id>
 //   #/w/<ws>/run/<id>  #/w/<ws>/doc/<id>   a linked workspace's record, read-only
+//
+// A run opens in TemplatePage, whatever its template (ml-rl and untagged runs included).
 import { SqliteDocPage } from "/research/runs/doc-page.js";
 import { BenchmarkPage } from "/research/runs/benchmark-page.js";
 import { BenchmarksListPage, DocsListPage, MocOverviewPage, MocPage, RunsListPage, TopicPage } from "/research/runs/list-pages.js";
-import { RunRecordPage } from "/research/runs/run-page.js";
+import { TemplatePage } from "/research/runs/template-page.js";
+import { api, enc } from "/research/runs/api.js";
+import { DEFAULT_TEMPLATE_ID, templateIdOf } from "/research/runs/template-api.js";
+import { loadUserComponents } from "/research/runs/user-components.js";
+// The built-in components register themselves (and load their stylesheet) on import.
+import "/research/runs/components/index.js";
 
 export { RUNS_KINDS } from "/research/bootstrap.js";
 
@@ -18,7 +25,7 @@ const PAGES = {
   moc: MocPage,
   topic: TopicPage,
   runs: RunsListPage,
-  run: RunRecordPage,
+  run: TemplatePage,
   docs: DocsListPage,
   doc: SqliteDocPage,
   benchmarks: BenchmarksListPage,
@@ -38,11 +45,21 @@ export function runsRoute(parts) {
   return { kind, ws, arg: rest.join("/") };
 }
 
+// The run is fetched once here and handed to the page, which uses it as its first load. A
+// template other than ml-rl may use opt-in user components; those load before the page draws.
+async function runPage(route, ctx) {
+  const run = await api(`/api/runs/${enc(route.arg)}`, { signal: ctx.signal, ws: route.ws });
+  if (templateIdOf(run) !== DEFAULT_TEMPLATE_ID) await loadUserComponents();
+  return { Page: TemplatePage, prefetched: run };
+}
+
 export async function runsPage(ctx) {
   const route = runsRoute(ctx.parts);
-  const Page = route && PAGES[route.kind];
+  let Page = route && PAGES[route.kind];
   if (!Page) throw new Error("There is no such Runs page.");
-  const page = new Page({ ...ctx, ws: route.ws, arg: route.arg });
+  let extra = {};
+  if (route.kind === "run") ({ Page, ...extra } = await runPage(route, ctx));
+  const page = new Page({ ...ctx, ws: route.ws, arg: route.arg, ...extra });
   const view = await page.start();
   return { dispose: () => page.destroy(), ...view };
 }

@@ -256,6 +256,26 @@ def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
     ]
 
 
+def test_exported_demo_snapshot_carries_templates_rigs_and_robotics_runs(tmp_path):
+    module = _load_export_module()
+    module.export_demo_app(tmp_path / "demo", _REPO)
+    routes = json.loads((tmp_path / "demo" / "snapshot.json").read_text("utf-8"))[
+        "routes"
+    ]
+    templates = routes["/api/run-templates"]["body"]["templates"]
+    assert "robotics-policy-eval" in {t["id"] for t in templates}
+    assert [rig["id"] for rig in routes["/api/rigs"]["body"]] == ["demo-arm"]
+    assert "/api/rigs/demo-arm" in routes
+    for rev in (1, 2):
+        assert routes[f"/api/rigs/demo-arm/revisions/{rev}"]["body"]["rev"] == rev
+    for run_id in ("rt-eval-a", "rt-eval-b"):
+        run = routes[f"/api/runs/{run_id}"]["body"]
+        assert run["template_id"] == "robotics-policy-eval"
+    assert [
+        a["kind"] for a in routes["/api/runs/rt-eval-b"]["body"]["artifacts"]
+    ] == ["trials", "image"]
+
+
 def test_runs_golden_locks_legacy_mixed_footnote():
     golden = json.loads(
         (_REPO / "tests/research/js/i18n-runs.golden.json").read_text(

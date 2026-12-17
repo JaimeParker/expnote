@@ -157,6 +157,10 @@ def _seeds() -> list[str]:
         "/api/docs",
         "/api/benchmarks",
         "/api/wandb/cache",
+        # Run templates drive the run page and list; rigs are listed when present.
+        # The media routes (file/info/rows) are deliberately not part of the demo.
+        "/api/run-templates",
+        "/api/rigs",
     ]
     for sources in ("false", "true"):
         for include_all in ("false", "true"):
@@ -351,11 +355,31 @@ def _expand(found: _Found, queued: set[str], enqueue) -> None:
                 enqueue(page)
 
 
+def _expand_rigs(path: str, payload, queued: set[str], enqueue) -> None:
+    """Rig cards read one rig and each revision a run points at."""
+
+    def once(url: str) -> None:
+        if url not in queued:
+            queued.add(url)
+            enqueue(url)
+
+    if path == "/api/rigs" and isinstance(payload, list):
+        for rig in payload:
+            if isinstance(rig, dict) and isinstance(rig.get("id"), str):
+                once(f"/api/rigs/{quote(rig['id'], safe='')}")
+    elif re.fullmatch(r"/api/rigs/[^/]+", path) and isinstance(payload, dict):
+        enc = quote(str(payload.get("id", "")), safe="")
+        for revision in payload.get("revisions") or []:
+            if isinstance(revision, dict) and isinstance(revision.get("rev"), int):
+                once(f"/api/rigs/{enc}/revisions/{revision['rev']}")
+
+
 def _expand_payload(
     found: _Found, src_key: str, payload, queued: set[str], enqueue
 ) -> None:
     """URL families that depend on one response's own shape."""
     path = urlsplit(src_key).path
+    _expand_rigs(path, payload, queued, enqueue)
     doc_match = _DOC_RE.match(path)
     if doc_match and isinstance(payload, dict):
         data = payload.get("data") or {}

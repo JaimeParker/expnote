@@ -1,0 +1,98 @@
+/* Built-in run components (docs/design/run-templates.md section 9). Same rules as runs.css:
+   everything is in `@layer runs` under `.runs-view` and uses only the theme tokens (--ink,
+   --muted, --rule, --panel, --accent, --green, --amber, --red), so every preset, saved theme
+   and dark mode restyle it. No colour literals, no inline styles. */
+@layer runs {
+  /* ---- shared bits ---- */
+  .runs-view .component-empty { margin: 0; }
+  .runs-view .kv-chip {
+    display: inline-flex;
+    align-items: center;
+    margin: 1px 4px 1px 0;
+    padding: 1px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ink) 6%, var(--panel));
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .runs-view .kv-chip[data-tone="ok"] { border-color: color-mix(in srgb, var(--green) 35%, transparent); background: color-mix(in srgb, var(--green) 12%, var(--panel)); color: var(--green); }
+  .runs-view .kv-chip[data-tone="warn"] { border-color: color-mix(in srgb, var(--amber) 35%, transparent); background: color-mix(in srgb, var(--amber) 12%, var(--panel)); color: var(--amber); }
+  .runs-view .kv-chip[data-tone="bad"] { border-color: color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 12%, var(--panel)); color: var(--red); }
+  .runs-view .kv-chip[data-tone="off"] { color: var(--muted); }
+  .runs-view .kv-unit,
+  .runs-view .kv-help,
+  .runs-view .ratio-ci { color: var(--muted); }
+  .runs-view .kv-num,
+  .runs-view .kv-qty,
+  .runs-view .kv-ratio { font-variant-numeric: tabular-nums; }
+  .runs-view .kv-path,
+  .runs-view .file-path { overflow-wrap: anywhere; }
+  .runs-view .kv-link { overflow-wrap: anywhere; }
+  .runs-view .kv-longtext { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .runs-view .kv-json { margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); font-size: 12px; }
+
+  /* ---- kv ---- */
+  .runs-view .kv-body { display: grid; gap: 14px; }
+  .runs-view .kv-caption { margin: 0 0 6px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .runs-view .kv-group { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+  .runs-view .kv-list,
+  .runs-view .kv-nested { display: grid; margin: 0; gap: 8px; }
+  .runs-view .kv-row { display: grid; grid-template-columns: minmax(120px, 220px) minmax(0, 1fr); gap: 4px 16px; align-items: baseline; }
+  .runs-view .kv-row.kv-wide { grid-template-columns: minmax(0, 1fr); }
+  .runs-view .kv-row dt { color: var(--muted); font-size: 13px; }
+  .runs-view .kv-row dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .runs-view .kv-nested { padding-left: 12px; border-left: 2px solid var(--rule); }
+  .runs-view .kv-nested .kv-row { grid-template-columns: minmax(90px, 160px) minmax(0, 1fr); }
+
+  /* ---- table ---- */
+  .runs-view .xt-tools { display: flex; margin: 0 0 8px; }
+  .runs-view .xt-filter { min-width: 220px; max-width: 100%; padding: 5px 9px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+  .runs-view .xt-note { margin: 6px 0 0; }
+  .runs-view .xt-sort { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; text-align: inherit; cursor: pointer; }
+  .runs-view .xt-sort:hover,
+  .runs-view .xt-sort:focus-visible { color: var(--accent); }
+  .runs-view th[aria-sort="ascending"] .xt-sort::after { content: " \25B2"; font-size: 10px; }
+  .runs-view th[aria-sort="descending"] .xt-sort::after { content: " \25BC"; font-size: 10px; }
+  .runs-view .table-thumb { display: block; max-width: 96px; max-height: 64px; border-radius: 4px; }
+  .runs-view .table-media-link { overflow-wrap: anywhere; }
+
+  /* ---- media ---- */
+  .runs-view .media-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .runs-view .media-grid[data-layout="list"] { grid-template-columns: minmax(0, 1fr); }
+  .runs-view .media-card { margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+  .runs-view .media-slot img,
+  .runs-view .media-slot video { display: block; width: 100%; max-height: 420px; object-fit: contain; border-radius: 6px; }
+  .runs-view .media-card figcaption { margin-top: 6px; font-size: 13px; overflow-wrap: anywhere; }
+  .runs-view .media-title { font-weight: 600; }
+  .runs-view .media-missing { margin: 0; padding: 16px; border: 1px dashed var(--rule); border-radius: 8px; color: var(--muted); text-align: center; }
+  .runs-view .media-link { overflow-wrap: anywhere; }
+
+  /* ---- files ---- */
+  .runs-view .files-list,
+  .runs-view .files-links { display: grid; margin: 0 0 10px; padding: 0; gap: 6px; list-style: none; }
+  .runs-view .file-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+  .runs-view .file-label { font-weight: 600; }
+  .runs-view .file-path { min-width: 0; flex: 1 1 220px; font-size: 12px; color: var(--muted); }
+  .runs-view .file-hash,
+  .runs-view .file-copy { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
+  .runs-view button.file-hash,
+  .runs-view .file-copy { cursor: pointer; }
+  .runs-view button.file-hash:hover,
+  .runs-view .file-copy:hover { color: var(--accent); border-color: var(--accent); }
+  .runs-view .file-hash[data-state="ok"] { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+  .runs-view .file-hash[data-state="changed"],
+  .runs-view .file-hash[data-state="missing"] { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
+
+  /* ---- rig card ---- */
+  .runs-view .rig-title { margin: 0 0 8px; }
+  .runs-view .rig-note { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 8px; }
+  .runs-view .rig-newer { border-color: color-mix(in srgb, var(--amber) 40%, transparent); background: color-mix(in srgb, var(--amber) 10%, var(--panel)); }
+  .runs-view .rig-deleted,
+  .runs-view .rig-missing { border-color: color-mix(in srgb, var(--red) 40%, transparent); background: color-mix(in srgb, var(--red) 10%, var(--panel)); }
+
+  @media (max-width: 720px) {
+    .runs-view .kv-row { grid-template-columns: minmax(0, 1fr); }
+  }
+}

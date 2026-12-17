@@ -116,6 +116,8 @@ def test_init_writes_the_sample_and_registers_it():
 
     runs = ok("run", "list", "--workspace", "ppo-runs")
     assert sorted(row["id"] for row in runs) == [
+        "rt-eval-a",
+        "rt-eval-b",
         "t2p-ppo-s1",
         "t2p-ppo-s2",
         "t2p-trpo-s1",
@@ -413,9 +415,9 @@ def test_validate_and_doctor_are_clean():
     validate = ok("validate", "--workspace", "ppo-runs")
     assert validate["ok"] is True
     assert validate["counts"] == {
-        "topics": 1,
-        "runs": 4,
-        "artifacts": 0,
+        "topics": 2,
+        "runs": 6,
+        "artifacts": 2,
         "benchmarks": 1,
     }
     assert validate["missing_required_metadata"] == []
@@ -665,3 +667,47 @@ def test_remove_refuses_a_directory_that_is_not_the_sample(tmp_path):
     assert body["_exit"] == 5
     assert body["error"]["code"] == "DEMO_MARKER_MISMATCH"
     assert target.is_dir()
+
+
+def test_robotics_demo_runs_show_the_run_template_feature(client):
+    topics = {
+        row["title"]: row for row in client.get("/api/mocs/default/topics").json()
+    }
+    robotics = topics["Arm policy evaluation (robotics)"]
+    assert robotics["template_id"] == "robotics-policy-eval"
+    assert topics["Two-arm baseline"]["template_id"] == "ml-rl"
+
+    catalog = {
+        row["id"]: row for row in client.get("/api/run-templates").json()["templates"]
+    }
+    assert catalog["robotics-policy-eval"]["source"] == "builtin"
+
+    rigs = client.get("/api/rigs").json()
+    assert [(rig["id"], rig["current_rev"]) for rig in rigs] == [("demo-arm", 2)]
+    head = client.get("/api/rigs/demo-arm").json()
+    assert [rev["rev"] for rev in head["revisions"]] == [1, 2]
+
+    old = client.get("/api/runs/rt-eval-a").json()
+    new = client.get("/api/runs/rt-eval-b").json()
+    assert new["template_id"] == "robotics-policy-eval"
+    assert old["metadata"]["robotics.rig"] == {"id": "demo-arm", "rev": 1}
+    assert new["metadata"]["robotics.rig"] == {"id": "demo-arm", "rev": 2}
+    assert old["metadata"]["robotics.success"]["k"] == 11
+    assert new["metadata"]["robotics.success"] == {
+        "k": 14,
+        "n": 20,
+        "ci_method": "wilson",
+    }
+    assert {a["kind"] for a in new["artifacts"]} == {"trials", "image"}
+
+    by_kind = {a["kind"]: a["id"] for a in new["artifacts"]}
+    rows = client.get(f"/api/runs/rt-eval-b/artifacts/{by_kind['trials']}/rows")
+    assert rows.status_code == 200, rows.text
+    outcomes = [row["outcome"] for row in rows.json()["rows"]]
+    assert len(outcomes) == 20 and outcomes.count("success") == 14
+    image = client.get(f"/api/runs/rt-eval-b/artifacts/{by_kind['image']}/file")
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/png"
+    assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+    verify = ok("artifact", "verify", "rt-eval-b", "--workspace", "ppo-runs")
+    assert {row["status"] for row in verify} == {"ok"}

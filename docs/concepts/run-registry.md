@@ -62,6 +62,15 @@ of a run tracked in a training tracker, and `run delete` hides a run without
 destroying its row: deleted runs disappear from lists, queries, benchmark
 matrices and projections.
 
+## Templates: the same record, a different domain
+
+Every topic may name a **run template** (`expnote topic add … --template ID`). The
+record above does not change; a template adds typed metadata fields, chooses the
+sections the run page shows, and relabels words. A topic without one uses the
+default, `ml-rl`, which is today's page. A robotics evaluation, for instance,
+records a success rate as `k/n` with a confidence interval, control metrics with
+their definitions, and a versioned rig. See {doc}`../guides/run-templates`.
+
 ## Analysis documents
 
 An analysis document is a cross-run write-up stored in the registry: Markdown

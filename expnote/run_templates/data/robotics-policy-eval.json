@@ -1,0 +1,17 @@
+{
+  "kind": "expnote-run-template", "schema_version": 1, "id": "robotics-policy-eval", "version": 1,
+  "label": ["Robotics: policy evaluation", "机器人：策略评测"], "extends": "robotics", "preset": "policy_eval",
+  "fields": [
+    {"key": "robotics.rig", "required": true}, {"key": "robotics.git_commit", "required": true},
+    {"key": "robotics.policy", "required": true}, {"key": "robotics.task", "required": true},
+    {"key": "robotics.success_criteria", "required": true}, {"key": "robotics.n_trials_planned", "required": true},
+    {"key": "robotics.ordering", "required": true}, {"key": "robotics.infra_fault_policy", "required": true},
+    {"key": "robotics.success", "required": true}, {"key": "robotics.operator", "required": true}
+  ],
+  "sections": [
+    {"use": "purpose"}, {"use": "relation"}, {"use": "result"}, {"use": "platform"}, {"use": "platform_extra"},
+    {"use": "software"}, {"use": "policy"}, {"use": "task"}, {"use": "protocol"}, {"use": "success"},
+    {"use": "trials"}, {"use": "media"}, {"use": "safety"}, {"use": "data"},
+    {"use": "metadata"}, {"use": "analysis"}, {"use": "docs"}
+  ]
+}

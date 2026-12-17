@@ -1,0 +1,173 @@
+{
+  "kind": "expnote-run-template",
+  "schema_version": 1,
+  "id": "ml-rl",
+  "version": 1,
+  "label": [
+    "ML / RL training",
+    "ML / RL 训练"
+  ],
+  "extends": null,
+  "namespace": null,
+  "validation": "off",
+  "statuses": null,
+  "fields": [
+    {
+      "key": "algo",
+      "type": "scalar",
+      "label": "algo"
+    },
+    {
+      "key": "env_id",
+      "type": "scalar",
+      "label": "env_id"
+    },
+    {
+      "key": "seed",
+      "type": "scalar",
+      "label": "seed"
+    },
+    {
+      "key": "total_steps",
+      "type": "scalar",
+      "label": "total_steps"
+    },
+    {
+      "key": "wandb_url",
+      "type": "scalar",
+      "label": "wandb_url"
+    },
+    {
+      "key": "tensorboard_dir",
+      "type": "scalar",
+      "label": "tensorboard_dir"
+    }
+  ],
+  "list": {
+    "columns": [
+      {
+        "id": "run",
+        "source": "id",
+        "label": "@runs.table.run",
+        "col": "id",
+        "render": "run-link"
+      },
+      {
+        "id": "status",
+        "source": "status",
+        "label": "@runs.table.status",
+        "col": "fit",
+        "render": "status"
+      },
+      {
+        "id": "purpose",
+        "source": "purpose",
+        "label": "@runs.table.purpose",
+        "col": "text",
+        "render": "math-text"
+      },
+      {
+        "id": "relation",
+        "source": "relation",
+        "label": "@runs.table.relation",
+        "col": "text",
+        "render": "math-text"
+      },
+      {
+        "id": "result",
+        "source": "result",
+        "label": "@runs.table.result",
+        "col": "text",
+        "render": "math-text"
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "purpose",
+      "component": "text",
+      "title": "@runs.run.purpose",
+      "options": {
+        "field": "purpose"
+      },
+      "editable": true,
+      "edit": {
+        "rows": 4
+      }
+    },
+    {
+      "id": "relation",
+      "component": "text",
+      "title": "@runs.run.relation",
+      "options": {
+        "field": "relation"
+      },
+      "editable": true,
+      "edit": {
+        "rows": 4
+      }
+    },
+    {
+      "id": "result",
+      "component": "text",
+      "title": "@runs.run.result",
+      "options": {
+        "field": "result"
+      },
+      "editable": true,
+      "edit": {
+        "rows": 3
+      }
+    },
+    {
+      "id": "metadata",
+      "component": "metadata",
+      "title": "@runs.run.metadata",
+      "options": {}
+    },
+    {
+      "id": "wandb",
+      "component": "metrics",
+      "title": "@runs.wandb.heading",
+      "dom_id": "wandb-panel",
+      "when": {
+        "present": "wandb_url"
+      },
+      "options": {
+        "source": "wandb"
+      }
+    },
+    {
+      "id": "tensorboard",
+      "component": "metrics",
+      "title": "@runs.tensorboard.heading",
+      "dom_id": "tensorboard-panel",
+      "when": {
+        "present": "tensorboard_dir"
+      },
+      "options": {
+        "source": "tensorboard"
+      }
+    },
+    {
+      "id": "analysis",
+      "component": "markdown",
+      "title": "@runs.run.analysis",
+      "options": {
+        "field": "analysis"
+      },
+      "editable": true,
+      "edit": {
+        "rows": 12
+      }
+    },
+    {
+      "id": "docs",
+      "component": "docs",
+      "title": "@runs.run.relatedDocs",
+      "region": "after",
+      "options": {}
+    }
+  ],
+  "benchmark": null
+}

@@ -13,6 +13,9 @@ variables; see {doc}`env-vars`.
 ~/.config/expnote/
   config.toml                workspace registry: active_workspace, workspace.<name>.dir
   projects.toml              project registry: active_project, projects.<id>.*
+  run-templates/<id>.json    your run templates (every workspace; project files win)
+  run-media.json             folders outside a workspace that the Web UI may serve media from
+  events.jsonl               audit events for user-level settings (`run-media.root.add` …)
 
 ~/.local/share/expnote/
   workspaces/<name>/         one run-registry workspace
@@ -50,11 +53,12 @@ with.
 
 ```text
 ~/.local/share/expnote/workspaces/<name>/
-  expnote.sqlite             topics, runs, relations, artifacts, docs, MOCs, benchmarks
+  expnote.sqlite             topics, runs, relations, artifacts, rigs, docs, MOCs, benchmarks
   events.jsonl               append-only audit log
   config.toml                workspace settings (obsidian_root, projection, folders)
   cache/
   doc-assets/<doc_id>/charts.*  Web-only chart series behind {{ chart:<id> }}
+  run-templates/<id>.json    run templates for this workspace only (highest priority)
 ```
 
 `expnote init` creates this directory; `expnote workspace use <name>` makes it the

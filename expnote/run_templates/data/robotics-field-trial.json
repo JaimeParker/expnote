@@ -1,0 +1,15 @@
+{
+  "kind": "expnote-run-template", "schema_version": 1, "id": "robotics-field-trial", "version": 1,
+  "label": ["Robotics: field trial", "机器人：现场试验"], "extends": "robotics", "preset": "field_trial",
+  "fields": [
+    {"key": "robotics.rig", "required": true}, {"key": "robotics.route", "required": true},
+    {"key": "robotics.environment", "required": true}, {"key": "robotics.success", "required": true},
+    {"key": "robotics.navigation", "required": true}, {"key": "robotics.incidents", "required": true}
+  ],
+  "sections": [
+    {"use": "purpose"}, {"use": "relation"}, {"use": "result"}, {"use": "platform"}, {"use": "platform_extra"},
+    {"use": "software"}, {"use": "mission"}, {"use": "field_metrics"},
+    {"use": "trials", "title": ["Per-leg outcomes", "逐段结果"]}, {"use": "media"}, {"use": "safety"}, {"use": "data"},
+    {"use": "metadata"}, {"use": "analysis"}, {"use": "docs"}
+  ]
+}
