@@ -17,5 +17,8 @@ globalThis.ExpnoteI18n.register("core", "mixed", {
   "core.doc.diffButton": "比较版本（Diff）",
   "core.doc.recordVersion": "记录此版本",
   "core.doc.resizeOutline": "调整目录列宽",
-  "core.doc.resizeAnnotations": "调整批注列宽"
+  "core.doc.resizeAnnotations": "调整批注列宽",
+  "core.diagram.hintCtrl": "Ctrl + 滚轮缩放 Ctrl + scroll to zoom",
+  "core.diagram.hintMeta": "⌘ + 滚轮缩放 ⌘ + scroll to zoom",
+  "core.diagram.renderError": "无法渲染图表 Couldn't render diagram: {error}"
 });

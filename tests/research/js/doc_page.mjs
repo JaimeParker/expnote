@@ -1111,4 +1111,13 @@ dom.setToken('tok123');
   preview.hidden = true;
   assert.equal(hasUnsentInput(root), false);
 }
+// Diagram fences render on every Markdown reader (annotated documents included): the default
+// prose options never turn Mermaid off.
+{
+  const {MethodologyDocPage} = await import('/research/discussions.js');
+  for (const Page of [DocPage, VersionedDocPage, AnnotatableDocPage, MethodologyDocPage]) {
+    const options = Page.prototype.proseOptions.call({}, {});
+    assert.notEqual(options.mermaid, false, `${Page.name} keeps Mermaid on`);
+  }
+}
 console.log('ok');

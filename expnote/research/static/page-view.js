@@ -6,6 +6,7 @@
 // A routed page resolves to `{ node, title, page }`; research.js mounts `node`, asks
 // `page.isDirty()` before leaving it, and calls `page.destroy()` when it is replaced.
 import { renderMath } from "/research/math.js";
+import { refitTables } from "/research/table.js";
 import { h } from "/research/ui.js";
 
 export class PageView {
@@ -46,6 +47,8 @@ export class PageView {
   typesetMath(root = this.node) {
     const pass = renderMath(root);
     this.mathReady = pass;
+    // Drawn formulas change the width of the table cells that hold them.
+    Promise.resolve(pass).then(() => refitTables(root), () => {});
     return pass;
   }
   // Watch the page's own tree: a node added later that carries unrendered math (a card

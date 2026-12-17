@@ -857,7 +857,7 @@ export async function discussionsPage(ctx) {
           chip(`v${doc.current_version_seq}`),
           h('span', {class:'date'}, String(doc.updated_at || doc.created_at || '').slice(0, 10) || '—'),
           doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,
-        ]), {className:'discuss-docs-table', empty:locSpan('disc.docs.empty')}),
+        ]), {className:'discuss-docs-table', empty:locSpan('disc.docs.empty'), cols:['fit', null, 'text', 'fit', 'fit', 'fit']}),
         {count:docs.length, className:'discuss-docs-panel'},
       );
 
@@ -1091,24 +1091,8 @@ export async function discussionsPage(ctx) {
       if (silent && node.isConnected !== false && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
     }
 
-    // Esc leaves the diagram's full screen (the only full-screen view on the page).
-    const abort = typeof AbortController === 'function' ? new AbortController() : null;
-    document.addEventListener('keydown', e => {
-      if (!node.isConnected || e.key !== 'Escape') return;
-      if (mermaidControl?.isFullscreen?.()) {
-        mermaidControl.setFullscreen(false);
-        e.preventDefault();
-      }
-    }, abort ? {signal:abort.signal} : undefined);
-    if (abort && typeof MutationObserver === 'function') {
-      const obs = new MutationObserver(() => {
-        if (!node.isConnected) { abort.abort(); obs.disconnect(); }
-      });
-      obs.observe(document.body, {childList:true, subtree:true});
-    }
-
     await renderTopic(false);
-    return {node, title:t('disc.page.methodologyTitle',{arg:ctx.arg}), dispose:() => { disposed = true; renderGen += 1; spy?.disconnect?.(); abort?.abort(); }};
+    return {node, title:t('disc.page.methodologyTitle',{arg:ctx.arg}), dispose:() => { disposed = true; renderGen += 1; spy?.disconnect?.(); }};
   } else if(ctx.kind==='document') {
     const page = new MethodologyDocPage(ctx, {onToast: (m, o) => notify(m, o)});
     const {node: docNode} = await page.start();

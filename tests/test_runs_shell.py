@@ -250,6 +250,30 @@ def test_runs_stylesheet_lives_in_its_layer_and_never_touches_the_page_root():
             assert part.strip().startswith((".runs-view", ".runs-modal-backdrop")), part
 
 
+def test_runs_element_rules_never_reach_rendered_markdown():
+    """Rendered Markdown (.prose) keeps research.css's measure and heading sizes.
+
+    Element-level Runs rules (headings, markdown p/pre, code) are page chrome only. A
+    bare `.runs-view h2 { margin: ... }` resets margin-inline, pulling prose headings
+    out of the centred reading column, and it sits in a later layer than prose rules.
+    """
+    css = (RUNS / "runs.css").read_text(encoding="utf-8")
+    inside = css[css.index("@layer runs {") :]
+    tags = "h[1-6]|p|ul|ol|li|blockquote|pre|code"
+    element = re.compile(rf"\.runs-view (?:\.markdown )?({tags})\b(?![-\w.\[])")
+    found = set()
+    for selector in re.findall(r"(?m)^\s{2}([^\s@/}][^{]*)\{", inside):
+        for part in (p.strip() for p in selector.split(",")):
+            match = element.match(part)
+            if match:
+                found.add(match.group(1))
+                # :where() keeps the scoping from raising specificity over chrome rules
+                # such as `.runs-view .nav-item code`.
+                assert part.endswith(":where(:not(.prose *))"), part
+    assert {"h2", "h3", "code"} <= found
+    assert not re.search(rf"\.runs-view (?:\.markdown )?({tags})\s*\{{", inside)
+
+
 def test_runs_modules_hold_no_inline_code_or_external_urls():
     assert sorted(p.name for p in RUNS.glob("*.js"))
     for path in [*RUNS.glob("*.js"), RUNS / "runs.css"]:
@@ -279,15 +303,22 @@ def test_runs_pages_are_built_on_the_shared_page_classes():
 
 def test_runs_table_contracts_live_in_the_layout_module():
     layout = (RUNS / "layout.js").read_text(encoding="utf-8")
-    for col in ("col-run", "col-status", "col-purpose", "col-relation", "col-result"):
-        assert f'<col class="{col}">' in layout
+    # Column widths come from the shared table component, not col classes.
+    assert (
+        "<colgroup" not in layout
+        and "col-" not in layout
+        and "table-wrap" not in layout
+    )
     for table in ("topic-runs", "doc-runs", "docs", "benchmarks"):
         assert f'data-table="{table}"' in layout
+    for kind in ("id", "fit", "text"):
+        assert f'"{kind}"' in layout  # the data-col hints
+    assert "enhanceTables" in layout and 'layout: "fill"' in layout
     for status in ("running", "finished", "failed"):
         assert f'"{status}"' in layout
     assert "data-run-status" in layout
     css = (RUNS / "runs.css").read_text(encoding="utf-8")
-    assert 'table[data-table="topic-runs"] { min-width: 1080px' in css
+    assert "min-width: 1080px" not in css and "col.col-" not in css
     assert "nth-child" not in css
 
 
@@ -296,6 +327,20 @@ def test_benchmark_widths_use_a_constructed_stylesheet_not_style_attributes():
     assert "new CSSStyleSheet()" in page and "adoptedStyleSheets" in page
     assert "expnote:benchmarkColWidths:" in page  # the saved widths keep their key
     assert ".style.width" not in page
+    # The matrix owns its widths; the shared component only wraps it.
+    assert 'data-xt="manual"' in page and "table-wrap" not in page
+
+
+def test_table_component_is_served_and_imported_once(client):
+    response = client.get("/research/table.js")
+    assert (
+        response.status_code == 200 and "javascript" in response.headers["content-type"]
+    )
+    assert response.headers["content-security-policy"] == CSP
+    text = response.text
+    for name in ("fitTable", "enhanceTables", "refitTable", "readingTable"):
+        assert f"export function {name}" in text
+    assert 'setAttribute("style"' not in text and "style:" not in text
 
 
 def test_legacy_asset_aliases_are_kept(client):

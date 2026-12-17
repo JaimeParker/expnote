@@ -111,8 +111,11 @@
     background: var(--runs-card);
   }
   .runs-view .hero h1 { margin: 0; font-size: 1.7rem; line-height: 1.2; }
-  .runs-view h2 { margin: 22px 0 10px; font-size: 1.05rem; }
-  .runs-view h3 { margin: 0 0 8px; font-size: .95rem; }
+  /* Page-chrome headings only. Rendered Markdown (.prose) keeps research.css's heading and measure rules,
+     so none of the element-level rules below may reach into it. */
+  .runs-view h2:where(:not(.prose *)) { margin: 22px 0 10px; font-size: 1.05rem; }
+  .runs-view .doc-related { margin-bottom: 22px; }
+  .runs-view h3:where(:not(.prose *)) { margin: 0 0 8px; font-size: .95rem; }
   .runs-view .muted { color: var(--muted); }
   .runs-view .subtle { color: var(--muted); }
   .runs-view .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
@@ -138,14 +141,12 @@
   .runs-view .empty { padding: 18px; border: 1px dashed var(--runs-line); border-radius: 10px; color: var(--muted); }
   .runs-view .error { color: var(--red); }
 
-  /* ---- tables ---- */
-  .runs-view .table-wrap { overflow: auto; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
-  .runs-view table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; }
-  .runs-view table[data-table="topic-runs"] { min-width: 1080px; table-layout: fixed; }
-  .runs-view table[data-table="docs"] { min-width: 720px; }
+  /* ---- tables ----
+     The shared table component (research.css, `.xt`) sizes and frames every Runs list. Only the
+     benchmark matrix keeps its own widths (data-xt="manual"): user-resizable columns. */
   .runs-view table[data-table="benchmark-matrix"] { width: auto; table-layout: fixed; }
   .runs-view table[data-table="benchmark-matrix"] th,
-  .runs-view table[data-table="benchmark-matrix"] td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .runs-view table[data-table="benchmark-matrix"] td { padding: 10px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .runs-view table[data-table="benchmark-matrix"] th[data-cell="task"] { overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
   .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button { display: flex; width: 100%; min-width: 0; }
   .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button code { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -153,27 +154,12 @@
   .runs-view .col-resizer { position: absolute; top: 0; right: 0; z-index: 2; width: 8px; height: 100%; cursor: col-resize; }
   .runs-view .col-resizer:hover,
   .runs-view .col-resizer.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
-  .runs-view col.col-run { width: 190px; }
-  .runs-view col.col-status { width: 100px; }
-  .runs-view col.col-role { width: 90px; }
-  .runs-view col.col-updated { width: 170px; }
-  .runs-view col.col-moc { width: 220px; }
-  .runs-view col.col-purpose { width: 28%; }
-  .runs-view col.col-relation { width: 34%; }
-  .runs-view col.col-result { width: 30%; }
-  .runs-view col.col-note { width: 22%; }
-  .runs-view th,
-  .runs-view td { padding: 10px 12px; border-bottom: 1px solid var(--runs-line); text-align: left; vertical-align: top; }
-  .runs-view th { position: sticky; top: 0; z-index: 1; background: var(--runs-card); color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
-  .runs-view td { overflow-wrap: anywhere; }
-  .runs-view td[data-cell="status"],
-  .runs-view td[data-cell="role"],
-  .runs-view td[data-cell="updated"] { white-space: nowrap; }
-  .runs-view tbody tr:hover { background: var(--runs-soft); }
-  .runs-view tbody tr:last-child td { border-bottom: 0; }
   .runs-view .link-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
   .runs-view .link-button code { white-space: normal; overflow-wrap: anywhere; }
-  .runs-view code { border: 1px solid var(--runs-line); border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); padding: 1px 5px; }
+  /* A fit column (run id, date, number) keeps its text on one line; the text columns take the surplus. */
+  .runs-view .xt [data-column="compact"] .link-button code,
+  .runs-view .xt [data-column="numeric"] .link-button code { white-space: nowrap; overflow-wrap: normal; }
+  .runs-view code:where(:not(.prose *)) { border: 1px solid var(--runs-line); border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); padding: 1px 5px; }
   .runs-view .badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border: 1px solid var(--runs-line); border-radius: 999px; background: color-mix(in srgb, var(--ink) 6%, var(--panel)); font-size: 12px; font-weight: 700; white-space: nowrap; }
   .runs-view .badge::before { content: ""; width: 6px; height: 6px; margin-right: 6px; border-radius: 999px; background: currentColor; opacity: .74; }
   .runs-view .status-running { border-color: color-mix(in srgb, var(--amber) 30%, transparent); background: color-mix(in srgb, var(--amber) 10%, var(--panel)); color: var(--amber); }
@@ -192,8 +178,8 @@
   .runs-view .edit-status.error { color: var(--red); }
   .runs-view .conflict-banner { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--amber) 10%, var(--panel)); }
   .runs-view .markdown { max-width: 1040px; padding: 18px 20px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
-  .runs-view .markdown p { margin: 0 0 12px; }
-  .runs-view .markdown pre { overflow: auto; padding: 13px 14px; border-radius: 8px; }
+  .runs-view .markdown p:where(:not(.prose *)) { margin: 0 0 12px; }
+  .runs-view .markdown pre:where(:not(.prose *)) { overflow: auto; padding: 13px 14px; border-radius: 8px; }
   .runs-view .metadata-list { margin: 0; padding-left: 18px; }
   .runs-view .metadata-list li { margin: 4px 0; }
   .runs-view .runs-doc { min-width: 0; }

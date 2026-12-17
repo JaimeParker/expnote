@@ -272,6 +272,7 @@ export function installDom() {
     createRange: () => new Range_(),
     getElementById: (id) => ids[id],
     addEventListener: (type, fn) => { (documentListeners[type] ||= []).push(fn); },
+    removeEventListener: (type, fn) => { documentListeners[type] = (documentListeners[type] || []).filter((item) => item !== fn); },
     documentElement: root,
     body,
     title: "",

@@ -796,9 +796,10 @@ export class DocumentReaderPage extends PageView {
   // Which headings feed the Contents outline. Research documents keep h2/h3; a leaf
   // whose bodies start at h1 (SQLite documents) overrides this.
   outlineSelector(env, content) { return 'h2, h3'; } // eslint-disable-line no-unused-vars
-  // Options for the prose() mount; `mermaid: false` leaves ```mermaid fences as code
-  // for documents whose DOM is anchored by annotations.
-  proseOptions(env) { return { mermaid: false }; } // eslint-disable-line no-unused-vars
+  // Options for the prose() mount. ```mermaid fences render as diagram cards everywhere;
+  // the card sits beside the fence's own <pre>, which stays in the DOM, so annotation
+  // anchors are unaffected. A subclass may pass `{ mermaid: false }` to keep raw code.
+  proseOptions(env) { return {}; } // eslint-disable-line no-unused-vars
   outlineOf(content, extraRoot, selector = 'h2, h3') {
     const items = [];
     if (!content?.querySelectorAll) return items;

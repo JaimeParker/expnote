@@ -223,7 +223,7 @@ function jumpTo(reading, target) {
 
 function readingPosition(reading) {
   const top = reading.getBoundingClientRect().top;
-  const blocks = reading.querySelectorAll("h1, h2, h3, h4, p, li, summary, figure, .reading-table, pre");
+  const blocks = reading.querySelectorAll("h1, h2, h3, h4, p, li, summary, figure, .xt, pre");
   return Array.from(blocks).find((block) => {
     const rect = block.getBoundingClientRect();
     return rect.height && rect.bottom > top;

@@ -313,6 +313,24 @@ on the user's words) for the legacy publish path, where an option can be
 renamed, disabled, or made to require text. A batch published before categories
 existed has `category: null`, so the page shows the option's saved label.
 
+### Diagrams in documents
+
+A ```` ```mermaid ```` fence renders as a diagram card in every Markdown view —
+methodology documents, Plan, Evidence, Result, Analysis, notes — not only in
+Runs. The card is always the text column's width, with its controls in a strip
+above the canvas, and as tall as the diagram's shape (160 px to 60% of the window);
+the diagram is fitted and centred, never enlarged past its own size. Drag to pan; **Ctrl/⌘ + scroll** (or a
+trackpad pinch) zooms — a plain scroll still scrolls the page, with a one-line
+hint the first time. On the card, `−`/`+`/`Fit` and double-click zoom and reset;
+**Expand** opens the diagram in a viewer where a plain wheel zooms (Esc or a click
+on the backdrop closes it); `⋯` holds **Source** and **Copy source**. With the
+canvas focused: `+`/`−` zoom, `0` fits, arrow keys pan. On touch the page still
+scrolls while the diagram is fitted; two fingers pinch. A diagram Mermaid cannot
+parse shows "Couldn't render diagram: …" with its source and a Copy button.
+
+The fence's own text stays in the page (visually clipped), so annotations anchored
+near a diagram keep their place; the diagram itself cannot be annotated.
+
 ## Round close and the export bundle
 
 Closing a round is the user's act. The topic page stores the optional sentence as

@@ -471,14 +471,7 @@ a.todo-msg:hover { color: var(--accent); }
 }
 
 /* ---- tables ------------------------------------------------------------------------------------- */
-.table-wrap { overflow-x: auto; margin: 4px 0; max-width: 100%; }
-table { border-collapse: collapse; width: 100%; font-size: var(--font-secondary); }
-th, td { text-align: left; padding: var(--cell-pad) calc(var(--cell-pad) + 6px) var(--cell-pad) 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; font-size: var(--font-small); white-space: nowrap; }
 tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, transparent); }
-.detail .table-wrap table { width: max-content; min-width: 100%; }
-.detail td code { white-space: nowrap; overflow-wrap: normal; }
-.detail td { max-width: 36em; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0 0 10px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; }
@@ -557,40 +550,56 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 .prose hr { border: 0; border-top: 1px solid var(--rule); margin-block: 1.3em; }
 .prose mark, mark { background: color-mix(in srgb, var(--amber) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 
-.reading-table { max-inline-size: 100%; max-block-size: min(58dvh, 34rem); overflow: auto; margin-block: .4rem .95rem; }
-.reading-table:focus-visible { outline-offset: -2px; }
-.prose > .reading-table { inline-size: fit-content; margin-inline: auto; }
-.reading-table table {
-  width: auto; max-width: 100%; table-layout: auto; border-collapse: separate; border-spacing: 0;
-  font-size: calc(var(--prose-font-size) * .9); line-height: 1.5;
+/* ---- tables: one component (table.js) -------------------------------------------------------------------
+   `.xt` wraps every <table>; data-layout is prose (markdown in documents), fill (lists: Runs, ui.table())
+   or manual (the table owns its widths, e.g. the benchmark matrix). table.js writes a width hint on each
+   <col> and, on the wrapper, --xt-pref (the width the columns ask for) and --xt-min (the narrowest they can
+   take without breaking words) from the cell text, all in the table's own font. Text wraps; the wrapper
+   scrolls sideways only when it is narrower than --xt-min. Only a prose table with more than 15 body rows
+   (data-tall) gets a height limit and a sticky header; lists never scroll vertically. A list is as wide as
+   its container, its text columns take the surplus; a manual table's frame hugs the table.
+   --table-max is the one knob for how wide a document table may grow: a bounded breakout of 1.4 x the
+   reading measure. Cards and panels set it to 100%. */
+:root, .prose { --table-max: min(100%, calc(var(--measure) * 1.4)); }
+.xt {
+  max-inline-size: 100%; overflow-x: auto; margin-block: .4rem .95rem;
+  font-size: var(--xt-font, var(--font-secondary)); line-height: 1.5;
 }
-.reading-table :is(th, td) {
-  min-inline-size: 10ch; max-inline-size: 34em; padding: var(--cell-pad) .7em;
-  color: inherit; text-align: start; white-space: normal; overflow-wrap: anywhere;
+.xt:focus-visible { outline-offset: -2px; }
+.xt[data-layout="prose"] {
+  --xt-font: calc(var(--prose-font-size) * .9);
+  inline-size: fit-content; max-inline-size: min(100%, var(--table-max)); margin-inline: auto;
 }
-.reading-table thead th {
-  position: sticky; inset-block-start: 0; z-index: 1;
-  color: var(--muted); background: var(--panel); font-size: inherit; border-block-end-color: var(--muted);
+.xt[data-layout="prose"][data-sized] { inline-size: min(var(--xt-pref), var(--table-max)); }
+.xt[data-layout="fill"] { inline-size: 100%; margin-block: 6px 14px; }
+.xt[data-layout="fill"][data-hug] { inline-size: fit-content; }
+.xt[data-layout="manual"] { inline-size: fit-content; }
+.xt[data-frame] { border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+.xt[data-tall] { max-block-size: min(58dvh, 34rem); overflow: auto; }
+.xt > table {
+  inline-size: 100%; min-inline-size: var(--xt-min, 0px); table-layout: auto;
+  border-collapse: separate; border-spacing: 0; font-size: inherit;
 }
-.reading-table [data-column="compact"], .reading-table [data-column="numeric"] {
-  width: 1px; min-inline-size: 0; overflow-wrap: normal;
+.xt :is(th, td) {
+  padding: var(--cell-pad) .7em; text-align: start; vertical-align: top; color: inherit;
+  white-space: normal; overflow-wrap: anywhere; border-block-end: 1px solid var(--rule);
 }
-.reading-table thead :is([data-column="compact"], [data-column="numeric"]) { white-space: nowrap; }
-.reading-table tbody :is([data-column="numeric"], [data-column="compact"]) { white-space: nowrap; }
-.reading-table [data-column="numeric"] { font-variant-numeric: tabular-nums; text-align: end; }
-.reading-table [align="left"] { text-align: left; }
-.reading-table [align="right"] { text-align: right; }
-.reading-table [align="center"] { text-align: center; }
-.reading-table :is(th, td) code { white-space: inherit; overflow-wrap: inherit; }
-/* Sized tables (readingTable computed a width hint per <col>): the wrapper is as wide as the
-   column budgets ask, up to the reading column; text wraps (long tokens break anywhere), nothing
-   is clipped or ellipsised, and the wrapper itself scrolls only when the columns still cannot fit. */
-.reading-table[data-sized], .prose > .reading-table[data-sized] { inline-size: min(100%, var(--tbl-pref)); }
-.reading-table[data-sized] table { inline-size: 100%; max-width: none; min-inline-size: calc(var(--tbl-pref) * .6); }
-.reading-table[data-sized] :is(th, td) { min-inline-size: 0; max-inline-size: none; }
-.reading-table[data-sized] [data-column="text"] { min-inline-size: 6ch; }
-.reading-table[data-sized] :is([data-column="compact"], [data-column="numeric"]) { width: auto; }
-.reading-table[data-sized] thead th { white-space: normal; overflow-wrap: break-word; }
+.xt[data-layout="fill"] :is(th, td) { padding-block: calc(var(--cell-pad) + 3px); }
+.xt[data-frame] tbody tr:last-child > :is(th, td) { border-block-end: 0; }
+.xt thead th { color: var(--muted); background: var(--panel); font-weight: 600; border-block-end-color: var(--muted); }
+.xt[data-tall] thead th { position: sticky; inset-block-start: 0; z-index: 1; }
+.xt tbody th { font-weight: 600; }
+.xt:is([data-layout="fill"], [data-frame]) tbody tr:hover { background: var(--tint); }
+.xt:not([data-sized]):not([data-layout="manual"]) :is(th, td) { min-inline-size: 10ch; max-inline-size: 34em; }
+.xt [data-column="compact"], .xt [data-column="numeric"] { overflow-wrap: normal; white-space: nowrap; }
+.xt:not([data-sized]) :is([data-column="compact"], [data-column="numeric"]) { width: 1px; min-inline-size: 0; }
+.xt [data-column="numeric"] { font-variant-numeric: tabular-nums; text-align: end; }
+.xt [align="left"] { text-align: left; }
+.xt [align="right"] { text-align: right; }
+.xt [align="center"] { text-align: center; }
+.xt :is(th, td) code { white-space: inherit; overflow-wrap: inherit; }
+.xt[data-sized] thead th { white-space: normal; overflow-wrap: break-word; }
+.xt[data-sized] thead :is([data-column="compact"], [data-column="numeric"]) { white-space: nowrap; }
 .wl.missing { color: var(--red); border-bottom: 1px dashed currentColor; cursor: help; }
 .wl.run-plain, .wl.doc-plain, .wl.file { font-family: var(--font-mono); font-size: 0.88em; border-radius: var(--r-sm); padding: 0 4px; background: color-mix(in srgb, var(--rule) 40%, transparent); }
 a.wl.decision, a.wl.decisions { font-variant-numeric: tabular-nums; }
@@ -1242,9 +1251,6 @@ a.hit-title:hover { color: var(--accent); }
 
 /* ---- Apple HIG x Linear Discussion Workbench ---- */
 .discussion-page > .panel, .discussion-page > section, .discussion-page > .discussion-banner { margin-block-end: 18px; }
-.discussion-page .table-wrap { overflow-x: auto; }
-.discussion-page table { width: 100%; }
-.discussion-page td { vertical-align: top; }
 .discussion-page tbody tr:hover { background: var(--tint); }
 .discussion-page .discussion-alert { padding: 0; border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--tint); }
 
@@ -1316,10 +1322,12 @@ a.hit-title:hover { color: var(--accent); }
 .btn.primary code { background: color-mix(in srgb, currentColor 18%, transparent); }
 .prose.discuss-md { font-size: inherit; line-height: inherit; }
 .prose.discuss-md.small { font-size: var(--font-small); }
-.discuss-md > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre, .reading-table) {
+.discuss-md > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre, .xt) {
   max-inline-size: none;
   margin-inline: 0;
 }
+.discuss-md, .annotation-panel, .annotation-panel .prose { --table-max: 100%; }
+.annotation-panel .xt { margin-inline: 0; }
 .discuss-md > :first-child { margin-block-start: 0; }
 .discuss-md > :last-child { margin-block-end: 0; }
 .discuss-md :is(ul, ol) { padding-inline-start: 1.35em; }
@@ -1397,7 +1405,6 @@ a.hit-title:hover { color: var(--accent); }
 .discussion-archived { border-inline-start-color: var(--amber); background: color-mix(in srgb,var(--amber) 8%,var(--panel)); }
 .discussion-document { padding: 28px clamp(18px,3vw,48px); overflow-wrap: anywhere; }
 .discussion-document > :first-child { margin-top: 0; }
-.discussion-document .reading-table { max-width: 100%; overflow-x: auto; }
 .discussion-document .katex-display { margin-block: 1.5em; }
 .discussion-reader.is-outline-hidden > .discuss-outline-side { display: none; }
 @media (min-width: 1180px) {
@@ -1558,13 +1565,12 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-panel :is(div, section, article, ul, ol, li, p, blockquote, figure, .prose) { min-width: 0; max-width: 100%; }
 .annotation-panel :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, .prose, .discuss-md) { overflow-wrap: anywhere; }
 .annotation-card { overflow-wrap: anywhere; }
-.annotation-panel :is(pre, .katex-display, .reading-table, .table-wrap) { max-width: 100%; overflow-x: auto; }
+.annotation-panel :is(pre, .katex-display, .xt) { max-width: 100%; overflow-x: auto; }
 .annotation-panel .math { max-width: 100%; }
 .annotation-panel :is(img, svg, video, canvas) { max-width: 100%; }
 .annotation-panel :is(code, a) { overflow-wrap: anywhere; }
 .annotation-panel pre code { overflow-wrap: normal; }
 .annotation-panel :is(select, input, textarea) { min-width: 0; max-width: 100%; }
-.annotation-panel table { max-width: 100%; }
 .annotation-card-actions > *, .annotation-card-head > * { min-width: 0; max-width: 100%; }
 /* Chips are nowrap everywhere else; in the panel a long reply-reference title
    or author label must wrap inside the card instead of running past it. */
@@ -1669,7 +1675,7 @@ a.hit-title:hover { color: var(--accent); }
 }
 .discussion-page :is(.discuss-rounds-table,.discuss-reports-table) :is(th,td) { padding: 11px 14px; }
 .discussion-page :is(.discuss-rounds-table,.discuss-reports-table) th { background: var(--ground); }
-.discussion-document > :not(.reading-table):not(pre):not(.math) { max-width: var(--measure); margin-inline: auto; }
+.discussion-document > :not(.xt):not(pre):not(.math) { max-width: var(--measure); margin-inline: auto; }
 .discussion-page :is(.discuss-summary-card,.discuss-note-card) h2 { overflow-wrap: anywhere; }
 .discussion-annotation-index nav ul { display: grid; gap: 8px; }
 
@@ -1691,14 +1697,50 @@ a.hit-title:hover { color: var(--accent); }
 .mermaid-selector { max-width: min(100%, 22rem); font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 4px 8px; }
 .mermaid-tools { margin-left: auto; }
 .mermaid-summary { flex-basis: 100%; margin: 0; }
-.mermaid-canvas { height: clamp(420px, 64dvh, 760px); min-width: 0; overflow: hidden; border: 1px solid var(--rule); border-radius: 10px; background: radial-gradient(circle, color-mix(in srgb, var(--rule) 55%, transparent) 1px, transparent 1px) 0 0 / 20px 20px, var(--ground); cursor: grab; touch-action: none; }
+.mermaid-canvas { position: relative; height: clamp(420px, 64dvh, 760px); min-width: 0; overflow: hidden; border: 1px solid var(--rule); border-radius: 10px; background: radial-gradient(circle, color-mix(in srgb, var(--rule) 55%, transparent) 1px, transparent 1px) 0 0 / 20px 20px, var(--ground); cursor: grab; touch-action: pan-y; }
+.mermaid-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .mermaid-canvas.is-panning { cursor: grabbing; user-select: none; }
-.mermaid-stage { width: 100%; height: 100%; }
+.mermaid-canvas.is-zoomed { touch-action: none; }
+.mermaid-stage { position: absolute; inset: 0; }
 .mermaid-source-panel { border-top: 1px solid var(--rule); padding-top: 8px; }
 .mermaid-source-panel > summary { cursor: pointer; color: var(--muted); font-size: var(--font-small); }
 .mermaid-source-panel pre { max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mermaid-view.is-fullscreen { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; overflow: hidden; background: var(--panel); }
 .mermaid-view.is-fullscreen .mermaid-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
+
+/* ---- Diagram cards in Markdown, the expanded viewer, errors -------------------------- */
+/* The card is always the text column's width: a toolbar strip on top, the canvas below, so
+   the controls never sit on the drawing whatever the diagram's size or the zoom. */
+.markdown-mermaid { position: relative; margin-block: 1em; gap: 0; break-inside: avoid; inline-size: 100%; border: 1px solid var(--rule); border-radius: 10px; background: var(--ground); }
+.prose > .markdown-mermaid { max-inline-size: var(--measure); margin-inline: auto; }
+.discuss-md > .markdown-mermaid { max-inline-size: none; margin-inline: 0; }
+/* Height: the drawing's own, or its aspect when it must shrink to the width; 160px..60dvh.
+   Until it is drawn, --dc-h is an estimate read off the source (see estimateDiagramHeight). */
+.markdown-mermaid .mermaid-canvas { inline-size: 100%; height: auto; aspect-ratio: var(--dc-ratio, 4); min-block-size: 160px; max-block-size: min(60dvh, var(--dc-h, 60dvh)); border: 0; border-radius: 0 0 9px 9px; }
+.markdown-mermaid .mermaid-canvas.is-pending { aspect-ratio: auto; block-size: clamp(160px, var(--dc-h, 160px), 60dvh); }
+.markdown-mermaid:not(.is-error) > .mermaid-status-note { padding: 4px 10px; }
+.markdown-mermaid .mermaid-source-panel { margin: 0; padding: 8px 10px; }
+/* The fence's own <pre> stays in the DOM (annotation anchors read its text); only clipped.
+   Never display:none / visibility:hidden / user-select:none: the anchor walk skips those. */
+pre.mermaid-source { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
+.diagram-tools { white-space: nowrap; position: relative; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 3px 6px; border-block-end: 1px solid var(--rule); border-radius: 9px 9px 0 0; background: var(--panel); }
+.diagram-menu-anchor { position: relative; display: inline-flex; }
+.diagram-menu { position: absolute; inset-block-start: 100%; inset-inline-end: 0; margin-block-start: 4px; display: grid; gap: 2px; padding: 4px; min-inline-size: max-content; border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--panel); box-shadow: 0 6px 18px rgb(0 0 0 / 18%); }
+.diagram-menu[hidden] { display: none; }
+.diagram-hint { position: absolute; inset-inline: 0; inset-block-end: 10px; inline-size: max-content; max-inline-size: 90%; margin: 0 auto; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 82%, transparent); color: var(--ground); font-size: var(--font-small); pointer-events: none; opacity: 0; transition: opacity .15s; }
+.diagram-hint.is-shown { opacity: 1; }
+.diagram-error-copy { display: none; justify-self: start; }
+.mermaid-view.is-error { gap: 10px; padding: 10px 12px; border: 1px solid var(--rule); border-inline-start: 3px solid var(--accent); border-radius: 10px; background: var(--panel); }
+.mermaid-view.is-error .mermaid-canvas, .mermaid-view.is-error .diagram-tools, .mermaid-view.is-error .diagram-hint { display: none; }
+.mermaid-view.is-error .mermaid-source-panel { padding: 8px 0 0; }
+.mermaid-view.is-error .diagram-error-copy { display: inline-flex; }
+.mermaid-view.is-error .mermaid-status-note { margin: 0; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diagram-viewer .mermaid-canvas { height: auto; min-block-size: 0; border: 0; border-radius: 0; }
+html.diagram-dialog-open { overflow: hidden; }
+@media print {
+  .diagram-tools, .diagram-hint, .diagram-error-copy { display: none !important; }
+  .markdown-mermaid .mermaid-canvas { max-block-size: none; break-inside: avoid; }
+}
 
 /* Discussion decisions (Undecided panel) and roadmap lanes. */
 .discuss-decisions-panel { display: grid; gap: 12px; }
@@ -2093,11 +2135,8 @@ a.hit-title:hover { color: var(--accent); }
 .methodology-page:not(.gmap-page) .m-questions > li > a.m-id {
   display: inline-block; min-inline-size: 5.2em; margin-inline-end: 6px;
 }
-/* Topics: the slug column stays left, every measured column reads right-aligned in tabular figures. */
-.methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(1) { width: 1%; white-space: nowrap; }
-.methodology-page:not(.gmap-page) .m-topics-table :is(th, td):nth-child(n+3) {
-  text-align: end; font-variant-numeric: tabular-nums;
-}
+/* Topics: the slug column stays left, every measured column reads right-aligned in tabular figures
+   (the table's data-col hints in methodology.js). */
 .methodology-page:not(.gmap-page) .m-topics-table td { padding-block: max(2px, calc(var(--cell-pad) - 1px)); }
 /* Ruling cards are full-width: the column track sets the measure, so the text fills its card. */
 .methodology-page:not(.gmap-page) .m-ruling { padding: 10px 14px; }
@@ -2204,7 +2243,6 @@ a.hit-title:hover { color: var(--accent); }
 .outline-supplements-title { font-size: .9rem; margin: 0 0 6px; }
 .outline-side .doc-supplements-list, .outline-fold .doc-supplements-list { margin-top: 4px; }
 .discuss-supplement-source-title { overflow-wrap: anywhere; }
-.topic-page .discuss-docs-table :is(th, td):is(:nth-child(1), :nth-child(4), :nth-child(5), :nth-child(6)) { inline-size: 1%; white-space: nowrap; }
 /* A long brief shows its opening; the rest is one press away. */
 .discuss-brief-main { min-inline-size: 0; }
 .discuss-brief-more { margin-top: 4px; }
@@ -2660,6 +2698,7 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .bp-grid-box { min-inline-size: 0; }
 .bp-grid-wrap { position: relative; overflow-x: auto; max-inline-size: 100%; border: 1px solid var(--rule); border-radius: 10px; background: var(--ground); }
 .bp-grid { border-collapse: separate; border-spacing: 0; inline-size: 100%; font-size: var(--font-small); }
+.bp-grid th { text-align: start; color: var(--muted); font-weight: 600; font-size: var(--font-small); white-space: nowrap; }
 .bp-grid th, .bp-grid td { padding: 6px 8px; border-block-end: 1px solid color-mix(in srgb, var(--rule) 60%, transparent); vertical-align: top; }
 .bp-grid thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel); color: var(--muted); font-weight: 600; white-space: nowrap; }
 .bp-grid .bp-grid-part-col, .bp-grid .bp-grid-part {

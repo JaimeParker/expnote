@@ -41,7 +41,6 @@ export class EditableDocPage extends DocumentReaderPage {
   editHeader(env) { return this.header(env); }
 
   // ---- reader overrides ------------------------------------------------------------
-  proseOptions() { return { mermaid: true }; }
   // The record's own stamp identifies its content for scroll restoration.
   contentVersionOf(env) {
     const stamp = env?.updated_at;

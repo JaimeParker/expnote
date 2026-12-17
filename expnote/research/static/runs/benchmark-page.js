@@ -90,7 +90,7 @@ export class BenchmarkPage extends RunsPage {
       }).join("");
       return `<tr><th data-cell="task" title="${esc(task.title)}">${breakable(task.title)}</th>${cells}</tr>`;
     }).join("");
-    return `<div class="table-wrap"><table data-table="benchmark-matrix" data-bm-key="${this.key}" data-benchmark-id="${esc(b.id)}">${cols}<thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `<table data-table="benchmark-matrix" data-xt="manual" data-bm-key="${this.key}" data-benchmark-id="${esc(b.id)}">${cols}<thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table>`;
   }
 
   applyWidths() {

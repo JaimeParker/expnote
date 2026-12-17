@@ -215,6 +215,11 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
     }
   };
   let loads = 0;
+  let panzoomLoads = 0;
+  const loadPanzoom = async () => {
+    panzoomLoads++;
+    return () => ({getScale: () => 1, getPan: () => ({x: 0, y: 0}), setOptions() {}, destroy() {}});
+  };
   const fakeMermaid = {
     initialize() {},
     async render() { return {svg: '<svg />'}; },
@@ -223,6 +228,7 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
     diagrams: [{diagram_id: 'a', title: 'A', mermaid: 'flowchart TD\n A-->B', round_no: 1, version: 1}],
     state: {},
     lazy: true,
+    loadPanzoom,
     loadMermaid: async () => { loads++; return fakeMermaid; },
   });
   const details = document.createElement('details');
@@ -230,19 +236,21 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
   document.body.append(details);
   await settle();
   assert.equal(loads, 0, 'mermaid not loaded while its details fold is closed');
+  assert.equal(panzoomLoads, 0, 'panzoom not loaded either');
   const io = ioInstances.at(-1);
   assert.ok(io && !io.disconnected, 'visibility observer armed');
   details.setAttribute('open', ''); details.open = true;
   io.fire(panel);
   await settle(); await settle();
   assert.equal(loads, 1, 'mermaid loads once the panel becomes visible');
+  assert.equal(panzoomLoads, 1, 'panzoom loads with the first rendered diagram');
   assert.equal(io.disconnected, true, 'visibility observer disconnected after start');
   assert.equal(panel.byClass('mermaid-stage')[0].shadowRoot?.byTag('svg').length, 1);
   panel.destroy();
   // Destroying a still-deferred panel disarms its observer and never loads.
   const panel2 = renderMermaidPanel({
     diagrams: [{diagram_id: 'b', title: 'B', mermaid: 'flowchart TD\n A-->B', version: 1}],
-    state: {}, lazy: true,
+    state: {}, lazy: true, loadPanzoom,
     loadMermaid: async () => { loads++; return fakeMermaid; },
   });
   const io2 = ioInstances.at(-1);
@@ -251,6 +259,7 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
   io2.fire(panel2);
   await settle();
   assert.equal(loads, 1, 'destroyed deferred panel never loads mermaid');
+  assert.equal(panzoomLoads, 1, 'destroyed deferred panel never loads panzoom');
   details.remove();
 }
 

@@ -263,9 +263,10 @@ def test_topic_sections_raised_activity_and_batches():
 
 
 
-def test_mermaid_panel_interaction_and_sanitization():
+@pytest.mark.parametrize("script", ["mermaid_view.mjs", "doc_mermaid_anchor.mjs"])
+def test_mermaid_panel_interaction_and_sanitization(script):
     done = subprocess.run(
-        ["node", "--import", "./register.mjs", "mermaid_view.mjs"],
+        ["node", "--import", "./register.mjs", script],
         cwd=JS_DIR,
         env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
         capture_output=True,

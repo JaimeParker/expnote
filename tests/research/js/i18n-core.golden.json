@@ -1,4 +1,7 @@
 {
+  "core.diagram.hintCtrl": "Ctrl + 滚轮缩放 Ctrl + scroll to zoom",
+  "core.diagram.hintMeta": "⌘ + 滚轮缩放 ⌘ + scroll to zoom",
+  "core.diagram.renderError": "无法渲染图表 Couldn't render diagram: {error}",
   "core.doc.annotationsStayOnVersion": "批注保留在其所在版本：",
   "core.doc.contents": "目录 Contents",
   "core.doc.contentsAria": "目录",

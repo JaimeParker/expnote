@@ -537,13 +537,24 @@ def test_pages_and_assets_are_served_with_csp(client):
         assert "default-src" in response.headers["content-security-policy"]
     mermaid = client.get("/research/mermaid/mermaid.min.js")
     assert (
-        mermaid.status_code == 200
-        and "javascript" in mermaid.headers["content-type"]
+        mermaid.status_code == 200 and "javascript" in mermaid.headers["content-type"]
     )
     assert mermaid.headers["content-security-policy"] == (
         "default-src 'self'; img-src 'self' data:"
     )
     assert client.get("/research/mermaid/missing.js").status_code == 404
+    panzoom = client.get("/research/panzoom/panzoom.es.js")
+    assert panzoom.status_code == 200
+    assert "javascript" in panzoom.headers["content-type"]
+    assert panzoom.headers["content-security-policy"] == (
+        "default-src 'self'; img-src 'self' data:"
+    )
+    assert client.get("/research/panzoom/missing.js").status_code == 404
+    # Only the module is served: the licence/notes next to it are not assets.
+    assert client.get("/research/panzoom/LICENSE").status_code == 404
+    diagram = client.get("/research/diagram-canvas.js")
+    assert diagram.status_code == 200
+    assert "javascript" in diagram.headers["content-type"]
     assert client.get("/research/nope.js").status_code == 404
     assert client.get("/research/../pyproject.toml").status_code == 404
     deep = client.get("/research/p/mockid/plan/PLAN-900A", follow_redirects=False)
@@ -612,35 +623,128 @@ def test_static_assets_have_no_external_or_inline_code():
         if path.suffix in (".mjs", ".css"):
             text = path.read_text(encoding="utf-8")
             assert "@import" not in text and "url(http" not in text, path.name
-    for path in (static / "mermaid").glob("*.*"):
+    for path in [*(static / "mermaid").glob("*.*"), *(static / "panzoom").glob("*.*")]:
         if path.suffix in (".mjs", ".js", ".css"):
             text = path.read_text(encoding="utf-8")
             assert "@import" not in text and "url(http" not in text, path.name
 
 
-def test_sized_reading_tables_wrap_and_scroll_inside_their_wrapper():
+def test_vendored_panzoom_is_csp_safe_and_documented():
+    static = Path(__file__).parents[2] / "expnote/research/static"
+    vendor = static / "panzoom"
+    code = (vendor / "panzoom.es.js").read_text(encoding="utf-8")
+    # CSP `default-src 'self'` forbids eval, injected <style> and style attributes; the
+    # library may only write through the CSSOM (`elem.style.x = ...`).
+    for forbidden in (
+        "eval(",
+        "new Function",
+        "createElement('style')",
+        'createElement("style")',
+        "setAttribute('style'",
+        'setAttribute("style"',
+        "cssText",
+        "innerHTML",
+        "insertRule",
+        "@import",
+        "url(http",
+    ):
+        assert forbidden not in code, forbidden
+    assert not re.search(r"\bimport\s*\(|\bfetch\(|XMLHttpRequest|WebSocket", code)
+    assert "Panzoom 4.6.2" in code
+    assert (vendor / "VERSION").read_text(encoding="utf-8").strip() == (
+        "@panzoom/panzoom@4.6.2"
+    )
+    assert "Permission is hereby granted" in (vendor / "LICENSE").read_text(
+        encoding="utf-8"
+    )
+    notes = (vendor / "README.md").read_text(encoding="utf-8")
+    assert "sha512-Zn3B5/hwa6eYIPRSKX0xf2clv8nviTX8AnAU5kU/Eugi" in notes
+    assert "TDhG41ya2wlBqYrZJYCWQROr" in notes
+    pyproject = (Path(__file__).parents[2] / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+    assert '"expnote/research/static/panzoom/**"' in pyproject
+    # The engine writes styles only through the CSSOM and loads panzoom lazily.
+    engine = (static / "diagram-canvas.js").read_text(encoding="utf-8")
+    assert "import(PANZOOM_URL)" in engine
+    assert not re.search(r"^import .*panzoom", engine, re.M)
+
+
+def test_mermaid_fence_source_is_clipped_never_hidden():
+    # The fence's <pre> stays in the DOM so annotation anchors keep reading its text;
+    # the anchor walk skips display:none, visibility:hidden, [hidden], user-select:none.
     static = Path(__file__).parents[2] / "expnote/research/static"
     css = (static / "research.css").read_text(encoding="utf-8")
-    # The wrapper is as wide as the column budgets ask, never wider than the column.
+    rule = re.search(r"pre\.mermaid-source \{([^}]*)\}", css)
+    assert rule, "clip rule for the fence source"
+    body = rule.group(1)
+    assert "clip-path: inset(50%)" in body and "position: absolute" in body
+    for forbidden in ("display: none", "visibility", "user-select", "hidden;"):
+        assert forbidden not in body.replace("overflow: hidden", ""), forbidden
+    assert "[hidden]" not in re.search(r"pre\.mermaid-source[^{]*", css).group(0)
+
+
+def test_sized_tables_wrap_and_scroll_inside_their_wrapper():
+    static = Path(__file__).parents[2] / "expnote/research/static"
+    css = (static / "research.css").read_text(encoding="utf-8")
+    # One component, in the cockpit layer: the old per-page table rules are gone.
+    for gone in (".reading-table", ".table-wrap", "--tbl-pref"):
+        assert gone not in css, gone
+    assert not re.search(r"(?m)^(table|th, td|th)\s*\{", css)
+    # The wrapper is as wide as the column budgets ask, up to the --table-max token.
     assert re.search(
-        r"\.reading-table\[data-sized\][^{]*"
-        r"\{ inline-size: min\(100%, var\(--tbl-pref\)\); \}",
+        r'\.xt\[data-layout="prose"\]\[data-sized\] \{ inline-size: '
+        r"min\(var\(--xt-pref\), var\(--table-max\)\); \}",
         css,
     )
+    assert re.search(
+        r"(?m)^:root, \.prose \{ --table-max: "
+        r"min\(100%, calc\(var\(--measure\) \* 1\.4\)\); \}",
+        css,
+    )
+    assert re.search(
+        r"\.discuss-md, \.annotation-panel[^{]*\{ --table-max: 100%; \}", css
+    )
+    # Lists span their container (text columns take the surplus); a manual
+    # table's frame hugs the table.
+    assert re.search(r'\.xt\[data-layout="fill"\] \{ inline-size: 100%;', css)
+    assert re.search(
+        r'\.xt\[data-layout="fill"\]\[data-hug\] \{ inline-size: fit-content; \}', css
+    )
+    assert re.search(
+        r'\.xt\[data-layout="manual"\] \{ inline-size: fit-content; \}', css
+    )
+    # --xt-min (the narrowest the columns take) alone triggers sideways scroll.
+    assert re.search(r"\.xt > table \{[^}]*min-inline-size: var\(--xt-min, 0px\)", css)
+    assert not re.search(r"min-inline-size: calc\(var\(--[a-z-]*pref\)", css)
+    assert re.search(r"\.xt \{[^}]*overflow-x: auto", css)
     # Text wraps (long tokens break anywhere); nothing is clipped or ellipsised.
-    assert re.search(
-        r"\.reading-table :is\(th, td\) \{[^}]*overflow-wrap: anywhere", css
-    )
-    assert re.search(
-        r"\.reading-table\[data-sized\] thead th \{[^}]*white-space: normal", css
-    )
-    table_rules = "".join(re.findall(r"\.reading-table[^{]*\{[^}]*\}", css))
+    assert re.search(r"\.xt :is\(th, td\) \{[^}]*overflow-wrap: anywhere", css)
+    assert re.search(r"\.xt\[data-sized\] thead th \{[^}]*white-space: normal", css)
+    table_rules = "".join(re.findall(r"\.xt[^{]*\{[^}]*\}", css))
     assert "text-overflow" not in table_rules
-    # The scroll fallback stays on the table's own wrapper.
-    assert re.search(r"\.reading-table \{[^}]*overflow: auto", css)
+    # No nested vertical scroll unless a prose table is long (data-tall).
+    assert re.search(
+        r"\.xt\[data-tall\] \{[^}]*max-block-size: min\(58dvh, 34rem\)", css
+    )
+    assert not re.search(r"\.xt \{[^}]*max-block-size", css)
+    assert re.search(r"\.xt\[data-tall\] thead th \{[^}]*position: sticky", css)
+    # One header style: muted, semi-bold, normal case, everywhere (also in Runs).
+    assert re.search(r"\.xt thead th \{[^}]*font-weight: 600", css)
+    runs = (static / "runs/runs.css").read_text(encoding="utf-8")
+    assert ".table-wrap" not in runs and "col.col-" not in runs
+    assert not re.search(
+        r"\.runs-view (th|td|table)\b",
+        runs.replace('table[data-table="benchmark-matrix"]', ""),
+    )
     # CSP: widths are set through CSSOM, never a style attribute.
+    table_js = (static / "table.js").read_text(encoding="utf-8")
+    assert (
+        'style.setProperty("width"' in table_js
+        and 'setAttribute("style"' not in table_js
+    )
     ui = (static / "ui.js").read_text(encoding="utf-8")
-    assert 'style.setProperty("width"' in ui and 'setAttribute("style"' not in ui
+    assert "/research/table.js" in ui and 'setAttribute("style"' not in ui
 
 
 def test_compact_table_headers_and_topbar_do_not_clip():
@@ -650,7 +754,7 @@ def test_compact_table_headers_and_topbar_do_not_clip():
     # Short-token (compact/numeric) column headers stay on one line instead
     # of collapsing to one character per line under the 1px column rule.
     assert re.search(
-        r'\.reading-table thead :is\(\[data-column="compact"\], '
+        r'\.xt\[data-sized\] thead :is\(\[data-column="compact"\], '
         r'\[data-column="numeric"\]\) \{\s*white-space: nowrap;',
         css,
     ), "compact/numeric thead nowrap rule missing"

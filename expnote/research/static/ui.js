@@ -4,6 +4,7 @@
 
 import { bind, formatError, getLang, has, t, tEnum } from "/research/i18n-research.js";
 import { mathNodes, renderMath } from "/research/math.js";
+import { enhanceTables, fitTable, refitTables } from "/research/table.js";
 
 // The element whose `onclick` handler is running, for the code that handler calls: an act
 // finds there the button that was pressed (`pressedButton`).
@@ -585,19 +586,18 @@ export function kv(pairs) {
   );
 }
 
+// A list table: columns hug their content, text columns take the rest. `cols` hints the
+// kind of each column ("id" | "fit" | "num" | "text", or null to detect it from the cells).
 export function table(headers, rows, options = {}) {
-  const { empty = null, className = "" } = options;
+  const { empty = null, className = "", cols = [], frame = false } = options;
   if (!rows.length) return emptyState(empty === null || empty === undefined ? t("common.empty.default") : empty);
-  return h(
-    "div",
-    { class: "table-wrap" },
-    h(
-      "table",
-      { class: className },
-      h("thead", null, h("tr", null, headers.map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", null, rows.map((cells) => h("tr", null, cells.map((c) => h("td", null, c))))),
-    ),
+  const grid = h(
+    "table",
+    { class: className },
+    h("thead", null, h("tr", null, headers.map((text, index) => h("th", { scope: "col", "data-col": cols[index] || null }, text)))),
+    h("tbody", null, rows.map((cells) => h("tr", null, cells.map((c) => h("td", null, c))))),
   );
+  return fitTable(grid, { layout: "fill", frame });
 }
 
 export function emptyState(text, hint) {
@@ -649,88 +649,7 @@ export function errorBox(error, retry) {
   );
 }
 
-const NUMERIC_CELL = /^[+\-−]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
-const SHORT_TOKEN = /^[a-z0-9_.:/()+-]{1,24}$/i;
-const MISSING_VALUE = /^(?:[—–-]|n\/a)$/i;
-
-// ---- column sizing: a per-column character budget from the cell text -------------------
-// Budgets are in `ch`. Text columns follow their typical (75th percentile) cell and lean
-// a little toward the longest, capped so long cells wrap instead of widening the table;
-// numeric/compact columns fit their widest cell. Markup never counts (textContent), CJK
-// counts double. Nothing here hides text: cells wrap, and the wrapper scrolls as a last
-// resort.
-export const TABLE_BUDGET = { textMin: 6, textMax: 40, fitMin: 3, fitMax: 18, cellCap: 120, padEm: 1.4 };
-const WIDE_CHAR = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u;
-
-export function textUnits(text) {
-  let units = 0;
-  for (const char of String(text ?? "")) units += WIDE_CHAR.test(char) ? 2 : 1;
-  return units;
-}
-
-// columns: [{ kind: "text"|"compact"|"numeric", header, cells: [text] }] -> [{ ch, fit }]
-export function columnBudgets(columns) {
-  const { textMin, textMax, fitMin, fitMax, cellCap } = TABLE_BUDGET;
-  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-  return columns.map(({ kind, header, cells }) => {
-    const lengths = cells.map((cell) => Math.min(cellCap, textUnits(String(cell ?? "").replace(/\s+/g, " ").trim())))
-      .sort((a, b) => a - b);
-    const widest = lengths.length ? lengths[lengths.length - 1] : 0;
-    const word = Math.max(0, ...String(header ?? "").split(/\s+/).map(textUnits));
-    if (kind !== "text") return { ch: clamp(Math.max(widest, word) + 1, fitMin, fitMax), fit: true };
-    const typical = lengths.length ? lengths[Math.ceil(0.75 * (lengths.length - 1))] : 0;
-    const budget = Math.round(typical + 0.25 * (widest - typical));
-    return { ch: clamp(budget, Math.max(textMin, Math.min(word, 12)), textMax), fit: false };
-  });
-}
-
-const CONTROL_TAGS = new Set(["TEXTAREA", "INPUT", "SELECT"]);
-
-// Apply the budgets with CSSOM (never a style attribute, so the strict CSP holds): a
-// width hint on every <col>, and the table's preferred width on its wrapper.
-function sizeColumns(grid, scroll, budgets) {
-  const { padEm } = TABLE_BUDGET;
-  const colgroup = h("colgroup");
-  for (const { ch } of budgets) {
-    const col = h("col");
-    col.style.setProperty("width", `calc(${ch}ch + ${padEm}em)`);
-    colgroup.append(col);
-  }
-  grid.insertBefore(colgroup, grid.firstChild);
-  const total = budgets.reduce((sum, { ch }) => sum + ch, 0);
-  scroll.style.setProperty("--tbl-pref", `calc(${total}ch + ${(budgets.length * padEm).toFixed(1)}em)`);
-  scroll.setAttribute("data-sized", "1");
-}
-
-export function readingTable(grid, title = "Table", heading) {
-  const effectiveHeading = heading !== undefined ? heading : title && title !== "Table" ? title : "";
-  const groups = Array.from(grid.children);
-  const head = groups.find((group) => group.tagName === "THEAD")?.children[0];
-  const rows = groups.filter((group) => group.tagName === "TBODY")
-    .flatMap((group) => Array.from(group.children));
-  const columns = [];
-  let sizable = Boolean(head) && !groups.some((group) => group.tagName === "COLGROUP");
-  for (const [index, header] of Array.from(head?.children || []).entries()) {
-    const cells = rows.map((row) => row.children[index]).filter(Boolean);
-    const values = cells.map((cell) => cell.textContent.trim())
-      .filter((value) => value && !MISSING_VALUE.test(value));
-    let kind = "text";
-    if (!cells.some((cell) => cell.children[0]?.tagName === "TEXTAREA") && values.length) {
-      if (values.every((value) => NUMERIC_CELL.test(value))) kind = "numeric";
-      else if (values.every((value) => SHORT_TOKEN.test(value))) kind = "compact";
-    }
-    header.setAttribute("scope", "col");
-    for (const cell of [header, ...cells]) cell.setAttribute("data-column", kind);
-    if ([header, ...cells].some((cell) => Number(cell.colSpan) > 1 || Array.from(cell.children).some((child) => CONTROL_TAGS.has(child.tagName)))) sizable = false;
-    columns.push({ kind, header: header.textContent, cells: cells.map((cell) => cell.textContent) });
-  }
-  const scroll = h("div", { class: "reading-table", tabindex: "0", role: "region", "aria-label": title });
-  bind(scroll, "aria-label", (api) => effectiveHeading ? api.t("common.table.regionHeading", { heading: effectiveHeading }) : api.t("common.table.region"));
-  grid.replaceWith(scroll);
-  scroll.append(grid);
-  if (sizable && columns.length) sizeColumns(grid, scroll, columnBudgets(columns));
-  return scroll;
-}
+export { TABLE_BUDGET, columnBudgets, enhanceTables, fitTable, readingTable, refitTable, refitTables, textUnits } from "/research/table.js";
 
 // Images the server itself serves (research attachments, Runs doc assets, and any
 // prefix the static demo registers) get the figure wrapper and the enlarge viewer.
@@ -766,8 +685,7 @@ function formatFigure(image) {
   if (caption) figure.append(h("figcaption", null, caption));
 }
 
-// `mermaid: false` leaves ```mermaid fences as code: documents whose DOM is anchored by
-// annotations keep their authored structure.
+// `mermaid: false` leaves ```mermaid fences as plain code (no diagram card).
 export function prose(html, className = "", { mermaid = true } = {}) {
   const box = h("div", { class: `prose ${className}`.trim() });
   box.innerHTML = html || "";
@@ -776,15 +694,13 @@ export function prose(html, className = "", { mermaid = true } = {}) {
       .then((view) => { if (view.mermaidFences(box).length) view.mountMarkdownMermaid(box); })
       .catch(() => {});
   }
-  let heading = "";
-  for (const block of box.querySelectorAll?.("h1, h2, h3, h4, h5, h6, table") || []) {
-    if (block.tagName === "TABLE") readingTable(block, heading ? `Table · ${heading}` : "Table", heading);
-    else heading = block.textContent.trim();
-  }
+  const tables = enhanceTables(box, { layout: "prose" });
   for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
   // Exposed so a reload can await the (sliced) math pass before swapping
   // the new tree in; renderMath never rejects, so this always settles.
   box._mathReady = renderMath(box);
+  // Formulas change the width of their cells: measure the tables again once they are drawn.
+  if (tables.length) Promise.resolve(box._mathReady).then(() => refitTables(box), () => {});
   return box;
 }
 

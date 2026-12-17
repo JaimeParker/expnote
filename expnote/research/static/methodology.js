@@ -461,7 +461,7 @@ function topicsPanel(project, topics) {
       h('span', {class: 'num'}, String(t.documents ?? 0)),
       h('span', {class: 'num'}, String(t.openBatches ?? 0), t.uninstructedBatches ? h('span', {class: 'muted small'}, lab('meth.topics.uninstructed', {count: t.uninstructedBatches})) : null),
       h('span', {class: 'date'}, day(t.updated) || '—'),
-    ]), {className: 'm-topics-table', empty: tx('meth.topics.empty')}),
+    ]), {className: 'm-topics-table', empty: tx('meth.topics.empty'), cols: ['id', 'text', 'num', 'num', 'num', 'num']}),
     {count: topics.length, className: 'm-topics-panel'},
   );
 }

@@ -6,7 +6,7 @@ import { mathifyText } from "/research/math.js";
 import { h } from "/research/ui.js";
 import { api, enc, esc, localizedError, patchJson } from "/research/runs/api.js";
 import { loadDocCharts } from "/research/runs/charts.js";
-import { docRunTable, hero, refreshIcons, runsFrame, wireNavigation } from "/research/runs/layout.js";
+import { docRunTable, enhanceRunsTables, hero, refreshIcons, runsFrame, wireNavigation } from "/research/runs/layout.js";
 
 const T = (key, params) => esc(t(key, params));
 
@@ -63,6 +63,7 @@ export class SqliteDocPage extends EditableDocPage {
     const wrap = h("div", { class: "doc-related" });
     wrap.innerHTML = `<h2 data-i18n="runs.doc.relatedRuns">${T("runs.doc.relatedRuns")}</h2>${docRunTable(env.runs || [], env.readonly ? env.workspace_key : null)}`;
     mathifyText(wrap);
+    enhanceRunsTables(wrap);
     wireNavigation(wrap);
     return wrap;
   }

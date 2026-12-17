@@ -1,6 +1,7 @@
 import {h, chip} from '/research/ui.js';
 import {t, bind, onLangChange} from '/research/i18n-research.js';
 import {onThemeChange, readThemePalette} from '/research/theme-runtime.js';
+import {createDiagramCanvas, openDiagramDialog, setClass, ZOOM_IN, ZOOM_OUT} from '/research/diagram-canvas.js';
 function bindText(el,key,params){ bind(el,'text',()=>t(key, typeof params==='function'?params():params)); return el; }
 
 const MERMAID_URL = '/research/mermaid/mermaid.min.js';
@@ -49,9 +50,36 @@ export function clearMermaidCache() {
   renderCache.clear();
 }
 
+// Mermaid's colour parser only knows hex/rgb()/hsl()/names. The browser resolves
+// `color-mix()` to `color(srgb r g b)` (or oklch()/lab()), which Mermaid rejects with
+// "Unsupported color format" — so every colour is handed over as sRGB `rgb()`.
+let colorProbe;
+export function toMermaidColor(value) {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (!text || /^(#|rgb|hsl)/i.test(text) || /^[a-z]+$/i.test(text)) return text;
+  const srgb = text.match(/^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i);
+  if (srgb) {
+    const [r, g, b] = srgb.slice(1, 4).map((part) => Math.round(Math.min(1, Number(part)) * 255));
+    const alpha = srgb[4] === undefined ? 1 : srgb[4].endsWith('%') ? Number.parseFloat(srgb[4]) / 100 : Number(srgb[4]);
+    return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+  }
+  try {
+    colorProbe = colorProbe || document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+    colorProbe.clearRect(0, 0, 1, 1);
+    colorProbe.fillStyle = '#000';
+    colorProbe.fillStyle = text;
+    colorProbe.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = colorProbe.getImageData(0, 0, 1, 1).data;
+    return a < 255 ? `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})` : `rgb(${r}, ${g}, ${b})`;
+  } catch {
+    return text;
+  }
+}
+
 // Palette -> Mermaid `base` theme variables.
 export function mapPaletteToMermaid(palette) {
-  return {
+  return normalizeThemeColors({
     darkMode: palette.mode === 'dark',
     background: palette.panel,
     fontFamily: palette.fontBody,
@@ -75,7 +103,14 @@ export function mapPaletteToMermaid(palette) {
     noteBkgColor: palette.panel,
     noteTextColor: palette.ink,
     noteBorderColor: palette.rule,
-  };
+  });
+}
+
+function normalizeThemeColors(variables) {
+  for (const [key, value] of Object.entries(variables)) {
+    if (key !== 'darkMode' && key !== 'fontFamily') variables[key] = toMermaidColor(value);
+  }
+  return variables;
 }
 
 // The configuration object handed to `mermaid.initialize`. With the built-in cockpit look in
@@ -97,17 +132,6 @@ export function mermaidConfig(palette = readThemePalette()) {
     if (palette.bg) config.themeVariables = mapPaletteToMermaid(palette);
   }
   return config;
-}
-
-function setClass(element, name, on) {
-  if (element.classList) {
-    element.classList.toggle(name, Boolean(on));
-    return;
-  }
-  const classes = new Set((element.getAttribute('class') || '').split(/\s+/).filter(Boolean));
-  if (on) classes.add(name);
-  else classes.delete(name);
-  element.setAttribute('class', [...classes].join(' '));
 }
 
 function setHidden(element, hidden) {
@@ -245,12 +269,47 @@ function sourceWithoutUnsafeConfig(source) {
   return protectedSource(source);
 }
 
+// A rough height (px) the diagram will want, read off its source before Mermaid has run, so
+// the card's placeholder is close to the drawn size and the page below barely moves. Only
+// shapes whose height follows from the source are guessed (top-down flowcharts: a rank per
+// arrow; sequence diagrams: a row per message); anything else keeps the default placeholder.
+export function estimateDiagramHeight(source) {
+  const text = String(source || '');
+  const flow = text.match(/^\s*(?:flowchart|graph)\s+(TB|TD|BT)\b/im);
+  if (flow) return Math.min(6000, ((text.match(/-->|---|==>|-\.->|~~~/g) || []).length + 1) * 120);
+  if (/^\s*sequenceDiagram\b/m.test(text)) return Math.min(6000, 80 + (text.match(/--?>>|--?[x)]/g) || []).length * 45);
+  return 0;
+}
+
+// Chrome labels: the topic page's panel keeps its discussion-domain wording; the generic
+// card used for Markdown fences speaks the neutral `core.diagram.*` catalog.
+const DISC_KEYS = {
+  zoomOut:'disc.mermaid.zoomOut', zoomIn:'disc.mermaid.zoomIn', fit:'disc.mermaid.fit',
+  source:'disc.mermaid.source', sourceSummary:'disc.mermaid.sourceSummary',
+  copy:'disc.mermaid.copy', copied:'disc.mermaid.copiedStatus',
+  clipboard:'disc.mermaid.clipboardUnavailable',
+};
+const CORE_KEYS = {
+  zoomOut:'core.diagram.zoomOut', zoomIn:'core.diagram.zoomIn', fit:'core.diagram.fit',
+  source:'core.diagram.source', sourceSummary:'core.diagram.sourceSummary',
+  copy:'core.diagram.copySource', copied:'core.diagram.copiedStatus',
+  clipboard:'core.diagram.clipboardUnavailable',
+};
+
+// Mermaid can leave its error drawing (or a measuring node) in <body> after a failed render.
+function dropMermaidLeftovers(id) {
+  for (const key of [id, `d${id}`]) {
+    try { document.getElementById?.(key)?.remove?.(); } catch { /* nothing to clean */ }
+  }
+}
+
 export function renderMermaidPanel({
   diagrams = [],
   state = {},
   onCopyMermaid,
   onToast,
   loadMermaid = loadVendoredMermaid,
+  loadPanzoom,
   // Defer loading/rendering until the panel is actually visible (e.g. opened out
   // of a closed <details>): an IntersectionObserver, the details' open state as
   // seen by the mutation observer below, or an explicit root.startRendering().
@@ -260,11 +319,21 @@ export function renderMermaidPanel({
 } = {}) {
   const rows = Array.isArray(diagrams) ? diagrams : [];
   const mem = state || {};
+  const K = compact ? CORE_KEYS : DISC_KEYS;
   const root = h('div', {class:'mermaid-view'});
   const status = h('p', {class:'mermaid-status-note muted small', role:'status'});
-  const canvas = h('div', {class:'mermaid-canvas'});
-  bind(canvas,'aria-label',()=>t('disc.mermaid.canvasAria'));
-  const host = h('div', {class:'mermaid-stage'});
+  const notice = h('p', {class:'mermaid-status-note muted small', role:'status'});
+  let fullscreen = Boolean(mem.fullscreen);
+  let zoomLabel = null;
+  const engine = createDiagramCanvas({
+    compact,
+    plainWheel: fullscreen,
+    labelKey: compact ? 'core.diagram.canvasAria' : 'disc.mermaid.canvasAria',
+    loadPanzoom,
+    onChange: (scale) => { if (zoomLabel) zoomLabel.textContent = `${Math.round(scale * 100)}%`; },
+  });
+  const canvas = engine.node;
+  if (compact) engine.setEstimate(estimateDiagramHeight(rows[0]?.mermaid));
   const sourcePanel = h('details', {class:'mermaid-source-panel'});
   const sourceCode = h('code');
   const sourcePre = h('pre', null, sourceCode);
@@ -272,13 +341,15 @@ export function renderMermaidPanel({
     type:'button',
     class:'btn small ghost',
     'aria-pressed': String(Boolean(mem.sourceOpen)),
-  }, t('disc.mermaid.source'));
-  bind(sourceToggle,'text',()=>t('disc.mermaid.source'));
-  const zoomLabel = h('span', {class:'map-zoom-label num'}, '100%');
+  }, t(K.source));
+  bind(sourceToggle,'text',()=>t(K.source));
   const source = h('p', {class:'mermaid-empty muted small'});
   const toolbar = h('div', {class:'mermaid-toolbar'});
   const header = h('div', {class:'mermaid-header'});
-  const tools = h('div', {class:'map-control-group mermaid-tools'});
+  const tools = compact
+    ? h('div', {class:'diagram-tools', role:'toolbar'})
+    : h('div', {class:'map-control-group mermaid-tools'});
+  if (compact) bind(tools,'aria-label',()=>t('core.diagram.viewerAria'));
   const selector = rows.length > 1 && !compact ? h('select', {
     class:'mermaid-selector',
   }, rows.map((row, index) => h('option', {
@@ -291,19 +362,12 @@ export function renderMermaidPanel({
     : rows[0]?.diagram_id;
   let current = rows.find((row) => row.diagram_id === selectedId);
   let natural = {x:0, y:0, w:640, h:360};
-  let fitBox = {...natural};
-  let viewport = {...fitBox};
-  let isFitted = true;
-  let hasVisibleSize = false;
-  let fullscreen = Boolean(mem.fullscreen);
   let observer = null;
   let disconnectObserver = null;
-  let shadow = null;
-  let activeSvg = null;
   let mermaid = null;
   let renderId = 0;
-  let pan = null;
   let fullscreenButton;
+  let expandButton = null;
   let unsubscribeLang = null;
   let started = !lazy;
   let destroyed = false;
@@ -314,91 +378,33 @@ export function renderMermaidPanel({
   let themeTimer = null;
   let unsubscribeTheme = null;
   let restoreView = null;
-
-  function viewportSize() {
-    const rect = canvas.getBoundingClientRect?.();
-    return {
-      width: canvas.clientWidth || rect?.width || 0,
-      height: canvas.clientHeight || rect?.height || 0,
-    };
-  }
-
-  function computeFitBox() {
-    const {width, height} = viewportSize();
-    if (width <= 0 || height <= 0 || natural.w <= 0 || natural.h <= 0) {
-      return {...natural};
-    }
-    const scale = Math.min(width / natural.w, height / natural.h);
-    const boxWidth = width / scale;
-    const boxHeight = height / scale;
-    return {
-      x:natural.x - (boxWidth - natural.w) / 2,
-      y:natural.y - (boxHeight - natural.h) / 2,
-      w:boxWidth,
-      h:boxHeight,
-    };
-  }
-
-  function updateViewport() {
-    if (!activeSvg) return;
-    activeSvg.setAttribute(
-      'viewBox',
-      `${viewport.x.toFixed(2)} ${viewport.y.toFixed(2)} ${viewport.w.toFixed(2)} ${viewport.h.toFixed(2)}`,
-    );
-    zoomLabel.textContent = `${Math.round((fitBox.w / Math.max(1, viewport.w)) * 100)}%`;
-  }
-
-  function fit() {
-    fitBox = computeFitBox();
-    viewport = {...fitBox};
-    isFitted = true;
-    updateViewport();
-  }
-
-  function zoomBy(factor, xRatio = 0.5, yRatio = 0.5) {
-    if (!activeSvg) return;
-    const minWidth = Math.min(fitBox.w, natural.w) * 0.12;
-    const maxWidth = Math.max(fitBox.w, natural.w) * 2.5;
-    const nextWidth = Math.max(minWidth, Math.min(maxWidth, viewport.w * factor));
-    const ratio = nextWidth / viewport.w;
-    const nextHeight = viewport.h * ratio;
-    viewport.x += (viewport.w - nextWidth) * xRatio;
-    viewport.y += (viewport.h - nextHeight) * yRatio;
-    viewport.w = nextWidth;
-    viewport.h = nextHeight;
-    isFitted = false;
-    updateViewport();
-  }
-
-  function actualSize() {
-    const {width, height} = viewportSize();
-    const boxWidth = width || natural.w;
-    const boxHeight = height || natural.h;
-    viewport = {
-      x:natural.x + (natural.w - boxWidth) / 2,
-      y:natural.y + (natural.h - boxHeight) / 2,
-      w:boxWidth,
-      h:boxHeight,
-    };
-    isFitted = false;
-    updateViewport();
-  }
+  let lastSvgText = '';
 
   function setFullscreen(value) {
     fullscreen = Boolean(value);
     mem.fullscreen = fullscreen;
     setClass(root, 'is-fullscreen', fullscreen);
+    engine.setPlainWheel(fullscreen);
     if (fullscreenButton) {
       fullscreenButton.setAttribute('aria-pressed', String(fullscreen));
       fullscreenButton.textContent = t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen');
     }
   }
 
+  // Esc leaves full screen and hands focus back to the button that entered it.
+  const onEscape = (event) => {
+    if (!fullscreen || event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault?.();
+    setFullscreen(false);
+    fullscreenButton?.focus?.({preventScroll:true});
+  };
+
   root.setFullscreen = setFullscreen;
   root.isFullscreen = () => fullscreen;
   root.destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    document.removeEventListener?.('keydown', onEscape);
     renderId++;
     unsubscribeLang?.();
     unsubscribeLang = null;
@@ -410,6 +416,7 @@ export function renderMermaidPanel({
     disconnectObserver?.disconnect();
     visibilityObserver?.disconnect();
     visibilityObserver = null;
+    engine.destroy();
   };
   // Start the deferred first render (a no-op once started or destroyed).
   root.startRendering = () => {
@@ -421,49 +428,30 @@ export function renderMermaidPanel({
   };
   root.renderNow = root.startRendering;
 
-  function ensureShadow() {
-    if (!shadow) {
-      shadow = host.attachShadow?.({mode:'open'}) || host;
-    }
-    return shadow;
-  }
-
-  function mountSvg(svg, styles) {
-    const target = ensureShadow();
-    target.replaceChildren(svg);
-    activeSvg = svg;
-    const rules = [
-      ':host { display: block; width: 100%; height: 100%; }',
-      'svg { display: block; width: 100%; height: 100%; }',
-      ...styles,
-    ].join('\n');
-    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in target) {
-      const sheet = new CSSStyleSheet();
-      sheet.replaceSync(rules);
-      target.adoptedStyleSheets = [sheet];
-    }
-    fitBox = computeFitBox();
-    viewport = {...fitBox};
-    isFitted = true;
-    const keep = restoreView;
-    restoreView = null;
-    if (keep && !keep.isFitted && keep.natural.w === natural.w && keep.natural.h === natural.h) {
-      viewport = keep.viewport;
-      isFitted = false;
-    }
-    updateViewport();
-  }
-
   function selectedSource() {
     return current?.mermaid || '';
   }
 
+  // The Source panel follows the user's toggle; a failed render shows it open regardless.
   function setSourcePanel(open) {
     mem.sourceOpen = Boolean(open);
     sourceToggle.setAttribute('aria-pressed', String(Boolean(open)));
+    showSourcePanel(Boolean(open));
+  }
+
+  function showSourcePanel(open) {
     setHidden(sourcePanel, !open);
-    if (open) sourcePanel.open = true;
-    else sourcePanel.open = false;
+    sourcePanel.open = Boolean(open);
+  }
+
+  function showError(error) {
+    engine.clear();
+    lastSvgText = '';
+    if (expandButton) expandButton.disabled = true;
+    setClass(root, 'is-error', true);
+    const message = String(error?.message || error || '');
+    status.textContent = t('core.diagram.renderError', {error: message});
+    showSourcePanel(true);
   }
 
   async function renderDiagram() {
@@ -483,7 +471,9 @@ export function renderMermaidPanel({
     );
     source.textContent = '';
     status.textContent = '';
+    notice.textContent = '';
     if (!current) return;
+    const id = `expnote-mermaid-${++renderSequence}`;
     try {
       const palette = readThemePalette();
       const key = hashText(`${palette.fingerprint}\n${selectedSource()}`);
@@ -492,10 +482,7 @@ export function renderMermaidPanel({
         mermaid = mermaid || await loadMermaid();
         if (thisRender !== renderId || destroyed) return;
         mermaid.initialize(mermaidConfig(palette));
-        const result = await mermaid.render(
-          `expnote-mermaid-${++renderSequence}`,
-          sourceWithoutUnsafeConfig(selectedSource()),
-        );
+        const result = await mermaid.render(id, sourceWithoutUnsafeConfig(selectedSource()));
         if (thisRender !== renderId || destroyed) return;
         svgText = result.svg;
         cacheSet(key, svgText);
@@ -505,70 +492,21 @@ export function renderMermaidPanel({
       natural = cleaned.natural.w > 0 && cleaned.natural.h > 0
         ? cleaned.natural
         : {x:0, y:0, w:640, h:360};
-      mountSvg(cleaned.svg, cleaned.styles);
+      const keep = restoreView;
+      restoreView = null;
+      const view = keep?.view && keep.natural.w === natural.w && keep.natural.h === natural.h
+        ? keep.view
+        : null;
+      lastSvgText = svgText;
+      setClass(root, 'is-error', false);
+      setSourcePanel(Boolean(mem.sourceOpen));
+      if (expandButton) expandButton.disabled = false;
+      engine.mount(cleaned.svg, cleaned.styles, natural, {view});
     } catch (error) {
       if (destroyed) return;
-      activeSvg = null;
-      ensureShadow().replaceChildren();
-      status.textContent = t('disc.mermaid.unable',{error:error.message || error});
+      dropMermaidLeftovers(id);
+      showError(error);
     }
-  }
-
-  function onPointerDown(event) {
-    if (!activeSvg || event.button > 0) return;
-    pan = {x:event.clientX, y:event.clientY, viewX:viewport.x, viewY:viewport.y};
-    canvas.setPointerCapture?.(event.pointerId);
-    setClass(canvas, 'is-panning', true);
-  }
-
-  function onPointerMove(event) {
-    if (!pan) return;
-    const {width, height} = viewportSize();
-    if (width <= 0 || height <= 0) return;
-    viewport.x = pan.viewX - (event.clientX - pan.x) * viewport.w / width;
-    viewport.y = pan.viewY - (event.clientY - pan.y) * viewport.h / height;
-    isFitted = false;
-    updateViewport();
-  }
-
-  function endPan(event) {
-    if (!pan) return;
-    pan = null;
-    setClass(canvas, 'is-panning', false);
-    if (canvas.hasPointerCapture?.(event.pointerId)) {
-      canvas.releasePointerCapture?.(event.pointerId);
-    }
-  }
-
-  function onWheel(event) {
-    if (!fullscreen && !event.ctrlKey && !event.metaKey) {
-      return;
-    }
-    event.preventDefault();
-    const rect = canvas.getBoundingClientRect?.() || {left:0, top:0, width:0, height:0};
-    const xRatio = rect.width ? (event.clientX - rect.left) / rect.width : 0.5;
-    const yRatio = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
-    zoomBy(event.deltaY < 0 ? 0.9 : 1.1, xRatio, yRatio);
-  }
-
-  function onResize() {
-    const {width, height} = viewportSize();
-    if (width <= 0 || height <= 0) return;
-    if (!hasVisibleSize || isFitted) {
-      hasVisibleSize = true;
-      fit();
-      return;
-    }
-    hasVisibleSize = true;
-    const centerX = viewport.x + viewport.w / 2;
-    const centerY = viewport.y + viewport.h / 2;
-    const zoom = fitBox.w / Math.max(1, viewport.w);
-    fitBox = computeFitBox();
-    viewport.w = fitBox.w / zoom;
-    viewport.h = viewport.w * (fitBox.h / Math.max(1, fitBox.w));
-    viewport.x = centerX - viewport.w / 2;
-    viewport.y = centerY - viewport.h / 2;
-    updateViewport();
   }
 
   if (rows.length === 0) {
@@ -579,49 +517,80 @@ export function renderMermaidPanel({
     return root;
   }
 
-  const minus = h('button', {
-    type:'button', class:'btn small',
-    onclick:() => zoomBy(1.2),
-  }, '−');
-  bind(minus,'aria-label',()=>t('disc.mermaid.zoomOut')); bind(minus,'title',()=>t('disc.mermaid.zoomOut'));
-  const plus = h('button', {
-    type:'button', class:'btn small',
-    onclick:() => zoomBy(0.83),
-  }, '+');
-  bind(plus,'aria-label',()=>t('disc.mermaid.zoomIn')); bind(plus,'title',()=>t('disc.mermaid.zoomIn'));
-  const fitButton = bindText(h('button', {type:'button', class:'btn small', onclick:fit}),'disc.mermaid.fit');
-  const actualButton = h('button', {type:'button', class:'btn small', onclick:actualSize}, '100%');
-  fullscreenButton = h('button', {
-    type:'button',
-    class:'btn small',
-    'aria-pressed':String(fullscreen),
-    onclick:() => setFullscreen(!fullscreen),
-  }, t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen'));
+  const button = (key, text, action, extra = {}) => {
+    const el = h('button', {type:'button', class:'btn small', onclick:action, ...extra}, text);
+    bind(el,'aria-label',()=>t(key)); bind(el,'title',()=>t(key));
+    return el;
+  };
+  const minus = button(K.zoomOut, '−', () => engine.zoomBy(ZOOM_OUT));
+  const plus = button(K.zoomIn, '+', () => engine.zoomBy(ZOOM_IN));
+  const fitButton = bindText(h('button', {
+    type:'button', class:'btn small', onclick:() => engine.fit(),
+  }), K.fit);
+  bind(fitButton,'title',()=>t(compact ? 'core.diagram.fitAria' : K.fit));
+  if (compact) bind(fitButton,'aria-label',()=>t('core.diagram.fitAria'));
   sourceToggle.addEventListener('click', () => setSourcePanel(!mem.sourceOpen));
-  const copyButton = h('button', {
-    type:'button',
-    class:'btn small ghost',
-    onclick:async () => {
-      try {
-        if (onCopyMermaid) await onCopyMermaid(selectedSource());
-        else await navigator.clipboard.writeText(selectedSource());
-        status.textContent = t('disc.mermaid.copiedStatus');
-        onToast?.(t('disc.mermaid.copiedToast'));
-      } catch {
-        status.textContent = t('disc.mermaid.clipboardUnavailable');
-      }
-    },
-  }, t('disc.mermaid.copy'));
-  bind(copyButton,'text',()=>t('disc.mermaid.copy'));
-  tools.append(minus, zoomLabel, plus, fitButton, actualButton, fullscreenButton, sourceToggle, copyButton);
-  toolbar.append(...[selector, header, tools].filter(Boolean));
-  if (current?.summary && !compact) {
-    const summary = h('p', {class:'mermaid-summary muted small'}, current.summary);
-    toolbar.append(summary);
+  async function copySource() {
+    try {
+      if (onCopyMermaid) await onCopyMermaid(selectedSource());
+      else await navigator.clipboard.writeText(selectedSource());
+      notice.textContent = t(K.copied);
+      onToast?.(t('disc.mermaid.copiedToast'));
+    } catch {
+      notice.textContent = t(K.clipboard);
+    }
   }
-  canvas.append(host);
-  sourcePanel.append(bindText(h('summary', null),'disc.mermaid.sourceSummary'), sourcePre);
-  root.append(toolbar, canvas, status, sourcePanel);
+  const copyButton = h('button', {type:'button', class:'btn small ghost', onclick:copySource}, t(K.copy));
+  bind(copyButton,'text',()=>t(K.copy));
+  if (compact) {
+    expandButton = button('core.diagram.expandAria', t('core.diagram.expand'), openExpanded, {disabled:true});
+    bind(expandButton,'text',()=>t('core.diagram.expand'));
+    const moreButton = button('core.diagram.moreAria', '⋯', () => setMenu(menu.hidden), {
+      'aria-haspopup':'true', 'aria-expanded':'false',
+    });
+    const menu = h('div', {class:'diagram-menu'}, sourceToggle, copyButton);
+    setHidden(menu, true);
+    function setMenu(open) {
+      setHidden(menu, !open);
+      moreButton.setAttribute('aria-expanded', String(open));
+    }
+    menu.addEventListener('click', () => setMenu(false));
+    tools.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !menu.hidden) { setMenu(false); moreButton.focus?.(); event.stopPropagation(); }
+    });
+    tools.addEventListener('focusout', (event) => {
+      if (!menu.hidden && !tools.contains(event.relatedTarget)) setMenu(false);
+    });
+    tools.append(minus, plus, fitButton, expandButton, h('span', {class:'diagram-menu-anchor'}, moreButton, menu));
+    root.append(tools);
+  } else {
+    zoomLabel = h('span', {class:'map-zoom-label num'}, '100%');
+    const actualButton = h('button', {
+      type:'button', class:'btn small', onclick:() => engine.actualSize(),
+    }, '100%');
+    fullscreenButton = h('button', {
+      type:'button',
+      class:'btn small',
+      'aria-pressed':String(fullscreen),
+      onclick:() => setFullscreen(!fullscreen),
+    }, t(fullscreen ? 'disc.mermaid.exitFullscreen' : 'disc.mermaid.fullscreen'));
+    tools.append(minus, zoomLabel, plus, fitButton, actualButton, fullscreenButton, sourceToggle, copyButton);
+    document.addEventListener('keydown', onEscape);
+    toolbar.append(...[selector, header, tools].filter(Boolean));
+    if (current?.summary) {
+      toolbar.append(h('p', {class:'mermaid-summary muted small'}, current.summary));
+    }
+    root.append(toolbar);
+  }
+  // An invalid diagram is a card of its own: the message, the source and a Copy button.
+  const errorCopy = compact ? h('button', {
+    type:'button',
+    class:'btn small diagram-error-copy',
+    onclick:copySource,
+  }, t(K.copy)) : null;
+  if (errorCopy) bind(errorCopy,'text',()=>t(K.copy));
+  sourcePanel.append(bindText(h('summary', null), compact ? 'core.diagram.sourceSummary' : 'disc.mermaid.sourceSummary'), sourcePre);
+  root.append(canvas, engine.hint, status, ...(errorCopy ? [errorCopy] : []), notice, sourcePanel);
   if (selector) {
     selector.value = selectedId;
     selector.addEventListener('change', () => {
@@ -640,17 +609,21 @@ export function renderMermaidPanel({
       renderDiagram();
     });
   }
-  canvas.addEventListener('pointerdown', onPointerDown);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerup', endPan);
-  canvas.addEventListener('pointercancel', endPan);
-  canvas.addEventListener('lostpointercapture', endPan);
-  canvas.addEventListener('pointerleave', endPan);
-  canvas.addEventListener('wheel', onWheel, {passive:false});
-  if (typeof ResizeObserver === 'function') {
-    observer = new ResizeObserver(onResize);
-    observer.observe(canvas);
+
+  // Expand: the same diagram in a modal viewer where a plain wheel zooms.
+  function openExpanded() {
+    if (!lastSvgText) return;
+    const svgText = lastSvgText;
+    openDiagramDialog({
+      trigger: expandButton,
+      loadPanzoom,
+      mount: (big) => {
+        const cleaned = cleanSvg(svgText);
+        big.mount(cleaned.svg, cleaned.styles, cleaned.natural);
+      },
+    });
   }
+
   if (typeof MutationObserver === 'function' && document.body) {
     disconnectObserver = new MutationObserver(() => {
       if (!root.isConnected) { root.destroy(); return; }
@@ -665,7 +638,7 @@ export function renderMermaidPanel({
     themeTimer = setTimeout(() => {
       if (destroyed || !started || !root.isConnected) return;
       if (!themeVisible) { themeDirty = true; return; }
-      restoreView = {viewport:{...viewport}, isFitted, natural:{...natural}};
+      restoreView = {view:engine.getView(), natural:{...natural}};
       renderDiagram();
     }, THEME_DEBOUNCE_MS);
   }
@@ -709,15 +682,27 @@ export function renderMermaidPanel({
   return root;
 }
 
-// The `<pre><code class="language-mermaid">` blocks of a rendered Markdown tree.
+function hasClass(element, name) {
+  return (element.getAttribute?.('class') || '').split(/\s+/).includes(name);
+}
+
+// The `<pre><code class="language-mermaid">` blocks of a rendered Markdown tree that do not
+// have a diagram card yet.
 export function mermaidFences(container) {
   return [...(container.querySelectorAll?.('code') || [])].filter((code) =>
     code.parentNode?.tagName === 'PRE'
-    && (code.getAttribute('class') || '').split(/\s+/).includes('language-mermaid'));
+    && hasClass(code, 'language-mermaid')
+    && !hasClass(code.parentNode, 'mermaid-source'));
 }
 
-// Markdown prose: every ```mermaid fence becomes a compact, zoomable diagram card. Only the
-// text of the fence reaches Mermaid (through `protectedSource`), rendered lazily when visible.
+// Markdown prose: every ```mermaid fence gets a compact, zoomable diagram card, rendered
+// lazily when visible. Only the text of the fence reaches Mermaid (through `protectedSource`).
+//
+// The fence's own <pre> is never replaced or moved: its text nodes and data attributes stay
+// where they were, only visually clipped (`mermaid-source`), so the text a reader selects
+// and an annotation anchors to is the same before and after the card appears. The card is
+// inserted just before it and marked `data-annotate-skip` so its labels never enter that
+// text.
 export function mountMarkdownMermaid(container, options = {}) {
   const blocks = mermaidFences(container);
   const panels = [];
@@ -731,7 +716,9 @@ export function mountMarkdownMermaid(container, options = {}) {
       compact:true,
     });
     setClass(panel, 'markdown-mermaid', true);
-    pre.replaceWith(panel);
+    panel.setAttribute('data-annotate-skip', '');
+    setClass(pre, 'mermaid-source', true);
+    pre.before(panel);
     panels.push(panel);
   });
   return panels;

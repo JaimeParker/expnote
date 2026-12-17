@@ -4,6 +4,7 @@
 import { bind, t } from "/research/i18n-research.js";
 import { nav } from "/research/nav.js";
 import { mathifyText } from "/research/math.js";
+import { enhanceTables } from "/research/table.js";
 import { clear, h } from "/research/ui.js";
 import { api, enc, esc } from "/research/runs/api.js";
 
@@ -96,35 +97,37 @@ export function formatBytes(bytes) {
 
 export const idForRun = (row) => row.id || row.run_id;
 
-const th = (key) => `<th data-i18n="${key}">${esc(t(key))}</th>`;
+// `col` hints the column kind to the table component: "id" and "fit" hug their content,
+// "text" shares the remaining width.
+const th = (key, col = "") => `<th${col ? ` data-col="${col}"` : ""} data-i18n="${key}">${esc(t(key))}</th>`;
 const navButton = (hash, inner, title = "") => `<button class="link-button"${title ? ` title="${esc(title)}"` : ""} data-nav="${esc(hash)}">${inner}</button>`;
 
 export function topicRunTable(rows, ws) {
   if (!rows.length) return emptyKey("runs.table.noRuns");
-  const cols = '<colgroup><col class="col-run"><col class="col-status"><col class="col-purpose"><col class="col-relation"><col class="col-result"></colgroup>';
   const body = rows.map((r) => `<tr><td data-cell="run">${navButton(hashFor(ws, "run", idForRun(r)), `<code>${esc(idForRun(r))}</code>`, idForRun(r))}</td><td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose" data-math-text>${r.purpose_html || esc(r.purpose)}</td><td data-cell="relation" data-math-text>${r.relation_html || esc(r.relation)}</td><td data-cell="result" data-math-text>${r.result_html || esc(r.result)}</td></tr>`).join("");
-  return `<div class="table-wrap"><table data-table="topic-runs">${cols}<thead><tr>${["run", "status", "purpose", "relation", "result"].map((k) => th(`runs.table.${k}`)).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const heads = [["run", "id"], ["status", "fit"], ["purpose", "text"], ["relation", "text"], ["result", "text"]];
+  return `<table data-table="topic-runs"><thead><tr>${heads.map(([k, col]) => th(`runs.table.${k}`, col)).join("")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 export function docRunTable(rows, ws) {
   if (!rows.length) return emptyKey("runs.table.noRelatedRuns");
   const showRole = rows.some((r) => String(r.role || "").trim());
   const showNote = rows.some((r) => String(r.note || "").trim());
-  const headers = [th("runs.table.run"), showRole ? th("runs.table.role") : "", showNote ? th("runs.table.note") : "", th("runs.table.status"), th("runs.table.purpose"), th("runs.table.result")].join("");
+  const headers = [th("runs.table.run", "id"), showRole ? th("runs.table.role", "text") : "", showNote ? th("runs.table.note", "text") : "", th("runs.table.status", "fit"), th("runs.table.purpose", "text"), th("runs.table.result", "text")].join("");
   const body = rows.map((r) => `<tr><td data-cell="run">${navButton(hashFor(ws, "run", r.run_id), `<code>${esc(r.run_id)}</code>`, r.run_id)}</td>${showRole ? `<td data-cell="role" data-math-text>${r.role_html || esc(r.role || "")}</td>` : ""}${showNote ? `<td data-cell="note" data-math-text>${r.note_html || esc(r.note || "")}</td>` : ""}<td data-cell="status">${statusBadge(r.status)}</td><td data-cell="purpose" data-math-text>${r.purpose_html || esc(r.purpose)}</td><td data-cell="result" data-math-text>${r.result_html || esc(r.result)}</td></tr>`).join("");
-  return `<div class="table-wrap"><table data-table="doc-runs"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<table data-table="doc-runs"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 export function docTable(rows, ws) {
   if (!rows.length) return emptyKey("runs.table.noDocs");
   const body = rows.map((d) => `<tr><td data-cell="doc">${navButton(hashFor(ws, "doc", d.id), `<code>${esc(d.id)}</code>`)}<br>${esc(d.title)}</td><td data-cell="moc">${esc(d.moc_title || "")}</td><td data-cell="updated">${esc(d.updated_at || "")}</td></tr>`).join("");
-  return `<div class="table-wrap"><table data-table="docs"><colgroup><col class="col-doc"><col class="col-moc"><col class="col-updated"></colgroup><thead><tr>${["doc", "moc", "updated"].map((k) => th(`runs.table.${k}`)).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<table data-table="docs"><thead><tr>${th("runs.table.doc", "text")}${th("runs.table.moc", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 export function benchmarkTable(rows) {
   if (!rows.length) return emptyKey("runs.benchmarks.empty");
   const body = rows.map((b) => `<tr><td data-cell="doc">${navButton(hashFor(null, "benchmark", b.id), `<code>${esc(b.id)}</code>`)}<br>${esc(b.title)}</td><td data-cell="updated">${esc(b.updated_at || "")}</td></tr>`).join("");
-  return `<div class="table-wrap"><table data-table="benchmarks"><colgroup><col class="col-doc"><col class="col-updated"></colgroup><thead><tr>${th("runs.table.benchmark")}${th("runs.table.updated")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<table data-table="benchmarks"><thead><tr>${th("runs.table.benchmark", "text")}${th("runs.table.updated", "fit")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 // ---- MOC list (the sidebar) -------------------------------------------------------
@@ -223,9 +226,13 @@ export function runsFrame({ params, signal } = {}) {
   return { node, main, side, toolbar };
 }
 
+// Every Runs table is a framed list: one component sizes the columns from the cell text.
+export const enhanceRunsTables = (target) => enhanceTables(target, { layout: "fill", frame: true });
+
 export function paint(target, html) {
   target.innerHTML = html;
   mathifyText(target);
+  enhanceRunsTables(target);
   refreshIcons(target);
 }
 

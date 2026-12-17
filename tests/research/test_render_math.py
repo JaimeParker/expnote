@@ -314,6 +314,26 @@ def test_canonical_html_stream_matches_annotator_rules():
     assert nested_blocks == [(0, 12, 0), (6, 11, 1)]
 
 
+def test_canonical_stream_keeps_a_mermaid_fence_source(view):
+    # The Web UI draws a diagram card beside the fence's <pre> and only clips the <pre>
+    # visually, so the client text stream still has the source: the server must too.
+    fence = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```"
+    source = f"Before.\n\n{fence}\n\nAfter.\n"
+    html = render.render_discussion(source, view, None)
+    assert 'class="language-mermaid"' in html
+    text, _blocks = render.canonical_html_stream(html)
+    assert "flowchart LR\n  A[One] --> B[Two]\n" in text
+    assert text.startswith("Before.\n") and text.endswith("After.\n")
+    # A client-side card (data-annotate-skip) beside the same <pre> adds nothing.
+    card = (
+        '<div class="markdown-mermaid" data-annotate-skip>'
+        "<button>Fit</button>100%</div>"
+    )
+    carded = html.replace("<pre", card + '<pre class="mermaid-source"', 1)
+    assert carded != html
+    assert render.canonical_html_stream(carded)[0] == text
+
+
 def test_translate_legacy_anchors_doc42_shape(view):
     source = (
         "**引导行**\n- RUL-0018：甲内容\n- DSN-0024：乙内容\n\n"

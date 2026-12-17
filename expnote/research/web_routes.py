@@ -106,6 +106,7 @@ MERMAID_TYPES = {
     ".js": "text/javascript",
     ".css": "text/css",
 }
+PANZOOM_TYPES = {".js": "text/javascript"}
 CSP = "default-src 'self'; img-src 'self' data:"
 SECURITY_HEADERS = {
     "Content-Security-Policy": CSP,
@@ -2147,6 +2148,7 @@ def build_static_router() -> APIRouter:
     _serve_static("katex", STATIC_DIR / "katex", KATEX_TYPES)
     _serve_static("fonts", STATIC_DIR / "fonts", FONT_TYPES)
     _serve_static("mermaid", STATIC_DIR / "mermaid", MERMAID_TYPES)
+    _serve_static("panzoom", STATIC_DIR / "panzoom", PANZOOM_TYPES)
     _serve_static("runs", STATIC_DIR / "runs", ASSET_TYPES)
 
     @router.get("/research/{asset}")

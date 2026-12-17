@@ -18,7 +18,10 @@ Node_.prototype.appendChild = function (child) {
   return child;
 };
 const createElement = document.createElement;
-document.createElement = tag => Object.assign(createElement(tag), {style:{}});
+// CSSOM writes (table column widths) must work; the style *attribute* stays unset (checked below).
+document.createElement = tag => Object.assign(createElement(tag), {style:{
+  setProperty() {}, removeProperty() { return ''; }, getPropertyValue() { return ''; },
+}});
 Object.defineProperty(Element_.prototype, 'className', {
   set(value) { this.setAttribute('class', value); },
 });
