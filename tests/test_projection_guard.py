@@ -263,11 +263,8 @@ def test_unrelated_obsidian_root_projects_as_before(tmp_path):
     assert "projection_disabled" not in json.loads(result.output)
 
 
-@pytest.mark.parametrize("registry_text", [None, "not [valid toml", "[projects.x]\n"])
-def test_missing_or_broken_registry_does_not_block_projection(tmp_path, registry_text):
-    if registry_text is not None:
-        registry_path().parent.mkdir(parents=True, exist_ok=True)
-        registry_path().write_text(registry_text, encoding="utf-8")
+def test_missing_registry_does_not_block_projection(tmp_path):
+    assert not registry_path().exists()
     root = tmp_path / "plain"
     state = tmp_path / "state"
     _init_workspace(state, root)
@@ -275,6 +272,28 @@ def test_missing_or_broken_registry_does_not_block_projection(tmp_path, registry
     result = _invoke("sync", "all", "--workspace-dir", str(state))
     assert result.exit_code == 0, result.output
     assert (root / "notes" / "runs" / run_note_filename("run1")).exists()
+
+
+@pytest.mark.parametrize("registry_text", ["not [valid toml", "[projects.x]\n"])
+def test_broken_registry_fails_closed(tmp_path, registry_text):
+    root = tmp_path / "plain"
+    state = tmp_path / "state"
+    _init_workspace(state, root)
+    _add_run(state, "run1")
+    registry_path().parent.mkdir(parents=True, exist_ok=True)
+    registry_path().write_text(registry_text, encoding="utf-8")
+    result = _invoke("sync", "all", "--workspace-dir", str(state))
+    assert result.exit_code == 2, result.output
+    assert "registry" in _flat(result.output)
+    assert not (root / "notes" / "runs" / run_note_filename("run1")).exists()
+    result = _invoke(
+        "init",
+        "--workspace-dir",
+        str(tmp_path / "state2"),
+        "--obsidian-root",
+        str(root),
+    )
+    assert result.exit_code == 2 and "registry" in _flat(result.output)
 
 
 def _pack_workspace(tmp_path: Path, root: Path) -> Path:

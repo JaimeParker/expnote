@@ -314,7 +314,7 @@ def test_overview_followups_and_refusals(tmp_path):
     assert drafts.status_code == 409, drafts.text
 
 
-def test_overview_writes_refused_when_adopted(tmp_path):
+def test_overview_writes_stay_open_when_adopted(tmp_path):
     client, headers, _, _ = _world(tmp_path)
     with AnnotationStore.open("mockid") as store, store.transaction():
         store.conn.execute(
@@ -327,16 +327,21 @@ def test_overview_writes_refused_when_adopted(tmp_path):
     for url, body in (
         (
             f"{BASE}/documents/plan/{PLAN_ID}/annotations",
-            {"body": "x", "anchor": {}, "expectedSha256": block["sha256"]},
+            {
+                "body": "x",
+                "anchor": {"exact": "问题"},
+                "expectedSha256": block["sha256"],
+            },
         ),
         (
             f"{BASE}/documents/plan/{PLAN_ID}/versions",
             {"expectedSha256": block["sha256"]},
         ),
     ):
+        # R7: Overview documents are not methodology rounds, so adopting a
+        # project retires neither action.
         response = client.post(url, headers=headers, json=body)
-        assert response.status_code != 200, response.text
-        assert response.json()["error"]["code"] == "RETIRED_ENDPOINT"
+        assert response.status_code == 200, response.text
 
 
 def test_analysis_note_annotations_but_plain_note_never_opens_store(tmp_path):

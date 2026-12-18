@@ -617,15 +617,24 @@ const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
 const settingsPane = (key) => settings.query((n) => n.getAttribute("id") === `settings-${key}`)[0];
 const settingsTab = (key) => settings.query((n) => n.getAttribute("id") === `tab-${key}`)[0];
 const general = settingsPane("general");
-check("Settings opens General first, with five categories in order",
+check("Settings opens General first, with six categories in order",
   !settings.hasAttribute("hidden") && !general.hasAttribute("hidden") &&
-  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-templates");
+  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-documents,tab-templates");
 settingsTab("general").dispatch("keydown", { key: "ArrowDown" });
 check("ArrowDown moves to the next category", !settingsPane("appearance").hasAttribute("hidden") && general.hasAttribute("hidden"));
-settingsTab("appearance").dispatch("keydown", { key: "End" });
+settingsTab("appearance").dispatch("click");
+settingsTab("theme").dispatch("keydown", { key: "ArrowDown" });
+const documentsPane = settingsPane("documents");
+check("ArrowDown from Theme opens Documents", !documentsPane.hasAttribute("hidden"));
+check("Documents lists the switches of each kind", await waitForDocumentRows(documentsPane));
+settingsTab("documents").dispatch("keydown", { key: "End" });
 const templates = settingsPane("templates");
 check("End opens the last category (Templates)", !templates.hasAttribute("hidden"));
 
+async function waitForDocumentRows(pane) {
+  for (let i = 0; i < 200 && pane.byTag("select").length < 10; i++) await new Promise((r) => setTimeout(r, 10));
+  return pane.byTag("select").length >= 10;
+}
 function templateControl(id) {
   return templates.query((n) => n.getAttribute("id") === id)[0];
 }

@@ -301,9 +301,10 @@ def test_runs_pages_are_built_on_the_shared_page_classes():
     assert "extends PageView" in page
     assert "extends RunsPage" in (RUNS / "run-page.js").read_text(encoding="utf-8")
     doc = (RUNS / "doc-page.js").read_text(encoding="utf-8")
-    assert "extends EditableDocPage" in doc
+    assert "withEditing(AnnotatableDocPage)" in doc
     editable = (STATIC / "editable-doc-page.js").read_text(encoding="utf-8")
-    assert "extends DocumentReaderPage" in editable
+    assert "withEditing = (Base) =>" in editable
+    assert "EditableDocPage = withEditing(DocumentReaderPage)" in editable
     reader = (STATIC / "doc-page.js").read_text(encoding="utf-8")
     assert "export class DocumentReaderPage extends PageView" in reader
     assert "export const DocPage = DocumentReaderPage" in reader

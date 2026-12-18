@@ -8,6 +8,41 @@
     "mixed": "* 星标为relation中记录的推荐对比实验",
     "zh": "* 星标为 relation 中记录的推荐对比实验"
   },
+  "runs.doc.links.ambiguous": {
+    "en": "Ambiguous: {count} documents share this title",
+    "mixed": "有歧义：{count} 个文档 title 相同",
+    "zh": "有歧义：{count} 个文档标题相同"
+  },
+  "runs.doc.links.byTitle": {
+    "en": "matched by title",
+    "mixed": "按 title 匹配",
+    "zh": "按标题匹配"
+  },
+  "runs.doc.links.incoming": {
+    "en": "Referenced by",
+    "mixed": "被引用 (Backlinks)",
+    "zh": "被引用"
+  },
+  "runs.doc.links.line": {
+    "en": "line {line}",
+    "mixed": "第 {line} 行",
+    "zh": "第 {line} 行"
+  },
+  "runs.doc.links.missing": {
+    "en": "Not found in this workspace",
+    "mixed": "本 workspace 中未找到",
+    "zh": "本工作区中未找到"
+  },
+  "runs.doc.links.outgoing": {
+    "en": "Links in this document",
+    "mixed": "本文档中的链接 (Links)",
+    "zh": "本文档中的链接"
+  },
+  "runs.doc.links.title": {
+    "en": "Links",
+    "mixed": "链接 Links",
+    "zh": "链接"
+  },
   "runs.nav.overview": {
     "en": "Overview",
     "mixed": "Overview"

@@ -356,14 +356,20 @@ export function mountAnnotationActivity(ctx) {
   if (byClassAll(card, 'annotation-activity').length) return byClassAll(card, 'annotation-activity')[0];
 
   if (ann.category === 'note' || ann.archived) return null;
+  // An Overview or Runs document thread (`documentOnly`) belongs to no round and
+  // plans nothing: only its own unread chip and "Mark as read" are mounted.
+  const documentOnly = ctx.documentOnly === true;
   // Even a quiet thread can become a research task.
-  import('/research/annotation-links.js').then(mod => {
-    if (!ctx.signal?.aborted) mod.mountAnnotationLinks(ctx);
-  }).catch(() => {});
+  if (!documentOnly) {
+    import('/research/annotation-links.js').then(mod => {
+      if (!ctx.signal?.aborted) mod.mountAnnotationLinks(ctx);
+    }).catch(() => {});
+  }
   const signals = activitySignals(ann);
+  if (documentOnly) { signals.awaiting = false; signals.review = false; signals.researched = false; }
   // The server knows which evidence predates a follow-up. Keep the full
   // history below, but take current state from the same buckets as the panel.
-  for (const key of ['awaiting', 'review', 'researched']) {
+  for (const key of documentOnly ? [] : ['awaiting', 'review', 'researched']) {
     const items = data?.annotationActivity?.[key];
     if (Array.isArray(items)) signals[key] = items.some(item => item.id === ann.id);
   }
@@ -374,7 +380,7 @@ export function mountAnnotationActivity(ctx) {
   // Keep standalone deliveries and anything carrying evidence links.
   const replyLines = new Set((ann.replies || []).filter(r => r.author_type === 'agent')
     .map(r => r.body?.trim().split(/\r?\n/, 1)[0].trim()).filter(Boolean));
-  const outcomes = outcomesOf(ann).filter(o => o.kind !== 'answered'
+  const outcomes = documentOnly ? [] : outcomesOf(ann).filter(o => o.kind !== 'answered'
     || Object.keys(o.target || {}).length || !replyLines.has(o.note));
   const lastAgentReplyId = ann.lastAgentReplyId ?? ann.last_agent_reply_id ?? null;
   // `seenSeq` is the newest agent reply this card arrived with -- the

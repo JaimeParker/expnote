@@ -51,6 +51,9 @@ collections and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | the versioned setup record; every revision is immutable; `run add` and `run update` take `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | user-level folders the Web UI may serve registered images, videos and PDFs from; audit events go to the config home's `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*` |
+| `expnote doc links DOC_ID [--workspace WS] [--json]` | read-only: the `[[...]]` links written in one document (each with its line, target and resolution `ok`, `title`, `ambiguous` or `missing`; ambiguous ones list their candidates) and the live documents that link to it, straight from `expnote.sqlite` (schema 8 `doc_links`, see {doc}`../guides/doc-links`) |
+| `expnote doc inbox [--workspace WS] [--project P] [--json]` | read-only: the user's open annotations on this workspace's Runs documents (and, with `--project`, on that project's plan, evidence, result and analysis documents), each with its address, document, version, whether it waits for the agent, and the text; methodology rounds are not listed here |
+| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | answer a user annotation on a Runs document of this workspace as the agent (`author_type` agent); previews by default (exit 4, nothing written); `--apply` records the reply in the workspace's `annotations.sqlite` and audits it in `events.jsonl`; refused for a linked workspace, an annotation of a deleted document, or when annotations are switched off for Runs documents |
 | `expnote collection add` / `list` / `show` / `update` / `delete`, `collection topic add` / `list` | collection records and their topics |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark matrices |
 | `expnote benchmark task add` / `list` / `delete`, `benchmark algo add` / `list` / `delete` | a benchmark's axes |
@@ -83,7 +86,8 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 | `note show <stem> [--include-body]` | a note's outline, backlinks, history, `sourceChanged` and `pendingPublication` |
 | `methodology ruling list [--all]` | Rulings in force and their pending texts |
 | `methodology glossary list [--topic --project-wide --all --format]` | glossary terms |
-| `methodology source list <id> [--all]` | a record's sources with their last check state |
+| `methodology source list <id> [--all]` | a record's sources with their last check state (`unrooted: true` on a legacy `markdown` source outside every registered external root) |
+| `project mount list` | the registered external roots that `file` sources use (read only) |
 | `methodology batch-actions list [--all]` | the publish dialog's options (the reserved `category:read`, `category:dispatch`, `category:revise`, `category:note` and publish `request` actions are fixed in code and never listed) |
 | `methodology reply <address> --body-file F [--status answered\|settled]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; `--status settled` settles it, and a `read` batch closes when all its annotations are settled |
 | `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project; a document's record view adds `records` (section-anchored Decisions/Questions citing it), topic/document/annotation adds `raised`, an annotation adds `replies` |
@@ -197,6 +201,9 @@ expnote methodology risk set RSK-0001 --status open --note "…" --apply --agent
 
 expnote methodology source add FND-0001 --kind document --target DOC-0001 --version 2 --apply --agent <model>
 expnote methodology source refresh 1 --apply --agent <model>
+expnote methodology source add FND-0001 --file lab:notes/result.txt --title "…" --note "…" --apply --agent <model>
+expnote methodology source add FND-0001 --uri https://example.org/page --title "…" --apply --agent <model>
+expnote methodology source check 1 --apply --agent <model>
 expnote methodology source remove 1 --reason "…" --apply --agent <model>
 
 expnote methodology link add FND-0001 supports DSN-0001 --note "…" --apply --agent <model>
@@ -471,10 +478,198 @@ reset}`. When a theme makes the page unusable you can also open it with
 | `expnote doctor [--fix-list --probe-sync --cleanup --apply --no-refresh]` | environment and hygiene checks; `--apply` deletes stale `.expnote.*.tmp` files |
 | `expnote next [--owner agent\|user]` | ordered next steps with the exact command to run |
 | `expnote guide [agent\|research\|methodology]` | the built-in guide text; the run-registry recipe is `agent`; `methodology` is the methodology/discussion agent guide (adoption boundary, `respond`/`load` schemas, user-words contract, link/source rules) |
-| `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --fields --limit --cursor]` | trigram full-text search of the note index |
+| `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --scope --ns --kind --workspace --no-expand --mode auto\|lexical\|semantic\|hybrid --fields --limit --cursor]` | trigram full-text search of the note index; `--scope`/`--ns`/`--kind`/`--workspace` search the other stores too, and `--mode` adds optional semantic search (see below) |
 | `expnote reindex [--full]` | bring the note index up to date; it never touches the vault |
+| `expnote index semantic build [--project --force --dry-run --provider --model --json]` | embed new and changed chunks into the optional semantic index |
+| `expnote index semantic stats [--project --json]` | semantic configuration (never the key) and the state of the index |
+| `expnote index semantic clear [--project --json]` | remove the semantic index (a cache) |
+
+### Semantic search (optional)
+
+Semantic search finds notes, records, documents, runs and the like by meaning,
+beside the trigram search. It is **off** until you opt in, adds no core
+dependency, and sends nothing anywhere before that: `build` refuses while it is
+disabled (`build --dry-run` still shows what would be embedded, with no
+request).
+
+Configuration is `semantic.toml` in the config home, overridden by the
+environment (`EXPNOTE_EMBEDDING_*`, then the generic `EMBEDDING_*`; a flag beats
+both):
+
+```toml
+enabled = true                  # default false; EXPNOTE_EMBEDDING_ENABLED
+provider = "openai_compat"      # openai_compat | qwen | openai | ollama |
+                                # local | fastembed | sentence-transformers
+model = "text-embedding-3-small"        # EXPNOTE_EMBEDDING_MODEL
+base_url = "https://api.openai.com/v1"  # EXPNOTE_EMBEDDING_BASE_URL
+api_key_env = "OPENAI_API_KEY"  # the NAME of the variable that holds the key
+batch_size = 25
+timeout_seconds = 30
+max_chars = 8000                # text beyond this is not embedded
+dimensions = 1024               # optional
+```
+
+- `EXPNOTE_EMBEDDING_PROVIDER` (fallback `EMBEDDING_PROVIDER`), `..._MODEL`,
+  `..._BASE_URL` and `..._API_KEY` (each with an `EMBEDDING_*` fallback) override
+  the file. The key is only read from the environment (`EXPNOTE_EMBEDDING_API_KEY`,
+  else the variable `api_key_env` names, else `DASHSCOPE_API_KEY` for `qwen` and
+  `OPENAI_API_KEY` for `openai`). `semantic.toml` has no key field, and the key
+  is never printed, logged, stored or put in an error or warning.
+- `openai_compat` (the default), `openai`, `qwen` (DashScope compatible mode)
+  and `ollama` (`http://127.0.0.1:11434/v1`, no key) call `POST
+  {base_url}/embeddings` with the standard library. `base_url` must be
+  `http://` or `https://` with a host and no credentials, redirects are not
+  followed, a response is capped at 20 MiB, and a key is never sent over plain
+  `http://` to a non-local host.
+- `local`, `fastembed` and `sentence-transformers` import their package only
+  when selected; without one the command fails with `SEMANTIC_UNAVAILABLE`
+  (`pip install 'expnote[semantic-local]'`).
+- A corrupt `semantic.toml` is `CONFIG_INVALID` (exit `6`) and is never
+  rewritten.
+
+`index semantic build` reads the vault notes and the cross-store search index,
+hashes each chunk and calls the embedder only for new or changed chunks; it
+reuses the rest and prunes what vanished. A different provider, model or
+dimension count, or `--force`, embeds everything again. A failed build writes
+nothing. `--dry-run` prints `{toEmbed, reused, toPrune, estimatedChars,
+provider, model}`; a live run prints `{built, provider, model, dimensions,
+embedded, reused, pruned, total, path}`. The vectors (unit-length float32) are
+in `semantic.sqlite` beside `xsearch.sqlite` under the data home: a rebuildable
+cache, outside the project state and never in a backup. `index semantic stats`
+reports `enabled`, `provider`, `model`, `baseUrl`, `hasApiKey`, the chunk counts
+per namespace, `dimensions`, `builtAt`, `compatible` and `stale`.
+
+`search --mode` chooses the legs:
+
+| Mode | Behavior |
+|---|---|
+| `lexical` | the trigram search only; it never reads `semantic.toml` or calls an embedder |
+| `semantic` | the semantic leg only; disabled, not built or a provider failure is `SEMANTIC_UNAVAILABLE` (exit `6`, with the remedy) |
+| `hybrid` | the lexical legs and the semantic leg, fused by reciprocal rank fusion (`k = 60`); when semantic search is unusable it warns `SEMANTIC_UNAVAILABLE` and returns the lexical result (exit `0`) |
+| `auto` (default) | `hybrid` when semantic search is enabled and built for the configured provider and model, else `lexical`, silently; a provider failure at query time is a warning, a corrupt `semantic.toml` is a `CONFIG_INVALID` warning |
+
+`semantic`, `hybrid` (and `auto` when it uses semantic search) search all stores
+unless `--scope` narrows them. `--scope`, `--ns`, `--kind`, `--status`,
+`--workspace`, `--decision-scope` and the vault filters apply to semantic hits
+exactly as to lexical ones, and every hit has the same fields (`score`, and
+`legs` naming `vault`, `xsearch` and `semantic`). `--images` and `--all-vault`
+stay lexical. A result's `data.mode` is the mode that ran (`lexical`, `semantic`
+or `hybrid`).
 
 `check` reads the store as a read-only snapshot and never migrates it.
+
+### Landmarks export (one way)
+
+| Command | Purpose |
+|---|---|
+| `expnote export landmarks --dest DIR [--project --pin ID --unpin ID --include-evidence --include-superseded --exported-at ISO --force --apply --json]` | write the project's landmarks as plain Markdown (preview by default, exit `4`) |
+
+`export landmarks` renders, never reads back: SQLite stays the source of truth.
+By default it exports PLANs that are `approved`, `running`, `read-out`,
+`confirmed` or `closed`, confirmed RES, the settled `Methodology/METHODOLOGY.md`
+(in-force Rulings, decided Decisions, answered Questions, agreed working
+agreements and glossary terms, recorded Findings and the approved Blueprint; no
+drafts, proposals, open Questions or Risks), the pinned Analysis documents and
+Runs DOCs, and an `INDEX.md`. `--include-evidence` adds EV notes;
+`--include-superseded` adds draft, superseded and archived PLANs and every RES.
+
+```text
+<dest>/INDEX.md
+<dest>/Plans/<ID>.md   Results/<ID>.md   Evidence/<ID>.md
+<dest>/Methodology/METHODOLOGY.md
+<dest>/Analysis/<ID>.md
+<dest>/_assets/<sha12>-<name>
+<dest>/.expnote-export/MANIFEST.json
+```
+
+- `--pin ID` / `--unpin ID` (repeatable) store the pinned Analysis documents and
+  Runs DOC ids (`<workspace>:<id>` when an id repeats) in the project store;
+  they change only with `--apply`, a preview shows the effective set.
+- Notes carry `aliases`, `expnote_ns`, `expnote_ref` and `exported_at`
+  frontmatter, relative Markdown links and the figures they embed (copied once,
+  content addressed under `_assets/`), and no `localhost` URL. The same state
+  with the same `--exported-at` writes the same bytes.
+- `MANIFEST.json` lists `projectId`, `exportedAt` and, per file, `rel`,
+  `sha256`, `sourceNs`, `sourceRef` and `title`: ready for a Notion import. The
+  `--json` result carries the same manifest and each file's action
+  (`create`, `update`, `unchanged`, `diverged`).
+- A file edited at the destination since the last export is skipped with an
+  `EXPORT_DIVERGED` warning (listing its path) unless `--force`. Files expnote
+  did not write are never touched or removed.
+- `--dest` may be a dedicated subfolder of an Obsidian vault. It is refused
+  (`EXPORT_DEST_REFUSED`, exit `2`) when it is, contains or lies inside the
+  project folder or the figures folder, expnote's config or data home, or is the
+  home folder, a symbolic link or a file. A symbolic link anywhere below it is
+  refused (`EXPORT_PATH_UNSAFE`, exit `5`).
+- `--apply` is allowed for agents; it takes a lock
+  (`.expnote-export/.export.lock`), writes each file atomically, and records an
+  `export.landmarks` event in `events.jsonl`. Reading never migrates or recovers
+  a store (`STORE_RECOVERY_PENDING` when a recovery waits).
+
+### WebDAV backup and the machine switch
+
+| Command | Purpose |
+|---|---|
+| `expnote backup remote set URL [--username U --prefix P --allow-insecure-http --timeout N --json]` | save the remote in `backup.toml` (mode `0600`, never a password) |
+| `expnote backup remote show\|test [--json]` | show the remote and where the password comes from; test login, read and write |
+| `expnote backup doctor\|status\|list [--json]` | probe the server; compare this machine with the remote; list snapshots |
+| `expnote backup push [--no-assets --force --apply --json]` | publish this machine's state as the next revision (preview by default, exit `4`) |
+| `expnote backup pull [--rev N --force --apply --json]` | restore a revision here (preview by default, exit `4`) |
+| `expnote backup prune --keep N [--apply --json]` | delete older snapshots and unreferenced figures (preview by default, exit `4`) |
+
+One machine works at a time: **push** when you finish, **pull** on the next
+machine. The remote `manifest.json` carries a revision counter written with
+`If-Match`; a machine whose last synced revision is not the remote's is refused
+(`SYNC_REMOTE_CHANGED`, exit `5`). Use only an `https://` URL: `http://` is
+refused unless `--allow-insecure-http` opts in (credentials then travel in clear
+text; meant for a loopback test server or a trusted LAN). Redirects are never
+followed.
+
+The password is never stored in a file, printed, logged, audited or bundled. It
+is read from `EXPNOTE_WEBDAV_PASSWORD`, then `~/.netrc`, then the optional
+`keyring` package (service `expnote-webdav`, user `USER@host`);
+`backup remote show` names only the source (`env`, `netrc`, `keyring`, `none`).
+`backup.toml` holds the URL, user name, prefix, `device_id` and timeout; a
+corrupt file is `CONFIG_INVALID`, never an empty configuration.
+
+`--apply` of `push`, `pull` and `prune` is the user's act: it runs only in an
+interactive terminal with the word (`push`, `pull`, `prune`) typed back, else
+`USER_ONLY` (exit `5`). Agents run the dry runs and the read-only commands.
+
+A snapshot is a strict whitelist: per project `annotations.sqlite`,
+`decisions.sqlite`, `todos.sqlite` (each a consistent `Connection.backup()` copy
+taken under the write locks, integrity-checked, rollback journal), `events.jsonl`,
+`profile.md`, `revisions/*.md` and an `image-index.json`; per linked workspace
+`expnote.sqlite`, the sidecar `annotations.sqlite`, `config.toml` and
+`doc-assets/**`; and a portable `projects-manifest.json` (no host path),
+`document-capabilities.toml` and the research-wide `events.jsonl`. Figures
+(`images/`) are stored once per SHA-256 as `blobs/<xx>/<sha>` and shared by every
+revision; `--no-assets` leaves them out. Never included: derived indexes,
+`*.bak`, `*.pre-*.sqlite`, journals, `migration/`, `ops/`, `backups/`, `spill/`,
+`-wal`/`-shm`, locks, `web-servers.json`, caches, `backup-state.json`,
+`backup.toml`, `external-roots.json`, `run-media.json` and `projects.toml`.
+
+`pull` refuses before it changes anything when: a web server (detached, or any
+foreground `expnote web`, which holds a shared lock on `<data home>/.expnote-web.lock`)
+or a writer holds a lock or a write transaction (`SYNC_SERVER_RUNNING`; `--force`
+does not override it), local changes were never pushed, checked again after all
+locks are held (`SYNC_LOCAL_DIRTY`; `--force` overrides it), a restore target is or
+sits behind a symbolic link (`BACKUP_PATH_UNSAFE`), the bundle's SHA-256,
+a figure's SHA-256 or any SQLite integrity or foreign-key check fails, or a
+member is a link, an absolute or `..` path or off the whitelist
+(`BACKUP_CORRUPT`), or a store is newer than this expnote
+(`BACKUP_SCHEMA_TOO_NEW`). Replaced files (with their `-wal`/`-shm`), and files the
+bundle no longer has (deleted figures, stores, `doc-assets`, revisions), are moved
+to `backups/pre-pull-<UTC>-<id>/` in the data home first; its `swap-journal.json`
+is written before anything is touched, so a failed or interrupted swap is rolled
+back (the next `pull --apply` recovers a crashed one). Vault projects not bound on
+this machine stay in every later `push`. Stale derived indexes are dropped and rebuilt. A zero-vault (`managed`)
+project is registered in `projects.toml` automatically; a vault-mounted project
+is restored in the data home, listed under `rebindRequired` with the
+`expnote project register ...` (or `expnote project rebind ID --vault-root PATH`
+when it is already registered) command, and its figures wait under
+`images-restored/`. `backup-state.json` in the data home records the last synced
+revision and fingerprint; it is never part of a backup.
 
 (en-cli-layer-6)=
 
@@ -482,6 +677,9 @@ reset}`. When a theme makes the page unusable you can also open it with
 
 ```bash
 expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-root PATH] [--name NAME] --apply
+expnote project init NAME [--id ID] --apply
+expnote project carrier [--project ID] --to sqlite [--kind plan,ev,res,analysis] [--retire-files] [--expected-plan-hash HASH] [--apply]
+expnote project carrier [--project ID] --restore [--backup PATH] --apply
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -493,6 +691,103 @@ expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
 run unless `--apply`; Obsidian is optional and no `.obsidian/` directory is
 required). `--vault-root PATH` is optional: its default is the nearest
 `.obsidian/` ancestor if one exists, otherwise `--project-dir` itself.
+`project init NAME` (no `--project-dir`) creates a standalone project with no
+vault: its plans, evidence, results and analysis documents live in
+`annotations.sqlite` (the SQLite carrier) and none is a file in a vault. The
+only files under expnote's state directory are internal state: `profile.md`,
+the workflow's revision snapshots (`revisions/`) and staged publication
+proposals (`proposals/`).
+`project carrier --to sqlite` moves a vault project's Overview documents into
+that store: the dry run (exit 4) prints the plan and its `planHash`; `--apply`
+is the user's act (an interactive terminal and the project id typed), keeps
+document ids, versions and annotations, backs up the store, registry and
+sources under the project's `backups/`, and leaves the original files in place
+until `--retire-files --apply`. `--restore --apply` undoes it from the backup:
+the backup's manifest, its store checksums and the registry copy are verified
+before anything is changed, and originals are copied back (the archive is
+removed only after the restore is complete), so an interrupted restore or
+retirement can be run again. `--retire-files` refuses a backup whose documents
+the store no longer carries (for example after an earlier backup was restored).
+A project converted with `project migrate-layout` can be migrated (its finished
+layout backup does not block it); one whose layout or storage migration was
+interrupted cannot, until it is restored.
+The plan is recomputed under the write lock when you apply, so `--expected-plan-hash`
+must still match: any edited note, new version of a registered document, pending
+journal, conflict copy or failing `check` since the dry run refuses the apply.
+Vault and split layouts are supported; a split project keeps its workflow state in
+`decisions.sqlite`, its stored revisions and its roots through the migration, the
+retirement and the restore. `--restore` returns the stores and the registry to the
+backup's state (a store that did not exist then is removed again); work saved in
+them since is discarded. `--retire-files` needs a migrated project, resumes an
+interrupted retirement, and is refused on a restored backup.
+
+Mixed-carrier policy: `--kind` migrates only the listed kinds. The project's
+carrier stays `file` while an eligible kind is still in Markdown; documents already
+moved are served from SQLite at once (and are written there), the rest stay files.
+A later `project carrier --to sqlite` for the remaining kinds completes the move
+and flips the carrier to `sqlite`. On a standalone project `storage` reports
+`sqlite` for evidence and results, and the plan, evidence, result and execution
+workflow commands work as on a split project.
+Document switches. Which documents can be annotated and which can be edited in the
+Web UI is the user's setting, `annotate` and `edit` for each of `plan`, `evidence`,
+`result`, `analysis` and `runs_doc` (methodology documents are not switchable). The
+built-in default allows annotating all of them and editing `plan`, `result`,
+`analysis` and `runs_doc`; a layer overrides it, most specific first: the project
+(`annotations.sqlite` meta), then the user's global file (`document-capabilities.toml`
+in the config home). A document that is locked stays locked whatever the switches say:
+a plan or result past `draft`, a `frozen` document, an earlier version, a document held
+in a file, a linked (read-only) workspace.
+
+```bash
+expnote project doc-caps show [--project ID] [--json]
+expnote project doc-caps set --kind KIND [--annotate on|off|inherit] [--edit on|off|inherit] [--scope project|global] [--project ID] [--apply]
+```
+
+`show` lists each kind's value, the layer it came from, and the locks. `set` is a dry
+run (exit 4) until `--apply`, and applying is the user's act: an interactive terminal
+and the kind typed back. From a script or an agent it is `USER_ONLY` (exit 5). Every
+change is written to `events.jsonl`. The Web UI has the same switches in Settings >
+Documents and writes them through `PUT /api/research/document-capabilities` and
+`PUT /api/research/projects/{project}/document-capabilities`.
+
+Annotations on plan, evidence, result and analysis documents stay available after a
+project adopts the methodology model: they never join a round, batch, ruling, decision,
+settlement or export, and show up only in `inbox` (`documentAnnotations`) and in
+`doc inbox`. Annotations on a Runs document live in the workspace's own
+`annotations.sqlite`; `expnote.sqlite` is not changed by them.
+
+External source roots and `file` / `uri` sources. A `file` source cites a file under an
+*external root*: a directory the user registered in `external-roots.json` in the config
+home (a different file from `run-media.json`). A `uri` source cites a link and is never
+fetched.
+
+```bash
+expnote project mount list [--json]
+expnote project mount add ROOT_ID PATH [--label TEXT] [--apply] [--json]
+expnote project mount remove ROOT_ID [--apply] [--json]
+```
+
+`list` is read only and open to agents. `add` and `remove` are the user's act: a dry
+run (exit 4) until `--apply`, and applying needs an interactive terminal and the root id
+typed back; from a script or an agent it is `USER_ONLY` (exit 5). Each change is written
+to `events.jsonl`. A root id is `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. The directory must
+exist, be at least two path components deep, not be a symbolic link, and be neither the
+home directory (or a parent of it) nor inside or around the expnote config or data home.
+A missing `external-roots.json` is empty; a corrupt one is `CONFIG_INVALID` (exit 6) and
+is never overwritten.
+
+A source is attached with `--file <root-id>:<relpath>` (the relative path stays inside
+the root: no `..`, absolute path, NUL byte or symbolic link on the way; the file's
+sha256 is snapshotted when it is attached) or `--uri URI` (schemes `https`, `http`,
+`notion`, `obsidian` and `zotero` only; `--title` is required; never fetched, so always
+`unchecked`), with `--title`, `--note`, `--location` and, for a uri, `--provider`. `--file`
+is also an option of `finding add`. `source check REF` (and `check`) compares a file with
+its live bytes: `ok`, `changed`, or `missing` (the file or its root is gone, or the path
+now crosses a link). The Web UI opens a `file` source in the source viewer (UTF-8 text
+up to 2 MiB; `SOURCE_FILE_TOO_LARGE`, HTTP 413, over it; `SOURCE_NOT_TEXT` for binary)
+and links a `uri` source only for an allowed scheme, with `rel="noopener noreferrer"`.
+Existing `markdown` and `obsidian` sources keep working.
+
 `migrate` is the one-shot vault migration: `backup`, `profile`, `plan`,
 `apply --step 1..10`, `verify`, `cleanup`. `workspace pack` / `unpack` move a
 run-registry state directory to another device and rewrite local path config.

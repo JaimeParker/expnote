@@ -68,10 +68,28 @@ class Note:
     fm_error: str | None
     fm_error_kind: str | None
     has_fm: bool
+    # A document held in the annotation store (`@docs/<doc_id>.md`) is named
+    # by its slug, not by that virtual file name. `carrier`/`doc_id` say where
+    # the text lives; a path never does (a vault may hold a real `@docs/` dir).
+    stem_override: str | None = None
+    carrier: str = "file"  # "file" | "sqlite"
+    doc_id: str | None = None
+    # The logical path a migrated note was read from (project relative), used
+    # for archive classification and folder-qualified links.
+    logical_rel: str | None = None
+
+    @property
+    def is_carried(self) -> bool:
+        return self.carrier == "sqlite"
+
+    @property
+    def classify_rel(self) -> str:
+        """The path archive and folder rules look at."""
+        return self.logical_rel or self.rel
 
     @property
     def stem(self) -> str:
-        return nfc(self.path.stem)
+        return nfc(self.stem_override or self.path.stem)
 
     @property
     def cstem(self) -> str:
@@ -113,6 +131,16 @@ def parse_note(path: Path, rel: str, text: str) -> Note:
         return Note(path, rel, text, body, fm, nodes, None, None, True)
     except FrontmatterError as error:
         return Note(path, rel, text, text, {}, {}, str(error), error.kind, True)
+
+
+def reparse(note: Note, text: str) -> Note:
+    """`parse_note` of `text` as the same document: keeps its carrier identity."""
+    fresh = parse_note(note.path, note.rel, text)
+    fresh.stem_override = note.stem_override
+    fresh.carrier = note.carrier
+    fresh.doc_id = note.doc_id
+    fresh.logical_rel = note.logical_rel
+    return fresh
 
 
 @dataclasses.dataclass

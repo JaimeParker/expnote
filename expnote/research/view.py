@@ -37,6 +37,9 @@ class ProjectView:
         self.close()
 
     def close(self) -> None:
+        resolver = self.cache.pop("_ref_resolver", None)
+        if resolver is not None:
+            resolver.close()
         self.index.close()
 
     @property
@@ -53,16 +56,36 @@ class ProjectView:
 
     @property
     def prefix(self) -> str:
-        """Vault-relative project directory."""
+        """Vault-relative project directory ("" for a plain folder)."""
         return project_rel(self.context)
 
     def vault_rel(self, note_or_rel: Note | str) -> str:
         rel = note_or_rel.rel if isinstance(note_or_rel, Note) else note_or_rel
-        return f"{self.prefix}/{rel}"
+        return f"{self.prefix}/{rel}" if self.prefix else rel
 
     def abs_path(self, note_or_rel: Note | str) -> Path:
         rel = note_or_rel.rel if isinstance(note_or_rel, Note) else note_or_rel
         return self.context.resolved.physical_path(self.vault_rel(rel))
+
+    def source_path(self, note: Note) -> Path:
+        """Where a note's relative references resolve from: its own folder, or,
+        for a migrated note, the folder it was read from."""
+        if note.carrier == "sqlite" and note.logical_rel:
+            return self.context.resolved.physical_path(self.vault_rel(note.logical_rel))
+        return note.path
+
+    def edit(self, note: Note, op: str, address: str, **kwargs):
+        """A `FileEdit` of an existing note, aimed at the carrier that holds it."""
+        from expnote.research.writeback import FileEdit
+
+        return FileEdit(
+            self.abs_path(note),
+            op,
+            address,
+            carrier=note.carrier,
+            doc_id=note.doc_id,
+            **kwargs,
+        )
 
     def meta(self, **extra) -> dict:
         return {
@@ -175,7 +198,7 @@ def open_view(
     states = submissions = None
     proposals = {}
     try:
-        if context.entry.layout == "split":
+        if context.entry.workflow:
             from expnote.research.workflow import read_state
 
             states, submissions = read_state(context.entry.id, proposals=proposals)

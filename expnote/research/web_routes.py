@@ -42,6 +42,7 @@ from expnote.research import (
     adopt,
     app_shell,
     appearance,
+    doc_capabilities,
     entities,
     templates,
     themes,
@@ -129,9 +130,15 @@ STATUS_BY_EXIT = {2: 422, 3: 404, 5: 409, 6: 503}
 STATUS_BY_CODE = {
     "IMAGE_UNSUPPORTED_TYPE": 415,
     "IMAGE_TOO_LARGE": 413,
+    "SOURCE_FILE_TOO_LARGE": 413,
+    "SOURCE_NOT_TEXT": 415,
     "GATE_FAILED": 422,
     "ADDRESS_NOT_FOUND": 422,
     "USER_ONLY": 403,
+    "EDIT_DISABLED": 403,
+    "DOC_LOCKED": 403,
+    "ANNOTATE_DISABLED": 403,
+    "READONLY_WORKSPACE": 403,
     "FORBIDDEN_ORIGIN": 403,
     "FORBIDDEN_TOKEN": 403,
 }
@@ -315,6 +322,14 @@ class ResearchService:
                 self._refresh_locks[project_id] = lock
             return lock
 
+    def invalidate_all(self) -> None:
+        with self._meta_lock:
+            for project_id in list(self._snapshots):
+                self._generations[project_id] = (
+                    self._generations.get(project_id, 0) + 1
+                )
+            self._snapshots.clear()
+
     def invalidate(self, project_id: str) -> None:
         with self._meta_lock:
             self._snapshots.pop(project_id, None)
@@ -370,8 +385,8 @@ class ResearchService:
             tuple(extra_files),
         )
 
-    def authorize_write(self, request: Request) -> None:
-        """Origin/Host and token checks every GUI write must pass (CSRF, rebinding)."""
+    def authorize_loopback(self, request: Request) -> None:
+        """Loopback Host and same-origin checks (DNS rebinding & cross-origin)."""
         host = request.headers.get("host", "")
         try:
             hostname = urlsplit(f"//{host}").hostname
@@ -386,6 +401,10 @@ class ResearchService:
             raise _forbidden(
                 "FORBIDDEN_ORIGIN", "the request came from a different origin"
             )
+
+    def authorize_write(self, request: Request) -> None:
+        """Origin/Host and token checks every GUI write must pass (CSRF, rebinding)."""
+        self.authorize_loopback(request)
         sent = request.headers.get(TOKEN_HEADER, "")
         if not secrets.compare_digest(sent.encode(), self.write_token.encode()):
             raise _forbidden(
@@ -411,6 +430,7 @@ class ResearchService:
         index = ensure_index(context, refresh=False)
         if stats is not None:
             index.stats = stats
+        view = None
         try:
             cached = self._cached_snapshot(context, index.conn)
             view = ProjectView(
@@ -421,6 +441,8 @@ class ResearchService:
             )
             view.cache["topic_html_cache"] = (cached.html_lock, cached.topic_html)
             view.cache["_cached_project"] = cached
+            if self.workspace_name is not None:
+                view.cache["_current_workspace"] = self.workspace_name
             if cached.discuss_health is not None:
                 view.cache["discuss_health"] = cached.discuss_health
             if cached.workflow is not None:
@@ -433,7 +455,10 @@ class ResearchService:
                 view.clock = self.clock
             yield view
         finally:
-            index.close()
+            if view is not None:
+                view.close()  # also closes the shared reference resolver
+            else:
+                index.close()
 
     def _cached_snapshot(
         self, context: ProjectContext, idx_conn: sqlite3.Connection
@@ -453,7 +478,7 @@ class ResearchService:
                 return hit
             states = submissions = None
             proposals: dict = {}
-            if context.entry.layout == "split":
+            if context.entry.workflow:
                 from expnote.research.workflow import read_state
 
                 states, submissions = read_state(pid, proposals=proposals)
@@ -579,19 +604,14 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
         None,
     )
     state = {}
-    if effective and view.context.entry.layout == "split":
+    if effective and view.context.entry.workflow:
         from expnote.research.workflow import identity
 
         key = identity(project_id, effective)
         state = view.cache["workflow"].get(key, {})
-    show_current = (
-        is_vault_owned(view, effective) or row["type"] == "result"
-    )
+    show_current = is_vault_owned(view, effective) or row["type"] == "result"
     current = displayed_body(view, row, effective)
-    if (
-        row["type"] == "engineering-decision-log"
-        and view.snapshot.separated_decisions
-    ):
+    if row["type"] == "engineering-decision-log" and view.snapshot.separated_decisions:
         with read_store(project_id) as store:
             historical = (
                 sorted({number for key in SCOPES for number in store.archives(key)})
@@ -633,20 +653,10 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
             "entityId": row["entity_id"],
             "status": effective.get("status") if effective else row["status"],
             "title": row["title"],
-            **{
-                key: state[key]
-                for key in ("revision", "planRevision")
-                if key in state
-            },
-            "sha256": view.write_token(effective.rel)
-            if effective
-            else row["sha256"],
-            "frontmatter": effective.fm
-            if effective
-            else json.loads(stored["fm_json"]),
-            "outline": [
-                {"level": r["level"], "text": r["text"]} for r in outline
-            ],
+            **{key: state[key] for key in ("revision", "planRevision") if key in state},
+            "sha256": view.write_token(effective.rel) if effective else row["sha256"],
+            "frontmatter": effective.fm if effective else json.loads(stored["fm_json"]),
+            "outline": [{"level": r["level"], "text": r["text"]} for r in outline],
         },
         "entityHref": target.href if target.kind != "note" else None,
         "backlinks": [
@@ -683,6 +693,7 @@ def _annotated_html_and_payload(
     annotation payload (the `annotation` block of final plan §3). Read-only:
     the store is opened for preview, so this GET writes nothing. `version`
     renders the recorded text of that version."""
+    from expnote.research import annotation_activity
     from expnote.research.annotation_address import scope_for_doc
     from expnote.research.discuss_web import _preview_store
     from expnote.research.document_model import load_document
@@ -691,6 +702,11 @@ def _annotated_html_and_payload(
     with _preview_store(view.project_id) as store:
         doc = load_document(view, kind, ident, store=store)
         payload = doc.annotation_payload(store, version=version)
+        payload["annotationActivity"] = (
+            annotation_activity.document_activity(store, doc_id=payload["docId"])
+            if payload["docId"]
+            else annotation_activity.empty_activity()
+        )
         if kind == "plan":
             from expnote.research.annotation_links import sources_for
 
@@ -706,6 +722,58 @@ def _annotated_html_and_payload(
             context_scope=scope,
         )
     return html, payload
+
+
+_SWITCH_FIELDS = frozenset({"kind", "edit", "annotate"})
+
+
+def _switch_value(body: dict, name: str):
+    """`true`, `false` or "inherit" when the body sets switch `name`; None when
+    it does not carry it. Anything else (null, a string, a number) is refused."""
+    if name not in body:
+        return None
+    value = body[name]
+    if isinstance(value, bool) or value == "inherit":
+        return value
+    raise _bad_value(f"{name} must be true, false or \"inherit\"")
+
+
+def _check_switch_payload(body: dict) -> tuple[str, object, object]:
+    """`(kind, edit, annotate)` of a document-switch change; unknown fields,
+    unknown kinds, invalid values and a change that changes nothing are refused
+    (422) before anything is read or written."""
+    extra = sorted(set(body) - _SWITCH_FIELDS)
+    if extra:
+        raise _bad_value(f"unknown field(s): {', '.join(extra)}")
+    kind = _text(body, "kind", required=True)
+    if kind not in doc_capabilities.KINDS:
+        raise _bad_value(
+            f"unknown document kind {kind!r}; one of "
+            f"{', '.join(doc_capabilities.KINDS)}"
+        )
+    edit, annotate = _switch_value(body, "edit"), _switch_value(body, "annotate")
+    if edit is None and annotate is None:
+        raise _bad_value("set edit and/or annotate (true, false or \"inherit\")")
+    return kind, edit, annotate
+
+
+async def _set_switches(
+    service: ResearchService, request: Request, scope: str, project_id: str | None
+):
+    service.authorize_write(request)
+    body = await _json_body(request)
+    kind, edit, annotate = _check_switch_payload(body)
+    data = await run_in_threadpool(
+        doc_capabilities.set_switches,
+        scope,
+        kind,
+        edit=edit,
+        annotate=annotate,
+        project_id=project_id,
+        actor=GUI_ACTOR,
+    )
+    service.invalidate_all()
+    return data
 
 
 def build_shell_router(service: ResearchService) -> APIRouter:
@@ -726,6 +794,27 @@ def build_shell_router(service: ResearchService) -> APIRouter:
             return _ok("layout", saved)
         except ResearchError as error:
             return _failure("layout", error)
+
+    # ---- the user's own document switches (global layer) -------------------------
+    # Mounted with or without research: Settings > Documents works on a
+    # workspace-only server too.
+
+    @router.get(f"{api}/document-capabilities")
+    @_guarded("document capabilities")
+    def global_capabilities() -> JSONResponse:
+        return _ok("document capabilities", doc_capabilities.show())
+
+    @router.put(f"{api}/document-capabilities")
+    async def put_global_capabilities(request: Request) -> JSONResponse:
+        try:
+            data = await _set_switches(service, request, "global", None)
+            return _ok(
+                "document capabilities",
+                data,
+                warnings=data.pop("warnings", None) if isinstance(data, dict) else None,
+            )
+        except ResearchError as error:
+            return _failure("document capabilities", error)
 
     # ---- theme ------------------------------------------------------------------
 
@@ -823,6 +912,29 @@ def build_router(service: ResearchService) -> APIRouter:
             "features": {"runApp": service.run_app},
         }
         return _ok("projects", data, registry=str(registry_path()))
+
+    # ---- document switches (annotate / edit per document kind) ----------------
+    # The user-global switches are in the shell router: they are mounted with or
+    # without the research GUI. The project's own are here.
+
+    @router.get(f"{api}/projects/{{project_id}}/document-capabilities")
+    @_guarded("document capabilities")
+    def project_capabilities(project_id: str) -> JSONResponse:
+        open_project(project_id)
+        return _ok("document capabilities", doc_capabilities.show(project_id))
+
+    @router.put(f"{api}/projects/{{project_id}}/document-capabilities")
+    async def put_project_capabilities(
+        project_id: str, request: Request
+    ) -> JSONResponse:
+        try:
+            data = await _set_switches(service, request, "project", project_id)
+            service.invalidate(project_id)
+            return _ok(
+                "document capabilities", data, warnings=data.pop("warnings", None)
+            )
+        except ResearchError as error:
+            return _failure("document capabilities", error)
 
     @router.get(f"{api}/projects/{{project_id}}/templates")
     @_guarded("templates")
@@ -955,10 +1067,20 @@ def build_router(service: ResearchService) -> APIRouter:
             page = entities.find_plan(view, plan_id)
             if annotations:
                 html, block = _annotated_html_and_payload(
-                    view, "plan", plan_id, version=version, run_app=service.run_app
+                    view,
+                    "plan",
+                    plan_id,
+                    version=version,
+                    run_app=service.run_app,
+                    source=view.source_path(page),
                 )
             else:
-                html = render_markdown(page.body, view, run_app=service.run_app)
+                html = render_markdown(
+                    page.body,
+                    view,
+                    run_app=service.run_app,
+                    source=view.source_path(page),
+                )
                 block = None
             data = {
                 "plan": entities.plan_core(view, page, False),
@@ -969,7 +1091,7 @@ def build_router(service: ResearchService) -> APIRouter:
             }
             if block is not None:
                 data["annotation"] = block
-            if view.context.entry.layout == "split":
+            if view.context.entry.workflow:
                 from expnote.research.workflow import revision_text
 
                 current = view.cache["workflow"].get(plan_id, {})
@@ -1207,25 +1329,32 @@ def build_router(service: ResearchService) -> APIRouter:
                     stem,
                     version=version,
                     run_app=service.run_app,
-                    source=note.path,
+                    source=view.source_path(note),
                 )
                 data["ev"]["html"] = html
                 data["annotation"] = block
             else:
                 data["ev"]["html"] = render_markdown(
-                    note.body, view, run_app=service.run_app, source=note.path
+                    note.body,
+                    view,
+                    run_app=service.run_app,
+                    source=view.source_path(note),
                 )
             data["ev"]["figureUrls"] = [
-                note_image_url(view, name, note.path) for name in data["ev"]["figures"]
+                note_image_url(view, name, view.source_path(note))
+                for name in data["ev"]["figures"]
             ]
-            if view.context.resolved.research_dir:
+            if view.context.entry.workflow:
                 from expnote.research.workflow import identity, recorded_evidence_labels
 
                 state = view.cache["workflow"].get(identity(project_id, note), {})
                 labels = recorded_evidence_labels(note, view.profile, state)
                 if labels:
                     data["ev"]["recordedLabelsHtml"] = render_markdown(
-                        labels, view, run_app=service.run_app, source=note.path
+                        labels,
+                        view,
+                        run_app=service.run_app,
+                        source=view.source_path(note),
                     )
                 appendix = entities._linked_note(view, note, "appendix")
                 if appendix:
@@ -1233,7 +1362,7 @@ def build_router(service: ResearchService) -> APIRouter:
                         appendix.body,
                         view,
                         run_app=service.run_app,
-                        source=appendix.path,
+                        source=view.source_path(appendix),
                     )
             _add_cell_html(data["ev"], view, service.run_app)
             data["display"] = display_strings(view)
@@ -1350,8 +1479,10 @@ def build_router(service: ResearchService) -> APIRouter:
     @_guarded("revision")
     def revision(project_id: str, sha: str) -> JSONResponse:
         from expnote.research.model import parse_note
+        from expnote.research.refs import refuse_pending_recovery
         from expnote.research.workflow import revision_text
 
+        refuse_pending_recovery(project_id)
         with service.view(project_id) as view:
             known = {rev for _, rev in view.cache.get("submissions", {}).values()}
             files = {}
@@ -1372,9 +1503,17 @@ def build_router(service: ResearchService) -> APIRouter:
                 )
                 files.update(state.get("revisionImages", {}).get(sha, {}))
             if sha not in known:
-                raise _not_found(f"no published revision {sha!r}")
+                from expnote.research.carriers import stored_revision_known
+
+                if not stored_revision_known(project_id, sha):
+                    raise _not_found(f"no published revision {sha!r}")
             text = revision_text(project_id, sha)
-            path = view.context.resolved.research_dir / "revisions" / (sha + ".md")
+            research_dir = view.context.resolved.research_dir
+            path = (
+                research_dir / "revisions" / (sha + ".md")
+                if research_dir is not None
+                else Path(sha + ".md")
+            )
             parsed = parse_note(path, path.name, text)
             return _ok(
                 "revision",
@@ -1393,7 +1532,7 @@ def build_router(service: ResearchService) -> APIRouter:
     @_guarded("revision-file")
     def revision_file(project_id: str, sha: str, request: Request):
         with service.view(project_id) as view:
-            root = view.context.resolved.research_dir
+            root = _revisions_root(view)
             if root is None or not re.fullmatch(r"[a-f0-9]{64}", sha):
                 raise _not_found("invalid Research revision file")
             for state in view.cache.get("workflow", {}).values():
@@ -1429,7 +1568,7 @@ def build_router(service: ResearchService) -> APIRouter:
     @_guarded("revision-image")
     def revision_image(project_id: str, sha: str, name: str, request: Request):
         with service.view(project_id) as view:
-            root = view.context.resolved.research_dir
+            root = _revisions_root(view)
             if root is None or not re.fullmatch(r"[a-f0-9]{64}", sha):
                 raise _not_found("invalid revision image")
             for state in view.cache.get("workflow", {}).values():
@@ -1472,16 +1611,44 @@ def build_router(service: ResearchService) -> APIRouter:
     def attachment(project_id: str, name: str, request: Request):
         with service.view(project_id) as view:
             resolved = view.context.resolved
-            if not resolved.research_dir:
-                raise _not_found("attachments require a split Research project")
+            if not resolved.entry.workflow:
+                raise _not_found(
+                    "attachments require a split or managed Research project"
+                )
             found = find_attachment(view, name)
             if found is None:
                 raise _not_found(f"no attachment named {name!r}")
-            path = resolved.physical_path(found[0]).resolve()
-            root = resolved.research_dir.resolve()
+            raw_root = resolved.research_dir or resolved.project_dir
+            root = raw_root.resolve()
+            raw_path = resolved.physical_path(found[0])
+            from expnote.path_guard import PathGuardError, resolve_within
+            from expnote.research.index import _is_managed_state
+
+            try:
+                rel_from_root = raw_path.relative_to(raw_root)
+            except ValueError:
+                try:
+                    rel_from_root = raw_path.relative_to(root)
+                except ValueError:
+                    raise _not_found(
+                        f"no Research data attachment named {name!r}"
+                    ) from None
+            try:
+                path = resolve_within(root, rel_from_root)
+            except PathGuardError:
+                raise _not_found(
+                    f"no Research data attachment named {name!r}"
+                ) from None
+            rel_resolved = path.relative_to(root).as_posix()
             if (
                 not path.is_file()
-                or not path.is_relative_to(root)
+                or (
+                    resolved.entry.layout == "managed"
+                    and (
+                        _is_managed_state(found[0])
+                        or _is_managed_state(rel_resolved)
+                    )
+                )
                 or path.suffix.lower()
                 not in {
                     ".json",
@@ -1544,7 +1711,9 @@ def build_router(service: ResearchService) -> APIRouter:
                     stem,
                     version=version,
                     run_app=service.run_app,
-                    source=page["_effective"].path if page["_effective"] else None,
+                    source=view.source_path(page["_effective"])
+                    if page["_effective"]
+                    else None,
                 )
                 data["html"] = html
                 data["annotation"] = block
@@ -1553,14 +1722,16 @@ def build_router(service: ResearchService) -> APIRouter:
                     page["_current"],
                     view,
                     run_app=service.run_app,
-                    source=page["_effective"].path if page["_effective"] else None,
+                    source=view.source_path(page["_effective"])
+                    if page["_effective"]
+                    else None,
                 )
             if page["_revision"] is not None:
                 data["revisionHtml"] = render_markdown(
                     page["_revision"]["body"],
                     view,
                     run_app=service.run_app,
-                    source=page["_effective"].path,
+                    source=view.source_path(page["_effective"]),
                     archived=page["_revision"]["archived"],
                 )
             return _ok("note", data, view)
@@ -1948,6 +2119,18 @@ def _add_cell_html(ev: dict, view: ProjectView, run_app: bool) -> None:
             row["valuesHtml"] = [next(html) for _ in row["values"]]
 
 
+def _revisions_root(view) -> Path | None:
+    """Where a workflow project keeps `revisions/` (assets and texts): the split
+    project's state directory, or a managed project's own folder; None for a
+    vault project, whose notes carry their own state."""
+    resolved = view.context.resolved
+    if resolved.research_dir is not None:
+        return resolved.research_dir
+    if view.context.entry.workflow:
+        return resolved.material_dir
+    return None
+
+
 def _not_found(message: str) -> ResearchError:
     return ResearchError("IMAGE_NOT_FOUND", message, exit_code=3)
 
@@ -2034,9 +2217,7 @@ def _conditional_file_response(
     merged.setdefault("Last-Modified", formatdate(stat_result.st_mtime, usegmt=True))
     if _not_modified(request, resolved_etag, stat_result):
         return Response(status_code=304, headers=merged)
-    return FileResponse(
-        path, filename=filename, media_type=media_type, headers=merged
-    )
+    return FileResponse(path, filename=filename, media_type=media_type, headers=merged)
 
 
 def _image_response(view: ProjectView, name: str, request: Request) -> Response:
@@ -2189,9 +2370,7 @@ def shell_response(
         ),
         safe_theme=request.query_params.get("safe_theme") == "1",
     )
-    return HTMLResponse(
-        page, headers={**SECURITY_HEADERS, "Cache-Control": "no-store"}
-    )
+    return HTMLResponse(page, headers={**SECURITY_HEADERS, "Cache-Control": "no-store"})
 
 
 def build_pages_router(service: ResearchService) -> APIRouter:

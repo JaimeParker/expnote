@@ -162,7 +162,7 @@ def extract_decision_refs(
     """(number, form, line): typed fields, id links and the legacy hub form."""
     refs: list[tuple[int, str, int]] = []
     prefix = re.escape(profile.decision_id_prefix)
-    number_re = re.compile(rf"(?:#|{prefix}-)?(\d+)")
+    number_re = re.compile(rf"(?:#|{prefix}-)?(\d{{1,9}})")
     lines = text.split("\n")
     for key in typed_decision_keys():
         value = note.fm.get(key)
@@ -178,15 +178,18 @@ def extract_decision_refs(
     masked = _mask_code(text)
     id_link = re.compile(rf"\[\[{prefix}-(\d+)", re.I)
     for match in id_link.finditer(masked):
-        refs.append(
-            (int(match.group(1)), "id-link", masked.count("\n", 0, match.start()) + 1)
-        )
+        digits = match.group(1)
+        if len(digits) <= 9:
+            refs.append(
+                (int(digits), "id-link", masked.count("\n", 0, match.start()) + 1)
+            )
     hub_re = decision_hub_pattern(profile)
     if hub_re is not None:
         for match in hub_re.finditer(masked):
             line = masked.count("\n", 0, match.start()) + 1
             for number in re.findall(r"#(\d+)", match.group("nums")):
-                refs.append((int(number), "hub", line))
+                if len(number) <= 9:
+                    refs.append((int(number), "hub", line))
     return refs
 
 

@@ -228,6 +228,25 @@
 | `PROJECT_ID_TAKEN` | 示例的项目编号已登记在别的目录 | `5` |
 | `USAGE_BAD_PATH` | `--dir` 指向的不是目录 | `2` |
 
+## 备份与机器切换
+
+| 错误码 | 何时出现 | 退出码 |
+|---|---|---|
+| `BACKUP_NOT_CONFIGURED` | 尚未保存远端（`backup remote set`） | `6` |
+| `BACKUP_CONFIG_INVALID` | URL 不合法、URL 含凭据、未同意却使用明文 `http://` | `2` |
+| `CONFIG_INVALID` | `backup.toml` 或 `backup-state.json` 损坏或含密钥字段（绝不改写） | `6` |
+| `WEBDAV_AUTH_FAILED`、`WEBDAV_UNREACHABLE`、`WEBDAV_TLS_ERROR`、`WEBDAV_HTTP_ERROR`、`WEBDAV_NOT_FOUND` | 服务器拒绝、连不上、TLS 校验失败或返回异常（密码已脱敏） | `6` |
+| `WEBDAV_REDIRECT_REFUSED`、`WEBDAV_XML_REFUSED`、`WEBDAV_XML_UNSAFE`、`WEBDAV_RESPONSE_TOO_LARGE` | 重定向（从不跟随）、响应不是合法 XML、响应含 DTD/实体/记法（任何编码）、响应过大 | `6` |
+| `BACKUP_REMOTE_UNSUPPORTED` | 服务器不返回 ETag（见 `backup doctor`） | `6` |
+| `SYNC_REMOTE_CHANGED` | 本机上次同步后另一台机器发布过，或条件写入竞争失败 | `5` |
+| `SYNC_LOCAL_DIRTY` | pull 会覆盖从未 push 的本机改动（`--force` 可越过） | `5` |
+| `SYNC_SERVER_RUNNING` | Web 服务器（后台，或任何前台 `expnote web`）在运行、有写锁被持有或有库正处于事务中（`--force` 不能越过） | `5` |
+| `USER_ONLY`、`BACKUP_NOT_CONFIRMED` | 在非交互终端使用 `--apply`，或输入的词不匹配 | `5` |
+| `BACKUP_CORRUPT`、`BACKUP_SCHEMA_TOO_NEW`、`BACKUP_SOURCE_CHANGED` | 包、图或库校验失败；库比当前 expnote 更新；上传期间文件被改动 | `5` |
+| `SYNC_REMOTE_EMPTY`、`BACKUP_REV_NOT_FOUND` | 远端没有备份 / 没有该修订 | `3` |
+| `BACKUP_PATH_UNSAFE` | 恢复或快照路径本身是、或位于符号链接/特殊文件之后 | `5` |
+| `BACKUP_PULL_FAILED` | 替换失败并已回滚 | `6` |
+
 ## 环境
 
 | 错误码 | 触发条件 | 退出码 |
@@ -236,5 +255,7 @@
 | `ENV_WRITE_LOCKED` | 另一个 expnote 进程持有写锁 | `6`，可重试 |
 | `VAULT_UNAVAILABLE` | profile 笔记或 vault 读不了 | `6` |
 | `REGISTRY_INVALID` | `projects.toml` 读不了或解析失败 | `6` |
+| `CONFIG_INVALID` | `semantic.toml` 或某个 `EXPNOTE_EMBEDDING_*` 值损坏或不安全（绝不会被改写） | `6` |
+| `SEMANTIC_UNAVAILABLE` | 语义搜索未开启、未构建，或其提供方失败；`search --mode hybrid` 与 `auto` 只发警告 | `6` |
 | `SQLITE_BUSY`、`SQLITE_LOCKED`、`SQLITE_CANTOPEN`、`SQLITE_READONLY` | SQLite 无法打开或锁定库 | `6` |
 | `PROJECT_NOT_REGISTERED`、`PROJECT_NOT_FOUND` | 没有这个项目，或它未登记 | `3` |

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from expnote.db import now_iso
+from expnote.path_guard import PathGuardError, is_under, refuse_internal_homes
 from expnote.workspace import config_home
 
 ROOTS_FILE = "run-media.json"
@@ -31,14 +32,6 @@ def roots_path() -> Path:
     return config_home() / ROOTS_FILE
 
 
-def is_under(path: Path, base: Path) -> bool:
-    """True when `path` is `base` or inside it (a path-component test)."""
-    try:
-        return os.path.commonpath([path, base]) == str(base)
-    except ValueError:
-        return False
-
-
 def _check(path: Path) -> Path:
     """The refusal rules for one resolved directory; returns it."""
     if not path.is_dir():
@@ -49,6 +42,10 @@ def _check(path: Path) -> Path:
         raise RootError("the home directory cannot be a media root")
     if is_under(path, config_home().resolve()):
         raise RootError("the expnote config home cannot be a media root")
+    try:
+        refuse_internal_homes(path)
+    except PathGuardError as error:
+        raise RootError(str(error)) from None
     return path
 
 

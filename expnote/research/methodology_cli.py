@@ -52,6 +52,7 @@ from expnote.research import annotation_address as aa
 from expnote.research import (
     annotation_outcomes,
     discuss_cli,
+    doc_inbox,
     methodology_export,
     methodology_plan_cli,
 )
@@ -534,6 +535,21 @@ def _readonly_preview_store(project_id):
         source.close()
 
 
+def _strict_read(project, action):
+    """Run `action(store, context)` on an in-memory copy of the project store,
+    read without a single write: a pending two-store recovery refuses
+    (STORE_RECOVERY_PENDING), the store opens `mode=ro` and is migrated only in
+    memory, and nothing is created, upgraded or recovered on disk."""
+    context = open_project(project)
+    with _readonly_preview_store(context.entry.id) as store:
+        data = action(store, context)
+    extra = data.pop("_warnings", []) if isinstance(data, dict) else []
+    exit_code = data.pop("_exit", 0) if isinstance(data, dict) else 0
+    return CommandResult(
+        data, warnings=discuss_cli._notices() + extra, exit_code=exit_code
+    )
+
+
 def _preview(project, action):
     """Run `action(store, context)` on an in-memory copy, migrated to the
     current schema; nothing is written (exit 4)."""
@@ -709,6 +725,13 @@ def source_url(ref, project):
         return f"#/p/{p}/methodology/doc/{_q(target)}{query}"
     if kind == "markdown":
         return f"/api/research/projects/{p}/methodology/sources/{ref['ref_id']}/view"
+    if kind == "file":
+        # Served by the page's source viewer, read from the registered root.
+        return f"/api/research/projects/{p}/methodology/sources/{ref['ref_id']}/view"
+    if kind == "uri":
+        from expnote.research.external_roots import safe_href
+
+        return safe_href(target) or ""
     if kind == "zotero":
         library = ref.get("library") or ""
         if library.startswith("group:"):
@@ -749,12 +772,20 @@ def source_view(ref, project):
     if ref["kind"] == "zotero":
         out["citation"] = ref["citation"]
         out["library"] = ref["library"]
+    if ref["kind"] == "uri" and ref.get("library"):
+        out["provider"] = ref["library"]
     out["note"] = ref["note"]
     out["state"] = ref["check_state"]
     out["checkedAt"] = ref["checked_at"]
     out["url"] = source_url(ref, project)
     if ref.get("location"):
-        out["path"] = ref["location"]
+        # A file or uri source's location is the words the citer gave (a line,
+        # a section); for the others it is the path expnote read.
+        out["location" if ref["kind"] in ("file", "uri") else "path"] = ref["location"]
+    if ref["kind"] == "markdown" and ms.unrooted(ref):
+        # A legacy markdown ref names an absolute path outside every registered
+        # external root; still read as before (advisory only).
+        out["unrooted"] = True
     if ref.get("removed_at"):
         out["removedAt"] = ref["removed_at"]
     return out
@@ -1933,7 +1964,7 @@ def _check_sources(store, context, add, record_by):
     with _materials(context, needed) as resolve:
         for ref in refs:
             where = f"{ref['rec_id']} source {ref['ref_id']}"
-            if ref["kind"] == "zotero":
+            if ref["kind"] in ("zotero", "uri"):
                 continue
             try:
                 if record_by is not None:
@@ -2665,6 +2696,8 @@ SOURCE_KEYS = {
     "vault_root": "vault_root",
     "vaultRoot": "vault_root",
     "note": "note",
+    "location": "location",
+    "provider": "provider",
 }
 
 
@@ -2707,7 +2740,13 @@ def finding_add(
         None,
         "--source",
         help='A source as JSON, e.g. {"kind": "markdown", "target": "/abs/note.md"}; '
-        "keys as for source add (repeat; at least one).",
+        "keys as for source add, e.g. a uri needs a title (repeat; at least one).",
+    ),
+    file: ManyOption = typer.Option(  # noqa: B008
+        None,
+        "--file",
+        help="A file under a registered external root, <root-id>:<relpath> "
+        "(repeat; shorthand for a file --source).",
     ),
     supports: ManyOption = typer.Option(  # noqa: B008
         None, "--supports", help="A Decision, Ruling, Question or Risk it supports."
@@ -2726,6 +2765,9 @@ def finding_add(
 
     def action(store, context, by):
         specs = [_source_spec(_source_json(s), context) for s in _many(source)]
+        specs += [
+            _source_spec({"kind": "file", "target": t}, context) for t in _many(file)
+        ]
         from expnote.research.methodology_plan import require_finding_source
         from expnote.research.view import open_view
 
@@ -2806,15 +2848,34 @@ def finding_retract(
 @source_app.command("add")
 def source_add(
     ident: str = typer.Argument(..., help="A Finding, Decision, Question or Risk."),
-    kind: str = typer.Option(
-        ..., help="plan-material, document, markdown, zotero or obsidian."
+    kind: str | None = typer.Option(
+        None,
+        help="plan-material, document, markdown, zotero, obsidian, file or uri "
+        "(not with --file or --uri).",
     ),
-    target: str = typer.Option(
-        ...,
+    target: str | None = typer.Option(
+        None,
         help="plan or note id (plan-material; <workspace>:<doc id> for an "
-        "analysis), DOC id, absolute .md path, Zotero item key, or vault-relative "
-        "note path.",
+        "analysis), DOC id, absolute .md path, Zotero item key, vault-relative "
+        "note path, <root-id>:<relpath> (file) or an allowed URI (uri).",
     ),
+    file: str | None = typer.Option(
+        None,
+        "--file",
+        help="A file under a registered external root, <root-id>:<relpath> "
+        "(the user registers roots with `expnote project mount add`); its "
+        "sha256 is snapshotted now.",
+    ),
+    uri: str | None = typer.Option(
+        None,
+        "--uri",
+        help="A link (https, http, notion, obsidian or zotero); never fetched. "
+        "Needs --title.",
+    ),
+    location: str = typer.Option(
+        "", help="File or uri: where in the source (a line, a section)."
+    ),
+    provider: str = typer.Option("", help="Uri: the service it belongs to."),
     plan_part: str | None = typer.Option(
         None, "--plan-part", help="plan, evidence, result or analysis."
     ),
@@ -2822,7 +2883,9 @@ def source_add(
     anchor: str = typer.Option(
         "", help="'§<heading number or title>' or '\"<words>\"'."
     ),
-    title: str | None = typer.Option(None, help="Zotero: the item's title."),
+    title: str | None = typer.Option(
+        None, help="Zotero or uri: the title; file: the title (default: file name)."
+    ),
     citation: str = typer.Option("", help="Zotero: the citation text."),
     library: str = typer.Option("", help="Zotero: '' (personal) or group:<id>."),
     vault_root: str | None = typer.Option(
@@ -2838,10 +2901,21 @@ def source_add(
     and sha256. A Zotero item's title and citation are given here."""
 
     def action(store, context, by):
+        shorthand = [(k, v) for k, v in (("file", file), ("uri", uri)) if v is not None]
+        if shorthand:
+            if kind is not None or target is not None or len(shorthand) > 1:
+                raise _usage("give --file, --uri, or --kind with --target; not several")
+            kind_, target_ = shorthand[0]
+        elif kind is None or target is None:
+            raise _usage("give --kind and --target, or --file, or --uri")
+        else:
+            kind_, target_ = kind, target
         options = _source_spec(
             {
-                "kind": kind,
-                "target": target,
+                "kind": kind_,
+                "target": target_,
+                "location": location or None,
+                "provider": provider or None,
                 "plan_part": plan_part,
                 "version_seq": version,
                 "anchor": anchor,
@@ -2855,19 +2929,48 @@ def source_add(
         )
         del options["kind"]
         del options["target"]
-        with _materials(context, kind == "plan-material") as resolve:
+        with _materials(context, kind_ == "plan-material") as resolve:
             row = ms.add_source(
                 store,
                 ms.resolve_id(store, ident)["id"],
                 by=by,
-                kind=kind,
-                target=target,
+                kind=kind_,
+                target=target_,
                 resolve_plan_material=resolve,
                 **options,
             )
         return {"source": source_view(row, context.entry.id)}
 
     _write_cmd("source add", as_json, project, apply, agent, action)
+
+
+@source_app.command("check")
+def source_check(
+    ref: int = typer.Argument(..., help="The source reference number."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Compare a source with its target and record ok, changed or missing (a
+    file source is read through its registered root; a uri is never fetched,
+    so it stays unchecked)."""
+
+    def action(store, context, by):
+        needed = _ref(store, ref)["kind"] == "plan-material"
+        with _materials(context, needed) as resolve:
+            try:
+                state = ms.check_source(
+                    store, ref, by=by, resolve_plan_material=resolve
+                )
+            except ResearchError as error:
+                if error.code in ("SOURCE_NOT_A_FILE", "SOURCE_UNREADABLE"):
+                    return {"_commit_and_raise": error}
+                raise
+        view = source_view(_ref(store, ref), context.entry.id)
+        return {"source": view, "check": state}
+
+    _write_cmd("source check", as_json, project, apply, agent, action)
 
 
 def _ref(store, ref_id):
@@ -3532,27 +3635,6 @@ def doc_supplement_add(
     _write_cmd("doc supplement-add", as_json, project, apply, agent, action)
 
 
-def _refuse_overview_write(store, action):
-    """Refuse a new Overview write (`overview-annotate`,
-    `overview-record-version`) on an adopted project, like the other
-    retired writes; T2's endpoint table names the replacement when it
-    lists the action."""
-    from expnote.research import methodology_adopt as adopt
-
-    if not adopt.adopted(store):
-        return
-    if action in adopt.RETIRED_ENDPOINTS:
-        raise adopt.retired_endpoint(action)
-    raise ResearchError(
-        "RETIRED_ENDPOINT",
-        f"`{action}` is refused: this project is adopted into the new model",
-        exit_code=2,
-        remediation="Overview annotation and version writes are refused on "
-        "an adopted project, like the other retired writes",
-        details={"retired": action},
-    )
-
-
 def _model_document(context, kind, ident, *, store=None):
     """`(doc, view)` for `document_model.load_document`, or None when
     the document does not resolve under `kind`. The caller closes the
@@ -4015,10 +4097,10 @@ def doc_record(
     """Register an Overview document (plan, evidence, result, analysis)
     and record its current body as a version. A body that is already
     recorded returns its version (`created: false`); nothing is recorded
-    twice. Refused on an adopted project."""
+    twice. Allowed on an adopted project: Overview versions stay apart from
+    the methodology records."""
 
     def act(s, c):
-        _refuse_overview_write(s, "overview-record-version")
         return _record_overview(s, c, doc)
 
     run_command(
@@ -4073,8 +4155,8 @@ def doc_annotate(
 ):
     """Publish one annotation on an Overview document's current body
     (publish-on-save: no draft, no batch). The annotation gets the next
-    doc-scoped local number (`DOC-0042/ANN-1`). Refused on an adopted
-    project."""
+    doc-scoped local number (`DOC-0042/ANN-1`). Allowed on an adopted
+    project: it stays apart from the methodology records."""
 
     def run():
         if kind not in ("comment", "agent_question"):
@@ -4095,7 +4177,6 @@ def doc_annotate(
         author_model = model if as_ == "agent" else None
 
         def act(s, c):
-            _refuse_overview_write(s, "overview-annotate")
             ann = _create_overview_annotation(
                 s, c, doc, body=body, anchor=anchor,
                 expected_sha256=expected_sha, kind=kind,
@@ -4632,7 +4713,10 @@ def inbox_data(store, since=0, full=False, project=None):
         ]
         acts.extend(blueprint_acts.get(row["words_id"], []))
         answers.append({**words_view(row), "acts": acts})
+    notices = []
+    documents = doc_inbox.collect(store, project, warnings=notices)
     return {
+        **({"_warnings": notices} if notices else {}),
         "asks": asks,
         "batches": batches,
         "followUps": _follow_up_entries(store, project, full=full),
@@ -4643,7 +4727,28 @@ def inbox_data(store, since=0, full=False, project=None):
         "cursor": _last_words_id(store),
         "cursorKind": "user-words",
         "review": review_data(store)["items"],
+        # Overview and Runs-document annotations are kept apart from the
+        # methodology queues above: they never join a round or a batch.
+        "documentAnnotations": documents,
     }
+
+
+def _document_annotation_lines(items, project=None):
+    flag = "" if not project else f" --project {project}"
+    lines = ["document annotations (awaiting you; not a methodology round):"]
+    for item in items:
+        where = item["workspace"] or "project"
+        lines.append(
+            f"  {item['address']} ({item['docKind']} {item['docRef']} "
+            f"v{item['versionSeq']}, {where}): {item['preview']}"
+        )
+        if item.get("reply"):
+            lines.append(f"    reply: {item['reply']}")
+        elif item["source"] == "workspace":
+            lines.append(
+                f"    list: expnote doc inbox --workspace {item['workspace']}{flag}"
+            )
+    return lines
 
 
 def _inbox_text(data, project=None):
@@ -4769,6 +4874,9 @@ def _inbox_text(data, project=None):
     review = data.get("review") or []
     if review:
         lines.append(f"review: {len(review)} item(s)")
+    documents = data.get("documentAnnotations") or []
+    if documents:
+        lines.extend(_document_annotation_lines(documents, project))
     return "\n".join(lines)
 
 
@@ -4802,11 +4910,10 @@ def inbox(
     def render(data):
         return _inbox_text(data, read.get("project"))
 
-    _read_cmd(
-        "inbox",
+    run_command(
+        "discuss inbox",
         as_json,
-        project,
-        action,
+        lambda: _strict_read(project, action),
         # `--full` in text mode prints the whole record, as before the slim
         # shape existed; only the default stays compact.
         None if (as_json or full) else render,

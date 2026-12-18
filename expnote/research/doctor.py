@@ -16,7 +16,7 @@ from expnote.research.index import (
     ensure_index,
     linked_workspaces,
     open_reader,
-    project_rel,
+    rel_prefix,
     trigram_supported,
     walk_project,
 )
@@ -193,6 +193,9 @@ def run_doctor(
     detached = _detached_docs_check(context)
     if detached is not None:
         checks.append(detached)
+    carried = _carried_docs_check(context)
+    if carried is not None:
+        checks.append(carried)
     if health_findings is None:
         from expnote.research.discussions import health
 
@@ -380,6 +383,8 @@ def detached_overview_docs(context) -> list[dict]:
         for doc in docs:
             if doc.get("doc_kind") not in OVERVIEW_DOC_KINDS:
                 continue
+            if doc.get("carrier") == "sqlite":
+                continue  # its text is in the store: there is no file to lose
             try:
                 path = file_path(context.resolved, doc["file_key"])
                 exists = path.is_file()
@@ -438,6 +443,58 @@ def _detached_docs_check(context) -> Check | None:
         "restore the note at its path, or re-register it from its new path; "
         "its annotations stay on the registered document until then",
         items,
+    )
+
+
+def _carried_docs_check(context) -> Check | None:
+    """`DOC_STORE_DAMAGED`: a SQLite-carried document whose current text, or any
+    recorded version's text, is missing from `doc_texts` or no longer hashes to
+    its key. None when the store has no carried document or all verify."""
+    import hashlib
+
+    from expnote.research.carriers import readonly_conn
+
+    problems: list[str] = []
+    try:
+        with readonly_conn(context.entry.id) as conn:
+            if conn is None:
+                return None
+            docs = conn.execute(
+                "SELECT doc_id, current_sha256 FROM discussion_docs "
+                "WHERE carrier='sqlite' AND topic_id IS NULL ORDER BY doc_id"
+            ).fetchall()
+            if not docs:
+                return None
+            for doc_id, current in docs:
+                shas = {current} | {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT sha256 FROM doc_versions WHERE doc_id=?", (doc_id,)
+                    )
+                }
+                for sha in sorted(shas):
+                    row = conn.execute(
+                        "SELECT body FROM doc_texts WHERE sha256=?", (sha,)
+                    ).fetchone()
+                    if row is None:
+                        problems.append(f"{doc_id}: text {sha[:12]} is missing")
+                    elif hashlib.sha256(bytes(row[0])).hexdigest() != sha:
+                        problems.append(
+                            f"{doc_id}: text {sha[:12]} does not hash to it"
+                        )
+    except ResearchError as error:
+        return Check("DOC_STORE_DAMAGED", "warn", error.message, error.remediation)
+    except Exception as error:  # noqa: BLE001 - an unreadable store is a finding
+        return Check("DOC_STORE_DAMAGED", "fail", f"cannot verify documents: {error}")
+    if not problems:
+        return None
+    return Check(
+        "DOC_STORE_DAMAGED",
+        "fail",
+        f"{len(problems)} stored document text(s) are missing or damaged",
+        "restore annotations.sqlite from a backup (`expnote project carrier "
+        "--restore`, or a `.bak` file beside the store)",
+        problems,
     )
 
 
@@ -563,7 +620,7 @@ def _external_stale_temps(context: ProjectContext) -> list[str]:
 
 def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
     profile = context.profile
-    prefix = project_rel(context)
+    prefix = rel_prefix(context)
     conn = open_reader(context.resolved.index_id)
     try:
         files = conn.execute(
@@ -576,7 +633,7 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
             "SELECT f.rel, n.entity_id FROM notes n JOIN files f ON f.id = n.file_id "
             "WHERE n.type = 'plan' AND f.is_conflict = 0 "
             "AND substr(f.rel, 1, ?) = ? ORDER BY f.nrel",
-            (len(prefix) + 1, prefix + "/"),
+            (len(prefix), prefix),
         ).fetchall()
         marker_hits: list[str] = []
         for marker in profile.forbidden_markers:
@@ -587,7 +644,7 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
                     "WHERE instr(n.fm_raw || n.body, ?) > 0 "
                     "AND COALESCE(n.type, '') != 'project-profile' "
                     "AND substr(f.rel, 1, ?) = ? ORDER BY f.nrel",
-                    (marker, len(prefix) + 1, prefix + "/"),
+                    (marker, len(prefix), prefix),
                 )
             ]
     finally:
@@ -596,7 +653,7 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
     marker_hits = [
         rel
         for rel in marker_hits
-        if not templates & set(rel[len(prefix) + 1 :].split("/")[:-1])
+        if not templates & set(rel[len(prefix) :].split("/")[:-1])
     ]
     now_ns = int(now.timestamp() * 1e9)
     checks = []
@@ -690,7 +747,7 @@ def _hygiene_checks(context: ProjectContext, now: datetime) -> list[Check]:
         r["rel"]
         for r in files
         if r["kind"] == "md"
-        and r["rel"].startswith(prefix + "/")
+        and r["rel"].startswith(prefix)
         and 0 <= now_ns - r["mtime_ns"] < window * 1e9
     ]
     checks.append(
@@ -714,7 +771,7 @@ def _generated_notes_check(profile, prefix: str, files) -> Check:
             "info",
             "the profile names no generated notes (forbidden.generated_notes)",
         )
-    wanted = {nfc(f"{prefix}/{name}") for name in profile.generated_notes}
+    wanted = {nfc(f"{prefix}{name}") for name in profile.generated_notes}
     return _list_check(
         "generated-notes",
         [r["rel"] for r in files if nfc(r["rel"]) in wanted],
@@ -734,7 +791,7 @@ def _untyped_plans_check(profile, prefix: str, plan_rows) -> Check:
         r["rel"]
         for r in plan_rows
         if not (r["entity_id"] and shape.fullmatch(r["entity_id"]))
-        and not profile.template_dirs & set(r["rel"][len(prefix) + 1 :].split("/")[:-1])
+        and not profile.template_dirs & set(r["rel"][len(prefix) :].split("/")[:-1])
     ]
     return _list_check(
         "untyped-plans",

@@ -11,6 +11,7 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 
+from expnote.path_guard import PathGuardError, open_regular_nofollow, resolve_within
 from expnote.research.decision_store import RESEARCH, read_store
 from expnote.research.decisions import (
     decision_concerns_plan,
@@ -103,7 +104,8 @@ class VaultSnapshot:
         return self._by_cstem.get(cstem)
 
     def is_archived(self, note: Note) -> bool:
-        return bool(set(Path(note.rel).parts) & self.profile.archive_dir_names)
+        # A migrated note keeps the folders it lived in (`logical_rel`).
+        return bool(set(Path(note.classify_rel).parts) & self.profile.archive_dir_names)
 
     def plan_page(self, plan_id: str) -> Note | None:
         hits = [n for n in self.registry if n.type == "plan" and n.get("id") == plan_id]
@@ -203,6 +205,8 @@ def _walk_names(vault_root: Path, profile: Profile):
         ]
         for filename in filenames:
             full = Path(dirpath) / filename
+            if full.is_symlink():  # the index skips links, so do names
+                continue
             rel = nfc(full.relative_to(vault_root).as_posix())
             name = nfc(filename)
             if name.lower().endswith(".md"):
@@ -220,7 +224,14 @@ def _read_notes(project_dir: Path, profile: Profile) -> list[Note]:
         rel = path.relative_to(project_dir)
         if any(p in profile.skip_dirs or p.startswith(".") for p in rel.parts[:-1]):
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            raw = open_regular_nofollow(path)  # a link or special file is skipped
+        except PathGuardError:
+            continue
+        if raw is None:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")  # as read_text did
         notes.append(parse_note(path, rel.as_posix(), text))
     return notes
 
@@ -251,10 +262,15 @@ def _alias_index(notes: list[Note]) -> dict[str, list[str]]:
 
 
 def _read_text(path: Path) -> str | None:
+    """The text of a regular file; None when missing or a link, like the index."""
     try:
-        return path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        raw = open_regular_nofollow(path)
+    except PathGuardError:
         return None
+    if raw is None:
+        return None
+    # `read_text` semantics: strict UTF-8 and universal newlines.
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def build_decisions_and_deviations(
@@ -300,6 +316,15 @@ def build_decisions_and_deviations(
     return decisions, problems, deviations, separated, max(last_number, *decisions, 0)
 
 
+def _read_within(base: Path, rel: str) -> str | None:
+    """Read `base / rel` without following any symlink component below `base`."""
+    try:
+        target = resolve_within(base, rel)
+    except PathGuardError:
+        return None
+    return _read_text(target)
+
+
 def scan_vault(context: ProjectContext) -> VaultSnapshot:
     resolved, profile = context.resolved, context.profile
     vault_root, project_dir = resolved.vault_root, resolved.project_dir
@@ -308,8 +333,8 @@ def scan_vault(context: ProjectContext) -> VaultSnapshot:
     md_index, attach_index, rel_noext, rel_attach = _walk_names(vault_root, profile)
 
     table_name = profile.legacy_decision_table
-    table_text = _read_text(project_dir / table_name) if table_name else None
-    deviation_text = _read_text(project_dir / profile.deviation_register)
+    table_text = _read_within(project_dir, table_name) if table_name else None
+    deviation_text = _read_within(project_dir, profile.deviation_register)
     decisions, problems, deviations, separated, last_number = (
         build_decisions_and_deviations(
             profile, context.entry.id, table_text, deviation_text
@@ -318,7 +343,9 @@ def scan_vault(context: ProjectContext) -> VaultSnapshot:
 
     images_dir = resolved.images_dir
     images = (
-        sorted(p.name for p in images_dir.iterdir() if p.is_file())
+        sorted(
+            p.name for p in images_dir.iterdir() if p.is_file() and not p.is_symlink()
+        )
         if images_dir.is_dir()
         else None
     )

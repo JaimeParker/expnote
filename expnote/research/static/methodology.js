@@ -36,7 +36,7 @@ function notify(message, options) {
 // below always goes through the catalog (meth.set.*) so live switching works.
 export const SET_TITLES = {subject: 'Subject · 研究对象', constraints: 'Constraints · 约束', 'main-line': 'Main line · 主线', evaluation: 'Evaluation · 评估'};
 const setTitleKey = key => ({subject: 'meth.set.subject', constraints: 'meth.set.constraints', 'main-line': 'meth.set.mainLine', evaluation: 'meth.set.evaluation'})[key];
-const SOURCE_KINDS = {'plan-material': 'meth.source.kind.planMaterial', document: 'meth.source.kind.document', markdown: 'meth.source.kind.markdown', zotero: 'meth.source.kind.zotero', obsidian: 'meth.source.kind.obsidian'};
+const SOURCE_KINDS = {'plan-material': 'meth.source.kind.planMaterial', document: 'meth.source.kind.document', markdown: 'meth.source.kind.markdown', zotero: 'meth.source.kind.zotero', obsidian: 'meth.source.kind.obsidian', file: 'meth.source.kind.file', uri: 'meth.source.kind.uri'};
 const sourceStateKey = state => ({changed: 'meth.source.state.changed', missing: 'meth.source.state.missing'})[state];
 const TEXT_ACTIONS = {create: '提议', amend: '提议改为', retire: '提议停用'};
 const textActionKey = action => ({create: 'meth.textAction.create', amend: 'meth.textAction.amend', retire: 'meth.textAction.retire'})[action] || 'meth.textAction.fallback';
@@ -52,10 +52,14 @@ const idLinks = (project, ids) => (ids || []).map((id, i) => [i ? '、' : null, 
 
 // The link a source opens (3.8): a markdown source opens in this page's viewer; every
 // other kind keeps the link the server gives (a page route or zotero:/obsidian:).
+const URI_SCHEMES = ['https:', 'http:', 'notion:', 'obsidian:', 'zotero:'];
+const safeUri = url => URI_SCHEMES.some(scheme => url.toLowerCase().startsWith(scheme));
 export function sourceHref(project, source) {
   const url = String(source.url || '');
   const markdown = /\/methodology\/sources\/([0-9]+)\/view$/.exec(url);
-  if (source.kind === 'markdown' && markdown) return route.methodologySource(project, markdown[1]);
+  if ((source.kind === 'markdown' || source.kind === 'file') && markdown) return route.methodologySource(project, markdown[1]);
+  // A uri source is a link to the outside: only an allowed scheme is ever an href.
+  if (source.kind === 'uri') return safeUri(url) ? url : null;
   return url || null;
 }
 
@@ -68,11 +72,14 @@ export function sourceList(project, sources) {
     const label = s.title || s.target || `#${s.ref}`;
     return h('li', {class: 'm-source', 'data-source': String(s.ref ?? ''), 'data-kind': s.kind || ''},
       chip(s.kind === 'plan-material' && s.planPart ? tx('meth.source.planPart', {part: s.planPart}) : (SOURCE_KINDS[s.kind] ? tx(SOURCE_KINDS[s.kind]) : s.kind), 'info'), ' ',
-      href ? h('a', {href}, words(label)) : h('span', null, words(label)),
+      href ? h('a', {href, rel: 'noopener noreferrer'}, words(label)) : h('span', null, words(label)),
       s.kind === 'document' && s.version ? h('span', {class: 'muted small'}, ` v${s.version}`) : null,
+      s.kind === 'uri' && s.provider ? h('span', {class: 'muted small'}, ` · ${s.provider}`) : null,
+      (s.kind === 'file' || s.kind === 'uri') && s.location ? h('span', {class: 'muted small'}, ` · ${s.location}`) : null,
       s.anchor ? h('span', {class: 'muted small'}, ` § ${s.anchor}`) : null,
       s.citation ? h('span', {class: 'muted small'}, ` · ${s.citation}`) : null,
       sourceStateKey(s.state) ? [' ', chipLab(sourceStateKey(s.state), 'warn', {'data-state': s.state})] : null,
+      s.unrooted ? [' ', chipLab('meth.source.unrooted', 'warn', {'data-unrooted': 'true'})] : null,
     );
   }));
 }
@@ -932,7 +939,7 @@ export async function sourcePage(ctx) {
     pageHead({
       crumbs: [{label: lab('meth.page.title'), href: route.methodology(project)}, d.rec ? {label: d.rec, href: route.methodologyRecord(project, d.rec)} : null, {label: lab('meth.source.crumbSource', {ref: d.ref})}].filter(Boolean),
       title: h('span', null, words(d.title || d.path || tx('meth.source.crumbSource', {ref: d.ref}))),
-      chips: [chip('markdown', 'info'), sourceStateKey(d.state) ? chipLab(sourceStateKey(d.state), 'warn', {'data-state': d.state}) : null],
+      chips: [chip(d.kind || 'markdown', 'info'), sourceStateKey(d.state) ? chipLab(sourceStateKey(d.state), 'warn', {'data-state': d.state}) : null],
       meta: [h('code', null, d.path || ''), d.anchor ? ` § ${d.anchor}` : null],
     }),
     prose(d.html || '', 'm-source-prose'),

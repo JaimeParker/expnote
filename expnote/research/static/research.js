@@ -66,6 +66,15 @@ export async function post(path, body) {
   });
 }
 
+// The same, as a PUT (document switches in Settings > Documents).
+export async function put(path, body) {
+  return request(`${API}${path}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Expnote-Token": writeToken() },
+    body: JSON.stringify(body),
+  });
+}
+
 function projectOfPath(path) {
   const match = /^\/projects\/([^/]+)(?:\/|$)/.exec(String(path || ""));
   if (!match) return null;
@@ -616,7 +625,7 @@ async function start() {
   try { initScrollRestoration(); } catch { /* headless/shim: restoration is best-effort */ }
   wireLanguageSwitch();
   const settings = wireSettings({
-    api, post, currentProject: () => state.project,
+    api, post, put, currentProject: () => state.project,
     onApply(homeLayout) {
       state.homeLayout = homeLayout;
       nav.view?.setHomeLayout?.(homeLayout);

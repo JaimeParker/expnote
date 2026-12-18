@@ -203,6 +203,49 @@ const {isTrustedLocalImage} = await import('/research/ui.js');
   await renderDocChartPayload('far-doc', linked, python, 'w1234567890');
   assert.equal(refreshOf(linked).length, 0, 'a read-only (linked) chart has no Refresh button');
 }
+// ---- links card: outgoing links and backlinks of a workspace doc (schema 8 doc_links) -------------------
+{
+  const {docLinksCard} = await import('/research/runs/doc-page.js');
+  assert.equal(docLinksCard({links: [], backlinks: []}), '', 'no links, no card');
+  assert.equal(docLinksCard({}), '');
+  const env = {
+    id: 'd1', readonly: false,
+    links: [
+      {raw: 'd2', target_raw: 'd2', target_kind: 'doc', target_id: 'd2', target_title: 'Beta <b>', section: '', label: '', line_no: 3, resolution: 'ok'},
+      {raw: 'Beta#Part|shown', target_raw: 'Beta', target_kind: 'doc', target_id: 'd2', target_title: 'Beta', section: 'Part', label: 'shown', line_no: 4, resolution: 'title'},
+      {raw: 'Dup', target_raw: 'Dup', target_kind: null, target_id: null, section: '', label: '', line_no: 5, resolution: 'ambiguous', candidates: [{id: 'd4', title: 'Dup'}, {id: 'd5', title: 'dup'}]},
+      {raw: 'Gone', target_raw: 'Gone', target_kind: null, target_id: null, section: '', label: '', line_no: 6, resolution: 'missing'},
+      {raw: 'b1', target_raw: 'b1', target_kind: 'benchmark', target_id: 'b1', target_title: 'Bench', section: '', label: '', line_no: 7, resolution: 'ok'},
+    ],
+    backlinks: [{src_doc_id: 'd9', title: 'Zed <i>', line_no: 2, raw: 'Alpha', section: 'Sec', label: ''}],
+  };
+  const html = docLinksCard(env);
+  assert.match(html, /<section class="doc-links card">/);
+  assert.match(html, /data-i18n="runs\.doc\.links\.title"/);
+  assert.match(html, /data-links="outgoing"/);
+  assert.match(html, /data-links="incoming"/);
+  // resolved links, by id and by title, are navigation buttons wired through `[data-nav]`
+  assert.equal((html.match(/data-nav="#\/doc\/d2"/g) || []).length, 2);
+  assert.match(html, /data-nav="#\/doc\/d9"/, 'a backlink opens the source doc');
+  assert.match(html, /data-nav="#\/benchmark\/b1"/);
+  // an ambiguous link is never a link itself: it lists its candidates
+  assert.match(html, /<span class="wl ambiguous"[^>]*>Dup<\/span>/);
+  assert.match(html, /data-nav="#\/doc\/d4"/);
+  assert.match(html, /data-nav="#\/doc\/d5"/);
+  assert.doesNotMatch(html, /data-nav="#\/doc\/Dup"/);
+  // a missing one is plain text
+  assert.match(html, /<span class="wl missing"[^>]*>Gone<\/span>/);
+  assert.doesNotMatch(html, /data-nav="[^"]*Gone/);
+  // everything is escaped; nothing inline
+  assert.doesNotMatch(html, /<b>|<i>/);
+  assert.match(html, /Beta &lt;b&gt;/);
+  assert.doesNotMatch(html, /style=|onclick=|onerror=/);
+  // a linked (read-only) workspace keeps its key and has no route for benchmarks
+  const linked = docLinksCard({...env, readonly: true, workspace_key: 'w123'});
+  assert.match(linked, /data-nav="#\/w\/w123\/doc\/d2"/);
+  assert.match(linked, /data-nav="#\/w\/w123\/doc\/d9"/);
+  assert.doesNotMatch(linked, /data-nav="[^"]*benchmark/);
+}
 // ---- saving: the form is locked while the PATCH is in flight, one save at a time, the 409 banner is live
 {
   let saveCalls = 0;

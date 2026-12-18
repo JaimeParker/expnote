@@ -22,6 +22,7 @@ from expnote.research.bundle import (
 )
 from expnote.research.doctor import doctor_data, run_doctor
 from expnote.research.doctor_writes import run_doctor_writes
+from expnote.research.entities import paginate
 from expnote.research.envelope import (
     CommandResult,
     run_command,
@@ -65,6 +66,19 @@ LimitOption = Annotated[int, typer.Option("--limit", min=1, help="Items per page
 CursorOption = Annotated[
     str | None, typer.Option("--cursor", help="Continue from meta.nextCursor.")
 ]
+
+index_app = typer.Typer(
+    help="Derived search indexes (rebuildable caches, never backed up): "
+    "`index semantic build|stats|clear`.",
+)
+semantic_app = typer.Typer(
+    help="Optional semantic (embedding) search: build, stats, clear. Off until "
+    "`enabled = true` in semantic.toml; see `expnote search --mode`.",
+    epilog="API keys come from the environment (EXPNOTE_EMBEDDING_API_KEY, or "
+    "the variable `api_key_env` names) and are never printed or stored. "
+    "`build --dry-run` shows what would be embedded without any request.",
+)
+index_app.add_typer(semantic_app, name="semantic")
 
 plan_app = typer.Typer(
     help="Plans: list, show, bundle, submit, checklist, condition, advance, close, "
@@ -208,6 +222,7 @@ def reindex_command(
             "linksUnresolved": stats.links_unresolved,
             "images": stats.images,
             "conflictFiles": stats.conflicts,
+            "symlinkSkipped": stats.symlink_skipped,
             "elapsedMs": stats.elapsed_ms,
             "rebuilt": stats.rebuilt,
             "filesChanged": stats.files_changed,
@@ -220,6 +235,89 @@ def reindex_command(
         return CommandResult(data, warnings=stats.warnings, meta=meta)
 
     run_command("reindex", as_json, action)
+
+
+@semantic_app.command("build")
+def semantic_build_command(
+    project: ProjectOption = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Embed every chunk again.")
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Count what would be embedded; no request."),
+    ] = False,
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="Override the configured provider."),
+    ] = None,
+    model: Annotated[
+        str | None, typer.Option("--model", help="Override the configured model.")
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Embed new and changed chunks (unchanged ones are reused, vanished pruned)."""
+
+    def action() -> CommandResult:
+        from expnote.research import semantic
+
+        semantic.check_provider(provider)
+        cfg = semantic.resolve_config(provider=provider, model=model)
+        _refuse_pending(project)
+        with open_view(project) as view:
+            data, warnings = semantic.build_semantic(
+                view, cfg, force=force, dry_run=dry_run
+            )
+            return CommandResult(data, warnings=warnings, meta=view.meta())
+
+    def render(data: dict) -> str:
+        if data.get("dryRun"):
+            return (
+                f"dry-run: {data['toEmbed']} to embed ({data['estimatedChars']} "
+                f"chars), {data['reused']} reused, {data['toPrune']} to prune "
+                f"[{data['provider']}/{data['model']}]"
+            )
+        return (
+            f"built {data['total']} chunks: {data['embedded']} embedded, "
+            f"{data['reused']} reused, {data['pruned']} pruned "
+            f"[{data['provider']}/{data['model']}, {data['dimensions']} dims]"
+        )
+
+    run_command("index semantic build", as_json, action, render)
+
+
+@semantic_app.command("stats")
+def semantic_stats_command(
+    project: ProjectOption = None, as_json: JsonOption = False
+) -> None:
+    """Configuration (never the API key) and the state of the semantic index."""
+
+    def action() -> CommandResult:
+        from expnote.research import semantic
+
+        cfg = semantic.resolve_config()
+        _refuse_pending(project)
+        with open_view(project) as view:
+            return CommandResult(semantic.semantic_stats(view, cfg), meta=view.meta())
+
+    run_command("index semantic stats", as_json, action)
+
+
+@semantic_app.command("clear")
+def semantic_clear_command(
+    project: ProjectOption = None, as_json: JsonOption = False
+) -> None:
+    """Remove the semantic index file (a cache: `build` makes it again)."""
+
+    def action() -> CommandResult:
+        from expnote.research import semantic
+
+        project_id = open_project(project).entry.id
+        return CommandResult(
+            semantic.clear_semantic(project_id), meta={"project": project_id}
+        )
+
+    run_command("index semantic clear", as_json, action)
 
 
 def search_command(
@@ -262,6 +360,46 @@ def search_command(
         bool, typer.Option("--all-vault", help="Search outside the project too.")
     ] = False,
     decision_scope: ContextScopeOption = None,
+    scope: Annotated[
+        str | None,
+        typer.Option(
+            "--scope",
+            help="Search across stores: all, research (vault and legacy "
+                "decisions), methodology (records, documents, annotations) or "
+                "runs (linked workspaces). Without it only the vault is searched.",
+        ),
+    ] = None,
+    ns: Annotated[
+        list[str] | None,
+        typer.Option("--ns", help="Only these namespaces (repeatable): plan, result, "
+            "evidence, note, ruling, decision, question, finding, risk, agreement, "
+            "term, annotation, doc, run, wsdoc, benchmark, collection, "
+            "legacy-decision, todo."),
+    ] = None,
+    kind: Annotated[
+        str | None,
+        typer.Option("--kind", help="Only hits of this kind (e.g. a ruling set, a "
+            "finding grade, a note type)."),
+    ] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", help="Only runs, docs, benchmarks and "
+            "collections of this linked workspace."),
+    ] = None,
+    no_expand: Annotated[
+        bool,
+        typer.Option("--no-expand", help="Do not expand agreed glossary terms."),
+    ] = False,
+    mode: Annotated[
+        str,
+        typer.Option(
+            "--mode",
+            help="lexical (full text only), semantic (embeddings only, needs "
+                "`index semantic build`), hybrid (both, fused; falls back to "
+                "lexical with a warning) or auto (hybrid when semantic search "
+                "is enabled and built, else lexical).",
+        ),
+    ] = "auto",
     fields: FieldsOption = None,
     limit: Annotated[
         int, typer.Option("--limit", min=1, help="Max hits per page (default: 50).")
@@ -274,7 +412,11 @@ def search_command(
 
     --type/--plan/--status narrow by type, PLAN id and that type's status
     domain (see `plan list --status`); --linked-to/--backlinks-of take a
-    note STEM; --images searches image file names.
+    note STEM; --images searches image file names. --scope/--ns/--kind/
+    --workspace search the methodology store and linked workspaces too, and
+    fuse the ranked lists (agreed glossary terms expand; --no-expand stops it).
+    --mode semantic/hybrid (and auto, once semantic search is built) search
+    all stores unless --scope says otherwise.
     """
 
     def action() -> CommandResult:
@@ -288,13 +430,36 @@ def search_command(
             all_vault,
             decision_scope,
         )
+        from expnote.research import xsearch
+
+        if mode not in xsearch.MODES:  # checked even when --mode stands alone
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                f"--mode is one of {', '.join(xsearch.MODES)}",
+                exit_code=2,
+            )
+        unified = bool(scope or ns or kind or workspace) or mode in (
+            "semantic",
+            "hybrid",
+        )
+        quiet_warnings: list[dict] = []
+        if mode == "auto" and not unified:
+            unified, quiet_warnings = _auto_semantic(project, filters)
+        if unified:
+            _refuse_pending(project)
+            return _unified_search(
+                project, query, filters, scope, ns, kind, workspace, no_expand, mode,
+                fields, limit, cursor, no_refresh,
+            )  # fmt: skip
         with open_view(project, refresh=not no_refresh) as view:
             found = search_notes(view, query, filters, limit=limit, cursor=cursor)
             next_cursor = found.pop("_nextCursor")
             total = found.pop("total")
             found["hits"] = select_fields(found["hits"], fields)
             return CommandResult(
-                found, meta=view.meta(total=total, limit=limit, nextCursor=next_cursor)
+                found,
+                warnings=quiet_warnings,
+                meta=view.meta(total=total, limit=limit, nextCursor=next_cursor),
             )
 
     run_command(
@@ -303,6 +468,284 @@ def search_command(
         action,
         lambda d: "\n".join(h["snippet"] for h in d["hits"]),
     )
+
+
+def _auto_semantic(project, filters) -> tuple[bool, list[dict]]:
+    """`--mode auto` without a scope: use the unified engine only when semantic
+    search is enabled and built (a corrupt `semantic.toml` is a warning)."""
+    if filters.images or filters.whole_vault:
+        return False, []
+    from expnote.research import semantic
+
+    try:
+        project_id = open_project(project).entry.id
+        return semantic.prepare(project_id, "auto") is not None, []
+    except ResearchError as error:
+        if error.code != "CONFIG_INVALID":
+            raise
+        return False, [{"code": error.code, "message": error.message}]
+
+
+def _unified_search(
+    project, query, filters, scope, ns, kind, workspace, no_expand, mode, fields,
+    limit, cursor, no_refresh,
+) -> CommandResult:  # fmt: skip
+    from expnote.research import xsearch
+    from expnote.research.refs import require_linked_workspace
+
+    chosen = scope or ("runs" if workspace and not ns else "all")
+    if chosen not in xsearch.SCOPES:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            f"--scope is one of {', '.join(xsearch.SCOPES)}",
+            exit_code=2,
+        )
+    unknown = [n for n in ns or [] if n not in xsearch.ALL_NS]
+    if unknown:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            f"unknown namespace(s) {unknown}; one of {', '.join(xsearch.ALL_NS)}",
+            exit_code=2,
+        )
+    options = xsearch.UnifiedOptions(
+        scope=chosen, ns=list(ns) if ns else None, kind=kind, status=filters.status,
+        workspace=workspace, expand=not no_expand, mode=mode, refresh=not no_refresh,
+    )  # fmt: skip
+    with open_view(project, refresh=not no_refresh) as view:
+        if workspace:
+            require_linked_workspace(view, workspace)
+        found = xsearch.unified_search(view, query, filters, options)
+        page, next_cursor = paginate(found["hits"], limit, cursor)
+        data = {
+            "matchMode": found["matchMode"],
+            "mode": found["mode"],
+            "scope": found["scope"],
+            "hits": select_fields(page, fields),
+        }
+        return CommandResult(
+            data,
+            warnings=found["_warnings"],
+            meta=view.meta(
+                total=len(found["hits"]), limit=limit, nextCursor=next_cursor,
+                **found["_meta"],
+            ),
+        )  # fmt: skip
+
+
+# ---- read, links, backlinks --------------------------------------------------------
+
+
+def _refuse_pending(project: str | None) -> None:
+    """Before opening a view: a pending two-store recovery would be run (files
+    restored or deleted) by opening the stores, so a read refuses first."""
+    from expnote.research.refs import refuse_pending_recovery
+    from expnote.research.registry import open_project
+
+    refuse_pending_recovery(open_project(project).entry.id)
+
+
+def read_command(
+    ids: Annotated[
+        list[str],
+        typer.Argument(help="Ids to read: plan, RUL-, DSN-, DOC-, ANN-... ids, a note "
+            "stem or a workspace run id (several ids are read as a batch)."),
+    ],
+    project: ProjectOption = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", help="Resolve run ids in this linked workspace."),
+    ] = None,
+    outline: Annotated[
+        bool, typer.Option("--outline", help="Headings with ranges, not the text.")
+    ] = False,
+    section: Annotated[
+        list[str] | None,
+        typer.Option("--section", help="Only this section (repeatable): §1.2, a "
+            "heading, or part of one."),
+    ] = None,
+    lines: Annotated[
+        str | None, typer.Option("--lines", help="Only these lines, as a:b.")
+    ] = None,
+    max_bytes: Annotated[
+        int | None,
+        typer.Option("--max-bytes", help="Cut the text at a line boundary."),
+    ] = None,
+    meta_only: Annotated[
+        bool, typer.Option("--meta-only", help="Sizes and hash only, no text.")
+    ] = False,
+    no_refresh: NoRefreshOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Read anything an id names: text, outline, sections or a line range.
+
+    Records and runs have no file; they are read as the Markdown composed from
+    their fields. A failing id stays inline in its item; the exit code is 3
+    only when every id failed.
+    """
+
+    def action() -> CommandResult:
+        from expnote.research.reader import ReadOptions, read_many
+
+        _refuse_pending(project)
+        options = ReadOptions(outline, list(section or []), lines, max_bytes, meta_only)
+        with open_view(project, refresh=not no_refresh) as view:
+            found = read_many(view, ids, options, workspace=workspace)
+            warnings = found.pop("_warnings", [])
+            result = CommandResult(found, warnings=warnings, meta=view.meta())
+        if found["failed"] == len(found["items"]):
+            first = found["items"][0]["error"]
+            result.exit_code = 3
+            result.warnings = [
+                *result.warnings,
+                {
+                    "code": first["code"],
+                    "message": f"all {found['failed']} id(s) failed",
+                },
+            ]
+        return result
+
+    def render(data: dict) -> str:
+        from expnote.research.reader import read_text
+
+        return read_text(data)
+
+    run_command("read", as_json, action, render)
+
+
+def _stale_warnings(state) -> list[dict]:
+    """Source warnings of the cross-store index, plus a stale note."""
+    warnings = list(state.warnings)
+    if state.stale:
+        warnings.append(
+            {"code": "XSEARCH_STALE", "message": "cross-store index is stale"}
+        )
+    return warnings
+
+
+def _xconn(view, no_refresh: bool):
+    from expnote.research import xsearch
+
+    state = xsearch.ensure_xsearch(view, refresh=not no_refresh)
+    if state.path is None:
+        raise ResearchError(
+            "INDEX_MISSING", "no cross-store index yet; run without --no-refresh"
+        )
+    return xsearch.open_reader(state.path), state
+
+
+def _resolve_or_fail(view, token: str):
+    from expnote.research.refs import resolve_ref
+
+    found = resolve_ref(view, token)
+    if found.resolution == "ambiguous":
+        raise ResearchError(
+            "AMBIGUOUS_REF",
+            f"{token!r} names more than one item",
+            exit_code=3,
+            details={"candidates": found.candidates},
+        )
+    if not found.found:
+        raise ResearchError(
+            "ADDRESS_NOT_FOUND", f"nothing is named {token!r}", exit_code=3
+        )
+    return found
+
+
+def links_command(
+    ident: Annotated[
+        str | None, typer.Argument(help="Id whose outgoing links to list.")
+    ] = None,
+    project: ProjectOption = None,
+    broken: Annotated[
+        bool, typer.Option("--broken", help="Only links that do not resolve.")
+    ] = False,
+    no_refresh: NoRefreshOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """List outgoing links (mentions and typed edges) of one id, or all of them.
+
+    With no id every link in the project is listed; --broken keeps the links
+    that are missing or ambiguous."""
+
+    def action() -> CommandResult:
+        from expnote.research import xsearch
+
+        _refuse_pending(project)
+        with open_view(project, refresh=not no_refresh) as view:
+            found = _resolve_or_fail(view, ident) if ident else None
+            conn, state = _xconn(view, no_refresh)
+            try:
+                rows = xsearch.links_from(
+                    conn, found.key if found else None, broken=broken
+                )
+            finally:
+                conn.close()
+            data = {
+                "ref": found.to_dict() if found else None,
+                "count": len(rows),
+                "links": rows,
+            }
+            return CommandResult(data, _stale_warnings(state), meta=view.meta())
+
+    def render(data: dict) -> str:
+        return "\n".join(
+            f"{r['srcNs']}:{r['srcRef']}"
+            + (f" [{r['srcPath']}]" if r["srcPath"] else "")
+            + f" -> {r['dstNs'] or '?'}:{r['dstRef']} "
+            f"({r['rel']}, {r['resolution']})"
+            for r in data["links"]
+        )
+
+    run_command("links", as_json, action, render)
+
+
+def backlinks_command(
+    ident: Annotated[str, typer.Argument(help="Id whose incoming links to list.")],
+    project: ProjectOption = None,
+    ns: Annotated[
+        list[str] | None,
+        typer.Option("--ns", help="Only sources in these namespaces (repeatable)."),
+    ] = None,
+    rel: Annotated[
+        str, typer.Option("--rel", help="mentions (links), typed (edges) or all.")
+    ] = "all",
+    depth: Annotated[
+        int, typer.Option("--depth", help="1 (direct) or 2 (also their sources).")
+    ] = 1,
+    no_refresh: NoRefreshOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """List what links to an id: notes, records, runs, docs and typed edges."""
+
+    def action() -> CommandResult:
+        from expnote.research import xsearch
+
+        if rel not in ("mentions", "typed", "all"):
+            raise ResearchError(
+                "USAGE_BAD_OPTION", "--rel is mentions, typed or all", exit_code=2
+            )
+        if depth not in (1, 2):
+            raise ResearchError("USAGE_BAD_OPTION", "--depth is 1 or 2", exit_code=2)
+        _refuse_pending(project)
+        with open_view(project, refresh=not no_refresh) as view:
+            found = _resolve_or_fail(view, ident)
+            conn, state = _xconn(view, no_refresh)
+            try:
+                rows = xsearch.backlinks_to(
+                    conn, found.key, rel=rel, depth=depth, ns=list(ns) if ns else None
+                )
+            finally:
+                conn.close()
+            data = {"ref": found.to_dict(), "count": len(rows), "backlinks": rows}
+            return CommandResult(data, _stale_warnings(state), meta=view.meta())
+
+    def render(data: dict) -> str:
+        return "\n".join(
+            f"{r['srcNs']}:{r['srcRef']} ({r['rel']}, depth {r['depth']})"
+            for r in data["backlinks"]
+        )
+
+    run_command("backlinks", as_json, action, render)
 
 
 # ---- plans ------------------------------------------------------------------------
@@ -399,7 +842,7 @@ def plan_show(
             "frontmatter": page.fm,
             "gates": entities.plan_gates(view, page),
         }
-        if view.context.entry.layout == "split":
+        if view.context.entry.workflow:
             current = view.cache.get("workflow", {}).get(plan_id, {})
             data["approvedRevision"] = current.get("revision")
             data["revisionOrigin"] = current.get("origin")
@@ -1046,10 +1489,13 @@ def revision_command(
 
     def action() -> CommandResult:
         from expnote.research.model import parse_note
+        from expnote.research.refs import refuse_pending_recovery
         from expnote.research.workflow import revision_text
 
         context = open_project(project)
         project_id = context.entry.id
+        # A read never runs (or looks past) an interrupted two-store commit.
+        refuse_pending_recovery(project_id)
         text = revision_text(project_id, sha)
         research_dir = context.resolved.research_dir
         path = (

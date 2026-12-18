@@ -20,6 +20,7 @@ already know what a run record, a methodology record and a document are
 | {doc}`backup-and-restore` | Which backup is complete, which is partial, and how do I restore each one? |
 | {doc}`upgrade-and-rollback` | How does the store migrate, and how do I go back to older code safely? |
 | {doc}`collection-rename` | MOC is now Collection: what was renamed, what the automatic migration does, and what to restart or update? |
+| {doc}`doc-links` | How do `[[doc]]` and `[[title]]` links and backlinks work, and what does the schema 7 to 8 migration do to my workspace? |
 | {doc}`troubleshooting` | Why did `validate`, `check`, `methodology check` or `doctor` complain, and what do I run next? |
 
 The first two are for the person using the browser; the run-template guides cover
@@ -97,5 +98,6 @@ agent-protocol
 backup-and-restore
 upgrade-and-rollback
 collection-rename
+doc-links
 troubleshooting
 ```

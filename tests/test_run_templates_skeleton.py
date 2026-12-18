@@ -142,7 +142,7 @@ def test_ddl_migrates_twice(ws):
         "id", "rig_id", "rev", "content_json", "content_hash", "note", "created_at",
     }  # fmt: skip
     version = conn.execute("SELECT value FROM meta WHERE key='schema_version'")
-    assert version.fetchone()[0] == str(SCHEMA_VERSION) == "7"
+    assert version.fetchone()[0] == str(SCHEMA_VERSION) == "8"
 
 
 def test_old_database_migrates_without_changing_output(ws):

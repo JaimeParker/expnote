@@ -142,6 +142,8 @@ class _Inventory:
         self.moves = {}
         self.conflicts = []
         for entry in sorted(entries, key=lambda item: item.rel):
+            if entry.virtual is not None:
+                continue  # held in the SQLite store: there is no file to move
             path = self.resolved.physical_path(entry.rel)
             allowed_root = (
                 self.resolved.material_dir

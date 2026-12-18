@@ -115,6 +115,13 @@
      so none of the element-level rules below may reach into it. */
   .runs-view h2:where(:not(.prose *)) { margin: 22px 0 10px; font-size: 1.05rem; }
   .runs-view .doc-related { margin-bottom: 22px; }
+  /* Links / Referenced by: one card under the related runs. */
+  .runs-view .doc-links { margin: 0 0 22px; }
+  .runs-view .doc-links h2:where(:not(.prose *)) { margin-top: 0; }
+  .runs-view .doc-links-group + .doc-links-group { margin-top: 12px; }
+  .runs-view .doc-links ul { margin: 0; padding: 0; list-style: none; }
+  .runs-view .doc-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 3px 0; overflow-wrap: anywhere; }
+  .runs-view .doc-link-candidates { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
   .runs-view h3:where(:not(.prose *)) { margin: 0 0 8px; font-size: .95rem; }
   .runs-view .muted { color: var(--muted); }
   .runs-view .subtle { color: var(--muted); }

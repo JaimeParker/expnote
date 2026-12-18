@@ -6,6 +6,7 @@ globalThis.ExpnoteI18n.register("methodology", "mixed", {
   "meth.set.evaluation": "Evaluation · 评估",
   "meth.source.state.changed": "目标已改动",
   "meth.source.state.missing": "找不到",
+  "meth.source.unrooted": "未纳管路径",
   "meth.textAction.create": "提议",
   "meth.textAction.amend": "提议改为",
   "meth.textAction.retire": "提议停用",

@@ -21,9 +21,10 @@ from typing import IO
 from fastapi import Response
 from fastapi.responses import StreamingResponse
 
+from expnote.path_guard import is_under
 from expnote.run_media.hashing import local_path
-from expnote.run_media.roots import is_under, load_roots
-from expnote.workspace import config_home
+from expnote.run_media.roots import load_roots
+from expnote.workspace import config_home, data_home
 
 CHUNK = 64 * 1024
 
@@ -127,6 +128,20 @@ def locate(
         raise NotServable
     if is_under(final, config_home().resolve()):
         raise NotServable
+    # The data home holds every workspace's database and logs. A file there is
+    # served only from the state directory of one workspace
+    # (`<data home>/workspaces/<name>`), never because a configured root, or a
+    # user root, happens to be the data home or a folder of it.
+    data = data_home().resolve()
+    if is_under(final, data):
+        workspaces = data / "workspaces"
+        own = state_dir.resolve() if state_dir is not None else None
+        if (
+            own is None
+            or own.parent != workspaces
+            or not is_under(final, own)
+        ):
+            raise NotServable
     if directory is not None and not is_under(final, directory):
         raise NotServable
     if exists and not final.is_file():

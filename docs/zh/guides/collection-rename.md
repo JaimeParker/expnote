@@ -53,8 +53,9 @@ run 登记库的第一层分组以前叫 **MOC**（“内容地图”），现�
    `expnote.sqlite` **同一目录**下的 `expnote.pre-collection-<UTC yyyymmddTHHMMSSZ>.sqlite`。
    每次迁移只做一次，从不覆盖已有文件。
 2. 表和列在一个事务里改名。这一步可以被打断后重跑：每个改名都会先对照实际结构检查。
-3. 向工作区的 `events.jsonl` 追加一条审计事件 `schema.migrate`（`from: 6`、`to: 7`、
-   `backup: <path>`）。
+3. 向工作区的 `events.jsonl` 追加一条审计事件 `schema.migrate`（`from: 6`、`to` 为当前
+   schema 版本、`backup: <path>`）。之后的 schema（8 增加了文档链接，见 {doc}`doc-links`）
+   在同一次打开里一并应用。
 
 只读命令只会为迁移短暂地以写模式打开文件。如果文件不可写，命令会停下，并给出一条
 指明解决办法的错误。

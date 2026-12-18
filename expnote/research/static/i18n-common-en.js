@@ -37,6 +37,7 @@ globalThis.ExpnoteI18n.register("common", "en", {
   "common.settings.categories": "Settings categories",
   "common.settings.closeLabel": "Close settings",
   "common.settings.tab.templates": "Templates",
+  "common.settings.tab.documents": "Documents",
   "common.settings.tab.appearance": "Appearance",
   "common.settings.tab.general": "General",
   "common.settings.tab.typography": "Typography",

@@ -141,6 +141,7 @@ class ImageCopies:
     def destination(self, source: Path, location: str) -> Path:
         resolved = self.resolved
         sha = self._hash(source)
+        location = "vault" if location == "sqlite" else location  # same folders
         root = resolved.vault_root if location == "vault" else resolved.material_dir
         if source.is_relative_to(root):
             return source

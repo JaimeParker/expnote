@@ -17,6 +17,7 @@ from expnote.research.decision_export import parse_export, restore_rows
 from expnote.research.decision_store import SCHEMA_SQL, DecisionStore, read_rows
 from expnote.research.edits import decode_note
 from expnote.research.errors import ResearchError
+from expnote.research.index import rel_prefix
 from expnote.research.migrate import (
     SCHEMA2_STEP1_TYPES,
     STEP_NAMES,
@@ -382,7 +383,7 @@ def gate_body_preservation(m: Migration) -> Gate:
     if not record:
         return Gate("7", "body preservation", "FAIL", "no backup to compare with")
     manifest = backup.read_manifest(Path(record["dir"]))
-    project_rel = m.project_dir.relative_to(m.vault_root).as_posix() + "/"
+    project_rel = rel_prefix(m.context)  # "" when the project IS the vault root
     outside = set(record.get("outsideNotes", []))
     paths = [
         e["path"]

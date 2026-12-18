@@ -26,6 +26,12 @@ charts = [
 research = [
   "pyyaml>=6",
 ]
+# Optional local embeddings for `expnote index semantic` (API providers need no
+# extra: they use the standard library). `sentence-transformers` also works if
+# it is installed.
+semantic-local = [
+  "fastembed>=0.3",
+]
 dev = [
   "pytest>=8",
   "pyyaml>=6",

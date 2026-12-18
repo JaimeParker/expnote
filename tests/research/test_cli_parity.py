@@ -600,7 +600,15 @@ def test_guide_methodology_text_and_json(capsys):
     matrix = {(r["rel"], r["src"], r["dst"]) for r in data["linkRules"]["matrix"]}
     assert ("depends-on", "decision", "ruling") in matrix
     kinds = {entry["kind"] for entry in data["sourceKinds"]["kinds"]}
-    assert kinds == {"plan-material", "document", "markdown", "zotero", "obsidian"}
+    assert kinds == {
+        "plan-material",
+        "document",
+        "markdown",
+        "zotero",
+        "obsidian",
+        "file",
+        "uri",
+    }
 
 
 def test_guide_examples_validate():

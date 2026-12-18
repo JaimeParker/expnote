@@ -655,6 +655,8 @@ def ev_tables(view: ProjectView, note: Note) -> dict:
 
 def _publication_base_sha256(view: ProjectView, note: Note) -> str | None:
     """Raw file-bytes SHA-256: the `--expected-sha256` base for publish."""
+    if note.carrier == "sqlite":
+        return view.file_sha256(note.rel)  # the stored text's hash
     try:
         raw = note.path.read_bytes()
     except OSError:
@@ -678,7 +680,7 @@ def ev_detail(view: ProjectView, ident: str) -> dict:
     required = evidence_review_required(view, note)
     if required is not None:
         item["reviewRequired"] = required
-    if view.context.resolved.research_dir:
+    if view.context.entry.workflow:
         from expnote.research.results import reviewed_source_changed
 
         state = state_of(view, note)

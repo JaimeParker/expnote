@@ -195,9 +195,161 @@ def _binding(entry, registry: Registry) -> dict:
     }
 
 
+def init_managed(
+    *,
+    project_id: str | None,
+    name: str | None,
+    workspaces: list[str],
+    apply: bool,
+    confirm_command: str | None = None,
+) -> CommandResult:
+    """A zero-vault standalone project: everything lives under its state directory.
+
+    No folder outside the expnote data home is read, created or required, and
+    no `.obsidian/` probe runs. Documents are carried by `annotations.sqlite`
+    (`carrier = "sqlite"`); `profile.md` and `images/` are the only files.
+    """
+    from expnote.research.annotation_store import AnnotationStore, store_path
+    from expnote.research.writeback import project_state_dir
+
+    if project_id is None:
+        raise ResearchError(
+            "USAGE_MISSING_OPTION",
+            "give the project a name: expnote project init NAME (or --id NAME)",
+            exit_code=2,
+            remediation="expnote project init demo --apply",
+        )
+    if not ID_RE.fullmatch(project_id):
+        raise ResearchError(
+            "USAGE_BAD_ID",
+            f"project id {project_id!r} may use letters, digits, '.', '_' and '-'",
+            exit_code=2,
+        )
+    registry = load_registry()
+    existing = registry.projects.get(project_id)
+    if existing is not None:
+        if existing.layout != "managed":
+            raise ResearchError(
+                "PROJECT_ID_TAKEN",
+                f"project id {project_id!r} is registered for another folder "
+                f"({existing.project_dir})",
+                exit_code=2,
+                remediation="choose another name, or `expnote project rebind`",
+            )
+        return CommandResult(_binding(existing, registry), meta={"project": project_id})
+    state = project_state_dir(project_id)
+    images = state / "images"
+    profile = state / "profile.md"
+    display_name = name or project_id
+    vault_id = new_vault_id(registry, project_id, str(state))
+    context = WriteContext(
+        project_id=project_id,
+        vault_key=vault_id,
+        vault_root=state,
+        actor=os.environ.get("EXPNOTE_ACTOR") or "cli",
+    )
+    edit = profile_edit(
+        state,
+        project_id=project_id,
+        name=display_name,
+        images_rel="images",
+        path=profile,
+    )
+    # An earlier attempt may have written profile.md and stopped before the
+    # registry was saved: adopt that profile (it must be valid and ours) instead
+    # of failing on the existing file.
+    profile_found = profile.is_file()
+    if profile_found:
+        found = _read_valid_profile(profile)
+        if found.profile and found.profile.project_id != project_id:
+            raise ResearchError(
+                "PROFILE_ID_MISMATCH",
+                f"{profile} belongs to project {found.profile.project_id!r}, "
+                f"not {project_id!r}",
+                exit_code=2,
+                remediation=f"move {profile} aside, or re-run with its id",
+            )
+        changes = []
+    else:
+        changes = plan_changes(context, [edit])
+    data = {
+        "project": project_id,
+        "name": display_name,
+        "alreadyRegistered": False,
+        "layout": "managed",
+        "carrier": "sqlite",
+        "absVaultRoot": str(state),
+        "absProjectDir": str(state),
+        "absImagesDir": str(images),
+        "absProfileNote": str(profile),
+        "imagesDirExists": images.is_dir(),
+        "profile": {
+            "found": profile_found,
+            "willCreate": not profile_found,
+            "projectId": project_id,
+        },
+        "registryEntry": {
+            "id": project_id,
+            "name": display_name,
+            "vault_id": vault_id,
+            "vault_root": str(state),
+            "project_dir": str(state),
+            "images_dir": str(images),
+            "profile_note": str(profile),
+            "layout": "managed",
+            "carrier": "sqlite",
+            "workspaces": workspaces,
+        },
+        "registryFile": str(registry_path()),
+        "activeProject": registry.active_project or project_id,
+        "nextCommands": [
+            f"expnote new plan --project {project_id} --id <ID> "
+            "--title <TITLE> --apply",
+            *_next_commands(project_id),
+        ],
+    }
+    meta = {"project": project_id}
+    if not apply:
+        data.update(
+            changes=[c.as_dict() for c in changes],
+            applied=False,
+            dryRun=True,
+            confirmCommand=confirm_command,
+        )
+        return CommandResult(data, [], meta, exit_code=DRY_RUN_EXIT)
+    images.mkdir(parents=True, exist_ok=True)
+    applied = apply_changes(context, changes, command="project init")
+    AnnotationStore.open(project_id).conn.close()
+    registered, resolved = register_project(
+        vault_root=state,
+        project_dir=state,
+        images_dir=images,
+        profile_note=profile,
+        project_id=project_id,
+        name=display_name,
+        workspaces=workspaces,
+        vault_id=vault_id,
+        layout="managed",
+        carrier="sqlite",
+    )
+    data.update(
+        changes=applied.applied,
+        applied=True,
+        dryRun=False,
+        imagesDirExists=True,
+        store=str(store_path(project_id)),
+        profileSha256=registered["profileSha256"],
+        activeProject=load_registry().active_project,
+    )
+    data["profile"]["willCreate"] = False
+    data["profile"]["created"] = not profile_found
+    meta["pathNote"] = resolved.path_note
+    return CommandResult(data, applied.warnings, meta)
+
+
 def project_init(
     *,
-    project_dir: Path,
+    project_dir: Path | None,
     project_id: str | None,
     name: str | None,
     vault_root: Path | None,
@@ -208,6 +360,27 @@ def project_init(
     confirm_command: str | None = None,
     layout: str = "vault",
 ) -> CommandResult:
+    if project_dir is None:
+        if vault_root is not None or images_dir is not None or profile_note is not None:
+            raise ResearchError(
+                "USAGE_MISSING_OPTION",
+                "--vault-root, --images-dir and --profile-note need --project-dir; "
+                "without a folder `project init NAME` creates a standalone project",
+                exit_code=2,
+            )
+        if layout not in ("vault", "managed"):
+            raise ResearchError(
+                "USAGE_LAYOUT",
+                "a standalone project (no --project-dir) has no split layout",
+                exit_code=2,
+            )
+        return init_managed(
+            project_id=project_id,
+            name=name,
+            workspaces=workspaces,
+            apply=apply,
+            confirm_command=confirm_command,
+        )
     project_dir = _absolute(project_dir)
     registry = load_registry()
     bound = next(

@@ -118,7 +118,12 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
 ```
 
 - 归档里有 `expnote-pack.json`（格式、模式版本、工作区名、原始路径、创建时间）
-  和 `state/` 下的整个状态目录。
+  和 `state/` 下的状态目录。数据库以一致的快照（SQLite 在线备份）放入，因此
+  `expnote web` 运行时也可以安全打包；`-wal`/`-shm` 文件、`*.pre-*.sqlite`
+  迁移前备份和 `*.bak` 文件不会进入归档。状态目录里的符号链接、特殊文件或硬链接
+  （任何有多个名字的文件，哪怕另一个名字在状态目录之外）会让打包中止，因为 `unpack`
+  会拒绝这样的归档；读不了的子目录同样会中止，所以打包结果不会悄悄残缺。目标必须是
+  文件名，不能是目录。
 - `unpack` 必须给 `--workspace` 或 `--workspace-dir`，目标非空且没有 `--replace`
   时拒绝，并会重写本地路径配置。
 - `--no-obsidian` 为纯 Web 工作区去掉 Obsidian 投影配置，不能与 `--obsidian-root`、
@@ -127,8 +132,8 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
   之前就被拒绝。
 - 文档图表资源（`doc-assets/<doc_id>/`）在工作区目录里，因此随归档一起走。
 - MOC 改名为合集之后第一次打开工作区，会在 `expnote.sqlite` 旁留下
-  `expnote.pre-collection-<stamp>.sqlite`；它属于状态目录，所以 `pack` 也会带上它
-  （{doc}`collection-rename`）。
+  `expnote.pre-collection-<stamp>.sqlite`；`pack` 不会带上它（想保留回滚点，就让它
+  留在工作区旁边，{doc}`collection-rename`）。
 
 ## 5. `adopt` 的备份
 

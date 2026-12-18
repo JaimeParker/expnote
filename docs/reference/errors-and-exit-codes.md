@@ -232,6 +232,25 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `PROJECT_ID_TAKEN` | the sample's project id is registered for a different folder | `5` |
 | `USAGE_BAD_PATH` | `--dir` points at something that is not a directory | `2` |
 
+## Backup and machine switch
+
+| Code | When | Exit |
+|---|---|---|
+| `BACKUP_NOT_CONFIGURED` | no remote saved yet (`backup remote set`) | `6` |
+| `BACKUP_CONFIG_INVALID` | a bad URL, credentials in the URL, plain `http://` without the opt-in | `2` |
+| `CONFIG_INVALID` | `backup.toml` or `backup-state.json` is corrupt or holds a secret key (never rewritten) | `6` |
+| `WEBDAV_AUTH_FAILED`, `WEBDAV_UNREACHABLE`, `WEBDAV_TLS_ERROR`, `WEBDAV_HTTP_ERROR`, `WEBDAV_NOT_FOUND` | the server refused, could not be reached, failed TLS verification or answered unexpectedly (passwords are redacted) | `6` |
+| `WEBDAV_REDIRECT_REFUSED`, `WEBDAV_XML_REFUSED`, `WEBDAV_XML_UNSAFE`, `WEBDAV_RESPONSE_TOO_LARGE` | a redirect (never followed), a response that is not valid XML, a DTD/entity/notation in a response (any encoding), an oversized response | `6` |
+| `BACKUP_REMOTE_UNSUPPORTED` | the server returns no ETag (see `backup doctor`) | `6` |
+| `SYNC_REMOTE_CHANGED` | another machine published since this one last synced, or a conditional write lost the race | `5` |
+| `SYNC_LOCAL_DIRTY` | a pull would replace local changes never pushed (`--force` overrides) | `5` |
+| `SYNC_SERVER_RUNNING` | a web server (detached, or any foreground `expnote web`) is running, a writer lock is held or a store is mid-transaction (`--force` does not override) | `5` |
+| `USER_ONLY`, `BACKUP_NOT_CONFIRMED` | `--apply` outside an interactive terminal, or the typed word did not match | `5` |
+| `BACKUP_CORRUPT`, `BACKUP_SCHEMA_TOO_NEW`, `BACKUP_SOURCE_CHANGED` | a bundle, figure or store failed verification; a store is newer than this expnote; a file changed while uploading | `5` |
+| `SYNC_REMOTE_EMPTY`, `BACKUP_REV_NOT_FOUND` | the remote holds no backup / no such revision | `3` |
+| `BACKUP_PATH_UNSAFE` | a restore or snapshot path is, or sits behind, a symbolic link or special file | `5` |
+| `BACKUP_PULL_FAILED` | the swap failed and was rolled back | `6` |
+
 ## Environment
 
 | Code | When | Exit |
@@ -240,5 +259,7 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `ENV_WRITE_LOCKED` | another expnote process holds the write lock | `6`, retryable |
 | `VAULT_UNAVAILABLE` | the profile note or the vault cannot be read | `6` |
 | `REGISTRY_INVALID` | `projects.toml` cannot be read or parsed | `6` |
+| `CONFIG_INVALID` | `semantic.toml` or an `EXPNOTE_EMBEDDING_*` value is corrupt or unsafe (never rewritten) | `6` |
+| `SEMANTIC_UNAVAILABLE` | semantic search is disabled, not built, or its provider failed; `search --mode hybrid` and `auto` only warn | `6` |
 | `SQLITE_BUSY`, `SQLITE_LOCKED`, `SQLITE_CANTOPEN`, `SQLITE_READONLY` | SQLite could not open or lock the store | `6` |
 | `PROJECT_NOT_REGISTERED`, `PROJECT_NOT_FOUND` | no such project, or not registered | `3` |

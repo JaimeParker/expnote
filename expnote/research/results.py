@@ -55,17 +55,27 @@ def publish_result(view, ident, candidate, expected, apply):
 
 def publish_document(view, ident, candidate: Path, expected, apply, *, result=False):
     from expnote.research import entities
+    from expnote.research.carriers import virtual_path
     from expnote.research.layout import record_id
-    from expnote.research.workflow import FIELDS, digest, identity, put, schema
+    from expnote.research.workflow import (
+        FIELDS,
+        digest,
+        identity,
+        note_raw,
+        put,
+        schema,
+    )
+    from expnote.research.writeback import project_state_dir
     from expnote.research.writes import StoreOp, WritePlan
 
     resolved = view.context.resolved
-    if not resolved.research_dir:
+    if not view.context.entry.workflow:
         raise ResearchError(
             "SPLIT_REQUIRED",
-            "Generated publication requires a split project.",
+            "Generated publication requires a split or standalone project.",
             exit_code=2,
         )
+    in_store = view.context.entry.carrier == "sqlite"
     text = candidate.read_text(encoding="utf-8-sig")
     proposed = parse_note(candidate, candidate.name, text)
     allowed = {"result"} if result else {"evidence", "evidence-appendix"}
@@ -84,17 +94,25 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
             raise
         note = None
 
-    source = note.path if note else directory / f"{check_name(ident)}.md"
-    if not source.resolve().is_relative_to(directory.resolve()):
-        raise ResearchError("PUBLICATION_PATH", str(source), exit_code=5)
+    if note is not None:
+        source = note.path
+    elif in_store:
+        source = virtual_path(resolved.project_dir, check_name(ident))
+    else:
+        source = directory / f"{check_name(ident)}.md"
+    carried_note = note is not None and note.carrier == "sqlite"
+    if not carried_note and not (in_store and note is None):
+        if not source.resolve().is_relative_to(directory.resolve()):
+            raise ResearchError("PUBLICATION_PATH", str(source), exit_code=5)
     if not note and (source.exists() or view.snapshot.md_index.get(ident.casefold())):
         raise ResearchError("NAME_COLLISION", str(source), exit_code=5)
-    raw = source.read_bytes() if note else None
+    raw = note_raw(view.project_id, note) if note else None
     sha = digest(raw) if raw is not None else None
     if expected is not None and expected != sha:
         raise cas_mismatch(source, expected, sha or "missing")
     original, fmt = decode_note(raw) if raw is not None else ("", NEW_FILE_FORMAT)
     current = parse_note(source, source.name, original) if note else None
+    look_from = view.source_path(note) if note else source
     proposed_plan = proposed.link_field("plan")
     if (
         not current and (not proposed_plan or view.snapshot.note(proposed_plan) is None)
@@ -125,7 +143,7 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     if current and "aliases" in current.fm:
         keys.append(("aliases", json.dumps(current.get("aliases"), ensure_ascii=False)))
     text = edit_frontmatter(text, keys, remove=FIELDS)
-    text, images = image_plan(view, source, text, kind)
+    text, images = image_plan(view, look_from, text, kind)
     generated = digest(encode_note(text, fmt))
     old = view.cache["workflow"].get(ident, {})
     publication = old.get("publication", {})
@@ -144,7 +162,7 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
         "pending": pending,
     }
     if pending:
-        path = resolved.research_dir / "proposals" / f"{generated}.md"
+        path = project_state_dir(view.project_id) / "proposals" / f"{generated}.md"
         data["proposal"] = str(path)
         data["nextAction"] = (
             f"Pending publication staged: run `expnote note show {source.stem} "
@@ -160,15 +178,21 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     else:
         data["images"] = apply_image_copies(images, apply=False)
         edits = [
-            FileEdit(
-                source,
+            view.edit(
+                note,
                 "replace",
                 "published-body",
                 transform=lambda _: text,
                 expected_sha256=sha,
             )
             if note
-            else FileEdit(source, "create", "published-body", new_text=text)
+            else FileEdit(
+                source,
+                "create",
+                "published-body",
+                new_text=text,
+                carrier="sqlite" if in_store else "file",
+            )
         ]
         update = {"sha": generated}
 
@@ -178,8 +202,10 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
             "SELECT state FROM workflow WHERE id=?", (ident,)
         ).fetchone()
         try:
-            live_sha = digest(source.read_bytes())
-        except FileNotFoundError:
+            live_sha = digest(
+                note_raw(view.project_id, note) if note else source.read_bytes()
+            )
+        except (FileNotFoundError, ResearchError):
             live_sha = None
         if (json.loads(row[0]) if row else {}) != old or live_sha != sha:
             raise ResearchError(
@@ -217,7 +243,9 @@ def snapshot_images(view, images, source, *, apply):
     from expnote.research.workflow import digest
 
     resolved = view.context.resolved
-    directory = resolved.research_dir / "revisions" / "assets"
+    from expnote.research.writeback import project_state_dir
+
+    directory = project_state_dir(view.project_id) / "revisions" / "assets"
     manifest = {}
     for path, sha in images.referenced(source).items():
         manifest[file_key(resolved, path)] = sha
@@ -235,28 +263,27 @@ def snapshot_images(view, images, source, *, apply):
 
 def reviewed_source_changed(view, note, state, *, evidence=False):
     """Compare today's editable body and images with the reviewed source."""
-    from expnote.research.model import parse_note
-    from expnote.research.workflow import digest, revision_text
+    from expnote.research.model import reparse
+    from expnote.research.workflow import digest, note_raw, revision_text
 
     resolved = view.context.resolved
     revision = state.get("reviewedEvidenceRevision" if evidence else "revision")
-    if not resolved.research_dir or not revision:
+    if not view.context.entry.workflow or not revision:
         return False
-    raw = note.path.read_bytes()
+    raw = note_raw(view.project_id, note)
+    source = view.source_path(note)
     approved = state.get("reviewedSourceSha") if evidence else revision
     if approved and not equivalent_digest(resolved, note.path, digest(raw), approved):
         if evidence:
             return True
-        current = parse_note(note.path, note.rel, raw.decode("utf-8-sig"))
-        submitted = parse_note(
-            note.path, note.rel, revision_text(view.project_id, revision)
-        )
+        current = reparse(note, raw.decode("utf-8-sig"))
+        submitted = reparse(note, revision_text(view.project_id, revision))
         if current.body.strip() != submitted.body.strip():
             return True
     archived = state.get("revisionImages", {}).get(revision)
     if archived:
         _, selected = image_plan(
-            view, note.path, raw.decode("utf-8-sig"), "ev" if evidence else "res"
+            view, source, raw.decode("utf-8-sig"), "ev" if evidence else "res"
         )
-        return set(archived.values()) != set(selected.referenced(note.path).values())
+        return set(archived.values()) != set(selected.referenced(source).values())
     return False

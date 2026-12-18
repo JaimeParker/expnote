@@ -23,6 +23,7 @@ import {
 } from "/research/detail.js";
 import { openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
 import { AnnotatableDocPage, DocumentReaderPage, topicDocHref } from "/research/doc-page.js";
+import { withEditing } from "/research/editable-doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
 import { LISTS } from "/research/lists.js";
@@ -728,11 +729,41 @@ function wrapInReviewReader(reader, shortcut) {
   return wrapped;
 }
 
-class OverviewDocPage extends AnnotatableDocPage {
+class OverviewDocPage extends withEditing(AnnotatableDocPage) {
   static docKind = "";
   kindOf() { return this.constructor.docKind; }
   identOf() { return this.ctx.arg; }
   writeBase() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
+  // ---- editing the body (the user's `edit` switch; the server re-checks every lock) ----
+  canEdit(env) { return this.capabilitiesOf(env).edit === true; }
+  editFields() { return [{ name: "body", labelKey: "core.doc.editBody", kind: "textarea", rows: 28 }]; }
+  // The form starts from the stored text, which the page payload does not carry.
+  async loadEditSource() {
+    const res = await this.ctx.api(`${this.writeBase()}/body`, {}, { cacheMode: "bypass" });
+    return res?.data ?? res;
+  }
+  savePayload(source, fields) { return { expectedSha256: source.sha256, body: fields.body }; }
+  async save(payload) { return this.makeWrite()("body", payload, "PUT"); }
+  // The response is not a page payload: leave the form, then fetch the page again.
+  finishSave() { return this._leaveEdit(this.env, { reload: true }); }
+  errorText(error) { return error?.remediation ? `${error.message} ${error.remediation}` : String(error?.message || error); }
+  // The Edit button rides in the version toolbar, next to "Record this version"; when the
+  // document cannot be edited the toolbar says why (a switch, a status, an old version).
+  toolbarExtra(env) {
+    const record = super.toolbarExtra(env);
+    const caps = this.capabilitiesOf(env);
+    let edit = null;
+    if (this.canEdit(env)) {
+      edit = h("button", { type: "button", class: "btn small doc-edit", onclick: () => this.beginEdit() }, tt("core.doc.edit"));
+      bind(edit, "text", (api) => api.t("core.doc.edit"));
+    } else if (caps.edit === false) {
+      const key = `core.doc.editOff.${caps.editLock || "switch"}`;
+      edit = h("span", { class: "doc-edit-off small muted" }, tt(key));
+      bind(edit, "text", (api) => api.t(key));
+    }
+    if (!edit) return record;
+    return h("span", { class: "doc-edit-slot" }, record, edit);
+  }
   createPath() { return "annotations"; }
   createBodyExtra() { return { kind: "comment" }; }
   // Annotations here are published at once (no draft batches), so "Ask now"

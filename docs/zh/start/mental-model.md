@@ -50,7 +50,9 @@ profile 笔记检查结构，并建立索引。它不需要 Obsidian、不需要
 - 任何编辑器都行。一个普通的 `.md` 文件夹就行。
 - 不需要 `.obsidian/` 目录：`project init` 接受任何普通本地目录，加不加
   `--vault-root` 都可以。
-- expnote 从不修改 `.obsidian/`，除了项目 profile 之外也不要求特定的目录结构。
+- expnote 从不修改 `.obsidian/` 及其设置，除了项目 profile 之外也不要求特定的目录
+  结构。它只会在可选的 vault 发现（`project init`）时检查 `.obsidian/` 是否存在，
+  以确定 vault 根目录；旧版迁移备份会包含 `.obsidian/` 的只读副本。
 
 expnote 没有通用的外部渠道导入器。你可以在 Web UI 里原生审阅，或者直接在终端里
 把反馈或决定告诉 agent，由 agent 用支持该动作的命令通过 `--quote` / `--choice`

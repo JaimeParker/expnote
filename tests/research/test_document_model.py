@@ -160,12 +160,19 @@ def test_overview_payload_unregistered_shape(tmp_path):
         assert payload["currentRecorded"] is False
         assert payload["annotations"] == []
         assert payload["carriedOpen"] == []
+        # A vault file is annotated here but not edited here (its carrier is
+        # a file): the lock names why.
         assert payload["capabilities"] == {
             "annotate": True,
+            "annotateSource": "builtin",
+            "edit": False,
+            "editLock": "carrier_not_sqlite",
+            "editSource": "lock",
             "batches": False,
             "decide": False,
             "recordVersion": True,
             "readonlyReason": None,
+            "configError": None,
         }
         assert doc.capabilities() == payload["capabilities"]
 
@@ -290,6 +297,8 @@ def test_methodology_doc_surface(tmp_path):
             assert isinstance(doc, MethodologyDoc)
             assert doc.capabilities() == {
                 "annotate": True,
+                "edit": False,
+                "editLock": "unsupported_kind",
                 "batches": True,
                 "decide": True,
                 "recordVersion": False,
@@ -313,3 +322,144 @@ def test_view_for_project_helper(tmp_path):
         assert view.project_id == "mockid"
         doc = load_document(view, "evidence", "EV--PLAN-900A 演示")
         assert doc.body()
+
+
+# ---- write_body on a Methodology document ----------------------------------------
+
+
+def _method_store():
+    import hashlib
+
+    from expnote.research.annotation_store import AnnotationStore
+
+    def sha(raw: bytes) -> str:
+        return hashlib.sha256(raw).hexdigest()
+
+    store = AnnotationStore.memory()
+    with store.transaction():
+        store.create_round("20260101_alpha", title="Alpha placeholder")
+        for number, slug in ((1, "main"), (2, "child")):
+            store.create_doc(
+                f"DOC-000{number}",
+                round_id="20260101_alpha",
+                doc_kind="report",
+                slug=slug,
+                title=slug.title(),
+                file_key=f"20260101_alpha/{slug}.md",
+                sha256=sha(slug.encode()),
+                disk_sha256="d" * 64 if number == 1 else "",
+            )
+    return store, sha
+
+
+def test_write_body_on_a_methodology_doc_keeps_its_version_invariants():
+    from expnote.research import doc_supplements as ds
+    from expnote.research.document_model import BaseDoc
+    from expnote.research.errors import ResearchError
+
+    class Doc(BaseDoc):
+        def registered_doc(self, store):
+            return dict(store.get("discussion_docs", self.ident))
+
+    store, sha = _method_store()
+    doc = Doc(None, "DOC-0001")
+    with store:
+        with store.transaction():
+            ds.bind(
+                store,
+                "DOC-0001",
+                1,
+                [{"slot": "S01", "docId": "DOC-0002", "versionSeq": 1, "owned": False}],
+            )
+        before = store.get("discussion_docs", "DOC-0001")
+        with store.transaction():
+            done = doc.write_body(
+                store, "second text\n", expected_sha256=before["current_sha256"],
+                actor="cli", source="publish", change_note="edit",
+            )  # fmt: skip
+        after = store.get("discussion_docs", "DOC-0001")
+        assert done["versionSeq"] == after["current_version_seq"] == 2
+        assert after["current_sha256"] == sha(b"second text\n") == done["sha256"]
+        # `disk_sha256` is what was last exported: a write never moves it.
+        assert after["disk_sha256"] == before["disk_sha256"] == "d" * 64
+        # The new version inherits the supplement pins of the one before.
+        assert ds.list_for(store, "DOC-0001", 2) == ds.list_for(store, "DOC-0001", 1)
+        assert [e["slot"] for e in ds.list_for(store, "DOC-0001", 2)] == ["S01"]
+        row = store.conn.execute(
+            "SELECT source, change_note FROM doc_versions "
+            "WHERE doc_id='DOC-0001' AND version_seq=2"
+        ).fetchone()
+        assert tuple(row) == ("publish", "edit")
+        assert store.conn.execute(
+            "SELECT body FROM doc_texts WHERE sha256=?", (after["current_sha256"],)
+        ).fetchone()[0] == b"second text\n"  # fmt: skip
+        # Same text again is a no-op, not a new version.
+        with store.transaction():
+            same = doc.write_body(
+                store, "second text\n", expected_sha256=after["current_sha256"],
+                actor="cli", source="publish",
+            )  # fmt: skip
+        assert same["versionSeq"] == 2
+        # A stale hash is the store-level CONFLICT (the write layer's own commands
+        # report CAS_MISMATCH for the same condition, both exit 5).
+        with pytest.raises(ResearchError) as caught, store.transaction():
+            doc.write_body(
+                store, "third\n", expected_sha256=before["current_sha256"],
+                actor="cli", source="publish",
+            )  # fmt: skip
+        assert caught.value.code == "CONFLICT" and caught.value.exit_code == 5
+
+
+def test_methodology_write_body_compares_against_the_live_row_not_its_cache():
+    """The real `MethodologyDoc` caches the row it first read. A write must be
+    judged by the live row of the caller's transaction: a stale hash is a
+    CONFLICT even when the body is the cached one (no stale "version 1" success),
+    and repeating a write with the up-to-date hash changes nothing."""
+    store, sha = _method_store()
+    original = "main"  # the text whose hash `create_doc` registered as version 1
+    head0 = sha(original.encode())
+    with store:
+        first = MethodologyDoc.resolve(None, "DOC-0001", store=store)
+        stale = MethodologyDoc.resolve(None, "DOC-0001", store=store)
+        assert first.registered_doc(store)["current_sha256"] == head0
+        assert stale.registered_doc(store)["current_version_seq"] == 1
+
+        def versions() -> int:
+            return store.conn.execute(
+                "SELECT COUNT(*) FROM doc_versions WHERE doc_id='DOC-0001'"
+            ).fetchone()[0]
+
+        def write(doc, text, expected):
+            with store.transaction():
+                return doc.write_body(
+                    store, text, expected_sha256=expected, actor="cli",
+                    source="publish",
+                )  # fmt: skip
+
+        count = versions()
+        done = write(first, "second\n", head0)
+        assert done["versionSeq"] == 2 and versions() == count + 1
+        # Repeating the write with the UP-TO-DATE hash is idempotent: still v2.
+        again = write(first, "second\n", done["sha256"])
+        assert again == done and versions() == count + 1
+        assert store.get("discussion_docs", "DOC-0001")["current_version_seq"] == 2
+        # `stale` still caches version 1. Its (unchanged) body and stale hash are
+        # exactly the cached head: a cache-based no-op would report version 1.
+        assert stale.registered_doc(store)["current_sha256"] == head0
+        with pytest.raises(ResearchError) as caught:
+            write(stale, original, head0)
+        assert caught.value.code == "CONFLICT" and caught.value.exit_code == 5
+        assert caught.value.details["currentSha256"] == done["sha256"]
+        assert versions() == count + 1
+        # The head moves on to version 3; a write against version 2 is refused and
+        # never reports version 2 (or 1) as its own result.
+        third = write(first, "third\n", done["sha256"])
+        assert third["versionSeq"] == 3
+        with pytest.raises(ResearchError) as caught:
+            write(stale, "second\n", done["sha256"])
+        assert caught.value.code == "CONFLICT"
+        assert store.get("discussion_docs", "DOC-0001")["current_version_seq"] == 3
+        assert versions() == count + 2
+        # A current hash with new text still lands as the next version.
+        fourth = write(stale, "fourth\n", third["sha256"])
+        assert fourth["versionSeq"] == 4 and versions() == count + 3

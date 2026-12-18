@@ -1513,9 +1513,9 @@ def test_an_archived_annotation_refuses_a_cli_reply(tmp_path):
     )
 
 
-def test_post_adopt_overview_writes_are_retired(tmp_path):
-    """F5: the single RETIRED_ENDPOINTS list refuses both Overview
-    write actions on an adopted project (web mutate pipeline)."""
+def test_post_adopt_overview_writes_are_not_retired(tmp_path):
+    """R7: Overview documents are not methodology rounds, so adopting a
+    project leaves both Overview write actions open."""
     adopted(tmp_path)
     client, headers = web()
     base = "/api/research/projects/mockid/documents/plan/PLAN-900A"
@@ -1523,7 +1523,7 @@ def test_post_adopt_overview_writes_are_retired(tmp_path):
         answer = client.post(path, headers=headers, json={})
         payload = answer.json()
         assert payload["ok"] is False, (path, payload)
-        assert payload["error"]["code"] == "RETIRED_ENDPOINT", path
+        assert payload["error"]["code"] != "RETIRED_ENDPOINT", path
 
 
 # ---- C9a item 7: the archive surface of every caller
@@ -2063,10 +2063,9 @@ def test_a_retired_page_endpoint_answers_with_its_sentence_over_http(tmp_path):
         "topic-handled": (f"/topics/{MAP_TOPIC}/handled", {"handled": True}),
         "attribute": (f"/annotations/{ann}/attribute", {"mine": True}),
     }
-    # Every old endpoint is retired; the Overview actions are retired too
-    # (they have no old HTTP route in `sent`, so they are not posted here).
+    # Every old endpoint is retired; the Overview actions are not (R7).
     assert set(sent) <= set(RETIRED_ENDPOINTS)
-    assert {"overview-annotate", "overview-record-version"} <= set(
+    assert not {"overview-annotate", "overview-record-version"} & set(
         RETIRED_ENDPOINTS
     )
     for action, (path, body) in sent.items():

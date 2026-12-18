@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -245,7 +246,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 25
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -1082,16 +1083,16 @@ def atomic_two_store(store, decisions):
                     conn.execute("ROLLBACK")
             backup_path.unlink(missing_ok=True)
             raise
-        _write_marker(
-            marker,
-            {
-                "tx_id": tx_id,
-                "store_path": str(store.path),
-                "backup_path": str(backup_path),
-                "decisions_path": str(decisions.path),
-            },
-        )
         try:
+            _write_marker(
+                marker,
+                {
+                    "tx_id": tx_id,
+                    "store_path": str(store.path),
+                    "backup_path": str(backup_path),
+                    "decisions_path": str(decisions.path),
+                },
+            )
             store.conn.execute("COMMIT")
             store_committed = True
         except BaseException:
@@ -1130,9 +1131,27 @@ def _backup_version(path: Path):
             ).fetchone()
         finally:
             conn.close()
-    except sqlite3.Error:
+    except (sqlite3.Error, UnicodeDecodeError):
+        return None  # damaged pages can fail as text decoding, not as SQLite
+    try:
+        return int(row[0]) if row else None
+    except (TypeError, ValueError):
         return None
-    return int(row[0]) if row else None
+
+
+def _backup_intact(path: Path) -> bool:
+    """Whether a backup file passes SQLite's own consistency check."""
+    try:
+        conn = sqlite3.connect(
+            f"{Path(path).absolute().as_uri()}?mode=ro", uri=True, timeout=5
+        )
+        try:
+            rows = conn.execute("PRAGMA quick_check").fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, UnicodeDecodeError):
+        return False
+    return len(rows) == 1 and rows[0][0] == "ok"
 
 
 def _write_backup(store, version):
@@ -1164,9 +1183,23 @@ def _write_backup(store, version):
         try:
             os.link(tmp, backup_path)
         except OSError:
-            if _backup_version(backup_path) == version:
+            if not backup_path.exists():
+                os.replace(tmp, backup_path)
+            elif _backup_version(backup_path) == version and _backup_intact(
+                backup_path
+            ):
                 return backup_path, False
-            os.replace(tmp, backup_path)
+            else:
+                # An existing file that cannot be read as this version may be the
+                # only good copy: keep it and stop before the migration changes
+                # the store.
+                raise ResearchError(
+                    "STORE_BACKUP_UNVERIFIED",
+                    f"{backup_path} exists but cannot be verified as a schema "
+                    f"v{version} backup; it was left untouched and the store was "
+                    "not migrated. Move it aside after checking it, then retry.",
+                    exit_code=6,
+                ) from None
         return backup_path, True
     finally:
         tmp.unlink(missing_ok=True)
@@ -1265,6 +1298,8 @@ def readonly_snapshot(path):
 
 
 OVERVIEW_KINDS = ("plan", "evidence", "result", "analysis")
+# A Runs workspace document: registered only in that workspace's own sidecar.
+RUNS_DOC_KIND = "runs_doc"
 
 
 class AnnotationStore:
@@ -1302,6 +1337,9 @@ class AnnotationStore:
         _migrate_v19_to_v20(store, record_event=False)
         _migrate_v20_to_v21(store, record_event=False)
         _migrate_v21_to_v22(store, record_event=False)
+        _migrate_v22_to_v23(store, record_event=False)
+        _migrate_v23_to_v24(store, record_event=False)
+        _migrate_v24_to_v25(store, record_event=False)
         return store
 
     @classmethod
@@ -1309,6 +1347,51 @@ class AnnotationStore:
         path = store_path(project_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         recover_two_store(path.parent)
+        return cls._open_file(path, seed_plan_exemptions=seed_plan_exemptions)
+
+    @classmethod
+    def open_at(cls, path):
+        """The store file at `path`, created and migrated like a project's.
+
+        Used for a workspace-local `<workspace_dir>/annotations.sqlite` (the
+        sidecar of a Runs document's annotations). It never touches a
+        project's store, and `expnote.sqlite` is not changed."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # An interrupted workspace two-store commit (the sidecar and
+        # `expnote.sqlite`, see `runs_docs.edit_doc`) is settled before a write.
+        recover_two_store(path.parent)
+        return cls._open_file(path, seed_plan_exemptions=False)
+
+    @classmethod
+    def open_at_readonly(cls, path):
+        """A read-only store at `path`, or None when no file exists there.
+
+        Never creates, migrates or recovers anything: a store older than the
+        current schema is read through an in-memory migrated copy."""
+        path = Path(path)
+        if not path.is_file():
+            return None
+        conn = sqlite3.connect(
+            f"{path.absolute().as_uri()}?mode=ro",
+            uri=True,
+            timeout=BUSY_TIMEOUT_SECONDS,
+            isolation_level=None,
+        )
+        store = cls(conn, path)
+        try:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='meta'"
+            ).fetchone():
+                conn.close()
+                return None
+            return migrated_copy(store)
+        except sqlite3.Error:
+            conn.close()
+            return None
+
+    @classmethod
+    def _open_file(cls, path, *, seed_plan_exemptions=True):
         store = cls(
             sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None),
             path,
@@ -1345,6 +1428,9 @@ class AnnotationStore:
             _migrate_v19_to_v20(store, record_event=False)
             _migrate_v20_to_v21(store, record_event=False)
             _migrate_v21_to_v22(store, record_event=False)
+            _migrate_v22_to_v23(store, record_event=False)
+            _migrate_v23_to_v24(store, record_event=False)
+            _migrate_v24_to_v25(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1860,7 +1946,7 @@ class AnnotationStore:
         transaction. Relinking happens only by a note_uid that names
         exactly one live doc of this kind, or by an exact file_key;
         an ambiguous note_uid or stem is refused, never guessed."""
-        if kind not in OVERVIEW_KINDS:
+        if kind not in OVERVIEW_KINDS and kind != RUNS_DOC_KIND:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
                 f"not an Overview doc kind: {kind!r}",
@@ -1927,6 +2013,8 @@ class AnnotationStore:
                 version=1,
                 note_uid=note_uid,
             )
+            if "carrier" in _columns(self.conn, "discussion_docs"):
+                row["carrier"] = "file"
             self.insert("discussion_docs", row)
             self.event("doc", row["doc_id"], "create", None, row)
             return self.get("discussion_docs", row["doc_id"])
@@ -1963,12 +2051,29 @@ class AnnotationStore:
         self.event("doc", existing["doc_id"], "relink", existing, new)
         return new
 
-    def ensure_version(self, doc, *, sha256, text, disk_sha256=None):
+    def ensure_version(
+        self,
+        doc,
+        *,
+        sha256,
+        text,
+        disk_sha256=None,
+        source="external_snapshot",
+        author_type="system",
+        change_note="",
+        append=False,
+    ):
         """Record `text` as a version of `doc` unless its sha is already
         recorded for the doc. One version row per distinct sha per doc:
         a known sha returns its versionSeq (created False) and never
         moves the current pointer. New versions are
-        source='external_snapshot', author_type='system', round_no NULL.
+        source='external_snapshot', author_type='system', round_no NULL
+        (a body edited in the Web UI passes source='edit', author_type='user').
+
+        With `append` (an actual edit) a sha that is recorded but is not the
+        document's head still gets a NEW version row, so A -> B -> A is three
+        versions and the current one is the last, never the first; only the
+        head's own sha is idempotent. The text itself is stored once.
         Returns {"versionSeq", "sha256", "created"}."""
         doc_id = doc["doc_id"] if isinstance(doc, dict) else doc
         current = self.get("discussion_docs", doc_id)
@@ -1981,6 +2086,8 @@ class AnnotationStore:
                 (doc_id, sha256),
             ).fetchall()
         ]
+        if append and known and current["current_sha256"] != sha256:
+            known = []
         if known:
             if disk_sha256 is not None and disk_sha256 != current.get("disk_sha256"):
                 self.conn.execute(
@@ -2033,9 +2140,9 @@ class AnnotationStore:
             new,
             sha256,
             current["current_sha256"] or None,
-            author_type="system",
-            source="external_snapshot",
-            change_note="",
+            author_type=author_type,
+            source=source,
+            change_note=change_note,
             round_no=None,
         )
         self.event("doc", doc_id, "rewrite", current, new)
@@ -2067,7 +2174,7 @@ class AnnotationStore:
 
     def create_batch(self, doc_id, *, expected_version, author_id, version_seq=None):
         doc = self._doc(doc_id, expected_version, allow_historical=True)
-        if doc.get("doc_kind") in OVERVIEW_KINDS:
+        if doc.get("doc_kind") in (*OVERVIEW_KINDS, RUNS_DOC_KIND):
             raise conflict(
                 "review batches are not available for Overview documents"
             )
@@ -5708,6 +5815,333 @@ def _migrate_v21_to_v22(store, *, record_event=True):
     return True
 
 
+V23_SOURCE_CHECK = (
+    "CHECK(source IN ('publish','import','external_edit','external_snapshot',"
+    "'initial','migration'))"
+)
+
+
+def _widen_version_source(create_sql):
+    """`doc_versions` DDL with `source` widened to accept 'migration'."""
+    widened, n = re.subn(
+        r"CHECK\s*\(\s*source\s+IN\s*\([^)]*\)\s*\)",
+        V23_SOURCE_CHECK,
+        create_sql,
+        count=1,
+        flags=re.I,
+    )
+    if n != 1:
+        raise sqlite3.IntegrityError("doc_versions source CHECK not found")
+    renamed, n = re.subn(
+        r'CREATE\s+TABLE\s+"?doc_versions"?',
+        "CREATE TABLE doc_versions_v23",
+        widened,
+        count=1,
+        flags=re.I,
+    )
+    if n != 1:
+        raise sqlite3.IntegrityError("doc_versions DDL not recognised")
+    return renamed
+
+
+def _migrate_v22_to_v23(store, *, record_event=True):
+    """The document carrier (schema v23).
+
+    `discussion_docs` gains `carrier` ('file': the text lives in a vault
+    file; 'sqlite': in `doc_texts`) and `fmt_json` (optional BOM/EOL
+    metadata). Existing Overview rows (no topic) stay `file`; Methodology
+    rows are `sqlite`. Status, plan id and note type are deliberately NOT
+    columns: the frontmatter inside `doc_texts` stays the one source.
+    `doc_versions.source` is widened to accept 'migration'; that table is
+    rebuilt, with every index and trigger on or naming it recreated
+    verbatim. `AnnotationStore.open` writes the `.v22.bak` copy first."""
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 23:
+                return False
+            cols = _columns(conn, "discussion_docs")
+            if "carrier" not in cols:
+                conn.execute(
+                    "ALTER TABLE discussion_docs ADD COLUMN carrier TEXT NOT NULL "
+                    "DEFAULT 'sqlite' CHECK(carrier IN ('sqlite','file'))"
+                )
+                conn.execute(
+                    "UPDATE discussion_docs SET carrier='file' WHERE topic_id IS NULL"
+                )
+            if "fmt_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE discussion_docs ADD COLUMN fmt_json TEXT NOT NULL "
+                    "DEFAULT '{}'"
+                )
+            create_sql = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='doc_versions'"
+            ).fetchone()[0]
+            if "'migration'" not in create_sql:
+                dropped_triggers = [
+                    (name, sql)
+                    for name, tbl_name, sql in conn.execute(
+                        "SELECT name, tbl_name, sql FROM sqlite_master "
+                        "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+                    )
+                    if tbl_name == "doc_versions"
+                    or re.search(r"\bdoc_versions\b", sql or "", re.I)
+                ]
+                for trigger_name, _statement in dropped_triggers:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(trigger_name)}")
+                indexes = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name='doc_versions' AND sql IS NOT NULL "
+                        "ORDER BY name"
+                    )
+                ]
+                conn.execute("DROP TABLE IF EXISTS doc_versions_v23")
+                conn.execute(_widen_version_source(create_sql))
+                conn.execute(
+                    "INSERT INTO doc_versions_v23 SELECT * FROM doc_versions"
+                )
+                conn.execute("DROP TABLE doc_versions")
+                conn.execute("ALTER TABLE doc_versions_v23 RENAME TO doc_versions")
+                for statement in indexes:
+                    conn.execute(statement)
+                for _name, statement in dropped_triggers:
+                    conn.execute(statement)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.IntegrityError("migration integrity check failed")
+            store.meta_set("schema_version", "23")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 22},
+                    {"schema_version": 23},
+                )
+        return True
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+V24_DOC_KIND_CHECK = (
+    "CHECK(doc_kind IN ('summary','report','note','plan','evidence','result',"
+    "'analysis','runs_doc'))"
+)
+V24_SOURCE_CHECK = (
+    "CHECK(source IN ('publish','import','external_edit','external_snapshot',"
+    "'initial','migration','edit'))"
+)
+
+
+def _rebuilt_ddl(create_sql, table, check_pattern, check_sql):
+    """`CREATE TABLE <table>_v24` DDL with one CHECK clause replaced."""
+    widened, n = re.subn(check_pattern, check_sql, create_sql, count=1, flags=re.I)
+    if n != 1:
+        raise sqlite3.IntegrityError(f"{table} CHECK not found")
+    renamed, n = re.subn(
+        rf'CREATE\s+TABLE\s+"?{table}"?',
+        f"CREATE TABLE {table}_v24",
+        widened,
+        count=1,
+        flags=re.I,
+    )
+    if n != 1:
+        raise sqlite3.IntegrityError(f"{table} DDL not recognised")
+    return renamed
+
+
+def _migrate_v23_to_v24(store, *, record_event=True):
+    """Edit and Runs-document kinds (schema v24).
+
+    `discussion_docs.doc_kind` accepts 'runs_doc' (an analysis document of a
+    run workspace, annotated in that workspace's own sidecar store) and
+    `doc_versions.source` accepts 'edit' (a body edited in place). Both tables
+    are rebuilt with every column, index, foreign key and trigger on or naming
+    them recreated verbatim. `AnnotationStore.open` writes the `.v23.bak` copy
+    first."""
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 24:
+                return False
+            tables = {
+                name: sql
+                for name, sql in conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('discussion_docs','doc_versions')"
+                )
+            }
+            rebuild = {}
+            if "'runs_doc'" not in tables["discussion_docs"]:
+                rebuild["discussion_docs"] = _rebuilt_ddl(
+                    tables["discussion_docs"],
+                    "discussion_docs",
+                    r"CHECK\s*\(\s*doc_kind\s+IN\s*\([^)]*\)\s*\)",
+                    V24_DOC_KIND_CHECK,
+                )
+            if "'edit'" not in tables["doc_versions"]:
+                rebuild["doc_versions"] = _rebuilt_ddl(
+                    tables["doc_versions"],
+                    "doc_versions",
+                    r"CHECK\s*\(\s*source\s+IN\s*\([^)]*\)\s*\)",
+                    V24_SOURCE_CHECK,
+                )
+            if rebuild:
+                names = tuple(rebuild)
+                dropped_triggers = [
+                    (name, sql)
+                    for name, tbl_name, sql in conn.execute(
+                        "SELECT name, tbl_name, sql FROM sqlite_master "
+                        "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+                    )
+                    if tbl_name in names
+                    or re.search(r"\b(?:discussion_docs|doc_versions)\b", sql, re.I)
+                ]
+                for trigger_name, _statement in dropped_triggers:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(trigger_name)}")
+                indexes = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name IN ({}) AND sql IS NOT NULL ORDER BY name".format(
+                            ",".join("?" for _ in names)
+                        ),
+                        names,
+                    )
+                ]
+                for table, ddl in rebuild.items():
+                    conn.execute(f"DROP TABLE IF EXISTS {table}_v24")
+                    conn.execute(ddl)
+                    conn.execute(f"INSERT INTO {table}_v24 SELECT * FROM {table}")
+                    conn.execute(f"DROP TABLE {table}")
+                    conn.execute(f"ALTER TABLE {table}_v24 RENAME TO {table}")
+                for statement in indexes:
+                    conn.execute(statement)
+                for _name, statement in dropped_triggers:
+                    conn.execute(statement)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.IntegrityError("migration integrity check failed")
+            store.meta_set("schema_version", "24")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 23},
+                    {"schema_version": 24},
+                )
+        return True
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+V25_SOURCE_KIND_CHECK = (
+    "CHECK(kind IN ('plan-material','document','markdown','zotero','obsidian',"
+    "'file','uri'))"
+)
+# A file ref snapshots its bytes at attach time (a uri ref is never fetched).
+V25_SOURCE_SHA_CHECK = (
+    "CHECK(kind NOT IN ('plan-material','markdown','obsidian','file') "
+    "OR content_sha256 IS NOT NULL)"
+)
+
+
+def _migrate_v24_to_v25(store, *, record_event=True):
+    """External source kinds (schema v25).
+
+    `source_refs.kind` accepts 'file' (`<root-id>:<relpath>` under a registered
+    external root; its sha256 is snapshotted at attach time) and 'uri' (an
+    allowlisted link that is never fetched, so it has no sha256). The table is
+    rebuilt with every index and trigger on or naming it recreated verbatim.
+    `AnnotationStore.open` writes the `.v24.bak` copy first."""
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 25:
+                return False
+            create_sql = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='source_refs'"
+            ).fetchone()[0]
+            if "'uri'" not in create_sql:
+                ddl = _rebuilt_ddl(
+                    create_sql,
+                    "source_refs",
+                    r"CHECK\s*\(\s*kind\s+IN\s*\([^)]*\)\s*\)",
+                    V25_SOURCE_KIND_CHECK,
+                )
+                ddl, n = re.subn(
+                    r"CHECK\s*\(\s*kind\s+NOT\s+IN\s*\([^)]*\)\s*"
+                    r"OR\s+content_sha256\s+IS\s+NOT\s+NULL\s*\)",
+                    V25_SOURCE_SHA_CHECK,
+                    ddl,
+                    count=1,
+                    flags=re.I,
+                )
+                if n != 1:
+                    raise sqlite3.IntegrityError("source_refs sha CHECK not found")
+                ddl = ddl.replace("source_refs_v24", "source_refs_v25", 1)
+                triggers = [
+                    (name, sql)
+                    for name, tbl_name, sql in conn.execute(
+                        "SELECT name, tbl_name, sql FROM sqlite_master "
+                        "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+                    )
+                    if tbl_name == "source_refs"
+                    or re.search(r"\bsource_refs\b", sql, re.I)
+                ]
+                for name, _statement in triggers:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(name)}")
+                indexes = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type='index' "
+                        "AND tbl_name='source_refs' AND sql IS NOT NULL "
+                        "ORDER BY name"
+                    )
+                ]
+                conn.execute("DROP TABLE IF EXISTS source_refs_v25")
+                conn.execute(ddl)
+                conn.execute("INSERT INTO source_refs_v25 SELECT * FROM source_refs")
+                conn.execute("DROP TABLE source_refs")
+                conn.execute("ALTER TABLE source_refs_v25 RENAME TO source_refs")
+                for statement in indexes:
+                    conn.execute(statement)
+                for _name, statement in triggers:
+                    conn.execute(statement)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.IntegrityError("migration integrity check failed")
+            store.meta_set("schema_version", "25")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {"schema_version": 24},
+                    {"schema_version": 25},
+                )
+        return True
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 def backfill_annotation_scopes(store):
     """Assign scopes/local numbers to any annotation row missing them and
     seed/raise counters to max(used)+1 per scope. Deterministic (ordered
@@ -5813,4 +6247,7 @@ MIGRATIONS = {
     19: _migrate_v19_to_v20,
     20: _migrate_v20_to_v21,
     21: _migrate_v21_to_v22,
+    22: _migrate_v22_to_v23,
+    23: _migrate_v23_to_v24,
+    24: _migrate_v24_to_v25,
 }

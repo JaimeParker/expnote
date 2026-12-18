@@ -22,7 +22,7 @@ from expnote.research.entities import (
     plan_pages,
     truncate,
 )
-from expnote.research.index import linked_workspaces
+from expnote.research.index import linked_workspaces, rel_prefix
 from expnote.research.model import Decision, Note
 from expnote.research.runs import stale_running_runs
 from expnote.research.schemas import EV_LABELLED_STATUSES, SUPPORTED_SCHEMAS
@@ -97,8 +97,9 @@ def _project_flag(view: ProjectView) -> str:
 class _Derive:
     """One pass over a view that yields the derived items kind by kind."""
 
-    def __init__(self, view: ProjectView):
+    def __init__(self, view: ProjectView, *, checks: bool = True):
         self.view = view
+        self.with_checks = checks
         self.snap = view.snapshot
         self.flag = _project_flag(view)
         self.pages = plan_pages(view)
@@ -108,11 +109,17 @@ class _Derive:
             if d.scope != ENGINEERING and d.domain != "methodology"
         ]
         self.plans_of = decision_plans(view)
-        self.unmarked = {
-            f.where
-            for f in view.checks().findings
-            if f.code == "LIFE.PLAN_REOPEN_UNMARKED"
-        }
+        # The vault-wide checks are the slow part: without them nothing counts
+        # as an unmarked reopen and no plan is reported as gate-blocked.
+        self.unmarked = (
+            {
+                f.where
+                for f in view.checks().findings
+                if f.code == "LIFE.PLAN_REOPEN_UNMARKED"
+            }
+            if checks
+            else set()
+        )
 
     def decision_id(self, decision: Decision) -> str:
         return decision_id(self.view, decision)
@@ -565,6 +572,8 @@ class _Derive:
         return items
 
     def gate_blocked(self) -> list[dict]:
+        if not self.with_checks:
+            return []
         blocked: dict[str, list[str]] = {}
         for finding in self.view.checks().findings:
             if finding.level == "FAIL" and finding.code.startswith(GATE_CODES):
@@ -634,11 +643,11 @@ class _Derive:
         return items
 
     def conflict_files(self) -> list[dict]:
-        prefix = self.view.prefix
+        prefix = rel_prefix(self.view.context)
         rows = self.view.conn.execute(
             "SELECT rel FROM files WHERE is_conflict = 1 "
             "AND substr(rel, 1, ?) = ? ORDER BY rel",
-            (len(prefix) + 1, prefix + "/"),
+            (len(prefix), prefix),
         )
         return [
             _item(
@@ -788,11 +797,28 @@ def ask_todos(view: ProjectView) -> list[dict]:
     return items
 
 
+def _fast_base(view: ProjectView) -> list[dict]:
+    """The derived base without `view.checks()`; computed per call, never cached
+    (it must not stand in for the full base)."""
+    derive = _Derive(view, checks=False)
+    return [
+        *derive.decisions_proposed(),
+        *derive.evidence(),
+        *derive.plans(),
+        *derive.open_deviations(),
+        *derive.reviews_due(),
+        *derive.conflict_files(),
+        *derive.unadopted_plan_drafts(),
+    ]
+
+
 def derived_todos(
-    view: ProjectView, include_runs: bool = False
+    view: ProjectView, include_runs: bool = False, *, fast: bool = False
 ) -> tuple[list[dict], list[dict]]:
-    """(items, warnings) for the catalogue of the design (section 9.4)."""
-    base = _derived_base(view)
+    """(items, warnings) for the catalogue of the design (section 9.4).
+
+    `fast` skips the vault-wide checks (and the items only they can show)."""
+    base = _fast_base(view) if fast else _derived_base(view)
     # Shallow copies: callers (e.g. `all_todos`) mutate items in place
     # (`item["ui"]`), and that must never leak into the shared base.
     items = [dict(i) for i in base]
@@ -935,11 +961,12 @@ def all_todos(
     include_runs: bool = True,
     include_done: bool = False,
     include_dropped: bool = False,
+    fast: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     items: list[dict] = []
     warnings: list[dict] = []
     if source in ("derived", "all"):
-        derived, warnings = derived_todos(view, include_runs=include_runs)
+        derived, warnings = derived_todos(view, include_runs=include_runs, fast=fast)
         for item in derived:
             ui = _generated_todo_ui(item)
             if ui is not None:
@@ -966,8 +993,10 @@ def filter_todos(
     ]
 
 
-def next_steps(view: ProjectView, owner: str = "agent") -> tuple[dict, list[dict]]:
-    items, warnings = all_todos(view, source="all", include_runs=True)
+def next_steps(
+    view: ProjectView, owner: str = "agent", *, fast: bool = False
+) -> tuple[dict, list[dict]]:
+    items, warnings = all_todos(view, source="all", include_runs=True, fast=fast)
     from expnote.research.annotation_store import AnnotationStore
 
     with AnnotationStore.open_for_preview(view.project_id) as store:

@@ -19,6 +19,7 @@
 | {doc}`backup-and-restore` | 哪种备份是完整的、哪种是部分的，各自怎么恢复？ |
 | {doc}`upgrade-and-rollback` | 库怎么迁移，怎么安全地回到旧代码？ |
 | {doc}`collection-rename` | MOC 改名为合集：改了什么、自动迁移做了什么、要重启或更新什么？ |
+| {doc}`doc-links` | `[[文档]]` 与 `[[标题]]` 链接和反向链接怎么用？schema 7 到 8 的迁移会对我的工作区做什么？ |
 | {doc}`troubleshooting` | `validate`、`check`、`methodology check` 或 `doctor` 为什么报警，接下来该跑什么？ |
 
 前两篇写给用浏览器的人；两篇运行模板指南讲一个 topic 记录什么、以及怎样扩展它。`agent-protocol` 写给运行 `expnote methodology` 的模型。
@@ -86,5 +87,6 @@ agent-protocol
 backup-and-restore
 upgrade-and-rollback
 collection-rename
+doc-links
 troubleshooting
 ```

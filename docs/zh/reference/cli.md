@@ -50,6 +50,9 @@
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | 带版本的试验台（setup）记录；每个版本不可变；`run add` 和 `run update` 接受 `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | 用户级目录：Web UI 只能从这些目录（及工作区目录）提供已登记的图片、视频和 PDF；审计事件写入配置目录的 `events.jsonl` |
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表 |
+| `expnote doc links DOC_ID [--workspace WS] [--json]` | 只读：一篇文档里写的 `[[...]]` 链接（带行号、目标和 `ok`、`title`、`ambiguous`、`missing` 四种解析结果；有歧义的列出候选）以及链接到它的在用文档，直接取自 `expnote.sqlite`（schema 8 的 `doc_links`，见 {doc}`../guides/doc-links`） |
+| `expnote doc inbox [--workspace WS] [--project P] [--json]` | 只读：用户在本工作区 Runs 文档上尚未处理的批注（加 `--project` 时还包括该项目计划、证据、结果和分析文档上的批注），每条带地址、文档、版本、是否在等待 agent 以及正文；方法论轮次不在这里列出 |
+| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | 以 agent 身份回复本工作区 Runs 文档上的用户批注（`author_type` 为 agent）；默认只预览（退出码 4，不写入）；`--apply` 把回复写入该工作区的 `annotations.sqlite` 并记录到 `events.jsonl`；链接的工作区、已删除文档的批注、或已关闭 Runs 文档批注开关时会被拒绝 |
 | `expnote collection add` / `list` / `show` / `update` / `delete`，`collection topic add` / `list` | 合集记录及其主题 |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark 矩阵 |
 | `expnote benchmark task add` / `list` / `delete`，`benchmark algo add` / `list` / `delete` | benchmark 的两条轴 |
@@ -80,7 +83,8 @@
 | `note show <stem> [--include-body]` | 笔记的提纲、反向链接、历史、`sourceChanged` 与 `pendingPublication` |
 | `methodology ruling list [--all]` | 生效中的 Ruling 及其待批文本 |
 | `methodology glossary list [--topic --project-wide --all --format]` | 术语 |
-| `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态 |
+| `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态（不在任何已登记外部根目录下的旧 `markdown` 来源带 `unrooted: true`） |
+| `project mount list` | `file` 来源使用的已登记外部根目录（只读） |
 | `methodology batch-actions list [--all]` | 发布对话框的选项（按类别发布使用保留的 `category:read`、`category:dispatch`、`category:revise`、`category:note`，对话框从不列出它们） |
 | `methodology reply <address> --body-file F [--status answered\|settled]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；`--status settled` 同时把它结掉，`read` 批次的所有批注结掉后该批关闭 |
 | `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开；文档的条目视图增加 `records`（在章节处引用它的 Decision/Question），主题/文档/批注增加 `raised`，批注增加 `replies` |
@@ -184,6 +188,9 @@ expnote methodology risk set RSK-0001 --status open --note "…" --apply --agent
 
 expnote methodology source add FND-0001 --kind document --target DOC-0001 --version 2 --apply --agent <model>
 expnote methodology source refresh 1 --apply --agent <model>
+expnote methodology source add FND-0001 --file lab:notes/result.txt --title "…" --note "…" --apply --agent <model>
+expnote methodology source add FND-0001 --uri https://example.org/page --title "…" --apply --agent <model>
+expnote methodology source check 1 --apply --agent <model>
 expnote methodology source remove 1 --reason "…" --apply --agent <model>
 
 expnote methodology link add FND-0001 supports DSN-0001 --note "…" --apply --agent <model>
@@ -430,10 +437,166 @@ expnote theme reset [--json]
 | `expnote doctor [--fix-list --probe-sync --cleanup --apply --no-refresh]` | 环境与卫生检查；`--apply` 删除过期的 `.expnote.*.tmp` 文件 |
 | `expnote next [--owner agent\|user]` | 有序的下一步，并给出要执行的确切命令 |
 | `expnote guide [agent\|research\|methodology]` | 内置指南文本；运行登记的配方是 `agent`；`methodology` 是方法论/讨论代理指南（采用边界、`respond`/`load` 模式、用户措辞契约、链接与来源规则） |
-| `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --fields --limit --cursor]` | 对笔记索引做 trigram 全文搜索 |
+| `expnote search QUERY [--type --plan --status --linked-to --backlinks-of --images --all-vault --decision-scope --scope --ns --kind --workspace --no-expand --mode auto\|lexical\|semantic\|hybrid --fields --limit --cursor]` | 对笔记索引做 trigram 全文搜索；`--scope`/`--ns`/`--kind`/`--workspace` 同时搜索其他存储，`--mode` 加入可选的语义搜索（见下） |
 | `expnote reindex [--full]` | 更新笔记索引，绝不改动 vault |
+| `expnote index semantic build [--project --force --dry-run --provider --model --json]` | 把新增和变化的片段嵌入可选的语义索引 |
+| `expnote index semantic stats [--project --json]` | 语义配置（绝不含密钥）与索引状态 |
+| `expnote index semantic clear [--project --json]` | 删除语义索引（它只是缓存） |
+
+### 语义搜索（可选）
+
+语义搜索在 trigram 搜索之外，按含义查找笔记、记录、文档、运行等。它**默认关闭**，
+需你主动开启；不增加核心依赖，开启前不会向任何地方发送内容：未开启时 `build`
+会拒绝执行（`build --dry-run` 仍可预览将嵌入什么，且不发任何请求）。
+
+配置是配置目录里的 `semantic.toml`，环境变量会覆盖它（先 `EXPNOTE_EMBEDDING_*`，
+再通用的 `EMBEDDING_*`；命令行选项优先于两者）：
+
+```toml
+enabled = true                  # 默认 false；EXPNOTE_EMBEDDING_ENABLED
+provider = "openai_compat"      # openai_compat | qwen | openai | ollama |
+                                # local | fastembed | sentence-transformers
+model = "text-embedding-3-small"        # EXPNOTE_EMBEDDING_MODEL
+base_url = "https://api.openai.com/v1"  # EXPNOTE_EMBEDDING_BASE_URL
+api_key_env = "OPENAI_API_KEY"  # 保存密钥的环境变量的“名字”
+batch_size = 25
+timeout_seconds = 30
+max_chars = 8000                # 超出部分不参与嵌入
+dimensions = 1024               # 可选
+```
+
+- `EXPNOTE_EMBEDDING_PROVIDER`（回退 `EMBEDDING_PROVIDER`）、`..._MODEL`、
+  `..._BASE_URL`、`..._API_KEY`（各自回退到 `EMBEDDING_*`）会覆盖文件。密钥只从环境变量
+  读取（`EXPNOTE_EMBEDDING_API_KEY`，否则 `api_key_env` 指的变量，再否则 `qwen`
+  用 `DASHSCOPE_API_KEY`、`openai` 用 `OPENAI_API_KEY`）。`semantic.toml` 没有密钥字段，
+  密钥绝不会被打印、记日志、保存，也不会出现在错误或警告里。
+- `openai_compat`（默认）、`openai`、`qwen`（DashScope 兼容模式）和 `ollama`
+  （`http://127.0.0.1:11434/v1`，无需密钥）用标准库调用 `POST {base_url}/embeddings`。
+  `base_url` 必须是带主机名、不含凭据的 `http://` 或 `https://`；不跟随重定向；响应上限
+  20 MiB；密钥绝不会经明文 `http://` 发往非本机主机。
+- `local`、`fastembed`、`sentence-transformers` 只在被选用时才导入对应的包；没有时命令以
+  `SEMANTIC_UNAVAILABLE` 失败（`pip install 'expnote[semantic-local]'`）。
+- 损坏的 `semantic.toml` 是 `CONFIG_INVALID`（退出码 `6`），且绝不会被改写。
+
+`index semantic build` 读取 vault 笔记和跨存储搜索索引，对每个片段计算哈希，只为新增或
+变化的片段调用嵌入器；其余复用，消失的删除。提供方、模型或维度变了，或加了 `--force`，
+就全部重新嵌入。失败的构建什么也不写。`--dry-run` 输出 `{toEmbed, reused, toPrune,
+estimatedChars, provider, model}`；实际运行输出 `{built, provider, model, dimensions,
+embedded, reused, pruned, total, path}`。向量（单位长度 float32）存放在数据目录里
+`xsearch.sqlite` 旁边的 `semantic.sqlite`：可重建的缓存，在项目状态之外，也不进备份。
+`index semantic stats` 报告 `enabled`、`provider`、`model`、`baseUrl`、`hasApiKey`、
+各命名空间的片段数、`dimensions`、`builtAt`、`compatible` 和 `stale`。
+
+`search --mode` 决定参与的检索腿：
+
+| 模式 | 行为 |
+|---|---|
+| `lexical` | 只做 trigram 搜索；绝不读取 `semantic.toml`，也不调用嵌入器 |
+| `semantic` | 只用语义腿；未开启、未构建或提供方失败都是 `SEMANTIC_UNAVAILABLE`（退出码 `6`，附补救办法） |
+| `hybrid` | 词法腿与语义腿用倒数排名融合（`k = 60`）合并；语义搜索不可用时发出 `SEMANTIC_UNAVAILABLE` 警告并返回词法结果（退出码 `0`） |
+| `auto`（默认） | 语义搜索已开启、且已按当前提供方与模型构建时用 `hybrid`，否则静默用 `lexical`；查询时提供方失败只是警告，`semantic.toml` 损坏是 `CONFIG_INVALID` 警告 |
+
+`semantic`、`hybrid`（以及用到语义搜索的 `auto`）默认搜索所有存储，可用 `--scope` 缩小。
+`--scope`、`--ns`、`--kind`、`--status`、`--workspace`、`--decision-scope` 与 vault 过滤选项
+对语义命中和词法命中完全一样地生效，所有命中的字段也相同（`score`，以及列出 `vault`、
+`xsearch`、`semantic` 的 `legs`）。`--images` 与 `--all-vault` 仍只做词法搜索。结果的
+`data.mode` 是实际运行的模式（`lexical`、`semantic` 或 `hybrid`）。
 
 `check` 只读地读取库的快照，从不迁移它。
+
+### Landmarks 导出（单向）
+
+| 命令 | 用途 |
+|---|---|
+| `expnote export landmarks --dest DIR [--project --pin ID --unpin ID --include-evidence --include-superseded --exported-at ISO --force --apply --json]` | 把项目的 landmarks 写成纯 Markdown（默认预览，退出码 `4`） |
+
+`export landmarks` 只渲染、从不回读：SQLite 仍是事实来源。默认导出状态为
+`approved`、`running`、`read-out`、`confirmed` 或 `closed` 的 PLAN、已确认的
+RES、已落定的 `Methodology/METHODOLOGY.md`（生效的 Ruling、已决定的 Decision、
+已回答的 Question、已同意的工作约定与术语、已记录的 Finding 和已批准的
+Blueprint；不含草稿、提议、未回答的 Question 与 Risk）、已固定的 Analysis 文档与
+Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
+`--include-superseded` 加入草稿、被取代与已归档的 PLAN 以及全部 RES。
+
+```text
+<dest>/INDEX.md
+<dest>/Plans/<ID>.md   Results/<ID>.md   Evidence/<ID>.md
+<dest>/Methodology/METHODOLOGY.md
+<dest>/Analysis/<ID>.md
+<dest>/_assets/<sha12>-<name>
+<dest>/.expnote-export/MANIFEST.json
+```
+
+- `--pin ID` / `--unpin ID`（可重复）把固定的 Analysis 文档与 Runs DOC id（id 重复时写
+  `<workspace>:<id>`）存入项目库；只有 `--apply` 才会改动，预览显示生效的集合。
+- 每个笔记带 `aliases`、`expnote_ns`、`expnote_ref`、`exported_at` 前置信息、相对
+  Markdown 链接和所嵌入的图（只复制一份，按内容寻址放在 `_assets/`），且不含任何
+  `localhost` URL。状态相同且 `--exported-at` 相同时，写出的字节完全相同。
+- `MANIFEST.json` 记录 `projectId`、`exportedAt`，以及每个文件的 `rel`、`sha256`、
+  `sourceNs`、`sourceRef` 与 `title`，可直接用于 Notion 导入；`--json` 结果带有同样的
+  清单和每个文件的动作（`create`、`update`、`unchanged`、`diverged`）。
+- 目标处的文件若在上次导出后被编辑过，会跳过并给出 `EXPORT_DIVERGED` 警告（列出路径），
+  除非加 `--force`；expnote 没写过的文件绝不触碰或删除。
+- `--dest` 可以是 Obsidian vault 里的专用子文件夹。若它是、包含或位于项目文件夹或图片
+  文件夹内，或是 expnote 的 config / data 主目录、用户主目录、符号链接或文件，则拒绝
+  （`EXPORT_DEST_REFUSED`，退出码 `2`）；其下任何符号链接也被拒绝
+  （`EXPORT_PATH_UNSAFE`，退出码 `5`）。
+- `--apply` 允许代理使用：它持有锁（`.expnote-export/.export.lock`），逐个原子写文件，
+  并在 `events.jsonl` 记录 `export.landmarks` 事件。读取从不迁移或恢复库
+  （有待恢复的提交时返回 `STORE_RECOVERY_PENDING`）。
+
+### WebDAV 备份与机器切换
+
+| 命令 | 用途 |
+|---|---|
+| `expnote backup remote set URL [--username U --prefix P --allow-insecure-http --timeout N --json]` | 把远端写入 `backup.toml`（权限 `0600`，绝不存密码） |
+| `expnote backup remote show\|test [--json]` | 显示远端及密码来源；测试登录、读与写 |
+| `expnote backup doctor\|status\|list [--json]` | 探测服务器；比较本机与远端；列出快照 |
+| `expnote backup push [--no-assets --force --apply --json]` | 把本机状态发布为下一个修订（默认预览，退出码 `4`） |
+| `expnote backup pull [--rev N --force --apply --json]` | 在本机还原某个修订（默认预览，退出码 `4`） |
+| `expnote backup prune --keep N [--apply --json]` | 删除更旧的快照和无引用的图（默认预览，退出码 `4`） |
+
+同一时间只有一台机器在工作：做完 **push**，下一台机器 **pull**。远端
+`manifest.json` 带一个用 `If-Match` 写入的修订号；本机最后同步的修订与远端不一致时
+会被拒绝（`SYNC_REMOTE_CHANGED`，退出码 `5`）。只用 `https://` 地址：`http://` 除非
+用 `--allow-insecure-http` 明确同意，否则一律拒绝（凭据将以明文传输，仅用于回环测试
+服务器或可信局域网）。从不跟随重定向。
+
+密码从不写入文件、输出、日志、审计或备份包。它依次取自 `EXPNOTE_WEBDAV_PASSWORD`、
+`~/.netrc`、可选的 `keyring` 包（服务 `expnote-webdav`，用户 `USER@host`）；
+`backup remote show` 只说明来源（`env`、`netrc`、`keyring`、`none`）。`backup.toml`
+只含 URL、用户名、前缀、`device_id` 和超时；文件损坏是 `CONFIG_INVALID`，绝不当作空配置。
+
+`push`、`pull`、`prune` 的 `--apply` 是用户的动作：只在交互终端里、并把对应词
+（`push`、`pull`、`prune`）输回去才会执行，否则 `USER_ONLY`（退出码 `5`）。agent
+只运行预演和只读命令。
+
+快照是严格白名单：每个项目的 `annotations.sqlite`、`decisions.sqlite`、
+`todos.sqlite`（均为写锁下取得的一致 `Connection.backup()` 副本，已做完整性检查，
+回滚日志模式）、`events.jsonl`、`profile.md`、`revisions/*.md` 和 `image-index.json`；
+每个关联工作区的 `expnote.sqlite`、旁路 `annotations.sqlite`、`config.toml` 与
+`doc-assets/**`；以及可移植的 `projects-manifest.json`（不含主机路径）、
+`document-capabilities.toml` 和全局 `events.jsonl`。图（`images/`）按 SHA-256 只存一份
+`blobs/<xx>/<sha>`，所有修订共用；`--no-assets` 则不含图。绝不包含：派生索引、`*.bak`、
+`*.pre-*.sqlite`、journal、`migration/`、`ops/`、`backups/`、`spill/`、`-wal`/`-shm`、
+锁、`web-servers.json`、缓存、`backup-state.json`、`backup.toml`、
+`external-roots.json`、`run-media.json` 与 `projects.toml`。
+
+`pull` 在改动任何东西之前会拒绝：有 Web 服务器（后台，或任何前台 `expnote web`，
+它持有 `<data home>/.expnote-web.lock` 的共享锁）、写入者持锁或持有写事务
+（`SYNC_SERVER_RUNNING`，`--force` 不能越过）、持有全部锁后再次检查时本机仍有从未
+push 的改动（`SYNC_LOCAL_DIRTY`，可用 `--force`）、恢复目标本身是或位于符号链接之后
+（`BACKUP_PATH_UNSAFE`）、
+包或图的 SHA-256、任一 SQLite 完整性或外键检查失败，或有成员是链接、绝对路径、`..`
+路径、不在白名单内（`BACKUP_CORRUPT`），或有库比当前 expnote 更新
+（`BACKUP_SCHEMA_TOO_NEW`）。被替换的文件（连同 `-wal`/`-shm`）以及包里已不存在的文件（已删除的图、库、
+`doc-assets`、修订）先移入数据目录的 `backups/pre-pull-<UTC>-<id>/`；其中的
+`swap-journal.json` 在改动任何东西之前写入，因此失败或中断的替换都会回滚（下一次
+`pull --apply` 会恢复崩溃的那次）。未绑定到本机的 vault 项目会继续出现在之后的每次 `push`。过期的派生索引会被清除并重建。零 vault
+（`managed`）项目会自动登记到 `projects.toml`；挂载在 vault 的项目会还原到数据目录，
+并列在 `rebindRequired` 中，附上 `expnote project register ...`（若已登记则是
+`expnote project rebind ID --vault-root PATH`）命令，其图暂存在 `images-restored/`。
+数据目录里的 `backup-state.json` 记录最后同步的修订与指纹，从不进入备份。
 
 (zh-cli-layer-6)=
 
@@ -441,6 +604,9 @@ expnote theme reset [--json]
 
 ```bash
 expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-root PATH] [--name NAME] --apply
+expnote project init NAME [--id ID] --apply
+expnote project carrier [--project ID] --to sqlite [--kind plan,ev,res,analysis] [--retire-files] [--expected-plan-hash HASH] [--apply]
+expnote project carrier [--project ID] --restore [--backup PATH] --apply
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -455,6 +621,82 @@ expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
 一次性的 vault 迁移：`backup`、`profile`、`plan`、`apply --step 1..10`、`verify`、
 `cleanup`。`workspace pack` / `unpack` 把运行登记的工作区目录搬到另一台设备，并改写
 本机路径配置。
+
+文档开关。哪些文档可以在 Web UI 里批注、哪些可以编辑，由用户设置：对 `plan`、
+`evidence`、`result`、`analysis` 和 `runs_doc` 各有 `annotate` 与 `edit` 两个开关
+（方法论文档不可开关）。内置默认允许全部批注，允许编辑 `plan`、`result`、`analysis`
+和 `runs_doc`；各层按由近到远覆盖：项目（`annotations.sqlite` 的 meta），再是用户的全局
+文件（配置目录下的 `document-capabilities.toml`）。已锁定的文档无论开关如何都保持锁定：
+已过 `draft` 的计划或结果、`frozen` 文档、历史版本、保存在文件中的文档、关联（只读）工作区。
+
+```bash
+expnote project doc-caps show [--project ID] [--json]
+expnote project doc-caps set --kind KIND [--annotate on|off|inherit] [--edit on|off|inherit] [--scope project|global] [--project ID] [--apply]
+```
+
+`show` 列出每类文档的取值、来自哪一层以及锁定情况。`set` 在 `--apply` 之前是试运行
+（退出码 4），应用是用户本人的操作：需要交互式终端并回敲文档类型；脚本或 agent 调用
+会得到 `USER_ONLY`（退出码 5）。每次修改都写入 `events.jsonl`。Web UI 的“设置 > 文档”
+有同样的开关，通过 `PUT /api/research/document-capabilities` 和
+`PUT /api/research/projects/{project}/document-capabilities` 写入。
+
+项目采用方法论新模式之后，计划、证据、结果和分析文档上的批注依然可用：它们不会进入
+任何轮次、批、ruling、decision、settle 或导出，只出现在 `inbox`（`documentAnnotations`）
+和 `doc inbox` 中。Runs 文档上的批注保存在该工作区自己的 `annotations.sqlite`，不会改动
+`expnote.sqlite`。
+
+外部来源根目录与 `file` / `uri` 来源。`file` 来源引用某个*外部根目录*下的文件：该目录由
+用户登记在配置目录的 `external-roots.json` 中（与 `run-media.json` 是两个文件）。`uri`
+来源引用一个链接，从不联网获取。
+
+```bash
+expnote project mount list [--json]
+expnote project mount add ROOT_ID PATH [--label TEXT] [--apply] [--json]
+expnote project mount remove ROOT_ID [--apply] [--json]
+```
+
+`list` 只读，agent 可用。`add` 和 `remove` 是用户本人的操作：在 `--apply` 之前是试运行
+（退出码 4），应用需要交互式终端并回敲根目录 id；脚本或 agent 调用会得到 `USER_ONLY`
+（退出码 5）。每次修改都写入 `events.jsonl`。根目录 id 形如
+`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`。目录必须存在、路径至少两级、不能是符号链接，也不能是
+主目录（或其上级），不能位于 expnote 配置或数据目录之内或包含它们。`external-roots.json`
+不存在时视为空；损坏时报 `CONFIG_INVALID`（退出码 6），且绝不会被改写。
+
+登记来源用 `--file <root-id>:<relpath>`（相对路径必须留在根目录内：不允许 `..`、绝对路径、
+NUL 字节，路径上也不能有符号链接；登记时记录文件的 sha256），或用 `--uri URI`（只允许
+`https`、`http`、`notion`、`obsidian`、`zotero` 协议；必须给 `--title`；从不联网获取，
+因此状态始终是 `unchecked`），可附 `--title`、`--note`、`--location`，uri 还可附
+`--provider`。`finding add` 也有 `--file` 选项。`source check REF`（以及 `check`）把文件
+与现场字节比较：`ok`、`changed`，或 `missing`（文件或其根目录已不在，或路径现在经过了符号
+链接）。Web UI 在来源查看器中打开 `file` 来源（最大 2 MiB 的 UTF-8 文本；超过返回
+`SOURCE_FILE_TOO_LARGE`，HTTP 413；二进制为 `SOURCE_NOT_TEXT`），`uri` 来源只对允许的
+协议生成链接，并带 `rel="noopener noreferrer"`。已有的 `markdown` 与 `obsidian` 来源照常
+可用。
+
+`project init NAME`（不带 `--project-dir`）创建一个不依赖 vault 的独立项目：它的
+计划、证据、结果和分析文档都存放在 `annotations.sqlite`（SQLite 载体）里，不会是 vault
+中的文件。expnote 状态目录下只有内部状态文件：`profile.md`、工作流的修订快照
+（`revisions/`）和暂存的发布提案（`proposals/`）。`project carrier --to sqlite` 把一个
+vault 项目的总览文档搬进这个库：试运行（退出码 4）打印计划和它的 `planHash`；
+`--apply` 是用户自己的操作（交互终端并输入项目 id），保留文档 id、版本和批注，把库、
+注册表和源文件备份到项目的 `backups/` 下，并让原文件留在原处，直到执行
+`--retire-files --apply`。`--restore --apply` 用备份撤销这次迁移：改动前会先校验备份的
+清单、各库校验和与注册表副本；原文件以复制方式放回（归档在还原完成后才删除），所以被
+中断的还原或退役可以再次运行。若库已不再承载备份里的文档（例如之后还原了更早的备份），
+`--retire-files` 会拒绝。经 `project migrate-layout` 转换的项目可以迁移（完成的布局备份
+不会阻止它）；布局或存储迁移被中断的项目则要先还原才能迁移。应用时计划会在写锁下
+重新计算，所以 `--expected-plan-hash` 必须仍然匹配：试运行之后只要有笔记被编辑、
+已登记文档出了新版本、存在未完成的日志、冲突副本或 `check` 出现 FAIL，应用就会被拒绝。
+支持 vault 和 split 布局；split 项目的工作流状态（`decisions.sqlite`）、已存的修订
+和各个根目录在迁移、退役与还原中都保持不变。`--restore` 把库和注册表恢复到备份时的
+状态（当时不存在的库会再次被删除），之后保存在其中的工作会被丢弃。`--retire-files`
+要求项目已迁移，可以续做被中断的退役，对已还原的备份会被拒绝。
+
+混合载体策略：`--kind` 只迁移列出的类型。只要还有符合条件的类型留在 Markdown 里，
+项目的载体就保持 `file`；已经搬走的文档立即从 SQLite 提供（也写入 SQLite），其余仍是
+文件。之后对剩下的类型再执行一次 `project carrier --to sqlite` 即可完成迁移，并把载体
+切换为 `sqlite`。独立项目的 `storage` 对证据和结果报告 `sqlite`，计划、证据、结果和
+执行方案的工作流命令与 split 项目一致。
 
 方法论库的存储与备份：
 

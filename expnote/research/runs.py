@@ -11,7 +11,12 @@ from pathlib import Path
 
 import typer
 
-from expnote.db import connect_readonly
+from expnote.db import (
+    _STRICT_READ,
+    DatabaseSchemaError,
+    connect_readonly,
+    connect_readonly_strict,
+)
 from expnote.research.summary import first_sentence, truncate
 from expnote.workspace import resolve_workspace
 
@@ -67,6 +72,17 @@ def workspace_stamp(names: Iterable[str]) -> tuple:
     return tuple(out)
 
 
+@contextlib.contextmanager
+def never_migrate() -> Iterator[None]:
+    """Inside, workspaces open `mode=ro` and a legacy schema is refused (a
+    warning for the caller) instead of being upgraded on disk."""
+    token = _STRICT_READ.set(True)
+    try:
+        yield
+    finally:
+        _STRICT_READ.reset(token)
+
+
 def open_workspace(name: str) -> tuple[sqlite3.Connection, Path]:
     """Read-only connection to a workspace DB; raises sqlite3.Error / OSError."""
     try:
@@ -76,8 +92,16 @@ def open_workspace(name: str) -> tuple[sqlite3.Connection, Path]:
     db_path = context.workspace_dir / "expnote.sqlite"
     if not db_path.is_file():
         raise OSError(f"no database at {db_path}")
-    conn = connect_readonly(context.root, context.workspace_dir)
-    conn.execute("SELECT 1 FROM runs LIMIT 1")  # fail early on a wrong file
+    opener = connect_readonly_strict if _STRICT_READ.get() else connect_readonly
+    try:
+        conn = opener(context.root, context.workspace_dir)
+    except DatabaseSchemaError as error:
+        raise OSError(str(error)) from None
+    try:
+        conn.execute("SELECT 1 FROM runs LIMIT 1")  # fail early on a wrong file
+    except sqlite3.Error:
+        conn.close()
+        raise
     return conn, db_path
 
 
@@ -115,7 +139,8 @@ def ids_in_workspaces(
     """{id: 'run' | 'doc'} for candidates the workspaces know, plus problems."""
     found: dict[str, str] = {}
     ordered = sorted(candidates)
-    with workspace_connections(names) as (connections, problems):
+    # The index refresh behind every research read: it never upgrades a workspace.
+    with never_migrate(), workspace_connections(names) as (connections, problems):
         for conn in connections.values():
             for chunk in _chunks(ordered):
                 marks = _placeholders(chunk)

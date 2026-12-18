@@ -37,6 +37,7 @@ globalThis.ExpnoteI18n.register("common", "zh", {
   "common.settings.categories": "设置类别",
   "common.settings.closeLabel": "关闭设置",
   "common.settings.tab.templates": "模板",
+  "common.settings.tab.documents": "文档",
   "common.settings.tab.appearance": "外观",
   "common.settings.tab.general": "通用",
   "common.settings.tab.typography": "字体",

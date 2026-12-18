@@ -8,6 +8,7 @@ from typing import Annotated
 
 import typer
 
+from expnote.research.backup_cli import backup_app  # noqa: F401
 from expnote.research.cliutil import confirm_command, render_init
 from expnote.research.envelope import CommandResult, run_command, select_fields
 from expnote.research.errors import ResearchError
@@ -28,11 +29,31 @@ from expnote.research.registry import (
 )
 
 project_app = typer.Typer(
-    help="Research projects: init, register, list, show, use, rebind, "
-    "migrate-layout, restore-layout, storage, restore-storage, results-in-vault.",
+    help="Research projects: init, register, list, show, use, brief, rebind, "
+    "migrate-layout, restore-layout, storage, restore-storage, results-in-vault, "
+    "carrier, doc-caps, mount.",
     epilog="First step for a local research project: `expnote project init "
     "--project-dir PATH --images-dir PATH` (dry-run; add --apply), then "
     "`expnote check`.",
+)
+
+doc_caps_app = typer.Typer(
+    help="Which documents the Web UI can annotate and edit: show, set. The "
+    "switches are the user's: `set --apply` runs only in an interactive "
+    "terminal with a typed confirmation.",
+)
+project_app.add_typer(doc_caps_app, name="doc-caps")
+
+mount_app = typer.Typer(
+    help="External source roots: list, add, remove. A root is a directory whose "
+    "files `file` source references may cite; `add` and `remove` are the "
+    "user's: `--apply` runs only in an interactive terminal with a typed "
+    "confirmation.",
+)
+project_app.add_typer(mount_app, name="mount")
+
+export_app = typer.Typer(
+    help="One-way exports of project landmarks to plain Markdown: landmarks.",
 )
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Print the JSON envelope.")]
@@ -64,16 +85,25 @@ def _resolved_paths(resolved: ResolvedProject) -> dict:
 
 @project_app.command("init")
 def project_init_command(
+    name_arg: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="[NAME]",
+            help="Standalone project name (also its id unless --id is given). "
+                "With no --project-dir the project lives entirely under "
+                "expnote's own state directory: no vault, no folder to create.",
+        ),
+    ] = None,
     project_dir: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--project-dir",
             help="The project's local Markdown folder: the root itself, or a "
                 "directory under an explicitly selected --vault-root. Both "
                 "'vault' and 'split' layouts accept any plain local folder "
-                "(no .obsidian/ needed).",
+                "(no .obsidian/ needed). Omit it for a standalone project.",
         ),
-    ],
+    ] = None,
     project_id: Annotated[
         str | None,
         typer.Option("--id", help="Default: the profile's id, else the folder slug."),
@@ -128,11 +158,18 @@ def project_init_command(
     """
 
     def action() -> CommandResult:
+        if project_dir is not None and name_arg is not None:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "a NAME names a standalone project; with --project-dir use "
+                "--id and --name",
+                exit_code=2,
+            )
         return project_init(
             project_dir=project_dir,
             layout=layout,
-            project_id=project_id,
-            name=name,
+            project_id=project_id or (name_arg if project_dir is None else None),
+            name=name or (name_arg if project_dir is None else None),
             vault_root=vault_root,
             images_dir=images_dir,
             profile_note=profile_note,
@@ -142,6 +179,81 @@ def project_init_command(
         )
 
     run_command("project init", as_json, action, render_init)
+
+
+@project_app.command("carrier")
+def project_carrier_command(
+    project: ProjectOption = None,
+    to: Annotated[
+        str | None,
+        typer.Option("--to", help="Target carrier: sqlite (the only one)."),
+    ] = None,
+    kind: Annotated[
+        str | None,
+        typer.Option(
+            "--kind",
+            help="Document kinds to move, comma separated: plan, ev, res, "
+                "analysis (default: all).",
+        ),
+    ] = None,
+    retire_files: Annotated[
+        bool,
+        typer.Option(
+            "--retire-files",
+            help="Move the migrated source .md files into the backup (the "
+                "user's act, with --apply).",
+        ),
+    ] = False,
+    expected_plan_hash: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-plan-hash",
+            help="data.planHash from the dry run; refused (exit 5) on mismatch.",
+        ),
+    ] = None,
+    restore: Annotated[
+        bool,
+        typer.Option(
+            "--restore",
+            help="Put the store, registry entry and retired files back from "
+                "the carrier-migrate backup (the user's act, with --apply).",
+        ),
+    ] = False,
+    backup: Annotated[
+        str | None,
+        typer.Option("--backup", help="Backup directory (default: the latest)."),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Do it (default: dry run, exit 4). Only in an interactive "
+                "terminal, with the project id typed to confirm.",
+        ),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Move a vault project's plan/evidence/result/analysis notes into SQLite.
+
+    Dry run first: it prints the plan and a planHash. Originals stay on disk
+    until --retire-files --apply; --restore --apply undoes it from the backup.
+    """
+    from expnote.research.carrier_migrate import run_carrier
+
+    def action() -> CommandResult:
+        return run_carrier(
+            project=project,
+            to=to,
+            kinds=kind,
+            retire_files=retire_files,
+            expected_plan_hash=expected_plan_hash,
+            restore=restore,
+            backup=backup,
+            apply=apply,
+            confirm_command=confirm_command(),
+        )
+
+    run_command("project carrier", as_json, action)
 
 
 @project_app.command("migrate-layout")
@@ -474,6 +586,42 @@ def project_use(
     run_command("project use", as_json, action)
 
 
+@project_app.command("brief")
+def project_brief(
+    project: ProjectOption = None,
+    short: Annotated[
+        bool, typer.Option("--short", help="Counts and the next steps only.")
+    ] = False,
+    fast: Annotated[
+        bool,
+        typer.Option("--fast", help="Skip the vault-wide checks and the doctor."),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """One read-only look at the project: plans, decisions, TODOs, methodology,
+    linked workspaces (runs by status, recent and stale runs, docs, benchmarks,
+    collections) and the first three next steps. Never writes."""
+
+    def action() -> CommandResult:
+        from expnote.research.brief import build_brief, short_brief
+        from expnote.research.commands import _refuse_pending
+        from expnote.research.view import open_view
+
+        _refuse_pending(project)  # before any store is opened for reading
+        with open_view(project) as view:
+            data, warnings = build_brief(view, fast=fast)
+            return CommandResult(
+                short_brief(data) if short else data, warnings, meta=view.meta()
+            )
+
+    def render(data: dict) -> str:
+        from expnote.research.brief import brief_text
+
+        return brief_text(data)
+
+    run_command("project brief", as_json, action, render)
+
+
 @project_app.command("rebind")
 def project_rebind(
     project_id: Annotated[
@@ -654,3 +802,423 @@ def check_command(
         return "\n".join(lines)
 
     run_command("check", as_json, action, render)
+
+
+# ---- project doc-caps show / set -------------------------------------------
+
+
+def _caps_project_id(project: str | None, *, required: bool) -> str | None:
+    """The project the switches are read for; None (global only) when none is
+    registered and the command does not need one."""
+    from expnote.research.registry import open_project
+
+    try:
+        return open_project(project).entry.id
+    except ResearchError:
+        if required or project:
+            raise
+        return None
+
+
+def _render_caps(data: dict) -> str:
+    lines = []
+    for row in data["kinds"]:
+        parts = []
+        for name in ("annotate", "edit"):
+            cell = row[name]
+            parts.append(
+                f"{name}={'on' if cell['value'] else 'off'} ({cell['source']})"
+            )
+        lines.append(f"{row['kind']:<12} " + "  ".join(parts))
+    if data.get("dryRun"):
+        lines.append("dry-run: nothing was written. To apply, run:")
+        lines.append(f"  {data['confirmCommand']}")
+    return "\n".join(lines)
+
+
+@doc_caps_app.command("show")
+def doc_caps_show(project: ProjectOption = None, as_json: JsonOption = False) -> None:
+    """Show each document kind's annotate/edit switch and where it comes from."""
+    from expnote.research import doc_capabilities
+
+    def action() -> CommandResult:
+        pid = _caps_project_id(project, required=False)
+        return CommandResult(doc_capabilities.show(pid), meta=_project_meta(pid, None))
+
+    run_command("project doc-caps show", as_json, action, _render_caps)
+
+
+@doc_caps_app.command("set")
+def doc_caps_set(
+    kind: Annotated[
+        str,
+        typer.Option(
+            "--kind", help="plan, evidence, result, analysis or runs_doc."
+        ),
+    ],
+    edit: Annotated[
+        str | None, typer.Option("--edit", help="on, off or inherit.")
+    ] = None,
+    annotate: Annotated[
+        str | None, typer.Option("--annotate", help="on, off or inherit.")
+    ] = None,
+    scope: Annotated[
+        str,
+        typer.Option(
+            "--scope", help="project (this project only) or global (every project)."
+        ),
+    ] = "project",
+    project: ProjectOption = None,
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Do it (default: dry run, exit 4). Only in an interactive "
+                "terminal, with the kind typed to confirm. Agents never use it.",
+        ),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Switch annotating or editing of one document kind (the user's act)."""
+    from expnote.research import discuss_cli, doc_capabilities
+
+    def action() -> CommandResult:
+        if scope not in ("project", "global"):
+            raise ResearchError(
+                "USAGE_BAD_VALUE", "--scope is project or global", exit_code=2
+            )
+        edit_value = doc_capabilities.parse_switch(edit)
+        annotate_value = doc_capabilities.parse_switch(annotate)
+        if edit_value is None and annotate_value is None:
+            raise ResearchError(
+                "USAGE_MISSING_OPTION",
+                "give --edit and/or --annotate (on, off or inherit)",
+                exit_code=2,
+            )
+        if kind not in doc_capabilities.KINDS or kind in doc_capabilities.FIXED_KINDS:
+            raise ResearchError(
+                "USAGE_BAD_VALUE",
+                "--kind is one of "
+                + ", ".join(
+                    k
+                    for k in doc_capabilities.KINDS
+                    if k not in doc_capabilities.FIXED_KINDS
+                ),
+                exit_code=2,
+            )
+        pid = _caps_project_id(project, required=scope == "project")
+        shown = doc_capabilities.show(pid)
+        layer = shown["project" if scope == "project" else "global"]
+        after = doc_capabilities.apply_change(
+            layer, kind, edit=edit_value, annotate=annotate_value
+        )
+        if not apply:
+            return CommandResult(
+                {
+                    **shown,
+                    "scope": scope,
+                    "kind": kind,
+                    "before": layer,
+                    "after": after,
+                    "dryRun": True,
+                    "confirmCommand": confirm_command(),
+                },
+                exit_code=4,
+                meta=_project_meta(pid, None),
+            )
+        if not discuss_cli._interactive():
+            raise ResearchError(
+                "USER_ONLY",
+                "the document switches are the user's decision: --apply runs "
+                "only in an interactive terminal with a typed confirmation",
+                exit_code=5,
+                remediation="the user runs this command in their own terminal, "
+                "or uses Settings > Documents in the Web UI; an agent only "
+                "tells the user which switch to change",
+            )
+        typed = typer.prompt(
+            f"Type the kind ({kind}) to change its switches",
+            default="",
+            show_default=False,
+            err=True,
+        )
+        if typed.strip() != kind:
+            raise ResearchError(
+                "DOC_CAPS_NOT_CONFIRMED",
+                "the typed text does not match the kind; nothing was changed",
+                exit_code=5,
+                remediation="run it again and type the kind exactly",
+            )
+        data = doc_capabilities.set_switches(
+            scope,
+            kind,
+            edit=edit_value,
+            annotate=annotate_value,
+            project_id=pid,
+            actor="cli-user",
+        )
+        return CommandResult(
+            {**data, "scope": scope, "kind": kind, "applied": True},
+            meta=_project_meta(pid, None),
+        )
+
+    run_command("project doc-caps set", as_json, action, _render_caps)
+
+
+# ---- export landmarks -----------------------------------------------------------
+
+
+@export_app.command("landmarks")
+def export_landmarks(
+    project: ProjectOption = None,
+    dest: Annotated[
+        Path | None,
+        typer.Option(
+            "--dest",
+            help="A dedicated folder for the export (a subfolder of an Obsidian "
+            "vault is fine). Refused: the project folder, the figures folder, "
+            "expnote's config and data homes, the home folder, a symbolic link.",
+        ),
+    ] = None,
+    pin: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--pin",
+            help="Pin an Analysis document or a Runs DOC id (repeatable; "
+            "`<workspace>:<id>` when the id repeats). Stored with --apply.",
+        ),
+    ] = None,
+    unpin: Annotated[
+        list[str] | None,
+        typer.Option("--unpin", help="Unpin it again (repeatable; with --apply)."),
+    ] = None,
+    include_evidence: Annotated[
+        bool, typer.Option("--include-evidence", help="Also export EV notes.")
+    ] = False,
+    include_superseded: Annotated[
+        bool,
+        typer.Option(
+            "--include-superseded",
+            help="Also export draft, superseded and archived PLANs and every RES.",
+        ),
+    ] = False,
+    exported_at: Annotated[
+        str | None,
+        typer.Option(
+            "--exported-at",
+            help="The timestamp the files record (default: now); the same state "
+            "and timestamp write the same bytes.",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force", help="Overwrite files edited since the last export."
+        ),
+    ] = False,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Write the files (default: a preview, exit 4)."),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Export the landmarks to Markdown: approved PLANs, confirmed RES, the
+    settled METHODOLOGY.md, pinned Analysis and Runs DOC documents and an
+    INDEX.md, with relative links and the figures they embed. One-way: nothing
+    is read back; a file edited at the destination is skipped (EXPORT_DIVERGED)
+    unless --force. `.expnote-export/MANIFEST.json` lists every file."""
+
+    def action() -> CommandResult:
+        from expnote.research import landmarks
+
+        return landmarks.run(
+            project,
+            dest=dest,
+            pin=pin,
+            unpin=unpin,
+            include_evidence=include_evidence,
+            include_superseded=include_superseded,
+            exported_at=exported_at,
+            force=force,
+            apply=apply,
+        )
+
+    def render(data: dict) -> str:
+        from expnote.research import landmarks
+
+        return landmarks.render_text(data)
+
+    run_command("export landmarks", as_json, action, render)
+
+
+# ---- project mount list / add / remove -------------------------------------
+
+
+def _render_mounts(data: dict) -> str:
+    lines = [
+        f"{r['id']:<20} {r['path']}" + (f"  ({r['label']})" if r["label"] else "")
+        for r in data["roots"]
+    ]
+    if not data["roots"]:
+        lines.append("no external roots are registered")
+    if data.get("dryRun"):
+        lines.append("dry-run: nothing was written. To apply, run:")
+        lines.append(f"  {data['confirmCommand']}")
+    return "\n".join(lines)
+
+
+def _mount_gate(root_id: str, what: str) -> None:
+    """The user's act: an interactive terminal and the root id typed back."""
+    from expnote.research import discuss_cli
+
+    if not discuss_cli._interactive():
+        raise ResearchError(
+            "USER_ONLY",
+            "external roots are the user's decision: --apply runs only in an "
+            "interactive terminal with a typed confirmation",
+            exit_code=5,
+            remediation="the user runs this command in their own terminal; an "
+            "agent only tells the user which root it needs",
+        )
+    typed = typer.prompt(
+        f"Type the root id ({root_id}) to {what}",
+        default="",
+        show_default=False,
+        err=True,
+    )
+    if typed.strip() != root_id:
+        raise ResearchError(
+            "MOUNT_NOT_CONFIRMED",
+            "the typed text does not match the root id; nothing was changed",
+            exit_code=5,
+            remediation="run it again and type the root id exactly",
+        )
+
+
+def _mount_audit(op: str, entry, warnings: list) -> None:
+    from expnote.research import external_roots
+
+    try:
+        external_roots.audit(
+            op,
+            {
+                "actor": "cli-user",
+                "command": f"project mount {op.rsplit('.', 1)[-1]}",
+                "root": entry.id,
+                "path": str(entry.path),
+                "label": entry.label,
+            },
+        )
+    except OSError as error:
+        warnings.append(
+            {
+                "code": "AUDIT_WRITE_FAILED",
+                "message": f"the change was saved, but its audit line was not "
+                f"written: {error}",
+            }
+        )
+
+
+@mount_app.command("list")
+def mount_list(as_json: JsonOption = False) -> None:
+    """List the registered external roots (read only)."""
+    from expnote.research import external_roots
+
+    def action() -> CommandResult:
+        return CommandResult(
+            {"roots": [r.view() for r in external_roots.load_roots()]}
+        )
+
+    run_command("project mount list", as_json, action, _render_mounts)
+
+
+@mount_app.command("add")
+def mount_add(
+    root_id: Annotated[
+        str,
+        typer.Argument(metavar="ROOT_ID", help="A short id: letters, digits, . _ -"),
+    ],
+    path: Annotated[
+        str, typer.Argument(metavar="PATH", help="An absolute directory (no link).")
+    ],
+    label: Annotated[str, typer.Option("--label", help="A note for people.")] = "",
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Do it (default: dry run, exit 4). Only in an interactive "
+            "terminal, with the root id typed to confirm. Agents never use it.",
+        ),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Register an external root for `file` source references (the user's act)."""
+    from expnote.research import external_roots
+
+    def action() -> CommandResult:
+        entry = external_roots.plan_add(root_id, path, label)
+        current = [r.view() for r in external_roots.load_roots()]
+        if not apply:
+            return CommandResult(
+                {
+                    "roots": current,
+                    "root": entry.view(),
+                    "dryRun": True,
+                    "confirmCommand": confirm_command(),
+                },
+                exit_code=4,
+            )
+        _mount_gate(entry.id, "register this root")
+        saved = external_roots.add_root(root_id, path, label)
+        warnings: list = []
+        _mount_audit("external-root.add", saved, warnings)
+        data = {
+            "roots": [r.view() for r in external_roots.load_roots()],
+            "root": saved.view(),
+            "applied": True,
+        }
+        return CommandResult(data, warnings=warnings)
+
+    run_command("project mount add", as_json, action, _render_mounts)
+
+
+@mount_app.command("remove")
+def mount_remove(
+    root_id: Annotated[str, typer.Argument(metavar="ROOT_ID", help="A registered id.")],
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Do it (default: dry run, exit 4). Only in an interactive "
+            "terminal, with the root id typed to confirm. Agents never use it.",
+        ),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Forget an external root; its `file` references then read as missing."""
+    from expnote.research import external_roots
+
+    def action() -> CommandResult:
+        entry = external_roots.find_root(root_id)
+        if not apply:
+            return CommandResult(
+                {
+                    "roots": [r.view() for r in external_roots.load_roots()],
+                    "root": entry.view(),
+                    "dryRun": True,
+                    "confirmCommand": confirm_command(),
+                },
+                exit_code=4,
+            )
+        _mount_gate(entry.id, "remove this root")
+        removed = external_roots.remove_root(root_id)
+        warnings: list = []
+        _mount_audit("external-root.remove", removed, warnings)
+        data = {
+            "roots": [r.view() for r in external_roots.load_roots()],
+            "root": removed.view(),
+            "applied": True,
+        }
+        return CommandResult(data, warnings=warnings)
+
+    run_command("project mount remove", as_json, action, _render_mounts)

@@ -876,7 +876,7 @@ def test_existing_schema_migrates_on_mutating_cli_use(tmp_path):
         "topic_schemas",
         "topic_history",
     }
-    assert version == "7"
+    assert version == "8"
 
 
 def test_external_state_dir_supports_cli_workflow(tmp_path):

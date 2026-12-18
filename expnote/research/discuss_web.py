@@ -5,11 +5,12 @@ import json
 import re
 import sqlite3
 from functools import cache
+from html import escape
 
 from fastapi import APIRouter, Query, Request
 
 from expnote.db import now_iso
-from expnote.research import annotation_activity, discussions
+from expnote.research import annotation_activity, discussions, doc_capabilities
 from expnote.research.annotation_store import (
     MIGRATIONS,
     SCHEMA_VERSION,
@@ -153,9 +154,8 @@ def annotation_payloads(store, rows):
 
 
 # The Overview document write actions (`overview-annotate`,
-# `overview-record-version`, documents router) are refused on adopted
-# projects by methodology_adopt.RETIRED_ENDPOINTS alone -- the single
-# source the mutate pipeline consults (F5).
+# `overview-record-version`, `overview-edit`) are open on adopted projects: an
+# Overview annotation never joins a methodology round (R7).
 
 
 def _overview_doc_kinds():
@@ -178,27 +178,49 @@ def _is_overview_annotation(store, ann):
     return False
 
 
+# The annotation writes the `annotate` switch of an Overview document gates
+# (reading progress, `read`, stays open: it creates nothing).
+_OVERVIEW_THREAD_WRITES = frozenset(
+    {"reply", "status", "edit", "recall", "send-now", "delete"}
+)
+
+
+def _annotate_disabled(kind):
+    return ResearchError(
+        "ANNOTATE_DISABLED",
+        f"annotating {kind} documents is switched off",
+        exit_code=7,
+        remediation="the user turns it on in Settings > Documents or with "
+        "`expnote project doc-caps set`",
+    )
+
+
+def _require_overview_annotate(store, ann):
+    """Refuse a write on an Overview annotation while the document kind's
+    `annotate` switch is off (ANNOTATE_DISABLED)."""
+    if not ann.get("doc_id") or not _is_overview_annotation(store, ann):
+        return
+    try:
+        kind = store.get("discussion_docs", ann["doc_id"]).get("doc_kind")
+    except ResearchError:
+        return
+    if kind not in _overview_doc_kinds():
+        return
+    if not doc_capabilities.resolve(kind, store=store)["annotate"]:
+        raise _annotate_disabled(kind)
+
+
 def _refuse_overview_batch(doc):
     discussions.refuse_overview_doc(None, doc, action="review batches")
 
 
 def _check_anchor(value):
-    """The anchor a page sends, checked before anything is stored: an object
-    whose `sectionPath`, when it says anything, is a list of heading strings.
-    `null` reads as absent (an anchor with no section), never as an empty
-    value the renderers would trip over."""
-    from expnote.research.web_routes import _bad_value
+    """The anchor a methodology page sends, checked before anything is stored
+    (shared with the document model: here a `null` sectionPath reads as
+    absent, a non-list is refused)."""
+    from expnote.research.document_model import check_anchor
 
-    if not isinstance(value, dict):
-        raise _bad_value("anchor must be an object")
-    path = value.get("sectionPath")
-    if path is None:
-        return {k: v for k, v in value.items() if k != "sectionPath"}
-    if not isinstance(path, list) or not all(isinstance(s, str) for s in path):
-        raise _bad_value(
-            "anchor.sectionPath is a list of headings (outermost first), or null"
-        )
-    return value
+    return check_anchor(value, null_section_ok=True)
 
 
 def pending_relays(store):
@@ -2596,6 +2618,93 @@ def markdown_source(store, ref_id):
     return row, path, raw
 
 
+def file_source(store, ref_id):
+    """(row, relpath, bytes) of the live `file` source `ref_id`, read through
+    its registered external root: no path outside the root and no symbolic
+    link on the way, at most `MARKDOWN_SOURCE_LIMIT` bytes, UTF-8 text without
+    NUL bytes. Any other id, kind or file is refused."""
+    import os
+
+    from expnote.path_guard import (
+        NotRegularFileError,
+        UnreadableFileError,
+    )
+    from expnote.research import external_roots
+
+    if not re.fullmatch(r"[0-9]{1,18}", ref_id):
+        raise _source_not_served(ref_id, "not a reference number")
+    row = store.conn.execute(
+        "SELECT * FROM source_refs WHERE ref_id=?", (int(ref_id),)
+    ).fetchone()
+    if row is None:
+        raise _source_not_served(ref_id, "no such reference")
+    row = dict(row)
+    if row["kind"] != "file" or row["removed_at"]:
+        raise _source_not_served(
+            ref_id, "removed" if row["removed_at"] else f"a {row['kind']} source"
+        )
+
+    def unavailable(code, why, status=3):
+        return _page_error(
+            code,
+            f"the file of source {ref_id} cannot be shown: {why}",
+            "the user checks the registered root (`expnote project mount list`); "
+            "the agent cites the file again or removes the source",
+            status,
+        )
+
+    try:
+        _, fd, rel = external_roots.open_file_ref_fd(row["target"])
+    except ResearchError as error:
+        reason = {
+            "EXTERNAL_ROOT_UNKNOWN": "its external root is not registered",
+            "EXTERNAL_ROOT_REFUSED": "its external root is no longer valid",
+            "FILE_REF_OUTSIDE_ROOT": "the target leaves its root or crosses a link",
+            "FILE_REF_INVALID": "the target is not a valid file reference",
+            "CONFIG_INVALID": "the external roots configuration is unreadable",
+        }.get(error.code, "the target is unavailable")
+        raise unavailable("SOURCE_MISSING", reason) from None
+    except NotRegularFileError:
+        raise unavailable("SOURCE_NOT_SERVED", "it is not a regular file") from None
+    except UnreadableFileError:
+        raise unavailable("SOURCE_NOT_SERVED", "it cannot be read") from None
+    if fd is None:
+        raise unavailable("SOURCE_MISSING", "it is missing")
+    with os.fdopen(fd, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size > MARKDOWN_SOURCE_LIMIT:
+            raise _page_error(
+                "SOURCE_FILE_TOO_LARGE",
+                f"the file of source {ref_id} is {size} bytes; the page shows "
+                f"files up to {MARKDOWN_SOURCE_LIMIT} bytes (2 MiB)",
+                "open the file itself, or cite a smaller file",
+                2,
+                {"size": size, "limit": MARKDOWN_SOURCE_LIMIT},
+            )
+        raw = handle.read(MARKDOWN_SOURCE_LIMIT + 1)  # a file that grew meanwhile
+    if len(raw) > MARKDOWN_SOURCE_LIMIT:
+        raise _page_error(
+            "SOURCE_FILE_TOO_LARGE",
+            f"the file of source {ref_id} is over {MARKDOWN_SOURCE_LIMIT} bytes "
+            "(2 MiB)",
+            "open the file itself, or cite a smaller file",
+            2,
+            {"size": len(raw), "limit": MARKDOWN_SOURCE_LIMIT},
+        )
+    try:
+        if b"\0" in raw:
+            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _page_error(
+            "SOURCE_NOT_TEXT",
+            f"the file of source {ref_id} is not UTF-8 text",
+            "open the file itself; the page shows text files only",
+            2,
+        ) from None
+    return row, rel, raw
+
+
 # ---- the blueprint page (spec 4) ------------------------------------------------
 
 
@@ -2972,17 +3081,34 @@ def methodology_router(service):
 
     @router.get("/sources/{ref_id}/view")
     @_guarded("methodology source view")
-    def source_file(project_id: str, ref_id: str):
+    def source_file(project_id: str, ref_id: str, request: Request):
+        service.authorize_loopback(request)
+        open_project(project_id)
         with _preview_store(project_id) as store:
-            row, path, raw = markdown_source(store, ref_id)
+            kind = store.conn.execute(
+                "SELECT kind FROM source_refs WHERE ref_id=?",
+                (int(ref_id) if ref_id.isdecimal() and len(ref_id) < 19 else -1,),
+            ).fetchone()
+            if kind is not None and kind[0] == "file":
+                row, rel, raw = file_source(store, ref_id)
+                path = row["target"]
+                text = raw.decode("utf-8")
+                if rel.lower().endswith((".md", ".markdown")):
+                    with service.view(project_id) as view:
+                        html = render_discussion(text, view, store)
+                else:
+                    html = f'<pre class="m-source-text">{escape(text)}</pre>'
+            else:
+                row, path, raw = markdown_source(store, ref_id)
+                with service.view(project_id) as view:
+                    text = raw.decode("utf-8", errors="replace")
+                    html = render_discussion(text, view, store)
             sha = hashlib.sha256(raw).hexdigest()
-            with service.view(project_id) as view:
-                text = raw.decode("utf-8", errors="replace")
-                html = render_discussion(text, view, store)
         return _ok(
             "methodology source view",
             {
                 "ref": row["ref_id"],
+                "kind": row["kind"],
                 "rec": row["rec_id"],
                 "title": row["title"],
                 "anchor": row["anchor"],
@@ -3359,6 +3485,8 @@ def _make_mutate(service):
                 with _overview_view(project_id, context) as view:
                     doc = load_document(view, kind, doc_ident, store=store)
                     if action == "overview-record-version":
+                        if not doc.capabilities(store)["annotate"]:
+                            raise _annotate_disabled(doc.kind)
                         return doc.record_version(
                             store, expected_sha256=expected_sha
                         )
@@ -3976,6 +4104,8 @@ def _make_mutate(service):
                     project_id=project_id,
                 )
             ann = store.get("annotations", ident)
+            if action in _OVERVIEW_THREAD_WRITES:
+                _require_overview_annotate(store, ann)
             if action == "decide" and _is_overview_annotation(store, ann):
                 if ann.get("doc_id"):
                     discussions.refuse_overview_doc(
@@ -4569,6 +4699,133 @@ def documents_router(service):
         return await _overview_write(
             request, project_id, "overview-record-version", kind, ident
         )
+
+    def _editable_kind(kind):
+        if kind not in _overview_doc_kinds():
+            raise _bad_value(f"not an Overview document kind: {kind!r}")
+
+    @router.get("/{kind}/{ident}/body")
+    @_guarded("document body")
+    def overview_body(project_id: str, kind: str, ident: str):
+        """The editable body (frontmatter excluded) and the switches."""
+        _editable_kind(kind)
+        context = open_project(project_id)
+        with _preview_store(project_id) as store:
+            with service.view(project_id, context=context) as view:
+                doc = load_document(view, kind, ident, store=store)
+                caps = doc.capabilities(store)
+                return _ok(
+                    "document body",
+                    {
+                        "kind": kind,
+                        "body": doc.note.body if doc.is_carried() else doc.body(),
+                        "sha256": doc.body_sha256(),
+                        "capabilities": caps,
+                    },
+                )
+
+    @router.put("/{kind}/{ident}/body")
+    async def overview_edit(
+        project_id: str, kind: str, ident: str, request: Request
+    ):
+        """`overview-edit`: replace a SQLite-carried Overview document's body
+        (never its frontmatter) as the next version, source `edit`."""
+        from expnote.research.writeback import WriteContext, _append_audit
+
+        try:
+            service.authorize_write(request)
+            _editable_kind(kind)
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeError):
+                raise _bad_value("expected JSON object") from None
+            if not isinstance(body, dict):
+                raise _bad_value("expected JSON object")
+            expected = body.get("expectedSha256")
+            if not isinstance(expected, str) or not expected:
+                raise _bad_value("expectedSha256 is required")
+            text = body.get("body")
+            if not isinstance(text, str):
+                raise _bad_value("body must be text")
+            note = body.get("changeNote", "")
+            if not isinstance(note, str):
+                raise _bad_value("changeNote must be text")
+
+            def change(store, context):
+                with _overview_view(project_id, context) as view:
+                    doc = load_document(view, kind, ident, store=store)
+                    return doc.edit_body(
+                        store,
+                        body=text,
+                        expected_sha256=expected,
+                        actor="gui",
+                        change_note=note,
+                    )
+
+            try:
+                result = _write(
+                    project_id,
+                    True,
+                    change,
+                    actor="gui",
+                    audit="doc edit",
+                    projections=False,
+                )
+            except sqlite3.IntegrityError as error:
+                discussions.translate_integrity(error)
+            # The edit is committed: whatever follows must not turn it into a
+            # failure. The caches are dropped whatever happens, and an audit line
+            # that cannot be written is a warning on the response.
+            edit = result.data
+            audit_warnings = []
+            try:
+                context = open_project(project_id)
+                _append_audit(
+                    WriteContext.for_project(context, actor="gui"),
+                    {
+                        "command": "doc edit",
+                        "op": "doc.edit",
+                        "kind": kind,
+                        "docId": edit["docId"],
+                        "versionSeq": edit["versionSeq"],
+                        "beforeSha256": edit["beforeSha256"],
+                        "afterSha256": edit["sha256"],
+                    },
+                )
+            except OSError as error:
+                audit_warnings.append(
+                    {
+                        "code": "AUDIT_WRITE_FAILED",
+                        "message": "the edit was saved, but its audit line was not "
+                        f"written: {error}",
+                    }
+                )
+            finally:
+                service.invalidate(project_id)
+            context = open_project(project_id)
+            with _preview_store(project_id) as store:
+                with service.view(project_id, refresh=True, context=context) as view:
+                    doc = load_document(view, kind, ident, store=store)
+                    payload = doc.annotation_payload(store)
+                    shown = doc.shown_text(store)
+                    html = doc.render(shown, store)
+                    response = {
+                        "kind": kind,
+                        "docId": edit["docId"],
+                        "versionSeq": edit["versionSeq"],
+                        "sha256": doc.body_sha256(),
+                        "body": shown,
+                        "html": html,
+                        "capabilities": payload["capabilities"],
+                        "annotation": payload,
+                    }
+            return _ok(
+                "document edit",
+                response,
+                warnings=[*result.warnings, *audit_warnings],
+            )
+        except ResearchError as error:
+            return _fail("discussion overview-edit", error)
 
     @router.get("/{kind}/{ident}/diff")
     @_guarded("document diff")

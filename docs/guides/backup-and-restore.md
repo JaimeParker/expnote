@@ -133,7 +133,15 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
 ```
 
 - The archive holds `expnote-pack.json` (format, schema version, workspace name,
-  original paths, creation time) plus the whole state directory under `state/`.
+  original paths, creation time) plus the state directory under `state/`. The
+  database goes in as a consistent snapshot (SQLite online backup), so packing
+  is safe while `expnote web` is running; the `-wal`/`-shm` files,
+  `*.pre-*.sqlite` pre-migration backups and `*.bak` files are left out. A
+  symbolic link, special file or hard link (any file with more than one name,
+  even when the other name is outside the state directory) stops the pack,
+  because `unpack` would refuse the archive; so does a directory that cannot be
+  read, so a pack is never silently incomplete. The destination must be a file
+  name, not a directory.
 - `unpack` requires `--workspace` or `--workspace-dir`, refuses a non-empty target
   without `--replace`, and rewrites the local path configuration.
 - `--no-obsidian` drops the Obsidian projection keys for a web-only workspace and
@@ -144,8 +152,9 @@ expnote workspace unpack /backups/ppo-runs.tar.gz --workspace ppo-runs \
 - The doc chart assets (`doc-assets/<doc_id>/`) live inside the workspace
   directory and therefore travel with it.
 - The first open after the MOC → Collection upgrade leaves
-  `expnote.pre-collection-<stamp>.sqlite` beside `expnote.sqlite`; it is part of
-  the state directory, so `pack` carries it too ({doc}`collection-rename`).
+  `expnote.pre-collection-<stamp>.sqlite` beside `expnote.sqlite`; `pack` leaves
+  it out (keep it beside the workspace if you want the rollback,
+  {doc}`collection-rename`).
 
 ## 5. The `adopt` backup
 

@@ -355,12 +355,12 @@ def test_doctor_lists_detached_overview_docs(tmp_path):
     assert check is not None and check.id == "DOC_DETACHED" and check.status == "warn"
 
 
-def test_adopt_refuses_overview_actions(tmp_path):
+def test_adopt_leaves_overview_actions_open(tmp_path):
     imported(tmp_path)
     from expnote.research import methodology_adopt as adopt
 
-    assert adopt.RETIRED_ENDPOINTS["overview-annotate"]
-    assert adopt.RETIRED_ENDPOINTS["overview-record-version"]
+    assert "overview-annotate" not in adopt.RETIRED_ENDPOINTS
+    assert "overview-record-version" not in adopt.RETIRED_ENDPOINTS
 
 
 def test_discussion_projections_filter_overview(tmp_path):

@@ -46,9 +46,14 @@ Buckets (a thread may appear in several):
 from __future__ import annotations
 
 from expnote.research import annotation_outcomes as outcomes_mod
-from expnote.research.annotation_store import annotation_awaiting
+from expnote.research.annotation_store import RUNS_DOC_KIND, annotation_awaiting
 from expnote.research.discussions import OVERVIEW_DOC_KINDS
 from expnote.research.errors import ResearchError
+
+# Documents that are not part of a methodology round: a project's Overview
+# documents and a workspace's Runs documents. Their threads get the same
+# buckets (`document_activity`), but never count in a round's `activity`.
+DOCUMENT_KINDS = (*OVERVIEW_DOC_KINDS, RUNS_DOC_KIND)
 
 LIVE_STATUSES = ("open", "needs_research", "answered")
 BUCKETS = ("unread", "awaiting", "review", "researched")
@@ -216,8 +221,18 @@ def _is_live(row):
     )
 
 
-def activity(store, *, doc_id=None, topic_id=None):
+def document_activity(store, *, doc_id=None):
+    """The buckets of the Overview and Runs-document threads (all of them, or
+    one document's), for their pages' badges and the inbox. Methodology
+    threads are never in it, and these are never in a round's `activity`."""
+    return activity(store, doc_id=doc_id, documents=True)
+
+
+def activity(store, *, doc_id=None, topic_id=None, documents=False):
     """The cockpit buckets for a topic or document.
+
+    `documents=True` reads the Overview/Runs-document threads instead of the
+    methodology ones (`document_activity`).
 
     One grouped query each for annotations, reply stats, reads
     and outcomes; document bodies are never loaded. Each bucket is
@@ -245,7 +260,7 @@ def activity(store, *, doc_id=None, topic_id=None):
         if row["id"] in archived:
             continue
         doc = docs.get(row.get("doc_id"))
-        if doc is None or doc.get("doc_kind") in OVERVIEW_DOC_KINDS:
+        if doc is None or (doc.get("doc_kind") in DOCUMENT_KINDS) != documents:
             continue
         eligible.append((row, doc))
     if not eligible:
@@ -348,12 +363,11 @@ def mark_read(store, ident, reply_seq, *, actor="gui"):
         ann["visibility"] != "published"
         or ann.get("category") == "note"
         or not ann.get("doc_id")
-        or store.get("discussion_docs", ann["doc_id"])["doc_kind"] in OVERVIEW_DOC_KINDS
         or store.conn.execute(
             "SELECT 1 FROM archive_marks WHERE rec_id=?", (ann["id"],)
         ).fetchone()
     ):
-        raise _bad("read progress requires a published methodology thread")
+        raise _bad("read progress requires a published document thread")
     reply = store.conn.execute(
         "SELECT reply_id, author_type FROM annotation_replies "
         "WHERE reply_id=? AND annotation_id=?",

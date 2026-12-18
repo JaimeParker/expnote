@@ -55,8 +55,11 @@ index of them. It does not need Obsidian, a plugin, or a specific app:
 - Any editor works. A plain folder of `.md` files works.
 - No `.obsidian/` folder is required: `project init` accepts any plain local
   directory, with or without `--vault-root`.
-- expnote never touches `.obsidian/` and never requires a specific folder
-  layout beyond the project profile.
+- expnote never modifies `.obsidian/` or its settings, and never requires a
+  specific folder layout beyond the project profile. It only checks whether
+  `.obsidian/` exists, to find the vault root during optional vault discovery
+  (`project init`), and a legacy migration backup includes a read-only copy of
+  it.
 
 There is no generic external-channel importer. Review natively in the Web UI,
 or simply tell the agent your feedback or decision in the terminal so the

@@ -422,7 +422,9 @@ def _topic_files(store, context) -> dict[str, bytes]:
 
 def _archive_rows(store, *, include_drafts=False) -> list[dict]:
     """Every row of the old tables, as `annotation_export` writes them."""
-    data = annotation_export.export_bytes(store, include_drafts=include_drafts)
+    data = annotation_export.export_bytes(
+        store, include_drafts=include_drafts, exclude_overview=True
+    )
     return [
         json.loads(line) for line in data.decode("utf-8").split("\n") if line.strip()
     ]
@@ -534,7 +536,7 @@ def _body_bytes(value) -> bytes:
     raise _bundle_invalid('a doc_texts body is text or {"base64": ...}')
 
 
-def _missing_texts(store, context) -> list[dict]:
+def _missing_texts(store, context, scope) -> list[dict]:
     """The `doc_texts` rows the store lacks but `revisions/<sha>.md` holds: a
     version published before the store kept its text."""
     found = []
@@ -545,6 +547,8 @@ def _missing_texts(store, context) -> list[dict]:
         "GROUP BY v.sha256 ORDER BY v.sha256"
     ):
         sha = row["sha256"]
+        if sha in scope.shas:
+            continue
         raw = _doc_bytes(store, context, sha, "a document version")
         found.append(
             {
@@ -560,19 +564,28 @@ def _missing_texts(store, context) -> list[dict]:
 def _records_rows(store, context) -> list[dict]:
     """Every row `records.jsonl` carries, each with the table it belongs to."""
     rows: list[dict] = []
+    # Overview and Runs documents (no topic) and their annotations are not
+    # methodology content (R7), and `document_capabilities` is the user's own
+    # switch: neither travels in a bundle.
+    scope = annotation_export.OverviewScope(store)
     for table in _record_tables():
         keys = _schema()[table][0]
         order = ",".join(keys)
         for row in store.conn.execute(f"SELECT * FROM {table} ORDER BY {order}"):
             values = dict(row)
+            if scope.owns(table, values):
+                continue
             if table == "doc_texts":
                 values["body"] = _body_value(values["body"])
             rows.append({"table": table, **values})
     rows.extend(
-        {"table": "doc_texts", **row} for row in _missing_texts(store, context)
+        {"table": "doc_texts", **row}
+        for row in _missing_texts(store, context, scope)
     )
     for row in store.conn.execute("SELECT * FROM meta ORDER BY key"):
         key = row["key"]
+        if key == annotation_export.CAPABILITIES_META:
+            continue
         if (
             key not in LOCAL_META
             and not key.startswith(LOCAL_META_PREFIXES)
@@ -591,26 +604,33 @@ def _records_bytes(store, context) -> bytes:
 
 def _counts(store) -> dict:
     """Rows per table, and per kind of record."""
+    scope = annotation_export.OverviewScope(store)
     tables = {}
     for table in _record_tables():
-        tables[table] = store.conn.execute(
-            f"SELECT count(*) FROM {table}"
-        ).fetchone()[0]
+        tables[table] = sum(
+            1
+            for row in store.conn.execute(f"SELECT * FROM {table}")
+            if not scope.owns(table, dict(row))
+        )
     if "doc_texts" in tables:
         # The bundle also carries a version's text the store keeps only as a
         # revision file.
-        tables["doc_texts"] = store.conn.execute(
-            "SELECT count(*) FROM (SELECT sha256 FROM doc_texts UNION "
-            "SELECT sha256 FROM doc_versions)"
-        ).fetchone()[0]
-    kinds = {
-        r[0]: r[1]
-        for r in store.conn.execute(
-            "SELECT kind, count(*) FROM records GROUP BY kind ORDER BY kind"
+        tables["doc_texts"] = sum(
+            1
+            for (sha,) in store.conn.execute(
+                "SELECT sha256 FROM doc_texts UNION SELECT sha256 FROM doc_versions"
+            )
+            if sha not in scope.shas
         )
-    }
+    kinds: dict[str, int] = {}
+    for rec_id, kind in store.conn.execute(
+        "SELECT rec_id, kind FROM records ORDER BY kind, rec_id"
+    ):
+        if rec_id in scope.records:
+            continue
+        kinds[kind] = kinds.get(kind, 0) + 1
     topics = _topic_ids(store)
-    documents = _documents(store)
+    documents = [d for d in _documents(store) if d["topic_id"] is not None]
     versions = sum(len(_versions(store, doc["doc_id"])) for doc in documents)
     return {
         "topics": len(topics),
@@ -638,7 +658,9 @@ def bundle(store, context) -> tuple[dict[str, bytes], dict]:
     files = {
         METHODOLOGY_FILE: render_methodology(store).encode("utf-8"),
         RECORDS_FILE: _records_bytes(store, context),
-        ARCHIVE_FILE: annotation_export.export_bytes(store, include_drafts=True),
+        ARCHIVE_FILE: annotation_export.export_bytes(
+            store, include_drafts=True, exclude_overview=True
+        ),
     }
     files.update(_topic_files(store, context))
     return files, _counts(store)
@@ -1067,26 +1089,30 @@ def _sources_line(store, rec_id) -> str:
     return "; ".join(out)
 
 
-def _rulings_md(store) -> list[str]:
-    lines = ["## Rulings", ""]
+def _rulings_md(store, settled: bool = False) -> list[str]:
+    lines: list[str] = []
     for set_key in RULING_SETS:
-        lines.extend([f"### {RULING_SET_TITLES[set_key]}", ""])
         rows = [
             dict(r)
             for r in store.conn.execute(
-                "SELECT rec_id FROM rulings WHERE set_key=? ORDER BY rec_id",
+                "SELECT rec_id FROM rulings WHERE set_key=? "
+                + ("AND state='in-force' " if settled else "")
+                + "ORDER BY rec_id",
                 (set_key,),
             )
         ]
+        if settled and not rows:
+            continue
+        lines.extend([f"### {RULING_SET_TITLES[set_key]}", ""])
         if not rows:
             lines.extend(["Nothing recorded in this set.", ""])
             continue
         for row in rows:
-            lines.extend(_ruling_lines(store, row["rec_id"]))
-    return lines
+            lines.extend(_ruling_lines(store, row["rec_id"], settled))
+    return [] if settled and not lines else ["## Rulings", "", *lines]
 
 
-def _ruling_lines(store, rec_id) -> list[str]:
+def _ruling_lines(store, rec_id, settled: bool = False) -> list[str]:
     ruling = ms.ruling(store, rec_id)
     lines = [f"#### {ruling['rec_id']} {_inline(ruling['title'])}", ""]
     lines.append(f"- **State:** {ruling['state']}")
@@ -1113,7 +1139,7 @@ def _ruling_lines(store, rec_id) -> list[str]:
         words = _words_of(store, retirement["decided_words"])
         if words is not None:
             lines.extend(_words_lines("The user's retirement words", words))
-    pending = ruling["pending"]
+    pending = None if settled else ruling["pending"]
     if pending is not None:
         lines.append(
             f"- **Pending proposal ({pending['action']}, "
@@ -1164,7 +1190,7 @@ def _decision_group(store, decision) -> str:
     return "decided-user"
 
 
-def _decisions_md(store) -> list[str]:
+def _decisions_md(store, settled: bool = False) -> list[str]:
     lines = ["## Decisions", ""]
     grouped: dict[str, list] = {}
     for row in store.conn.execute(
@@ -1173,14 +1199,18 @@ def _decisions_md(store) -> list[str]:
         decision = ms.decision(store, row["rec_id"])
         grouped.setdefault(_decision_group(store, decision), []).append(decision)
     for key, title in _decision_sections():
-        lines.extend([f"### {title}", ""])
         items = grouped.get(key, [])
+        if settled and not key.startswith("decided"):
+            continue
+        if settled and not items:
+            continue
+        lines.extend([f"### {title}", ""])
         if not items:
             lines.extend(["No Decision here.", ""])
             continue
         for decision in items:
             lines.extend(_decision_lines(store, decision))
-    return lines
+    return [] if settled and len(lines) == 2 else lines
 
 
 def _decision_lines(store, decision) -> list[str]:
@@ -1233,9 +1263,17 @@ def _decision_lines(store, decision) -> list[str]:
     return lines
 
 
-def _questions_md(store) -> list[str]:
+def _questions_md(store, settled: bool = False) -> list[str]:
     lines = ["## Questions", ""]
-    rows = list(store.conn.execute("SELECT * FROM questions ORDER BY rec_id"))
+    rows = list(
+        store.conn.execute(
+            "SELECT * FROM questions "
+            + ("WHERE status='answered' " if settled else "")
+            + "ORDER BY rec_id"
+        )
+    )
+    if settled and not rows:
+        return []
     if not rows:
         lines.extend(["No Question recorded.", ""])
     for row in rows:
@@ -1279,9 +1317,13 @@ def _risks_md(store) -> list[str]:
     return lines
 
 
-def _agreements_md(store) -> list[str]:
+def _agreements_md(store, settled: bool = False) -> list[str]:
     lines = ["## Working agreements", ""]
-    rows = ms.agreements(store, include_retired=True)
+    rows = ms.agreements(store, include_retired=not settled)
+    if settled:
+        rows = [row for row in rows if row["status"] == "agreed"]
+        if not rows:
+            return []
     if not rows:
         lines.extend(["No working agreement recorded.", ""])
     for row in rows:
@@ -1301,9 +1343,13 @@ def _agreements_md(store) -> list[str]:
     return lines
 
 
-def _glossary_md(store) -> list[str]:
+def _glossary_md(store, settled: bool = False) -> list[str]:
     lines = ["## Glossary", ""]
-    rows = ms.terms(store, include_retired=True)
+    rows = ms.terms(store, include_retired=not settled)
+    if settled:
+        rows = [row for row in rows if row["status"] == "agreed"]
+        if not rows:
+            return []
     if not rows:
         lines.extend(["No term recorded.", ""])
     for row in rows:
@@ -1353,8 +1399,40 @@ def _plans_md(store) -> list[str]:
     return lines
 
 
-def render_methodology(store) -> str:
-    """METHODOLOGY.md: the store's own rendering, in a fixed order."""
+def _findings_md(store) -> list[str]:
+    """The recorded (not retracted) Findings: only the settled rendering shows
+    them, so the full METHODOLOGY.md stays as it was."""
+    rows = list(
+        store.conn.execute(
+            "SELECT * FROM findings WHERE status='recorded' ORDER BY rec_id"
+        )
+    )
+    if not rows:
+        return []
+    lines = ["## Findings", ""]
+    for row in rows:
+        lines.append(f"#### {row['rec_id']} {_inline(row['statement'])}")
+        lines.append("")
+        lines.append(f"- **Grade:** {row['grade']}")
+        lines.append(f"- **Recorded by:** {row['recorded_by']}")
+        sources = _sources_line(store, row["rec_id"])
+        if sources:
+            lines.append(f"- **Sources:** {sources}")
+        links = _links_line(store, row["rec_id"])
+        if links:
+            lines.append(f"- **Links:** {links}")
+        lines.append("")
+    return lines
+
+
+def render_methodology(store, *, only_settled: bool = False) -> str:
+    """METHODOLOGY.md: the store's own rendering, in a fixed order.
+
+    With `only_settled` only what is in force is rendered: in-force Rulings,
+    decided Decisions, answered Questions, agreed working agreements and
+    glossary terms, recorded Findings and the approved Blueprint. Drafts,
+    proposals, open Questions, Risks and the Plans section are left out, and
+    a section with nothing settled is omitted."""
     lines = [
         "# Methodology",
         "",
@@ -1369,19 +1447,25 @@ def render_methodology(store) -> str:
     from expnote.research import methodology_blueprint as blueprint
 
     if blueprint.current_approved(store) is not None:
+        bp_payload = blueprint.build_blueprint_payload(store)
+        if only_settled and isinstance(bp_payload, dict):
+            bp_payload = {**bp_payload, "proposal": None}
         lines.extend(
-            blueprint.render_blueprint_markdown(
-                blueprint.build_blueprint_payload(store)
-            ).splitlines()
+            blueprint.render_blueprint_markdown(bp_payload).splitlines()
         )
         lines.append("")
-    lines.extend(_rulings_md(store))
-    lines.extend(_decisions_md(store))
-    lines.extend(_questions_md(store))
-    lines.extend(_risks_md(store))
-    lines.extend(_agreements_md(store))
-    lines.extend(_glossary_md(store))
-    lines.extend(_plans_md(store))
+    settled = only_settled
+    lines.extend(_rulings_md(store, settled))
+    lines.extend(_decisions_md(store, settled))
+    lines.extend(_questions_md(store, settled))
+    if settled:
+        lines.extend(_findings_md(store))
+    else:
+        lines.extend(_risks_md(store))
+    lines.extend(_agreements_md(store, settled))
+    lines.extend(_glossary_md(store, settled))
+    if not settled:
+        lines.extend(_plans_md(store))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -1904,6 +1988,39 @@ def _restore_blueprint_snapshots(conn, records) -> None:
             )
 
 
+def _check_restored_source(row: dict) -> None:
+    """Enforce external file/uri invariants on restored bundle rows."""
+    from expnote.research import external_roots
+
+    kind = row.get("kind")
+    if kind == "file":
+        try:
+            external_roots.split_file_ref(row.get("target"))
+        except ResearchError as error:
+            raise _restore_invalid(
+                f"bundle holds an invalid file source target: {error.message}"
+            ) from None
+        if not _hex64(row.get("content_sha256")):
+            raise _restore_invalid(
+                "bundle holds a file source without a valid sha256 digest"
+            )
+    elif kind == "uri":
+        try:
+            external_roots.validate_uri(row.get("target"))
+        except ResearchError as error:
+            raise _restore_invalid(
+                f"bundle holds an invalid uri source: {error.message}"
+            ) from None
+        if (
+            row.get("content_sha256") is not None
+            or row.get("check_state") != "unchecked"
+            or row.get("checked_at") is not None
+        ):
+            raise _restore_invalid(
+                "bundle holds a uri source with a fabricated hash or check state"
+            )
+
+
 def _load(store, plan: dict) -> None:
     """Every row of the bundle into `store`, inside the caller's transaction.
 
@@ -1958,6 +2075,9 @@ def _load(store, plan: dict) -> None:
                 # The schema seeds its own actions; a custom one replaces or
                 # joins them before any batch instruction names it.
                 _insert(conn, table, row, mode="OR REPLACE ")
+            elif table == "source_refs":
+                _check_restored_source(row)
+                _insert(conn, table, row)
             else:
                 _insert(conn, table, row)
     for rec_id, (status, decided_by, option_id) in decided.items():
@@ -1980,6 +2100,10 @@ def _load(store, plan: dict) -> None:
             (row.get("words_id"), row["id"]),
         )
     for row in records.get("meta", []):
+        if row["key"] == annotation_export.CAPABILITIES_META:
+            # The user's own document switches: a bundle never installs them
+            # (they are set only through the user's Settings or doc-caps).
+            continue
         store.meta_set(row["key"], row["value"])
     store.meta_set("schema_version", str(SCHEMA_VERSION))
 

@@ -102,19 +102,22 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import errno
 import hashlib
 import json
 import os
 import re
 import secrets
 import sqlite3
-import stat
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
 from expnote.db import now_iso
+from expnote.path_guard import (
+    NotRegularFileError,
+    UnreadableFileError,
+    open_regular_nofollow,
+)
 from expnote.research import annotation_outcomes as _outcomes
 from expnote.research.annotation_store import (
     ANNOTATION_INTENTS,
@@ -144,7 +147,15 @@ RELS = (
 )
 RULING_SETS = ("subject", "constraints", "main-line", "evaluation")
 GRADES = ("real-training", "toy", "derivation", "literature")
-SOURCE_KINDS = ("plan-material", "document", "markdown", "zotero", "obsidian")
+SOURCE_KINDS = (
+    "plan-material",
+    "document",
+    "markdown",
+    "zotero",
+    "obsidian",
+    "file",
+    "uri",
+)
 PLAN_PARTS = ("plan", "evidence", "result", "analysis")
 # The Overview document kinds (NULL topic); discussions.DISCUSSION_DOC_KINDS
 # and discussions.OVERVIEW_DOC_KINDS are the canonical constants.
@@ -174,6 +185,37 @@ def _conflict(message, remediation=None, code="CONFLICT"):
 
 def _not_found(message):
     return ResearchError("ADDRESS_NOT_FOUND", message, exit_code=3)
+
+
+def _is_overview_annotation(store, ident):
+    """True for an annotation on an Overview or Runs document (no topic).
+
+    Those annotations are published on save and never take part in a
+    methodology flow (R7): no record links to one, no Ruling or Decision is
+    raised from one, and an agent never settles one."""
+    row = store.conn.execute(
+        "SELECT a.topic_id, d.doc_kind FROM annotations a "
+        "LEFT JOIN discussion_docs d ON d.doc_id=a.doc_id WHERE a.id=?",
+        (ident,),
+    ).fetchone()
+    if row is None:
+        return False
+    return (
+        row[0] is None
+        or row[1] in OVERVIEW_DOC_KINDS
+        or row[1] == "runs_doc"
+    )
+
+
+def _refuse_overview_annotation(store, ident, what):
+    if isinstance(ident, str) and _is_overview_annotation(store, ident):
+        raise _conflict(
+            f"{ident} is an Overview document annotation; {what} is refused "
+            "(Overview annotations never join a methodology flow)",
+            "answer it on its document (`expnote methodology reply`, status "
+            "answered or open); raise the question in a discussion topic",
+            code="OVERVIEW_ANNOTATION_ISOLATED",
+        )
 
 
 def _words_required(message, remediation=None):
@@ -1136,6 +1178,9 @@ def _check_link(store, src, rel, dst):
     if src == dst:
         raise _usage("a record does not link to itself", code="LINK_RULE_VIOLATED")
     src_kind, dst_kind = _kind(store, src), _kind(store, dst)
+    for end, kind in ((src, src_kind), (dst, dst_kind)):
+        if kind == "annotation":
+            _refuse_overview_annotation(store, end, f"linking {src} {rel} {dst}")
     if not store.conn.execute(
         "SELECT 1 FROM link_rules WHERE rel=? AND src_kind=? AND dst_kind=?",
         (rel, src_kind, dst_kind),
@@ -1544,6 +1589,15 @@ def _not_a_file(path):
     )
 
 
+def _one_line_text(value, what):
+    """`value` stripped, '' when None; one line of at most 200 characters."""
+    _string(value, what)
+    text = (value or "").strip()
+    if len(text) > 200 or any(c in text for c in "\n\r\0"):
+        raise _usage(f"{what} is one line of at most 200 characters")
+    return text
+
+
 def _read(path):
     """The bytes of the regular file at `path`, or None when nothing is there.
 
@@ -1556,35 +1610,11 @@ def _read(path):
     leaves the file and its mtime alone.
     """
     try:
-        info = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError as error:
-        raise _unreadable(path, error) from None
-    if not stat.S_ISREG(info.st_mode):
-        raise _not_a_file(path)
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_NOCTTY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    try:
-        fd = os.open(path, flags)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise _not_a_file(path) from None
-        raise _unreadable(path, error) from None
-    with os.fdopen(fd, "rb") as handle:
-        # The path may have been swapped between lstat and open.
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise _not_a_file(path)
-        try:
-            return handle.read()
-        except OSError as error:
-            raise _unreadable(path, error) from None
+        return open_regular_nofollow(path)
+    except NotRegularFileError:
+        raise _not_a_file(path) from None
+    except UnreadableFileError as error:
+        raise _unreadable(path, error.error) from None
 
 
 def markdown_title(raw, fallback):
@@ -1674,6 +1704,33 @@ def _snapshot(store, ref, *, vault_root=None, resolve_plan_material=None):
         if raw is None:
             return None
         return dict(title=path.stem, content_sha256=_sha(raw), location=str(path))
+    if kind == "file":
+        from expnote.path_guard import NotRegularFileError, UnreadableFileError
+        from expnote.research import external_roots
+
+        try:
+            digest = external_roots.hash_file_ref(target)
+        except ResearchError as error:
+            if error.code in external_roots.UNREACHABLE_CODES:
+                return None
+            raise
+        except NotRegularFileError as error:
+            raise _usage(str(error), code="SOURCE_NOT_A_FILE") from None
+        except UnreadableFileError as error:
+            raise ResearchError(
+                "SOURCE_UNREADABLE", str(error), exit_code=6
+            ) from None
+        if digest is None:
+            return None
+        return dict(
+            title=ref["title"],
+            content_sha256=digest,
+            location=ref.get("location") or "",
+        )
+    if kind == "uri":  # never fetched
+        return dict(
+            title=ref["title"], content_sha256=None, location=ref.get("location") or ""
+        )
     if kind == "document":
         row = store.conn.execute(
             "SELECT d.title, v.sha256 FROM discussion_docs d JOIN doc_versions v "
@@ -1700,6 +1757,16 @@ def _snapshot(store, ref, *, vault_root=None, resolve_plan_material=None):
     return dict(
         title=ref["title"], content_sha256=None, location=""
     )  # zotero: as given
+
+
+def unrooted(ref):
+    """Whether a legacy markdown ref names a path outside every registered
+    external root (advisory: it is still read as before)."""
+    from expnote.research import external_roots
+
+    return ref.get("kind") == "markdown" and not external_roots.is_rooted(
+        ref.get("location") or ref["target"]
+    )
 
 
 def source_row(store, ref_id):
@@ -1729,6 +1796,8 @@ def _add_source(
     note="",
     resolve_plan_material=None,
     words_id=None,
+    location=None,
+    provider=None,
 ):
     owner = _kind(store, rec_id)
     if owner not in SOURCE_OWNERS:
@@ -1745,11 +1814,19 @@ def _add_source(
         raise _usage(f"plan_part is one of {', '.join(PLAN_PARTS)}")
     if (kind == "document") != (version_seq is not None):
         raise _usage("version_seq is given for a document and only for it")
-    if kind != "zotero" and (title is not None or citation or library):
+    external = kind in ("file", "uri")
+    if external:
+        if citation or library:
+            raise _usage("citation and library are given for Zotero items only")
+    elif kind != "zotero" and (title is not None or citation or library):
         raise _usage(
             "title, citation and library are given for Zotero items only; "
             "expnote reads other targets itself"
         )
+    if (location or provider) and not external:
+        raise _usage("location and provider are given for file and uri sources only")
+    if provider and kind != "uri":
+        raise _usage("a provider is given for a uri source only")
     target = _text(target, "the source target")
     anchor = (anchor or "").strip()
     ref = dict(kind=kind, target=target, plan_part=plan_part, version_seq=version_seq)
@@ -1760,6 +1837,22 @@ def _add_source(
             raise _usage("a Zotero library is '' (personal) or 'group:<id>'")
         ref["title"] = _text(title, "the Zotero item's title")
         citation = _text(citation, "the Zotero item's citation")
+    elif kind == "file":
+        from expnote.research import external_roots
+
+        _, _, rel = external_roots.resolve_file_ref(target)
+        ref["target"] = target = f"{target.partition(':')[0]}:{rel}"
+        ref["title"] = _one_line_text(title, "the file source's title") or rel.rsplit(
+            "/", 1
+        )[-1]
+        ref["location"] = location = _one_line_text(location, "the location")
+    elif kind == "uri":
+        from expnote.research import external_roots
+
+        ref["target"] = target = external_roots.validate_uri(target)
+        ref["title"] = _text(title, "the uri source's title")
+        ref["location"] = location = _one_line_text(location, "the location")
+        library = _one_line_text(provider, "the provider")
     elif kind == "markdown":
         ref["target"] = target = str(_markdown_path(target))
     elif kind == "obsidian":
@@ -1800,8 +1893,8 @@ def _add_source(
             snap["content_sha256"],
             snap["location"],
             note or "",
-            "unchecked" if kind == "zotero" else "ok",
-            None if kind == "zotero" else at,
+            "unchecked" if kind in ("zotero", "uri") else "ok",
+            None if kind in ("zotero", "uri") else at,
             actor,
             at,
         ),
@@ -1841,7 +1934,7 @@ def inspect_source(store, ref_id, *, vault_root=None, resolve_plan_material=None
     (Zotero); `current` is the target's snapshot now, or None.
     """
     ref = source_row(store, ref_id)
-    if ref["kind"] == "zotero":
+    if ref["kind"] in ("zotero", "uri"):
         return dict(state="unchecked", current=None)
     snap = _snapshot(
         store, ref, vault_root=vault_root, resolve_plan_material=resolve_plan_material
@@ -1862,6 +1955,9 @@ def check_source(store, ref_id, *, by, vault_root=None, resolve_plan_material=No
     check is an agent's act: the user's words are refused (USAGE_AGENT_ACT).
     """
     actor = _agent_only(by, "recording a source check")
+    ref = source_row(store, ref_id)
+    if ref["removed_at"]:
+        raise _conflict(f"source reference {ref_id} was removed")
     try:
         found = inspect_source(
             store,
@@ -1908,8 +2004,10 @@ def refresh_source(store, ref_id, *, by, vault_root=None, resolve_plan_material=
         if ref["removed_at"]:
             raise _conflict(f"source reference {ref_id} was removed")
         _check_record(store, words, ref["rec_id"])
-        if ref["kind"] == "zotero":
-            raise _usage("a Zotero item is not read; remove and cite it again")
+        if ref["kind"] in ("zotero", "uri"):
+            raise _usage(
+                f"a {ref['kind']} source is not read; remove and cite it again"
+            )
         snap = _snapshot(
             store,
             ref,
@@ -2053,6 +2151,7 @@ def _proposed_in(store, ident, *, required=False):
                 code="USAGE_MISSING_OPTION",
             )
         return None
+    _refuse_overview_annotation(store, ident, "proposing a Ruling in it")
     if _kind(store, ident) not in ("topic", "document"):
         raise _usage("a ruling is proposed in a topic or a document")
     return ident
@@ -3348,6 +3447,8 @@ SOURCE_OPTIONS = (
     "library",
     "vault_root",
     "note",
+    "location",
+    "provider",
 )
 
 
@@ -6316,6 +6417,8 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
                 "model, and its old annotations are read-only archive",
                 exit_code=5,
             )
+        if status == "settled":
+            _refuse_overview_annotation(store, ann["id"], "settling it")
         if status == "settled" and ann.get("origin") not in USER_ORIGINS:
             raise _usage(
                 f"{ann['id']} was written by an agent, so it is no basis to "
@@ -6410,6 +6513,7 @@ def confirm_delivered_annotation(store, ref, *, by):
                 "model, and its old annotations are read-only archive",
                 exit_code=5,
             )
+        _refuse_overview_annotation(store, ann["id"], "confirming a delivery")
         if ann.get("confirmation") == "corrected":
             raise _batch_error(
                 "NOT_PENDING_CONFIRMATION",

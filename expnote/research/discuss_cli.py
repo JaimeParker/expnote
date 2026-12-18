@@ -9,6 +9,7 @@ from pathlib import Path
 
 import typer
 
+from expnote.path_guard import PathGuardError, resolve_within
 from expnote.research import annotation_address as aa
 from expnote.research import annotation_export, discussions
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
@@ -589,6 +590,7 @@ def _write(
     except sqlite3.IntegrityError as error:
         discussions.translate_integrity(error)
     warnings.extend((data or {}).pop("_warnings", []))
+    deferred_error = (data or {}).pop("_commit_and_raise", None)
     mutated = not (data or {}).pop("_skip_mutation_audit", False)
     # Re-read the project: the command may have changed its settings (root).
     context = open_project(project)
@@ -648,6 +650,8 @@ def _write(
                 )
         if projections:
             warnings.extend(discussions.sync_records_export(context, store))
+    if deferred_error is not None:
+        raise deferred_error
     return CommandResult(data or {}, warnings=warnings)
 
 
@@ -2971,15 +2975,42 @@ def summary_scaffold(
             dispatcher=dispatcher,
         )
         if write:
-            target = discussions.resolve_doc_path(c, s, selected, write)
-            if target.exists():
+            try:
+                target = resolve_within(
+                    discussions.safe_topic_root(c, s, selected), write
+                )
+            except PathGuardError as error:
+                raise ResearchError(
+                    "USAGE_BAD_PATH",
+                    f"--write must name a file inside the topic folder: {error}",
+                    exit_code=2,
+                    remediation="pass a path relative to the topic folder, "
+                    "without symbolic links",
+                ) from None
+            if target.exists() or target.is_symlink():
                 raise ResearchError(
                     "CONFLICT",
                     f"{target} exists; the scaffold never overwrites",
                     exit_code=5,
                 )
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(data["markdown"], encoding="utf-8")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(target, flags, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    out.write(data["markdown"])
+            except FileExistsError:
+                raise ResearchError(
+                    "CONFLICT",
+                    f"{target} exists; the scaffold never overwrites",
+                    exit_code=5,
+                ) from None
+            except OSError as error:
+                raise ResearchError(
+                    "STORAGE_PATH",
+                    f"cannot write {target}: {error.strerror or error}",
+                    exit_code=5,
+                ) from None
             data["written"] = str(target)
         return data
 

@@ -399,7 +399,7 @@ def step_by_key(payload):
 
 def test_memory_store_is_v22_with_all_blueprint_tables():
     with AnnotationStore.memory() as store:
-        assert store.meta_get("schema_version") == "22"
+        assert store.meta_get("schema_version") == "25"
         tables = {
             r[0]
             for r in store.conn.execute(

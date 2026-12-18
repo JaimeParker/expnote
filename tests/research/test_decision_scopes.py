@@ -30,6 +30,44 @@ def new(scope, title):
     )["id"]  # fmt: skip
 
 
+def test_unified_search_enforces_the_decision_scope(tmp_path):
+    vault = tmp_path / "vault"
+    (vault / ".obsidian").mkdir(parents=True)
+    project = vault / "Study"
+    project.mkdir()
+    ok("project", "init", "--project-dir", project, "--layout", "split", "--apply")
+    ok("new", "plan", "--id", "PLAN-001", "--title", "Project plan", "--apply")
+    retained = new("research", "shared-token research decision")
+    engineering = new("engineering", "shared-token engineering decision")
+
+    def found(*extra):
+        hits = ok("search", "shared-token", "--scope", "research", *extra)["hits"]
+        return [h["ref"] for h in hits if h["ns"] == "legacy-decision"]
+
+    # The cross-store index keeps each decision's scope and filters on it, so an
+    # engineering decision never leaks into a research search (and back).
+    assert found() == [retained]
+    assert found("--decision-scope", "research") == [retained]
+    assert found("--decision-scope", "engineering") == [engineering]
+    only = ok(
+        "search", "shared-token", "--scope", "methodology", "--ns", "legacy-decision"
+    )
+    assert only["hits"] == []
+    from expnote.research import xsearch
+
+    conn = xsearch.open_reader(xsearch.xsearch_path(open_project(None).entry.id))
+    try:
+        scopes = {
+            r["ref"]: r["scope"]
+            for r in conn.execute(
+                "SELECT ref, scope FROM xdocs WHERE ns = 'legacy-decision'"
+            )
+        }
+    finally:
+        conn.close()
+    assert scopes == {retained: "research", engineering: "engineering"}
+
+
 def test_new_split_project_limits_home_bundles_search_and_todos(tmp_path):
     vault = tmp_path / "vault"
     (vault / ".obsidian").mkdir(parents=True)

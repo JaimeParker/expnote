@@ -62,8 +62,9 @@ such as `run list`, `validate` or `expnote web`. In order:
    `expnote.sqlite`. It is taken once per migration and never overwritten.
 2. The tables and columns are renamed in one transaction. The step can be
    interrupted and run again: each rename is checked against the actual shape.
-3. One audit event `schema.migrate` (`from: 6`, `to: 7`, `backup: <path>`) is
-   appended to the workspace's `events.jsonl`.
+3. One audit event `schema.migrate` (`from: 6`, `to` the current schema version,
+   `backup: <path>`) is appended to the workspace's `events.jsonl`. A later schema
+   (8 adds document links, {doc}`doc-links`) is applied in the same open.
 
 A read-only command opens the file for writing just long enough to migrate. If
 the file is not writable, the command stops with an error that names the fix.

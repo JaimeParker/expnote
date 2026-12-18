@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
 import re
@@ -14,6 +15,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.middleware.gzip import GZipMiddleware
 
+from expnote import doc_links
 from expnote.db import (
     append_event,
     now_iso,
@@ -30,7 +32,8 @@ from expnote.doc_charts import (
     resolve_asset,
 )
 from expnote.links import render_html_run_links
-from expnote.research import app_shell
+from expnote.research import app_shell, doc_capabilities, runs_docs
+from expnote.research.errors import ResearchError
 from expnote.research.render import render_runs_markdown
 from expnote.run_templates.web import (
     annotate_rows,
@@ -200,15 +203,73 @@ def create_app(
                 found.append((item.key, item.name))
         return found
 
+    @contextlib.contextmanager
+    def typed_refs_for(ws: str | None):
+        """A request-scoped `typed_refs` callback, or None for plain rendering.
+
+        It exists only when research is mounted and the workspace being shown is
+        linked by exactly one registered research project: with none (or
+        several) there is no project to resolve `[[ID]]` against, and the active
+        project is never guessed. The project opens on the first `[[ID]]`.
+        """
+        name = workspace_name
+        if ws and ws != app_shell.CURRENT:
+            try:
+                name = app_shell.resolve_key(ws, workspace_name)
+            except KeyError:
+                name = None
+        project_id = _sole_linked_project(name) if research_mounted else None
+        if project_id is None:
+            yield None
+            return
+        opened: list = []
+
+        def typed(target: str) -> dict | None:
+            from expnote.research.refs import RefResolver, refuse_pending_recovery
+            from expnote.research.view import open_view
+
+            try:
+                if not opened:
+                    refuse_pending_recovery(project_id)  # never run a recovery
+                    view = open_view(project_id, refresh=False)
+                    opened.append(
+                        (view, RefResolver(view, current_workspace=workspace_name))
+                    )
+                found = opened[0][1].resolve(target)
+            except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+                return None
+            return found.to_dict() if found.found else None
+
+        try:
+            yield typed
+        finally:
+            for view, resolver in opened:
+                resolver.close()
+                view.close()
+
     def detail_in(
+        kind: str, item_id: str, ws: str | None, loader: Any
+    ) -> dict[str, Any] | JSONResponse:
+        return _detail_in(kind, item_id, ws, loader)
+
+    def _detail_in(
         kind: str, item_id: str, ws: str | None, loader: Any
     ) -> dict[str, Any] | JSONResponse:
         """Read a run or doc: the named workspace, else the current one, then the
         linked ones (read-only; two hits are a 409 with the candidates)."""
         w_root, w_dir, key = workspace_for(ws)
         try:
-            with readonly_transaction(w_root, state_dir=w_dir) as conn:
-                data = loader(conn, item_id, paths_for(w_root, w_dir).state_dir, key)
+            with (
+                typed_refs_for(ws) as typed,
+                readonly_transaction(w_root, state_dir=w_dir) as conn,
+            ):
+                data = loader(
+                    conn,
+                    item_id,
+                    paths_for(w_root, w_dir).state_dir,
+                    key,
+                    typed_refs=typed,
+                )
         except HTTPException as exc:
             if exc.status_code != 404 or ws:
                 raise
@@ -227,8 +288,17 @@ def create_app(
                 )
             key = matches[0][0]
             w_root, w_dir, _ = workspace_for(key)
-            with readonly_transaction(w_root, state_dir=w_dir) as conn:
-                data = loader(conn, item_id, paths_for(w_root, w_dir).state_dir, key)
+            with (
+                typed_refs_for(key) as typed,
+                readonly_transaction(w_root, state_dir=w_dir) as conn,
+            ):
+                data = loader(
+                    conn,
+                    item_id,
+                    paths_for(w_root, w_dir).state_dir,
+                    key,
+                    typed_refs=typed,
+                )
         if key is not None:
             data = {**_tag_assets(data, kind, key), "workspace_key": key, "readonly": True}
         return data
@@ -408,7 +478,13 @@ def create_app(
 
     @app.get("/api/runs/{run_id}")
     def api_run(run_id: str, ws: str | None = None) -> Any:
-        return detail_in("run", run_id, ws, _run_detail)
+        def loader(conn, item_id, state, key, *, typed_refs=None):
+            return _run_detail(
+                conn, item_id, state, key,
+                typed_refs=typed_refs, workspace_name=workspace_name,
+            )
+
+        return detail_in("run", run_id, ws, loader)
 
     @app.patch("/api/runs/{run_id}")
     def api_update_run(
@@ -443,7 +519,11 @@ def create_app(
                 "SELECT * FROM runs WHERE id = ?",
                 (run_id,),
             ).fetchone()
-            data = _run_detail(conn, run_id, state_root, None)
+            with typed_refs_for(None) as typed:
+                data = _run_detail(
+                    conn, run_id, state_root, None,
+                    typed_refs=typed, workspace_name=workspace_name,
+                )
         append_event(root, "run.update", row_to_dict(event_row), state_dir=state_dir)
         return data
 
@@ -648,42 +728,145 @@ def create_app(
         with readonly_transaction(root, state_dir=state_dir) as conn:
             return _docs(conn, collection_id=collection_id, q=q)
 
+    def project_layer_for(key: str | None) -> dict:
+        """The switch overrides of the one project that links this workspace
+        (none when there is no such project, or several).
+
+        Read without recovering, migrating or writing the project's store; a
+        layer that cannot be read is an `InvalidLayer`, which resolves closed
+        (annotating and editing off), never as no overrides."""
+        name = workspace_name
+        if key and key != app_shell.CURRENT:
+            try:
+                name = app_shell.resolve_key(key, workspace_name)
+            except KeyError:
+                name = None
+        project_id = _sole_linked_project(name) if research_mounted else None
+        if project_id is None:
+            return {}
+        try:
+            return doc_capabilities.read_project_layer(project_id)
+        except ResearchError as error:
+            return doc_capabilities.InvalidLayer(error.message)
+        except (sqlite3.Error, OSError):
+            return doc_capabilities.InvalidLayer("the project's store is unreadable")
+
+    def _render_runs_doc_html(conn, doc_id, text, ws_key=None):
+        with typed_refs_for(ws_key) as typed:
+            return render_doc_markdown(
+                text,
+                _active_run_ids(conn),
+                doc_id=doc_id,
+                typed_refs=_workspace_refs(conn, typed, ws_key, workspace_name),
+                annotate=True,
+            )
+
+    runs_docs.register_routes(
+        app,
+        authorize=lambda request: app.state.research.authorize_write(request),
+        workspace_for=workspace_for,
+        project_layer_for=project_layer_for,
+        render_html=_render_runs_doc_html,
+    )
+
     @app.get("/api/docs/{doc_id}")
-    def api_doc(doc_id: str, ws: str | None = None) -> Any:
-        return detail_in("doc", doc_id, ws, _doc_detail)
+    def api_doc(doc_id: str, ws: str | None = None, version: int | None = None) -> Any:
+        def loader(conn, item_id, state, key, *, typed_refs=None):
+            return _doc_detail(
+                conn,
+                item_id,
+                state,
+                key,
+                typed_refs=typed_refs,
+                version=version,
+                project_layer=project_layer_for(key),
+                workspace_name=workspace_name,
+            )
+
+        return detail_in("doc", doc_id, ws, loader)
+
+    def research_error_response(error: ResearchError) -> JSONResponse:
+        from expnote.research.web_routes import STATUS_BY_CODE, STATUS_BY_EXIT
+
+        status = (
+            STATUS_BY_CODE.get(error.code)
+            or STATUS_BY_EXIT.get(error.exit_code)
+            or 400
+        )
+        content: dict[str, Any] = {"detail": error.message, "code": error.code}
+        if error.remediation:
+            content["remediation"] = error.remediation
+        return JSONResponse(content, status_code=status)
+
+    def guard_doc_write(
+        request: Request | None, ws: str | None, doc_id: str
+    ) -> tuple[Path, Path | None]:
+        """The one check every Runs document write passes: the write token and
+        origin, then the workspace (an unknown key is a 404, a linked one is
+        read-only: 403, never a silent write to the current workspace), then
+        the effective `edit` switch. Returns the workspace to write to."""
+        if request is not None:
+            app.state.research.authorize_write(request)
+        w_root, w_dir, key = workspace_for(ws)
+        if key is not None:
+            raise runs_docs.readonly_workspace(doc_id)
+        caps = runs_docs.capabilities(project_layer=project_layer_for(key))
+        denied = doc_capabilities.deny_edit(caps, doc_id)
+        if denied is not None:
+            raise denied
+        return w_root, w_dir
 
     @app.patch("/api/docs/{doc_id}")
     def api_update_doc(
         doc_id: str,
         payload: Annotated[dict[str, Any], Body()],
-    ) -> dict[str, Any]:
-        updates = _editable_updates(payload, allowed_fields={"title", "body"})
-        expected_updated_at = _expected_updated_at(payload)
-        ts = now_iso()
-        with transaction(root, state_dir=state_dir) as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM docs
-                WHERE id = ? AND deleted_at IS NULL
-                """,
-                (doc_id,),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="Doc not found")
-            _check_expected_updated_at(row["updated_at"], expected_updated_at)
-            fields = sorted(updates)
-            assignments = ", ".join(f"{field} = ?" for field in fields)
-            values = [updates[field] for field in fields]
-            conn.execute(
-                f"UPDATE docs SET {assignments}, updated_at = ? WHERE id = ?",
-                (*values, ts, doc_id),
+        request: Request = None,  # type: ignore[assignment]
+        ws: str | None = None,
+    ) -> Any:
+        try:
+            w_root, w_dir = guard_doc_write(request, ws, doc_id)
+            updates = _editable_updates(payload, allowed_fields={"title", "body"})
+            expected_updated_at = _expected_updated_at(payload)
+            try:
+                done = runs_docs.edit_doc(
+                    w_root,
+                    w_dir,
+                    doc_id,
+                    title=updates.get("title"),
+                    body=updates.get("body"),
+                    expected_updated_at=expected_updated_at,
+                    record="if_tracked",
+                )
+            except ResearchError as error:
+                if error.code == "NOT_FOUND":
+                    raise HTTPException(status_code=404, detail="Doc not found") from None
+                if error.code == "CONFLICT":
+                    raise HTTPException(status_code=409, detail=error.message) from None
+                raise
+        except ResearchError as error:
+            return research_error_response(error)
+        warnings: list[dict[str, str]] = []
+        try:
+            append_event(
+                w_root, "doc.update", row_to_dict(done["after"]), state_dir=w_dir
             )
-            event_row = conn.execute(
-                "SELECT * FROM docs WHERE id = ?",
-                (doc_id,),
-            ).fetchone()
-            data = _doc_detail(conn, doc_id)
-        append_event(root, "doc.update", row_to_dict(event_row), state_dir=state_dir)
+        except OSError as error:
+            warnings.append({"code": "AUDIT_WRITE_FAILED", "message": str(error)})
+        with (
+            typed_refs_for(None) as typed,
+            readonly_transaction(w_root, state_dir=w_dir) as conn,
+        ):
+            data = _doc_detail(
+                conn,
+                doc_id,
+                paths_for(w_root, w_dir).state_dir,
+                None,
+                typed_refs=typed,
+                project_layer=project_layer_for(None),
+                workspace_name=workspace_name,
+            )
+        if warnings:
+            data["warnings"] = warnings
         return data
 
     def doc_context(doc_id: str, ws: str | None):
@@ -706,10 +889,23 @@ def create_app(
         return data
 
     @app.post("/api/docs/{doc_id}/charts/{chart_id}/refresh")
-    def api_refresh_doc_chart(doc_id: str, chart_id: str) -> dict[str, Any]:
-        with readonly_transaction(root, state_dir=state_dir) as conn:
+    def api_refresh_doc_chart(
+        doc_id: str,
+        chart_id: str,
+        request: Request = None,  # type: ignore[assignment]
+        ws: str | None = None,
+    ) -> Any:
+        try:
+            w_root, w_dir = guard_doc_write(request, ws, doc_id)
+        except ResearchError as error:
+            return research_error_response(error)
+        with readonly_transaction(w_root, state_dir=w_dir) as conn:
             _require_doc(conn, doc_id)
-        return render_chart(doc_chart_context(state_root, doc_id), chart_id, refresh=True)
+        return render_chart(
+            doc_chart_context(paths_for(w_root, w_dir).state_dir, doc_id),
+            chart_id,
+            refresh=True,
+        )
 
     @app.get("/api/docs/{doc_id}/assets/{asset_path:path}")
     def api_doc_asset(doc_id: str, asset_path: str, ws: str | None = None) -> FileResponse:
@@ -828,18 +1024,47 @@ def _tag_assets(data: dict[str, Any], kind: str, key: str) -> dict[str, Any]:
     return out
 
 
+def _sole_linked_project(workspace_name: str | None) -> str | None:
+    """Id of the one registered research project that links this workspace."""
+    if not workspace_name:
+        return None
+    from expnote.research.registry import load_registry
+
+    try:
+        entries = load_registry().projects.values()
+    except ResearchError:
+        return None
+    ids = [e.id for e in entries if workspace_name in e.workspaces]
+    return ids[0] if len(ids) == 1 else None
+
+
 def render_markdown(
-    text: str, active_run_ids: set[str] | None = None, *, doc_id: str | None = None
+    text: str,
+    active_run_ids: set[str] | None = None,
+    *,
+    doc_id: str | None = None,
+    typed_refs=None,
 ) -> str:
     """Run analysis prose: the shared Markdown engine, `runs_doc` profile."""
-    return render_runs_markdown(text, active_run_ids, doc_id=doc_id)
+    return render_runs_markdown(
+        text, active_run_ids, doc_id=doc_id, typed_refs=typed_refs
+    )
 
 
 def render_doc_markdown(
-    text: str, active_run_ids: set[str] | None = None, *, doc_id: str | None = None
+    text: str,
+    active_run_ids: set[str] | None = None,
+    *,
+    doc_id: str | None = None,
+    typed_refs=None,
+    annotate: bool = False,
 ) -> str:
-    """Doc body: as `render_markdown`; `{{chart:id}}` lines become chart sections."""
-    return render_runs_markdown(text, active_run_ids, doc_id=doc_id)
+    """Doc body: as `render_markdown`; `{{chart:id}}` lines become chart sections.
+
+    `annotate` carries the block metadata an annotation anchors to."""
+    return render_runs_markdown(
+        text, active_run_ids, doc_id=doc_id, typed_refs=typed_refs, annotate=annotate
+    )
 
 
 def render_inline_text(text: str, active_run_ids: set[str] | None = None) -> str:
@@ -853,6 +1078,9 @@ def _run_detail(
     run_id: str,
     workspace_dir: Path | None = None,
     ws_key: str | None = None,
+    *,
+    typed_refs=None,
+    workspace_name: str | None = None,
 ) -> dict[str, Any]:
     row = conn.execute(
         f"""
@@ -870,7 +1098,9 @@ def _run_detail(
     active_run_ids = _active_run_ids(conn)
     data = _render_run_text_fields(row_to_dict(row), active_run_ids)
     data["analysis_html"] = render_markdown(
-        str(data.get("analysis") or ""), active_run_ids
+        str(data.get("analysis") or ""),
+        active_run_ids,
+        typed_refs=_workspace_refs(conn, typed_refs, ws_key, workspace_name),
     )
     data["artifacts"] = [
         row_to_dict(artifact)
@@ -903,6 +1133,11 @@ def _doc_detail(
     doc_id: str,
     workspace_dir: Path | None = None,
     ws_key: str | None = None,
+    *,
+    typed_refs=None,
+    version: int | None = None,
+    project_layer: dict | None = None,
+    workspace_name: str | None = None,
 ) -> dict[str, Any]:
     row = conn.execute(
         """
@@ -916,11 +1151,62 @@ def _doc_detail(
         raise HTTPException(status_code=404, detail="Doc not found")
     active_run_ids = _active_run_ids(conn)
     data = row_to_dict(row)
+    shown = str(data.get("body") or "")
+    if workspace_dir is not None:
+        # Annotations live in the workspace's own sidecar; reading never
+        # creates it. A historical version shows its recorded text, in `body`
+        # and `body_html` alike, and a version that was never recorded is a 404.
+        try:
+            with runs_docs.open_readonly(workspace_dir) as store:
+                if version is not None:
+                    shown = runs_docs.shown_text(store, data, version)
+                    data["body"] = shown
+                data["annotation"] = runs_docs.annotation_payload(
+                    store,
+                    data,
+                    readonly=ws_key is not None,
+                    project_layer=project_layer,
+                    version=version,
+                )
+        except ResearchError as error:
+            if error.code == "NOT_FOUND":
+                raise HTTPException(status_code=404, detail=error.message) from None
+            raise
+        data["capabilities"] = data["annotation"]["capabilities"]
     data["body_html"] = render_doc_markdown(
-        str(data.get("body") or ""), active_run_ids, doc_id=doc_id
+        shown,
+        active_run_ids,
+        doc_id=doc_id,
+        typed_refs=_workspace_refs(conn, typed_refs, ws_key, workspace_name),
+        annotate=workspace_dir is not None,
     )
     data["runs"] = _doc_runs(conn, doc_id, active_run_ids=active_run_ids)
+    # Where this doc links to, and who links here (schema 8 `doc_links`).
+    # A historical `?version=N` parses its recorded text rather than current links.
+    data["links"] = (
+        doc_links.links_for_body(conn, shown)
+        if version is not None
+        else doc_links.doc_outgoing_links(conn, doc_id)
+    )
+    data["backlinks"] = doc_links.doc_backlinks(conn, doc_id)
     return data
+
+
+def _workspace_refs(
+    conn: sqlite3.Connection,
+    typed_refs,
+    ws_key: str | None,
+    workspace_name: str | None,
+):
+    """The `[[...]]` resolver of a rendered body: this workspace's own docs,
+    benchmarks and collections first (so it works with no research project at
+    all), then the project's typed references when there is one."""
+    return doc_links.chain_refs(
+        doc_links.local_ref_resolver(
+            conn, ws_key=ws_key, workspace_name=workspace_name
+        ),
+        typed_refs,
+    )
 
 
 def _editable_updates(

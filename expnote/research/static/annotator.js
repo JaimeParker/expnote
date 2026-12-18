@@ -1074,7 +1074,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // wherever the user can annotate — batches or not — but an edit of an
   // existing draft stays draft-only, so it hides while editing. Reloading
   // after the post lands the new published card in the panel.
-  const canAsk=!readonly && A.capabilities.annotate !== false && Boolean(A.askPath);
+  // Every control that writes to a thread (reply, status, recall, new notes) needs the
+  // `annotate` switch on and a writable page; reading progress needs neither.
+  const canWrite=!readonly && A.capabilities.annotate !== false;
+  const canAsk=canWrite && Boolean(A.askPath);
   // "仅记录" is record-only: nothing is sent to the agent, so Ask now is
   // not offered while the note is chosen (changing the choice back brings
   // it back). The editor and the server both refuse to send a note.
@@ -1238,7 +1241,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     return activityLoading;
   };
   const mountActivity = (ann, card, onMounted) => {
-    if (!A.supportsBatches || readonly) return;
+    // A methodology page (rounds, batches) mounts the full lights only while it is
+    // writable. An Overview or Runs document has no rounds: it mounts the document
+    // unread chip and "Mark as read" alone, and keeps them when annotating is
+    // switched off (reading progress writes nothing a switch guards).
+    if (A.supportsBatches && readonly) return;
     loadActivity().then(mod => {
       if (!mod?.mountAnnotationActivity) return;
       try {
@@ -1247,6 +1254,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           card,
           data,
           adapter: A,
+          documentOnly: !A.supportsBatches,
           signal: abort.signal,
           write: (path, body, method = 'POST') => writeForAnn(ann, 'activity')(path, body, method),
           reload,
@@ -1786,7 +1794,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.recallHint'),
           recallBtn, confirmWrap, recallError);
       };
-      if (publishedRedesign) {
+      // The `annotate` switch (or a read-only page) off: the thread can be read,
+      // but there is nothing to reply to, set the status of or recall.
+      if (!canWrite) {
+        // no status select, no reply box
+      } else if (publishedRedesign) {
         // Grouped More, never one loose pile: thread state (status +
         // recall) apart from recording a conclusion (Decide, with its
         // explanation), apart from the pending-DSN/Plan/agent link
@@ -1936,7 +1948,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       replyFoldEl = replyFold;
       replyTextareaEl = reply;
       const replyOutsideFold = A.supportsBatches && !foldQuestion && !replies.length;
-      if (!replyOutsideFold) threadBody.append(replyFold);
+      if (canWrite && !replyOutsideFold) threadBody.append(replyFold);
       if (A.supportsBatches) {
         // More (status, Decide, link actions) drops under the head; the
         // deliveries slot and the folded replies follow below it. A
@@ -1949,7 +1961,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
         }
         if (foldQuestion || replies.length) card.append(fold);
-        if (replyOutsideFold) card.append(replyFold);
+        if (canWrite && replyOutsideFold) card.append(replyFold);
       } else {
         card.append(actions, locateNote);
         if (ann.ask && ann.awaiting === 'agent') {

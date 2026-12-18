@@ -20,7 +20,7 @@ def document_dir(resolved, profile, kind: str, location: str | None = None) -> P
             location
             or (resolved.entry.storage(kind) if kind != "discuss" else "research")
         )
-        == "vault"
+        in ("vault", "sqlite")
     )
     root = resolved.project_dir if vault_owned else resolved.material_dir
     if kind == "appendix" and vault_owned and split:

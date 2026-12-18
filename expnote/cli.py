@@ -10,6 +10,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,7 @@ from urllib.parse import unquote, urlparse
 
 import typer
 
+from expnote import doc_links
 from expnote.adapters.rlgarden import load_config, run_fields_from_config
 from expnote.db import (
     SCHEMA_VERSION,
@@ -41,11 +43,19 @@ from expnote.db import (
 )
 from expnote.markdown import (
     diff_collection_section,
-    ensure_curated_collection_target,
+    guarded_path,
+    preflight_collection_target,
     projection_conflicts,
+    retire_projected_note,
     run_note_filename,
     sync_collection_section,
     sync_markdown,
+    validate_projection_paths,
+)
+from expnote.path_guard import (
+    NotRegularFileError,
+    UnreadableFileError,
+    open_regular_fd,
 )
 from expnote.research import cli as research_cli
 from expnote.research import commands as research_commands
@@ -60,6 +70,7 @@ from expnote.wandb_live import (
     parse_wandb_run_url,
 )
 from expnote.workspace import (
+    ProjectionDisabled,
     WorkspaceContext,
     data_home,
     default_workspace_dir,
@@ -138,6 +149,9 @@ app.command("reindex", rich_help_panel="Research layer (vault)")(
 app.command("search", rich_help_panel="Research layer (vault)")(
     research_commands.search_command
 )
+app.add_typer(
+    research_commands.index_app, name="index", rich_help_panel="Research layer (vault)"
+)
 app.command("next", rich_help_panel="Research layer (vault)")(
     research_commands.next_command
 )
@@ -200,6 +214,25 @@ app.add_typer(
     research_commands.note_app,
     name="note",
     rich_help_panel="Research layer (vault)",
+)
+app.add_typer(
+    research_cli.export_app,
+    name="export",
+    rich_help_panel="Research layer (vault)",
+)
+app.add_typer(
+    research_cli.backup_app,
+    name="backup",
+    rich_help_panel="Research layer (vault)",
+)
+app.command("read", rich_help_panel="Research layer (vault)")(
+    research_commands.read_command
+)
+app.command("links", rich_help_panel="Research layer (vault)")(
+    research_commands.links_command
+)
+app.command("backlinks", rich_help_panel="Research layer (vault)")(
+    research_commands.backlinks_command
 )
 
 WorkspaceOption = Annotated[
@@ -989,7 +1022,10 @@ _RESULT_HELP = (
 
 
 def _refuse_research_vault_root(obsidian_root: Path) -> None:
-    vault = research_vault_overlapping(obsidian_root)
+    try:
+        vault = research_vault_overlapping(obsidian_root)
+    except ProjectionDisabled as error:
+        raise typer.BadParameter(str(error)) from None
     if vault is not None:
         raise typer.BadParameter(research_vault_refusal(vault))
 
@@ -1308,6 +1344,18 @@ def init(
     if obsidian_root is not None:
         _refuse_research_vault_root(root)
     output_docs_dir = docs_dir or default_docs_dir(notes_dir)
+    if obsidian_root is not None:
+        try:
+            # Everything is checked before the first directory or file is made.
+            validate_projection_paths(
+                root,
+                state_dir,
+                notes_dir=notes_dir,
+                docs_dir=output_docs_dir,
+                index_path=index_path,
+            )
+        except RuntimeError as error:
+            raise typer.BadParameter(str(error)) from None
     init_store(
         root,
         state_dir=state_dir,
@@ -1374,26 +1422,56 @@ def workspace_pack(
 ) -> None:
     """Pack a workspace state directory for transfer to another device.
 
-    The archive holds exactly `expnote-pack.json` plus the whole state
-    directory under `state/`; nothing else is included, and the archive
-    path cannot be inside the state directory.
+    The archive holds exactly `expnote-pack.json` plus the state directory
+    under `state/`; the archive path must be a file name (not a directory) and
+    cannot be inside the state directory. The database is a consistent
+    snapshot, so a running `expnote web` is fine. Left out: the live WAL database
+    sidecars (`expnote.sqlite-wal`, `-shm`, `-journal`), pre-migration database
+    backups (`*.pre-*.sqlite`) and `*.bak` files. Symbolic links, hard links
+    (any file with more than one name) and special files are refused, and so is
+    a directory that cannot be read, so a pack is never silently incomplete.
     """
     ctx = _workspace_context(workspace, workspace_dir)
     state_dir = ctx.workspace_dir
     archive_path = archive_path.expanduser().resolve()
     if _is_relative_to(archive_path, state_dir):
         raise typer.BadParameter("archive path cannot be inside workspace-dir")
-    if not (state_dir / "expnote.sqlite").exists():
-        raise typer.BadParameter(f"workspace database not found: {state_dir}")
+    if archive_path.is_dir():
+        raise typer.BadParameter(
+            f"archive path is a directory: {archive_path}; name the .tar.gz file"
+        )
+    db_path = state_dir / _PACK_DB
+    try:
+        db_info = db_path.lstat()
+    except FileNotFoundError:
+        raise typer.BadParameter(f"workspace database not found: {state_dir}") from None
+    if stat.S_ISLNK(db_info.st_mode):
+        raise _pack_refusal("a symbolic link", db_path)
+    if not stat.S_ISREG(db_info.st_mode):
+        raise _pack_refusal("a directory or special file", db_path)
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     manifest = _workspace_pack_manifest(ctx)
-    with tarfile.open(archive_path, "w:gz") as archive:
-        info = tarfile.TarInfo("expnote-pack.json")
-        payload = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode()
-        info.size = len(payload)
-        archive.addfile(info, fileobj=io.BytesIO(payload))
-        archive.add(state_dir, arcname="state")
+    # The state directory is staged first: the database is snapshotted with
+    # SQLite's online backup (a live `expnote web` may hold it in WAL mode),
+    # sidecar and backup files stay out, and links are refused, so the archive
+    # always passes the checks `workspace unpack` runs.
+    with tempfile.TemporaryDirectory(
+        prefix=".expnote-pack-", dir=archive_path.parent
+    ) as staging_text:
+        staging = Path(staging_text)
+        staged_state = staging / "state"
+        _stage_workspace_state(state_dir, staged_state)
+        staged_archive = staging / "workspace.tar.gz"
+        with tarfile.open(staged_archive, "w:gz") as archive:
+            info = tarfile.TarInfo("expnote-pack.json")
+            payload = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode()
+            info.size = len(payload)
+            archive.addfile(info, fileobj=io.BytesIO(payload))
+            archive.add(staged_state, arcname="state")
+        with tarfile.open(staged_archive, "r:gz") as archive:
+            _validate_workspace_archive(archive)
+        os.replace(staged_archive, archive_path)
 
     _emit(
         {
@@ -1527,6 +1605,212 @@ def workspace_unpack(
     )
 
 
+_PACK_DB = "expnote.sqlite"
+_PACK_DB_SIDECARS = {f"{_PACK_DB}-wal", f"{_PACK_DB}-shm", f"{_PACK_DB}-journal"}
+_PACK_BACKUP_RE = re.compile(r".+\.pre-.+\.sqlite(-wal|-shm|-journal)?")
+
+
+def _pack_excludes(name: str, top_level: bool) -> bool:
+    """Files `workspace pack` leaves out: live database sidecars (the snapshot
+    replaces them), pre-migration database backups and `.bak` files."""
+    if top_level and name in _PACK_DB_SIDECARS:
+        return True
+    return name.endswith(".bak") or _PACK_BACKUP_RE.fullmatch(name) is not None
+
+
+def _pack_refusal(kind: str, path: Path) -> typer.BadParameter:
+    return typer.BadParameter(f"workspace holds {kind}, which cannot be packed: {path}")
+
+
+def _raise_walk_error(error: OSError) -> None:
+    """`os.walk` skips an unreadable directory silently; a pack must not."""
+    raise typer.BadParameter(
+        f"workspace directory cannot be read, so it cannot be packed: "
+        f"{error.filename}: {error.strerror}"
+    )
+
+
+def _stage_workspace_state(source: Path, target: Path) -> None:
+    """Copy `source` to `target` for packing; refuse links and special files."""
+    target.mkdir(parents=True)
+    db_staged = False
+    for current, dirs, files in os.walk(
+        source, followlinks=False, onerror=_raise_walk_error
+    ):
+        here = Path(current)
+        relative = here.relative_to(source)
+        top_level = relative == Path(".")
+        for name in dirs:
+            entry = here / name
+            if entry.is_symlink():
+                raise _pack_refusal("a symbolic link", entry)
+            if top_level and name == _PACK_DB:
+                raise _pack_refusal("a directory", entry)
+            (target / relative / name).mkdir(parents=True, exist_ok=True)
+        for name in files:
+            # Excluded files are never inspected: a live sidecar may vanish
+            # between the listing and here.
+            if _pack_excludes(name, top_level):
+                continue
+            path = here / name
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                raise typer.BadParameter(
+                    f"workspace file vanished while packing: {path}"
+                ) from None
+            if stat.S_ISLNK(info.st_mode):
+                raise _pack_refusal("a symbolic link", path)
+            if not stat.S_ISREG(info.st_mode):
+                raise _pack_refusal("a special file", path)
+            if info.st_nlink > 1:  # the database included
+                raise _pack_refusal("a hard link", path)
+            if top_level and name == _PACK_DB:
+                _snapshot_database(path, target / name)
+                db_staged = True
+            else:
+                _copy_regular_file(path, target / relative / name)
+    if not db_staged or not (target / _PACK_DB).is_file():
+        raise typer.BadParameter(f"workspace database not found: {source}")
+
+
+def _copy_regular_file(source: Path, target: Path) -> None:
+    """Copy the regular file at `source` from a verified descriptor.
+
+    The descriptor is opened without following a link and checked after the
+    open, so a file swapped for a link or another file since it was listed is
+    refused instead of followed.
+    """
+    try:
+        fd = open_regular_fd(source)
+    except NotRegularFileError:
+        raise _pack_refusal("a symbolic link or special file", source) from None
+    except UnreadableFileError as error:
+        raise typer.BadParameter(str(error)) from None
+    if fd is None:
+        raise typer.BadParameter(f"workspace file vanished while packing: {source}")
+    with os.fdopen(fd, "rb") as origin:
+        info = os.fstat(origin.fileno())
+        if info.st_nlink > 1:
+            raise _pack_refusal("a hard link", source)
+        with open(target, "xb") as copy:
+            shutil.copyfileobj(origin, copy)
+    os.chmod(target, stat.S_IMODE(info.st_mode))
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def _snapshot_database(source: Path, target: Path) -> None:
+    """A consistent copy of a database that may be open and in WAL mode.
+
+    Holds a verified no-follow descriptor over the database while SQLite opens
+    the non-resolved path read-only (`mode=ro`) and backs it up, checking that
+    the pathname still refers to the very same single-link regular inode before
+    and after reading.
+    """
+    try:
+        fd = open_regular_fd(source)
+    except NotRegularFileError:
+        raise _pack_refusal("a symbolic link or special file", source) from None
+    except UnreadableFileError as error:
+        raise typer.BadParameter(str(error)) from None
+    if fd is None:
+        raise typer.BadParameter(f"workspace database vanished while packing: {source}")
+    try:
+        pinned = os.fstat(fd)
+        if pinned.st_nlink > 1:
+            raise _pack_refusal("a hard link", source)
+        expected_id = (pinned.st_dev, pinned.st_ino)
+
+        def _verify_same() -> None:
+            try:
+                cur = os.lstat(source)
+            except FileNotFoundError:
+                raise typer.BadParameter(
+                    f"workspace database vanished while packing: {source}"
+                ) from None
+            if stat.S_ISLNK(cur.st_mode) or not stat.S_ISREG(cur.st_mode):
+                raise _pack_refusal("a symbolic link or special file", source)
+            if cur.st_nlink > 1:
+                raise _pack_refusal("a hard link", source)
+            if (cur.st_dev, cur.st_ino) != expected_id:
+                raise _pack_refusal("a replaced file", source)
+
+        def _proc_reg_fds() -> dict[str, tuple[int, int]] | None:
+            try:
+                names = os.listdir("/proc/self/fd")
+            except OSError:
+                return None
+            found: dict[str, tuple[int, int]] = {}
+            for fd_name in names:
+                try:
+                    info = os.stat(Path("/proc/self/fd") / fd_name)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    found[fd_name] = (info.st_dev, info.st_ino)
+            return found
+
+        def _verify_opened_fd(before: dict[str, tuple[int, int]] | None) -> None:
+            if before is None:
+                return
+            after = _proc_reg_fds()
+            if after is None:
+                return
+            matched = False
+            parent_dir = source.parent.resolve()
+            allowed_sidecars = {
+                f"{source.name}-wal",
+                f"{source.name}-shm",
+                f"{source.name}-journal",
+            }
+            for fd_name, fid in after.items():
+                if before.get(fd_name) == fid:
+                    continue
+                if fid == expected_id:
+                    matched = True
+                    continue
+                proc_fd = Path("/proc/self/fd") / fd_name
+                try:
+                    link_target = Path(os.readlink(proc_fd))
+                except OSError:
+                    raise _pack_refusal("a replaced file", source) from None
+                if (
+                    link_target.parent.resolve() != parent_dir
+                    or link_target.name not in allowed_sidecars
+                ):
+                    raise _pack_refusal("a replaced file", source)
+            if not matched:
+                raise _pack_refusal("a replaced file", source)
+
+        _verify_same()
+        before_fds = _proc_reg_fds()
+        uri = f"{Path(os.path.abspath(source)).as_uri()}?mode=ro"
+        try:
+            origin = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error as error:
+            raise typer.BadParameter(
+                f"workspace database cannot be opened for packing: {source}: {error}"
+            ) from None
+        try:
+            origin.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            _verify_opened_fd(before_fds)
+            _verify_same()
+            copy = sqlite3.connect(target)
+            try:
+                origin.backup(copy)
+            except sqlite3.Error as error:
+                raise typer.BadParameter(
+                    f"workspace database cannot be copied: {source}: {error}"
+                ) from None
+            finally:
+                copy.close()
+            _verify_same()
+        finally:
+            origin.close()
+    finally:
+        os.close(fd)
+
+
 def _workspace_pack_manifest(ctx: WorkspaceContext) -> dict[str, object]:
     config = _read_simple_config(ctx.workspace_dir / "config.toml")
     return {
@@ -1555,6 +1839,11 @@ def _validate_workspace_archive(archive: tarfile.TarFile) -> None:
         raise typer.BadParameter("archive does not contain expnote-pack.json")
     if "state" not in names and not any(name.startswith("state/") for name in names):
         raise typer.BadParameter("archive does not contain state/")
+    db_members = [m for m in archive.getmembers() if m.name == f"state/{_PACK_DB}"]
+    if len(db_members) != 1 or not db_members[0].isfile():
+        raise typer.BadParameter(
+            f"archive must contain exactly one regular file state/{_PACK_DB}"
+        )
 
 
 def _read_simple_config(path: Path) -> dict[str, str]:
@@ -2095,6 +2384,7 @@ def _insert_run(
                 json.dumps(metadata, ensure_ascii=False, sort_keys=True),
             ),
         )
+        doc_links.reresolve_targets(conn, target_kind="run", target_id=run_id)
         row = conn.execute(
             """
             SELECT runs.*, topics.title AS topic_title, topics.collection_id,
@@ -2460,6 +2750,7 @@ def run_delete(
             "UPDATE runs SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (ts, ts, run_id),
         )
+        doc_links.reresolve_targets(conn, target_kind="run", target_id=run_id)
     payload = {"id": run_id, "deleted_at": ts}
     append_event(root, "run.delete", payload, state_dir=state_dir)
     _emit(payload, json_output)
@@ -2553,7 +2844,8 @@ def _run_note_path(
     if obsidian_root is None:
         return None
     config = read_config(root, state_dir=state_dir)
-    return root / config["notes_dir"] / run_note_filename(run_id)
+    notes_dir = guarded_path(root, config["notes_dir"], "notes_dir")
+    return notes_dir / run_note_filename(run_id)
 
 
 def _run_exists(conn: sqlite3.Connection, run_id: str) -> bool:
@@ -2596,6 +2888,10 @@ def run_rename(
             for table, column in _RUN_ID_FK_COLUMNS
         }
         all_runs = [row_to_dict(row) for row in conn.execute("SELECT * FROM runs")]
+        old_hash_row = conn.execute(
+            "SELECT analysis_rendered_hash FROM runs WHERE id = ?", (old_id,)
+        ).fetchone()
+    old_analysis_hash = str(old_hash_row[0] or "") if old_hash_row else ""
 
     text_updates = []
     for run in all_runs:
@@ -2610,8 +2906,12 @@ def run_rename(
                 }
             )
 
-    old_note_path = _run_note_path(root, state_dir, ctx.obsidian_root, old_id)
     stale_note_warnings: list[str] = []
+    try:
+        old_note_path = _run_note_path(root, state_dir, ctx.obsidian_root, old_id)
+    except ProjectionDisabled as error:
+        old_note_path = None
+        stale_note_warnings.append(f"stale run note not removed: {error}")
     if ctx.projection_refusal is not None and old_note_path is not None:
         if old_note_path.exists():
             stale_note_warnings.append(
@@ -2676,6 +2976,8 @@ def run_rename(
             )
             if row_id != new_run_id:
                 other_updated_ids.append(row_id)
+        for renamed in (old_id, new_run_id):
+            doc_links.reresolve_targets(conn, target_kind="run", target_id=renamed)
         # `transaction()` commits on normal exit from this block. PRAGMA
         # foreign_keys cannot be turned back on until then (it is a no-op
         # while a transaction is pending), so re-enabling it and running the
@@ -2692,9 +2994,32 @@ def run_rename(
         )
 
     stale_note_removed = None
-    if old_note_path is not None and old_note_path.exists():
-        old_note_path.unlink()
-        stale_note_removed = str(old_note_path)
+    if old_note_path is not None:
+        try:
+            outcome = retire_projected_note(old_note_path, old_analysis_hash)
+        except (ProjectionDisabled, OSError) as error:
+            outcome = None
+            stale_note_warnings.append(
+                f"stale run note not removed ({old_note_path}): {error}"
+            )
+        if outcome == "removed":
+            stale_note_removed = str(old_note_path)
+        elif outcome == "stripped":
+            stale_note_warnings.append(
+                f"stale run note {old_note_path}: only the expnote managed block "
+                "was removed; your own text outside it is kept"
+            )
+        elif outcome == "edited":
+            stale_note_warnings.append(
+                f"stale run note {old_note_path} holds Analysis edits that were "
+                "never imported; the whole note is left untouched. Copy the "
+                "text you want to keep, then delete the note yourself"
+            )
+        elif outcome == "kept":
+            stale_note_warnings.append(
+                f"stale run note {old_note_path} has no expnote managed block; "
+                "it is left as is"
+            )
 
     rename_payload = {"old_id": old_id, "new_id": new_run_id}
     append_event(root, "run.rename", rename_payload, state_dir=state_dir)
@@ -2959,6 +3284,7 @@ def doc_add(
             """,
             (doc_id, collection_id, title, body or "", "{}", ts, ts),
         )
+        doc_links.doc_changed(conn, doc_id)
         seen_run_ids: set[str] = set()
         position = 1
         for run_id in run_ids or []:
@@ -2981,6 +3307,171 @@ def doc_add(
     _emit(data, json_output)
 
 
+@doc_app.command(
+    "inbox",
+    help="Annotations the user made on documents that wait for you (read only): "
+    "this workspace's Runs documents and, with --project, that project's Overview "
+    "documents. Methodology rounds are not listed here.",
+)
+def doc_inbox_command(
+    workspace: WorkspaceOption = None,
+    workspace_dir: WorkspaceDirOption = None,
+    project: Annotated[
+        str | None,
+        typer.Option(
+            "--project",
+            help="Also list this research project's plan/evidence/result/"
+            "analysis annotations.",
+        ),
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    from expnote.research import doc_inbox
+    from expnote.research.errors import ResearchError
+
+    ctx = _workspace_context(workspace, workspace_dir)
+    warnings: list[dict[str, str]] = []
+    items = doc_inbox.workspace_items(
+        ctx.root, ctx.workspace_dir, ctx.name, warnings=warnings
+    )
+    if project:
+        from expnote.research.methodology_cli import _readonly_preview_store
+        from expnote.research.registry import open_project
+
+        try:
+            context = open_project(project)
+            # Read only: a pending two-store recovery refuses, and the store is
+            # opened `mode=ro` and migrated in memory (nothing is recovered,
+            # created or upgraded on disk).
+            with _readonly_preview_store(context.entry.id) as store:
+                items = doc_inbox.project_items(store, context.entry.id) + items
+        except ResearchError as error:
+            typer.echo(f"{error.code}: {error.message}", err=True)
+            raise typer.Exit(error.exit_code) from None
+    for warning in warnings:
+        typer.echo(f"Warning: {warning['message']}", err=True)
+    data = {"workspace": ctx.name, "project": project, "documentAnnotations": items}
+    if json_output:
+        _emit(data, True)
+        return
+    if not items:
+        typer.echo("nothing waits for you on documents")
+        return
+    for item in items:
+        where = item["workspace"] or f"project {project}"
+        typer.echo(
+            f"{item['address']} ({item['docKind']} {item['docRef']} "
+            f"v{item['versionSeq']}, {where}): {item['preview']}"
+        )
+
+
+@doc_app.command(
+    "reply",
+    help="Reply, as the agent, to a user annotation on a Runs document of this "
+    "workspace. Previews by default (exit 4, nothing written); --apply records "
+    "the reply (author_type agent) in the workspace's annotations.sqlite and "
+    "audits it in events.jsonl.",
+)
+def doc_reply_command(
+    annotation_id: Annotated[
+        str, typer.Argument(help="The annotation (ANN-0001 or DOC-0001/ANN-1).")
+    ],
+    workspace: WorkspaceOption = None,
+    workspace_dir: WorkspaceDirOption = None,
+    body: Annotated[
+        str,
+        typer.Option("--body", help="The reply text (Markdown, LaTeX allowed)."),
+    ] = "",
+    status: Annotated[
+        str | None,
+        typer.Option(
+            "--status",
+            help="Also move the thread: answered, open or dismissed.",
+        ),
+    ] = None,
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent",
+            help="The acting agent (<model> or agent:<model>) named on the reply; "
+            "default `agent`. The names user, web, gui and system are reserved.",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Record the reply (default: preview, exit 4)."),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    from expnote.research import runs_docs
+    from expnote.research.errors import ResearchError
+
+    ctx = _workspace_context(workspace, workspace_dir)
+    by = (agent or "agent").strip()
+    try:
+        if by.removeprefix("agent:") in {"", "user", "web", "gui", "system"}:
+            raise ResearchError(
+                "USAGE_BAD_VALUE",
+                f"{by!r} cannot be the agent's name",
+                exit_code=2,
+                remediation="pass --agent <model>",
+            )
+        runs_docs.check_agent_reply(body, status)
+        with runs_docs.open_readonly(ctx.workspace_dir) as store:
+            if store is None:
+                raise ResearchError(
+                    "NOT_FOUND",
+                    f"{annotation_id} was not found: this workspace has no "
+                    "document annotations",
+                    exit_code=3,
+                )
+            ann, runs_id = runs_docs.runs_annotation(store, annotation_id)
+        data = {
+            "annotation": ann["id"],
+            "document": runs_id,
+            "workspace": ctx.name,
+            "author_type": "agent",
+            "author": by,
+            "status": status,
+            "applied": False,
+        }
+        if not apply:
+            _emit(data, json_output)
+            raise typer.Exit(4)
+        with runs_docs.locked_doc(
+            ctx.root, ctx.workspace_dir, runs_id, ctx.workspace_dir
+        ) as (store, _row):
+            done = runs_docs.agent_reply(
+                store, ann["id"], body=body, by=by, status=status
+            )
+        data = {
+            **data,
+            "applied": True,
+            "status": done["annotation"]["status"],
+        }
+    except ResearchError as error:
+        typer.echo(f"{error.code}: {error.message}", err=True)
+        raise typer.Exit(error.exit_code) from None
+    try:
+        append_event(
+            ctx.root,
+            "doc.reply",
+            {
+                "annotation": data["annotation"],
+                "document": runs_id,
+                "author_type": "agent",
+                "author": by,
+                "status": done["annotation"]["status"],
+            },
+            state_dir=ctx.workspace_dir,
+        )
+    except OSError as error:
+        data["warnings"] = [
+            {"code": "AUDIT_WRITE_FAILED", "message": str(error)}
+        ]
+    _emit(data, json_output)
+
+
 @doc_app.command("show", help="Show an analysis document and its linked runs.")
 def doc_show(
     doc_id: Annotated[str, typer.Argument(help="Document id.")],
@@ -2994,6 +3485,56 @@ def doc_show(
     with readonly_transaction(root, state_dir=state_dir) as conn:
         data = _doc_data(conn, doc_id)
     _emit(data, json_output)
+
+
+@doc_app.command(
+    "links",
+    help="Show the [[links]] in a document and the live documents that link to it.",
+)
+def doc_links_command(
+    doc_id: Annotated[str, typer.Argument(help="Document id.")],
+    workspace: WorkspaceOption = None,
+    workspace_dir: WorkspaceDirOption = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    ctx = _workspace_context(workspace, workspace_dir)
+    with readonly_transaction(ctx.root, state_dir=ctx.workspace_dir) as conn:
+        row = _require_doc_row(conn, doc_id)
+        data: dict[str, object] = {
+            "doc_id": doc_id,
+            "title": row["title"],
+            "links": doc_links.doc_outgoing_links(conn, doc_id),
+            "backlinks": doc_links.doc_backlinks(conn, doc_id),
+        }
+    if json_output:
+        _emit(data, True)
+        return
+    _emit(_format_doc_links(data), False)
+
+
+def _format_doc_links(data: dict[str, Any]) -> str:
+    lines = [f"{data['doc_id']}  {data['title']}", "", "Links:"]
+    for link in data["links"]:
+        written = f"[[{link['raw']}]]"
+        if link["resolution"] == "ambiguous":
+            options = ", ".join(c["id"] for c in link["candidates"])
+            state = f"ambiguous ({options})"
+        elif link["target_id"]:
+            state = f"{link['target_kind']} {link['target_id']} ({link['resolution']})"
+        else:
+            state = "missing"
+        lines.append(f"  line {link['line_no']}: {written} -> {state}")
+    if not data["links"]:
+        lines.append("  (none)")
+    lines += ["", "Referenced by:"]
+    for back in data["backlinks"]:
+        lines.append(
+            f"  {back['src_doc_id']}  {back['title']}  "
+            f"line {back['line_no']}: [[{back['raw']}]]"
+        )
+    if not data["backlinks"]:
+        lines.append("  (none)")
+    return "\n".join(lines)
 
 
 @doc_app.command("list", help="List analysis documents, optionally by collection.")
@@ -3100,7 +3641,7 @@ def doc_update(
     body = _resolve_text_option(body, body_file, "--body")
     append_body = _resolve_text_option(append_body, append_body_file, "--append-body")
     ts = now_iso()
-    with transaction(root, state_dir=state_dir) as conn:
+    with transaction(root, state_dir=state_dir, immediate=True) as conn:
         row = _require_doc_row(conn, doc_id)
         if append_body is not None:
             current_body = row["body"] or ""
@@ -3133,6 +3674,8 @@ def doc_update(
                 "UPDATE docs SET metadata_json = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(metadata, ensure_ascii=False, sort_keys=True), ts, doc_id),
             )
+        if title is not None or body is not None:
+            doc_links.doc_changed(conn, doc_id, old_title=str(row["title"]))
         data = _doc_data(conn, doc_id)
     append_event(root, "doc.update", data, state_dir=state_dir)
     _emit(data, json_output)
@@ -3232,12 +3775,13 @@ def doc_delete(
     root = ctx.root
     state_dir = ctx.workspace_dir
     ts = now_iso()
-    with transaction(root, state_dir=state_dir) as conn:
-        _require_doc_row(conn, doc_id)
+    with transaction(root, state_dir=state_dir, immediate=True) as conn:
+        row = _require_doc_row(conn, doc_id)
         conn.execute(
             "UPDATE docs SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (ts, ts, doc_id),
         )
+        doc_links.doc_changed(conn, doc_id, old_title=str(row["title"]))
         conn.execute(
             """
             UPDATE doc_runs
@@ -3495,6 +4039,9 @@ def sql_collection_add(
             """,
             (collection_id, title, summary, ts, ts),
         )
+        doc_links.reresolve_targets(
+            conn, target_kind="collection", target_id=collection_id
+        )
         row = conn.execute(
             "SELECT * FROM collections WHERE id = ?", (collection_id,)
         ).fetchone()
@@ -3591,6 +4138,9 @@ def sql_collection_delete(
             "UPDATE collections SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (ts, ts, collection_id),
         )
+        doc_links.reresolve_targets(
+            conn, target_kind="collection", target_id=collection_id
+        )
     payload = {"id": collection_id, "deleted_at": ts}
     append_event(root, "collection.delete", payload, state_dir=state_dir)
     _emit(payload, json_output)
@@ -3653,6 +4203,9 @@ def benchmark_add(
             VALUES(?, ?, ?, ?, ?)
             """,
             (benchmark_id, title, summary, ts, ts),
+        )
+        doc_links.reresolve_targets(
+            conn, target_kind="benchmark", target_id=benchmark_id
         )
         row = conn.execute(
             "SELECT * FROM benchmarks WHERE id = ?", (benchmark_id,)
@@ -3749,6 +4302,9 @@ def benchmark_delete(
         conn.execute(
             "UPDATE benchmarks SET deleted_at = ?, updated_at = ? WHERE id = ?",
             (ts, ts, benchmark_id),
+        )
+        doc_links.reresolve_targets(
+            conn, target_kind="benchmark", target_id=benchmark_id
         )
         conn.execute(
             """
@@ -4395,7 +4951,10 @@ def collection_diff(
     state_dir = ctx.workspace_dir
     if not collection_path or not section:
         raise typer.BadParameter("--collection-path and --section are required")
-    result = diff_collection_section(root, state_dir, collection_path, section)
+    try:
+        result = diff_collection_section(root, state_dir, collection_path, section)
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     if json_output:
         _emit(result, True)
     else:
@@ -4638,7 +5197,7 @@ def _sync_collection_section_or_error(
 
 def _preflight_collection_section_target(root: Path, collection_path: str) -> None:
     try:
-        ensure_curated_collection_target(root / collection_path)
+        preflight_collection_target(root, collection_path)
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -4965,7 +5524,25 @@ def web(
     typer.echo(f"expnote web: {url}")
     if open_browser and os.environ.get("EXPNOTE_NO_BROWSER") != "1":
         webbrowser.open(url)
-    uvicorn.run(app_obj, host=host, port=port, log_level="info")
+    # A shared lock for as long as the server runs: `expnote backup pull` probes
+    # it (LOCK_EX | LOCK_NB) and refuses while any foreground server holds it.
+    web_lock = _hold_web_lock()
+    try:
+        uvicorn.run(app_obj, host=host, port=port, log_level="info")
+    finally:
+        web_lock.close()
+
+
+def _hold_web_lock() -> Any:
+    """Take a shared flock on `<data home>/.expnote-web.lock` (several servers
+    can hold it together); closing the handle releases it."""
+    import fcntl
+
+    path = data_home() / ".expnote-web.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+")  # noqa: SIM115 - held until the server exits
+    fcntl.flock(handle, fcntl.LOCK_SH)
+    return handle
 
 
 def _web_servers_path() -> Path:

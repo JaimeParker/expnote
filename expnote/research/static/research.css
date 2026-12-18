@@ -317,6 +317,7 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
   padding: .85rem 1rem; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md);
 }
 .settings-panel[data-category="templates"] { width: min(68rem, calc(100vw - 2 * var(--gut))); }
+.settings-panel[data-category="documents"] { width: min(52rem, calc(100vw - 2 * var(--gut))); }
 .settings-panel [hidden], .settings-panel[hidden] { display: none; }
 .settings-head { display: flex; justify-content: space-between; align-items: center; }
 .settings-head .icon { margin: 0; }
@@ -601,8 +602,14 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 .xt[data-sized] thead th { white-space: normal; overflow-wrap: break-word; }
 .xt[data-sized] thead :is([data-column="compact"], [data-column="numeric"]) { white-space: nowrap; }
 .wl.missing { color: var(--red); border-bottom: 1px dashed currentColor; cursor: help; }
+.wl.ambiguous { color: var(--amber); border-bottom: 1px dotted currentColor; cursor: help; }
 .wl.run-plain, .wl.doc-plain, .wl.file { font-family: var(--font-mono); font-size: 0.88em; border-radius: var(--r-sm); padding: 0 4px; background: color-mix(in srgb, var(--rule) 40%, transparent); }
 a.wl.decision, a.wl.decisions { font-variant-numeric: tabular-nums; }
+/* Typed [[ID]] links: the chip underline carries the live status of what they name. */
+a.wl.typed { font-variant-numeric: tabular-nums; border-bottom: 2px solid var(--rule); }
+.wl[data-status="agreed"], .wl[data-status="in-force"], .wl[data-status="confirmed"], .wl[data-status="decided"], .wl[data-status="answered"], .wl[data-status="closed"], .wl[data-status="finished"], .wl[data-status="recorded"], .wl[data-status="approved"], .wl[data-status="settled"] { border-bottom-color: var(--green); }
+.wl[data-status="proposed"], .wl[data-status="open"], .wl[data-status="draft"], .wl[data-status="running"], .wl[data-status="review"], .wl[data-status="read-out"], .wl[data-status="needs_research"] { border-bottom-color: var(--amber); }
+.wl[data-status="retired"], .wl[data-status="rejected"], .wl[data-status="withdrawn"], .wl[data-status="superseded"], .wl[data-status="retracted"], .wl[data-status="dismissed"], .wl[data-status="failed"], .wl[data-status="dropped"] { border-bottom-color: var(--red); }
 .hubref { white-space: normal; }
 .run-id { font-family: var(--font-mono); }
 .run-id code { white-space: nowrap; }
@@ -1425,6 +1432,17 @@ a.hit-title:hover { color: var(--accent); }
 .doc-version-toolbar select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 4px 8px; max-width: 100%; }
 .doc-diff-slot:not(:empty) { flex-basis: 100%; margin-top: 4px; }
 .doc-record-error:empty, .doc-diff-error:empty { display: none; }
+.doc-edit-slot { display: inline-flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.doc-edit-off { color: var(--muted); }
+.doc-caps-scope { display: flex; gap: .35rem; margin: .6rem 0; }
+.doc-caps-scope .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.doc-caps-table { width: 100%; border-collapse: collapse; margin: .4rem 0; }
+.doc-caps-table th, .doc-caps-table td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.doc-caps-table select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 3px 6px; }
+.doc-caps-cell { display: grid; gap: 2px; justify-items: start; }
+.doc-caps-state.on { color: var(--ok, var(--ink)); }
+.doc-caps-state.off { color: var(--muted); }
+.doc-caps-fixed th { font-weight: normal; }
 .doc-record-version-slot { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (min-width: 1100px) {
   .doc-reader { grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem); align-items: start; }

@@ -10,6 +10,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
+from expnote.path_guard import is_under
 from expnote.research.errors import ResearchError
 from expnote.research.profile import Profile, ProfileNote, read_profile_note
 from expnote.workspace import config_home
@@ -39,7 +40,13 @@ class ProjectEntry:
     workspaces: list[str] = dataclasses.field(default_factory=list)
     quiet_window_seconds: int = 10
 
+    # "vault" (notes in the project's local folder), "split" (drafts in a
+    # shared folder, reviewed copies published) or "managed" (a standalone
+    # project that lives entirely under its state directory).
     layout: str = "vault"
+    # Where Overview documents live: "file" (Markdown files) or "sqlite"
+    # (`annotations.sqlite`, schema v23).
+    carrier: str = "file"
     results_in_vault: bool = False
     evidence_in_vault: bool = False
     # Absolute directory holding the discussion topic folders, outside the
@@ -47,12 +54,26 @@ class ProjectEntry:
     discussions_dir: str = ""
 
     def storage(self, kind: str) -> str:
+        """Where a kind's documents live: `sqlite` (managed projects, whose
+        documents are carried by annotations.sqlite), `vault` or `research`."""
+        if self.layout == "managed":
+            return "sqlite"
         in_vault = (
             self.evidence_in_vault
             if kind in {"ev", "appendix"}
             else self.results_in_vault
         )
-        return "vault" if self.layout == "vault" or in_vault else "research"
+        return (
+            "vault"
+            if self.layout == "vault" or in_vault
+            else "research"
+        )
+
+    @property
+    def workflow(self) -> bool:
+        """Whether lifecycle state lives in `decisions.sqlite` (split and
+        managed projects) rather than in each note's own frontmatter."""
+        return self.layout in ("split", "managed")
 
     PATH_KEYS = ("vault_root", "project_dir", "images_dir", "profile_note")
 
@@ -63,31 +84,101 @@ class Registry:
     projects: dict[str, ProjectEntry] = dataclasses.field(default_factory=dict)
 
 
+def _invalid(path: Path, message: str) -> ResearchError:
+    return ResearchError(
+        "REGISTRY_INVALID", f"{path}: {message}", exit_code=6,
+        remediation="repair or remove the registry file",
+    )  # fmt: skip
+
+
+_ABSOLUTE_TEXT = re.compile(r"(/|\\\\|[A-Za-z]:[\\/])")
+
+
+def _text_field(path: Path, project_id: str, raw: dict, key: str) -> str:
+    value = raw[key]
+    if not isinstance(value, str) or not value:
+        raise _invalid(
+            path, f"project {project_id!r}: {key} must be a non-empty string"
+        )
+    return value
+
+
+LAYOUTS = ("vault", "split", "managed")
+CARRIERS = ("file", "sqlite")
+
+
+def _choice(path: Path, project_id: str, raw: dict, key: str, allowed, default) -> str:
+    value = raw.get(key, default)
+    if value not in allowed:
+        raise _invalid(
+            path,
+            f"project {project_id!r}: {key} must be one of {', '.join(allowed)}",
+        )
+    return value
+
+
+def _list_field(path: Path, project_id: str, raw: dict, key: str) -> list[str]:
+    value = raw.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise _invalid(path, f"project {project_id!r}: {key} must be a list of strings")
+    return list(value)
+
+
+def _absolute_field(path: Path, project_id: str, key: str, value: str) -> str:
+    """A vault root must be absolute (POSIX, UNC or a drive letter), else a
+    vault hidden behind a relative root would never be found by the guards."""
+    if not _ABSOLUTE_TEXT.match(value):
+        raise _invalid(path, f"project {project_id!r}: {key} must be absolute")
+    return value
+
+
 def load_registry(path: Path | None = None) -> Registry:
     path = path or registry_path()
-    if not path.exists():
+    # `exists()` follows links and `lexists()` hides permission errors: only
+    # `FileNotFoundError` means a genuinely missing registry file.
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return Registry()
+    except OSError as error:
+        raise ResearchError(
+            "REGISTRY_INVALID", f"cannot read {path}: {error}", exit_code=6
+        ) from None
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, OSError) as error:
         raise ResearchError(
             "REGISTRY_INVALID", f"cannot read {path}: {error}", exit_code=6
         ) from None
-    registry = Registry(active_project=data.get("active_project"))
-    for project_id, raw in (data.get("projects") or {}).items():
+    active = data.get("active_project")
+    if active is not None and not isinstance(active, str):
+        raise _invalid(path, "active_project must be a string")
+    projects = data.get("projects", {})
+    if not isinstance(projects, dict):
+        raise _invalid(path, "projects must be a table")
+    registry = Registry(active_project=active)
+    for project_id, raw in projects.items():
+        if not isinstance(raw, dict):
+            raise _invalid(path, f"project {project_id!r} must be a table")
         try:
+            vault_root = _text_field(path, project_id, raw, "vault_root")
+            _absolute_field(path, project_id, "vault_root", vault_root)
+            alternates = _list_field(path, project_id, raw, "vault_root_alternates")
+            for item in alternates:
+                _absolute_field(path, project_id, "vault_root_alternates", item)
             registry.projects[project_id] = ProjectEntry(
                 id=project_id,
                 name=raw.get("name", project_id),
                 vault_id=raw["vault_id"],
-                vault_root=raw["vault_root"],
-                project_dir=raw["project_dir"],
-                images_dir=raw["images_dir"],
-                profile_note=raw["profile_note"],
-                vault_root_alternates=list(raw.get("vault_root_alternates", [])),
-                workspaces=list(raw.get("workspaces", [])),
+                vault_root=vault_root,
+                project_dir=_text_field(path, project_id, raw, "project_dir"),
+                images_dir=_text_field(path, project_id, raw, "images_dir"),
+                profile_note=_text_field(path, project_id, raw, "profile_note"),
+                vault_root_alternates=alternates,
+                workspaces=_list_field(path, project_id, raw, "workspaces"),
                 quiet_window_seconds=int(raw.get("quiet_window_seconds", 10)),
-                layout=raw.get("layout", "vault"),
+                layout=_choice(path, project_id, raw, "layout", LAYOUTS, "vault"),
+                carrier=_choice(path, project_id, raw, "carrier", CARRIERS, "file"),
                 results_in_vault=raw.get("results_in_vault", False),
                 evidence_in_vault=raw.get("evidence_in_vault", False),
                 discussions_dir=raw.get("discussions_dir", ""),
@@ -98,6 +189,8 @@ def load_registry(path: Path | None = None) -> Registry:
                 f"project {project_id!r} in {path} lacks key {error}",
                 exit_code=6,
             ) from None
+        except (TypeError, ValueError) as error:
+            raise _invalid(path, f"project {project_id!r}: {error}") from None
     return registry
 
 
@@ -128,8 +221,10 @@ def dump_registry(registry: Registry) -> str:
         lines.append(f"images_dir = {_toml_string(entry.images_dir)}")
         lines.append(f"profile_note = {_toml_string(entry.profile_note)}")
         lines.append(f"workspaces = {_toml_list(entry.workspaces)}")
-        if entry.layout == "split":
-            lines.append('layout = "split"')
+        if entry.layout in ("split", "managed"):
+            lines.append(f'layout = "{entry.layout}"')
+        if entry.carrier != "file":
+            lines.append(f"carrier = {_toml_string(entry.carrier)}")
         if entry.evidence_in_vault:
             lines.append("evidence_in_vault = true")
         if entry.results_in_vault:
@@ -184,6 +279,24 @@ def rebase(path: str, old_root: str, new_root: str) -> str:
     )
 
 
+def require_real_containment(root: Path, paths: dict[str, Path]) -> None:
+    """Every path must stay inside `root` after symbolic links are followed.
+
+    The registered strings stay lexical (a Windows or WSL drive spelling is only
+    rebased); this runs on the paths of the root that was actually found.
+    """
+    base = root.resolve()
+    for label, path in paths.items():
+        real = path.resolve()
+        if not is_under(real, base):
+            raise ResearchError(
+                "USAGE_PATH_OUTSIDE_VAULT",
+                f"{label} {path} resolves to {real}, outside the vault root {base} "
+                "(a symbolic link leaves the vault)",
+                exit_code=2,
+            )
+
+
 def is_inside(path: str, root: str) -> bool:
     path_s, root_s = _slashes(os.path.abspath(path)), _slashes(os.path.abspath(root))
     return path_s == root_s or path_s.startswith(root_s + "/")
@@ -227,7 +340,7 @@ class ResolvedProject:
 
     @property
     def index_id(self) -> str:
-        if self.research_dir:
+        if self.research_dir or self.entry.layout == "managed":
             import hashlib
 
             suffix = hashlib.sha256(self.entry.id.encode()).hexdigest()[:16]
@@ -298,6 +411,10 @@ def revalidate(entry: ProjectEntry) -> ResolvedProject:
             images_dir = Path(rebase(entry.images_dir, entry.vault_root, root))
         tried.append(root)
         if Path(root).is_dir() and project_dir.is_dir() and profile_note.is_file():
+            inside = {"project directory": project_dir}
+            if entry.layout != "split":
+                inside |= {"images directory": images_dir, "profile note": profile_note}
+            require_real_containment(Path(root), inside)
             note = (
                 None
                 if index == 0
@@ -409,6 +526,7 @@ def register_project(
     quiet_window_seconds: int = 10,
     vault_id: str | None = None,
     layout: str = "vault",
+    carrier: str = "file",
 ) -> tuple[dict, ResolvedProject]:
     """Bind a project to its vault and profile note (the note must exist).
 
@@ -430,22 +548,32 @@ def register_project(
                 f"{option} {value} lies outside --vault-root {root}",
                 exit_code=2,
             )
+        require_real_containment(Path(root), {option: Path(value)})
     note = read_profile_note(Path(paths["--profile-note"]))
     profile = profile_or_raise(note, project_id)
     registry = load_registry()
     entry_id = project_id or profile.project_id
+    clean_alternates = list(alternates or [])
+    for alt in clean_alternates:
+        if not _ABSOLUTE_TEXT.match(alt):
+            raise ResearchError(
+                "USAGE_BAD_VALUE",
+                f"--alternate {alt!r} must be an absolute path",
+                exit_code=2,
+            )
     entry = ProjectEntry(
         id=entry_id,
         name=name or Path(paths["--project-dir"]).name,
         vault_id=vault_id or new_vault_id(registry, entry_id, root),
         vault_root=root,
-        vault_root_alternates=list(alternates or []),
+        vault_root_alternates=clean_alternates,
         project_dir=paths["--project-dir"],
         images_dir=paths["--images-dir"],
         profile_note=paths["--profile-note"],
         workspaces=list(workspaces or []),
         quiet_window_seconds=quiet_window_seconds,
         layout=layout,
+        carrier=carrier,
         evidence_in_vault=layout == "split",
         results_in_vault=layout == "split",
         discussions_dir=(

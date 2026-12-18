@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextvars
+import fcntl
 import json
 import os
 import sqlite3
+import stat
 import uuid
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -11,9 +14,16 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-SCHEMA_VERSION = 7
+from expnote.path_guard import resolve_within
+
+SCHEMA_VERSION = 8
+
+_STRICT_READ: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "expnote_strict_workspace_read", default=False
+)
 
 _BACKUP_TAG = "pre-collection"
+_BACKUP_TAG_V8 = "pre-v8"
 _LEGACY_SEED_SUMMARY = "Migrated default MOC."
 _SEED_SUMMARY = "Migrated default collection."
 
@@ -63,6 +73,8 @@ def connect(root: Path, state_dir: Path | None = None) -> sqlite3.Connection:
 
 
 def connect_readonly(root: Path, state_dir: Path | None = None) -> sqlite3.Connection:
+    if _STRICT_READ.get():
+        return connect_readonly_strict(root, state_dir)
     paths = paths_for(root, state_dir)
     uri = f"{paths.db_path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
@@ -70,24 +82,60 @@ def connect_readonly(root: Path, state_dir: Path | None = None) -> sqlite3.Conne
     try:
         _refuse_newer_schema(conn, paths.db_path)
         legacy = _has_legacy_collection_shape(conn)
+        stale = not legacy and _needs_doc_links(conn)
     except BaseException:
         conn.close()
         raise
-    if legacy:
-        # A read must see the new names: upgrade (with a backup) first.
+    if legacy or stale:
+        # A read must see the new names (and a v7 database gets its `doc_links`):
+        # upgrade (with a backup) first, in one short read-write open.
         conn.close()
         if not _is_writable(paths.db_path):
-            raise DatabaseSchemaError(
-                f"{paths.db_path} uses the pre-collection schema (MOC) and is "
-                "not writable, so it cannot be upgraded here. Make the file and "
-                "its directory writable and run any expnote command once "
-                "(for example `expnote validate`)."
-            )
-        connect(root, state_dir).close()
+            if legacy:
+                raise DatabaseSchemaError(
+                    f"{paths.db_path} uses the pre-collection schema (MOC) and "
+                    "is not writable, so it cannot be upgraded here. Make the "
+                    "file and its directory writable and run any expnote command "
+                    "once (for example `expnote validate`)."
+                )
+            # A v7 file nobody can write still reads: its links are parsed on
+            # the fly until a writable open upgrades it.
+        else:
+            connect(root, state_dir).close()
         conn = sqlite3.connect(uri, uri=True)
         conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def connect_readonly_strict(
+    root: Path, state_dir: Path | None = None
+) -> sqlite3.Connection:
+    """Read-only (`mode=ro`) and never migrating: a legacy schema is refused.
+
+    Unlike `connect_readonly` this never upgrades (and so never writes to or
+    backs up) the database; the caller reports the refusal as a warning.
+    """
+    paths = paths_for(root, state_dir)
+    conn = sqlite3.connect(f"{paths.db_path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        _refuse_newer_schema(conn, paths.db_path)
+        if _has_legacy_collection_shape(conn):
+            raise DatabaseSchemaError(
+                f"{paths.db_path} uses the pre-collection schema (MOC); run any "
+                "expnote command in that workspace once to upgrade it"
+            )
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _needs_doc_links(conn: sqlite3.Connection) -> bool:
+    """True for a database from before schema 8: it has docs but no `doc_links`."""
+    tables = _table_names(conn)
+    return "docs" in tables and "doc_links" not in tables
 
 
 def _is_writable(db_path: Path) -> bool:
@@ -115,9 +163,13 @@ def _refuse_newer_schema(conn: sqlite3.Connection, db_path: Path) -> None:
 
 
 @contextmanager
-def transaction(root: Path, state_dir: Path | None = None):
+def transaction(
+    root: Path, state_dir: Path | None = None, *, immediate: bool = False
+):
     conn = connect(root, state_dir)
     try:
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:
@@ -148,10 +200,28 @@ def init_store(
 ) -> None:
     paths = paths_for(root, state_dir)
     docs_dir = docs_dir or default_docs_dir(notes_dir)
+    if obsidian_enabled:
+        from expnote.workspace import (
+            ProjectionDisabled,
+            research_vault_overlapping,
+            research_vault_refusal,
+        )
+
+        # Checked before the first directory is made: notes, docs and index
+        # stay inside their roots without symbolic links or research-vault overlap.
+        notes_path = resolve_within(root, notes_dir)
+        docs_path = resolve_within(root, docs_dir)
+        index_target = resolve_within(paths.state_dir, index_path)
+        for target in (root.resolve(), notes_path, docs_path, index_target):
+            vault = research_vault_overlapping(target)
+            if vault is not None:
+                raise ProjectionDisabled(research_vault_refusal(vault))
+    else:
+        resolve_within(paths.state_dir, index_path)
     paths.state_dir.mkdir(parents=True, exist_ok=True)
     if obsidian_enabled:
-        (root / notes_dir).mkdir(parents=True, exist_ok=True)
-        (root / docs_dir).mkdir(parents=True, exist_ok=True)
+        notes_path.mkdir(parents=True, exist_ok=True)
+        docs_path.mkdir(parents=True, exist_ok=True)
     if not paths.events_path.exists():
         paths.events_path.write_text("", encoding="utf-8")
     if not paths.config_path.exists():
@@ -180,14 +250,51 @@ def init_store(
         migrate(conn)
 
 
+@contextmanager
+def _migration_lock(conn: sqlite3.Connection):
+    """Serialize concurrent schema upgrades (and their pre-DDL backups) per DB."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    file = row[2] if row is not None else ""
+    if not file:
+        yield
+        return
+    source = Path(file)
+    lock_path = source.with_name(f".{source.name}.migrate.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise DatabaseSchemaError(f"{lock_path} is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def migrate(conn: sqlite3.Connection) -> dict[str, Any] | None:
     """Bring the schema up to date. Idempotent.
 
     Returns the ``schema.migrate`` event payload when the MOC -> collection
-    rename ran in this call, else None.
+    rename (or v7 -> v8 doc_links upgrade) ran in this call, else None.
     """
+    needs_lock = _has_legacy_collection_shape(conn) or _needs_doc_links(conn)
+    if needs_lock:
+        with _migration_lock(conn):
+            return _migrate_unlocked(conn)
+    return _migrate_unlocked(conn)
+
+
+def _migrate_unlocked(conn: sqlite3.Connection) -> dict[str, Any] | None:
     conn.execute("PRAGMA foreign_keys = OFF")
+    tables_before = _table_names(conn)
     migrated = _rename_moc_to_collection(conn)
+    v8_from: int | None = None
+    v8_backup: Path | None = None
+    if "docs" in tables_before and "doc_links" not in tables_before:
+        v8_from = _stored_schema_version(conn)
+        if migrated is None:  # the rename step has already taken a backup
+            v8_backup = _backup_database(conn, _BACKUP_TAG_V8)
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS meta (
@@ -365,13 +472,53 @@ def migrate(conn: sqlite3.Connection) -> dict[str, Any] | None:
         "analysis_rendered_hash",
         "TEXT NOT NULL DEFAULT ''",
     )
+    created_links = _migrate_doc_links(conn)
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
         (str(SCHEMA_VERSION),),
     )
     _migrate_run_templates(conn)
     conn.execute("PRAGMA foreign_keys = ON")
+    if migrated is None and created_links and v8_from is not None:
+        # v7 -> v8 of an existing database (a fresh one has no `docs` before
+        # this call, so it takes no backup and logs no event).
+        migrated = {
+            "from": v8_from,
+            "to": SCHEMA_VERSION,
+            "backup": str(v8_backup) if v8_backup is not None else None,
+        }
     return migrated
+
+
+def _migrate_doc_links(conn: sqlite3.Connection) -> bool:
+    """Schema 7 -> 8: add `doc_links` and backfill it from the live docs.
+
+    Purely additive (one table, three indexes, one view) and in one
+    transaction together with the version bump: either the whole step is
+    there or none of it. Returns True when it ran, False when already done."""
+    if "doc_links" in _table_names(conn):
+        return False
+    from expnote import doc_links
+
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        created = "doc_links" not in _table_names(conn)  # re-check under the lock
+        if created:
+            for statement in doc_links.V8_DDL:
+                conn.execute(statement)
+            doc_links.rebuild_all(conn)
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) "
+                "VALUES('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return created
 
 
 def _table_names(conn: sqlite3.Connection) -> set[str]:
@@ -444,27 +591,45 @@ def _stored_schema_version(conn: sqlite3.Connection) -> int:
         return 6
 
 
-def _backup_database(conn: sqlite3.Connection) -> Path | None:
+def _backup_database(
+    conn: sqlite3.Connection, tag: str = _BACKUP_TAG
+) -> Path | None:
     """Copy the database next to itself before the first DDL; None for an
-    in-memory or temporary database."""
+    in-memory or temporary database.
+
+    The copy is written under a temporary name and moved into place with
+    `os.replace`, so a backup that exists is a complete one."""
     row = conn.execute("PRAGMA database_list").fetchone()
     file = row[2] if row is not None else ""
     if not file:
         return None
     source = Path(file)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    target = source.with_name(f"{source.stem}.{_BACKUP_TAG}-{stamp}{source.suffix}")
+    target = source.with_name(f"{source.stem}.{tag}-{stamp}{source.suffix}")
     counter = 1
     while target.exists():
         counter += 1
         target = source.with_name(
-            f"{source.stem}.{_BACKUP_TAG}-{stamp}-{counter}{source.suffix}"
+            f"{source.stem}.{tag}-{stamp}-{counter}{source.suffix}"
         )
-    copy = sqlite3.connect(target)
+    partial = target.with_name(
+        f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.partial"
+    )
+    fd = os.open(
+        partial,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    os.close(fd)
+    copy = sqlite3.connect(partial)
     try:
         conn.backup(copy)
-    finally:
+    except BaseException:
         copy.close()
+        partial.unlink(missing_ok=True)
+        raise
+    copy.close()
+    os.replace(partial, target)
     return target
 
 

@@ -1806,3 +1806,59 @@ def test_topic_files_skip_null_topic_overview_docs():
             assert b"PLAN-1" not in data
     finally:
         store.conn.close()
+
+
+def test_a_bundle_leaves_out_overview_annotations_and_capability_overrides(
+    rich, tmp_path
+):
+    """R7: Overview annotations and the project's document-capabilities
+    override are not methodology data: the bundle neither carries them nor
+    restores them, and what it does carry restores cleanly."""
+    from expnote.research import doc_capabilities
+
+    marker = "OVERVIEW-ONLY-WORDS-4417"
+    client, headers = web()
+    block = client.get(
+        "/api/research/projects/mockid/plans/PLAN-900A",
+        params={"annotations": "1", "refresh": "true"},
+    ).json()["data"]["annotation"]
+    made = client.post(
+        "/api/research/projects/mockid/documents/plan/PLAN-900A/annotations",
+        headers=headers,
+        json={
+            "body": marker,
+            "anchor": {"exact": "问题"},
+            "expectedSha256": block["sha256"],
+        },
+    )
+    assert made.status_code == 200, made.text
+    ident = made.json()["data"]["annotation"]["id"]
+    doc_capabilities.set_switches("project", "plan", annotate=True, project_id="mockid")
+    assert scalar("SELECT value FROM meta WHERE key='document_capabilities'")
+    source = tmp_path / "bundle-overview"
+    applied("export-dir", "--set", str(source))
+    applied("export", "--exported-at", EXPORTED_AT)
+    files = bundle_files(source)
+    for name, data in files.items():
+        assert marker.encode() not in data, name
+    records = [
+        json.loads(line)
+        for line in files["records.jsonl"].decode().splitlines()
+        if line.strip()
+    ]
+    assert not [r for r in records if r.get("key") == "document_capabilities"]
+    assert not [r for r in records if r.get("id") == ident]
+    archive = [
+        json.loads(line)
+        for line in files["archive/archive.jsonl"].decode().splitlines()
+        if line.strip()
+    ]
+    assert not [r for r in archive if marker in json.dumps(r, ensure_ascii=False)]
+    project = second_project(tmp_path)
+    restored = m("restore-export", str(source), "--project", project, "--apply")
+    assert restored["data"]["restored"] is True
+    with AnnotationStore.open_for_preview(project) as store:
+        assert store.meta_get("document_capabilities") is None
+        assert marker not in json.dumps(
+            [dict(r) for r in store.conn.execute("SELECT body FROM annotations")]
+        )

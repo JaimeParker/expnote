@@ -124,7 +124,11 @@ class ProjectionDisabled(RuntimeError):
 
 def research_vault_overlapping(path: Path) -> str | None:
     """Return the registered research vault root that `path` is inside, equal
-    to, or contains; None when there is none or the registry is unreadable."""
+    to, or contains; None when there is none.
+
+    A missing registry file means no vaults. A registry that cannot be read or
+    parsed fails closed: `ProjectionDisabled`, since a vault could be hidden in it.
+    """
     try:
         from expnote.research.registry import convert_drive_path, load_registry
 
@@ -140,8 +144,11 @@ def research_vault_overlapping(path: Path) -> str | None:
                         target
                     ):
                         return str(vault)
-    except Exception:
-        return None
+    except Exception as error:
+        raise ProjectionDisabled(
+            f"the research project registry cannot be read ({error}); "
+            "Markdown projection is refused until it is repaired"
+        ) from None
     return None
 
 
@@ -162,7 +169,10 @@ def _projection_refusal(
         )
     if obsidian_root is None:
         return None
-    vault = research_vault_overlapping(obsidian_root)
+    try:
+        vault = research_vault_overlapping(obsidian_root)
+    except ProjectionDisabled as error:
+        return str(error)
     return research_vault_refusal(vault) if vault is not None else None
 
 

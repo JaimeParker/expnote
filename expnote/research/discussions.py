@@ -9,6 +9,13 @@ import re
 import sqlite3
 from datetime import datetime
 
+from expnote.path_guard import (
+    NotRegularFileError,
+    PathGuardError,
+    UnreadableFileError,
+    open_regular_nofollow,
+    resolve_within,
+)
 from expnote.research import annotation_address, annotation_export
 from expnote.research.annotation_store import AnnotationStore, conflict
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS
@@ -2082,6 +2089,28 @@ def topic_root(context, store, topic):
         document_dir(context.resolved, context.profile, "discuss")
         / store.get("discussion_topics", topic)["folder_rel"]
     )
+
+
+def safe_topic_root(context, store, topic):
+    """The topic folder, resolved, when it really lies inside the discussions
+    directory (the vault one or the configured external root) with no
+    symbolic link on the way below that directory; `USAGE_BAD_PATH` otherwise.
+
+    The discussions directory itself may be a configured external root; only
+    what lies below it is checked.
+    """
+    base = document_dir(context.resolved, context.profile, "discuss")
+    folder = store.get("discussion_topics", topic)["folder_rel"]
+    try:
+        return resolve_within(base, folder)
+    except PathGuardError as error:
+        raise ResearchError(
+            "USAGE_BAD_PATH",
+            f"the topic folder {folder!r} is refused: {error}",
+            exit_code=2,
+            remediation="the topic folder must be a real directory inside the "
+            "discussions directory, not a symbolic link",
+        ) from None
 
 
 def resolve_doc_path(context, store, topic, value):
@@ -4654,7 +4683,24 @@ def plan_import(store, context, source, topic, title=None, mapping=None):
                 remediation="give each file a distinct number prefix",
             )
         used.add((seq, sub))
-        raw = path.read_bytes()
+        try:
+            raw = open_regular_nofollow(path)
+        except NotRegularFileError:
+            raise ResearchError(
+                "CONFLICT",
+                f"{relative}: not a regular file (a symbolic link, directory or "
+                "device is never read into a topic)",
+                exit_code=5,
+                remediation="replace it with a regular Markdown file",
+            ) from None
+        except UnreadableFileError as error:
+            raise ResearchError(
+                "CONFLICT",
+                f"{relative}: cannot be read ({error.error.strerror or error.error})",
+                exit_code=5,
+            ) from None
+        if raw is None:
+            raise conflict(f"{relative}: the file vanished during the import")
         text = raw.decode("utf-8-sig")
         author = parse_author_block(
             text,

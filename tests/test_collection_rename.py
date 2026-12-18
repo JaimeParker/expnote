@@ -195,7 +195,7 @@ def test_v6_database_migrates_with_backup_and_is_a_noop_the_second_time(tmp_path
     ).fetchall()[0][:] == ("moc_1", "Hub.md")
     assert conn.execute(
         "SELECT value FROM meta WHERE key = 'schema_version'"
-    ).fetchone()[0] == str(SCHEMA_VERSION) == "7"
+    ).fetchone()[0] == str(SCHEMA_VERSION) == "8"
     conn.close()
 
     # the backup holds the pre-migration file
@@ -214,7 +214,7 @@ def test_v6_database_migrates_with_backup_and_is_a_noop_the_second_time(tmp_path
     assert len(migrate_events) == 1
     assert migrate_events[0]["payload"] == {
         "from": 6,
-        "to": 7,
+        "to": 8,
         "backup": str(backups[0]),
     }
 
@@ -274,11 +274,11 @@ def test_readonly_open_of_an_unwritable_legacy_database_names_the_fix(
 def test_newer_schema_version_is_refused(tmp_path, opener):
     root, state = _legacy_workspace(tmp_path)
     conn = sqlite3.connect(state / "expnote.sqlite")
-    conn.execute("UPDATE meta SET value = '8' WHERE key = 'schema_version'")
+    conn.execute("UPDATE meta SET value = '9' WHERE key = 'schema_version'")
     conn.commit()
     conn.close()
 
-    with pytest.raises(DatabaseSchemaError, match="schema version 8"):
+    with pytest.raises(DatabaseSchemaError, match="schema version 9"):
         opener(root, state)
 
     assert _backups(state) == []

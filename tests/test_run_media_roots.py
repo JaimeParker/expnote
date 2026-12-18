@@ -92,12 +92,16 @@ def test_a_root_must_be_two_components_deep_and_not_the_home_directory(
     for bad in ("/", str(shallow)):
         with pytest.raises(roots.RootError):
             roots.validate_root(bad)
-    two = Path(tmp_path.parts[0], tmp_path.parts[1], tmp_path.parts[2])
-    assert roots.validate_root(str(two)) == two.resolve()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: two))
+    # The home check, on a directory made for this test inside `tmp_path`.
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    assert roots.validate_root(str(fake_home)) == fake_home.resolve()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     with pytest.raises(roots.RootError, match="home"):
-        roots.validate_root(str(two))
-    assert roots.validate_root(str(tmp_path)) == tmp_path.resolve()
+        roots.validate_root(str(fake_home))
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert roots.validate_root(str(plain)) == plain.resolve()
 
 
 def test_a_root_cannot_be_config_home_or_under_it():

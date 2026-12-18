@@ -11,7 +11,7 @@ from expnote.research.decision_store import store_path
 from expnote.research.edits import edit_frontmatter
 from expnote.research.errors import ResearchError
 from expnote.research.layout import atomic_bytes, record_id
-from expnote.research.model import parse_note
+from expnote.research.model import parse_note, reparse
 from expnote.research.textkit import find_section
 from expnote.research.writeback import cas_mismatch, project_state_dir
 
@@ -51,7 +51,24 @@ INITIAL = {
 
 
 def identity(project: str, note) -> str:
-    return str(note.get("id") or note.get("record_id") or record_id(project, note.rel))
+    # A migrated note keeps the identity it had at its original path.
+    return str(
+        note.get("id")
+        or note.get("record_id")
+        or record_id(project, note.classify_rel)
+    )
+
+
+def note_raw(project: str, note) -> bytes:
+    """The bytes behind a note, from whichever carrier holds them."""
+    from expnote.research.carriers import note_bytes
+
+    raw = note_bytes(project, note)
+    if raw is None:
+        raise ResearchError(
+            "NOT_FOUND", f"{note.rel} cannot be read (it is gone)", exit_code=3
+        )
+    return raw
 
 
 def schema(conn: sqlite3.Connection) -> None:
@@ -134,9 +151,19 @@ def revision_text(project: str, revision: str) -> str:
     try:
         raw = path.read_bytes()
     except OSError as error:
-        raise ResearchError(
-            "REVISION_MISSING", f"cannot read revision {revision}: {error}", exit_code=6
-        ) from None
+        # A SQLite-carried version has no revisions/ file: its text is in
+        # annotations.sqlite (`doc_texts`), read here without recovery or
+        # migration and only when it hashes to `revision`.
+        from expnote.research.carriers import stored_revision
+
+        raw = stored_revision(project, revision)
+        if raw is None:
+            raise ResearchError(
+                "REVISION_MISSING",
+                f"cannot read revision {revision}: {error}",
+                exit_code=6,
+            ) from None
+        return raw.decode("utf-8-sig")
     if digest(raw) != revision:
         raise ResearchError(
             "REVISION_INVALID", f"revision checksum mismatch: {path}", exit_code=6
@@ -193,7 +220,7 @@ def _deviation_id(context) -> str:
 def virtual_note(context, note, states):
     deviation = context.resolved.material_dir / context.profile.deviation_register
     if note.path == deviation and ".deviations" in states:
-        return parse_note(note.path, note.rel, states[".deviations"]["text"])
+        return reparse(note, states[".deviations"]["text"])
     kind = context.profile.legacy_type_map.get(note.type, note.type)
     state = states.get(identity(context.entry.id, note), {})
     if kind not in TYPES and not state:
@@ -203,9 +230,7 @@ def virtual_note(context, note, states):
         fm.setdefault("status", INITIAL[kind])
     revision = state.get("revision")
     if revision and kind != "evidence":
-        base = parse_note(
-            note.path, note.rel, revision_text(context.entry.id, revision)
-        )
+        base = reparse(note, revision_text(context.entry.id, revision))
     else:
         base = note
     sections = state.get("sections", {})
@@ -231,7 +256,7 @@ def virtual_note(context, note, states):
         text = edit_frontmatter(text, items, frozenset(FIELDS - fm.keys()))
     elif not sections_changed:
         return base
-    return parse_note(note.path, note.rel, text)
+    return reparse(note, text)
 
 
 def import_workflow(context, records, files, backup_vault) -> None:
@@ -297,6 +322,7 @@ def prepare_write(view, plan, command, apply):
     remaining = []
     updates = {}
     checked_raw = dict(plan.workflow_files)
+    carried = {n.path: n for n in view.snapshot.notes if n.carrier == "sqlite"}
     result_assets = []
 
     for edit in plan.edits:
@@ -317,7 +343,9 @@ def prepare_write(view, plan, command, apply):
         ):
             remaining.append(edit)
             continue
-        raw = edit.path.read_bytes()
+        raw = note_raw(project, note) if note is not None else edit.path.read_bytes()
+        if note is not None and note.carrier == "sqlite":
+            carried[edit.path] = note
         sha = digest(raw)
         if edit.path in checked_raw and checked_raw[edit.path] != sha:
             raise cas_mismatch(edit.path, checked_raw[edit.path], sha)
@@ -336,7 +364,7 @@ def prepare_write(view, plan, command, apply):
             updates[ident] = {"text": edit.transform(text)}
             continue
         ident = identity(project, note)
-        updated = parse_note(note.path, note.rel, edit.transform(note.text))
+        updated = reparse(note, edit.transform(note.text))
         state = dict(updates.get(ident, states.get(ident, {})))
         if command == "plan advance" and updated.get("status") == "approved":
             raise ResearchError(
@@ -409,12 +437,11 @@ def prepare_write(view, plan, command, apply):
                 if command == "res submit":
                     from expnote.research.results import image_plan, snapshot_images
 
-                    _, images = image_plan(
-                        view, note.path, raw.decode("utf-8-sig"), "res"
-                    )
+                    source = view.source_path(note)
+                    _, images = image_plan(view, source, raw.decode("utf-8-sig"), "res")
                     result_assets.append(images)
                     revision_images = snapshot_images(
-                        view, images, note.path, apply=apply
+                        view, images, source, apply=apply
                     )
                     if revision_images:
                         state["revisionImages"] = {
@@ -449,9 +476,10 @@ def prepare_write(view, plan, command, apply):
                 )
             state["reviewedEvidenceRevision"] = revision
             state["reviewedSourceSha"] = evidence_sha
-            _, images = image_plan(view, note.path, updated.text, "ev")
+            source = view.source_path(note)
+            _, images = image_plan(view, source, updated.text, "ev")
             result_assets.append(images)
-            revision_images = snapshot_images(view, images, note.path, apply=apply)
+            revision_images = snapshot_images(view, images, source, apply=apply)
             if revision_images:
                 state["revisionImages"] = {
                     **state.get("revisionImages", {}),
@@ -494,8 +522,12 @@ def prepare_write(view, plan, command, apply):
         schema(store.conn)
         for path, sha in checked_raw.items():
             try:
-                current = digest(path.read_bytes())
-            except OSError:
+                current = digest(
+                    note_raw(project, carried[path])
+                    if path in carried
+                    else path.read_bytes()
+                )
+            except (OSError, ResearchError):
                 current = "missing"
             if current != sha:
                 raise cas_mismatch(path, sha, current)
@@ -535,9 +567,11 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
     from expnote.research.methodology_plan import require_approval_link
     from expnote.research.writes import StoreOp, WritePlan, _decision
 
-    if view.context.entry.layout != "split":
+    if not view.context.entry.workflow:
         raise ResearchError(
-            "SPLIT_REQUIRED", "plan submit requires the split layout", exit_code=2
+            "SPLIT_REQUIRED",
+            "plan submit requires the split or the standalone (managed) layout",
+            exit_code=2,
         )
     page = entities.find_plan(view, plan_id)
     number, decision = _decision(view, decision_id, scope=RESEARCH)
@@ -575,8 +609,8 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
         )
     proposal = lifecycle.proposal(view, page, spec) if spec is not None else None
     require_approval_link(view.project_id, plan_id)
-    raw = page.path.read_bytes()
     project = view.project_id
+    raw = note_raw(project, page)
     sha = persist_revision(project, raw) if apply else digest(raw)
 
     def transact(store, actor, at):
@@ -609,7 +643,7 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
                     exit_code=5,
                     remediation="use --replace to update this pending submission",
                 )
-        current = digest(page.path.read_bytes())
+        current = digest(note_raw(project, page))
         if current != sha:
             raise cas_mismatch(page.path, sha, current)
         base = view.cache["workflow"].get(plan_id, {}).get("revision")
@@ -646,7 +680,7 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
 
 
 def confirm_submission(view, store, number, actor, at, *, apply):
-    if view.context.entry.layout != "split":
+    if not view.context.entry.workflow:
         return
     schema(store.conn)
     submitted = store.conn.execute(

@@ -17,11 +17,13 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from expnote.path_guard import PathGuardError, open_regular_nofollow
 from expnote.research.errors import ResearchError
 from expnote.research.extract import (
     aliases_of,
@@ -39,7 +41,7 @@ from expnote.research.runs import ids_in_workspaces
 from expnote.research.snapshot import (
     VaultSnapshot,
     _alias_index,
-    _read_text,
+    _read_within,
     _registry,
     build_decisions_and_deviations,
 )
@@ -53,7 +55,7 @@ from expnote.research.textkit import (
 )
 from expnote.workspace import data_home
 
-INDEX_SCHEMA = 1
+INDEX_SCHEMA = 2
 ENGINE_VERSION = "research-index-1"
 IMAGE_EXTS = frozenset({"png", "jpg", "jpeg", "gif", "svg", "webp", "bmp"})
 DEFAULT_CONFLICT_GLOBS = ("*.sync-conflict-*", "*conflicted copy*", "* (conflict *)*")
@@ -72,7 +74,11 @@ CREATE TABLE files(
   sha256 TEXT,
   project_id TEXT,
   is_conflict INTEGER NOT NULL DEFAULT 0,
-  ignored_reason TEXT
+  ignored_reason TEXT,
+  carrier TEXT NOT NULL DEFAULT 'file',
+  doc_id TEXT,
+  logical_rel TEXT,
+  stamp TEXT
 );
 CREATE INDEX files_nrel ON files(nrel);
 CREATE TABLE notes(
@@ -203,20 +209,37 @@ def _writer_lock(directory: Path) -> Iterator[None]:
 
 
 @dataclasses.dataclass(frozen=True)
+class VirtualRef:
+    """Where a SQLite-carried document lives (schema v23)."""
+
+    project_id: str
+    doc_id: str
+    slug: str
+    logical_rel: str | None = None  # vault-relative path of the migrated source
+    stamp: str = ""  # full digest of everything that shapes the listing
+    raw: bytes = b""  # the stored text, read in the same snapshot as the stamp
+
+
+@dataclasses.dataclass(frozen=True)
 class WalkEntry:
     rel: str  # as stored on disk, POSIX
     nrel: str  # NFC
     kind: str  # md | attachment
     size: int
     mtime_ns: int
+    # Set for `@docs/<doc_id>.md`: no file exists, the text is in the store.
+    virtual: VirtualRef | None = None
 
 
-def walk_vault(vault_root: Path, profile: Profile) -> tuple[list[WalkEntry], list[str]]:
+def walk_vault(
+    vault_root: Path, profile: Profile, symlinks: list[str] | None = None
+) -> tuple[list[WalkEntry], list[str]]:
     """Every file outside pruned directories; also the pruned directories.
 
     Mirrors `snapshot._walk_names`: directories named in `skip_dirs` or starting
     with a dot are pruned, dot-files are kept, `.md` matches case-insensitively and
-    symlinked directories are neither listed nor entered (like `os.walk`). The
+    symlinked directories and files are neither listed nor entered (a link could
+    point outside the vault); their paths are appended to `symlinks`. The
     stats run on a thread pool because a serial `stat` costs about a millisecond
     per file on a drvfs mount.
     """
@@ -228,14 +251,19 @@ def walk_vault(vault_root: Path, profile: Profile) -> tuple[list[WalkEntry], lis
         with os.scandir(path) as listing:
             for entry in listing:
                 rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                if entry.is_dir():
+                if entry.is_symlink():
+                    # Checked first: a link to a directory also answers
+                    # `is_dir()`, and none is entered, listed or pruned by name.
+                    if symlinks is not None:
+                        symlinks.append(rel)
+                elif entry.is_dir():
                     if (
                         entry.name in profile.skip_dirs
                         or entry.name == "_expnote"
                         or entry.name.startswith(".")
                     ):
                         pruned.append(rel)
-                    elif not entry.is_symlink():
+                    else:
                         stack.append((rel, entry.path))
                 else:
                     pending.append((rel, entry))
@@ -271,7 +299,6 @@ class ConflictMatcher:
 
 def project_prefixes(context: ProjectContext) -> list[tuple[str, str]]:
     """(vault-relative project dir, project id) for projects sharing this vault."""
-    root = str(context.resolved.vault_root).rstrip("/")
     found = {}
     with contextlib.suppress(ResearchError):
         for entry in load_registry().projects.values():
@@ -279,25 +306,36 @@ def project_prefixes(context: ProjectContext) -> list[tuple[str, str]]:
                 continue
             base = entry.vault_root.replace("\\", "/").rstrip("/")
             path = entry.project_dir.replace("\\", "/").rstrip("/")
-            if path.startswith(base + "/"):
+            if path == base:
+                found[""] = entry.id
+            elif path.startswith(base + "/"):
                 found[path[len(base) + 1 :]] = entry.id
     found[project_rel(context)] = context.entry.id
-    del root
     return sorted(found.items(), key=lambda item: -len(item[0]))
 
 
 def project_rel(context: ProjectContext) -> str:
-    """Vault-relative project directory (POSIX)."""
+    """Vault-relative project directory (POSIX); "" when it is the vault root."""
     resolved = context.resolved
     try:
-        return resolved.project_dir.relative_to(resolved.vault_root).as_posix()
+        rel = resolved.project_dir.relative_to(resolved.vault_root).as_posix()
     except ValueError:
         return resolved.project_dir.as_posix()
+    return "" if rel == "." else rel
+
+
+def rel_prefix(context: ProjectContext) -> str:
+    """Prefix every vault-relative path of the project starts with.
+
+    `""` for a plain folder (project dir == vault root), else `"<rel>/"`.
+    """
+    rel = project_rel(context)
+    return f"{rel}/" if rel else ""
 
 
 def _project_of(rel: str, prefixes: list[tuple[str, str]]) -> str | None:
     for prefix, project_id in prefixes:
-        if rel.startswith(prefix + "/"):
+        if rel.startswith(f"{prefix}/" if prefix else ""):
             return project_id
     return None
 
@@ -364,6 +402,7 @@ class RefreshStats:
     links_unresolved: int = 0
     images: int = 0
     conflicts: int = 0
+    symlink_skipped: int = 0
     elapsed_ms: int = 0
     refreshed: bool = True
     warnings: list[dict] = dataclasses.field(default_factory=list)
@@ -398,6 +437,9 @@ def _create_database(path: Path, vault_id: str) -> sqlite3.Connection:
     _meta_set(conn, "index_schema", str(INDEX_SCHEMA))
     _meta_set(conn, "vault_id", vault_id)
     _meta_set(conn, "engine_version", ENGINE_VERSION)
+    # Names this database: a full reindex starts content_rev over, so derived
+    # indexes compare the generation as well as the revision.
+    _meta_set(conn, "generation", uuid.uuid4().hex)
     conn.commit()
     return conn
 
@@ -432,6 +474,8 @@ class _Existing:
     kind: str
     project_id: str | None
     is_conflict: int
+    stamp: str | None = None
+    carrier: str = "file"
 
 
 def _drop_note_rows(conn: sqlite3.Connection, file_id: int) -> None:
@@ -450,6 +494,10 @@ def refresh_index(
     started = time.perf_counter()
     vault_id = context.resolved.index_id
     directory = index_dir(vault_id)
+    # Fail closed BEFORE the writer may delete the existing index (`--full`): a
+    # pending two-store recovery makes the carried documents unknowable, and the
+    # cache that is there is the only record of them.
+    refuse_pending_projects(context)
     with _writer_lock(directory):
         conn, rebuilt = _open_writer(directory / "index.sqlite", vault_id, full)
         try:
@@ -472,27 +520,142 @@ STATE_DIRS_NOT_INDEXED = frozenset(
 )
 
 
-def walk_project(context: ProjectContext) -> tuple[list[WalkEntry], list[str]]:
-    """Use the same input set for indexing and freshness diagnostics."""
+def _is_managed_state(rel: str) -> bool:
+    """Bookkeeping of a standalone project's state directory: never notes."""
+    first, _, rest = rel.partition("/")
+    if rest:
+        return first in STATE_DIRS_NOT_INDEXED
+    return (
+        ".sqlite" in first or first.endswith(".jsonl") or first.startswith(".two_store")
+    )
+
+
+def _shadow_rel(prefix: str, file_key: str, source_rel: str | None) -> str | None:
+    """The vault-relative path of the file a migrated document was read from
+    (None for a document born in the store)."""
+    from expnote.research.carriers import VIRTUAL_DIR
+
+    if source_rel:
+        return source_rel
+    if file_key.startswith(f"{VIRTUAL_DIR}/") or file_key.startswith("@discuss/"):
+        return None
+    if file_key.startswith("@vault/"):
+        return file_key[len("@vault/") :]
+    return f"{prefix}/{file_key}" if prefix else file_key
+
+
+def refuse_pending_projects(context: ProjectContext) -> None:
+    """`STORE_RECOVERY_PENDING` when any project sharing this vault has an
+    interrupted two-store commit: whatever its carrier, a store that waits for
+    recovery cannot be listed (a partly migrated project keeps `carrier=file`
+    and still has `@docs/` documents)."""
+    from expnote.research.refs import refuse_pending_recovery
+
+    for _, project_id in project_prefixes(context):
+        refuse_pending_recovery(project_id)
+
+
+def virtual_entries(context: ProjectContext) -> tuple[list[WalkEntry], set[str]]:
+    """`@docs/<doc_id>.md` for every SQLite-carried Overview document.
+
+    Read-only: the store is never opened for writing, recovered or migrated.
+    Each entry carries the full stamp of its document and the text read in the
+    same snapshot, so what the index stamps is what it parses. While a
+    two-store recovery is pending the store cannot be trusted: a project that
+    has (or lists) carried documents fails closed with `STORE_RECOVERY_PENDING`
+    (the existing index stays as it is) rather than pruning them.
+    """
+    from expnote.research.carriers import carried_docs, virtual_rel
+
+    out: list[WalkEntry] = []
+    shadowed: set[str] = set()
+    refuse_pending_projects(context)
+    for prefix, project_id in project_prefixes(context):
+        for doc in carried_docs(project_id):
+            # The file a migrated document came from may still sit in the
+            # vault until it is retired; the store copy is the one indexed.
+            shadow = _shadow_rel(prefix, doc.file_key, doc.source_rel)
+            if shadow:
+                shadowed.add(shadow)
+            rel = virtual_rel(prefix, doc.doc_id)
+            out.append(
+                WalkEntry(
+                    rel,
+                    nfc(rel),
+                    "md",
+                    doc.size,
+                    0,
+                    VirtualRef(
+                        project_id,
+                        doc.doc_id,
+                        doc.slug,
+                        nfc(doc.source_rel) if doc.source_rel else None,
+                        doc.stamp,
+                        doc.raw,
+                    ),
+                )
+            )
+    return out, shadowed
+
+
+def walk_physical(
+    context: ProjectContext, symlinks: list[str] | None = None
+) -> tuple[list[WalkEntry], list[str]]:
+    """The files on disk (no SQLite-carried document), as the index sees them."""
     profile = context.profile
     vault_root = context.resolved.vault_root
-    entries, pruned = walk_vault(vault_root, profile)
+    entries, pruned = walk_vault(vault_root, profile, symlinks)
     resolved = context.resolved
+    if resolved.entry.layout == "managed":
+        entries = [e for e in entries if not _is_managed_state(e.rel)]
+        pruned = [p for p in pruned if p not in STATE_DIRS_NOT_INDEXED]
     if resolved.research_dir:
         prefix = resolved.logical_path(resolved.research_dir)
         for folder in sorted(resolved.research_dir.iterdir()):
+            if folder.is_symlink():
+                if symlinks is not None:
+                    symlinks.append(f"{prefix}/{folder.name}")
+                continue
             if (
                 not folder.is_dir()
-                or folder.is_symlink()
                 or folder.name in STATE_DIRS_NOT_INDEXED
                 or folder.name.startswith(".")
             ):
                 continue
-            managed, _ = walk_vault(folder, profile)
+            managed, _ = walk_vault(folder, profile, symlinks)
             for item in managed:
                 rel = f"{prefix}/{folder.name}/{item.rel}"
-                if not resolved.physical_path(rel).is_symlink():
+                if resolved.physical_path(rel).is_symlink():
+                    if symlinks is not None:
+                        symlinks.append(rel)
+                else:
                     entries.append(dataclasses.replace(item, rel=rel, nrel=nfc(rel)))
+    return entries, pruned
+
+
+def walk_project(
+    context: ProjectContext, symlinks: list[str] | None = None
+) -> tuple[list[WalkEntry], list[str]]:
+    """Use the same input set for indexing and freshness diagnostics."""
+    entries, pruned = walk_physical(context, symlinks)
+    virtual, shadowed = virtual_entries(context)
+    # A real file at a path the store lists a document under is a collision,
+    # detected here while the physical entry still exists (never hidden): the
+    # index would otherwise show the store's document and silently lose the file.
+    virtual_rels = {e.rel for e in virtual}
+    collisions = sorted(e.rel for e in entries if e.rel in virtual_rels)
+    if collisions:
+        raise ResearchError(
+            "CARRIER_VIRTUAL_COLLISION",
+            "the vault holds file(s) at a path the SQLite carrier lists documents "
+            f"under ({', '.join(collisions[:5])})",
+            exit_code=5,
+            remediation="rename or move those files out of an `@docs/` folder",
+            details={"paths": collisions},
+        )
+    if shadowed:
+        entries = [e for e in entries if e.rel not in shadowed]
+    entries += virtual
     return entries, pruned
 
 
@@ -506,13 +669,15 @@ def _refresh(
     stats = RefreshStats(rebuilt=rebuilt)
     conflicts = ConflictMatcher(profile)
     prefixes = project_prefixes(context)
-    entries, pruned = walk_project(context)
+    symlinks: list[str] = []
+    entries, pruned = walk_project(context, symlinks)
+    stats.symlink_skipped = len(symlinks)
     resolved = context.resolved
     existing = {
         row[0]: _Existing(*row[1:])
         for row in conn.execute(
-            "SELECT rel, id, size, mtime_ns, sha256, kind, project_id, is_conflict "
-            "FROM files"
+            "SELECT rel, id, size, mtime_ns, sha256, kind, project_id, is_conflict, "
+            "stamp, carrier FROM files"
         )
     }
     profile_key = f"profile_sha256:{context.entry.id}"
@@ -531,16 +696,17 @@ def _refresh(
         stats.removed += 1
         name_set_changed = name_set_changed or not old.is_conflict
 
-    contents = _read_many(
-        resolved,
-        [
-            e.rel
-            for e in entries
-            if e.kind == "md"
-            and not conflicts.matches(e.rel)
-            and _may_need_parse(existing.get(e.rel), e)
-        ],
-    )
+    wanted = [
+        e
+        for e in entries
+        if e.kind == "md"
+        and not conflicts.matches(e.rel)
+        and _may_need_parse(existing.get(e.rel), e)
+    ]
+    contents = _read_many(resolved, [e.rel for e in wanted if e.virtual is None])
+    contents.update(_read_virtual([e for e in wanted if e.virtual is not None]))
+    # A document the store now carries is never parsed from a stale row, nor
+    # a file from a virtual one: the carrier is part of the row's identity.
     for entry in sorted(entries, key=lambda e: e.rel):
         is_conflict = int(conflicts.matches(entry.rel))
         project_id = _project_of(entry.nrel, prefixes)
@@ -550,9 +716,10 @@ def _refresh(
         if old is None:
             cursor = conn.execute(
                 "INSERT INTO files(rel, nrel, kind, size, mtime_ns, project_id, "
-                "is_conflict, ignored_reason) VALUES(?,?,?,?,?,?,?,?)",
+                "is_conflict, ignored_reason, carrier, doc_id, logical_rel, stamp) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (entry.rel, entry.nrel, entry.kind, entry.size, entry.mtime_ns,
-                 project_id, is_conflict, reason),
+                 project_id, is_conflict, reason, *_carrier_columns(entry)),
             )  # fmt: skip
             file_id = cursor.lastrowid
             stats.added += 1
@@ -561,21 +728,26 @@ def _refresh(
         else:
             file_id = old.id
             flipped = bool(old.is_conflict) != bool(is_conflict)
-            stat_changed = (old.size, old.mtime_ns) != (entry.size, entry.mtime_ns)
+            stat_changed = _stat_changed(old, entry)
             if not (stat_changed or flipped or old.project_id != project_id):
                 if profile_changed and entry.kind == "md" and not is_conflict:
                     derive_only.add(file_id)
                 continue
+            carrier, doc_id, logical_rel, stamp = _carrier_columns(entry)
             conn.execute(
                 "UPDATE files SET size=?, mtime_ns=?, project_id=?, is_conflict=?, "
-                "ignored_reason=? WHERE id=?",
-                (entry.size, entry.mtime_ns, project_id, is_conflict, reason, file_id),
-            )
+                "ignored_reason=?, carrier=?, doc_id=?, logical_rel=?, stamp=? "
+                "WHERE id=?",
+                (entry.size, entry.mtime_ns, project_id, is_conflict, reason,
+                 carrier, doc_id, logical_rel, stamp, file_id),
+            )  # fmt: skip
             if flipped:
                 name_set_changed = True
                 _drop_note_rows(conn, file_id)
             if entry.kind == "md" and not is_conflict:
-                if flipped or old.sha256 is None:
+                if flipped or old.sha256 is None or entry.virtual is not None:
+                    # A carried document is re-listed whenever its stamp moved
+                    # (a rename changes the listing without changing the text).
                     parse = True
                 elif stat_changed:
                     raw = contents.get(entry.rel)
@@ -657,25 +829,44 @@ def _refresh(
     return stats
 
 
-def _may_need_parse(old: _Existing | None, entry: WalkEntry) -> bool:
-    return (
-        old is None
-        or old.is_conflict
-        or (old.size, old.mtime_ns)
-        != (
-            entry.size,
-            entry.mtime_ns,
-        )
+def _carrier_columns(
+    entry: WalkEntry,
+) -> tuple[str, str | None, str | None, str | None]:
+    """(carrier, doc_id, logical_rel, stamp) of a walk entry."""
+    virtual = entry.virtual
+    if virtual is None:
+        return "file", None, None, None
+    return "sqlite", virtual.doc_id, virtual.logical_rel, virtual.stamp
+
+
+def _stat_changed(old: _Existing, entry: WalkEntry) -> bool:
+    if entry.virtual is not None:
+        return old.carrier != "sqlite" or old.stamp != entry.virtual.stamp
+    return old.carrier != "file" or (old.size, old.mtime_ns) != (
+        entry.size,
+        entry.mtime_ns,
     )
+
+
+def _may_need_parse(old: _Existing | None, entry: WalkEntry) -> bool:
+    return old is None or bool(old.is_conflict) or _stat_changed(old, entry)
+
+
+def _read_virtual(entries: list[WalkEntry]) -> dict[str, bytes]:
+    """The stored text of SQLite-carried documents, by their `@docs/` path:
+    the bytes the walk read in the same snapshot as the stamp."""
+    return {entry.rel: entry.virtual.raw for entry in entries}
 
 
 def _read_many(resolved, rels: list[str]) -> dict[str, bytes]:
     """File bytes by relative path, read on a thread pool (drvfs reads are slow)."""
 
     def read(rel: str) -> tuple[str, bytes | None]:
+        # Never through a link: the walk skipped links, but a file may have
+        # been swapped for one since it was listed.
         try:
-            return rel, resolved.physical_path(rel).read_bytes()
-        except OSError:
+            return rel, open_regular_nofollow(resolved.physical_path(rel))
+        except (PathGuardError, OSError):
             return rel, None
 
     with ThreadPoolExecutor(max_workers=STAT_WORKERS) as pool:
@@ -693,6 +884,10 @@ def _store_parsed(
     """Parse one file into memory and drop its old rows; True if its aliases changed."""
     raw = raw or b""
     note = parse_note(Path(entry.rel), entry.rel, raw.decode("utf-8", errors="replace"))
+    if entry.virtual is not None:
+        note.stem_override = entry.virtual.slug
+        note.carrier = "sqlite"
+        note.doc_id = entry.virtual.doc_id
     parsed[file_id] = note
     texts[file_id] = note.text
     old_aliases = {
@@ -746,10 +941,35 @@ def _write_parsed_notes(conn: sqlite3.Connection, parsed: dict[int, Note]) -> No
         )
 
 
+def _project_logical(logical_rel: str | None, prefix: str) -> str | None:
+    """`logical_rel` relative to the project prefix (like `Note.rel`)."""
+    if not logical_rel:
+        return None
+    return logical_rel[len(prefix) :] if logical_rel.startswith(prefix) else logical_rel
+
+
+def _named(nrel: str, carrier: str, logical_rel: str | None, stem: str | None) -> str:
+    """The path links resolve a note by: `nrel` for a file; for a SQLite-carried
+    document the path it was migrated from (so `[[plans/Old]]` keeps working),
+    else a name its slug gives it (`@docs/<doc_id>.md` is not one)."""
+    if carrier != "sqlite":
+        return nrel
+    if logical_rel:
+        return logical_rel
+    if stem:
+        return f"{nrel.rsplit('/', 1)[0]}/{stem}.md"
+    return nrel
+
+
 def _build_resolver(conn: sqlite3.Connection, profile: Profile) -> Resolver:
-    files = conn.execute(
-        "SELECT id, nrel, kind FROM files WHERE is_conflict=0"
-    ).fetchall()
+    files = [
+        (fid, _named(nrel, carrier, logical, stem), kind)
+        for fid, nrel, kind, carrier, logical, stem in conn.execute(
+            "SELECT f.id, f.nrel, f.kind, f.carrier, f.logical_rel, n.stem "
+            "FROM files f LEFT JOIN notes n ON n.file_id = f.id "
+            "WHERE f.is_conflict=0"
+        )
+    ]
     aliases = conn.execute(
         "SELECT a.file_id, a.alias_cstem FROM aliases a JOIN files f ON f.id=a.file_id "
         "WHERE f.is_conflict=0 ORDER BY f.nrel"
@@ -1004,7 +1224,7 @@ def snapshot_from_index(
     """Same facts as `scan_vault`, read from the index (conflict files excluded)."""
     resolved, profile = context.resolved, context.profile
     vault_root, project_dir = resolved.vault_root, resolved.project_dir
-    prefix = project_rel(context)
+    prefix = rel_prefix(context)
     images_dir = resolved.images_dir
     try:
         images_rel = resolved.logical_path(images_dir)
@@ -1018,16 +1238,18 @@ def snapshot_from_index(
     rel_attach: set[str] = set()
     image_names: list[str] = []
     images_prefix = images_rel + "/"
-    for rel, nrel, kind in conn.execute(
-        "SELECT rel, nrel, kind FROM files WHERE is_conflict=0 ORDER BY id"
+    for rel, nrel, kind, carrier, logical, stem in conn.execute(
+        "SELECT f.rel, f.nrel, f.kind, f.carrier, f.logical_rel, n.stem FROM files f "
+        "LEFT JOIN notes n ON n.file_id = f.id WHERE f.is_conflict=0 ORDER BY f.id"
     ):
-        name = nrel.rsplit("/", 1)[-1]
+        named = _named(nrel, carrier, logical, stem)
+        name = named.rsplit("/", 1)[-1]
         if kind == "md":
-            md_index.setdefault(name[:-3].casefold(), []).append(nrel)
-            rel_noext.add(nrel[:-3].casefold())
+            md_index.setdefault(name[:-3].casefold(), []).append(named)
+            rel_noext.add(named[:-3].casefold())
         else:
             attach_index.setdefault(name.casefold(), []).append(nrel)
-            if resolved.research_dir:
+            if resolved.research_dir or context.entry.workflow:
                 attachment_paths[nrel] = resolved.physical_path(rel)
             rel_attach.add(nrel.casefold())
         if rel.startswith(images_prefix) and "/" not in rel[len(images_prefix) :]:
@@ -1035,12 +1257,13 @@ def snapshot_from_index(
 
     notes: list[Note] = []
     rows = conn.execute(
-        "SELECT f.rel, n.fm_json, n.fm_quote, n.fm_error, n.fm_error_kind, n.has_fm, "
-        "n.fm_raw, n.body FROM notes n JOIN files f ON f.id = n.file_id "
+        "SELECT f.rel, f.carrier, f.doc_id, f.logical_rel, n.stem, n.fm_json, "
+        "n.fm_quote, n.fm_error, n.fm_error_kind, "
+        "n.has_fm, n.fm_raw, n.body FROM notes n JOIN files f ON f.id = n.file_id "
         "WHERE substr(f.rel, 1, ?) = ?",
-        (len(prefix) + 1, prefix + "/"),
+        (len(prefix), prefix),
     ).fetchall()
-    start = len(prefix) + 1
+    start = len(prefix)
     rows = [r for r in rows if r["rel"].endswith(".md")]
     rows.sort(key=lambda r: PurePosixPath(r["rel"][start:]).parts)
     for row in rows:
@@ -1063,6 +1286,10 @@ def snapshot_from_index(
                 fm_error=row["fm_error"],
                 fm_error_kind=row["fm_error_kind"],
                 has_fm=bool(row["has_fm"]),
+                stem_override=row["stem"] if row["carrier"] == "sqlite" else None,
+                carrier=row["carrier"],
+                doc_id=row["doc_id"],
+                logical_rel=_project_logical(row["logical_rel"], prefix),
             )
         )
     if workflow is not None:
@@ -1075,17 +1302,16 @@ def snapshot_from_index(
     table_text = None
     if table_name:
         note = by_rel.get(table_name)
-        table_text = note.text if note else _read_text(project_dir / table_name)
+        table_text = note.text if note else _read_within(project_dir, table_name)
     deviation_note = by_rel.get(profile.deviation_register)
     deviation_text = (
         deviation_note.text
         if deviation_note
-        else _read_text(project_dir / profile.deviation_register)
+        else _read_within(project_dir, profile.deviation_register)
     )
     if workflow is not None:
-        managed_deviation = resolved.material_dir / profile.deviation_register
-        deviation_text = workflow.get(".deviations", {}).get("text") or _read_text(
-            managed_deviation
+        deviation_text = workflow.get(".deviations", {}).get("text") or _read_within(
+            resolved.material_dir, profile.deviation_register
         )
     decisions, problems, deviations, separated, last_number = (
         build_decisions_and_deviations(

@@ -105,6 +105,8 @@ SOURCE_KEYS = frozenset(
         "library",
         "vault_root",
         "vaultRoot",
+        "location",
+        "provider",
         "note",
     }
 )
@@ -118,6 +120,8 @@ SOURCE_TEXT_FIELDS = (
     "library",
     "vault_root",
     "vaultRoot",
+    "location",
+    "provider",
     "note",
 )
 SOURCE_VERSION_FIELDS = ("version", "version_seq")

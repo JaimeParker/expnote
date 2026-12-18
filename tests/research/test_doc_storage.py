@@ -440,12 +440,12 @@ def test_write_revisions_lets_revision_text_read_every_version(world):
     with AnnotationStore.open_for_preview("mockid") as store:
         shas = [v["sha256"] for v in store.rows("doc_versions")]
     assert len(shas) == 3
+    # The stored text is readable with no revision file (dual carrier reads).
+    assert digest(revision_text("mockid", shas[-1]).encode()) == shas[-1]
     with pytest.raises(ResearchError):
-        revision_text("mockid", shas[-1])
+        revision_text("mockid", "0" * 64)
     preview = run("doc", "write-revisions", code=4)["data"]
     assert sorted(preview["missing"]) == sorted(shas) and preview["written"] == []
-    with pytest.raises(ResearchError):
-        revision_text("mockid", shas[-1])
     out = run("doc", "write-revisions", "--apply")["data"]
     assert sorted(out["written"]) == sorted(preview["missing"])
     for sha in shas:

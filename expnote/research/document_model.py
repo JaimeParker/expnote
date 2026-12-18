@@ -41,17 +41,27 @@ import re
 from urllib.parse import quote
 
 from expnote.db import now_iso
-from expnote.research import annotation_address, discussions, doc_kinds, entities
+from expnote.research import (
+    annotation_address,
+    discussions,
+    doc_capabilities,
+    doc_kinds,
+    entities,
+)
 from expnote.research.annotation_store import (
     annotation_awaiting,
     conflict,
     dump,
 )
+from expnote.research.carriers import VIRTUAL_DIR
+from expnote.research.carriers import _provenance as _provenance_of
 from expnote.research.doc_kinds import (  # noqa: F401 - re-exported
     DISCUSSION_DOC_KINDS,
     OVERVIEW_DOC_KINDS,
 )
+from expnote.research.edits import decode_note, encode_note, frontmatter_end
 from expnote.research.errors import ResearchError
+from expnote.research.model import parse_note
 from expnote.research.note_bodies import is_vault_owned, stored_body
 from expnote.research.render import LinkResolver, page_url
 from expnote.research.storage_paths import file_key as storage_file_key
@@ -72,6 +82,44 @@ def _not_found(message):
 
 def _sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_anchor(value, *, null_section_ok=False):
+    """The anchor a page sends, checked before anything is stored: an object
+    whose `exact`, when present, is text and whose `sectionPath`, when present,
+    is a list of heading strings. On an Overview or Runs document a `null`
+    section path is refused (422) instead of failing inside the anchor
+    matcher; the methodology asks (`null_section_ok`) read it as absent."""
+    if not isinstance(value, dict):
+        raise _bad_value("anchor must be an object")
+    if "exact" in value and not isinstance(value["exact"], str):
+        raise _bad_value("anchor.exact is text")
+    if "sectionPath" in value:
+        path = value["sectionPath"]
+        if path is None and null_section_ok:
+            return {k: v for k, v in value.items() if k != "sectionPath"}
+        if not isinstance(path, list) or not all(isinstance(s, str) for s in path):
+            raise _bad_value(
+                "anchor.sectionPath is a list of headings (outermost first)"
+            )
+    return value
+
+
+def current_version_seq(registered, history, current_sha):
+    """The version number the live text stands at, by identity, never by sha
+    alone: the head the sidecar points at when it holds this text, else the
+    latest recorded version of it, else None (the text is not recorded).
+
+    A -> B -> A is three versions and the live text is the third; version 1
+    has the same sha but is a historical version."""
+    if (
+        registered
+        and registered.get("current_sha256") == current_sha
+        and registered.get("current_version_seq")
+    ):
+        return int(registered["current_version_seq"])
+    seqs = [int(v["version_seq"]) for v in history if v["sha256"] == current_sha]
+    return max(seqs) if seqs else None
 
 
 def view_for_project(project_id, *, refresh=True):
@@ -193,6 +241,37 @@ def _core_payload(
     }
 
 
+class SqliteStored:
+    """Read access to the content-addressed text of `doc_texts`."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def raw(self, sha256):
+        row = self.store.conn.execute(
+            "SELECT body FROM doc_texts WHERE sha256=?", (sha256,)
+        ).fetchone()
+        return bytes(row[0]) if row else None
+
+
+def replace_body(stored: bytes, body: str) -> bytes:
+    """`stored` (a whole note) with its body replaced: the frontmatter block
+    is kept verbatim, as are the BOM and line-ending style of the note."""
+    text, fmt = decode_note(stored)
+    lines = text.split("\n")
+    end = frontmatter_end(lines)
+    head = "" if end is None else "\n".join(lines[: end + 1]) + "\n"
+    new_body = body.replace("\r\n", "\n")
+    if end is None and new_body.split("\n", 1)[0].lstrip("\ufeff").rstrip() == "---":
+        # A note without metadata would read the submitted text back as
+        # frontmatter on the next load: body-only editing never adds any.
+        raise _bad_value(
+            "the body cannot start with a frontmatter fence (---) in a note "
+            "that has no frontmatter"
+        )
+    return encode_note(head + new_body, fmt)
+
+
 class BaseDoc:
     """One document of a project, resolved against a `ProjectView`."""
 
@@ -214,6 +293,106 @@ class BaseDoc:
 
     def body_sha256(self) -> str:
         return _sha256(self.body())
+
+    def registered_doc(self, store):
+        """The `discussion_docs` row for this document, or None (read-only)."""
+        return None
+
+    def write_body(
+        self, store, text, *, expected_sha256, actor, source, change_note=""
+    ) -> dict:
+        """Write `text` (the whole note, frontmatter included) as the next
+        version of a SQLite-carried document: `{docId, versionSeq, sha256}`.
+
+        Compare-and-swap on `expected_sha256` (CONFLICT, exit 5, when the
+        document moved on); the new text lands in `doc_texts`, a `doc_versions`
+        row records `source`/`change_note`, and `discussion_docs` points at it.
+        The caller holds the store transaction.
+        """
+        from expnote.research.carriers import SqliteCarrier
+
+        cached = self.registered_doc(store)
+        if cached is None or cached.get("carrier") != "sqlite":
+            raise ResearchError(
+                "CARRIER_NOT_SQLITE",
+                f"{self.ident} is not held in the SQLite store; its file is "
+                "written through the write layer",
+                exit_code=2,
+            )
+        # The cached row may predate another writer: the compare-and-swap and
+        # every fact returned come from the live row, read inside the caller's
+        # transaction.
+        row = store.get("discussion_docs", cached["doc_id"])
+        if hasattr(self, "_doc_row_cache"):
+            self._doc_row_cache = row
+        if row.get("carrier") != "sqlite":
+            raise ResearchError(
+                "CARRIER_NOT_SQLITE",
+                f"{self.ident} is no longer held in the SQLite store",
+                exit_code=5,
+            )
+        raw = text if isinstance(text, bytes) else text.encode("utf-8")
+        if row.get("topic_id") is not None:
+            # A Methodology document keeps its version invariants: the next
+            # version inherits the supplement pins, and `disk_sha256` moves
+            # only when the document is exported.
+            if (
+                expected_sha256 is not None
+                and row["current_sha256"] != expected_sha256
+            ):
+                raise ResearchError(
+                    "CONFLICT",
+                    f"{row['doc_id']} changed since it was read (expected "
+                    f"{expected_sha256[:12]}, now {row['current_sha256'][:12]})",
+                    exit_code=5,
+                    remediation="re-read the document and redo the edit on its "
+                    "current text",
+                    details={
+                        "docId": row["doc_id"],
+                        "expectedSha256": expected_sha256,
+                        "currentSha256": row["current_sha256"],
+                    },
+                )
+            carrier = SqliteCarrier(store, actor=actor)
+            sha = carrier._store_text(raw)
+            if sha == row["current_sha256"]:
+                result = {
+                    "docId": row["doc_id"],
+                    "versionSeq": int(row["current_version_seq"]),
+                    "sha256": sha,
+                }
+            else:
+                new = store.add_version(
+                    row["doc_id"],
+                    expected_version=expected_sha256,
+                    sha256=sha,
+                    inherit_supplements=True,
+                    source=source,
+                    change_note=change_note,
+                    **_provenance_of(actor),
+                )
+                result = {
+                    "docId": row["doc_id"],
+                    "versionSeq": int(new["current_version_seq"]),
+                    "sha256": sha,
+                }
+        else:
+            done = SqliteCarrier(store, actor=actor).write(
+                row["doc_id"],
+                raw,
+                expected_sha256=expected_sha256,
+                source=source,
+                change_note=change_note,
+                actor=actor,
+            )
+            result = {
+                "docId": done["docId"],
+                "versionSeq": done["versionSeq"],
+                "sha256": done["sha256"],
+            }
+        if hasattr(self, "_doc_row_cache"):  # what a later call compares against
+            self._doc_row_cache = store.get("discussion_docs", row["doc_id"])
+        return result
 
     def render(self, text, store=None):
         from expnote.research.render import render_markdown
@@ -389,9 +568,10 @@ class AnnotatableDoc(VersionedDoc):
     def annotation_payload(self, store, *, version=None) -> dict:
         raise NotImplementedError
 
-    def capabilities(self):
+    def capabilities(self, store=None, **_facts):
         return {
             "annotate": False,
+            "edit": False,
             "batches": False,
             "decide": False,
             "recordVersion": False,
@@ -520,9 +700,11 @@ class MethodologyDoc(AnnotatableDoc):
             self.store, row["current_sha256"], self.project_id
         )
 
-    def capabilities(self):
+    def capabilities(self, store=None, **_facts):
         return {
             "annotate": True,
+            "edit": False,
+            "editLock": "unsupported_kind",
             "batches": True,
             "decide": True,
             "recordVersion": False,
@@ -768,12 +950,52 @@ class OverviewDoc(AnnotatableDoc):
         self.note = note
         self._doc_row_hint = doc_row
 
+    # -- carrier ----------------------------------------------------------
+    def carried_doc_id(self):
+        """The doc id of a SQLite-carried note (`@docs/<doc_id>.md`), else None."""
+        note = self.note
+        if note is not None and note.carrier == "sqlite":
+            return note.doc_id
+        return None
+
+    def is_carried(self) -> bool:
+        return self.carried_doc_id() is not None
+
+    def carried_text(self):
+        """The stored text of a SQLite-carried note as the index holds it: no
+        workflow overlay, so its hash is the stored version's."""
+        note = self.note
+        try:
+            row = self.view.conn.execute(
+                "SELECT n.fm_raw, n.body FROM notes n JOIN files f "
+                "ON n.file_id=f.id WHERE f.rel=?",
+                (self.view.vault_rel(note),),
+            ).fetchone()
+        except Exception:  # noqa: BLE001 - a stub view in unit tests
+            row = None
+        return row[0] + row[1] if row else note.text
+
+    def body_sha256(self):
+        """Carried documents are identified by the sha of their stored text."""
+        if self.is_carried():
+            try:
+                return self.view.file_sha256(self.note.rel) or _sha256(self.body())
+            except Exception:  # noqa: BLE001 - a stub view in unit tests
+                return _sha256(self.body())
+        return _sha256(self.body())
+
     # -- registry ---------------------------------------------------------
     def registered_doc(self, store):
         if self._doc_row_hint is not None:
             return self._doc_row_hint
         if store is None:
             return None
+        carried = self.carried_doc_id()
+        if carried is not None:
+            try:
+                return store.get("discussion_docs", carried)
+            except ResearchError:
+                return None
         for ref in (
             self.source_locator(),
             self._legacy_locator(),
@@ -790,6 +1012,8 @@ class OverviewDoc(AnnotatableDoc):
     def ensure_registered(self, store):
         """Register (or relink) this document. Caller holds a write tx."""
         existing = self.registered_doc(store)
+        if existing is not None and existing.get("carrier") == "sqlite":
+            return existing
         if existing is not None and existing.get("file_key") == self.source_locator():
             # Still let ensure_doc relink by note_uid when it applies.
             if self.note_uid() is None:
@@ -805,7 +1029,7 @@ class OverviewDoc(AnnotatableDoc):
 
     def _disk_sha256(self):
         note = self.note
-        if note is None:
+        if note is None or self.is_carried():
             return ""
         try:
             return self.view.file_sha256(note.rel) or ""
@@ -834,7 +1058,12 @@ class OverviewDoc(AnnotatableDoc):
     def source_locator(self):
         # The discussion_docs.file_key spelling (storage_paths.file_key:
         # `@vault/…`, `@discuss/…` or material-relative), so doctor and
-        # doc_for_ref resolve a registered Overview doc to its note.
+        # doc_for_ref resolve a registered Overview doc to its note. A
+        # SQLite-carried note keeps the key its row was registered under.
+        if self.note is not None and self.is_carried():
+            if self._doc_row_hint is not None:
+                return self._doc_row_hint["file_key"]
+            return f"{VIRTUAL_DIR}/{self.note.path.name}"
         if self.note is not None:
             try:
                 return storage_file_key(
@@ -850,22 +1079,48 @@ class OverviewDoc(AnnotatableDoc):
         return entities.outline(self.note)
 
     # -- capabilities / payload ---------------------------------------------
-    def capabilities(self):
+    def doc_facts(self, *, historical=False):
+        """The per-document states that lock an edit (see `doc_capabilities`)."""
+        note = self.note
+        status = ""
+        if note is not None:
+            raw = note.get("status")
+            status = str(raw).strip().lower() if raw else ""
         return {
-            "annotate": True,
+            "carrier": "sqlite" if self.is_carried() else "file",
+            "status": status,
+            "frozen": status in doc_capabilities.FROZEN_STATUSES,
+            "historical": historical,
+        }
+
+    def capabilities(self, store=None, *, historical=False):
+        resolved = doc_capabilities.resolve(
+            self.kind, store=store, facts=self.doc_facts(historical=historical)
+        )
+        annotate = resolved["annotate"]
+        return {
+            "annotate": annotate,
+            "edit": resolved["edit"],
+            "editLock": resolved["editLock"],
+            "configError": resolved.get("configError"),
+            "editSource": resolved["editSource"],
+            "annotateSource": resolved["annotateSource"],
             "batches": False,
             "decide": False,
-            "recordVersion": True,
-            "readonlyReason": None,
+            "recordVersion": annotate,
+            "readonlyReason": (
+                None
+                if annotate
+                else resolved.get("configError") or "annotations switched off"
+            ),
         }
 
     def annotation_payload(self, store, *, version=None):
         registered = self.registered_doc(store)
         doc_id = registered["doc_id"] if registered else None
         history = discussions.versions(store, doc_id) if doc_id else []
-        by_sha = {v["sha256"]: v["version_seq"] for v in history}
-        current_text = self.body()
-        current_sha = _sha256(current_text)
+        current_sha = self.body_sha256()
+        current_seq = current_version_seq(registered, history, current_sha)
         if version is not None:
             selected = self.pick_version(history, version)
             shown_sha = selected["sha256"]
@@ -873,10 +1128,15 @@ class OverviewDoc(AnnotatableDoc):
             matched_seq = int(version)
         else:
             shown_sha = current_sha
-            matched_seq = by_sha.get(current_sha)
+            matched_seq = current_seq
             version_seq = matched_seq
-        current_recorded = current_sha in by_sha
-        readonly = shown_sha != current_sha
+        current_recorded = current_seq is not None
+        # A requested version is historical by its identity (its number), not
+        # by its text: after A -> B -> A, version 1 shows the live text and is
+        # still the old version.
+        readonly = version is not None and (
+            current_seq is None or int(version) != current_seq
+        )
         ann_rows = []
         if doc_id is not None and matched_seq is not None:
             ann_rows = self.version_annotations(
@@ -885,7 +1145,7 @@ class OverviewDoc(AnnotatableDoc):
         context_scope = (
             annotation_address.scope_for_doc(doc_id) if doc_id else None
         )
-        caps = self.capabilities()
+        caps = self.capabilities(store, historical=readonly)
         if readonly:
             caps = {
                 **caps,
@@ -893,6 +1153,13 @@ class OverviewDoc(AnnotatableDoc):
                 "recordVersion": False,
                 "readonlyReason": "historical version",
             }
+        from expnote.research import annotation_activity
+
+        serialized = serialize_annotations(
+            store, ann_rows, context_scope=context_scope
+        )
+        if serialized:
+            annotation_activity.enrich_rows(store, serialized)
         return _core_payload(
             kind=self.kind,
             doc_id=doc_id,
@@ -904,9 +1171,7 @@ class OverviewDoc(AnnotatableDoc):
             latest_recorded_sha=history[-1]["sha256"] if history else None,
             current_recorded=current_recorded,
             versions=history,
-            annotations=serialize_annotations(
-                store, ann_rows, context_scope=context_scope
-            ),
+            annotations=serialized,
             carried_open=[],
             active_draft_batch=None,
             batches=[],
@@ -917,15 +1182,63 @@ class OverviewDoc(AnnotatableDoc):
         )
 
     def shown_text(self, store, version=None):
-        """The text a page shows: the live body, or recorded v`version`."""
+        """The text a page shows: the live body, or recorded v`version`.
+
+        A carried document stores the whole note; the page shows its body."""
         if version is None:
-            return self.body()
-        return self.version_text(store, version)
+            return self.note.body if self.is_carried() else self.body()
+        text = self.version_text(store, version)
+        if self.is_carried():
+            return parse_note(self.note.path, self.note.rel, text).body
+        return text
 
     # -- writes (caller holds the transaction) --------------------------------
+    def edit_body(
+        self, store, *, body, expected_sha256, actor="gui", change_note=""
+    ):
+        """Replace the body of a SQLite-carried document, keeping its
+        frontmatter byte for byte (the Web editor never sees or rewrites it).
+
+        Refused (`EDIT_DISABLED` / `DOC_LOCKED`) when the effective switch or
+        a per-document lock forbids it; `CONFLICT` when `expected_sha256` is
+        not the stored text's. The pre-image stays in `doc_texts` and the new
+        version records `source='edit'`, so an annotation made before the edit
+        stays on the version it was written on.
+        """
+        if not isinstance(body, str):
+            raise _bad_value("body must be text")
+        caps = self.capabilities(store)
+        denied = doc_capabilities.deny_edit(caps, self.ident)
+        if denied is not None:
+            raise denied
+        row = self.registered_doc(store)
+        if row is None or row.get("carrier") != "sqlite":
+            raise ResearchError(
+                "DOC_LOCKED",
+                f"{self.ident} is not held in the SQLite store",
+                exit_code=7,
+                details={"editLock": "carrier_not_sqlite"},
+            )
+        live = store.get("discussion_docs", row["doc_id"])
+        stored = SqliteStored(store).raw(live["current_sha256"])
+        if stored is None:
+            raise ResearchError(
+                "CONFLICT", f"{row['doc_id']} has no stored text", exit_code=5
+            )
+        raw = replace_body(stored, body)
+        done = self.write_body(
+            store,
+            raw,
+            expected_sha256=expected_sha256,
+            actor=actor,
+            source="edit",
+            change_note=change_note,
+        )
+        return {**done, "beforeSha256": live["current_sha256"]}
+
     def record_version(self, store, *, expected_sha256):
         text = self.body()
-        sha = _sha256(text)
+        sha = self.body_sha256()
         if expected_sha256 != sha:
             raise conflict("document body changed; reload before recording")
         doc = self.ensure_registered(store)
@@ -954,12 +1267,19 @@ class OverviewDoc(AnnotatableDoc):
     ):
         if not isinstance(body, str) or not body.strip():
             raise _bad_value("nonempty body required")
-        if not isinstance(anchor, dict):
-            raise _bad_value("anchor must be an object")
+        anchor = check_anchor(anchor)
         if kind not in ANNOTATION_KINDS:
             raise _bad_value(f"kind must be one of {ANNOTATION_KINDS}")
+        if not self.capabilities(store)["annotate"]:
+            raise ResearchError(
+                "ANNOTATE_DISABLED",
+                f"annotating {self.kind} documents is switched off",
+                exit_code=7,
+                remediation="the user turns it on in Settings > Documents or "
+                "with `expnote project doc-caps set`",
+            )
         text = self.body()
-        sha = _sha256(text)
+        sha = self.body_sha256()
         if expected_sha256 != sha:
             raise conflict("document body changed; reload before annotating")
         doc = self.ensure_registered(store)
@@ -1044,7 +1364,9 @@ class PlanDoc(OverviewDoc):
         return str(self.note.get("id"))
 
     def body(self):
-        if self.view.context.entry.layout == "split":
+        if self.is_carried():
+            return self.carried_text()
+        if self.view.context.entry.workflow:
             row = self.view.conn.execute(
                 "SELECT n.body FROM notes n JOIN files f ON n.file_id=f.id "
                 "WHERE f.rel=?",
@@ -1074,7 +1396,7 @@ class EvidenceDoc(OverviewDoc):
         return cls(view, note.stem, store=store, note=note)
 
     def body(self):
-        return self.note.body
+        return self.carried_text() if self.is_carried() else self.note.body
 
     def page_href(self, version=None, ann=None):
         stem = self.note.stem if self.note else self.ident
@@ -1092,6 +1414,8 @@ class _IndexedNoteDoc(OverviewDoc):
         return resolver, row
 
     def _stored_body(self):
+        if self.is_carried():
+            return self.carried_text()
         resolver, row = self._candidates(self.view, self.ident)
         fallback = self.note.body if self.note is not None else ""
         if row is None:
@@ -1179,6 +1503,8 @@ class AnalysisDoc(_IndexedNoteDoc):
         return cls(view, hits[0].stem, store=store, note=hits[0])
 
     def body(self):
+        if self.is_carried():
+            return self.carried_text()
         resolver, row = self._candidates(self.view, self.ident)
         effective = self._effective_note()
         if row is None:

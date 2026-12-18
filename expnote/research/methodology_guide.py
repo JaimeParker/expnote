@@ -153,6 +153,38 @@ SOURCE_KINDS = [
         "notes": "vault_root (alias vaultRoot) overrides the project's "
         "vault; the note must lie inside it.",
     },
+    {
+        "kind": "file",
+        "target": "<root-id>:<relpath> under a registered external root",
+        "required": ["kind", "target"],
+        "optional": ["title", "anchor", "location", "note"],
+        "forbidden": [
+            "plan_part",
+            "planPart",
+            "version",
+            "version_seq",
+            "citation",
+            "library",
+            "provider",
+        ],
+        "notes": "root-id is registered by the user with `expnote project mount add`; "
+        "expnote hashes the file via its root.",
+    },
+    {
+        "kind": "uri",
+        "target": "an absolute URI (https, http, notion, obsidian or zotero)",
+        "required": ["kind", "target", "title"],
+        "optional": ["anchor", "location", "provider", "note"],
+        "forbidden": [
+            "plan_part",
+            "planPart",
+            "version",
+            "version_seq",
+            "citation",
+            "library",
+        ],
+        "notes": "validated only and never fetched; check_state stays unchecked.",
+    },
 ]
 
 LINK_RULE_MATRIX = [

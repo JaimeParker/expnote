@@ -91,6 +91,10 @@ class FileEdit:
     new_text: str | None = None  # set (without transform) to create a new file
     expected_sha256: str | None = None  # CAS base; default: the sha read when planning
     external: bool = False  # a file outside the vault (its audit path is absolute)
+    # Where the text lives. A path never says: "sqlite" names a document of
+    # `annotations.sqlite` (`doc_id` set for an existing one, None to create).
+    carrier: str = "file"
+    doc_id: str | None = None
 
 
 @dataclasses.dataclass
@@ -105,6 +109,11 @@ class Change:
     after: bytes
     diff: str = ""
     diff_truncated: bool = False
+    # "sqlite": the text lives in `annotations.sqlite`, not at `path`.
+    carrier: str = "file"
+    doc_id: str | None = None
+    # The path a store-held create asked for, before its doc id was assigned.
+    requested_rel: str | None = None
 
     @property
     def create(self) -> bool:
@@ -127,6 +136,8 @@ class Change:
 class ApplyResult:
     applied: list[dict] = dataclasses.field(default_factory=list)
     warnings: list[dict] = dataclasses.field(default_factory=list)
+    # Audit records of store writes whose commit the caller still owns.
+    pending_audit: list[dict] = dataclasses.field(default_factory=list)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -314,6 +325,11 @@ def plan_changes(ctx: WriteContext, edits: list[FileEdit]) -> list[Change]:
     changes: list[Change] = []
     for edit in edits:
         rel = str(edit.path) if edit.external else vault_rel(ctx, edit.path)
+        if not edit.external and edit.carrier == "sqlite":
+            change = _plan_sqlite(ctx, edit, rel)
+            if change is not None:
+                changes.append(change)
+            continue
         if edit.transform is None:
             if edit.new_text is None:
                 raise ValueError("a create edit needs new_text")
@@ -361,6 +377,202 @@ def plan_changes(ctx: WriteContext, edits: list[FileEdit]) -> list[Change]:
             )  # fmt: skip
         )
     return changes
+
+
+def _sqlite_row(ctx: WriteContext, edit: FileEdit) -> tuple[dict | None, bytes | None]:
+    """The SQLite-carried doc an edit addresses (`edit.doc_id`; a new document
+    is looked up by the slug it would take) and its current text, read without
+    opening the store for writing (a pending recovery refuses the read)."""
+    from expnote.research.carriers import readonly_conn, sha256_bytes
+
+    with readonly_conn(ctx.project_id) as conn:
+        if conn is None:
+            return None, None
+        if edit.doc_id is not None:
+            row = conn.execute(
+                "SELECT doc_id, current_sha256, slug, doc_kind FROM discussion_docs "
+                "WHERE carrier='sqlite' AND topic_id IS NULL AND doc_id=?",
+                (edit.doc_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT doc_id, current_sha256, slug, doc_kind FROM discussion_docs "
+                "WHERE carrier='sqlite' AND topic_id IS NULL "
+                "AND lower(slug)=lower(?)",
+                (edit.path.stem,),
+            ).fetchone()
+        if row is None:
+            return None, None
+        text = conn.execute(
+            "SELECT body FROM doc_texts WHERE sha256=?", (row["current_sha256"],)
+        ).fetchone()
+        raw = bytes(text[0]) if text else None
+        if raw is not None and sha256_bytes(raw) != row["current_sha256"]:
+            raise ResearchError(
+                "REVISION_INVALID",
+                f"{row['doc_id']}: the stored text does not hash to its version",
+                exit_code=6,
+            )
+        return dict(row), raw
+
+
+def _plan_sqlite(ctx: WriteContext, edit: FileEdit, rel: str) -> Change | None:
+    """`plan_changes` for a document held in the store."""
+    row, before = _sqlite_row(ctx, edit)
+    if edit.transform is None:
+        if edit.new_text is None:
+            raise ValueError("a create edit needs new_text")
+        if row is not None:
+            raise _target_exists(edit.path)
+        after = encode_note(edit.new_text)
+        diff, cut = _diff(rel, "", edit.new_text)
+        return Change(
+            edit.path, rel, edit.op, edit.address, None, sha256_bytes(after),
+            None, after, diff, cut, carrier="sqlite",
+        )  # fmt: skip
+    if row is None or before is None:
+        raise ResearchError("NOT_FOUND", f"{rel} does not exist", exit_code=3)
+    before_sha = sha256_bytes(before)
+    if edit.expected_sha256 and edit.expected_sha256 != before_sha:
+        raise cas_mismatch(edit.path, edit.expected_sha256, before_sha)
+    text, fmt = decode_note(before)
+    new_text = edit.transform(text)
+    after = encode_note(new_text, fmt)
+    if after == before:
+        return None
+    diff, cut = _diff(rel, text, new_text)
+    return Change(
+        edit.path, rel, edit.op, edit.address, before_sha, sha256_bytes(after),
+        before, after, diff, cut, carrier="sqlite", doc_id=row["doc_id"],
+    )  # fmt: skip
+
+
+def _write_sqlite_change(ctx: WriteContext, store, change: Change, *, command: str):
+    """Write one store-held document inside the caller's `store` transaction:
+    CAS on the current sha, a new version, the pre-image kept in `doc_texts`
+    (so no journal file). Returns the version facts, or None for a no-op."""
+    from expnote.research.carriers import SqliteCarrier, kind_for_type
+    from expnote.research.extract import first_h1
+    from expnote.research.model import parse_note
+
+    carrier = SqliteCarrier(store, actor=ctx.actor)
+    if change.create:
+        slug = change.path.stem
+        text, _ = decode_note(change.after)
+        note = parse_note(Path(slug + ".md"), slug + ".md", text)
+        title = note.get("title")
+        title = (
+            title if isinstance(title, str) and title else first_h1(note.body) or slug
+        )
+        uid = note.get("id") or note.get("record_id")
+        done = carrier.create(
+            kind=kind_for_type(note.type),
+            slug=slug,
+            title=title,
+            data=change.after,
+            note_uid=uid if isinstance(uid, str) and uid else None,
+            change_note=command,
+        )
+        return done
+    done = carrier.write(
+        change.doc_id,
+        change.after,
+        expected_sha256=change.before_sha256,
+        source="publish",
+        change_note=command,
+        cas_code="CAS_MISMATCH",
+    )
+    return done if done["created"] else None
+
+
+def _sqlite_audit(
+    ctx: WriteContext, change: Change, done: dict, *, command, authorization
+) -> dict:
+    """The audit record of a committed store write (the change's canonical
+    `@docs/<doc_id>.md` path is set here for a created document)."""
+    from expnote.research.carriers import virtual_path
+
+    if change.create:
+        change.requested_rel = change.rel
+        change.doc_id = done["docId"]
+        final = virtual_path(change.path.parent.parent, done["docId"])
+        change.rel = vault_rel(ctx, final)
+        change.path = final
+    record = {
+        "command": command,
+        "path": change.rel,
+        "op": change.op,
+        "address": change.address,
+        "beforeSha256": change.before_sha256,
+        "afterSha256": change.after_sha256,
+        "authorization": authorization,
+        "noQuiet": True,
+        "journal": None,
+        "carrier": "sqlite",
+        "docId": change.doc_id,
+        "versionSeq": done["versionSeq"],
+    }
+    return record
+
+
+def _apply_sqlite_group(
+    ctx: WriteContext,
+    changes: list[Change],
+    *,
+    command: str,
+    authorization,
+    store=None,
+) -> tuple[list[dict], list[dict]]:
+    """Apply every store-held change in ONE `AnnotationStore` transaction.
+
+    With `store` the caller already holds the transaction (a coordinated
+    two-store commit); otherwise this opens, commits and closes its own. The
+    audit records are returned, not written: the caller appends them once the
+    commit has landed (so a rolled-back write leaves no audit line).
+    Returns (applied results, audit payloads)."""
+    from expnote.research.annotation_store import AnnotationStore
+
+    done_by_id: list[tuple[Change, dict]] = []
+
+    def run(active) -> None:
+        for change in changes:
+            try:
+                done = _write_sqlite_change(ctx, active, change, command=command)
+            except ResearchError as error:
+                error.details["failedPath"] = change.rel
+                raise
+            if done is not None:
+                done_by_id.append((change, done))
+
+    if store is not None:
+        run(store)
+    else:
+        own = AnnotationStore.open(ctx.project_id)
+        try:
+            with own.transaction():
+                run(own)
+        finally:
+            own.conn.close()
+    applied, audits = [], []
+    for change, done in done_by_id:
+        record = _sqlite_audit(
+            ctx, change, done, command=command, authorization=authorization
+        )
+        audits.append(record)
+        applied.append(
+            {
+                **change.as_dict(),
+                "journal": None,
+                "docId": change.doc_id,
+                "versionSeq": done["versionSeq"],
+                **(
+                    {"requestedPath": change.requested_rel}
+                    if change.requested_rel
+                    else {}
+                ),
+            }
+        )
+    return applied, audits
 
 
 def _target_exists(path: Path) -> ResearchError:
@@ -472,6 +684,8 @@ def _apply_one(
     no_quiet: bool,
     on_written: Callable[[], None] | None = None,
 ) -> dict | None:
+    if change.carrier == "sqlite":  # pragma: no cover - grouped by apply_changes
+        raise ValueError("store-held changes are applied as one group")
     if change.create:
         _create_no_clobber(change.path, change.after)
         journal = None
@@ -526,15 +740,41 @@ def apply_changes(
     authorization: str | None = None,
     no_quiet: bool = False,
     lock_held: bool = False,
+    annotation_store=None,
 ) -> ApplyResult:
     """Apply planned changes and report any partial write.
 
     A caller passing `lock_held` owns the project write lock for this operation.
+    Every store-held (SQLite carrier) change of the call is written in ONE
+    `AnnotationStore` transaction, before any file change. With
+    `annotation_store` the caller holds that transaction (a coordinated
+    two-store commit); the audit records of those writes then wait in
+    `result.pending_audit` until the caller has committed (`flush_audit`).
     """
     result = ApplyResult()
     try:
         with contextlib.nullcontext() if lock_held else write_lock(ctx):
-            for change in changes:
+            held = [c for c in changes if c.carrier == "sqlite"]
+            files = [c for c in changes if c.carrier != "sqlite"]
+            if held:
+                try:
+                    applied, audits = _apply_sqlite_group(
+                        ctx,
+                        held,
+                        command=command,
+                        authorization=authorization,
+                        store=annotation_store,
+                    )
+                except ResearchError as error:
+                    error.details.setdefault("applied", [])
+                    raise
+                result.applied.extend(applied)
+                if annotation_store is None:
+                    for audit in audits:
+                        _append_audit(ctx, audit)
+                else:
+                    result.pending_audit.extend(audits)
+            for change in files:
                 try:
                     record = _apply_one(
                         ctx,
@@ -551,9 +791,17 @@ def apply_changes(
                     result.applied.append(record)
             prune_journal(ctx)
     finally:
-        if result.applied:
+        # A caller holding the two-store commit reindexes once it has landed.
+        if result.applied and annotation_store is None:
             _reindex(ctx, result)
     return result
+
+
+def flush_audit(ctx: WriteContext, result: ApplyResult) -> None:
+    """Append the audit records a coordinated commit deferred."""
+    pending, result.pending_audit = result.pending_audit, []
+    for record in pending:
+        _append_audit(ctx, record)
 
 
 # ---- undo --------------------------------------------------------------------

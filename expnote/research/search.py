@@ -13,7 +13,7 @@ from expnote.research.decision_store import (
 )
 from expnote.research.entities import paginate, truncate
 from expnote.research.errors import ResearchError
-from expnote.research.index import IMAGE_EXTS
+from expnote.research.index import IMAGE_EXTS, rel_prefix
 from expnote.research.textkit import fold, link_stem, link_target
 from expnote.research.view import ProjectView
 
@@ -164,7 +164,8 @@ def search_notes(
             params += [_like(term)] * 3
     if not filters.whole_vault:
         where.append("substr(f.rel, 1, ?) = ?")
-        params += [len(view.prefix) + 1, view.prefix + "/"]
+        prefix = rel_prefix(view.context)
+        params += [len(prefix), prefix]
     for column, value in (
         ("n.type", filters.note_type),
         ("n.plan_id", filters.plan),

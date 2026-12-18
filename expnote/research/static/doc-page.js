@@ -453,6 +453,8 @@ export class DocumentReaderPage extends PageView {
   // place shared nodes (e.g. the methodology flash live region) in their
   // final position here so their height is part of the restored layout.
   beforeAnchorRestore() { return null; }
+  // True while the reader holds an annotation or reply the user has typed and not sent.
+  hasUnsentInput() { return hasUnsentInput(this.node); }
   // --- hooks subclasses override -------------------------------------------
   async fetch(cacheMode) { // eslint-disable-line no-unused-vars
     const path = typeof this.fetchPath === 'function' ? this.fetchPath() : this.opts.fetchPath;
@@ -1402,12 +1404,13 @@ export class AnnotatableDocPage extends VersionedDocPage {
   }
   versionToolbar(env) {
     const node = super.versionToolbar(env);
-    if (node || !this.capabilitiesOf(env).recordVersion) return node;
-    // No versions to select, but recording is offered: a toolbar with just
-    // the record button.
-    const wrap = h('div', { class: 'doc-version-toolbar' });
+    if (node) return node;
+    // No versions to select, but recording (or editing) is offered: a toolbar
+    // with just those buttons.
     const extra = this.toolbarExtra(env);
-    if (extra) wrap.append(extra);
+    if (!extra) return null;
+    const wrap = h('div', { class: 'doc-version-toolbar' });
+    wrap.append(extra);
     this._versionWrap = wrap;
     return wrap;
   }

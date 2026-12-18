@@ -779,6 +779,7 @@ def make_workspace(name: str, *, runs=(), docs=()) -> Path:
     runs: dicts with id, topic, and optional status/result/started_at.
     docs: dicts with id, title, body and optional runs (ids linked through doc_runs).
     """
+    from expnote import doc_links
     from expnote.db import connect
     from expnote.workspace import default_workspace_dir
 
@@ -831,6 +832,8 @@ def make_workspace(name: str, *, runs=(), docs=()) -> Path:
                         stamp,
                     ),
                 )
+        # These rows are inserted directly: bring the doc links up to date.
+        doc_links.rebuild_all(conn)
         conn.commit()
     finally:
         conn.close()

@@ -24,12 +24,17 @@ def plan_rows(
     status: str | None = None,
     legacy: bool | None = None,
     include_archived: bool = False,
+    fast: bool = False,
 ) -> list[dict]:
     """The `plan list` rows (shared by the CLI and the GUI)."""
     cached = view.cache.get("_cached_project")
-    if cached is None:
+    if cached is None or fast:  # a fast count never enters the shared cache
         return _compute_plan_rows(
-            view, status=status, legacy=legacy, include_archived=include_archived
+            view,
+            status=status,
+            legacy=legacy,
+            include_archived=include_archived,
+            fast=fast,
         )
     key = (status, legacy, include_archived, view.today())
     with cached.plans_lock:
@@ -51,8 +56,9 @@ def _compute_plan_rows(
     status: str | None = None,
     legacy: bool | None = None,
     include_archived: bool = False,
+    fast: bool = False,
 ) -> list[dict]:
-    derived, _ = derived_todos(view, include_runs=False)
+    derived, _ = derived_todos(view, include_runs=False, fast=fast)
     open_by_plan: dict[str, int] = {}
     for item in [*derived, *manual_todos(view)]:
         if item["plan"]:
@@ -68,8 +74,8 @@ def _compute_plan_rows(
     return rows
 
 
-def _plan_groups(view: ProjectView) -> dict:
-    rows = plan_rows(view)
+def _plan_groups(view: ProjectView, fast: bool = False) -> dict:
+    rows = plan_rows(view, fast=fast)
     by_status: dict[str, list[dict]] = {}
     for row in rows:
         by_status.setdefault(row["status"] or "unknown", []).append(row)
@@ -103,8 +109,10 @@ def _decisions_awaiting(view: ProjectView) -> dict:
     }
 
 
-def _todo_summary(view: ProjectView, limit: int) -> tuple[dict, list[dict]]:
-    items, warnings = all_todos(view, source="all", include_runs=True)
+def _todo_summary(
+    view: ProjectView, limit: int, fast: bool = False
+) -> tuple[dict, list[dict]]:
+    items, warnings = all_todos(view, source="all", include_runs=True, fast=fast)
     manual = manual_todos(view)
     slim = [{k: item[k] for k in TODO_FIELDS} for item in items]
     return {
@@ -193,22 +201,39 @@ def _doctor(view: ProjectView) -> dict:
 
 
 def build_home(
-    view: ProjectView, *, todo_limit: int = 12, run_limit: int = 8
+    view: ProjectView,
+    *,
+    todo_limit: int = 12,
+    run_limit: int = 8,
+    fast: bool = False,
 ) -> tuple[dict, list[dict]]:
-    """(dashboard data, warnings) for one project."""
-    todos, warnings = _todo_summary(view, todo_limit)
+    """(dashboard data, warnings) for one project.
+
+    `fast` (the brief's quick mode) skips the two expensive parts, the
+    vault-wide checks and the doctor, and marks them `skipped`; `view.checks()`
+    is never called, so the TODOs and plan counts leave out what only the
+    checks can derive. The default payload is the GUI's and keeps its exact
+    shape.
+    """
+    todos, warnings = _todo_summary(view, todo_limit, fast)
     runs, run_warnings = _runs(view, run_limit)
-    regular, new = split_new_codes(view.checks().findings)
     entry = view.context.entry
+    findings_split = None if fast else split_new_codes(view.checks().findings)
     data = {
         "project": {"id": entry.id, "name": entry.name},
-        "plans": _plan_groups(view),
+        "plans": _plan_groups(view, fast),
         "decisions": _decisions_awaiting(view),
         "todos": todos,
         "runs": runs,
         "index": _index(view),
-        "doctor": _doctor(view),
-        "findings": summarize([*regular, *new]),
+        "doctor": (
+            {"summary": None, "flags": [], "skipped": True} if fast else _doctor(view)
+        ),
+        "findings": (
+            {"skipped": True} if findings_split is None else summarize(
+                [*findings_split[0], *findings_split[1]]
+            )
+        ),
         "today": view.today(),
         "display": display_strings(view),
     }

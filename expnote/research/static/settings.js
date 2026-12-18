@@ -1,4 +1,5 @@
 import { wireAppearance } from "/research/appearance.js";
+import { wireDocumentSettings } from "/research/documents-settings.js";
 import { LANGUAGES, bind, getLang, onLangChange, setLang, t } from "/research/i18n-research.js";
 import { wireTemplates } from "/research/templates.js";
 import { wireThemeEditor } from "/research/theme-editor.js";
@@ -9,10 +10,11 @@ const TAB_KEYS = {
   Appearance: "common.settings.tab.appearance",
   Typography: "common.settings.tab.typography",
   Theme: "common.settings.tab.theme",
+  Documents: "common.settings.tab.documents",
   Templates: "common.settings.tab.templates",
 };
 
-export function wireSettings({ api, post, onApply, currentProject }) {
+export function wireSettings({ api, post, put, onApply, currentProject }) {
   const toggle = document.getElementById("settingsButton");
   const container = document.getElementById("settingsControls");
   const tabs = {};
@@ -80,6 +82,7 @@ export function wireSettings({ api, post, onApply, currentProject }) {
   );
 
   const templates = wireTemplates({ panel: panes.Templates, api, post });
+  const documents = wireDocumentSettings({ panel: panes.Documents, api, put });
   const appearance = wireAppearance({
     panes: { appearance: panes.Appearance, typography: panes.Typography }, alert: saveAlert, api, post, onApply,
     onDone() {
@@ -105,6 +108,7 @@ export function wireSettings({ api, post, onApply, currentProject }) {
       else panes[tab].setAttribute("hidden", "");
     }
     if (name === "Templates") templates.open(project);
+    else if (name === "Documents") documents.open(project);
     else if (name === "Appearance" || name === "Typography") appearance.open();
     else if (name === "Theme") theme.open();
     tabs[name].focus();
@@ -115,8 +119,9 @@ export function wireSettings({ api, post, onApply, currentProject }) {
   }
 
   function close() {
-    if (!isOpen() || appearance.isSaving() || theme.isSaving() || templates.isSaving() || !templates.canDiscard()) return;
+    if (!isOpen() || appearance.isSaving() || theme.isSaving() || templates.isSaving() || documents.isSaving() || !templates.canDiscard()) return;
     templates.reset();
+    documents.reset();
     appearance.cancel();
     theme.cancel();
     panel.setAttribute("hidden", "");

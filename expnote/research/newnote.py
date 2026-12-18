@@ -300,7 +300,19 @@ def _unique_stem(view: ProjectView, stem: str) -> None:
 def _note_path(view: ProjectView, kind: str, stem: str) -> Path:
     from expnote.research.storage_paths import document_dir
 
+    if view.context.entry.carrier == "sqlite":
+        # A SQLite-carried project has no document folders: the write layer
+        # stores the note in annotations.sqlite and lists it at @docs/<doc_id>.md.
+        from expnote.research.carriers import virtual_path
+
+        return virtual_path(view.context.resolved.project_dir, stem)
     return document_dir(view.context.resolved, view.profile, kind) / f"{stem}.md"
+
+
+def _create_edit(view: ProjectView, path: Path, text: str) -> FileEdit:
+    """A new note: a file, or (SQLite-carried project) a store document."""
+    carrier = "sqlite" if view.context.entry.carrier == "sqlite" else "file"
+    return FileEdit(path, "create", "new-file", new_text=text, carrier=carrier)
 
 
 def _created(view: ProjectView, paths: list[Path]) -> list[dict]:
@@ -341,7 +353,7 @@ def plan_new_plan(view: ProjectView, *, plan_id: str, title: str) -> WritePlan:
         _default_subs(view, id=plan_id, title=title, plan_id=plan_id, plan=""),
     )
     path = _note_path(view, "plan", stem)
-    edit = FileEdit(path, "create", "new-file", new_text=text)
+    edit = _create_edit(view, path, text)
     data = {"created": _created(view, [path]), "leftoverPlaceholders": left}
     return WritePlan([edit], data, warnings=_warnings(left, "plan"))
 
@@ -381,7 +393,7 @@ def plan_new_exec(
         ),
     )
     path = _note_path(view, "exec", stem)
-    edit = FileEdit(path, "create", "new-file", new_text=text)
+    edit = _create_edit(view, path, text)
     data = {
         "id": exec_id,
         "created": _created(view, [path]),
@@ -422,8 +434,8 @@ def plan_new_ev(
     ev_path = _note_path(view, "ev", ev_stem)
     appendix_path = _note_path(view, "appendix", appendix_stem)
     edits = [
-        FileEdit(ev_path, "create", "new-file", new_text=ev_text),
-        FileEdit(appendix_path, "create", "new-file", new_text=appendix_text),
+        _create_edit(view, ev_path, ev_text),
+        _create_edit(view, appendix_path, appendix_text),
     ]
     left = sorted({*left_ev, *left_app})
     data = {
@@ -477,7 +489,7 @@ def plan_new_res(view: ProjectView, *, plan_id: str, title: str) -> WritePlan:
     if res_id != f"RES-{plan_id}":
         text = edit_frontmatter(text, [("id", yaml_quote(res_id))])
     path = _note_path(view, "res", stem)
-    edit = FileEdit(path, "create", "new-file", new_text=text)
+    edit = _create_edit(view, path, text)
     data = {
         "id": res_id,
         "cycle": cycle,

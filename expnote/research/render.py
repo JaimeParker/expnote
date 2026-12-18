@@ -34,15 +34,17 @@ from markdown.treeprocessors import Treeprocessor
 
 from expnote.research.extract import decision_hub_pattern, decision_hub_stem
 from expnote.research.frontmatter import split_frontmatter
-from expnote.research.index import IMAGE_EXTS
+from expnote.research.index import IMAGE_EXTS, rel_prefix
 from expnote.research.storage_media import local_target
 from expnote.research.textkit import (
     HTML_COMMENT_RE,
+    ParsedLink,
     fold,
     link_stem,
     link_target,
     nfc,
     normalize_text,
+    parse_link,
 )
 from expnote.research.view import ProjectView
 
@@ -187,6 +189,10 @@ def _like_escape(text: str) -> str:
 class LinkTarget:
     href: str | None
     kind: str  # plan | decision | evidence | note | decisions | run | doc | missing
+    # A typed `[[ID]]` link names a thing by id: its canonical ref and live status.
+    ref: str | None = None
+    status: str | None = None
+    title: str | None = None
 
 
 class LinkResolver:
@@ -206,9 +212,10 @@ class LinkResolver:
     def row(self, name: str):
         """The note called `name` (stem or alias; project first), or None."""
         key = fold(link_stem(link_target(name)))
-        conn, prefix = self.view.conn, self.view.prefix + "/"
+        conn, prefix = self.view.conn, rel_prefix(self.view.context)
         columns = (
-            "SELECT f.id AS file_id, f.rel, f.sha256, n.stem, n.type, n.entity_id, "
+            "SELECT f.id AS file_id, f.rel, f.logical_rel, f.sha256, n.stem, n.type, "
+            "n.entity_id, "
             "n.status, n.title FROM notes n JOIN files f ON f.id = n.file_id "
         )
         rows = conn.execute(
@@ -224,23 +231,46 @@ class LinkResolver:
         return rows[0] if rows else None
 
     def note(self, target: str) -> LinkTarget:
-        stem = link_stem(link_target(target))
-        key = fold(stem)
+        whole = link_target(target)
+        stem = link_stem(whole)
+        # The cache key keeps the folder part: `DOC-0001/ANN-1` and
+        # `DOC-0002/ANN-1` are different things that share a last segment.
+        key = fold(whole)
         if key in self._notes:
             return self._notes[key]
-        resolved = self._resolve_note(stem, key)
+        resolved = self._resolve_note(stem, fold(stem), whole)
         self._notes[key] = resolved
         return resolved
 
-    def _resolve_note(self, stem: str, key: str) -> LinkTarget:
+    def _resolve_note(
+        self, stem: str, key: str, whole: str | None = None
+    ) -> LinkTarget:
         view, pid = self.view, self.view.project_id
+        # Scoped methodology addresses (`DOC-0001/S01`, `DOC-0001/ANN-1`,
+        # `topic:x/ANN-1`, `overview/ANN-1`) always resolve as methodology
+        # references so a vault note named `S01` or `ANN-1` cannot hijack them.
+        if whole and "/" in whole:
+            from expnote.research.refs import RefResolver
+
+            if (
+                re.fullmatch(r"DOC-\d+/S\d+", whole, re.I)
+                or re.fullmatch(r"[^/]+/ANN-\d+", whole, re.I)
+                or RefResolver._annotation_shaped(whole)
+            ):
+                return self._typed(whole)
         row = self.row(stem)
         if row is not None:
             kind = view.profile.legacy_type_map.get(row["type"] or "", row["type"])
             if self.hub and key == fold(self.hub):
                 return LinkTarget(page_url(pid, "decisions"), "decisions")
             if kind == "plan" and row["entity_id"] and self._listed_plan(row):
-                return LinkTarget(page_url(pid, "plan", row["entity_id"]), "plan")
+                typed = fold(stem) == fold(row["entity_id"])
+                return LinkTarget(
+                    page_url(pid, "plan", row["entity_id"]),
+                    "plan",
+                    row["entity_id"] if typed else None,
+                    row["status"] if typed else None,
+                )
             if kind == "decision":
                 ident = row["entity_id"] or row["stem"]
                 return LinkTarget(page_url(pid, "decision", ident), "decision")
@@ -250,7 +280,7 @@ class LinkResolver:
         decision = self._stored_decision(stem)
         if decision is not None:
             return LinkTarget(page_url(pid, "decision", decision), "decision")
-        return self._run_or_missing(stem)
+        return self._run_or_missing(stem, whole or stem)
 
     def _stored_decision(self, stem: str) -> str | None:
         """Id of the store decision a `[[PREFIX-NNNN]]` link names, if there is one."""
@@ -260,21 +290,38 @@ class LinkResolver:
         return stem.strip().upper()
 
     def _listed_plan(self, row) -> bool:
-        archived = set(row["rel"].split("/")[:-1]) & self.view.profile.archive_dir_names
+        where = row["logical_rel"] or row["rel"]
+        archived = set(where.split("/")[:-1]) & self.view.profile.archive_dir_names
         regex = self.view.profile.plan_id_regex
         shaped = not regex or re.fullmatch(regex, row["entity_id"]) is not None
         return shaped and not archived
 
-    def _run_or_missing(self, stem: str) -> LinkTarget:
-        if self._run_shape is None or not self._run_shape.fullmatch(stem):
+    def _typed(self, stem: str) -> LinkTarget:
+        """A `[[ID]]` the name rules leave open: methodology records, documents,
+        annotations, plan and result ids, workspace runs, docs, benchmarks."""
+        from expnote.research.refs import shared_resolver
+
+        found = shared_resolver(self.view).resolve(stem)
+        if found.resolution == "ambiguous":
+            return LinkTarget(None, "missing", title="ambiguous link")
+        if not found.found:
             return LinkTarget(None, "missing")
+        if not found.href:  # found, but the Web UI has no page for it
+            return LinkTarget(None, found.ns or "missing", title=found.title)
+        return LinkTarget(found.href, found.ns, found.key[1], found.status)
+
+    def _run_or_missing(self, stem: str, whole: str | None = None) -> LinkTarget:
+        # Typed ids keep their parent scope (`DOC-0001/ANN-1`, `DOC-0001/S01`).
+        whole = whole or stem
+        if self._run_shape is None or not self._run_shape.fullmatch(stem):
+            return self._typed(whole)
         found = self.view.conn.execute(
             "SELECT resolution FROM links WHERE target_stem = ? "
             "AND resolution IN ('run', 'doc') LIMIT 1",
             (stem,),
         ).fetchone()
         if found is None:
-            return LinkTarget(None, "missing")
+            return self._typed(whole)
         kind = found["resolution"]
         if not self.run_app:
             return LinkTarget(None, kind)
@@ -294,6 +341,7 @@ def _chip(text: str, kind: str, title: str | None = None) -> etree.Element:
 
 
 def _link(text: str, target: LinkTarget, title: str | None = None) -> etree.Element:
+    title = title or target.title
     if target.href is None:
         missing = target.kind == "missing"
         return _chip(
@@ -303,7 +351,11 @@ def _link(text: str, target: LinkTarget, title: str | None = None) -> etree.Elem
         )
     el = etree.Element("a")
     el.set("href", target.href)
-    el.set("class", f"wl {target.kind}")
+    el.set("class", f"wl {target.kind}" + (" typed" if target.ref else ""))
+    if target.ref:
+        el.set("data-ref", target.ref)
+        if target.status:
+            el.set("data-status", target.status)
     if title:
         el.set("title", title)
     el.text = text
@@ -322,10 +374,9 @@ class WikilinkPattern(InlineProcessor):
         self.resolver = resolver
 
     def handleMatch(self, m, data):  # noqa: N802 - markdown API
-        raw, alias = _split_alias(m.group(1))
-        name = link_target(raw)
-        heading = raw.split("#", 1)[1] if "#" in raw else ""
-        label = alias or (f"{name} › {heading}" if heading else name)
+        parsed = parse_link(m.group(1))
+        name, heading = parsed.target, parsed.section
+        label = parsed.label or (f"{name} › {heading}" if heading else name)
         target = self.resolver.note(name)
         view = self.resolver.view
         if target.href is None and view.context.resolved.research_dir and "." in name:
@@ -338,7 +389,10 @@ class WikilinkPattern(InlineProcessor):
                         f"{base}/attachment/{quote(name, safe='')}",
                         "file",
                     )
-        return _link(label, target), m.start(0), m.end(0)
+        link = _link(label, target)
+        if target.ref and heading:
+            link.set("data-section", heading)
+        return link, m.start(0), m.end(0)
 
 
 class EmbedPattern(InlineProcessor):
@@ -914,7 +968,7 @@ PROFILES = {RESEARCH_FULL.name: RESEARCH_FULL, RUNS_DOC.name: RUNS_DOC}
 DOC_CHART_LINE = re.compile(r"^[ ]{0,3}\{\{\s*chart:([A-Za-z0-9_.-]+)\s*\}\}[ \t]*$")
 CHART_TOKEN = re.compile("^\x02expnotechart:(\\d+)\x03$")
 DOC_ASSET_EXTS = frozenset(IMAGE_EXTS)
-_RUN_MARK = re.compile("\x02expnoterun:(.*?)\x03")
+_RUN_MARK = re.compile("\x02expnote(run|ref):(.*?)\x03")
 _RUN_ANCHOR = re.compile(r'<a data-run-link="([^"]*)" href="([^"]*)">')
 
 
@@ -1007,9 +1061,35 @@ class WorkspaceRunLinkPattern(Treeprocessor):
 
     SKIP = frozenset({"code", "pre", "a", "script", "style"})
 
-    def __init__(self, md, active_run_ids):
+    def __init__(self, md, active_run_ids, typed_refs=None):
         super().__init__(md)
         self.active = frozenset(active_run_ids or ())
+        self.typed_refs = typed_refs
+        self.refs: list[tuple[dict, ParsedLink]] = []
+
+    def _wikilink(self, inner: str) -> str:
+        """Resolve a bracketed `[[...]]` through `typed_refs` first so ambiguous
+        ids never silently pick a run and `[[run|label]]`/`[[run#sec]]`/`[[ws:run]]`
+        render as links; fall back to the legacy active-run pass when unset."""
+        if self.typed_refs is None:
+            return f"\x02expnoterun:{inner}\x03" if inner in self.active else inner
+        parsed = parse_link(inner)
+        found = self.typed_refs(parsed.target) if parsed.target else None
+        if found and found.get("resolution") == "ambiguous":
+            self.refs.append((found, parsed))
+            return f"\x02expnoteref:{len(self.refs) - 1}\x03"
+        if found and found.get("href"):
+            if (
+                found.get("ns") == "run"
+                and not parsed.label
+                and not parsed.section
+                and inner in self.active
+                and found.get("href") == "/#/run/" + quote(inner, safe="")
+            ):
+                return f"\x02expnoterun:{inner}\x03"
+            self.refs.append((found, parsed))
+            return f"\x02expnoteref:{len(self.refs) - 1}\x03"
+        return f"\x02expnoterun:{inner}\x03" if inner in self.active else inner
 
     def _mark(self, text: str) -> str:
         from expnote.links import _render_run_links
@@ -1017,9 +1097,9 @@ class WorkspaceRunLinkPattern(Treeprocessor):
         return _render_run_links(
             text,
             self.active,
-            active_wikilink=lambda run_id: f"\x02expnoterun:{run_id}\x03",
+            active_wikilink=self._wikilink,
             active_bare=lambda run_id: f"\x02expnoterun:{run_id}\x03",
-            inactive_wikilink=lambda run_id: run_id,
+            inactive_wikilink=self._wikilink,
         )
 
     @staticmethod
@@ -1028,6 +1108,35 @@ class WorkspaceRunLinkPattern(Treeprocessor):
             "a", {"href": "#/run/" + quote(run_id, safe=""), "data-run-link": run_id}
         )
         link.text = run_id
+        return link
+
+    def _ref_anchor(self, index: int) -> etree.Element:
+        found, parsed = self.refs[index]
+        if found.get("resolution") == "ambiguous":
+            # Several things answer to this name: never linked, never guessed.
+            names = [str(c.get("id")) for c in found.get("candidates") or ()]
+            note = f"{len(names)} candidates: {', '.join(names[:8])}"
+            span = etree.Element("span", {"class": "wl ambiguous", "title": note})
+            span.text = parsed.label or parsed.target
+            return span
+        href = found.get("href") or ""
+        link = etree.Element(
+            "a",
+            {
+                "href": "/research/" + href if href.startswith("#") else href,
+                "class": f"wl typed {found.get('ns') or ''}".strip(),
+                "data-ref": found["ref"],
+            },
+        )
+        if found.get("ns") == "run":
+            link.set("data-run-link", found["ref"])
+        if found.get("status"):
+            link.set("data-status", found["status"])
+        if parsed.section:
+            link.set("data-section", parsed.section)
+        link.text = parsed.label or (
+            f"{parsed.target} › {parsed.section}" if parsed.section else parsed.target
+        )
         return link
 
     def _split(self, parent, node, field, position):
@@ -1039,8 +1148,12 @@ class WorkspaceRunLinkPattern(Treeprocessor):
             return
         chunks = _RUN_MARK.split(marked)
         setattr(node, field, chunks[0])
-        for run_id, tail in zip(chunks[1::2], chunks[2::2], strict=True):
-            link = self._anchor(run_id)
+        for kind, ident, tail in zip(
+            chunks[1::3], chunks[2::3], chunks[3::3], strict=True
+        ):
+            link = (
+                self._anchor(ident) if kind == "run" else self._ref_anchor(int(ident))
+            )
             link.tail = tail
             parent.insert(position, link)
             position += 1
@@ -1118,11 +1231,12 @@ class RunsSanitizeLinks(SanitizeLinks):
 
 
 class RunsDocExtension(Extension):
-    def __init__(self, profile, active_run_ids, doc_id):
+    def __init__(self, profile, active_run_ids, doc_id, typed_refs=None):
         super().__init__()
         self.profile = profile
         self.active_run_ids = active_run_ids
         self.doc_id = doc_id
+        self.typed_refs = typed_refs
 
     def extendMarkdown(self, md):  # noqa: N802 - markdown API
         profile = self.profile
@@ -1136,7 +1250,9 @@ class RunsDocExtension(Extension):
         md.treeprocessors.register(ExpandMath(md, math), "expand_math", 8)
         if profile.workspace_run_links:
             md.treeprocessors.register(
-                WorkspaceRunLinkPattern(md, self.active_run_ids), "run_links", 6
+                WorkspaceRunLinkPattern(md, self.active_run_ids, self.typed_refs),
+                "run_links",
+                6,
             )
         md.treeprocessors.register(
             RunsSanitizeLinks(md, self.doc_id if profile.doc_assets else None),
@@ -1145,18 +1261,35 @@ class RunsDocExtension(Extension):
         )
 
 
+class _AnnotateExtension(Extension):
+    def extendMarkdown(self, md):  # noqa: N802 - the Markdown extension hook
+        md.treeprocessors.register(AnnotateMetadata(md), "annotation_metadata", 1)
+
+
 def render_runs_markdown(
     text: str,
     active_run_ids=None,
     *,
     doc_id: str | None = None,
     profile: RenderProfile = RUNS_DOC,
+    typed_refs=None,
+    annotate: bool = False,
 ) -> str:
-    """HTML for a workspace Run analysis or Doc body (the `runs_doc` profile)."""
+    """HTML for a workspace Run analysis or Doc body (the `runs_doc` profile).
+
+    `annotate` adds the block metadata an annotation anchors to
+    (`data-block-idx`, `data-section-path`), as a discussion body carries.
+
+    `typed_refs(target) -> dict | None` (a `ResolvedRef.to_dict()` of a found
+    thing) turns `[[DSN-0001]]`-style ids that are not runs into links with
+    `data-ref` and `data-status`; without it they lose their brackets.
+    """
     extensions = ["fenced_code", "sane_lists", "tables", "toc"]
     if profile.doc_charts:
         extensions.append(DocChartExtension())
-    extensions.append(RunsDocExtension(profile, active_run_ids, doc_id))
+    extensions.append(RunsDocExtension(profile, active_run_ids, doc_id, typed_refs))
+    if annotate:
+        extensions.append(_AnnotateExtension())
     engine = markdown.Markdown(
         extensions=extensions,
         extension_configs={

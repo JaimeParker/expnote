@@ -38,6 +38,12 @@ name (`user`, `web`, `system` and look-alikes), is `USAGE_BAD_ACTOR` (exit `2`).
 An act reserved to the user never accepts this variable as a substitute for the
 user's words.
 
+## WebDAV backup
+
+| Variable | Effect |
+|---|---|
+| `EXPNOTE_WEBDAV_PASSWORD` | the WebDAV password for `expnote backup`; read in memory only, never written, printed or audited (then `~/.netrc`, then the optional keyring) |
+
 ## The browser
 
 | Variable | Effect |

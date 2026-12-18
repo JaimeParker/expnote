@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +16,21 @@ from expnote.db import (
     transaction,
 )
 from expnote.links import render_obsidian_run_links
-from expnote.workspace import ensure_projection_allowed
+from expnote.path_guard import (
+    NotRegularFileError,
+    PathGuardError,
+    UnreadableFileError,
+    open_regular_nofollow,
+    resolve_within,
+)
+from expnote.workspace import (
+    ProjectionDisabled,
+    ensure_projection_allowed,
+    research_vault_overlapping,
+    research_vault_refusal,
+)
 
+_ANALYSIS_PLACEHOLDER = "Write analysis here."
 MANAGED_START = "<!-- expnote:managed:start -->"
 MANAGED_END = "<!-- expnote:managed:end -->"
 ANALYSIS_START = "<!-- expnote:analysis:start -->"
@@ -60,9 +75,10 @@ def sync_markdown(
 ) -> dict[str, Any]:
     ensure_projection_allowed(root, state_dir)
     config = read_config(root, state_dir=state_dir)
-    notes_dir = root / config["notes_dir"]
-    docs_dir = root / config["docs_dir"]
+    notes_dir = guarded_path(root, config["notes_dir"], "notes_dir")
+    docs_dir = guarded_path(root, config["docs_dir"], "docs_dir")
     index_path = _auto_index_path(root, state_dir, config)
+    _refuse_research_vaults(notes_dir, docs_dir, index_path)
     notes_dir.mkdir(parents=True, exist_ok=True)
     docs_dir.mkdir(parents=True, exist_ok=True)
     index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -320,7 +336,7 @@ def _render_run_note(run: dict[str, Any], active_run_ids: set[str]) -> str:
             "",
             ANALYSIS_START,
             "",
-            analysis or "Write analysis here.",
+            analysis or _ANALYSIS_PLACEHOLDER,
             "",
             ANALYSIS_END,
         ]
@@ -432,7 +448,8 @@ def sync_collection_section(
     section: str,
 ) -> dict[str, Any]:
     ensure_projection_allowed(root, state_dir)
-    path = root / collection_path
+    path = guarded_path(root, collection_path, "collection path")
+    _refuse_research_vaults(path)
     _ensure_curated_collection_target(path)
     rows = _collection_section_rows(root, state_dir, collection_path, section)
     with readonly_transaction(root, state_dir=state_dir) as conn:
@@ -448,7 +465,8 @@ def diff_collection_section(
     collection_path: str,
     section: str,
 ) -> dict[str, Any]:
-    path = root / collection_path
+    path = guarded_path(root, collection_path, "collection path")
+    _refuse_research_vaults(path)
     rows = _collection_section_rows(root, state_dir, collection_path, section)
     with readonly_transaction(root, state_dir=state_dir) as conn:
         active_run_ids = _active_run_ids(conn)
@@ -475,8 +493,12 @@ def projection_conflicts(
 ) -> list[dict[str, str]]:
     conflicts = []
     config = read_config(root, state_dir=state_dir)
-    auto_index = _auto_index_path(root, state_dir, config)
-    conflicts.extend(_auto_index_conflicts(auto_index))
+    try:
+        index = _auto_index_path(root, state_dir, config)
+        _refuse_research_vaults(index)
+        conflicts.extend(_auto_index_conflicts(index))
+    except ProjectionDisabled as error:
+        conflicts.append(_refused_conflict(str(config.get("index_path", "")), error))
     with readonly_transaction(root, state_dir=state_dir) as conn:
         collection_paths = [
             str(row["collection_path"])
@@ -489,8 +511,18 @@ def projection_conflicts(
             )
         ]
     for collection_path in collection_paths:
-        conflicts.extend(_curated_collection_conflicts(root / collection_path))
+        # A stored path is data: it is never read unless it stays in the root.
+        try:
+            path = guarded_path(root, collection_path, "collection path")
+            _refuse_research_vaults(path)
+            conflicts.extend(_curated_collection_conflicts(path))
+        except ProjectionDisabled as error:
+            conflicts.append(_refused_conflict(collection_path, error))
     return conflicts
+
+
+def _refused_conflict(path: str, error: Exception) -> dict[str, str]:
+    return {"path": path, "kind": "collection_path_refused", "message": str(error)}
 
 
 def ensure_curated_collection_target(path: Path) -> None:
@@ -503,8 +535,112 @@ def _auto_index_path(
     config: dict[str, str],
 ) -> Path:
     if "index_path" in config:
-        return paths_for(root, state_dir).state_dir / config["index_path"]
-    return root / config["moc_path"]
+        base, rel = paths_for(root, state_dir).state_dir, config["index_path"]
+    else:
+        base, rel = root, config["moc_path"]
+    return guarded_path(base, rel, "index path")
+
+
+def guarded_path(base: Path, rel: str, label: str) -> Path:
+    """`base / rel`, resolved, once it is known to stay inside `base` without
+    symbolic links; `ProjectionDisabled` otherwise."""
+    try:
+        return resolve_within(base, rel)
+    except PathGuardError as error:
+        raise ProjectionDisabled(
+            f"{label} {rel!r} is refused: {error}; projection stays inside "
+            "its workspace root"
+        ) from None
+
+
+def validate_projection_paths(
+    root: Path,
+    state_dir: Path | None,
+    *,
+    notes_dir: str,
+    docs_dir: str,
+    index_path: str,
+) -> None:
+    """Preflight for `init`: refuse before any directory or file is created."""
+    base = state_dir if state_dir is not None else root
+    notes = guarded_path(root, notes_dir, "notes_dir")
+    docs = guarded_path(root, docs_dir, "docs_dir")
+    index = guarded_path(base, index_path, "index path")
+    _refuse_research_vaults(notes, docs, index)
+
+
+def _refuse_non_dir_ancestors(base: Path, target: Path, label: str) -> None:
+    """Refuse a target whose existing intermediate parent is not a directory."""
+    real_base = base.resolve()
+    for parent in target.parents:
+        if parent == real_base:
+            break
+        try:
+            info = os.lstat(parent)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError:
+            raise ProjectionDisabled(
+                f"{label} {target} crosses a non-directory parent"
+            ) from None
+        except OSError as error:
+            raise ProjectionDisabled(
+                f"cannot inspect parent {parent}: {error.strerror}"
+            ) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise ProjectionDisabled(
+                f"{label} {target} crosses non-directory {parent}"
+            )
+
+
+def preflight_collection_target(root: Path, collection_path: str) -> Path:
+    """Everything a collection-table command checks before it changes SQLite."""
+    path = guarded_path(root, collection_path, "collection path")
+    _refuse_research_vaults(path)
+    _refuse_non_dir_ancestors(root, path, "collection path")
+    _ensure_curated_collection_target(path)
+    return path
+
+
+def _refuse_research_vaults(*paths: Path) -> None:
+    """Projection never writes into (or over) a registered research vault."""
+    for path in paths:
+        vault = research_vault_overlapping(path)
+        if vault is not None:
+            raise ProjectionDisabled(research_vault_refusal(vault))
+
+
+def _read_text(path: Path) -> str | None:
+    """The text of the regular file at `path` (never through a link), or None."""
+    try:
+        raw = open_regular_nofollow(path)
+    except NotRegularFileError:
+        raise ProjectionDisabled(
+            f"{path} is not a regular file (a symbolic link or special file); "
+            "projection refuses to follow it"
+        ) from None
+    except UnreadableFileError as error:
+        raise ProjectionDisabled(str(error)) from None
+    if raw is None:
+        return None
+    # Universal newlines, like `Path.read_text`: a CRLF file (an editor, git
+    # autocrlf, a synced vault) must hash and match the same as its LF form.
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Write `text` to `path` without following a symbolic link at its end."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o666)
+    except OSError as error:
+        if path.is_symlink():
+            raise ProjectionDisabled(
+                f"{path} is a symbolic link; projection refuses to write through it"
+            ) from None
+        raise ProjectionDisabled(f"cannot write {path}: {error.strerror}") from None
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def _resolve_analysis(
@@ -520,9 +656,8 @@ def _resolve_analysis(
     if existing_analysis is None:
         return run
 
-    current_hash = _hash_text(existing_analysis)
     rendered_hash = str(run.get("analysis_rendered_hash") or "")
-    if rendered_hash and current_hash != rendered_hash:
+    if _analysis_changed(existing_analysis, rendered_hash):
         if pull_analysis:
             run = dict(run)
             run["analysis"] = existing_analysis
@@ -540,6 +675,11 @@ def _resolve_analysis(
     return run
 
 
+def _analysis_changed(extracted: str, rendered_hash: str) -> bool:
+    """True when the Analysis found in a note is not what expnote last wrote."""
+    return bool(rendered_hash) and _hash_text(extracted) != rendered_hash
+
+
 def _set_analysis_hash(
     root: Path,
     state_dir: Path | None,
@@ -549,7 +689,7 @@ def _set_analysis_hash(
     with transaction(root, state_dir=state_dir) as conn:
         conn.execute(
             "UPDATE runs SET analysis_rendered_hash = ? WHERE id = ?",
-            (_hash_text(analysis or "Write analysis here."), run_id),
+            (_hash_text(analysis or _ANALYSIS_PLACEHOLDER), run_id),
         )
 
 
@@ -598,11 +738,14 @@ def _set_doc_body_hash(
 
 
 def _extract_analysis(path: Path) -> str | None:
-    if not path.exists():
-        return None
+    text = _read_text(path)
+    return None if text is None else _extract_analysis_text(text)
+
+
+def _extract_analysis_text(text: str) -> str | None:
     match = re.search(
         re.escape(ANALYSIS_START) + r"\n?(.*?)\n?" + re.escape(ANALYSIS_END),
-        path.read_text(encoding="utf-8"),
+        text,
         re.DOTALL,
     )
     if match is None:
@@ -611,11 +754,12 @@ def _extract_analysis(path: Path) -> str | None:
 
 
 def _extract_doc_body(path: Path) -> str | None:
-    if not path.exists():
+    text = _read_text(path)
+    if text is None:
         return None
     match = re.search(
         re.escape(DOC_BODY_START) + r"\n?(.*?)\n?" + re.escape(DOC_BODY_END),
-        path.read_text(encoding="utf-8"),
+        text,
         re.DOTALL,
     )
     if match is None:
@@ -764,19 +908,16 @@ def _render_collection_table(
 
 def _write_collection_section_table(path: Path, section: str, table: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = path.read_text(encoding="utf-8") if path.exists() else ""
+    content = _read_text(path) or ""
     block = f"{COLLECTION_TABLE_START}\n\n{table.rstrip()}\n\n{COLLECTION_TABLE_END}"
     if not content:
-        path.write_text(
-            f"# Experiment Collections\n\n## {section}\n\n{block}\n",
-            encoding="utf-8",
-        )
+        _write_text(path, f"# Experiment Collections\n\n## {section}\n\n{block}\n")
         return
 
     section_match = _find_h2_section(content, section)
     if section_match is None:
         updated = content.rstrip() + f"\n\n## {section}\n\n{block}\n"
-        path.write_text(updated, encoding="utf-8")
+        _write_text(path, updated)
         return
 
     start, end = section_match
@@ -793,13 +934,13 @@ def _write_collection_section_table(path: Path, section: str, table: str) -> Non
             + "\n"
             + section_text[heading_end:]
         )
-    path.write_text(content[:start] + new_section + content[end:], encoding="utf-8")
+    _write_text(path, content[:start] + new_section + content[end:])
 
 
 def _extract_collection_table(path: Path, section: str) -> str:
-    if not path.exists():
+    content = _read_text(path)
+    if content is None:
         return ""
-    content = path.read_text(encoding="utf-8")
     section_match = _find_h2_section(content, section)
     if section_match is None:
         return ""
@@ -899,7 +1040,8 @@ def _curated_collection_conflicts(path: Path) -> list[dict[str, str]]:
 
 
 def _contains_marker(path: Path, marker: str) -> bool:
-    return path.exists() and marker in path.read_text(encoding="utf-8")
+    text = _read_text(path)
+    return text is not None and marker in text
 
 
 def _projection_conflict_message(conflict: dict[str, str]) -> str:
@@ -908,10 +1050,10 @@ def _projection_conflict_message(conflict: dict[str, str]) -> str:
 
 def _write_managed_file(path: Path, managed_content: str) -> None:
     managed_block = f"{MANAGED_START}\n\n{managed_content.rstrip()}\n\n{MANAGED_END}\n"
-    if not path.exists():
-        path.write_text(managed_block, encoding="utf-8")
+    existing = _read_text(path)
+    if existing is None:
+        _write_text(path, managed_block)
         return
-    existing = path.read_text(encoding="utf-8")
     pattern = re.compile(
         re.escape(MANAGED_START) + r".*?" + re.escape(MANAGED_END) + r"\n?",
         re.DOTALL,
@@ -920,7 +1062,7 @@ def _write_managed_file(path: Path, managed_content: str) -> None:
         updated = pattern.sub(managed_block, existing, count=1)
     else:
         updated = managed_block + "\n" + existing
-    path.write_text(updated, encoding="utf-8")
+    _write_text(path, updated)
 
 
 def _cell(value: str) -> str:
@@ -947,3 +1089,50 @@ def _safe_filename(value: str) -> str:
 
 def run_note_filename(run_id: str) -> str:
     return f"{_safe_filename(run_id)}.md"
+
+
+_MANAGED_BLOCK_RE = re.compile(
+    re.escape(MANAGED_START) + r".*?" + re.escape(MANAGED_END) + r"\n?",
+    re.DOTALL,
+)
+
+
+def retire_projected_note(path: Path, rendered_hash: str) -> str | None:
+    """Remove the expnote managed block from a stale projected run note.
+
+    `rendered_hash` is the run's stored `analysis_rendered_hash`. Returns
+    "edited" when the note's Analysis differs from what expnote last wrote,
+    when `rendered_hash` is empty (never recorded), or when the Analysis
+    markers are missing/malformed (so verification cannot prove Analysis is
+    unedited — the whole note stays untouched); "removed" when the file held
+    nothing else and is deleted; "stripped" when the block is cut out and the
+    user's own text around it stays; "kept" when there is no managed block
+    (not an expnote note); None when there is no file. A link or special file
+    raises `ProjectionDisabled`.
+    """
+    text = _read_text(path)
+    if text is None:
+        return None
+    managed_match = _MANAGED_BLOCK_RE.search(text)
+    if managed_match is None:
+        return "kept"
+    if (
+        text.count(MANAGED_START) != 1
+        or text.count(MANAGED_END) != 1
+        or text.count(ANALYSIS_START) != 1
+        or text.count(ANALYSIS_END) != 1
+    ):
+        return "edited"
+    analysis = _extract_analysis_text(managed_match.group(0))
+    if (
+        analysis is None
+        or not rendered_hash
+        or _analysis_changed(analysis, rendered_hash)
+    ):
+        return "edited"
+    rest = _MANAGED_BLOCK_RE.sub("", text, count=1)
+    if not rest.strip():
+        path.unlink()
+        return "removed"
+    _write_text(path, rest[1:] if rest.startswith("\n") else rest)
+    return "stripped"

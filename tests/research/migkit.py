@@ -334,14 +334,20 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def build_legacy_vault(tmp_path: Path, *, git: bool = False) -> LegacyVault:
+def build_legacy_vault(
+    tmp_path: Path, *, git: bool = False, at_root: bool = False
+) -> LegacyVault:
+    """`at_root`: a plain folder, the project directory IS the vault root."""
     from expnote.workspace import data_home
 
     root = tmp_path / "vault"
-    proj = root / PROJECT_REL
-    images = root / IMAGES_REL
-    (root / ".obsidian").mkdir(parents=True)
-    _write(root / ".obsidian" / "app.json", "{}")
+    proj = root if at_root else root / PROJECT_REL
+    images = proj / "images" if at_root else root / IMAGES_REL
+    if at_root:
+        root.mkdir(parents=True)
+    else:
+        (root / ".obsidian").mkdir(parents=True)
+        _write(root / ".obsidian" / "app.json", "{}")
     _write(images / "demo_plot.png", "png")
     vault = LegacyVault(tmp_path, root, proj, images, data_home() / "workspaces" / WORKSPACE)
     files = {

@@ -57,16 +57,44 @@ def strip_code(text: str, *, comments: bool = False) -> str:
 # ---- wikilinks --------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ParsedLink:
+    """One wikilink, split once: `[[target#section|label]]` / `![[...]]`."""
+
+    target: str
+    section: str
+    label: str
+    embed: bool
+
+
+def parse_link(raw: str) -> ParsedLink:
+    """Split a wikilink into target, `#section`, `|label` and the embed flag.
+
+    `raw` is the inner text (`a#b|c`), or the whole `[[a#b|c]]` / `![[a#b|c]]`.
+    The target loses a trailing `.md` and is NFC; the section and label keep
+    their text (stripped). Handles the escaped pipe used inside tables.
+    """
+    text = raw.strip()
+    embed = text.startswith("![[") and text.endswith("]]")
+    if embed:
+        text = text[1:]
+    if text.startswith("[[") and text.endswith("]]"):
+        text = text[2:-2]
+    parts = re.split(r"\\?\|", text, maxsplit=1)
+    head, label = parts[0], parts[1] if len(parts) > 1 else ""
+    target, _, section = head.partition("#")
+    target = target.strip()
+    if target.lower().endswith(".md"):
+        target = target[:-3]
+    return ParsedLink(nfc(target), section.strip(), label.strip(), embed)
+
+
 def link_target(raw: str) -> str:
     """Wikilink inner text -> target without alias, #heading/^block or .md.
 
     Handles the escaped pipe used inside tables (``[[a\\|b]]``).
     """
-    target = re.split(r"\\?\|", raw, maxsplit=1)[0]
-    target = target.split("#", 1)[0].strip()
-    if target.lower().endswith(".md"):
-        target = target[:-3]
-    return nfc(target)
+    return parse_link(raw).target
 
 
 def iter_links(text: str, *, comments: bool = False) -> list[tuple[bool, str]]:

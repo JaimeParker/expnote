@@ -11,7 +11,12 @@ from expnote.research.errors import ResearchError
 from expnote.research.index import linked_workspaces
 from expnote.research.layout import atomic_bytes
 from expnote.research.runs import join_runs
-from expnote.research.workflow import digest, identity, persist_revision
+from expnote.research.workflow import (
+    digest,
+    identity,
+    note_raw,
+    persist_revision,
+)
 from expnote.research.writes import WritePlan, _gate, gate_failed
 
 OPEN = {"approved", "running", "read-out", "confirmed"}
@@ -28,7 +33,7 @@ def flow_of(view, page):
 def strict(view, page):
     return (
         page is not None
-        and view.context.entry.layout == "split"
+        and view.context.entry.workflow
         and (page.get("status") == "draft" or flow_of(view, page) is not None)
     )
 
@@ -190,8 +195,32 @@ def _output_path(view, path):
     return target
 
 
-def _hash_file(path):
+def _carried(view) -> dict:
+    """The SQLite-carried notes of the view, by every path that names them.
+
+    The path the index lists a document at (`@docs/<doc_id>.md`) AND the
+    physical path it was read from at migration (`view.source_path`): a receipt
+    recorded before the migration names its evidence by that file key, and must
+    keep resolving to the stored text (never to a stale or retired file)."""
+    notes = view.cache.get("carried_notes")
+    if notes is None:
+        carried = [n for n in view.snapshot.notes if n.carrier == "sqlite"]
+        notes = {}
+        for note in carried:
+            source = view.source_path(note)
+            if source != note.path:
+                notes[source] = note
+        for note in carried:  # the listing path always wins
+            notes[note.path] = note
+        view.cache["carried_notes"] = notes
+    return notes
+
+
+def _hash_file(path, view=None):
+    """sha256 of a file, or of the stored text of a SQLite-carried document."""
     try:
+        if view is not None and path in _carried(view):
+            return digest(note_raw(view.project_id, _carried(view)[path]))
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError as error:
@@ -235,21 +264,25 @@ def _receipt(view, page, note, exec_id, outputs, deliverables):
         from expnote.research.storage_paths import document_dir
 
         doc_path = doc.path.resolve()
-        directory = document_dir(
-            resolved, view.profile, "ev" if doc is note else "appendix"
-        )
-        require(
-            doc_path.is_relative_to(directory.resolve()),
-            "EV_PATH",
-            f"Unexpected path for {doc.stem}.",
-        )
-        raw = doc_path.read_bytes()
+        if doc.carrier == "sqlite":
+            raw = note_raw(view.project_id, doc)  # held in the store, not a file
+        else:
+            directory = document_dir(
+                resolved, view.profile, "ev" if doc is note else "appendix"
+            )
+            require(
+                doc_path.is_relative_to(directory.resolve()),
+                "EV_PATH",
+                f"Unexpected path for {doc.stem}.",
+            )
+            raw = doc_path.read_bytes()
         sha = digest(raw)
+        source = view.source_path(doc)
         files[file_key(resolved, doc.path)] = sha
         revisions[identity(view.project_id, doc)] = sha
         text = raw.decode("utf-8-sig")
-        image_files.rewrite(text, doc.path, resolved.entry.storage("ev"))
-        for image, asset_sha in image_files.referenced(doc.path).items():
+        image_files.rewrite(text, source, resolved.entry.storage("ev"))
+        for image, asset_sha in image_files.referenced(source).items():
             files[file_key(resolved, image)] = asset_sha
         figures = doc.get("figures") or []
         targets = set(figures) if isinstance(figures, list) else set()
@@ -258,7 +291,7 @@ def _receipt(view, page, note, exec_id, outputs, deliverables):
         )
         for target in sorted(targets):
             if is_image(target):
-                if asset := image_files.find(target, doc.path):
+                if asset := image_files.find(target, source):
                     files[file_key(resolved, asset)] = _hash_file(asset)
                     continue
             paths = [
@@ -326,7 +359,8 @@ def _file_checks(view, receipt, *, draft=True):
 def _fresh(view, receipt):
     try:
         return all(
-            _hash_file(path) == sha for path, sha in _file_checks(view, receipt).items()
+            _hash_file(path, view) == sha
+            for path, sha in _file_checks(view, receipt).items()
         )
     except ResearchError:
         return False
@@ -339,7 +373,11 @@ def _save_evidence(view, note, receipt, old, *, reset, apply):
     if apply:
         base = view.context.resolved.material_dir
         for path, sha in _file_checks(view, receipt, draft=False).items():
-            raw = path.read_bytes()
+            raw = (
+                note_raw(view.project_id, _carried(view)[path])
+                if path in _carried(view)
+                else path.read_bytes()
+            )
             if digest(raw) != sha:
                 raise ResearchError("CONFLICT", f"{path} changed", exit_code=5)
             if path.suffix.casefold() == ".md":
@@ -428,7 +466,7 @@ def proposal(view, page, spec):
                 "EXEC_REUSE",
                 f"{ident} has no eligible frozen execution to carry forward.",
             )
-            source = _hash_file(note.path)
+            source = _hash_file(note.path, view)
             pinned = (old or {}).get("carry", {}).get(ident, {})
             require(
                 source == stage["revision"]
@@ -504,7 +542,7 @@ def activate(view, page, proposed, number, revision, apply):
     changes = {}
     for ident, carried in proposed["carry"].items():
         note = _member(view, page, "exec-plan", ident)
-        if _hash_file(note.path) != carried["source"]:
+        if _hash_file(note.path, view) != carried["source"]:
             raise ResearchError(
                 "CONFLICT", f"{ident} changed since submission", exit_code=5
             )
@@ -618,7 +656,7 @@ def plan_checklist(view, plan_id, source):
         )
         source = flow["carry"].get(exec_id, {}).get("source", state["revision"])
         require(
-            _hash_file(note.path) == source,
+            _hash_file(note.path, view) == source,
             "EXEC_CHANGED",
             f"{exec_id} changed since freeze.",
         )
@@ -714,7 +752,7 @@ def freeze_exec(view, note, plan):
 def _frozen_step(view, page, ident, flow):
     step = _requested_stage(flow, ident)
     note, state = _exec_state(view, page, ident, flow)
-    sha = _hash_file(note.path)
+    sha = _hash_file(note.path, view)
     require(
         sha == step["source"] and step["revision"] == state["revision"],
         "EXEC_CHANGED",
@@ -1128,9 +1166,9 @@ def _readout(view, page, flow):
 
 
 def _body_hash(view, note, raw=None):
-    from expnote.research.model import parse_note
+    from expnote.research.model import reparse
 
-    raw = note.path.read_bytes() if raw is None else raw
+    raw = note_raw(view.project_id, note) if raw is None else raw
     from expnote.research.storage import equivalent_digest
     from expnote.research.workflow import revision_text
 
@@ -1139,7 +1177,7 @@ def _body_hash(view, note, raw=None):
         view.context.resolved, note.path, digest(raw), body_revision
     ):
         raw = revision_text(view.project_id, body_revision).encode()
-    live = parse_note(note.path, note.rel, raw.decode("utf-8-sig"))
+    live = reparse(note, raw.decode("utf-8-sig"))
     if not live.has_fm or live.fm_error:
         _bad(f"invalid result Markdown: {note.path}")
     return _fingerprint(
@@ -1165,9 +1203,10 @@ def _package(view, page, note, flow, raw=None, *, pin_images=False):
     if pin_images or "images" in stored:
         from expnote.research.results import image_plan
 
-        raw = note.path.read_bytes() if raw is None else raw
-        _, images = image_plan(view, note.path, raw.decode("utf-8-sig"), "res")
-        data["images"] = sorted(set(images.referenced(note.path).values()))
+        raw = note_raw(view.project_id, note) if raw is None else raw
+        source = view.source_path(note)
+        _, images = image_plan(view, source, raw.decode("utf-8-sig"), "res")
+        data["images"] = sorted(set(images.referenced(source).values()))
     return data
 
 
@@ -1256,7 +1295,7 @@ def close_guard(view, page, force):
     note = view.snapshot.note(page.link_field("result") or "")
     require(note, "RESULT_STATE", "The PLAN needs an approved result.")
     state = state_of(view, note)
-    source = note.path.read_bytes()
+    source = note_raw(view.project_id, note)
     result = _package(view, page, note, flow, source)
     require(
         note.get("status") == "confirmed" and state.get("reviewedResult") == result,

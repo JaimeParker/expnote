@@ -120,6 +120,16 @@ def migration(
     context = open_project(project)
     if context.entry.layout == "split":
         return CommandResult({"project": project, "layout": "split", "applied": False})
+    if context.entry.layout == "managed":
+        raise ResearchError(
+            "MIGRATION_UNSUPPORTED_LAYOUT",
+            f"project {project!r} is a managed (standalone) project: its notes "
+            "already live in expnote's own storage and there is no vault layout "
+            "to convert",
+            exit_code=2,
+            remediation="`migrate-layout` converts a vault project to the split "
+            "layout; a managed project needs no migration",
+        )
     resolved = context.resolved
     vault, source = resolved.vault_root, resolved.project_dir
     destination = project_state_dir(project)
@@ -420,6 +430,7 @@ def migration(
             directory = source / folder
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
+        journal["state"] = "complete"
         journal["stores"] = {
             filename: hashlib.sha256((destination / filename).read_bytes()).hexdigest()
             for filename in ("decisions.sqlite", "todos.sqlite")
@@ -444,6 +455,24 @@ def restore_layout(project: str, apply: bool) -> CommandResult:
     context = WriteContext(project, original.vault_id, Path(journal["vault"]))
     summary = {"project": project, "backup": str(backup), "dryRun": not apply}
     with write_lock(context) if apply else nullcontext():
+        import os
+
+        from expnote.research.carrier_migrate import _pending_path
+        from expnote.research.carriers import carried_docs
+
+        current = load_registry().projects.get(project)
+        pending_carrier = os.path.lexists(_pending_path(project))
+        if pending_carrier or (
+            current is not None
+            and (current.carrier == "sqlite" or carried_docs(project))
+        ):
+            raise ResearchError(
+                "MIGRATION_CARRIER_ACTIVE",
+                "a SQLite carrier migration is active or pending on this project; "
+                "restore it before restoring the layout",
+                exit_code=5,
+                remediation="run `expnote project carrier --restore --apply` first",
+            )
         for target, sha in journal["targets"].items():
             path = Path(target)
             if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() not in {

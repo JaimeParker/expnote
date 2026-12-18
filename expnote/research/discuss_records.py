@@ -11,6 +11,11 @@ from __future__ import annotations
 import json
 import re
 
+from expnote.path_guard import (
+    NotRegularFileError,
+    UnreadableFileError,
+    open_regular_nofollow,
+)
 from expnote.research.errors import ResearchError
 
 CATEGORIES = ("constraint", "definition", "direction", "rejected-route", "process")
@@ -2286,13 +2291,33 @@ def summary_scaffold(
     ]
     # Reports written into reports/ but not yet published join this round on
     # publish, so they are listed too.
-    root = discussions.topic_root(context, store, topic)
+    root = discussions.safe_topic_root(context, store, topic)
     tracked = {d["file_key"].rsplit("/", 1)[-1] for d in docs}
-    for path in sorted((root / "reports").glob("*.md")):
+    reports_dir = root / "reports"
+    if reports_dir.is_symlink():
+        raise ResearchError(
+            "CONFLICT",
+            f"{reports_dir} is a symbolic link; a report folder is never followed",
+            exit_code=5,
+            remediation="replace it with a real directory",
+        )
+    for path in sorted(reports_dir.glob("*.md")):
         name = discussions.DOC_NAME.fullmatch(path.name)
         if not name or path.name in tracked:
             continue
-        heading = re.search(r"(?m)^#\s+(.+)$", path.read_text(encoding="utf-8-sig"))
+        try:
+            raw = open_regular_nofollow(path)
+        except (NotRegularFileError, UnreadableFileError) as error:
+            raise ResearchError(
+                "CONFLICT",
+                f"reports/{path.name}: not read ({error}); a report that is a "
+                "symbolic link, directory or device is never read into a scaffold",
+                exit_code=5,
+                remediation="replace it with a regular Markdown file",
+            ) from None
+        if raw is None:
+            continue
+        heading = re.search(r"(?m)^#\s+(.+)$", raw.decode("utf-8-sig"))
         reports.append(
             dict(
                 seq=int(name[1]),

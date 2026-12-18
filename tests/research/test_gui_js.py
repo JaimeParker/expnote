@@ -314,3 +314,16 @@ def test_methodology_blueprint_page():
     )
     assert done.returncode == 0, done.stderr + done.stdout
     assert done.stdout.strip().endswith("ok")
+
+
+def test_doc_editing_switches_and_settings_documents():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "doc_editing.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")

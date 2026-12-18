@@ -56,6 +56,7 @@ from expnote.research.writeback import (
     FileEdit,
     WriteContext,
     _append_audit,
+    _reindex,
     apply_changes,
     plan_changes,
     rename_path,
@@ -161,7 +162,7 @@ def execute_plan(
     actor: str | None = None,
 ) -> CommandResult:
     """Dry-run (exit 4) unless `apply`; no changes at all is a plain success."""
-    if view.context.entry.layout == "split":
+    if view.context.entry.workflow:
         from expnote.research.storage import require_storage_ready
         from expnote.research.workflow import prepare_write
 
@@ -226,8 +227,27 @@ def execute_plan(
         except ResearchError as error:
             warnings.append({"code": "REINDEX_FAILED", "message": error.message})
     _sync_confirmed_result(view, plan, command, warnings)
+    _report_canonical(data, applied)
     data.update(changes=applied, applied=True, dryRun=False)
     return CommandResult(data, warnings, meta)
+
+
+def _report_canonical(data: dict, applied: list[dict]) -> None:
+    """A document created in the store is named by the doc id it was assigned:
+    report `@docs/DOC-nnnn.md`, not the slug path the plan asked for."""
+    moved = {a["requestedPath"]: a for a in applied if a.get("requestedPath")}
+    for item in data.get("created") or []:
+        hit = moved.get(item.get("path"))
+        if hit is not None:
+            item.update(path=hit["path"], absPath=hit["absPath"], docId=hit["docId"])
+    # A publication names its (absolute) provisional path at the top level.
+    top = data.get("path")
+    if isinstance(top, str):
+        normal = top.replace("\\", "/")
+        for requested, hit in moved.items():
+            if normal == requested or normal.endswith("/" + requested):
+                data.update(path=hit["absPath"], docId=hit["docId"])
+                break
 
 
 def _recheck_close(view, plan, warnings):
@@ -339,23 +359,32 @@ def _execute_store_plan(
         )
         return CommandResult(data, warnings, meta, exit_code=DRY_RUN_EXIT)
     applied = [store_change]
+    held = [c for c in changes if c.carrier == "sqlite"]
     with backend.open(project_id) as store:
-        with write_lock(context), store.transaction():
-            _recheck_close(view, plan, warnings)
-            _check_store_layout(view, backend, store)
-            op.apply(store, context.actor, stamp)
-            if changes:
-                result = apply_changes(
-                    context,
-                    changes,
-                    command=command,
-                    authorization=plan.authorization,
-                    no_quiet=no_quiet,
-                    lock_held=True,
-                )
-                applied += result.applied
-                warnings += result.warnings
-        if context.resolved.research_dir and op.name in {"workflow", "plan-submit"}:
+        if held:
+            applied_docs = _two_store_apply(
+                view, context, plan, changes, store, backend, op, stamp, warnings,
+                command=command, no_quiet=no_quiet,
+            )  # fmt: skip
+            applied += applied_docs.applied
+            warnings += applied_docs.warnings
+        else:
+            with write_lock(context), store.transaction():
+                _recheck_close(view, plan, warnings)
+                _check_store_layout(view, backend, store)
+                op.apply(store, context.actor, stamp)
+                if changes:
+                    result = apply_changes(
+                        context,
+                        changes,
+                        command=command,
+                        authorization=plan.authorization,
+                        no_quiet=no_quiet,
+                        lock_held=True,
+                    )
+                    applied += result.applied
+                    warnings += result.warnings
+        if view.context.entry.workflow and op.name in {"workflow", "plan-submit"}:
             try:
                 _append_audit(
                     context,
@@ -377,8 +406,42 @@ def _execute_store_plan(
         else:
             if record is not None:
                 applied.append(record)
+    _report_canonical(data, applied)
     data.update(changes=applied, applied=True, dryRun=False)
     return CommandResult(data, warnings, meta)
+
+
+def _two_store_apply(
+    view, context, plan, changes, store, backend, op, stamp, warnings, *,
+    command, no_quiet,
+):  # fmt: skip
+    """A plan that changes the decision store AND SQLite-carried documents: both
+    commit through one coordinated `atomic_two_store` (marker + backup), so a
+    decision-store or audit failure cannot leave a document version committed
+    while the decisions rolled back (or the reverse). The audit lines and the
+    reindex wait for the commit."""
+    from expnote.research.annotation_store import AnnotationStore, atomic_two_store
+    from expnote.research.writeback import flush_audit
+
+    with write_lock(context), AnnotationStore.open(view.project_id) as docs:
+        docs.actor = context.actor
+        with atomic_two_store(docs, store):
+            _recheck_close(view, plan, warnings)
+            _check_store_layout(view, backend, store)
+            op.apply(store, context.actor, stamp)
+            result = apply_changes(
+                context,
+                changes,
+                command=command,
+                authorization=plan.authorization,
+                no_quiet=no_quiet,
+                lock_held=True,
+                annotation_store=docs,
+            )
+    flush_audit(context, result)
+    if result.applied:
+        _reindex(context, result)
+    return result
 
 
 # ---- shared helpers ----------------------------------------------------------
@@ -441,8 +504,8 @@ def _fm_edit(
     expected_sha256: str | None,
 ) -> FileEdit:
     keys = ",".join(key for key, _ in items)
-    return FileEdit(
-        view.abs_path(note),
+    return view.edit(
+        note,
         "set-key",
         f"frontmatter:{keys}",
         transform=lambda text: edit_frontmatter(text, items),
@@ -721,7 +784,7 @@ def plan_decision_set(
         if (
             status == "confirmed"
             and scope == RESEARCH
-            and view.context.entry.layout == "split"
+            and view.context.entry.workflow
         ):
             from expnote.research.workflow import confirm_submission
 
@@ -880,7 +943,7 @@ def _can_review_evidence_changes(view, note):
     from expnote.research.lifecycle import state_of, strict
     from expnote.research.results import reviewed_source_changed
 
-    if not view.context.resolved.research_dir or strict(
+    if not view.context.entry.workflow or strict(
         view, view.snapshot.plan_page_of(note)
     ):
         return False
@@ -914,8 +977,8 @@ def plan_ev_label_set(
             exit_code=2,
         )
     transform = _label_table_edit(view, row, _parse_values(values), remark)
-    edit = FileEdit(
-        view.abs_path(note),
+    edit = view.edit(
+        note,
         "edit-row",
         f"label-row:{row}",
         transform=transform,
@@ -1052,8 +1115,8 @@ def plan_ev_labels_by_user(
             )
         return text
 
-    edit = FileEdit(
-        view.abs_path(note),
+    edit = view.edit(
+        note,
         "edit-row",
         "label-rows:"
         + ",".join(key for key, _ in rows)
@@ -1281,8 +1344,8 @@ def plan_plan_reopen(
     cycle = _cycle_links(page, members)
     items += [("reopened_on", today), ("earlier_cycle", yaml_list(cycle))]
     dropped = {"forced_close"} if "forced_close" in page.fm else set()
-    edit = FileEdit(
-        view.abs_path(page),
+    edit = view.edit(
+        page,
         "set-key",
         "frontmatter:" + ",".join(key for key, _ in items),
         transform=lambda text: edit_frontmatter(text, items, dropped),
@@ -1574,16 +1637,14 @@ def plan_exec_freeze(
 
     profile = view.profile
     note = entities.find_by_id(view, "exec-plan", ident)
-    if view.context.entry.layout == "split":
-        from expnote.research.model import parse_note
-        from expnote.research.workflow import identity, virtual_note
+    if view.context.entry.workflow:
+        from expnote.research.model import reparse
+        from expnote.research.workflow import identity, note_raw, virtual_note
 
         key = identity(view.project_id, note)
         state = dict(view.cache["workflow"].get(key, {}))
         state.pop("revision", None)
-        draft = parse_note(
-            note.path, note.rel, note.path.read_text(encoding="utf-8-sig")
-        )
+        draft = reparse(note, note_raw(view.project_id, note).decode("utf-8-sig"))
         note = virtual_note(view.context, draft, {key: state})
     status = note.get("status")
     exec_id = note.get("id") or note.stem
@@ -1801,8 +1862,8 @@ def _result_edit(
         return text if remark is None else _append_review_remark(text, remark)
 
     keys = ",".join(key for key, _ in items)
-    return FileEdit(
-        view.abs_path(note),
+    return view.edit(
+        note,
         "set-key",
         f"frontmatter:{keys}",
         transform=transform,
@@ -1878,7 +1939,7 @@ def plan_res_submit(
             if not revised and status == "first-read":
                 lifecycle._readout(view, page, flow)
                 return WritePlan([], {"id": res_id, "from": status, "to": status})
-    elif view.context.resolved.research_dir and status in ("first-read", "confirmed"):
+    elif view.context.entry.workflow and status in ("first-read", "confirmed"):
         from expnote.research.results import reviewed_source_changed
 
         revised = reviewed_source_changed(view, note, lifecycle.state_of(view, note))

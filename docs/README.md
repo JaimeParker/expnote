@@ -38,7 +38,7 @@ Simplified Chinese under `docs/zh/`, at the same relative path:
 | `start/` | `install`, `quickstart`, `mental-model`, `faq` |
 | `concepts/` | `index`, `records-and-stores`, `run-registry`, `research-loop`, `methodology-records`, `authorship`, `documents-and-rounds`, `state-machines` |
 | `tutorials/` | `index`, `experiments`, `research`, `agent-round`, `migrate-from-obsidian` |
-| `guides/` | `index`, `web-ui-runs`, `web-ui-research`, `agent-protocol`, `backup-and-restore`, `upgrade-and-rollback`, `collection-rename`, `troubleshooting` |
+| `guides/` | `index`, `web-ui-runs`, `web-ui-research`, `agent-protocol`, `backup-and-restore`, `upgrade-and-rollback`, `collection-rename`, `doc-links`, `troubleshooting` |
 | `reference/` | `index`, `cli`, `json-envelope`, `errors-and-exit-codes`, `storage-layout`, `env-vars`, `glossary` |
 | `templates/` | `training-record-example`, `plan-exec-evidence-result` |
 

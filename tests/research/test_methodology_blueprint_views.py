@@ -413,7 +413,7 @@ def test_a_v21_store_with_versions_and_a_proposal_migrates_intact(tmp_path):
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "22"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "25"
         after = bp.build_blueprint_payload(store)
         assert after["proposal"]["steps"][0]["summary"] == "Invented waiting summary."
         for key in ("current", "versions", "shown", "generatedLine", "attention"):
@@ -423,8 +423,10 @@ def test_a_v21_store_with_versions_and_a_proposal_migrates_intact(tmp_path):
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute("UPDATE blueprint_steps SET short_label='x'")
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * (st.SCHEMA_VERSION - 21)
     assert "schema 21" in notices[0]["message"]
+    assert "schema 22" in notices[1]["message"]
+    assert "schema 23" in notices[2]["message"]
     backup = path.with_name("annotations.sqlite.v21.bak")
     assert st._backup_version(backup) == 21
     with closing(sqlite3.connect(backup)) as conn:

@@ -18,6 +18,12 @@ from typing import Annotated
 
 import typer
 
+from expnote.path_guard import (
+    PathGuardError,
+    is_under,
+    refuse_internal_homes,
+    resolve_within,
+)
 from expnote.research.envelope import CommandResult, run_command
 from expnote.research.errors import ResearchError
 
@@ -144,7 +150,7 @@ def _refuse_registered_elsewhere(root: Path, project_id: str) -> None:
 
 
 def _refuse_inside_vault(root: Path, meta: dict) -> None:
-    from expnote.workspace import research_vault_overlapping
+    from expnote.workspace import ProjectionDisabled, research_vault_overlapping
 
     own = (root / meta["vaultRel"]).resolve()
     ancestors = [root, *root.parents]
@@ -156,7 +162,15 @@ def _refuse_inside_vault(root: Path, meta: dict) -> None:
                 exit_code=2,
                 remediation=f"pass --dir outside the vault ({ACTIVE} --dir PATH)",
             )
-    overlap = research_vault_overlapping(root)
+    try:
+        overlap = research_vault_overlapping(root)
+    except ProjectionDisabled as error:
+        raise ResearchError(
+            "REGISTRY_INVALID",
+            str(error),
+            exit_code=6,
+            remediation="repair projects.toml",
+        ) from None
     if not overlap:
         return
     if Path(overlap).resolve() == own:
@@ -170,6 +184,7 @@ def _refuse_inside_vault(root: Path, meta: dict) -> None:
 
 
 def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
+    from expnote import doc_links
     from expnote.db import append_event, init_store, now_iso, transaction
     from expnote.rigs import store as rigs
 
@@ -331,6 +346,8 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                         stamp,
                     ),
                 )
+        # The seed writes rows directly: bring the document links up to date.
+        doc_links.rebuild_all(conn)
     if seed.get("runFiles") and assets.joinpath(seed["runFiles"]).is_dir():
         _copy_tree(assets / seed["runFiles"], workspace_dir / seed["runFiles"])
     doc_assets = workspace_dir / "doc-assets"
@@ -487,6 +504,10 @@ def materialize(root: Path | None = None) -> dict:
     root = (root or default_root()).expanduser().absolute()
     if root.exists() and not root.is_dir():
         raise _usage(f"{root} is not a directory", "USAGE_BAD_PATH")
+    try:
+        _clear_of_homes(root)
+    except PathGuardError as error:
+        raise _usage(str(error), "USAGE_BAD_PATH") from None
     paths = _paths(root, meta)
     assets = assets_root()
     seed = json.loads((assets / meta["workspaceRel"]).read_text(encoding="utf-8"))
@@ -613,14 +634,80 @@ def default_workspace_dir_for(seed: dict) -> Path:
     return default_workspace_dir(seed["workspace"])
 
 
-def _remove_paths(marker: dict, root: Path, meta: dict) -> list[Path]:
-    from expnote.research.writeback import project_state_dir
+def _refuse_target(target: Path, why: str) -> ResearchError:
+    return ResearchError(
+        "DEMO_MARKER_MISMATCH",
+        f"refusing to delete {target}: {why}",
+        exit_code=5,
+        remediation="the sample marker names a path the sample does not own",
+    )
+
+
+def _clear_of_homes(root: Path) -> None:
+    """`root` must not hold, sit in or equal an expnote home directory.
+
+    The sample's own default place, `<data home>/demos`, is the one exception
+    (it is inside the data home by design).
+    """
     from expnote.workspace import data_home
 
-    workspace_dir = Path(marker["workspaceDir"]).expanduser()
-    targets = [root, project_state_dir(meta["id"])]
-    if workspace_dir.is_relative_to(data_home()):
-        targets.append(workspace_dir)
+    if is_under(root.resolve(), (data_home() / "demos").resolve()):
+        return
+    refuse_internal_homes(root)
+
+
+def _remove_paths(marker: dict, root: Path, meta: dict) -> list[Path]:
+    """The directories `remove` may delete, each resolved and checked first.
+
+    The marker is a file in a user-chosen directory, so nothing in it is
+    trusted. The sample workspace is derived from trusted metadata (the data
+    home and the packaged workspace name), and the marker's `workspaceDir`
+    must name exactly that directory; any other value is refused before
+    anything is deleted. No target may be a symbolic link or hold a home.
+    """
+    from expnote.research.writeback import project_state_dir
+    from expnote.workspace import data_home, default_workspace_dir
+
+    data = data_home().resolve()
+    if root.is_symlink():
+        raise _refuse_target(root, "it is a symbolic link")
+    try:
+        _clear_of_homes(root)
+    except PathGuardError as error:
+        raise _refuse_target(root, str(error)) from None
+    targets = [root]
+    state = project_state_dir(meta["id"])
+    try:
+        targets.append(resolve_within(data, state.relative_to(data_home())))
+    except (ValueError, PathGuardError):
+        raise _refuse_target(state, "it is not inside the data home") from None
+    expected_lexical = default_workspace_dir(meta["workspace"])
+    try:
+        expected = resolve_within(data, expected_lexical.relative_to(data_home()))
+    except (ValueError, PathGuardError) as error:
+        raise _refuse_target(expected_lexical, str(error)) from None
+    declared_text = marker.get("workspaceDir")
+    declared = None
+    if isinstance(declared_text, str) and declared_text:
+        declared = Path(declared_text).expanduser()
+    if declared is None or not declared.is_absolute():
+        mismatch = True
+    else:
+        try:
+            resolved_declared = resolve_within(data_home(), declared)
+        except PathGuardError:
+            mismatch = True
+        else:
+            mismatch = resolved_declared != expected
+    if mismatch:
+        raise _refuse_target(
+            declared_text,
+            f"the sample's workspace is {expected}, and the marker names another path",
+        )
+    real_root = root.resolve()
+    if is_under(real_root, expected) or is_under(expected, real_root):
+        raise _refuse_target(expected, "it overlaps the sample directory")
+    targets.append(expected)
     return targets
 
 
@@ -675,7 +762,7 @@ def remove(root: Path | None = None) -> dict:
             "the marker and the registered project disagree; refusing to delete",
             exit_code=5,
         )
-    workspace_dir = Path(marker["workspaceDir"])
+    workspace_dir = Path(str(marker.get("workspaceDir", "")))
     for target in _remove_paths(marker, root, meta):
         if target.exists():
             shutil.rmtree(target)

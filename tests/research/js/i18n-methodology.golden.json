@@ -237,6 +237,7 @@
   "meth.source.crumbSource": "source {ref}",
   "meth.source.state.changed": "目标已改动",
   "meth.source.state.missing": "找不到",
+  "meth.source.unrooted": "未纳管路径",
   "meth.successors.agreementSuffix": " · 接替它的工作约定",
   "meth.successors.empty": "已归档，无接替。",
   "meth.successors.heading": "Successors · 现在由谁接替",

@@ -38,6 +38,129 @@ RESTORE_PARTIAL = {
 
 WORKFLOW_TABLES = ("annotation_reads", "annotation_outcomes")
 
+# The store's `document_capabilities` switch is the user's own UI/edit policy,
+# not methodology content: no export carries it, no restore installs it.
+CAPABILITIES_META = "document_capabilities"
+
+
+class OverviewScope:
+    """The rows that belong to Overview (and Runs) documents, which carry no
+    topic: their documents, versions, texts, annotations and what hangs off
+    them. A methodology export leaves every one of them out (R7), and a bundle
+    without them restores whole: nothing it keeps names one of them."""
+
+    def __init__(self, store):
+        conn = store.conn
+        self.docs = {
+            r[0]
+            for r in conn.execute(
+                "SELECT doc_id FROM discussion_docs WHERE topic_id IS NULL"
+            )
+        }
+        self.anns = {
+            r[0]
+            for r in conn.execute(
+                "SELECT id, doc_id, topic_id FROM annotations"
+            )
+            if r[2] is None or r[1] in self.docs
+        }
+        self.replies = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT reply_id, annotation_id FROM annotation_replies"
+            )
+            if r[1] in self.anns
+        }
+        used = {
+            r[0]
+            for r in conn.execute("SELECT sha256, doc_id FROM doc_versions")
+            if r[1] not in self.docs
+        }
+        self.shas = {
+            r[0]
+            for r in conn.execute("SELECT sha256, doc_id FROM doc_versions")
+            if r[1] in self.docs and r[0] not in used
+        }
+        self.records = self.anns | self.docs
+        self.batches = {
+            r[0]
+            for r in conn.execute("SELECT batch_id, doc_id FROM review_batches")
+            if r[1] in self.docs
+        }
+        self.outcomes = set()
+        if "annotation_outcomes" in _present_tables(store):
+            self.outcomes = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT seq, annotation_id FROM annotation_outcomes"
+                )
+                if r[1] in self.anns
+            }
+
+    def owns(self, table, row) -> bool:
+        """Whether `row` of `table` (a mapping) belongs to an Overview doc."""
+        if table in ("discussion_docs", "doc_versions", "review_batches"):
+            return row.get("doc_id") in self.docs
+        if table == "batch_instructions":
+            return (
+                row.get("batch_id") in self.batches
+                or row.get("delivered_doc") in self.docs
+            )
+        if table == "doc_supplements":
+            return (
+                row.get("parent_doc_id") in self.docs
+                or row.get("child_doc_id") in self.docs
+            )
+        if table == "annotations":
+            return row.get("id") in self.anns
+        if table in (
+            "annotation_replies",
+            "reader_cursors",
+            *WORKFLOW_TABLES,
+        ):
+            return row.get("annotation_id") in self.anns
+        if table == "doc_texts":
+            return row.get("sha256") in self.shas
+        if table in (
+            "records",
+            "record_aliases",
+            "archive_marks",
+            "record_events",
+            "blueprint_record_groups",
+            "blueprint_record_titles",
+            "blueprint_step_hints",
+            "blueprint_step_records",
+        ):
+            return row.get("rec_id") in self.records
+        if table == "links":
+            return row.get("src") in self.records or row.get("dst") in self.records
+        if table == "review_marks":
+            return (
+                row.get("rec_id") in self.records
+                or row.get("source") in self.records
+            )
+        if table == "source_refs":
+            return row.get("rec_id") in self.records or (
+                row.get("kind") == "document" and row.get("target") in self.docs
+            )
+        if table == "counters":
+            name = str(row.get("name") or "")
+            return any(name.endswith(f":{d}") for d in self.docs)
+        if table == "annotation_events":
+            kind, ident = row.get("entity_type"), str(row.get("entity_id"))
+            if kind == "annotation" or kind in ("cursor", "read"):
+                return ident in self.anns
+            if kind in ("doc", "version"):
+                return ident in self.docs
+            if kind == "reply":
+                return ident in self.replies
+            if kind == "outcome":
+                return ident in self.outcomes
+            return kind == "store" and ident == CAPABILITIES_META
+        if table == "meta":
+            return row.get("key") == CAPABILITIES_META
+        return False
+
 
 def _present_tables(store) -> set[str]:
     return {
@@ -60,9 +183,18 @@ def _json_line(row: dict) -> str:
     return text + "\n"
 
 
-def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False):
+def export_bytes(
+    store: AnnotationStore,
+    *,
+    round_id=None,
+    include_drafts=False,
+    exclude_overview=False,
+):
     """The store's rows as JSONL: published only, or (the bundle's mode) the
-    whole store, drafts, every event and the `sqlite_sequence` marks too."""
+    whole store, drafts, every event and the `sqlite_sequence` marks too.
+    `exclude_overview` leaves out every row of an Overview or Runs document
+    (a methodology bundle carries none)."""
+    scope = OverviewScope(store) if exclude_overview else None
     records = []
     published = {
         a["id"] for a in store.rows("annotations") if a["visibility"] == "published"
@@ -77,6 +209,8 @@ def export_bytes(store: AnnotationStore, *, round_id=None, include_drafts=False)
         if table not in present:
             continue
         for row in store.rows(table):
+            if scope is not None and scope.owns(table, row):
+                continue
             if not include_drafts:
                 if table == "annotations" and row["id"] not in published:
                     continue
@@ -301,6 +435,30 @@ def _basis_is_valid(row, basis):
 
 def restore_rows(store, records, *, replace=False, checked=False):
     records = _upgrade_records(records)
+    if "discussion_docs" in records:
+        doc_columns = {
+            r[1] for r in store.conn.execute("PRAGMA table_info(discussion_docs)")
+        }
+        if "carrier" in doc_columns:
+            # Pre-v23 backups/bundles carry no `carrier` column: mirror
+            # `_migrate_v22_to_v23` so Overview docs (topic_id IS NULL) stay
+            # file-backed instead of falling into the column default `'sqlite'`.
+            records = {
+                **records,
+                "discussion_docs": [
+                    (
+                        {
+                            **row,
+                            "carrier": (
+                                "file" if row.get("topic_id") is None else "sqlite"
+                            ),
+                        }
+                        if row.get("carrier") is None
+                        else row
+                    )
+                    for row in records.get("discussion_docs", [])
+                ],
+            }
     if "annotations" in records:
         ann_columns = {
             r[1] for r in store.conn.execute("PRAGMA table_info(annotations)")

@@ -34,6 +34,12 @@ EXPNOTE_CONFIG_HOME=/tmp/scratch/config EXPNOTE_DATA_HOME=/tmp/scratch/data expn
 `USAGE_BAD_ACTOR`（退出码 `2`）。保留给用户的动作绝不会因为设置了该变量而接受它来
 代替用户原话。
 
+## WebDAV 备份
+
+| 变量 | 作用 |
+|---|---|
+| `EXPNOTE_WEBDAV_PASSWORD` | `expnote backup` 使用的 WebDAV 密码；只在内存中读取，从不写入、输出或审计（其次是 `~/.netrc`，再其次是可选的 keyring） |
+
 ## 浏览器
 
 | 变量 | 作用 |
