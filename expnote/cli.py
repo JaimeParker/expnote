@@ -24,7 +24,7 @@ from urllib.parse import unquote, urlparse
 
 import typer
 
-from expnote import doc_links
+from expnote import doc_links, link_rewrite
 from expnote.adapters.rlgarden import load_config, run_fields_from_config
 from expnote.db import (
     SCHEMA_VERSION,
@@ -32,6 +32,7 @@ from expnote.db import (
     default_docs_dir,
     init_store,
     new_id,
+    next_updated_at,
     now_iso,
     parse_meta,
     parse_meta_json,
@@ -2853,6 +2854,46 @@ def _run_exists(conn: sqlite3.Connection, run_id: str) -> bool:
     return row is not None
 
 
+NoUpdateLinksOption = Annotated[
+    bool,
+    typer.Option(
+        "--no-update-links",
+        help=(
+            "Do not rewrite the [[...]] links in documents that name the old "
+            "id or title; they are only counted."
+        ),
+    ),
+]
+
+
+def _link_update_notes(
+    updates: dict[str, object], *, previewing: bool, as_json: bool
+) -> list[str]:
+    """Warning lines for links a rename could not (or was told not to) rewrite;
+    the one-line summary goes to stderr in text mode."""
+    notes: list[str] = []
+    for item in updates["unresolved"]:  # type: ignore[attr-defined]
+        notes.append(
+            f"link {item['link']} in document {item['doc_id']} line "
+            f"{item['line']} not rewritten: {item['reason']}"
+        )
+    if not updates["enabled"] and updates.get("left"):
+        notes.append(
+            f"{updates['left']} link(s) still name the old id or title and now "
+            "point nowhere (--no-update-links)"
+        )
+    outside = link_rewrite.outside_warning(
+        updates.get("outside") or [],  # type: ignore[arg-type]
+        str(updates.get("from", "")),
+    )
+    if outside:
+        notes.append(outside)
+    line = link_rewrite.sentence(updates)  # type: ignore[arg-type]
+    if line and not as_json:
+        typer.echo(("Would update" + line[len("Updated") :]) if previewing else line)
+    return notes
+
+
 @run_app.command("rename")
 def run_rename(
     old_id: Annotated[str, typer.Argument(help="Existing run id.")],
@@ -2867,9 +2908,10 @@ def run_rename(
             "--dry-run", help="Report every planned change without committing."
         ),
     ] = False,
+    no_update_links: NoUpdateLinksOption = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    """Rename a run id everywhere: FK tables, literal id mentions, and notes."""
+    """Rename a run id everywhere: FK tables, id mentions, [[links]] and notes."""
     ctx = _workspace_context(workspace, workspace_dir)
     root = ctx.root
     state_dir = ctx.workspace_dir
@@ -2891,6 +2933,20 @@ def run_rename(
         old_hash_row = conn.execute(
             "SELECT analysis_rendered_hash FROM runs WHERE id = ?", (old_id,)
         ).fetchone()
+        if dry_run:
+            hits = link_rewrite.scan(conn, "run", old_id)
+            after = link_rewrite.renamed_view(conn, "run", old_id, new_ident=new_run_id)
+            try:
+                preview = link_rewrite.plan(
+                    conn, hits, cause="run.rename", old=old_id, new=new_run_id,
+                    new_ident=new_run_id, names=[new_run_id], resolver_conn=after,
+                )  # fmt: skip
+            finally:
+                after.close()
+            link_updates = link_rewrite.summary(preview, enabled=not no_update_links)
+            link_updates["outside"] = link_rewrite.outside_references(
+                ctx.name, "run", old_id
+            )
     old_analysis_hash = str(old_hash_row[0] or "") if old_hash_row else ""
 
     text_updates = []
@@ -2921,21 +2977,27 @@ def run_rename(
         old_note_path = None
 
     if dry_run:
-        _emit(
+        link_notes = _link_update_notes(
+            link_updates, previewing=True, as_json=json_output
+        )
+        _emit_with_warnings(
             {
                 "old_id": old_id,
                 "new_id": new_run_id,
                 "dry_run": True,
                 "fk_updates": fk_updates,
                 "text_updates": text_updates,
+                "link_updates": link_updates,
                 "stale_note_path": str(old_note_path) if old_note_path else None,
             },
+            link_notes,
             json_output,
         )
         return
 
     ts = now_iso()
     other_updated_ids: list[str] = []
+    outside = link_rewrite.outside_references(ctx.name, "run", old_id)
     with transaction(root, state_dir=state_dir) as conn:
         # migrate() may leave a pending implicit transaction open (from its own
         # idempotent meta upsert); PRAGMA foreign_keys is a no-op while a
@@ -2953,6 +3015,8 @@ def run_rename(
                 "PRAGMA foreign_keys=OFF did not take effect; "
                 "refusing to rename a run id with FK enforcement still on."
             )
+        conn.execute("BEGIN IMMEDIATE")
+        link_hits = link_rewrite.scan(conn, "run", old_id)
         conn.execute(
             "UPDATE runs SET id = ?, updated_at = ? WHERE id = ?",
             (new_run_id, ts, old_id),
@@ -2978,6 +3042,15 @@ def run_rename(
                 other_updated_ids.append(row_id)
         for renamed in (old_id, new_run_id):
             doc_links.reresolve_targets(conn, target_kind="run", target_id=renamed)
+        link_plan = link_rewrite.plan(
+            conn, link_hits, cause="run.rename", old=old_id, new=new_run_id,
+            new_ident=new_run_id, names=[new_run_id],
+        )  # fmt: skip
+        link_written = (
+            []
+            if no_update_links
+            else link_rewrite.apply(conn, link_plan, next_updated_at)
+        )
         # `transaction()` commits on normal exit from this block. PRAGMA
         # foreign_keys cannot be turned back on until then (it is a no-op
         # while a transaction is pending), so re-enabling it and running the
@@ -3027,6 +3100,15 @@ def run_rename(
         with readonly_transaction(root, state_dir=state_dir) as conn:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         append_event(root, "run.update", row_to_dict(row), state_dir=state_dir)
+    for warning in link_rewrite.append_events(
+        root, state_dir, link_written, link_plan
+    ):
+        stale_note_warnings.append(warning["message"])
+    link_updates = link_rewrite.summary(link_plan, enabled=not no_update_links)
+    link_updates["outside"] = outside
+    stale_note_warnings.extend(
+        _link_update_notes(link_updates, previewing=False, as_json=json_output)
+    )
 
     _emit_with_warnings(
         {
@@ -3034,6 +3116,7 @@ def run_rename(
             "new_id": new_run_id,
             "fk_updates": fk_updates,
             "text_updated_run_ids": other_updated_ids,
+            "link_updates": link_updates,
             "stale_note_removed": stale_note_removed,
         },
         stale_note_warnings,
@@ -3497,13 +3580,24 @@ def doc_links_command(
     workspace_dir: WorkspaceDirOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    from expnote.research.refs import project_refs
+
     ctx = _workspace_context(workspace, workspace_dir)
-    with readonly_transaction(ctx.root, state_dir=ctx.workspace_dir) as conn:
+    # The page's own resolver: this workspace first, then the one linked research
+    # project (a plan, a decision, a document), so a link is "missing" here only
+    # when the rendered page shows it as plain text too.
+    with (
+        project_refs(ctx.name) as linked,
+        readonly_transaction(ctx.root, state_dir=ctx.workspace_dir) as conn,
+    ):
         row = _require_doc_row(conn, doc_id)
+        resolver = doc_links.chain_refs(
+            doc_links.local_ref_resolver(conn, workspace_name=ctx.name), linked
+        )
         data: dict[str, object] = {
             "doc_id": doc_id,
             "title": row["title"],
-            "links": doc_links.doc_outgoing_links(conn, doc_id),
+            "links": doc_links.doc_outgoing_links(conn, doc_id, resolver),
             "backlinks": doc_links.doc_backlinks(conn, doc_id),
         }
     if json_output:
@@ -3629,6 +3723,7 @@ def doc_update(
         list[str] | None,
         typer.Option("--unset-meta", help="Metadata key to delete."),
     ] = None,
+    no_update_links: NoUpdateLinksOption = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3650,7 +3745,15 @@ def doc_update(
                 if current_body == ""
                 else f"{current_body}\n\n{append_body}"
             )
+        link_hits = None
         if title is not None:
+            outside = link_rewrite.outside_references(
+                ctx.name, "wsdoc", doc_id, old_title=str(row["title"])
+            )
+            # A new body is the author's own text: only other documents follow.
+            link_hits = link_rewrite.scan(
+                conn, "doc", doc_id, skip=doc_id if body is not None else None
+            )
             conn.execute(
                 "UPDATE docs SET title = ?, updated_at = ? WHERE id = ?",
                 (title, ts, doc_id),
@@ -3676,9 +3779,28 @@ def doc_update(
             )
         if title is not None or body is not None:
             doc_links.doc_changed(conn, doc_id, old_title=str(row["title"]))
+        link_plan = link_written = None
+        if link_hits is not None:
+            link_plan = link_rewrite.plan(
+                conn, link_hits, cause="doc.retitle", old=str(row["title"]),
+                new=title, new_ident=doc_id, names=[title, doc_id],
+            )  # fmt: skip
+            link_written = (
+                []
+                if no_update_links
+                else link_rewrite.apply(conn, link_plan, next_updated_at)
+            )
         data = _doc_data(conn, doc_id)
     append_event(root, "doc.update", data, state_dir=state_dir)
-    _emit(data, json_output)
+    if link_plan is None:
+        _emit(data, json_output)
+        return
+    for warning in link_rewrite.append_events(root, state_dir, link_written, link_plan):
+        typer.echo(f"Warning: {warning['message']}", err=True)
+    link_updates = link_rewrite.summary(link_plan, enabled=not no_update_links)
+    link_updates["outside"] = outside
+    notes = _link_update_notes(link_updates, previewing=False, as_json=json_output)
+    _emit_with_warnings({**data, "link_updates": link_updates}, notes, json_output)
 
 
 @doc_app.command("link", help="Attach a run to a document at a position.")

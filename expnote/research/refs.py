@@ -41,6 +41,9 @@ SEARCH_NS = tuple(
     n for n in ALL_NS if n not in ("brief", "batch", "topic", "archive")
 )
 RESOLUTIONS = ("ok", "alias", "missing", "ambiguous")
+# What `![[target]]` can show as text: documents and notes. Runs, benchmarks,
+# collections and the composed record views stay link chips.
+EMBED_NS = ("doc", "wsdoc", "note", "plan", "result", "evidence")
 
 _KIND_NS = {
     "ruling": "ruling", "decision": "decision", "question": "question",
@@ -92,6 +95,20 @@ class ResolvedRef:
         data = dataclasses.asdict(self)
         data["key"] = list(self.key)
         return data
+
+
+def bare_record(found: ResolvedRef | dict) -> bool:
+    """True when a bare id (`DSN-0033`) names one live record: found by id (never
+    by title or alias), with a page to open, and not a plain note. The page
+    links such an id and `expnote backlinks` lists it; both ask this. `found` is
+    a `ResolvedRef` or its dict (what a renderer's `typed_refs` returns)."""
+    if not isinstance(found, dict):
+        found = dataclasses.asdict(found)
+    return (
+        found.get("resolution") == "ok"
+        and bool(found.get("href"))
+        and found.get("ns") != "note"
+    )
 
 
 def missing(token: str, reason: str | None = None) -> ResolvedRef:
@@ -733,6 +750,24 @@ class RefResolver:
         return hits
 
 
+    def embed_source(self, target: str):
+        """The `render.EmbedSource` an `![[target]]` shows, or None (a missing,
+        ambiguous or non-text target, or a source that cannot be read)."""
+        from expnote.research import reader
+        from expnote.research.render import EmbedSource
+
+        try:
+            found = self.resolve(target)
+            if not found.found or found.ns not in EMBED_NS:
+                return None
+            text = reader.load_text(self.view, self, found)
+        except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+            return None
+        if text is None:
+            return None
+        return EmbedSource(found.title or found.ref or target, found.href, text)
+
+
 def shared_resolver(view) -> RefResolver:
     """The view's own resolver (closed with the view)."""
     resolver = view.cache.get("_ref_resolver")
@@ -751,3 +786,77 @@ def resolve_ref(
         return shared_resolver(view).resolve(token)
     with RefResolver(view, store=store, workspaces=workspaces) as resolver:
         return resolver.resolve(token)
+
+
+def linked_project_id(workspace_name: str | None) -> str | None:
+    """Id of the one registered research project that links this workspace."""
+    if not workspace_name:
+        return None
+    from expnote.research.registry import load_registry
+
+    try:
+        entries = load_registry().projects.values()
+    except ResearchError:
+        return None
+    ids = [e.id for e in entries if workspace_name in e.workspaces]
+    return ids[0] if len(ids) == 1 else None
+
+
+class ProjectRefs:
+    """A Runs workspace's view of its one linked research project, read-only and
+    opened on the first reference: calling it is the renderer's `typed_refs`
+    callback (a found thing as a dict, else None); `embed(target)` is the text an
+    `![[target]]` shows. The project is never guessed and never recovered."""
+
+    def __init__(self, project_id: str, current_workspace: str | None):
+        self.project_id = project_id
+        self.current_workspace = current_workspace
+        self._opened: list = []
+
+    def _resolver(self) -> RefResolver:
+        if not self._opened:
+            from expnote.research.view import open_view
+
+            refuse_pending_recovery(self.project_id)  # never run a recovery
+            view = open_view(self.project_id, refresh=False)
+            self._opened.append(
+                (view, RefResolver(view, current_workspace=self.current_workspace))
+            )
+        return self._opened[0][1]
+
+    def __call__(self, target: str) -> dict | None:
+        try:
+            found = self._resolver().resolve(target)
+        except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+            return None
+        return found.to_dict() if found.found else None
+
+    def embed(self, target: str):
+        try:
+            source = self._resolver().embed_source(target)
+        except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+            return None
+        if source is not None and (source.href or "").startswith("#"):
+            source = dataclasses.replace(source, href="/research/" + source.href)
+        return source
+
+    def close(self) -> None:
+        for view, resolver in self._opened:
+            resolver.close()
+            view.close()
+        self._opened.clear()
+
+
+@contextlib.contextmanager
+def project_refs(workspace_name: str | None, *, current_workspace: str | None = None):
+    """`ProjectRefs` of the one project linking `workspace_name`, or None when
+    there is no such project (or several): then nothing is resolved against one."""
+    project_id = linked_project_id(workspace_name)
+    if project_id is None:
+        yield None
+        return
+    linked = ProjectRefs(project_id, current_workspace or workspace_name)
+    try:
+        yield linked
+    finally:
+        linked.close()

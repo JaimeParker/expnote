@@ -3,6 +3,7 @@ globalThis.ExpnoteI18n.register("core", "mixed", {
   "core.math.error": "{message}",
   "core.doc.contents": "目录 Contents",
   "core.doc.contentsAria": "目录",
+  "core.embed.more": "继续阅读 Continue reading",
   "core.doc.showContents": "显示目录",
   "core.doc.hideContents": "隐藏目录",
   "core.doc.versionLabel": "版本 ",

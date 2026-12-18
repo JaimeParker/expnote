@@ -43,15 +43,15 @@ collections and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote topic set-schema` / `schema` / `history` | the topic's metadata schema and its history |
 | `expnote run add` / `create` | record a run: `--run-id`, `--topic` or `--topic-id`, `--purpose`, `--relation`, `--result`, `--analysis` or `--analysis-file`, `--status` (default `running`), `--meta key=value`, `--meta-json key=json`, `--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | read runs |
-| `expnote run update` / `refresh` / `rename` / `delete` | change runs; `rename` rewrites foreign keys, literal id mentions and notes |
+| `expnote run update` / `refresh` / `rename` / `delete` | change runs; `rename OLD NEW [--dry-run] [--no-update-links] [--json]` rewrites foreign keys, literal id mentions and notes, and the `[[OLD]]` / `![[OLD]]` links of documents (keeping `#section`, `\|label` and the embed `!`; result key `link_updates`; `--dry-run` lists them without writing; `--no-update-links` only counts them; see {doc}`../guides/doc-links`) |
 | `expnote relation add` / `delete` | relations between runs |
 | `expnote artifact add` / `list` / `delete` | run artifacts; `add` takes `--kind`, `--note`, `--hash` (record SHA-256 and size of the local file without copying it), `--sha256 HEX` and `--meta-json OBJECT` |
 | `expnote artifact verify RUN_ID [--artifact-id ID]` | read-only: each artifact is `ok`, `missing`, `changed`, `no-hash`, `remote` or `unsupported` |
 | `expnote run-template list` / `show ID` / `validate [PATH]` | read-only: the templates that resolve (built-in, user, project), one resolved template, or the load problems of every file or of one file (exit 1 on errors) |
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | the versioned setup record; every revision is immutable; `run add` and `run update` take `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | user-level folders the Web UI may serve registered images, videos and PDFs from; audit events go to the config home's `events.jsonl` |
-| `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*` |
-| `expnote doc links DOC_ID [--workspace WS] [--json]` | read-only: the `[[...]]` links written in one document (each with its line, target and resolution `ok`, `title`, `ambiguous` or `missing`; ambiguous ones list their candidates) and the live documents that link to it, straight from `expnote.sqlite` (schema 8 `doc_links`, see {doc}`../guides/doc-links`) |
+| `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*`; `update --title` also rewrites the `[[Old title]]` links of the other documents (`link_updates` in the result; `--no-update-links` only counts them; see {doc}`../guides/doc-links`) |
+| `expnote doc links DOC_ID [--workspace WS] [--json]` | read-only: the `[[...]]` links written in one document (each with its line, target and resolution `ok`, `title`, `ambiguous` or `missing`; ambiguous ones list their candidates; a plan, decision or other research record is `ok` when the one linked research project knows it, as on the page) and the live documents that link to it, from `expnote.sqlite` (schema 8 `doc_links`, see {doc}`../guides/doc-links`) |
 | `expnote doc inbox [--workspace WS] [--project P] [--json]` | read-only: the user's open annotations on this workspace's Runs documents (and, with `--project`, on that project's plan, evidence, result and analysis documents), each with its address, document, version, whether it waits for the agent, and the text; methodology rounds are not listed here |
 | `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | answer a user annotation on a Runs document of this workspace as the agent (`author_type` agent); previews by default (exit 4, nothing written); `--apply` records the reply in the workspace's `annotations.sqlite` and audits it in `events.jsonl`; refused for a linked workspace, an annotation of a deleted document, or when annotations are switched off for Runs documents |
 | `expnote collection add` / `list` / `show` / `update` / `delete`, `collection topic add` / `list` | collection records and their topics |
@@ -380,7 +380,7 @@ the `--apply` / exit `4` contract.
 
 | Group | Commands |
 |---|---|
-| `expnote plan` | `list`, `next-id`, `show`, `bundle`, `submit`, `checklist`, `condition`, `advance`, `close`, `withdraw`, `reopen`, `adopt` |
+| `expnote plan` | `list`, `next-id`, `show`, `bundle`, `submit`, `checklist`, `condition`, `advance`, `close`, `withdraw`, `reopen`, `adopt` (`adopt --no-update-links` leaves the links of other notes that name the draft's old file name; they are only counted) |
 | `expnote decision` | `list`, `show`, `new`, `set`, `export`, `restore`, `migrate-scopes` |
 | `expnote exec` | `list`, `show`, `freeze`, `advance` |
 | `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` |
@@ -482,7 +482,8 @@ reset}`. When a theme makes the page unusable you can also open it with
 | `expnote reindex [--full]` | bring the note index up to date; it never touches the vault |
 | `expnote index semantic build [--project --force --dry-run --provider --model --json]` | embed new and changed chunks into the optional semantic index |
 | `expnote index semantic stats [--project --json]` | semantic configuration (never the key) and the state of the index |
-| `expnote index semantic clear [--project --json]` | remove the semantic index (a cache) |
+| `expnote index semantic clear [--project --json]` | remove the semantic index, its ANN file and the query cache (all caches) |
+| `expnote index semantic eval --queries FILE.jsonl [--project --k --modes --query-instruction --details --json]` | recall@k, MRR and hit@k of lexical, semantic and hybrid search on your own queries |
 
 ### Semantic search (optional)
 
@@ -498,26 +499,46 @@ both):
 
 ```toml
 enabled = true                  # default false; EXPNOTE_EMBEDDING_ENABLED
-provider = "openai_compat"      # openai_compat | qwen | openai | ollama |
-                                # local | fastembed | sentence-transformers
+provider = "openai_compat"      # openai_compat | qwen | openai | siliconflow |
+                                # ollama | local | fastembed | sentence-transformers
 model = "text-embedding-3-small"        # EXPNOTE_EMBEDDING_MODEL
 base_url = "https://api.openai.com/v1"  # EXPNOTE_EMBEDDING_BASE_URL
 api_key_env = "OPENAI_API_KEY"  # the NAME of the variable that holds the key
+api_key_file = "semantic.key"   # default: <config home>/semantic.key (see below)
 batch_size = 25
 timeout_seconds = 30
 max_chars = 8000                # text beyond this is not embedded
-dimensions = 1024               # optional
+dimensions = 1024               # optional (Matryoshka truncation, see below)
+query_instruction = "..."       # task of the query prefix; "" turns it off
+chunk_chars = 2000              # longer sections are cut into windows
+chunk_overlap = 200             # characters repeated between windows
+ann = "auto"                    # auto | off (see "Large indexes")
+ann_min_chunks = 20000          # chunks from which `auto` builds an ANN file
+chunk_filter = true             # false: embed every chunk as written (see "Chunk filters")
+min_chunk_chars = 40            # letters a filtered chunk must keep to be embedded
 ```
 
 - `EXPNOTE_EMBEDDING_PROVIDER` (fallback `EMBEDDING_PROVIDER`), `..._MODEL`,
   `..._BASE_URL` and `..._API_KEY` (each with an `EMBEDDING_*` fallback) override
-  the file. The key is only read from the environment (`EXPNOTE_EMBEDDING_API_KEY`,
-  else the variable `api_key_env` names, else `DASHSCOPE_API_KEY` for `qwen` and
-  `OPENAI_API_KEY` for `openai`). `semantic.toml` has no key field, and the key
-  is never printed, logged, stored or put in an error or warning.
-- `openai_compat` (the default), `openai`, `qwen` (DashScope compatible mode)
-  and `ollama` (`http://127.0.0.1:11434/v1`, no key) call `POST
-  {base_url}/embeddings` with the standard library. `base_url` must be
+  the file. **The API key** comes from, in this order: `EXPNOTE_EMBEDDING_API_KEY`
+  (or `EMBEDDING_API_KEY`), the variable `api_key_env` names (default
+  `DASHSCOPE_API_KEY` for `qwen`, `OPENAI_API_KEY` for `openai`,
+  `SILICONFLOW_API_KEY` for `siliconflow`), then the **key file**. The key file is
+  `api_key_file` (or `EXPNOTE_EMBEDDING_API_KEY_FILE`), default `semantic.key` in
+  the config home: one line, the key only, no `KEY=` prefix and no quotes.
+  Create it so only you can read it (`install -m 600 /dev/null
+  ~/.config/expnote/semantic.key`, then paste the key); a file that group or
+  others can read is refused with `CONFIG_INVALID` and `chmod 600 <path>` as the
+  remedy, as is a file with more than one line. A missing default file just
+  means no key; a missing `api_key_file` that you named is an error. The file is
+  not read when an environment key is set. `semantic.toml` itself takes no key,
+  and the key is never printed, logged, stored or put in an error or warning
+  (`stats` shows `hasApiKey` and `apiKeySource`, `env` or `file`).
+- `openai_compat` (the default), `openai`, `qwen` (DashScope compatible mode),
+  `siliconflow` and `ollama` (`http://127.0.0.1:11434/v1`, no key) call `POST
+  {base_url}/embeddings` with the standard library. An HTTP 429 (rate limit) is
+  retried up to four times, waiting for `Retry-After` or 1, 2, 4, 8 seconds
+  (at most 60). `base_url` must be
   `http://` or `https://` with a host and no credentials, redirects are not
   followed, a response is capped at 20 MiB, and a key is never sent over plain
   `http://` to a non-local host.
@@ -527,17 +548,131 @@ dimensions = 1024               # optional
 - A corrupt `semantic.toml` is `CONFIG_INVALID` (exit `6`) and is never
   rewritten.
 
+**SiliconFlow.** `provider = "siliconflow"` presets `base_url =
+"https://api.siliconflow.cn/v1"`, `model = "Qwen/Qwen3-Embedding-8B"`,
+`batch_size = 16` (the endpoint takes at most 32 inputs per request),
+`timeout_seconds = 60`, `max_chars = 4000`, `chunk_chars = 1200`,
+`chunk_overlap = 150` and the key variable `SILICONFLOW_API_KEY`. The text model is the default because it retrieves research text far better than `Qwen/Qwen3-VL-Embedding-8B` (hit@10 0.92 against 0.56 on a real project's query set); set `model` to use another. The model's
+native vector has 4096 numbers and supports Matryoshka truncation: `dimensions =
+1024` asks the endpoint for the first 1024 (and expnote also cuts and
+re-normalises an answer that is longer than `dimensions`, so a provider that
+ignores the parameter still gives a consistent index). 1024 needs a quarter of
+the disk and memory of 4096; leave `dimensions` out for the full vector. Rate
+limits are per account tier (new accounts: 1,000 requests and 40,000 tokens a
+minute), so a first `build` of a large project is paced by the 429 retries.
+
+```toml
+enabled = true
+provider = "siliconflow"
+dimensions = 1024
+```
+
+with the key alone in `~/.config/expnote/semantic.key` (mode `600`).
+
+**Query instruction.** Qwen3 embedding models are trained to see queries as
+`Instruct: <task>\nQuery: <query>` and documents without a prefix. For a model
+whose name contains `qwen3` and `embedding` (and so for `siliconflow`'s
+default) expnote sends that form for a query, with a default task for notes and
+experiment records; `query_instruction = "your task"` changes the task and
+`query_instruction = ""` sends the bare query (any other model never gets a
+prefix unless you set one). It only affects queries, so changing it does not
+re-embed anything; `index semantic eval --query-instruction TASK` compares
+settings on your queries. The vector of a query is cached by a hash of
+provider, model, width and the text sent (the text is not stored) in
+`semantic-queries.sqlite` beside `semantic.sqlite` (the last 500 queries), so
+a repeated query makes no request.
+
+**Chunks.** A chunk is a note or document section with the title in front
+(`title\n\ntext`). A section longer than `chunk_chars` (default 2000) is cut
+at line and sentence ends into windows of at most that size, each repeating up
+to `chunk_overlap` characters of the one before and carrying `title — heading`;
+a window beyond the first has the section id `§n.m~2`, `~3`, and hits still
+point at the whole section. (`max_chars` still truncates what is sent.) Models
+that cap a text at 512 tokens want a smaller `chunk_chars`; the `siliconflow`
+preset uses 1200 characters, about 400 tokens of English or 800 of Chinese.
+
+**Chunk filters.** Lexical search already finds exact ids, numbers and paths, and
+`hybrid` fuses both, so the embedding leg keeps prose meaning only and does not
+pay for the rest. With `chunk_filter = true` (the default; `false` embeds every
+chunk as written):
+
+- *Numeric tables and dumps.* A Markdown table row is dropped when at least 60 %
+  of its cells are numbers, units, `±`, `%`, dashes, `n/a` or empty; the header
+  row (and the `---` separator while rows remain) and the text around a table
+  stay, so the chunk still says what the table measures. Four or more
+  consecutive lines in which half of the tokens are numbers or `key=number`
+  (a pasted metric dump) are dropped too; a sentence with numbers in it never
+  is. A chunk that was cut this way and keeps fewer than `min_chunk_chars`
+  letters is not embedded (an untouched short note always is).
+- *Runs.* Each run is one compact chunk instead of one per field: `status`, the
+  `purpose`, `relation`, `result` and `analysis` text up to 400 characters, and
+  the descriptive metadata (`algorithm: ppo`, `env: ToyReach-v1`, `seed: 3`,
+  `tags`, `template`, `notes`, ...). Metadata is dropped when its key names a
+  path, file, log, command, url, host, container, image, pid, ip, port, commit,
+  hash, digest or time (`started_at`), or its value is a URL, path, command,
+  hash, timestamp, IP address, `name-<hex>` job or container name, nested JSON
+  over 120 characters, or one 48-character-plus token. A human-written field
+  (or metadata value) longer than 400 characters keeps its own chunk(s) under
+  its own section, so hits still point at the run.
+
+Chunk text changes, so the first build after turning filters on or off embeds
+the chunks they change; the rest are reused by hash. `index semantic build
+--dry-run` shows the effect before anything is sent (below).
+
 `index semantic build` reads the vault notes and the cross-store search index,
 hashes each chunk and calls the embedder only for new or changed chunks; it
 reuses the rest and prunes what vanished. A different provider, model or
 dimension count, or `--force`, embeds everything again. A failed build writes
-nothing. `--dry-run` prints `{toEmbed, reused, toPrune, estimatedChars,
-provider, model}`; a live run prints `{built, provider, model, dimensions,
-embedded, reused, pruned, total, path}`. The vectors (unit-length float32) are
-in `semantic.sqlite` beside `xsearch.sqlite` under the data home: a rebuildable
-cache, outside the project state and never in a backup. `index semantic stats`
-reports `enabled`, `provider`, `model`, `baseUrl`, `hasApiKey`, the chunk counts
-per namespace, `dimensions`, `builtAt`, `compatible` and `stale`.
+nothing. `--dry-run` prints `{total, toEmbed, reused, toPrune, estimatedChars,
+provider, model, byNamespace, filtered}`: `byNamespace` maps each namespace to
+`{chunks, chars, toEmbed, estimatedChars, filteredChunks, filteredChars}`
+(what the corpus holds, what would be sent and what the filters removed from
+it) and `filtered` is `{enabled, chunks, chars}` in total; the text output
+lists the same per namespace. A live run prints `{built, provider, model, dimensions,
+embedded, reused, pruned, total, path, ann}`. The vectors (unit-length float32)
+are in `semantic.sqlite` beside `xsearch.sqlite` under the data home: a
+rebuildable cache, outside the project state and never in a backup. `index
+semantic stats` reports `enabled`, `provider`, `model`, `baseUrl`, `hasApiKey`,
+`apiKeySource`, the chunk counts per namespace, `dimensions`, `builtAt`,
+`compatible`, `stale` and `vectorBackend` (which ranking is active; the human
+output has a `backend:` line).
+
+### Large indexes: exact first, then an ANN file
+
+A query is a dot product against every vector. The exact path reads the vectors
+once per index file and keeps them in memory (a long-lived process such as the
+Web UI pays that once; a CLI call pays it each time): with numpy that is a
+single matrix product, without numpy a pure-Python loop. On a 4-core laptop
+(synthetic clustered vectors) exact search takes 7 ms at 100k vectors of 1024
+numbers and 22 ms at 300k, but reading 300k x 1024 vectors takes 3 s and 1.2 GB
+of memory before the first answer.
+
+From `ann_min_chunks` chunks (default 20000) `build` also writes an HNSW graph
+of float16 vectors, `semantic.<build id>.ann` beside `semantic.sqlite`, with
+[usearch](https://github.com/unum-cloud/usearch) (`pip install
+'expnote[semantic-ann]'`). It is memory-mapped, so a fresh process answers in
+milliseconds with half the memory (300k x 1024: 17 ms to open, 0.36 ms per
+query, recall@10 0.98 to 0.997 against exact search). `build` updates it with
+the chunks that changed (a full rewrite when more than a quarter changed),
+writes it before the new `semantic.sqlite` replaces the old one, and ignores it
+when it belongs to another build; a failed graph is only a warning
+(`ANN_BUILD_FAILED`) and the exact path answers. It is a derived cache like
+`semantic.sqlite`: `clear` removes it, a backup never holds it, and a missing or
+unreadable one is rebuilt by the next `build`. A search restricted to a
+namespace that is rare among the nearest vectors is ranked exactly over that
+namespace. `ann = "off"` keeps the exact path; without usearch or numpy
+everything still works, and `stats` says which backend answers.
+
+### Measuring retrieval quality
+
+`index semantic eval --queries queries.jsonl` runs every query in lexical,
+semantic and hybrid mode (`--modes` narrows it; semantic modes need a built
+index) and prints recall@k, MRR and hit@k per mode (`--k`, default 10;
+`--details` adds the rank of each expected item per query). Each line of the
+file is `{"query": "...", "expected": ["RUL-0001", "note:Alpha Note"]}`; an
+expected item matches a hit by its `ref`, `ns:ref` or vault path. The output
+is deterministic (`--json`), nothing is written, and semantic modes embed each
+query once (cached).
 
 `search --mode` chooses the legs:
 

@@ -277,6 +277,33 @@ def _linking_notes(view: ProjectView, note: Note) -> list[tuple[str, str, str]]:
     return [(r["rel"], r["fm_raw"] + r["body"], r["sha256"]) for r in rows]
 
 
+def _workspace_links(view: ProjectView, stem: str) -> list[dict]:
+    """The `[[stem]]` links of linked workspaces' documents that the note's rename
+    would break: documents there are rows of another SQLite file, so they are
+    reported, not edited. Read only; an un-migrated workspace has none to list."""
+    from expnote import doc_links
+    from expnote.research.refs import shared_resolver
+    from expnote.research.textkit import link_stem
+
+    want = fold(stem)
+    found: list[dict] = []
+    resolver = shared_resolver(view)
+    for name, conn in sorted(resolver.connections().items()):
+        if not doc_links.has_table(conn):
+            continue
+        rows = conn.execute(
+            "SELECT l.src_doc_id, s.title, l.line_no, l.raw, l.target_raw "
+            "FROM v_active_doc_links l JOIN docs s ON s.id = l.src_doc_id "
+            "WHERE l.target_kind IS NULL ORDER BY l.src_doc_id, l.line_no, l.position"
+        ).fetchall()
+        found.extend(
+            {"workspace": name, "docId": r[0], "title": r[1], "line": r[2], "raw": r[3]}
+            for r in rows
+            if fold(link_stem(r[4])) == want
+        )
+    return found
+
+
 # ---- the planner ---------------------------------------------------------------------
 
 
@@ -367,6 +394,7 @@ def plan_plan_adopt(
     plan_id: str,
     title: str | None = None,
     expected_sha256: str | None = None,
+    update_links: bool = True,
 ) -> WritePlan:
     note = resolve_draft(view, note_ref)
     _check_adoptable(view, note)
@@ -431,7 +459,8 @@ def plan_plan_adopt(
             view, note, plan_id, title, expected_sha256
         )
 
-    link_edits = link_files = 0
+    link_edits = link_files = links_left = 0
+    workspace_links: list[dict] = []
     if moved and stem != note.stem:
         if len(view.snapshot.md_index.get(fold(note.stem), [])) > 1:
             warnings.append(
@@ -443,9 +472,13 @@ def plan_plan_adopt(
             )
         else:
             renames = {fold(note.stem): stem}
+            workspace_links = _workspace_links(view, note.stem)
             for rel, text, sha in _linking_notes(view, note):
                 count = retarget_links(text, renames)[1]
                 if not count:
+                    continue
+                if not update_links:
+                    links_left += count
                     continue
                 link_edits += count
                 link_files += 1
@@ -466,6 +499,23 @@ def plan_plan_adopt(
                         "never edited, so those links need a manual fix",
                     }
                 )
+    if links_left:
+        warnings.append(
+            {
+                "code": "ADOPT_LINKS_LEFT",
+                "message": f"{links_left} link(s) in other notes still name "
+                f"{note.stem!r} and will point nowhere (--no-update-links)",
+            }
+        )
+    if workspace_links:
+        warnings.append(
+            {
+                "code": "ADOPT_WORKSPACE_LINKS",
+                "message": f"{len(workspace_links)} link(s) in linked workspace "
+                f"documents name {note.stem!r}; documents in a workspace are not "
+                f"edited from here, so change them to [[{stem}]] there",
+            }
+        )
     new_rel = (
         target.relative_to(view.context.resolved.vault_root).as_posix()
         if moved
@@ -482,6 +532,8 @@ def plan_plan_adopt(
         "frontmatterChanges": _frontmatter_changes(note.fm, after_fm),
         "linkEdits": link_edits,
         "linkFiles": link_files,
+        "linksLeft": links_left,
+        "workspaceLinks": workspace_links,
         "missingSections": missing,
     }
     renames_plan = [(note.path, target)] if moved else []

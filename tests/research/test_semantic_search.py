@@ -29,7 +29,7 @@ from test_xsearch_brief_read_links import (
     world,  # noqa: F401
 )
 
-from expnote.research import semantic, xsearch
+from expnote.research import semantic, vecindex, xsearch
 from expnote.research.annotation_store import store_path
 from expnote.research.errors import ResearchError
 from expnote.workspace import config_home, data_home
@@ -61,6 +61,9 @@ class EmbedServer:
     def __init__(self):
         self.calls: list[dict] = []
         self.status = 200
+        self.script: list[int] = []  # statuses answered first, in order
+        self.retry_after: int | None = None
+        self.pad = 0
         self.delay = 0.0
         self.shape = "ok"  # ok | short | nan | wobble | huge
         owner = self
@@ -78,17 +81,23 @@ class EmbedServer:
                         "auth": self.headers.get("Authorization"),
                         "model": body.get("model"),
                         "inputs": body.get("input"),
+                        "dimensions": body.get("dimensions"),
                     }
                 )
                 if owner.delay:
                     time.sleep(owner.delay)
-                if owner.status != 200:
-                    self.send_response(owner.status)
+                status = owner.script.pop(0) if owner.script else owner.status
+                if status != 200:
+                    self.send_response(status)
+                    if status == 429 and owner.retry_after is not None:
+                        self.send_header("Retry-After", str(owner.retry_after))
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 texts = body["input"]
                 vectors = [vector_of(t) for t in texts]
+                if owner.pad:  # a provider that ignores `dimensions`
+                    vectors = [v + [0.5] * owner.pad for v in vectors]
                 if owner.shape == "short":
                     vectors = vectors[:-1]
                 elif owner.shape == "nan":
@@ -124,6 +133,9 @@ def _clean_embedding_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    semantic._QUERY_MEM.clear()  # process-wide caches must not leak between tests
+    vecindex.drop_cache()
+    vecindex._ANN.clear()
 
 
 @pytest.fixture

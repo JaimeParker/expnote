@@ -260,7 +260,8 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `ENV_WRITE_LOCKED` | another expnote process holds the write lock | `6`, retryable |
 | `VAULT_UNAVAILABLE` | the profile note or the vault cannot be read | `6` |
 | `REGISTRY_INVALID` | `projects.toml` cannot be read or parsed | `6` |
-| `CONFIG_INVALID` | `semantic.toml` or an `EXPNOTE_EMBEDDING_*` value is corrupt or unsafe (never rewritten) | `6` |
+| `CONFIG_INVALID` | `semantic.toml` or an `EXPNOTE_EMBEDDING_*` value is corrupt or unsafe, or the key file is group/other readable or not one line (never rewritten) | `6` |
+| `ANN_BUILD_FAILED` | (warning) the optional ANN file of the semantic index could not be written; searches use the exact path | `0` |
 | `SEMANTIC_UNAVAILABLE` | semantic search is disabled, not built, or its provider failed; `search --mode hybrid` and `auto` only warn | `6` |
 | `SQLITE_BUSY`, `SQLITE_LOCKED`, `SQLITE_CANTOPEN`, `SQLITE_READONLY` | SQLite could not open or lock the store | `6` |
 | `PROJECT_NOT_REGISTERED`, `PROJECT_NOT_FOUND` | no such project, or not registered | `3` |

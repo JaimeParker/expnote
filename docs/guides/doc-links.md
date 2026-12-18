@@ -36,14 +36,111 @@ four resolutions:
 
 A link is **forward-safe**: write `[[Next steps]]` before that document exists and
 it resolves by itself when the document is created. The same happens when a target
-is renamed, soft-deleted or restored: the links to it follow in the same
-transaction. A soft-deleted document stops counting as a source of backlinks.
+is soft-deleted or restored: the links to it follow in the same transaction. A
+soft-deleted document stops counting as a source of backlinks. A target that is
+**renamed** does not leave its links behind: see the next section.
 
 A link that carries a workspace prefix (`[[w2:abcd1234]]`) or names a plan, a
-decision or another research record is not stored as a workspace link: it stays
-`missing` here and is resolved by the research layer when it reads or searches
-(`expnote search`, `expnote links`). `[[ws:id]]` for the workspace being shown also
-renders as a link on the page.
+decision or another research record is not **stored** as a workspace link: the row
+stays `missing` in `doc_links` (a research record has no workspace `target_kind`).
+It is answered when it is read, by the resolver that renders the page: the
+Links card, `GET /api/docs/<doc_id>`, the editor's response and `expnote doc links`
+show it as `ok` (with `target_kind` such as `plan` or `decision`, and an `href`
+to its page) whenever the page shows it as a link, and the research cross-search
+(`expnote links`, `expnote backlinks`) files it the same way. This needs no
+rebuild: rows written before this change are answered on the next read.
+`[[ws:id]]` for the workspace being shown also renders as a link on the page.
+A research project is used only when exactly one registered project links the
+workspace; with none (or several) such a link stays `missing`.
+
+## Renaming keeps links working
+
+When you rename something a link can name, expnote rewrites the links that
+resolved to it, the way Obsidian does for a renamed note. Only the target text
+changes: the `#section`, the `|label` (and the `\|` of a table cell), the `!` of an
+embed and every other byte of the body stay as written.
+
+| You do | What changes | What follows |
+| --- | --- | --- |
+| `expnote run rename OLD NEW` | the run's id | `[[OLD]]`, `[[OLD#Part\|label]]`, `![[OLD]]` in live documents become `[[NEW...]]` |
+| `expnote doc update ID --title NEW`, or saving a new title in the Web UI | the document's title | links written by the old title become `[[NEW]]`; links by id are untouched |
+| `expnote plan adopt` (a research project) | the draft's file name | links in notes of the vault follow (this existed before); documents of linked workspaces are reported, see below |
+
+Rules:
+
+- Only a link that **actually resolved to the thing** is rewritten. A link with the
+  same text that was ambiguous (two documents shared the title), that named
+  another kind of thing, or sat in a code span or fence, is left alone. A title
+  that only changes case (`Beta` to `beta`) rewrites nothing, because the old text
+  still resolves.
+- The new text must itself resolve to exactly that thing. A new title that
+  another document already has, or that holds a reserved character (`# ^ [ ] |`),
+  is not used: the links get the document's id instead (`[[two-arms]]`). A link
+  whose new text still could not be unique is left as it is and listed under
+  `unresolved`.
+- A document written by the same command is not rewritten under its author: when
+  `doc update` sends a new body together with the title, the body is exactly what
+  was sent. Soft-deleted documents are left as they are.
+- The rewrite happens in the same transaction as the rename, so the links, the
+  `doc_links` table, the backlinks and the cross-search index (`expnote links`,
+  `expnote backlinks`, rebuilt from the changed file on the next read) agree
+  afterwards. A rewritten document gets a new `updated_at`, one `doc.update`
+  event in `events.jsonl` (with a `link_rewrite` entry naming the cause, the old
+  and new name and the number of links) and, in the Web UI, a new version in its
+  annotation history when it already had annotations.
+
+The result carries `link_updates` (`--json`; the text mode prints a one-line
+summary such as `Updated 3 links in 2 documents.`):
+
+```json
+{"cause": "run.rename", "from": "run-old", "to": "run-new", "enabled": true,
+ "links": 3, "documents": 2,
+ "details": [{"doc_id": "src", "title": "Source", "line": 4,
+              "from": "[[run-old#Part|x]]", "to": "[[run-new#Part|x]]"}],
+ "unresolved": [], "outside": []}
+```
+
+- `run rename --dry-run` lists the rewrites without writing anything.
+- `--no-update-links` (on `run rename` and `doc update`; `"updateLinks": false` in the
+  JSON of `PATCH /api/docs/<id>` and `PUT .../body`) renames without rewriting; the
+  result then has `"enabled": false` and `left`, the number of links that now point
+  nowhere, and the command warns about them.
+- The Web UI shows `Updated N links in M documents.` beside *Edit* after a save
+  that changed the title.
+
+**Notes and documents outside the workspace** are not rewritten from here. A vault
+note is written only by the research project's own write layer, and a document of
+another store by its own command, so those links are reported in `outside` (and as a
+warning): each entry names the note or document and the link, read from the
+project's cross-search index as it was last built (run `expnote links` first for an
+up-to-date list; a project that does not link the workspace has none). Change them
+yourself, or rename in the other order. For `plan adopt` the report is
+`workspaceLinks` in the result and the warning `ADOPT_WORKSPACE_LINKS`;
+`plan adopt --no-update-links` leaves the links of other notes too and counts them
+as `linksLeft`.
+
+Other changes do not touch what a link resolves to, so they rewrite nothing: ids of
+documents, benchmarks and collections cannot be changed, and the title of a
+benchmark, collection or topic is not a link name.
+
+## Embeds and bare ids
+
+- `![[target]]` on a line of its own embeds the target's text in a marked block
+  with a link back to its source: another document of the workspace, or, with a
+  research project, a research document or note. `![[target#Section]]` embeds
+  only that section. An embed is one level deep (an embed inside an embedded body
+  is a plain link), is cut at a size limit with a *Continue reading* link, and
+  falls back to the ordinary link when the target is missing, ambiguous, not text
+  (a run, benchmark or collection) or has no such section. In the middle of a
+  sentence `![[target]]` is the ordinary link.
+- A run link renders like every other target (`wl typed run`, with `data-ref`
+  and `data-status`), and keeps `data-run-link`.
+- A **bare record id** such as `DSN-0033`, `RSK-0002`, `PLAN-001` or `DOC-0007` is a
+  link when it names exactly one live record, with or without `[[ ]]`. Code,
+  existing links, URLs and math are left alone, and an unknown or ambiguous id
+  stays text. `expnote links` and `expnote backlinks` list such a mention
+  (kind `bare`) for notes, research documents and workspace documents, so what the
+  page links and what the backlinks show agree.
 
 ## Where you see it
 

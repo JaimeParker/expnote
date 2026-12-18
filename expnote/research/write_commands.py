@@ -919,6 +919,14 @@ def plan_adopt(
         typer.Option("--title", help="Default: the note's title, first H1 or name."),
     ] = None,
     expected_sha256: ExpectedOption = None,
+    no_update_links: Annotated[
+        bool,
+        typer.Option(
+            "--no-update-links",
+            help="Do not rewrite the [[links]] in other notes that name the "
+            "draft's old file name; they are only counted.",
+        ),
+    ] = False,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
@@ -933,6 +941,7 @@ def plan_adopt(
             plan_id=plan_id,
             title=title,
             expected_sha256=expected_sha256,
+            update_links=not no_update_links,
         ),
         project=project,
         apply=apply,

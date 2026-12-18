@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -43,6 +43,22 @@ class ExpnotePaths:
 
 def now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def next_updated_at(old: object) -> str:
+    """A `docs.updated_at` strictly after `old`.
+
+    `now_iso()` has a one second resolution, so two edits inside one second
+    would otherwise share a token and the second writer's stale
+    `expected_updated_at` would pass. The stamp moves forward by a second when
+    the clock has not."""
+    at = now_iso()
+    if old and at <= str(old):
+        try:
+            return (datetime.fromisoformat(str(old)) + timedelta(seconds=1)).isoformat()
+        except ValueError:
+            return at
+    return at
 
 
 def paths_for(root: Path, state_dir: Path | None = None) -> ExpnotePaths:

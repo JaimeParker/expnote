@@ -458,8 +458,9 @@ def test_run_rename_moves_links_with_the_id(tmp_path):
     _doc_add(state, "a", "Source", "[[run-old]] and [[run-new]]")
     assert _cli(state, "run", "rename", "run-old", "run-new").exit_code == 0
     conn = connect(tmp_path, state)
+    # the link that named the old id followed the rename (tests/test_link_rewrite.py)
     assert _resolution(conn) == [
-        ("run-old", None, None, "missing"),
+        ("run-new", "run", "run-new", "ok"),
         ("run-new", "run", "run-new", "ok"),
     ]
     conn.close()
@@ -489,8 +490,9 @@ def test_cli_doc_writes_keep_links_in_step(tmp_path):
     renamed = _cli(state, "doc", "update", "b", "--title", "New Name")
     assert renamed.exit_code == 0
     data = json.loads(_cli(state, "doc", "links", "a", "--json").output)
+    # the title link followed the new title; the id link never needed to
     assert [(x["raw"], x["resolution"]) for x in data["links"]] == [
-        ("Later Doc", "missing"), ("b#Sec|see", "ok"),
+        ("New Name", "title"), ("b#Sec|see", "ok"),
     ]  # fmt: skip
     assert _cli(state, "doc", "delete", "b").exit_code == 0
     data = json.loads(_cli(state, "doc", "links", "a", "--json").output)
@@ -500,9 +502,10 @@ def test_cli_doc_writes_keep_links_in_step(tmp_path):
     assert text.exit_code == 0 and "Links:" in text.output
     assert "Referenced by:" in text.output
     assert _cli(state, "doc", "links", "nope").exit_code != 0
-    # the audit trail still has one entry per mutating command
-    kinds = [e["type"] for e in _events(state, "doc.update")]
-    assert kinds == ["doc.update", "doc.update"]
+    # the audit trail: one entry per mutating command, and one for the document
+    # whose links the retitle rewrote
+    kinds = [e["payload"]["id"] for e in _events(state, "doc.update")]
+    assert kinds == ["a", "b", "a"]
 
 
 # ---- 4. the standalone web UI (no research project) ---------------------------------

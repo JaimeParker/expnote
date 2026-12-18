@@ -6,8 +6,16 @@ import hashlib
 import re
 
 import pytest
-from minivault import PLAN_PATH, snapshot_tree, write
-from writekit import audit_records, edit_profile, registered_vault, run, set_mtime
+from minivault import PLAN_PATH, build_vault, make_workspace, snapshot_tree, write
+from readkit import register
+from writekit import (
+    age_tree,
+    audit_records,
+    edit_profile,
+    registered_vault,
+    run,
+    set_mtime,
+)
 
 from expnote.research.edits import decode_note
 from expnote.research.model import parse_note
@@ -28,6 +36,14 @@ def put(proj, rel, text):
     write(proj / rel, text)
     set_mtime(proj / rel, 3600)
     return proj / rel
+
+
+def connect_ws(name):
+    from expnote.db import connect_readonly
+    from expnote.workspace import default_workspace_dir
+
+    directory = default_workspace_dir(name)
+    return connect_readonly(directory, state_dir=directory)
 
 
 def adopt(note, plan_id="PLAN-901", *extra, apply=True):
@@ -209,6 +225,47 @@ def test_the_note_moves_and_every_link_form_follows_across_the_vault(world):
     assert ("rename", f"10 Projects/Demo/{ADOPTED}") in commands
     assert {p["op"] for p in adopt_events()} == {"adopt", "retarget-links", "rename"}
     assert failures() == fails
+
+
+def test_no_update_links_leaves_every_link_and_counts_them(world):
+    root, proj = world
+    put(proj, "plans/drafts/预热想法.md", DRAFT_TEXT)
+    linker = put(proj, "别的笔记.md", "见 [[预热想法#范围|别名]] 和 ![[预热想法]]。\n")
+    text = linker.read_text(encoding="utf-8")
+    body = adopt("plans/drafts/预热想法.md", "PLAN-901", "--no-update-links")
+    assert body["_exit"] == 0, body
+    assert body["data"]["linkEdits"] == 0 and body["data"]["linksLeft"] == 2
+    assert (proj / ADOPTED).exists()
+    assert linker.read_text(encoding="utf-8") == text
+    assert "ADOPT_LINKS_LEFT" in {w["code"] for w in body["warnings"]}
+    assert "retarget-links" not in {p["op"] for p in adopt_events()}
+
+
+def test_linked_workspace_documents_that_name_the_draft_are_reported(tmp_path):
+    root, proj = build_vault(tmp_path)
+    make_workspace(
+        "w1",
+        docs=[
+            {"id": "doc1", "title": "Notes", "body": "x\n\nSee [[预热想法#范围|a]].\n"},
+            {"id": "doc2", "title": "Other", "body": "See [[别的草稿]].\n"},
+        ],
+    )
+    register(root, proj, "--workspace", "w1", "--quiet-window-seconds", "0")
+    age_tree(root)
+    put(proj, "plans/drafts/预热想法.md", DRAFT_TEXT)
+    body = adopt("plans/drafts/预热想法.md")
+    assert body["_exit"] == 0, body
+    assert body["data"]["workspaceLinks"] == [
+        {"workspace": "w1", "docId": "doc1", "title": "Notes", "line": 3,
+         "raw": "预热想法#范围|a"}
+    ]  # fmt: skip
+    assert "ADOPT_WORKSPACE_LINKS" in {w["code"] for w in body["warnings"]}
+    # nothing in the workspace is written from here
+    conn = connect_ws("w1")
+    assert conn.execute("SELECT body FROM docs WHERE id = 'doc1'").fetchone()[0] == (
+        "x\n\nSee [[预热想法#范围|a]].\n"
+    )
+    conn.close()
 
 
 def test_a_note_already_at_its_place_is_not_moved(world):

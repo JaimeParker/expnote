@@ -32,6 +32,13 @@ research = [
 semantic-local = [
   "fastembed>=0.3",
 ]
+# Optional ANN file for `expnote index semantic` once an index passes
+# `ann_min_chunks` chunks (default 20000): fast cold start and half the memory of
+# the exact matrix. Without it the exact numpy (else pure Python) path answers.
+semantic-ann = [
+  "numpy>=2",
+  "usearch>=2.9",
+]
 dev = [
   "pytest>=8",
   "pyyaml>=6",

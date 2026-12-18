@@ -43,6 +43,30 @@
     "mixed": "链接 Links",
     "zh": "链接"
   },
+  "runs.doc.linksUnresolved": {
+    "en": {
+      "one": "{count} link could not be rewritten and may no longer resolve.",
+      "other": "{count} links could not be rewritten and may no longer resolve."
+    },
+    "mixed": "{count} 条链接 (links) 无法改写，可能已失效。",
+    "zh": "{count} 条链接无法改写，可能已失效。"
+  },
+  "runs.doc.linksUpdated": {
+    "en": {
+      "one": "Updated {count} link in {documents}.",
+      "other": "Updated {count} links in {documents}."
+    },
+    "mixed": "已更新 {documents} 中的 {count} 条链接 (links)。",
+    "zh": "已更新 {documents} 中的 {count} 条链接。"
+  },
+  "runs.doc.nDocuments": {
+    "en": {
+      "one": "{count} document",
+      "other": "{count} documents"
+    },
+    "mixed": "{count} 个文档",
+    "zh": "{count} 篇文档"
+  },
   "runs.nav.overview": {
     "en": "Overview",
     "mixed": "Overview"

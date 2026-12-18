@@ -14,7 +14,7 @@ import typer
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from expnote import doc_links
+from expnote import doc_links, link_rewrite
 from expnote.db import (
     append_event,
     now_iso,
@@ -33,6 +33,7 @@ from expnote.doc_charts import (
 from expnote.links import render_html_run_links
 from expnote.research import app_shell, doc_capabilities, runs_docs
 from expnote.research.errors import ResearchError
+from expnote.research.refs import linked_project_id, project_refs
 from expnote.research.render import render_runs_markdown
 from expnote.run_media.web import GZipExceptMedia
 from expnote.run_templates.web import (
@@ -205,7 +206,8 @@ def create_app(
 
     @contextlib.contextmanager
     def typed_refs_for(ws: str | None):
-        """A request-scoped `typed_refs` callback, or None for plain rendering.
+        """A request-scoped `ProjectRefs` (the renderer's `typed_refs`, and the
+        text of an `![[...]]`), or None for plain rendering.
 
         It exists only when research is mounted and the workspace being shown is
         linked by exactly one registered research project: with none (or
@@ -218,34 +220,10 @@ def create_app(
                 name = app_shell.resolve_key(ws, workspace_name)
             except KeyError:
                 name = None
-        project_id = _sole_linked_project(name) if research_mounted else None
-        if project_id is None:
-            yield None
-            return
-        opened: list = []
-
-        def typed(target: str) -> dict | None:
-            from expnote.research.refs import RefResolver, refuse_pending_recovery
-            from expnote.research.view import open_view
-
-            try:
-                if not opened:
-                    refuse_pending_recovery(project_id)  # never run a recovery
-                    view = open_view(project_id, refresh=False)
-                    opened.append(
-                        (view, RefResolver(view, current_workspace=workspace_name))
-                    )
-                found = opened[0][1].resolve(target)
-            except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
-                return None
-            return found.to_dict() if found.found else None
-
-        try:
-            yield typed
-        finally:
-            for view, resolver in opened:
-                resolver.close()
-                view.close()
+        if not research_mounted:
+            name = None
+        with project_refs(name, current_workspace=workspace_name) as linked:
+            yield linked
 
     def detail_in(
         kind: str, item_id: str, ws: str | None, loader: Any
@@ -758,8 +736,14 @@ def create_app(
                 _active_run_ids(conn),
                 doc_id=doc_id,
                 typed_refs=_workspace_refs(conn, typed, ws_key, workspace_name),
+                embed=_workspace_embed(conn, typed, ws_key),
                 annotate=True,
             )
+
+    @contextlib.contextmanager
+    def _doc_link_resolver(conn, ws_key=None):
+        with typed_refs_for(ws_key) as typed:
+            yield _workspace_refs(conn, typed, ws_key, workspace_name)
 
     runs_docs.register_routes(
         app,
@@ -767,6 +751,7 @@ def create_app(
         workspace_for=workspace_for,
         project_layer_for=project_layer_for,
         render_html=_render_runs_doc_html,
+        link_resolver=_doc_link_resolver,
     )
 
     @app.get("/api/docs/{doc_id}")
@@ -825,7 +810,15 @@ def create_app(
     ) -> Any:
         try:
             w_root, w_dir = guard_doc_write(request, ws, doc_id)
-            updates = _editable_updates(payload, allowed_fields={"title", "body"})
+            update_links = payload.get("updateLinks", True)
+            if not isinstance(update_links, bool):
+                raise HTTPException(
+                    status_code=400, detail="updateLinks must be true or false"
+                )
+            updates = _editable_updates(
+                {k: v for k, v in payload.items() if k != "updateLinks"},
+                allowed_fields={"title", "body"},
+            )
             expected_updated_at = _expected_updated_at(payload)
             try:
                 done = runs_docs.edit_doc(
@@ -836,6 +829,8 @@ def create_app(
                     body=updates.get("body"),
                     expected_updated_at=expected_updated_at,
                     record="if_tracked",
+                    update_links=update_links,
+                    workspace_name=workspace_name,
                 )
             except ResearchError as error:
                 if error.code == "NOT_FOUND":
@@ -852,6 +847,13 @@ def create_app(
             )
         except OSError as error:
             warnings.append({"code": "AUDIT_WRITE_FAILED", "message": str(error)})
+        links = done.get("links")
+        if links is not None:
+            warnings.extend(
+                link_rewrite.append_events(
+                    w_root, w_dir, links["written"], links["plan"]
+                )
+            )
         with (
             typed_refs_for(None) as typed,
             readonly_transaction(w_root, state_dir=w_dir) as conn,
@@ -865,6 +867,13 @@ def create_app(
                 project_layer=project_layer_for(None),
                 workspace_name=workspace_name,
             )
+        if links is not None:
+            data["link_updates"] = links["updates"]
+            note = link_rewrite.outside_warning(
+                links["updates"]["outside"], links["updates"]["from"]
+            )
+            if note:
+                warnings.append({"code": "LINKS_OUTSIDE", "message": note})
         if warnings:
             data["warnings"] = warnings
         return data
@@ -1026,16 +1035,7 @@ def _tag_assets(data: dict[str, Any], kind: str, key: str) -> dict[str, Any]:
 
 def _sole_linked_project(workspace_name: str | None) -> str | None:
     """Id of the one registered research project that links this workspace."""
-    if not workspace_name:
-        return None
-    from expnote.research.registry import load_registry
-
-    try:
-        entries = load_registry().projects.values()
-    except ResearchError:
-        return None
-    ids = [e.id for e in entries if workspace_name in e.workspaces]
-    return ids[0] if len(ids) == 1 else None
+    return linked_project_id(workspace_name)
 
 
 def render_markdown(
@@ -1057,13 +1057,20 @@ def render_doc_markdown(
     *,
     doc_id: str | None = None,
     typed_refs=None,
+    embed=None,
     annotate: bool = False,
 ) -> str:
-    """Doc body: as `render_markdown`; `{{chart:id}}` lines become chart sections.
+    """Doc body: as `render_markdown`; `{{chart:id}}` lines become chart sections
+    and a line holding only `![[target]]` shows `embed(target)` in a block.
 
     `annotate` carries the block metadata an annotation anchors to."""
     return render_runs_markdown(
-        text, active_run_ids, doc_id=doc_id, typed_refs=typed_refs, annotate=annotate
+        text,
+        active_run_ids,
+        doc_id=doc_id,
+        typed_refs=typed_refs,
+        embed=embed,
+        annotate=annotate,
     )
 
 
@@ -1173,20 +1180,23 @@ def _doc_detail(
                 raise HTTPException(status_code=404, detail=error.message) from None
             raise
         data["capabilities"] = data["annotation"]["capabilities"]
+    refs = _workspace_refs(conn, typed_refs, ws_key, workspace_name)
     data["body_html"] = render_doc_markdown(
         shown,
         active_run_ids,
         doc_id=doc_id,
-        typed_refs=_workspace_refs(conn, typed_refs, ws_key, workspace_name),
+        typed_refs=refs,
+        embed=_workspace_embed(conn, typed_refs, ws_key),
         annotate=workspace_dir is not None,
     )
     data["runs"] = _doc_runs(conn, doc_id, active_run_ids=active_run_ids)
-    # Where this doc links to, and who links here (schema 8 `doc_links`).
+    # Where this doc links to, and who links here (schema 8 `doc_links`), the
+    # unplaced ones answered by the resolver that rendered the page above.
     # A historical `?version=N` parses its recorded text rather than current links.
     data["links"] = (
-        doc_links.links_for_body(conn, shown)
+        doc_links.links_for_body(conn, shown, refs)
         if version is not None
-        else doc_links.doc_outgoing_links(conn, doc_id)
+        else doc_links.doc_outgoing_links(conn, doc_id, refs)
     )
     data["backlinks"] = doc_links.doc_backlinks(conn, doc_id)
     return data
@@ -1207,6 +1217,33 @@ def _workspace_refs(
         ),
         typed_refs,
     )
+
+
+def _workspace_embed(conn: sqlite3.Connection, typed_refs, ws_key: str | None):
+    """`embed(target) -> EmbedSource | None` for `![[target]]` in a doc body: a
+    doc of this workspace first (by id or unique title), then the linked project's
+    documents and notes. Runs, benchmarks and collections are not text."""
+    from expnote.research.render import EmbedSource
+
+    def embed(target: str):
+        found = doc_links.resolve_target(conn, target)
+        if found.kind == "doc":
+            row = conn.execute(
+                "SELECT title, body FROM docs WHERE id = ? AND deleted_at IS NULL",
+                (found.id,),
+            ).fetchone()
+            if row is not None:
+                return EmbedSource(
+                    row[0] or found.id,
+                    doc_links.hash_for("doc", found.id, ws_key),
+                    row[1] or "",
+                    doc_id=found.id,
+                )
+        if found.resolution == "missing" and hasattr(typed_refs, "embed"):
+            return typed_refs.embed(target)
+        return None
+
+    return embed
 
 
 def _editable_updates(

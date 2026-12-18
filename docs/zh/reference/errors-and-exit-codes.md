@@ -256,7 +256,8 @@
 | `ENV_WRITE_LOCKED` | 另一个 expnote 进程持有写锁 | `6`，可重试 |
 | `VAULT_UNAVAILABLE` | profile 笔记或 vault 读不了 | `6` |
 | `REGISTRY_INVALID` | `projects.toml` 读不了或解析失败 | `6` |
-| `CONFIG_INVALID` | `semantic.toml` 或某个 `EXPNOTE_EMBEDDING_*` 值损坏或不安全（绝不会被改写） | `6` |
+| `CONFIG_INVALID` | `semantic.toml` 或某个 `EXPNOTE_EMBEDDING_*` 值损坏或不安全，或密钥文件组/其他用户可读、不是单行（绝不会被改写） | `6` |
+| `ANN_BUILD_FAILED` | （警告）语义索引的可选 ANN 文件没能写出；搜索改用精确路径 | `0` |
 | `SEMANTIC_UNAVAILABLE` | 语义搜索未开启、未构建，或其提供方失败；`search --mode hybrid` 与 `auto` 只发警告 | `6` |
 | `SQLITE_BUSY`、`SQLITE_LOCKED`、`SQLITE_CANTOPEN`、`SQLITE_READONLY` | SQLite 无法打开或锁定库 | `6` |
 | `PROJECT_NOT_REGISTERED`、`PROJECT_NOT_FOUND` | 没有这个项目，或它未登记 | `3` |

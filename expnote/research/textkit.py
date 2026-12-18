@@ -89,6 +89,49 @@ def parse_link(raw: str) -> ParsedLink:
     return ParsedLink(nfc(target), section.strip(), label.strip(), embed)
 
 
+_RAW_HEAD_RE = re.compile(r"^(\s*)([^#|\\]*?)(\s*)((?:#|\\?\|).*)?$", re.S)
+
+
+def retarget_raw(raw: str, new_target: str) -> str | None:
+    """`raw` (the text between the brackets) with only its target replaced.
+
+    The `#section`, the `|label`, the escaped pipe of a table cell and the
+    spaces around the target stay as written. None for a shape this does not
+    understand (a backslash inside the target)."""
+    match = _RAW_HEAD_RE.match(raw)
+    if match is None:
+        return None
+    lead, _, trail, rest = match.groups()
+    return f"{lead}{new_target}{trail}{rest or ''}"
+
+
+def rewrite_wikilinks(text: str, mapper) -> tuple[str, int]:
+    """Replace wikilinks outside code: `mapper(is_embed, raw, line)` is the new
+    text between the brackets, or None to leave the link as it is.
+
+    The links are the ones `iter_links` and the link index see (code spans and
+    fences are text); every other byte of `text` is kept, so the `!` of an
+    embed and everything around a link are untouched. Returns (text, changed)."""
+
+    def blank(match: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", match.group())
+
+    masked = INLINE_CODE_RE.sub(blank, FENCE_RE.sub(blank, text))
+    parts: list[str] = []
+    last = changed = 0
+    for match in WIKILINK_RE.finditer(masked):
+        line = masked.count("\n", 0, match.start()) + 1
+        replacement = mapper(match.group(1) == "!", match.group(2), line)
+        if replacement is None or replacement == match.group(2):
+            continue
+        parts.append(text[last : match.start(2)])
+        parts.append(replacement)
+        last = match.end(2)
+        changed += 1
+    parts.append(text[last:])
+    return "".join(parts), changed
+
+
 def link_target(raw: str) -> str:
     """Wikilink inner text -> target without alias, #heading/^block or .md.
 

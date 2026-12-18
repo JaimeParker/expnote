@@ -19,16 +19,16 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import sqlite3
-from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 
-from expnote import doc_links
+from expnote import doc_links, link_rewrite
 from expnote.db import (
     DatabaseSchemaError,
     connect,
     connect_readonly_strict,
+    next_updated_at,
     now_iso,
     paths_for,
 )
@@ -87,22 +87,6 @@ def readonly_workspace(doc_id=""):
         exit_code=7,
         remediation="open that workspace on its own to annotate or edit",
     )
-
-
-def next_updated_at(old):
-    """A `docs.updated_at` strictly after `old`.
-
-    `now_iso()` has a one second resolution, so two edits inside one second
-    would otherwise share a token and the second writer's stale
-    `expected_updated_at` would pass. The stamp moves forward by a second when
-    the clock has not."""
-    at = now_iso()
-    if old and at <= str(old):
-        try:
-            return (datetime.fromisoformat(str(old)) + timedelta(seconds=1)).isoformat()
-        except ValueError:
-            return at
-    return at
 
 
 def annotate_disabled():
@@ -564,19 +548,39 @@ def _stale(message="Record changed since it was loaded. Refresh before saving.")
     return conflict(message)
 
 
-def _apply_edit(conn, doc_id, *, title, body, expected_at, expected_sha):
+def _apply_edit(
+    conn,
+    doc_id,
+    *,
+    title,
+    body,
+    expected_at,
+    expected_sha,
+    update_links=True,
+    workspace_name=None,
+):
     """The compare-and-swap UPDATE of one Runs document, inside the caller's
     write transaction (`BEGIN IMMEDIATE` is already held, so the row read here
-    is the row written). Returns `(before, after)` rows."""
+    is the row written). Returns `(before, after, links)`: the two rows and the
+    link rewrite that a new title brought (`links["plan"]`, `["written"]`,
+    `["updates"]`), or None when the title did not change."""
     current = live_doc(conn, doc_id)
     if expected_at and current["updated_at"] != expected_at:
         raise _stale()
     if expected_sha and text_sha(current["body"]) != expected_sha:
         raise _stale()
     sets, values = [], []
+    hits = None
     if title is not None:
         sets.append("title=?")
         values.append(title)
+        # A new body is the author's own text: only other documents follow.
+        hits = link_rewrite.scan(
+            conn, "doc", doc_id, skip=doc_id if body is not None else None
+        )
+        outside = link_rewrite.outside_references(
+            workspace_name, "wsdoc", doc_id, old_title=str(current["title"])
+        )
     if body is not None:
         sets.append("body=?")
         values.append(body)
@@ -592,7 +596,19 @@ def _apply_edit(conn, doc_id, *, title, body, expected_at, expected_sha):
     # The doc's links follow its new body, and links to its old/new title follow
     # its title, in this same transaction (schema 8 `doc_links`).
     doc_links.doc_changed(conn, doc_id, old_title=current["title"])
-    return current, after
+    links = None
+    if hits is not None:
+        rewrite = link_rewrite.plan(
+            conn, hits, cause="doc.retitle", old=str(current["title"]),
+            new=title, new_ident=doc_id, names=[title, doc_id],
+        )  # fmt: skip
+        written = (
+            link_rewrite.apply(conn, rewrite, next_updated_at) if update_links else []
+        )
+        updates = link_rewrite.summary(rewrite, enabled=update_links)
+        updates["outside"] = outside
+        links = {"plan": rewrite, "written": written, "updates": updates}
+    return current, after, links
 
 
 def edit_doc(
@@ -605,6 +621,8 @@ def edit_doc(
     expected_updated_at=None,
     expected_sha256=None,
     record="always",
+    update_links=True,
+    workspace_name=None,
 ):
     """Edit a Runs document and keep its annotation sidecar in step.
 
@@ -618,51 +636,69 @@ def edit_doc(
     interrupted commit is settled on the next open. A sidecar that cannot be
     written refuses the edit (`ANNOTATION_STORE_FAILED`).
 
-    Returns `{before, after, recorded}`."""
+    A new `title` rewrites the `[[...]]` links of the other documents that named
+    the old one, in the same transaction (`update_links=False` only counts
+    them); a rewritten document the sidecar tracks gets its new text as a
+    version, like any edit. With the workspace's registered name, the links of
+    the linked research project's notes are listed (`updates["outside"]`), not
+    rewritten.
+
+    Returns `{before, after, recorded, links}`; `links` is None unless a title
+    was sent, else `{plan, written, updates}` (see `expnote.link_rewrite`)."""
     paths = paths_for(root, w_dir)
     state = paths.state_dir
     changed_body = body is not None
-    use_sidecar = changed_body and (
-        record == "always" or sidecar_path(state).is_file()
+    has_sidecar = sidecar_path(state).is_file()
+    use_sidecar = (changed_body and (record == "always" or has_sidecar)) or (
+        title is not None and update_links and has_sidecar
     )
     conn = connect(root, w_dir)
     try:
         if not use_sidecar:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                before, after = _apply_edit(
+                before, after, links = _apply_edit(
                     conn,
                     doc_id,
                     title=title,
                     body=body,
                     expected_at=expected_updated_at,
                     expected_sha=expected_sha256,
+                    update_links=update_links,
+                    workspace_name=workspace_name,
                 )
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
-            return {"before": before, "after": after, "recorded": None}
+            return {"before": before, "after": after, "recorded": None, "links": links}
         try:
             with open_writable(state) as store:
                 primary = _PrimaryStore(conn, paths.db_path)
                 outcome = {}
                 with atomic_two_store(store, primary):
-                    before, after = _apply_edit(
+                    before, after, links = _apply_edit(
                         conn,
                         doc_id,
                         title=title,
                         body=body,
                         expected_at=expected_updated_at,
                         expected_sha=expected_sha256,
+                        update_links=update_links,
+                        workspace_name=workspace_name,
                     )
                     outcome["recorded"] = (
                         record_edit_in(store, before, after)
-                        if record == "always" or registered(store, doc_id)
+                        if changed_body
+                        and (record == "always" or registered(store, doc_id))
                         else None
                     )
+                    for was, now in (links or {}).get("written", ()):
+                        if registered(store, now["id"]):
+                            record_edit_in(store, was, now)
                     outcome["before"], outcome["after"] = before, after
+                    outcome["links"] = links
         except (sqlite3.Error, OSError) as error:
             raise ResearchError(
                 "ANNOTATION_STORE_FAILED",
@@ -750,14 +786,18 @@ def agent_reply(store, ident, *, body, by, status=None):
 # ---- the routes ------------------------------------------------------------------
 
 
-def register_routes(app, *, authorize, workspace_for, project_layer_for, render_html):
+def register_routes(
+    app, *, authorize, workspace_for, project_layer_for, render_html, link_resolver=None
+):
     """Mount the Runs-document annotation routes on `app`.
 
     `authorize(request)` is the write-token check; `workspace_for(ws)` is the
     one allowlist that turns a workspace key into `(root, state dir, key)` (a
     key outside it is a 404, and a key never carries a path);
     `project_layer_for(key)` is the linked project's switch overrides;
-    `render_html(conn, doc_id, text)` renders a body for the page.
+    `render_html(conn, doc_id, text)` renders a body for the page;
+    `link_resolver(conn, key)` is a context manager giving the resolver that page
+    uses, so the links beside it are answered the same way.
     """
     from expnote.db import append_event, row_to_dict
     from expnote.research.web_routes import _failure, _json_body, _ok
@@ -947,6 +987,9 @@ def register_routes(app, *, authorize, workspace_for, project_layer_for, render_
             title = body.get("title")
             if title is not None and not isinstance(title, str):
                 raise _bad("title must be text")
+            update_links = body.get("updateLinks", True)
+            if not isinstance(update_links, bool):
+                raise _bad("updateLinks must be true or false")
             expected_sha = body.get("expectedSha256")
             expected_at = body.get("expected_updated_at")
             if not expected_sha and not expected_at:
@@ -969,6 +1012,7 @@ def register_routes(app, *, authorize, workspace_for, project_layer_for, render_
                 expected_updated_at=expected_at,
                 expected_sha256=expected_sha,
                 record="always",
+                update_links=update_links,
             )
             before, after, recorded = done["before"], done["after"], done["recorded"]
             warnings = []
@@ -978,13 +1022,26 @@ def register_routes(app, *, authorize, workspace_for, project_layer_for, render_
                 warnings.append(
                     {"code": "AUDIT_WRITE_FAILED", "message": str(error)}
                 )
+            links = done.get("links")
+            if links is not None:
+                warnings.extend(
+                    link_rewrite.append_events(
+                        root, w_dir, links["written"], links["plan"],
+                        event_type="doc.edit",
+                    )
+                )  # fmt: skip
             conn = open_runs_readonly(root, w_dir)
             try:
                 try:
                     html = render_html(conn, doc_id, text, key)
                 except TypeError:
                     html = render_html(conn, doc_id, text)
-                outgoing = doc_links.doc_outgoing_links(conn, doc_id)
+                with (
+                    link_resolver(conn, key)
+                    if link_resolver is not None
+                    else contextlib.nullcontext()
+                ) as resolver:
+                    outgoing = doc_links.doc_outgoing_links(conn, doc_id, resolver)
                 incoming = doc_links.doc_backlinks(conn, doc_id)
             finally:
                 conn.close()
@@ -1009,6 +1066,11 @@ def register_routes(app, *, authorize, workspace_for, project_layer_for, render_
                     "capabilities": payload["capabilities"],
                     "annotation": payload,
                     "beforeSha256": text_sha(before["body"]),
+                    **(
+                        {"linkUpdates": links["updates"]}
+                        if links is not None
+                        else {}
+                    ),
                 },
                 warnings=warnings,
             )

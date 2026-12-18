@@ -722,6 +722,7 @@ function adoptSummary(data) {
     "div",
     { class: "adopt-summary" },
     data.linkEdits ? h("p", { class: "small" }, tt(`core.actions.adoptLinks${data.linkEdits === 1 ? "1" : "n"}${data.linkFiles === 1 ? "1" : "n"}`, { links: data.linkEdits, files: data.linkFiles })) : null,
+    (data.workspaceLinks || []).length ? h("p", { class: "small" }, tt("core.actions.adoptWorkspaceLinks", { links: data.workspaceLinks.length })) : null,
     h("p", { class: "small" }, tt("core.actions.adoptTextUnchanged")),
     missing.length ? h("div", { class: "block" }, h("h3", null, tt("core.actions.adoptMissingSections")), h("ul", { class: "gate-list" }, missing.map((name) => h("li", null, name)))) : h("p", { class: "ok-line" }, icon("check"), ` ${tt("core.actions.adoptHasAll")}`),
   );

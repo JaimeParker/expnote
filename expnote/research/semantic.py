@@ -18,14 +18,22 @@ rows of `xsearch.sqlite` (records, documents, annotations, runs, workspace
 docs, benchmarks, collections, legacy decisions, todos). A build embeds only
 the chunks whose text hash is new, reuses the rest and prunes what vanished;
 a provider, model or dimension change rebuilds everything. A build is
-all-or-nothing: the new file replaces the old one atomically.
+all-or-nothing: the new file replaces the old one atomically. Unless
+`chunk_filter = false`, chunk text first goes through `semantic_filter`: numeric
+table rows and dumps are cut and each run becomes one compact chunk, so the
+(paid) request holds prose meaning only (lexical search covers the rest).
 
 At query time the vectors are ranked by cosine similarity (they are stored
-L2-normalised as little-endian float32, so it is a dot product), each hit is
-resolved against the live sources and the search filters, and the ranked list
-joins the lexical legs of `xsearch.unified_search` by reciprocal rank fusion.
-API keys are read from the environment and never stored, printed or put in an
-error message.
+L2-normalised as little-endian float32, so it is a dot product) by
+`vecindex`: exact over a matrix read once per index file, or an optional ANN
+file above `ann_min_chunks`. Each hit is resolved against the live sources and
+the search filters, and the ranked list joins the lexical legs of
+`xsearch.unified_search` by reciprocal rank fusion. A query is embedded with the
+model's query instruction (`Instruct: <task>\nQuery: <q>`, none on documents)
+and its vector is cached by hash. Long sections are cut into overlapping
+windows that keep the note title. API keys come from the environment, else
+from a key file that nobody but the owner may read; they are never stored,
+printed or put in an error message.
 """
 
 from __future__ import annotations
@@ -35,21 +43,24 @@ import contextlib
 import dataclasses
 import hashlib
 import importlib
+import itertools
 import json
 import math
-import operator
 import os
 import re
 import sqlite3
+import stat
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from expnote.research import ref_text, xsearch
+from expnote.research import ref_text, semantic_filter, vecindex, xsearch
 from expnote.research.errors import ResearchError
 from expnote.research.refs import refuse_pending_recovery
 from expnote.research.textkit import sha256_text
@@ -63,7 +74,7 @@ MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 VAULT_NS = ("plan", "result", "evidence", "note")
 INSTALL_HINT = "pip install 'expnote[semantic-local]'"
 
-API_PROVIDERS = ("openai_compat", "qwen", "openai", "ollama")
+API_PROVIDERS = ("openai_compat", "qwen", "openai", "siliconflow", "ollama")
 LOCAL_PROVIDERS = ("local", "fastembed", "sentence-transformers")
 PROVIDERS = (*API_PROVIDERS, *LOCAL_PROVIDERS)
 LOCAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -81,6 +92,18 @@ _DEFAULTS = {
         "key_env": "OPENAI_API_KEY",
         "batch": 25,
     },
+    # https://docs.siliconflow.cn: `POST /v1/embeddings`, at most 32 inputs per
+    # request, `dimensions` for the Qwen3 family (Matryoshka, native 4096).
+    "siliconflow": {
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "key_env": "SILICONFLOW_API_KEY",
+        "batch": 16,
+        "timeout": 60,
+        "max_chars": 4000,
+        "chunk_chars": 1200,
+        "chunk_overlap": 150,
+    },
     "ollama": {
         "model": "nomic-embed-text",
         "base_url": "http://127.0.0.1:11434/v1",
@@ -94,9 +117,24 @@ for _name in LOCAL_PROVIDERS:
     }  # fmt: skip
 _PROVIDER_ALIASES = {"sentence_transformers": "sentence-transformers"}
 _FILE_KEYS = (
-    "enabled", "provider", "model", "base_url", "api_key_env", "batch_size",
-    "timeout_seconds", "max_chars", "dimensions",
+    "enabled", "provider", "model", "base_url", "api_key_env", "api_key_file",
+    "batch_size", "timeout_seconds", "max_chars", "dimensions", "query_instruction",
+    "chunk_chars", "chunk_overlap", "ann", "ann_min_chunks", "chunk_filter",
+    "min_chunk_chars",
 )  # fmt: skip
+KEY_FILE_NAME = "semantic.key"
+DEFAULT_TASK = (
+    "Given a search query over research notes, experiment records and "
+    "documents, retrieve the passages that are relevant to the query"
+)
+_INSTRUCTED_MODEL = re.compile(r"qwen3.*embedding", re.IGNORECASE)
+ANN_MODES = ("auto", "off")
+RATE_LIMIT_RETRIES = 4
+RETRY_MAX_WAIT = 60
+QUERY_CACHE_MAX = 500
+QUERY_CACHE_NAME = "semantic-queries.sqlite"
+_sleep = time.sleep
+_QUERY_MEM: dict[str, bytes] = {}
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
@@ -149,6 +187,15 @@ class SemanticConfig:
     timeout_seconds: float = 30.0
     max_chars: int = 8000
     dimensions: int | None = None
+    chunk_chars: int = 2000
+    chunk_overlap: int = 200
+    query_task: str | None = None
+    ann: str = "auto"
+    ann_min_chunks: int = vecindex.ANN_MIN_CHUNKS
+    chunk_filter: bool = True
+    min_chunk_chars: int = semantic_filter.DEFAULT_MIN_CHARS
+    api_key_file: str = ""
+    api_key_source: str | None = None
     # The secret: never in repr, equality, `public()` or any message.
     api_key: str = dataclasses.field(default="", repr=False, compare=False)
 
@@ -164,15 +211,38 @@ class SemanticConfig:
             "baseUrl": self.base_url or None,
             "apiKeyEnv": self.api_key_env or None,
             "hasApiKey": bool(self.api_key),
+            "apiKeySource": self.api_key_source,
+            "apiKeyFile": self.api_key_file or None,
             "batchSize": self.batch_size,
             "timeoutSeconds": self.timeout_seconds,
             "maxChars": self.max_chars,
             "dimensions": self.dimensions,
+            "chunkChars": self.chunk_chars,
+            "chunkOverlap": self.chunk_overlap,
+            "queryInstruction": self.query_task,
+            "ann": self.ann,
+            "annMinChunks": self.ann_min_chunks,
+            "chunkFilter": self.chunk_filter,
+            "minChunkChars": self.min_chunk_chars,
         }
 
 
 def config_path() -> Path:
     return config_home() / CONFIG_NAME
+
+
+_TASK_OVERRIDE: tuple[str | None] | None = None
+
+
+@contextlib.contextmanager
+def query_task_override(task: str | None):
+    """Use `task` as the query instruction (None: none) inside the block."""
+    global _TASK_OVERRIDE
+    _TASK_OVERRIDE = (task,)
+    try:
+        yield
+    finally:
+        _TASK_OVERRIDE = None
 
 
 def _read_file(path: Path) -> dict:
@@ -192,9 +262,9 @@ def _read_file(path: Path) -> dict:
     unknown = sorted(set(data) - set(_FILE_KEYS))
     if unknown:
         hint = (
-            " (keep keys out of the file: name an environment variable with "
-            "`api_key_env`)"
-            if any("key" in k and k != "api_key_env" for k in unknown)
+            " (keep keys out of this file: name an environment variable with "
+            "`api_key_env`, or put the key alone in the file `api_key_file` names)"
+            if any("key" in k for k in unknown)
             else ""
         )
         raise _invalid(
@@ -240,6 +310,40 @@ def _number(value, where: str, low: float, high: float, *, whole: bool) -> float
     return value
 
 
+def _read_key_file(path: Path, *, explicit: bool) -> str:
+    """The key of a one-line file only its owner can read (never echoed)."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        if explicit:
+            raise _invalid(f"api_key_file {path} does not exist") from None
+        return ""
+    except OSError as error:
+        raise _invalid(
+            f"cannot read api_key_file {path}: {type(error).__name__}"
+        ) from None
+    if not stat.S_ISREG(info.st_mode):
+        raise _invalid(f"api_key_file {path} is not a regular file")
+    if os.name == "posix" and info.st_mode & 0o077:
+        raise _invalid(
+            f"api_key_file {path} is readable by group or others "
+            f"(mode {info.st_mode & 0o777:03o})",
+            f"chmod 600 {path}",
+        )
+    try:
+        key = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise _invalid(
+            f"cannot read api_key_file {path}: {type(error).__name__}"
+        ) from None
+    if not key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key):
+        raise _invalid(
+            f"api_key_file {path} must hold the key only: one line, no spaces",
+            "write just the key into the file (no `KEY=` prefix, no quotes)",
+        )
+    return key
+
+
 def validate_base_url(url: str) -> str:
     """The normalised endpoint base: http(s) with a host, no credentials."""
     text = (url or "").strip()
@@ -266,8 +370,10 @@ def resolve_config(*, provider: str | None = None, model: str | None = None):
     """The effective configuration: flags, then environment, then the file.
 
     Environment: `EXPNOTE_EMBEDDING_ENABLED`, `EXPNOTE_EMBEDDING_PROVIDER`
-    (fallback `EMBEDDING_PROVIDER`), `..._MODEL`, `..._BASE_URL` and
-    `..._API_KEY` (each with an `EMBEDDING_*` fallback). A corrupt file raises
+    (fallback `EMBEDDING_PROVIDER`), `..._MODEL`, `..._BASE_URL`, `..._API_KEY`
+    and `..._API_KEY_FILE` (each with an `EMBEDDING_*` fallback, except the
+    file). The key: the environment, else the key file (`api_key_file`, default
+    `semantic.key` in the config home; owner-only). A corrupt file raises
     `CONFIG_INVALID`; nothing is ever written.
     """
     file = _read_file(config_path())
@@ -316,8 +422,37 @@ def resolve_config(*, provider: str | None = None, model: str | None = None):
     )
     if any(ord(c) < 32 or ord(c) == 127 for c in api_key):
         raise _invalid("the API key contains control characters")
+    key_source = "env" if api_key else None
+    file_raw = _env("EXPNOTE_EMBEDDING_API_KEY_FILE") or (
+        _text(file["api_key_file"], "api_key_file") if "api_key_file" in file else ""
+    )
+    key_path = (
+        Path(file_raw).expanduser() if file_raw else config_home() / KEY_FILE_NAME
+    )
+    if not key_path.is_absolute():
+        key_path = config_home() / key_path
+    if not api_key and (file_raw or chosen not in (*LOCAL_PROVIDERS, "ollama")):
+        api_key = _read_key_file(key_path, explicit=bool(file_raw))
+        key_source = "file" if api_key else None
     dimensions = file.get("dimensions")
-    return SemanticConfig(
+    chunk_chars = int(
+        _number(file.get("chunk_chars", default.get("chunk_chars", 2000)),
+                "chunk_chars", 200, 100000, whole=True)
+    )  # fmt: skip
+    chunk_overlap = int(
+        _number(file.get("chunk_overlap", default.get("chunk_overlap", 200)),
+                "chunk_overlap", 0, 50000, whole=True)
+    )  # fmt: skip
+    if chunk_overlap * 2 > chunk_chars:
+        raise _invalid("chunk_overlap must be at most half of chunk_chars")
+    ann = _text(file.get("ann", "auto"), "ann").lower()
+    if ann not in ANN_MODES:
+        raise _invalid(f"ann must be one of {', '.join(ANN_MODES)}")
+    if "query_instruction" in file:
+        task = _text(file["query_instruction"], "query_instruction") or None
+    else:
+        task = DEFAULT_TASK if _INSTRUCTED_MODEL.search(chosen_model) else None
+    cfg = SemanticConfig(
         enabled=enabled,
         provider=chosen,
         model=chosen_model,
@@ -328,17 +463,36 @@ def resolve_config(*, provider: str | None = None, model: str | None = None):
                     whole=True)
         ),
         timeout_seconds=float(
-            _number(file.get("timeout_seconds", 30), "timeout_seconds", 1, 600,
-                    whole=False)
+            _number(file.get("timeout_seconds", default.get("timeout", 30)),
+                    "timeout_seconds", 1, 600, whole=False)
         ),
         max_chars=int(
-            _number(file.get("max_chars", 8000), "max_chars", 50, 100000, whole=True)
+            _number(file.get("max_chars", default.get("max_chars", 8000)),
+                    "max_chars", 50, 100000, whole=True)
         ),
         dimensions=None
         if dimensions is None
         else int(_number(dimensions, "dimensions", 1, 65536, whole=True)),
+        chunk_chars=chunk_chars,
+        chunk_overlap=chunk_overlap,
+        query_task=task,
+        ann=ann,
+        ann_min_chunks=int(
+            _number(file.get("ann_min_chunks", vecindex.ANN_MIN_CHUNKS),
+                    "ann_min_chunks", 1, 10**9, whole=True)
+        ),
+        chunk_filter=_flag(file.get("chunk_filter", True), "chunk_filter"),
+        min_chunk_chars=int(
+            _number(file.get("min_chunk_chars", semantic_filter.DEFAULT_MIN_CHARS),
+                    "min_chunk_chars", 0, 100000, whole=True)
+        ),
+        api_key_file=str(key_path),
+        api_key_source=key_source,
         api_key=api_key,
     )  # fmt: skip
+    if _TASK_OVERRIDE is not None:
+        cfg = dataclasses.replace(cfg, query_task=_TASK_OVERRIDE[0])
+    return cfg
 
 
 # ---- embedders --------------------------------------------------------------------
@@ -353,6 +507,24 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class _RateLimited(Exception):
+    def __init__(self, error: ResearchError, wait: str | None):
+        self.error, self.wait = error, wait
+
+
+def _retry_wait(header: str | None, attempt: int) -> float:
+    """Seconds to wait before retry `attempt` (0-based): `Retry-After`, else
+    1, 2, 4, 8 ...; never more than `RETRY_MAX_WAIT`."""
+    try:
+        seconds = float(header) if header else 2.0**attempt
+    except ValueError:
+        seconds = 2.0**attempt
+    if not math.isfinite(seconds) or seconds < 0:
+        seconds = 2.0**attempt
+    seconds = min(seconds, RETRY_MAX_WAIT)
+    return int(seconds) if seconds == int(seconds) else seconds
 
 
 class HttpEmbedder:
@@ -378,6 +550,17 @@ class HttpEmbedder:
         self.url = f"{cfg.base_url.rstrip('/')}/embeddings"
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        """One request; an HTTP 429 is retried with backoff (`Retry-After`)."""
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            try:
+                return self._once(texts)
+            except _RateLimited as limited:
+                if attempt == RATE_LIMIT_RETRIES:
+                    raise limited.error from None
+                _sleep(_retry_wait(limited.wait, attempt))
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _once(self, texts: list[str]) -> list[list[float]]:
         cfg = self.cfg
         payload: dict = {
             "model": cfg.model, "input": texts, "encoding_format": "float",
@@ -407,17 +590,24 @@ class HttpEmbedder:
         except ResearchError:
             raise
         except urllib.error.HTTPError as error:
+            retry_after = error.headers.get("Retry-After") if error.headers else None
             error.close()
             hint = (
-                f"check the API key ({cfg.api_key_env or 'EXPNOTE_EMBEDDING_API_KEY'})"
+                "check the API key (EXPNOTE_EMBEDDING_API_KEY, the key file "
+                f"{cfg.api_key_file or KEY_FILE_NAME}"
+                + (f" or {cfg.api_key_env}" if cfg.api_key_env else "")
+                + ")"
                 if error.code in (401, 403)
                 else None
             )
-            raise unavailable(
+            failure = unavailable(
                 f"the embedding endpoint answered HTTP {error.code}",
                 remediation=hint,
                 retryable=error.code >= 500 or error.code == 429,
-            ) from None
+            )
+            if error.code == 429:
+                raise _RateLimited(failure, retry_after) from None
+            raise failure from None
         except TimeoutError:
             raise unavailable(
                 "the embedding endpoint did not answer within "
@@ -546,6 +736,10 @@ def embed_texts(
         for vector in raw:
             if not isinstance(vector, list | tuple) or not vector:
                 raise unavailable("the embedder returned an empty vector")
+            if cfg.dimensions and len(vector) > cfg.dimensions:
+                # Matryoshka: a provider that ignores `dimensions` still gave a
+                # vector whose first numbers are the shorter embedding.
+                vector = vector[: cfg.dimensions]
             if not all(
                 isinstance(x, int | float)
                 and not isinstance(x, bool)
@@ -653,6 +847,55 @@ def _embed_text(title: str, body: str, cfg: SemanticConfig) -> str:
     return f"{title}\n\n{body}".strip()[: cfg.max_chars]
 
 
+# Sentence, line and paragraph ends: where a window may be cut. The class holds
+# the full-width full stop, exclamation, question and semicolon marks (written
+# as escapes: they are punctuation to split on, not text) beside the ASCII ones.
+_ATOM = re.compile(r"(?<=\n)|(?<=[\u3002\uff01\uff1f!?\uff1b;])|(?<=\.\s)")
+
+
+def split_windows(text: str, size: int, overlap: int) -> list[str]:
+    """`text` as windows of at most `size` characters, cut at line and
+    sentence ends, each repeating up to `overlap` characters of the one before
+    (whole sentences when they fit, else the tail of the last one). Pure and
+    deterministic; nothing is dropped."""
+    text = text.strip()
+    if len(text) <= size:
+        return [text] if text else []
+    atoms: list[str] = []
+    for atom in _ATOM.split(text):
+        while len(atom) > size:
+            atoms.append(atom[:size])
+            atom = atom[size:]
+        if atom:
+            atoms.append(atom)
+    windows: list[str] = []
+    current: list[str] = []
+    length = 0
+    for atom in atoms:
+        if current and length + len(atom) > size:
+            windows.append("".join(current).strip())
+            keep: list[str] = []
+            kept = 0
+            for earlier in reversed(current):
+                grown = kept + len(earlier)
+                if grown > overlap or grown + len(atom) > size:
+                    break
+                keep.insert(0, earlier)
+                kept += len(earlier)
+            if not keep and overlap:
+                tail = current[-1][-overlap:]
+                cut = next((i for i, c in enumerate(tail) if c.isspace()), -1)
+                tail = tail[cut + 1 :] if 0 <= cut < len(tail) - 1 else tail
+                if len(tail) + len(atom) <= size and tail.strip():
+                    keep, kept = [tail], len(tail)
+            current, length = keep, kept
+        current.append(atom)
+        length += len(atom)
+    if current:
+        windows.append("".join(current).strip())
+    return [w for w in windows if w]
+
+
 @dataclasses.dataclass
 class VaultNote:
     note: object
@@ -722,38 +965,143 @@ def vault_notes(view) -> list[VaultNote]:
 
 def collect_chunks(view, xpath: Path | None, cfg: SemanticConfig) -> list[Chunk]:
     """Every embeddable chunk, in a stable order (first one of a key wins)."""
-    chunks: dict[str, Chunk] = {}
+    return collect_with_stats(view, xpath, cfg)[0]
 
-    def add(ns, ref, path, section, title, body):
+
+def collect_with_stats(
+    view, xpath: Path | None, cfg: SemanticConfig
+) -> tuple[list[Chunk], dict[str, dict[str, int]]]:
+    """The chunks of `collect_chunks`, and per namespace what the filters took
+    out (`{ns: {"chunks": n, "chars": c}}`, against the unfiltered corpus).
+
+    With `chunk_filter` on, numeric table rows and numeric dumps are cut from
+    the text first (a chunk that was cut and has fewer than `min_chunk_chars`
+    letters left is not embedded) and each run is one composed chunk (see
+    `semantic_filter.split_run`) instead of one chunk per field.
+    """
+    chunks: dict[str, Chunk] = {}
+    lost: dict[str, dict[str, int]] = {}
+    size = min(cfg.chunk_chars, cfg.max_chars)
+    flt = cfg.chunk_filter
+
+    def pieces(section, title, body, heading):
+        windows = (
+            [body]
+            if len(body) <= size
+            else split_windows(body, size, cfg.chunk_overlap)
+        )
+        for number, window in enumerate(windows):
+            part = section if number == 0 else f"{section}~{number + 1}"
+            head = f"{title} — {heading}" if number and heading else title
+            yield part, _embed_text(head, window, cfg)
+
+    def measure(title, body, heading="") -> tuple[int, int]:
+        texts = [t for _, t in pieces("", title, body, heading)] if body.strip() else []
+        return len(texts), sum(map(len, texts))
+
+    def emit(ns, ref, path, section, title, body, heading="") -> tuple[int, int]:
+        count = size_ = 0
         if not body.strip():
-            return
-        key = chunk_key(ns, ref, path, section)
-        if key not in chunks:
-            text = _embed_text(title, body, cfg)
+            return 0, 0
+        for part, text in pieces(section, title, body, heading):
+            key = chunk_key(ns, ref, path, part)
+            if key in chunks:
+                continue
             chunks[key] = Chunk(
-                key, ns, ref, path, section, title, text, sha256_text(text)
+                key, ns, ref, path, part, title, text, sha256_text(text)
             )
+            count += 1
+            size_ += len(text)
+        return count, size_
+
+    def process(ns, ref, path, section, title, body, heading=""):
+        """Emit one body; `(unfiltered, emitted)` as (chunks, chars) pairs."""
+        trimmed = semantic_filter.strip_numeric(body) if flt else body
+        if trimmed == body:
+            kept = emit(ns, ref, path, section, title, body, heading)
+            return kept, kept
+        raw = measure(title, body, heading)
+        if semantic_filter.meaningful_chars(trimmed) < cfg.min_chunk_chars:
+            return raw, (0, 0)
+        return raw, emit(ns, ref, path, section, title, trimmed, heading)
+
+    def lose(ns, raw, kept) -> None:
+        entry = lost.setdefault(ns, {"chunks": 0, "chars": 0})
+        entry["chunks"] += raw[0] - kept[0]
+        entry["chars"] += raw[1] - kept[1]
+
+    def add(ns, ref, path, section, title, body, heading=""):
+        lose(ns, *process(ns, ref, path, section, title, body, heading))
+
+    def add_run(ns, ref, rows):
+        rows = sorted(rows, key=lambda r: r["id"])
+        head = rows[0]
+        path, title = head["source"], head["title"]
+        owners: dict[str, list] = {}  # field -> its rows (a long run is split)
+        if len(rows) > 1:
+            current, after = None, 0
+            for row in rows[1:]:
+                name = semantic_filter.field_heading(
+                    row["body"].split("\n", 1)[0], after
+                )
+                if name:
+                    current, after = name, semantic_filter.FIELDS.index(name) + 1
+                if current:
+                    owners.setdefault(current, []).append(row)
+        parts = semantic_filter.split_run(
+            "\n".join(r["body"] for r in rows), frozenset(owners) or None
+        )
+        raw = [0, 0]
+        for row in rows:
+            n, c = measure(title, row["body"])
+            raw[0] += n
+            raw[1] += c
+        kept = list(emit(ns, ref, path, head["section"], title, parts.compact))
+        extra = [
+            process(ns, ref, path, row["section"], title, row["body"])[1]
+            for name in semantic_filter.FIELDS
+            if name in parts.long_fields
+            for row in owners[name]
+        ]
+        if parts.long_meta:
+            extra.append(
+                emit(
+                    ns, ref, path, owners["metadata"][0]["section"], title,
+                    parts.long_meta,
+                )  # fmt: skip
+            )
+        for n, c in extra:
+            kept[0] += n
+            kept[1] += c
+        lose(ns, raw, kept)
 
     for entry in vault_notes(view):
         for part in ref_text.chunks(entry.note.body):
             add(
                 entry.ns, entry.ref, entry.rel, part["section"], entry.note.stem,
-                part["text"],
+                part["text"], part["heading"],
             )  # fmt: skip
     if xpath is not None:
         conn = xsearch.open_reader(xpath)
         try:
-            for row in conn.execute(
-                "SELECT ns, ref, section, title, source, body FROM xdocs "
+            cursor = conn.execute(
+                "SELECT id, ns, ref, section, title, source, body FROM xdocs "
                 "ORDER BY ns, ref, section, id"
+            )
+            for (ns, ref), group in itertools.groupby(
+                cursor, key=lambda r: (r["ns"], r["ref"])
             ):
-                add(
-                    row["ns"], row["ref"], row["source"], row["section"],
-                    row["title"], row["body"],
-                )  # fmt: skip
+                if flt and ns == "run":
+                    add_run(ns, ref, list(group))
+                    continue
+                for row in group:
+                    add(
+                        ns, ref, row["source"], row["section"], row["title"],
+                        row["body"],
+                    )  # fmt: skip
         finally:
             conn.close()
-    return list(chunks.values())
+    return list(chunks.values()), lost
 
 
 def corpus_stamp(chunks: list[Chunk]) -> str:
@@ -790,6 +1138,37 @@ def _old_hashes(path: Path) -> dict[str, str]:
         conn.close()
 
 
+def _breakdown(
+    chunks: list[Chunk], embed: list[Chunk], lost: dict, cfg: SemanticConfig
+) -> dict:
+    """Per namespace what the corpus holds, what a build would send and what the
+    filters took out (sorted by namespace: deterministic)."""
+    blank = {
+        "chunks": 0, "chars": 0, "toEmbed": 0, "estimatedChars": 0,
+        "filteredChunks": 0, "filteredChars": 0,
+    }  # fmt: skip
+    rows: dict[str, dict[str, int]] = {}
+    for chunk in chunks:
+        row = rows.setdefault(chunk.ns, dict(blank))
+        row["chunks"] += 1
+        row["chars"] += len(chunk.text)
+    for chunk in embed:
+        rows[chunk.ns]["toEmbed"] += 1
+        rows[chunk.ns]["estimatedChars"] += len(chunk.text)
+    for ns, cut in lost.items():
+        row = rows.setdefault(ns, dict(blank))
+        row["filteredChunks"] = cut["chunks"]
+        row["filteredChars"] = cut["chars"]
+    return {
+        "byNamespace": {ns: rows[ns] for ns in sorted(rows)},
+        "filtered": {
+            "enabled": cfg.chunk_filter,
+            "chunks": sum(r["filteredChunks"] for r in rows.values()),
+            "chars": sum(r["filteredChars"] for r in rows.values()),
+        },
+    }
+
+
 def build_semantic(
     view,
     cfg: SemanticConfig,
@@ -816,7 +1195,7 @@ def build_semantic(
     with contextlib.ExitStack() as stack:
         if not dry_run:
             stack.enter_context(xsearch._lock(xsearch.xsearch_dir(pid), LOCK_NAME))
-        chunks = collect_chunks(view, state.path, cfg)
+        chunks, lost = collect_with_stats(view, state.path, cfg)
         info = read_index(pid)
         old = _old_hashes(path) if info is not None else {}
         rebuild = None
@@ -836,6 +1215,7 @@ def build_semantic(
             "reused": reused,
             "rebuild": rebuild,
         }
+        data |= _breakdown(chunks, embed_chunks, lost, cfg)
         if dry_run:
             data |= {
                 "dryRun": True,
@@ -862,49 +1242,129 @@ def build_semantic(
             "built": True, "dimensions": dims or 0, "embedded": len(embed_chunks),
             "pruned": pruned, "path": str(path),
         }  # fmt: skip
+        warnings = list(state.warnings)
         if embed_chunks or pruned or rebuild or info is None:
-            _write(path, pid, cfg, chunks, embed_chunks, vectors, dims or 0, info,
-                   bool(rebuild))  # fmt: skip
-    return data, state.warnings
+            data["ann"] = _write(
+                path, pid, cfg, chunks, embed_chunks, vectors, dims or 0, info,
+                bool(rebuild), warnings,
+            )  # fmt: skip
+        else:
+            data["ann"] = _refresh_ann(path, cfg, info, len(chunks), warnings)
+    return data, warnings
+
+
+def _ann_wanted(cfg: SemanticConfig, total: int) -> tuple[bool, str | None]:
+    """Whether to keep an ANN file for `total` chunks, else the reason why not."""
+    if cfg.ann == "off":
+        return False, "ann = off"
+    if total < cfg.ann_min_chunks:
+        return False, "below ann_min_chunks"
+    if vecindex.usearch_module() is None or vecindex.numpy_module() is None:
+        return False, "usearch is not installed (pip install 'expnote[semantic-ann]')"
+    return True, None
+
+
+def _ann_failed(error: Exception, warnings: list[dict]) -> dict:
+    name = type(error).__name__
+    warnings.append(
+        {
+            "code": "ANN_BUILD_FAILED",
+            "message": f"the ANN file was not built ({name}); searches use the "
+            "exact path (a build tries again)",
+        }
+    )
+    return {"built": None, "reason": f"failed ({name})"}
+
+
+def _refresh_ann(
+    path: Path, cfg: SemanticConfig, info: IndexInfo, total: int, warnings: list[dict]
+) -> dict:
+    """Nothing was embedded: make the graph of the current file if it is wanted
+    and missing, drop the stale ones."""
+    wanted, reason = _ann_wanted(cfg, total)
+    build_id = info.meta.get("build_id")
+    if not wanted or not build_id:
+        vecindex.remove_ann(path)
+        return {"built": None, "reason": reason or "the index predates build ids"}
+    target = vecindex.ann_name(path, build_id)
+    if target.is_file():
+        vecindex.remove_ann(path, keep=target)
+        return {"built": "kept", "backend": "usearch"}
+    tmp = target.with_name(target.name + ".building")
+    vecindex.remove_ann(path)
+    conn = xsearch.open_reader(path)
+    try:
+        mode = vecindex.build_ann(tmp, conn, info.dims)
+        os.replace(tmp, target)
+    except Exception as error:  # noqa: BLE001  (derived data: never fatal)
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return _ann_failed(error, warnings)
+    finally:
+        conn.close()
+    return {"built": mode, "backend": "usearch"}
 
 
 def _write(
     path: Path, pid: str, cfg: SemanticConfig, chunks: list[Chunk],
     embedded: list[Chunk], vectors: list[bytes], dims: int, info: IndexInfo | None,
-    rebuild: bool,
-) -> None:  # fmt: skip
-    """A new file beside the old one, moved into place atomically."""
+    rebuild: bool, warnings: list[dict],
+) -> dict:  # fmt: skip
+    """A new file beside the old one, moved into place atomically.
+
+    Rows keep their `rowid` while their chunk is unchanged (a changed chunk gets
+    a new one), which is what lets the ANN graph be updated instead of rebuilt.
+    The graph is written under the new build id before the file is replaced, so
+    a crash leaves either the old pair or the new file with no usable graph.
+    """
     now = datetime.now(UTC).replace(microsecond=0).isoformat()
     fresh = {c.key: v for c, v in zip(embedded, vectors, strict=True)}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".building")
     _remove(tmp)
+    build_id = uuid.uuid4().hex[:12]
+    ann_tmp = path.with_name(f"{path.stem}.{build_id}.ann.building")
+    ann_new = vecindex.ann_name(path, build_id)
     conn = sqlite3.connect(tmp)
+    ann_info: dict = {"built": None, "reason": ""}
     try:
         conn.executescript(DDL)
         old_rows: dict[str, tuple] = {}
+        next_rowid = 1
         if info is not None and not rebuild:
             reader = xsearch.open_reader(path)
             try:
                 old_rows = {
-                    r[0]: (r[1], r[2])
+                    r[0]: (r[1], r[2], r[3])
                     for r in reader.execute(
-                        "SELECT chunk_key, vector, updated_at FROM embeddings"
+                        "SELECT chunk_key, vector, updated_at, rowid FROM embeddings"
                     )
                 }
+                next_rowid = (
+                    reader.execute("SELECT MAX(rowid) FROM embeddings").fetchone()[0]
+                    or 0
+                ) + 1
             finally:
                 reader.close()
-        rows = []
+        rows, added, kept_ids = [], [], set()
         for chunk in chunks:
             if chunk.key in fresh:
-                vector, stamp = fresh[chunk.key], now
+                rowid, vector, stamp = next_rowid, fresh[chunk.key], now
+                next_rowid += 1
+                added.append(rowid)
             else:
-                vector, stamp = old_rows[chunk.key]
+                vector, stamp, rowid = old_rows[chunk.key]
+                kept_ids.add(rowid)
             rows.append(
-                (chunk.key, chunk.ns, chunk.ref, chunk.path, chunk.section,
+                (rowid, chunk.key, chunk.ns, chunk.ref, chunk.path, chunk.section,
                  chunk.title, chunk.sha, vector, stamp)
             )  # fmt: skip
-        conn.executemany("INSERT INTO embeddings VALUES(?,?,?,?,?,?,?,?,?)", rows)
+        removed = sorted({v[2] for v in old_rows.values()} - kept_ids)
+        conn.executemany(
+            "INSERT INTO embeddings(rowid, chunk_key, ns, ref, path, section, title, "
+            "text_sha256, vector, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
         meta = {
             "semantic_schema": str(SEMANTIC_SCHEMA),
             "project_id": pid,
@@ -913,18 +1373,44 @@ def _write(
             "dimensions": str(dims),
             "built_at": now,
             "source_stamp": corpus_stamp(chunks),
+            "build_id": build_id,
         }
         conn.executemany("INSERT INTO meta VALUES(?,?)", meta.items())
         conn.commit()
+        wanted, reason = _ann_wanted(cfg, len(chunks))
+        if wanted:
+            old_ann = (
+                vecindex.ann_name(path, info.meta["build_id"])
+                if info is not None and not rebuild and info.meta.get("build_id")
+                else None
+            )
+            try:
+                mode = vecindex.build_ann(
+                    ann_tmp, conn, dims, old=old_ann, removed=removed, added=added
+                )
+                os.replace(ann_tmp, ann_new)
+                ann_info = {"built": mode, "backend": "usearch"}
+            except Exception as error:  # noqa: BLE001  (derived data: never fatal)
+                with contextlib.suppress(OSError):
+                    os.remove(ann_tmp)
+                ann_info = _ann_failed(error, warnings)
+        else:
+            ann_info = {"built": None, "reason": reason}
     except BaseException:
         conn.close()
         _remove(tmp)
+        for stray in (ann_tmp, ann_new):
+            with contextlib.suppress(OSError):
+                os.remove(stray)
         raise
     conn.close()
     for suffix in ("-wal", "-shm"):
         with contextlib.suppress(FileNotFoundError):
             os.remove(str(path) + suffix)
     os.replace(tmp, path)
+    vecindex.remove_ann(path, keep=ann_new if ann_new.is_file() else None)
+    vecindex.drop_cache()
+    return ann_info
 
 
 def clear_semantic(project_id: str) -> dict:
@@ -933,13 +1419,22 @@ def clear_semantic(project_id: str) -> dict:
     with xsearch._lock(xsearch.xsearch_dir(project_id), LOCK_NAME):
         _remove(path)
         _remove(path.with_name(path.name + ".building"))
+        _remove(query_cache_path(project_id))
+        vecindex.remove_ann(path)
+    vecindex.drop_cache()
+    _QUERY_MEM.clear()
     return {"cleared": existed, "path": str(path)}
 
 
 def semantic_stats(view, cfg: SemanticConfig) -> dict:
     pid = view.project_id
     info = read_index(pid)
-    data = {**cfg.public(), "path": str(semantic_path(pid)), "built": info is not None}
+    data = {
+        **cfg.public(),
+        "path": str(semantic_path(pid)),
+        "built": info is not None,
+        "vectorBackend": vector_backend(cfg, info),
+    }
     if info is None:
         return data | {
             "chunks": 0, "byNamespace": {}, "builtAt": None, "compatible": None,
@@ -969,16 +1464,7 @@ def semantic_stats(view, cfg: SemanticConfig) -> dict:
 
 
 def _numpy():
-    try:
-        import numpy
-    except ImportError:
-        return None
-    return numpy
-
-
-def _sumprod(a, b) -> float:
-    fast = getattr(math, "sumprod", None)
-    return fast(a, b) if fast else sum(map(operator.mul, a, b))
+    return vecindex.numpy_module()
 
 
 def score_blobs(query: bytes, blobs: list[bytes], dims: int) -> list[float]:
@@ -988,7 +1474,165 @@ def score_blobs(query: bytes, blobs: list[bytes], dims: int) -> list[float]:
         matrix = np.frombuffer(b"".join(blobs), dtype="<f4").reshape(len(blobs), dims)
         return (matrix @ np.frombuffer(query, dtype="<f4")).tolist()
     q = _unpack(query)
-    return [_sumprod(q, _unpack(blob)) for blob in blobs]
+    return [vecindex._sumprod(q, _unpack(blob)) for blob in blobs]
+
+
+def query_cache_path(project_id: str) -> Path:
+    return xsearch.xsearch_dir(project_id) / QUERY_CACHE_NAME
+
+
+def format_query(cfg: SemanticConfig, query: str) -> str:
+    """The text sent for a query: the model's instruction, then the query
+    (documents are embedded as they are)."""
+    return f"Instruct: {cfg.query_task}\nQuery: {query}" if cfg.query_task else query
+
+
+def _cache_get(path: Path, key: str, width: int) -> bytes | None:
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT vector FROM q WHERE key = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return bytes(row[0]) if row is not None and len(row[0]) == width else None
+
+
+def _cache_put(path: Path, key: str, blob: bytes) -> None:
+    """Remember a query vector under its hash (never the text); bounded."""
+    try:
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS q(key TEXT PRIMARY KEY, vector BLOB NOT "
+                "NULL, used_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO q VALUES(?,?,?)", (key, blob, time.time())
+            )
+            conn.execute(
+                "DELETE FROM q WHERE rowid NOT IN "
+                "(SELECT rowid FROM q ORDER BY used_at DESC, rowid DESC LIMIT ?)",
+                (QUERY_CACHE_MAX,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        pass  # a cache: a read-only disk only costs another request
+
+
+def embed_query(
+    project_id: str, cfg: SemanticConfig, query: str, dims: int, embedder=None
+) -> bytes:
+    """The unit vector of a query: from the cache of earlier identical queries
+    (same provider, model, width and instruction), else one embedding request."""
+    text = format_query(cfg, query[: cfg.max_chars])
+    key = hashlib.sha256(
+        json.dumps([cfg.provider, cfg.model, dims, text], ensure_ascii=False).encode()
+    ).hexdigest()
+    blob = _QUERY_MEM.get(key)
+    path = query_cache_path(project_id)
+    if blob is None:
+        blob = _cache_get(path, key, dims * 4)
+    if blob is None:
+        [blob] = embed_texts(embedder or make_embedder(cfg), cfg, [text], dims)
+        _cache_put(path, key, blob)
+    if len(_QUERY_MEM) >= 64:
+        _QUERY_MEM.pop(next(iter(_QUERY_MEM)))
+    _QUERY_MEM[key] = blob
+    return blob
+
+
+def vector_backend(cfg: SemanticConfig, info: IndexInfo | None) -> dict:
+    """Which ranking the next query uses, and the state of the ANN file."""
+    exact = vecindex.exact_backend()
+    ann = None
+    if info is not None and cfg.ann != "off":
+        build_id = info.meta.get("build_id")
+        path = vecindex.ann_name(info.path, build_id) if build_id else None
+        if path is not None and path.is_file():
+            ann = {"chunks": None, "sizeBytes": path.stat().st_size}
+            opened = vecindex.open_ann(info.path, build_id, info.dims)
+            if opened is None:
+                ann = None
+            else:
+                ann["chunks"] = len(opened)
+    return {
+        "active": "usearch" if ann is not None else exact,
+        "exact": exact,
+        "ann": ann,
+        "annAvailable": vecindex.ann_backend() is not None,
+        "annMinChunks": cfg.ann_min_chunks,
+        "annMode": cfg.ann,
+    }
+
+
+def _ranked_rows(reader, info: IndexInfo, cfg: SemanticConfig, vector: bytes, allowed):
+    """`[(score, row)]` best first for the namespaces `allowed`: the ANN graph
+    when there is one (the exact path for a namespace too rare among the
+    nearest vectors), else the exact matrix."""
+    pairs = None
+    ann = (
+        vecindex.open_ann(info.path, info.meta.get("build_id"), info.dims)
+        if cfg.ann != "off"
+        else None
+    )
+    if ann is not None:
+        pairs = _ann_pairs(reader, ann, vector, allowed)
+    if pairs is None:
+        store = vecindex.cached_exact(
+            info.path, info.dims, xsearch.open_reader,
+            frozenset(allowed) if ann is not None else None,
+        )  # fmt: skip
+        pairs = store.top(vector, set(allowed), vecindex.CANDIDATES)
+    return _rows_of(reader, pairs)
+
+
+def _ann_pairs(reader, ann, vector: bytes, allowed) -> list | None:
+    """ANN candidates filtered to `allowed`; None when too few survive."""
+    want = vecindex.CANDIDATES
+    asked = min(len(ann), want)
+    found = ann.search(vector, asked)
+    if not asked or len(found) < asked:
+        return None  # an incomplete answer (duplicates can cut the walk short)
+    kept = []
+    for start in range(0, len(found), 500):
+        part = found[start : start + 500]
+        marks = ",".join("?" * len(part))
+        ns_of = dict(
+            reader.execute(
+                f"SELECT rowid, ns FROM embeddings WHERE rowid IN ({marks})",
+                [rowid for _, rowid in part],
+            )
+        )
+        kept += [(sc, rid) for sc, rid in part if ns_of.get(rid) in allowed]
+    if asked == len(ann) or len(kept) >= want // 4:
+        return kept[:want]  # the whole index was ranked, or enough survived
+    return None  # a namespace this rare among the nearest: rank its own rows
+
+
+def _rows_of(reader, pairs: list[tuple[float, int]]) -> list[tuple[float, object]]:
+    scores = dict((rowid, score) for score, rowid in pairs)
+    rows = []
+    ids = sorted(scores)
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        marks = ",".join("?" * len(part))
+        rows += reader.execute(
+            "SELECT rowid, ns, ref, path, section FROM embeddings "
+            f"WHERE rowid IN ({marks})",
+            part,
+        ).fetchall()
+    ranked = [(scores[row["rowid"]], row) for row in rows]
+    ranked.sort(
+        key=lambda sr: (-round(sr[0], 6), sr[1]["ns"], sr[1]["ref"],
+                        sr[1]["path"] or "", sr[1]["section"])
+    )  # fmt: skip
+    return ranked[: vecindex.CANDIDATES]
 
 
 @dataclasses.dataclass
@@ -1080,9 +1724,7 @@ def semantic_leg(
     chunk whose source is gone or changed shape is dropped.
     """
     cfg, info = prepared.cfg, prepared.info
-    [vector] = embed_texts(
-        embedder or make_embedder(cfg), cfg, [query[: cfg.max_chars]], info.dims
-    )
+    vector = embed_query(view.project_id, cfg, query, info.dims, embedder)
     allowed = set()
     if use_vault:
         allowed |= {n for n in VAULT_NS if not options.ns or n in options.ns}
@@ -1094,26 +1736,11 @@ def semantic_leg(
         }
     if not allowed:
         return []
-    marks = ",".join("?" * len(allowed))
     reader = xsearch.open_reader(info.path)
     try:
-        rows = [
-            r
-            for r in reader.execute(
-                "SELECT chunk_key, ns, ref, path, section, vector FROM embeddings "
-                f"WHERE ns IN ({marks})",
-                sorted(allowed),
-            )
-            if len(r["vector"]) == info.dims * 4
-        ]
+        ranked = _ranked_rows(reader, info, cfg, vector, allowed)
     finally:
         reader.close()
-    scores = score_blobs(vector, [r["vector"] for r in rows], info.dims)
-    ranked = sorted(
-        zip(scores, rows, strict=True),
-        key=lambda sr: (-round(sr[0], 6), sr[1]["ns"], sr[1]["ref"],
-                        sr[1]["path"] or "", sr[1]["section"]),
-    )  # fmt: skip
     vault = (
         {e.rel: e for e in vault_notes(view)}
         if any(r["ns"] in VAULT_NS for _, r in ranked)
@@ -1135,6 +1762,7 @@ def semantic_leg(
         "SELECT d.* FROM xdocs d WHERE d.ns = ? AND d.ref = ? AND d.section = ?"
         + "".join(f" AND {w}" for w in where)
     )
+    window = re.compile(r"~\d+$")  # a later window of a long section
     found: dict[tuple, dict] = {}
     try:
         for _, row in ranked:
@@ -1153,7 +1781,7 @@ def semantic_leg(
                     parts = chunk_cache[entry.rel] = {
                         p["section"]: p for p in ref_text.chunks(entry.note.body)
                     }
-                part = parts.get(row["section"])
+                part = parts.get(window.sub("", row["section"]))
                 if part is None:
                     continue
                 line, text = xsearch.first_match(
@@ -1163,7 +1791,7 @@ def semantic_leg(
                 hit = {
                     "ns": entry.ns, "ref": entry.ref, "kind": entry.raw_type,
                     "status": entry.status, "title": entry.note.stem,
-                    "section": row["section"],
+                    "section": window.sub("", row["section"]),
                     "lineStart": part["start"] + entry.offset,
                     "lineEnd": part["end"] + entry.offset, "path": entry.rel,
                     "line": line, "moreSections": 0,
@@ -1176,7 +1804,8 @@ def semantic_leg(
                 if xconn is None:
                     continue
                 found_row = xconn.execute(
-                    sql, [row["ns"], row["ref"], row["section"], *params]
+                    sql,
+                    [row["ns"], row["ref"], window.sub("", row["section"]), *params],
                 ).fetchone()
                 if found_row is None:
                     continue

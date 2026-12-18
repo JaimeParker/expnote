@@ -37,6 +37,12 @@ function outgoingItem(link, ws) {
     const note = t("runs.doc.links.ambiguous", { count: (link.candidates || []).length });
     return `<li data-resolution="ambiguous"><span class="wl ambiguous" title="${esc(note)}">${written}</span>${where}<span class="muted">${esc(note)}</span>${options ? `<span class="doc-link-candidates">${options}</span>` : ""}</li>`;
   }
+  // A thing of the research project (a plan, a decision, a document): the server names its page.
+  if (link.target_id && /^\/(?!\/)/.test(link.href || "")) {
+    const name = esc(link.label || link.target_title || link.target_id);
+    const how = link.resolution === "title" ? `<span class="muted">${T("runs.doc.links.byTitle")}</span>` : "";
+    return `<li data-resolution="${esc(link.resolution)}"><a class="wl typed ${esc(link.target_kind || "")}" data-ref="${esc(link.target_id)}" href="${esc(link.href)}">${name}</a> <code>${esc(link.target_id)}</code>${sectionOf(link.section)} ${atLine(link.line_no)}${how}</li>`;
+  }
   if (link.target_kind && link.target_id && hasRoute(ws, link.target_kind)) {
     const name = esc(link.label || link.target_title || link.target_id);
     const how = link.resolution === "title" ? `<span class="muted">${T("runs.doc.links.byTitle")}</span>` : "";
@@ -61,6 +67,16 @@ export function docLinksCard(env) {
   const ws = env.readonly ? env.workspace_key : null;
   const group = (key, count, items) => (count ? `<div class="doc-links-group" data-links="${key}"><h3>${T(`runs.doc.links.${key}`)} <span class="muted">(${count})</span></h3><ul>${items}</ul></div>` : "");
   return `<section class="doc-links card"><h2 data-i18n="runs.doc.links.title">${T("runs.doc.links.title")}</h2>${group("outgoing", links.length, links.map((l) => outgoingItem(l, ws)).join(""))}${group("incoming", back.length, back.map((l) => incomingItem(l, ws)).join(""))}</section>`;
+}
+
+// What a save that changed the title did to the links of other documents (the server's `link_updates`).
+export function linkUpdatesNote(updates, tr = t) {
+  if (!updates) return "";
+  const parts = [];
+  if (updates.links) parts.push(tr("runs.doc.linksUpdated", { count: updates.links, documents: tr("runs.doc.nDocuments", { count: updates.documents }) }));
+  const open = (updates.unresolved || []).length;
+  if (open) parts.push(tr("runs.doc.linksUnresolved", { count: open }));
+  return parts.join(" ");
 }
 
 function fragment(html) {
@@ -181,6 +197,13 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
     ];
   }
   save(payload) { return patchJson(`/api/docs/${enc(this.env.id)}`, payload, { ws: this.workspaceKey(this.env) }); }
+  // A new title also rewrites the links that named the old one in other documents: say so beside Edit.
+  async finishSave(saved) {
+    await super.finishSave(saved);
+    const note = linkUpdatesNote(saved?.link_updates);
+    const status = note && this.node?.querySelector?.("#docEditStatus");
+    if (status) status.textContent = note;
+  }
   errorText(error) { return localizedError(error); }
 
   // The reader's node is mounted inside the frame; research.js mounts the frame.

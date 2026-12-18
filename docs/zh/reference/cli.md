@@ -42,15 +42,15 @@
 | `expnote topic set-schema` / `schema` / `history` | 主题的元数据 schema 及其历史 |
 | `expnote run add` / `create` | 记录一次运行：`--run-id`、`--topic` 或 `--topic-id`、`--purpose`、`--relation`、`--result`、`--analysis` 或 `--analysis-file`、`--status`（默认 `running`）、`--meta key=value`、`--meta-json key=json`、`--from RUN_ID` |
 | `expnote run list` / `status` / `show` / `query` / `stats` / `diff` | 读取运行 |
-| `expnote run update` / `refresh` / `rename` / `delete` | 修改运行；`rename` 会同时改写外键、正文中的字面编号和笔记 |
+| `expnote run update` / `refresh` / `rename` / `delete` | 修改运行；`rename OLD NEW [--dry-run] [--no-update-links] [--json]` 会同时改写外键、正文中的字面编号和笔记，以及文档里的 `[[OLD]]` / `![[OLD]]` 链接（保留 `#章节`、`\|标签` 和嵌入的 `!`；结果里的 `link_updates`；`--dry-run` 只列出不写入；`--no-update-links` 只统计不改写；见 {doc}`../guides/doc-links`） |
 | `expnote relation add` / `delete` | 运行之间的关系 |
 | `expnote artifact add` / `list` / `delete` | 运行附件；`add` 接受 `--kind`、`--note`、`--hash`（记录本地文件的 SHA-256 和大小，不复制文件）、`--sha256 HEX` 和 `--meta-json OBJECT` |
 | `expnote artifact verify RUN_ID [--artifact-id ID]` | 只读：每个附件为 `ok`、`missing`、`changed`、`no-hash`、`remote` 或 `unsupported` |
 | `expnote run-template list` / `show ID` / `validate [PATH]` | 只读：列出可解析的模板（内置、用户、项目）、显示一个解析后的模板，或检查所有文件或单个文件的加载问题（有错误时退出码 1） |
 | `expnote rig add` / `revise` / `list` / `show` / `history` / `diff` / `delete` | 带版本的试验台（setup）记录；每个版本不可变；`run add` 和 `run update` 接受 `--rig ID[@REV]` |
 | `expnote run-media roots` / `add-root PATH` / `remove-root PATH` | 用户级目录：Web UI 只能从这些目录（及工作区目录）提供已登记的图片、视频和 PDF；审计事件写入配置目录的 `events.jsonl` |
-| `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表 |
-| `expnote doc links DOC_ID [--workspace WS] [--json]` | 只读：一篇文档里写的 `[[...]]` 链接（带行号、目标和 `ok`、`title`、`ambiguous`、`missing` 四种解析结果；有歧义的列出候选）以及链接到它的在用文档，直接取自 `expnote.sqlite`（schema 8 的 `doc_links`，见 {doc}`../guides/doc-links`） |
+| `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表；`update --title` 会同时改写其他文档里的 `[[旧标题]]` 链接（结果里的 `link_updates`；`--no-update-links` 只统计不改写；见 {doc}`../guides/doc-links`） |
+| `expnote doc links DOC_ID [--workspace WS] [--json]` | 只读：一篇文档里写的 `[[...]]` 链接（带行号、目标和 `ok`、`title`、`ambiguous`、`missing` 四种解析结果；有歧义的列出候选；plan、decision 等研究记录在唯一链接的研究项目认识它时为 `ok`，与页面一致）以及链接到它的在用文档，取自 `expnote.sqlite`（schema 8 的 `doc_links`，见 {doc}`../guides/doc-links`） |
 | `expnote doc inbox [--workspace WS] [--project P] [--json]` | 只读：用户在本工作区 Runs 文档上尚未处理的批注（加 `--project` 时还包括该项目计划、证据、结果和分析文档上的批注），每条带地址、文档、版本、是否在等待 agent 以及正文；方法论轮次不在这里列出 |
 | `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | 以 agent 身份回复本工作区 Runs 文档上的用户批注（`author_type` 为 agent）；默认只预览（退出码 4，不写入）；`--apply` 把回复写入该工作区的 `annotations.sqlite` 并记录到 `events.jsonl`；链接的工作区、已删除文档的批注、或已关闭 Runs 文档批注开关时会被拒绝 |
 | `expnote collection add` / `list` / `show` / `update` / `delete`，`collection topic add` / `list` | 合集记录及其主题 |
@@ -345,7 +345,7 @@ expnote methodology load file.yaml --apply --agent <model>
 
 | 组 | 命令 |
 |---|---|
-| `expnote plan` | `list`、`next-id`、`show`、`bundle`、`submit`、`checklist`、`condition`、`advance`、`close`、`withdraw`、`reopen`、`adopt` |
+| `expnote plan` | `list`、`next-id`、`show`、`bundle`、`submit`、`checklist`、`condition`、`advance`、`close`、`withdraw`、`reopen`、`adopt`（`adopt --no-update-links` 不改写其他笔记里指向草稿旧文件名的链接，只统计数量） |
 | `expnote decision` | `list`、`show`、`new`、`set`、`export`、`restore`、`migrate-scopes` |
 | `expnote exec` | `list`、`show`、`freeze`、`advance` |
 | `expnote ev` | `list`、`publish`、`register`、`split`、`label show` / `label set` / `label commit` |
@@ -441,7 +441,8 @@ expnote theme reset [--json]
 | `expnote reindex [--full]` | 更新笔记索引，绝不改动 vault |
 | `expnote index semantic build [--project --force --dry-run --provider --model --json]` | 把新增和变化的片段嵌入可选的语义索引 |
 | `expnote index semantic stats [--project --json]` | 语义配置（绝不含密钥）与索引状态 |
-| `expnote index semantic clear [--project --json]` | 删除语义索引（它只是缓存） |
+| `expnote index semantic clear [--project --json]` | 删除语义索引、ANN 文件和查询缓存（都只是缓存） |
+| `expnote index semantic eval --queries FILE.jsonl [--project --k --modes --query-instruction --details --json]` | 用你自己的查询衡量词法、语义、混合三种检索的 recall@k、MRR 与 hit@k |
 
 ### 语义搜索（可选）
 
@@ -454,38 +455,139 @@ expnote theme reset [--json]
 
 ```toml
 enabled = true                  # 默认 false；EXPNOTE_EMBEDDING_ENABLED
-provider = "openai_compat"      # openai_compat | qwen | openai | ollama |
-                                # local | fastembed | sentence-transformers
+provider = "openai_compat"      # openai_compat | qwen | openai | siliconflow |
+                                # ollama | local | fastembed | sentence-transformers
 model = "text-embedding-3-small"        # EXPNOTE_EMBEDDING_MODEL
 base_url = "https://api.openai.com/v1"  # EXPNOTE_EMBEDDING_BASE_URL
 api_key_env = "OPENAI_API_KEY"  # 保存密钥的环境变量的“名字”
+api_key_file = "semantic.key"   # 默认：<配置目录>/semantic.key（见下）
 batch_size = 25
 timeout_seconds = 30
 max_chars = 8000                # 超出部分不参与嵌入
-dimensions = 1024               # 可选
+dimensions = 1024               # 可选（Matryoshka 截断，见下）
+query_instruction = "..."       # 查询前缀里的任务描述；"" 表示关闭
+chunk_chars = 2000              # 更长的章节会被切成窗口
+chunk_overlap = 200             # 相邻窗口重复的字符数
+ann = "auto"                    # auto | off（见“大型索引”）
+ann_min_chunks = 20000          # `auto` 从这么多片段起生成 ANN 文件
+chunk_filter = true             # false：原样嵌入每个片段（见“片段过滤”）
+min_chunk_chars = 40            # 被过滤过的片段至少要剩下这么多个字母才会嵌入
 ```
 
 - `EXPNOTE_EMBEDDING_PROVIDER`（回退 `EMBEDDING_PROVIDER`）、`..._MODEL`、
-  `..._BASE_URL`、`..._API_KEY`（各自回退到 `EMBEDDING_*`）会覆盖文件。密钥只从环境变量
-  读取（`EXPNOTE_EMBEDDING_API_KEY`，否则 `api_key_env` 指的变量，再否则 `qwen`
-  用 `DASHSCOPE_API_KEY`、`openai` 用 `OPENAI_API_KEY`）。`semantic.toml` 没有密钥字段，
-  密钥绝不会被打印、记日志、保存，也不会出现在错误或警告里。
-- `openai_compat`（默认）、`openai`、`qwen`（DashScope 兼容模式）和 `ollama`
-  （`http://127.0.0.1:11434/v1`，无需密钥）用标准库调用 `POST {base_url}/embeddings`。
+  `..._BASE_URL`、`..._API_KEY`（各自回退到 `EMBEDDING_*`）会覆盖文件。**API 密钥**
+  按此顺序取：`EXPNOTE_EMBEDDING_API_KEY`（或 `EMBEDDING_API_KEY`）、`api_key_env`
+  指的变量（默认：`qwen` 用 `DASHSCOPE_API_KEY`、`openai` 用 `OPENAI_API_KEY`、
+  `siliconflow` 用 `SILICONFLOW_API_KEY`），最后是**密钥文件**。密钥文件由 `api_key_file`
+  （或 `EXPNOTE_EMBEDDING_API_KEY_FILE`）指定，默认是配置目录里的 `semantic.key`：只有一行，
+  只写密钥本身，不要 `KEY=` 前缀，也不要引号。请让它只有你自己能读
+  （`install -m 600 /dev/null ~/.config/expnote/semantic.key`，再粘贴密钥）；组或其他用户
+  可读的文件会被拒绝，报 `CONFIG_INVALID`，补救办法是 `chmod 600 <路径>`，多于一行的文件
+  同样被拒绝。默认文件不存在只表示没有密钥；你明确写出的 `api_key_file` 不存在则是错误。
+  设置了环境变量密钥时不会读这个文件。`semantic.toml` 本身不接受密钥，密钥绝不会被打印、
+  记日志、保存，也不会出现在错误或警告里（`stats` 只显示 `hasApiKey` 与 `apiKeySource`，
+  即 `env` 或 `file`）。
+- `openai_compat`（默认）、`openai`、`qwen`（DashScope 兼容模式）、`siliconflow` 和
+  `ollama`（`http://127.0.0.1:11434/v1`，无需密钥）用标准库调用 `POST {base_url}/embeddings`。
+  HTTP 429（限流）最多重试四次，等待 `Retry-After`，或 1、2、4、8 秒（最长 60 秒）。
   `base_url` 必须是带主机名、不含凭据的 `http://` 或 `https://`；不跟随重定向；响应上限
   20 MiB；密钥绝不会经明文 `http://` 发往非本机主机。
 - `local`、`fastembed`、`sentence-transformers` 只在被选用时才导入对应的包；没有时命令以
   `SEMANTIC_UNAVAILABLE` 失败（`pip install 'expnote[semantic-local]'`）。
 - 损坏的 `semantic.toml` 是 `CONFIG_INVALID`（退出码 `6`），且绝不会被改写。
 
+**SiliconFlow。** `provider = "siliconflow"` 预设 `base_url =
+"https://api.siliconflow.cn/v1"`、`model = "Qwen/Qwen3-Embedding-8B"`、
+`batch_size = 16`（端点每次请求最多 32 条输入）、`timeout_seconds = 60`、
+`max_chars = 4000`、`chunk_chars = 1200`、`chunk_overlap = 150`，密钥变量为
+`SILICONFLOW_API_KEY`。默认用纯文本模型，因为它检索研究文本远好于 `Qwen/Qwen3-VL-Embedding-8B`（在一个真实项目的查询集上 hit@10 为 0.92 对 0.56）；要换模型就设置 `model`。该模型原生向量有 4096 个数，支持 Matryoshka 截断：`dimensions =
+1024` 让端点只返回前 1024 个（若返回的向量比 `dimensions` 更长，expnote 也会自行截断并
+重新归一化，所以即使提供方忽略这个参数，索引也保持一致）。1024 维只需要 4096 维四分之一
+的磁盘和内存；不写 `dimensions` 则用完整向量。限流按账号等级计算（新账号：每分钟 1,000
+次请求、40,000 个 token），所以大项目首次 `build` 的速度会受 429 重试节奏限制。
+
+```toml
+enabled = true
+provider = "siliconflow"
+dimensions = 1024
+```
+
+并把密钥单独放在 `~/.config/expnote/semantic.key`（权限 `600`）。
+
+**查询指令。** Qwen3 嵌入模型训练时，查询形如 `Instruct: <任务>\nQuery: <查询>`，文档则不加
+前缀。模型名同时含 `qwen3` 与 `embedding` 时（`siliconflow` 的默认模型就是），expnote 对查询
+发送这种形式，并附一个针对笔记和实验记录的默认任务；`query_instruction = "你的任务"`
+修改任务，`query_instruction = ""` 则只发送原始查询（其他模型除非你设置，否则不加前缀）。
+它只影响查询，因此改动不会触发重新嵌入；`index semantic eval --query-instruction 任务`
+可以在你的查询上对比不同设置。查询向量按提供方、模型、维度和实际发送文本的哈希缓存
+（不保存文本），放在 `semantic.sqlite` 旁的 `semantic-queries.sqlite`（保留最近 500 条），
+重复的查询不会再发请求。
+
+**片段。** 一个片段是带标题的笔记或文档章节（`标题\n\n正文`）。长于 `chunk_chars`（默认
+2000）的章节会在行尾和句尾处切成不超过该长度的窗口，每个窗口重复前一个窗口最多
+`chunk_overlap` 个字符，并带上 `标题 — 小节名`；第一个之后的窗口的章节编号形如
+`§n.m~2`、`~3`，命中仍指向整个章节。（`max_chars` 仍会截断实际发送的内容。）把文本限制在
+512 个 token 的模型需要更小的 `chunk_chars`；`siliconflow` 预设用 1200 个字符，约合 400
+个英文 token 或 800 个中文 token。
+
+**片段过滤。** 词法搜索已经能精确找到 id、数字和路径，`hybrid` 又把两者融合，所以嵌入这一路
+只保留文字的含义，不为其余内容付费。`chunk_filter = true`（默认；`false` 则原样嵌入每个片段）时：
+
+- *数值表格与数据转储。* Markdown 表格的一行，若至少 60% 的单元格是数字、单位、`±`、`%`、
+  破折号、`n/a` 或空，就会被去掉；表头行（以及还有数据行时的 `---` 分隔行）和表格周围的文字
+  保留，所以片段仍然说明这张表测的是什么。连续四行及以上、其中一半记号是数字或 `key=数字`
+  的内容（粘贴的指标转储）也会被去掉；带数字的普通句子绝不会。被这样裁剪过、剩下的字母少于
+  `min_chunk_chars` 的片段不会嵌入（未被裁剪的短笔记总会嵌入）。
+- *运行（run）。* 每个运行只生成一个紧凑片段，而不是每个字段一个：`status`、不超过 400 个字符的
+  `purpose`、`relation`、`result`、`analysis` 文字，以及描述性的元数据（`algorithm: ppo`、
+  `env: ToyReach-v1`、`seed: 3`、`tags`、`template`、`notes` 等）。元数据的键名若表示路径、文件、
+  日志、命令、url、主机、容器、镜像、pid、ip、端口、commit、哈希、摘要或时间（如 `started_at`），
+  或值是 URL、路径、命令、哈希、时间戳、IP 地址、`名字-<十六进制>` 形式的作业或容器名、超过
+  120 个字符的嵌套 JSON、超过 48 个字符的单个记号，就会被去掉。超过 400 个字符的人工撰写字段
+  （或元数据值）保留自己的片段，章节号也是它自己的，命中仍指向该运行。
+
+片段文本变了，所以开启或关闭过滤后的第一次构建会重新嵌入被改动的片段，其余按哈希复用。
+`index semantic build --dry-run` 在发送任何内容之前就能显示效果（见下）。
+
 `index semantic build` 读取 vault 笔记和跨存储搜索索引，对每个片段计算哈希，只为新增或
 变化的片段调用嵌入器；其余复用，消失的删除。提供方、模型或维度变了，或加了 `--force`，
-就全部重新嵌入。失败的构建什么也不写。`--dry-run` 输出 `{toEmbed, reused, toPrune,
-estimatedChars, provider, model}`；实际运行输出 `{built, provider, model, dimensions,
+就全部重新嵌入。失败的构建什么也不写。`--dry-run` 输出 `{total, toEmbed, reused, toPrune,
+estimatedChars, provider, model, byNamespace, filtered}`：`byNamespace` 把每个命名空间映射到
+`{chunks, chars, toEmbed, estimatedChars, filteredChunks, filteredChars}`（语料里有什么、将发送什么、
+过滤器从中去掉了什么），`filtered` 是合计的 `{enabled, chunks, chars}`；文本输出按命名空间列出
+同样的内容。实际运行输出 `{built, provider, model, dimensions,
 embedded, reused, pruned, total, path}`。向量（单位长度 float32）存放在数据目录里
 `xsearch.sqlite` 旁边的 `semantic.sqlite`：可重建的缓存，在项目状态之外，也不进备份。
 `index semantic stats` 报告 `enabled`、`provider`、`model`、`baseUrl`、`hasApiKey`、
-各命名空间的片段数、`dimensions`、`builtAt`、`compatible` 和 `stale`。
+`apiKeySource`、各命名空间的片段数、`dimensions`、`builtAt`、`compatible`、`stale` 和
+`vectorBackend`（当前使用哪种排序；人类可读输出里有一行 `backend:`）。实际运行还会输出 `ann`。
+
+### 大型索引：先精确，再用 ANN 文件
+
+一次查询就是与每个向量做点积。精确路径对每个索引文件只读取一次向量并留在内存里（Web UI
+这样的长驻进程只付一次代价；每次 CLI 调用都要付一次）：有 numpy 时是一次矩阵乘法，没有则是
+纯 Python 循环。在 4 核笔记本上（合成的聚类向量），10 万个 1024 维向量的精确搜索约 7 ms，
+30 万个约 22 ms，但读取 30 万 x 1024 的向量要 3 秒和 1.2 GB 内存，之后才能回答第一次查询。
+
+片段数达到 `ann_min_chunks`（默认 20000）后，`build` 还会用
+[usearch](https://github.com/unum-cloud/usearch)（`pip install 'expnote[semantic-ann]'`）在
+`semantic.sqlite` 旁写出 float16 的 HNSW 图 `semantic.<构建号>.ann`。它通过内存映射打开，
+新进程几毫秒就能回答，内存只有一半（30 万 x 1024：打开 17 ms，每次查询 0.36 ms，recall@10
+为 0.98 至 0.997）。`build` 只用变化的片段更新它（变化超过四分之一则整体重写），并在新的
+`semantic.sqlite` 替换旧文件之前写好它，属于别的构建的图会被忽略；图构建失败只是警告
+（`ANN_BUILD_FAILED`），由精确路径继续回答。它和 `semantic.sqlite` 一样是可重建的缓存：
+`clear` 会删除它，备份从不包含它，缺失或损坏时下一次 `build` 会重建。限定在某个命名空间、
+而该命名空间在最近邻中很少出现时，会在该命名空间内做精确排序。`ann = "off"` 保持精确路径；
+没有 usearch 或 numpy 时一切照常，`stats` 会说明当前由哪个后端回答。
+
+### 衡量检索质量
+
+`index semantic eval --queries queries.jsonl` 对每条查询分别用词法、语义、混合三种模式运行
+（`--modes` 可缩小范围；语义模式需要已构建的索引），并按模式输出 recall@k、MRR 与 hit@k
+（`--k`，默认 10；`--details` 会加上每条查询中各期望项的名次）。文件每行是
+`{"query": "...", "expected": ["RUL-0001", "note:Alpha Note"]}`；期望项按 `ref`、`ns:ref`
+或 vault 路径匹配命中。输出是确定性的（`--json`），不写入任何东西，语义模式对每条查询只嵌入
+一次（有缓存）。
 
 `search --mode` 决定参与的检索腿：
 

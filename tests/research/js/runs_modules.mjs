@@ -33,6 +33,7 @@ const {diffView} = await import('/research/diff-view.js');
 const {EditableDocPage} = await import('/research/editable-doc-page.js');
 const {RUNS_KINDS, readBootstrap, rootIsRuns} = await import('/research/bootstrap.js');
 const {runsRoute} = await import('/research/runs/index.js');
+const {linkUpdatesNote} = await import('/research/runs/doc-page.js');
 const {layoutFor, themeLayout, colorForRun} = await import('/research/runs/charts.js');
 const {widthRules} = await import('/research/runs/benchmark-page.js');
 const {isTrustedLocalImage} = await import('/research/ui.js');
@@ -240,6 +241,14 @@ const {isTrustedLocalImage} = await import('/research/ui.js');
   assert.doesNotMatch(html, /<b>|<i>/);
   assert.match(html, /Beta &lt;b&gt;/);
   assert.doesNotMatch(html, /style=|onclick=|onerror=/);
+  // a thing of the research project opens its own page, named by the server
+  const research = docLinksCard({links: [
+    {raw: 'PLAN-001', target_raw: 'PLAN-001', target_kind: 'plan', target_id: 'PLAN-001', target_title: 'A <i>plan</i>', href: '/research/#/p/ppo/plan/PLAN-001', section: '', label: '', line_no: 2, resolution: 'ok'},
+    {raw: 'x', target_raw: 'x', target_kind: 'plan', target_id: 'X-1', href: '//evil.test/x', section: '', label: '', line_no: 3, resolution: 'ok'},
+  ], backlinks: []});
+  assert.match(research, /<a class="wl typed plan" data-ref="PLAN-001" href="\/research\/#\/p\/ppo\/plan\/PLAN-001">A &lt;i&gt;plan&lt;\/i&gt;<\/a>/);
+  assert.doesNotMatch(research, /evil\.test/, 'a protocol-relative href is never emitted');
+  assert.doesNotMatch(research, /data-nav="[^"]*PLAN-001/);
   // a linked (read-only) workspace keeps its key and has no route for benchmarks
   const linked = docLinksCard({...env, readonly: true, workspace_key: 'w123'});
   assert.match(linked, /data-nav="#\/w\/w123\/doc\/d2"/);
@@ -316,5 +325,16 @@ const {isTrustedLocalImage} = await import('/research/ui.js');
   assert.equal(run.form.purpose.disabled, false);
   assert.equal(button.disabled, false);
   assert.equal(run._saving, false);
+}
+// ---- the note after a retitle that rewrote links ------------------------------------------------
+{
+  const tr = (key, params) => `${key}:${JSON.stringify(params)}`;
+  assert.equal(linkUpdatesNote(undefined, tr), '');
+  assert.equal(linkUpdatesNote({links: 0, documents: 0, unresolved: []}, tr), '');
+  assert.equal(
+    linkUpdatesNote({links: 3, documents: 2, unresolved: []}, tr),
+    'runs.doc.linksUpdated:{"count":3,"documents":"runs.doc.nDocuments:{\\"count\\":2}"}',
+  );
+  assert.match(linkUpdatesNote({links: 0, documents: 0, unresolved: [{}]}, tr), /^runs\.doc\.linksUnresolved:\{"count":1\}$/);
 }
 console.log('ok');

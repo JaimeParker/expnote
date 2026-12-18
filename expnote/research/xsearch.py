@@ -8,7 +8,9 @@ and is never part of a backup. It holds:
   published annotations, linked-workspace runs, docs, benchmarks and
   collections, and the legacy decisions;
 - `xlinks`: every `[[...]]` mention (vault notes, documents, record bodies, run
-  analyses, workspace docs) and every live typed edge of the methodology store.
+  analyses, workspace docs), every bare record id in a note, document or
+  workspace doc that names one live record (kind `bare`, the ids the rendered
+  page links) and every live typed edge of the methodology store.
 
 Sources are read only (`?mode=ro` or the CLI's read-only preview copy), never
 attached. A source's stamp (`runs._sqlite_stamp`), the vault index content
@@ -41,7 +43,7 @@ from expnote import doc_links
 from expnote.path_guard import PathGuardError, resolve_within
 from expnote.research import ref_text
 from expnote.research.errors import ResearchError
-from expnote.research.extract import extract_links
+from expnote.research.extract import extract_bare_ids, extract_links
 from expnote.research.glossary import term_key
 from expnote.research.index import LOCK_TIMEOUT_SECONDS, rel_prefix
 from expnote.research.refs import (
@@ -49,6 +51,7 @@ from expnote.research.refs import (
     SEARCH_NS,
     WORKSPACE_NS,
     RefResolver,
+    bare_record,
     benchmark_extra,
     missing,
     refuse_pending_recovery,
@@ -58,7 +61,7 @@ from expnote.research.textkit import is_attachment_name, parse_link, sha256_text
 from expnote.workspace import data_home
 
 XSEARCH_SCHEMA = 2
-ENGINE_VERSION = "xsearch-3"
+ENGINE_VERSION = "xsearch-4"
 ALL_NS = SEARCH_NS
 RRF_K = 60
 LEG_DEPTH = 200
@@ -390,6 +393,27 @@ class _Builder:
                  found.resolution, src_path),
             )  # fmt: skip
 
+    def bare_mentions(
+        self, src_ns, src_ref, ver, text, fm_len=0, src_path=None, head_lines=0
+    ):
+        """A bare record id (`DSN-0033`) in prose is a mention of that record when
+        it names one live record, exactly when the rendered page links it
+        (`refs.bare_record`). Unknown, ambiguous and self ids are not recorded."""
+        for token, line in extract_bare_ids(text, fm_len):
+            try:
+                found = self.resolver.resolve(token)
+            except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+                continue
+            if not bare_record(found) or found.key == (src_ns, src_ref):
+                continue
+            self.conn.execute(
+                "INSERT INTO xlinks(src_ns, src_ref, src_ver, src_line, raw, kind, "
+                "rel, dst_ns, dst_ref, dst_section, label, resolution, src_path) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (src_ns, src_ref, ver, line + head_lines, token, "bare", "mentions",
+                 *found.key, "", "", "ok", src_path),
+            )  # fmt: skip
+
     # What a `doc_links` target kind is called in the index.
     _WS_NS = {
         "doc": "wsdoc", "run": "run", "benchmark": "benchmark",
@@ -543,6 +567,7 @@ def _index_notes_links(builder: _Builder) -> None:
         else:
             text, fm_len = row["fm_raw"] + row["body"], len(row["fm_raw"])
         builder.links(src.ns, src.ref, None, text, fm_len, src_path=row["rel"])
+        builder.bare_mentions(src.ns, src.ref, None, text, fm_len, src_path=row["rel"])
 
 
 def _index_legacy_decisions(builder: _Builder) -> None:
@@ -691,6 +716,7 @@ def _index_documents(builder: _Builder, store) -> None:
             "doc", row["doc_id"], kind=row["doc_kind"], title=row["title"], text=text,
             source=row["file_key"], chunked=True, ver=row["current_version_seq"],
         )  # fmt: skip
+        builder.bare_mentions("doc", row["doc_id"], row["current_version_seq"], text)
 
 
 def _index_workspaces(builder: _Builder) -> None:
@@ -722,9 +748,13 @@ def _index_one_workspace(builder: _Builder, name: str, conn) -> None:
         doc("wsdoc", ref, kind="doc", title=r["title"],
             text=ref_text.wsdoc_text(r), source=name, chunked=True,
             links=not from_table)  # fmt: skip
+        head_lines = _WSDOC_HEAD_LINES + str(r["title"] or "").count("\n")
         if from_table and fresh:
-            head_lines = _WSDOC_HEAD_LINES + str(r["title"] or "").count("\n")
             builder.workspace_links(name, r["id"], conn, head_lines=head_lines)
+        if fresh:
+            builder.bare_mentions(
+                "wsdoc", ref, None, r["body"] or "", head_lines=head_lines
+            )
     for r in _rows(
         conn, "SELECT * FROM benchmarks WHERE deleted_at IS NULL ORDER BY id"
     ):
@@ -1425,7 +1455,7 @@ _ORDER = " ORDER BY src_ns, src_ref, src_line, id"
 def _rel_clause(rel: str) -> str:
     return {
         "all": "1",
-        "mentions": "kind IN ('link', 'embed')",
+        "mentions": "kind IN ('link', 'embed', 'bare')",
         "typed": "kind = 'typed'",
     }[rel]
 

@@ -221,7 +221,11 @@ def test_web_patch_doc_updates_editable_fields_and_logs_event(tmp_path):
 
     assert data["title"] == "New Summary"
     assert data["body"] == "Body with [[wandb123]]"
-    assert 'href="#/run/wandb123"' in data["body_html"]
+    # a run link is the typed link of every other target, with the run hook kept
+    assert (
+        '<a class="wl typed run" data-ref="wandb123" data-run-link="wandb123" '
+        'data-status="running" href="/#/run/wandb123">wandb123</a>'
+    ) in data["body_html"]
     with transaction(tmp_path) as conn:
         row = conn.execute("SELECT * FROM docs WHERE id = ?", ("summary",)).fetchone()
     assert row["title"] == "New Summary"

@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import re
+import sqlite3
 import threading
 import xml.etree.ElementTree as etree
 from bisect import bisect_left
@@ -32,9 +33,16 @@ from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 
-from expnote.research.extract import decision_hub_pattern, decision_hub_stem
+from expnote.research import ref_text
+from expnote.research.errors import ResearchError
+from expnote.research.extract import (
+    BARE_ID_RE,
+    decision_hub_pattern,
+    decision_hub_stem,
+)
 from expnote.research.frontmatter import split_frontmatter
 from expnote.research.index import IMAGE_EXTS, rel_prefix
+from expnote.research.refs import bare_record, shared_resolver
 from expnote.research.storage_media import local_target
 from expnote.research.textkit import (
     HTML_COMMENT_RE,
@@ -203,6 +211,8 @@ class LinkResolver:
         self.run_app = run_app
         self.source = source
         self.archived = archived
+        # False inside an embedded body: an embed is one level deep.
+        self.embeds = True
 
         self._notes: dict[str, LinkTarget] = {}
         self.hub = decision_hub_stem(view.profile)
@@ -281,6 +291,21 @@ class LinkResolver:
         if decision is not None:
             return LinkTarget(page_url(pid, "decision", decision), "decision")
         return self._run_or_missing(stem, whole or stem)
+
+    def record(self, token: str) -> LinkTarget | None:
+        """The link of a bare record id (`DSN-0033`), or None: only an id that
+        names one live record, by id and with a page, is ever linked."""
+        try:
+            found = shared_resolver(self.view).resolve(token)
+        except (ResearchError, sqlite3.Error, OSError, ValueError, OverflowError):
+            return None
+        if not bare_record(found):
+            return None
+        return LinkTarget(found.href, found.ns, found.key[1], found.status)
+
+    def embed_source(self, target: str) -> EmbedSource | None:
+        """What `![[target]]` shows, or None (then the normal link chip stays)."""
+        return shared_resolver(self.view).embed_source(target)
 
     def _stored_decision(self, stem: str) -> str | None:
         """Id of the store decision a `[[PREFIX-NNNN]]` link names, if there is one."""
@@ -423,6 +448,119 @@ class EmbedPattern(InlineProcessor):
             return _chip(name, "file", "attachment"), m.start(0), m.end(0)
         link = _link(name, self.resolver.note(name), "embedded note (shown as a link)")
         return link, m.start(0), m.end(0)
+
+
+class BareIdPattern(InlineProcessor):
+    """A bare record id (`DSN-0033`, `RUN-001`) is a link when it names one live
+    record: unknown and ambiguous ids stay text, and so does an id inside code,
+    a link or math (those never reach this pattern as text)."""
+
+    ANCESTOR_EXCLUDES = ("a",)
+
+    def __init__(self, resolver: LinkResolver):
+        super().__init__(BARE_ID_RE.pattern)
+        self.resolver = resolver
+
+    def handleMatch(self, m, data):  # noqa: N802 - markdown API
+        target = self.resolver.record(m.group(0))
+        if target is None:
+            return None, None, None
+        return _link(m.group(0), target), m.start(0), m.end(0)
+
+
+# ---- embeds: a line holding only `![[target]]` shows the target's text ---------------
+
+EMBED_MAX_CHARS = 6000
+_EMBED_LINE = re.compile(r"[ ]{0,3}!\[\[([^\[\]\n]+?)\]\][ \t]*")
+_HEADING_ID = re.compile(r'(<h[1-6])\sid="[^"]*"')
+
+
+@dataclasses.dataclass(frozen=True)
+class EmbedSource:
+    """The text an embed shows, and where it comes from."""
+
+    title: str
+    href: str | None
+    text: str
+    doc_id: str | None = None  # a workspace doc: its images are served for this id
+
+
+def _embed_text(text: str, section: str) -> tuple[str, bool] | None:
+    """`(markdown, cut)`: the text of an embed (only `section` when named), cut at a
+    line boundary past `EMBED_MAX_CHARS`; None for a section that is not exactly one."""
+    text = strip_frontmatter(text)
+    if section:
+        entries = ref_text.select_sections(ref_text.outline(text), section)
+        if len(entries) != 1:
+            return None
+        lines = ref_text.split_lines(text)
+        text = "\n".join(lines[entries[0]["startLine"] - 1 : entries[0]["endLine"]])
+    if len(text) <= EMBED_MAX_CHARS:
+        return text, False
+    cut = text.rfind("\n", 0, EMBED_MAX_CHARS)
+    text = text[: cut if cut > 0 else EMBED_MAX_CHARS]
+    fences = sum(1 for ln in text.split("\n") if ln.lstrip().startswith(("```", "~~~")))
+    return (text + "\n```" if fences % 2 else text), True
+
+
+class EmbedBlock(BlockProcessor):
+    """A paragraph of only `![[target]]` becomes a marked block with the target's
+    rendered text (`fetch(target) -> EmbedSource | None`, `render(text, source)`
+    -> HTML). Anything it cannot show, it leaves to the ordinary link chip."""
+
+    def __init__(self, parser, fetch, render):
+        super().__init__(parser)
+        self.fetch, self.render = fetch, render
+
+    def test(self, parent, block):
+        return bool(_EMBED_LINE.fullmatch(block.strip("\n")))
+
+    def run(self, parent, blocks):
+        match = _EMBED_LINE.fullmatch(blocks[0].strip("\n"))
+        parsed = parse_link(match.group(1))
+        if not parsed.target or "." in parsed.target:  # an image or attachment
+            return False
+        source = self.fetch(parsed.target)
+        shown = _embed_text(source.text, parsed.section) if source else None
+        if shown is None:
+            return False
+        text, cut = shown
+        # The rendered body is stashed whole: it was made by the same sanitising
+        # engine as any body, and its headings must not repeat this page's ids.
+        html = _HEADING_ID.sub(r"\1", self.render(text, source))
+        block = etree.SubElement(parent, "div", {"class": "embed-note"})
+        if cut:
+            block.set("data-truncated", "true")
+        head = etree.SubElement(block, "div", {"class": "embed-head"})
+        label = source.title + (f" › {parsed.section}" if parsed.section else "")
+        origin = etree.SubElement(
+            head,
+            "a" if source.href else "span",
+            {"class": "embed-source", **({"href": source.href} if source.href else {})},
+        )
+        origin.text = label
+        body = etree.SubElement(block, "div", {"class": "embed-body"})
+        body.text = self.parser.md.htmlStash.store(html)
+        if cut and source.href:
+            more = etree.SubElement(
+                block, "a", {"class": "embed-more", "href": source.href}
+            )
+            more.set("data-i18n", "core.embed.more")
+            more.text = "Continue reading"
+        blocks.pop(0)
+        return True
+
+
+def _render_embedded(resolver: LinkResolver, text: str, source: EmbedSource) -> str:
+    """The body of a research embed: the same engine, one level down (no embeds)."""
+    inner = LinkResolver(
+        resolver.view,
+        resolver.run_app,
+        source=resolver.source,
+        archived=resolver.archived,
+    )
+    inner.embeds = False
+    return _make_engine(resolver.view, resolver.run_app, resolver=inner).convert(text)
 
 
 class HubRefPattern(InlineProcessor):
@@ -769,6 +907,20 @@ class ObsidianExtension(Extension):
             )
         md.inlinePatterns.register(EmbedPattern(self.resolver), "embed", 187)
         md.inlinePatterns.register(WikilinkPattern(self.resolver), "wikilink", 186)
+        if not self.inline:
+            md.inlinePatterns.register(BareIdPattern(self.resolver), "bare_id", 45)
+            if self.resolver.embeds and not self.cells:
+                md.parser.blockprocessors.register(
+                    EmbedBlock(
+                        md.parser,
+                        self.resolver.embed_source,
+                        lambda text, source: _render_embedded(
+                            self.resolver, text, source
+                        ),
+                    ),
+                    "embed_block",
+                    12,
+                )
         md.treeprocessors.register(
             SanitizeLinks(
                 md, self.resolver, inline=self.inline, allow_links=self.allow_links
@@ -1052,11 +1204,14 @@ class _ChartSections(Treeprocessor):
 
 
 class WorkspaceRunLinkPattern(Treeprocessor):
-    """`[[run_id]]` and bare active run ids become `<a data-run-link>` to the run.
+    """`[[run_id]]`, bare active run ids and bare record ids become links.
 
-    It walks the finished tree (text outside code, links and math), so a run id in
+    It walks the finished tree (text outside code, links and math), so an id in
     a code span, a link label or a URL is left alone; `[[unknown]]` loses its
-    brackets. Run links keep the legacy shape `<a href="#/run/ID" data-run-link="ID">`.
+    brackets. With `typed_refs` every found target, a run included, is the same
+    typed link (`wl typed <ns>`, `data-ref`, `data-status`); a run link also keeps
+    its `data-run-link` hook. Without it a run is the legacy
+    `<a href="#/run/ID" data-run-link="ID">`.
     """
 
     SKIP = frozenset({"code", "pre", "a", "script", "style"})
@@ -1067,6 +1222,10 @@ class WorkspaceRunLinkPattern(Treeprocessor):
         self.typed_refs = typed_refs
         self.refs: list[tuple[dict, ParsedLink]] = []
 
+    def _typed_mark(self, found: dict, parsed: ParsedLink) -> str:
+        self.refs.append((found, parsed))
+        return f"\x02expnoteref:{len(self.refs) - 1}\x03"
+
     def _wikilink(self, inner: str) -> str:
         """Resolve a bracketed `[[...]]` through `typed_refs` first so ambiguous
         ids never silently pick a run and `[[run|label]]`/`[[run#sec]]`/`[[ws:run]]`
@@ -1076,31 +1235,54 @@ class WorkspaceRunLinkPattern(Treeprocessor):
         parsed = parse_link(inner)
         found = self.typed_refs(parsed.target) if parsed.target else None
         if found and found.get("resolution") == "ambiguous":
-            self.refs.append((found, parsed))
-            return f"\x02expnoteref:{len(self.refs) - 1}\x03"
+            return self._typed_mark(found, parsed)
         if found and found.get("href"):
-            if (
-                found.get("ns") == "run"
-                and not parsed.label
-                and not parsed.section
-                and inner in self.active
-                and found.get("href") == "/#/run/" + quote(inner, safe="")
-            ):
-                return f"\x02expnoterun:{inner}\x03"
-            self.refs.append((found, parsed))
-            return f"\x02expnoteref:{len(self.refs) - 1}\x03"
+            return self._typed_mark(found, parsed)
         return f"\x02expnoterun:{inner}\x03" if inner in self.active else inner
+
+    def _bare_run(self, run_id: str) -> str:
+        if self.typed_refs is not None:
+            found = self.typed_refs(run_id)
+            if found and found.get("ns") == "run" and bare_record(found):
+                return self._typed_mark(found, ParsedLink(run_id, "", "", False))
+        return f"\x02expnoterun:{run_id}\x03"
+
+    def _bare_ids(self, text: str) -> str:
+        """Link the bare record ids (`DSN-0033`) of plain text that name one live
+        record; unknown and ambiguous ids stay text."""
+
+        def link(match: re.Match) -> str:
+            found = self.typed_refs(match.group())
+            if not found or not bare_record(found):
+                return match.group()
+            return self._typed_mark(found, ParsedLink(match.group(), "", "", False))
+
+        return BARE_ID_RE.sub(link, text)
 
     def _mark(self, text: str) -> str:
         from expnote.links import _render_run_links
 
-        return _render_run_links(
+        # `![[x]]` that is not a block embed is an ordinary link: no stray `!`.
+        text = text.replace("![[", "[[")
+        marked = _render_run_links(
             text,
             self.active,
             active_wikilink=self._wikilink,
-            active_bare=lambda run_id: f"\x02expnoterun:{run_id}\x03",
+            active_bare=self._bare_run,
             inactive_wikilink=self._wikilink,
         )
+        if self.typed_refs is None:
+            return marked
+        # `split` yields text, kind, id, text, ...: only the text can hold a bare id.
+        out = []
+        for index, piece in enumerate(_RUN_MARK.split(marked)):
+            if index % 3 == 0:
+                out.append(self._bare_ids(piece))
+            elif index % 3 == 1:
+                out.append(f"\x02expnote{piece}:")
+            else:
+                out.append(f"{piece}\x03")
+        return "".join(out)
 
     @staticmethod
     def _anchor(run_id: str) -> etree.Element:
@@ -1231,12 +1413,23 @@ class RunsSanitizeLinks(SanitizeLinks):
 
 
 class RunsDocExtension(Extension):
-    def __init__(self, profile, active_run_ids, doc_id, typed_refs=None):
+    def __init__(self, profile, active_run_ids, doc_id, typed_refs=None, embed=None):
         super().__init__()
         self.profile = profile
         self.active_run_ids = active_run_ids
         self.doc_id = doc_id
         self.typed_refs = typed_refs
+        self.embed = embed
+
+    def _render_embedded(self, text: str, source: EmbedSource) -> str:
+        """An embedded body: the same profile and resolvers, one level down."""
+        return render_runs_markdown(
+            text,
+            self.active_run_ids,
+            doc_id=source.doc_id,
+            profile=self.profile,
+            typed_refs=self.typed_refs,
+        )
 
     def extendMarkdown(self, md):  # noqa: N802 - markdown API
         profile = self.profile
@@ -1249,6 +1442,12 @@ class RunsDocExtension(Extension):
         md.preprocessors.register(math, "stash_math", 29)
         md.treeprocessors.register(ExpandMath(md, math), "expand_math", 8)
         if profile.workspace_run_links:
+            if self.embed is not None:
+                md.parser.blockprocessors.register(
+                    EmbedBlock(md.parser, self.embed, self._render_embedded),
+                    "embed_block",
+                    12,
+                )
             md.treeprocessors.register(
                 WorkspaceRunLinkPattern(md, self.active_run_ids, self.typed_refs),
                 "run_links",
@@ -1273,6 +1472,7 @@ def render_runs_markdown(
     doc_id: str | None = None,
     profile: RenderProfile = RUNS_DOC,
     typed_refs=None,
+    embed=None,
     annotate: bool = False,
 ) -> str:
     """HTML for a workspace Run analysis or Doc body (the `runs_doc` profile).
@@ -1281,13 +1481,17 @@ def render_runs_markdown(
     (`data-block-idx`, `data-section-path`), as a discussion body carries.
 
     `typed_refs(target) -> dict | None` (a `ResolvedRef.to_dict()` of a found
-    thing) turns `[[DSN-0001]]`-style ids that are not runs into links with
-    `data-ref` and `data-status`; without it they lose their brackets.
+    thing) turns `[[DSN-0001]]`-style ids, runs included, and bare record ids into
+    links with `data-ref` and `data-status`; without it they lose their brackets.
+    `embed(target) -> EmbedSource | None` lets a line holding only `![[target]]`
+    show the target's text (one level deep: an embedded body has no embeds).
     """
     extensions = ["fenced_code", "sane_lists", "tables", "toc"]
     if profile.doc_charts:
         extensions.append(DocChartExtension())
-    extensions.append(RunsDocExtension(profile, active_run_ids, doc_id, typed_refs))
+    extensions.append(
+        RunsDocExtension(profile, active_run_ids, doc_id, typed_refs, embed)
+    )
     if annotate:
         extensions.append(_AnnotateExtension())
     engine = markdown.Markdown(

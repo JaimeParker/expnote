@@ -61,6 +61,35 @@ def extract_links(text: str, frontmatter_len: int) -> list[LinkRecord]:
     return out
 
 
+# A record id written bare: `DSN-0033`, `RUN-900A`, `RES-RUN-001`. The one shape
+# the rendered page links and `expnote backlinks` lists; whether the id names a
+# live record is the resolver's call, never this pattern's.
+BARE_ID_RE = re.compile(
+    r"(?<![\w/\\#.:=?&@%~+-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[A-Z]?(?![\w-]|\.\w|/)"
+)
+# What a bare id is never read inside: wikilinks, link destinations, URLs, tags
+# and math. Blanked, not removed, so offsets and line numbers stay true.
+_NOT_PROSE_RE = re.compile(
+    r"\[\[[^\[\]\n]+?\]\]|\]\([^)\n]*\)|<[^>\n]+>|https?://\S+"
+    r"|\$\$.*?\$\$|\$[^$\n]+\$",
+    re.S,
+)
+
+
+def extract_bare_ids(text: str, start: int = 0) -> list[tuple[str, int]]:
+    """`[(id, line)]` for every bare id of `text[start:]` outside code, wikilinks,
+    link destinations, URLs, tags and math (`start` skips a frontmatter)."""
+
+    def blank(match: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", match.group())
+
+    masked = _NOT_PROSE_RE.sub(blank, _mask_code(text))
+    return [
+        (match.group(), masked.count("\n", 0, match.start()) + 1)
+        for match in BARE_ID_RE.finditer(masked, start)
+    ]
+
+
 def quote_map(nodes: dict) -> dict:
     """Quoting style of each frontmatter value (what `SCHEMA.UNQUOTED` needs)."""
     yaml = import_yaml()

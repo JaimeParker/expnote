@@ -3,6 +3,7 @@ lists and shows, plan bundle, todo, next, doctor, guide research."""
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -69,10 +70,10 @@ CursorOption = Annotated[
 
 index_app = typer.Typer(
     help="Derived search indexes (rebuildable caches, never backed up): "
-    "`index semantic build|stats|clear`.",
+    "`index semantic build|stats|clear|eval`.",
 )
 semantic_app = typer.Typer(
-    help="Optional semantic (embedding) search: build, stats, clear. Off until "
+    help="Optional semantic (embedding) search: build, stats, clear, eval. Off until "
     "`enabled = true` in semantic.toml; see `expnote search --mode`.",
     epilog="API keys come from the environment (EXPNOTE_EMBEDDING_API_KEY, or "
     "the variable `api_key_env` names) and are never printed or stored. "
@@ -272,15 +273,27 @@ def semantic_build_command(
 
     def render(data: dict) -> str:
         if data.get("dryRun"):
-            return (
+            cut = data["filtered"]
+            lines = [
                 f"dry-run: {data['toEmbed']} to embed ({data['estimatedChars']} "
                 f"chars), {data['reused']} reused, {data['toPrune']} to prune "
-                f"[{data['provider']}/{data['model']}]"
-            )
+                f"[{data['provider']}/{data['model']}]",
+                f"removed by filters ({'on' if cut['enabled'] else 'off'}): "
+                f"{cut['chunks']} chunks, {cut['chars']} chars",
+            ]
+            for ns, row in data["byNamespace"].items():
+                lines.append(
+                    f"  {ns}: {row['chunks']} chunks ({row['chars']} chars), "
+                    f"{row['toEmbed']} to embed ({row['estimatedChars']} chars), "
+                    f"filtered {row['filteredChunks']} ({row['filteredChars']} chars)"
+                )
+            return "\n".join(lines)
+        ann = data.get("ann") or {}
         return (
             f"built {data['total']} chunks: {data['embedded']} embedded, "
             f"{data['reused']} reused, {data['pruned']} pruned "
             f"[{data['provider']}/{data['model']}, {data['dimensions']} dims]"
+            + (f"; ANN {ann['built']}" if ann.get("built") else "")
         )
 
     run_command("index semantic build", as_json, action, render)
@@ -300,7 +313,81 @@ def semantic_stats_command(
         with open_view(project) as view:
             return CommandResult(semantic.semantic_stats(view, cfg), meta=view.meta())
 
-    run_command("index semantic stats", as_json, action)
+    def render(data: dict) -> str:
+        backend = data["vectorBackend"]
+        ann = backend["ann"]
+        line = f"backend: {backend['active']}"
+        if ann:
+            line += f" (ANN file, {ann['chunks']} vectors, {ann['sizeBytes']} bytes)"
+        elif backend["annAvailable"]:
+            line += f" (exact; ANN from {backend['annMinChunks']} chunks)"
+        else:
+            line += " (exact; no ANN package, `pip install 'expnote[semantic-ann]'`)"
+        head = (
+            f"semantic: {'enabled' if data['enabled'] else 'disabled'}, "
+            f"{data['provider']}/{data['model']}, "
+            + (f"{data['chunks']} chunks" if data["built"] else "not built")
+        )
+        return "\n".join([head, line])
+
+    run_command("index semantic stats", as_json, action, render)
+
+
+@semantic_app.command("eval")
+def semantic_eval_command(
+    queries: Annotated[
+        Path,
+        typer.Option(
+            "--queries",
+            help='JSONL file, one {"query": ..., "expected": [refs]} per line.',
+        ),
+    ],
+    project: ProjectOption = None,
+    k: Annotated[int, typer.Option("--k", min=1, max=200, help="Cutoff.")] = 10,
+    modes: Annotated[
+        str | None,
+        typer.Option(
+            "--modes", help="Comma list of lexical, semantic, hybrid (default: all)."
+        ),
+    ] = None,
+    query_instruction: Annotated[
+        str | None,
+        typer.Option(
+            "--query-instruction",
+            help="Use this task as the query instruction ('' for none) instead "
+            "of the configured one, to compare settings.",
+        ),
+    ] = None,
+    details: Annotated[
+        bool, typer.Option("--details", help="Add the ranks of every query.")
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """recall@k, MRR and hit@k of lexical, semantic and hybrid search."""
+
+    def action() -> CommandResult:
+        from expnote.research import semantic, semantic_eval
+
+        chosen = semantic_eval.parse_modes(modes)
+        items = semantic_eval.load_queries(queries)
+        _refuse_pending(project)
+        task = None if query_instruction is None else query_instruction.strip() or None
+        with (
+            semantic.query_task_override(task)
+            if query_instruction is not None
+            else contextlib.nullcontext(),
+            open_view(project) as view,
+        ):
+            report = semantic_eval.evaluate(view, items, chosen, k, details=details)
+            return CommandResult(report, meta=view.meta())
+
+    run_command("index semantic eval", as_json, action, _render_eval)
+
+
+def _render_eval(data: dict) -> str:
+    from expnote.research import semantic_eval
+
+    return semantic_eval.render(data)
 
 
 @semantic_app.command("clear")

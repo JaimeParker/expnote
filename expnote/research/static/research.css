@@ -611,6 +611,14 @@ a.wl.typed { font-variant-numeric: tabular-nums; border-bottom: 2px solid var(--
 .wl[data-status="proposed"], .wl[data-status="open"], .wl[data-status="draft"], .wl[data-status="running"], .wl[data-status="review"], .wl[data-status="read-out"], .wl[data-status="needs_research"] { border-bottom-color: var(--amber); }
 .wl[data-status="retired"], .wl[data-status="rejected"], .wl[data-status="withdrawn"], .wl[data-status="superseded"], .wl[data-status="retracted"], .wl[data-status="dismissed"], .wl[data-status="failed"], .wl[data-status="dropped"] { border-bottom-color: var(--red); }
 .hubref { white-space: normal; }
+/* `![[target]]` embeds: the target's rendered text in a marked block with a link back. */
+.embed-note { margin: 1em 0; border: 1px solid var(--rule); border-left: 3px solid var(--rule); border-radius: var(--r-sm); background: color-mix(in srgb, var(--rule) 12%, transparent); }
+.embed-head { padding: 4px 10px; font-size: 0.85em; color: var(--muted); border-bottom: 1px solid var(--rule); }
+.embed-source { font-weight: 600; overflow-wrap: anywhere; }
+.embed-body { padding: 2px 12px; overflow-x: auto; }
+.embed-body > :first-child { margin-top: 0.5em; }
+.embed-body > :last-child { margin-bottom: 0.5em; }
+.embed-more { display: block; padding: 4px 10px; font-size: 0.85em; border-top: 1px solid var(--rule); }
 .run-id { font-family: var(--font-mono); }
 .run-id code { white-space: nowrap; }
 

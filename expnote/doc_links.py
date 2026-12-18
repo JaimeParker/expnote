@@ -382,14 +382,43 @@ _LINK_COLUMNS = (
 )  # fmt: skip
 
 
-def _decorate(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]:
+def _decorate(
+    conn: sqlite3.Connection, link: dict[str, Any], resolver=None
+) -> dict[str, Any]:
     link["target_title"] = _title_of(conn, link["target_kind"], link["target_id"])
     if link["resolution"] == "ambiguous":
         link["candidates"] = candidates(conn, link["target_raw"])
+    elif link["resolution"] == "missing" and resolver is not None:
+        _resolve_outside(link, resolver)
     return link
 
 
-def links_for_body(conn: sqlite3.Connection, body: str | None) -> list[dict[str, Any]]:
+def _resolve_outside(link: dict[str, Any], resolver) -> None:
+    """Fill in a link this workspace could not place, from the renderer's own
+    resolver (the page's `typed_refs`: this workspace first, then the linked
+    research project's plans, decisions, documents and notes).
+
+    The stored row stays `missing` (its `target_kind` cannot name a research
+    thing and the research layer is not open while a doc is written), so the
+    answer is computed on read, with the very callback that renders the page."""
+    found = resolver(link["target_raw"])
+    if not found or not found.get("ref") or found.get("resolution") not in (
+        "ok", "alias"
+    ):
+        return
+    ns = found.get("ns") or ""
+    link["target_kind"] = "doc" if ns == "wsdoc" and not found.get("workspace") else ns
+    link["target_id"] = found["ref"]
+    link["target_title"] = found.get("title")
+    link["resolution"] = "ok" if found["resolution"] == "ok" else "title"
+    href = found.get("href")
+    if href:
+        link["href"] = "/research/" + href if href.startswith("#") else href
+
+
+def links_for_body(
+    conn: sqlite3.Connection, body: str | None, resolver=None
+) -> list[dict[str, Any]]:
     """Parse and resolve outgoing links directly from a body string (used for
     historical document versions and un-migrated v7 databases)."""
     cache: dict[str, Resolution] = {}
@@ -411,14 +440,21 @@ def links_for_body(conn: sqlite3.Connection, body: str | None) -> list[dict[str,
                     "position": link.position,
                     "resolution": found.resolution,
                 },
+                resolver,
             )
         )
     return out
 
 
-def doc_outgoing_links(conn: sqlite3.Connection, doc_id: str) -> list[dict[str, Any]]:
+def doc_outgoing_links(
+    conn: sqlite3.Connection, doc_id: str, resolver=None
+) -> list[dict[str, Any]]:
     """The links written in a doc, in reading order; ambiguous ones carry their
-    live `candidates`. A database still at v7 is parsed on the fly (no write)."""
+    live `candidates`. A database still at v7 is parsed on the fly (no write).
+
+    With the page's `resolver` (`typed(target) -> dict | None`, see
+    `local_ref_resolver` and `chain_refs`), a link this workspace holds as
+    `missing` is answered by it exactly as the rendered page does."""
     if has_table(conn):
         rows = conn.execute(
             f"SELECT {', '.join(_LINK_COLUMNS)} FROM doc_links "
@@ -426,14 +462,15 @@ def doc_outgoing_links(conn: sqlite3.Connection, doc_id: str) -> list[dict[str, 
             (doc_id,),
         ).fetchall()
         return [
-            _decorate(conn, dict(zip(_LINK_COLUMNS, row, strict=True))) for row in rows
+            _decorate(conn, dict(zip(_LINK_COLUMNS, row, strict=True)), resolver)
+            for row in rows
         ]
     body = conn.execute(
         "SELECT body FROM docs WHERE id = ? AND deleted_at IS NULL", (doc_id,)
     ).fetchone()
     if body is None:
         return []
-    return links_for_body(conn, body[0])
+    return links_for_body(conn, body[0], resolver)
 
 
 def doc_backlinks(conn: sqlite3.Connection, doc_id: str) -> list[dict[str, Any]]:
@@ -501,6 +538,13 @@ _NS = {
 }  # fmt: skip
 
 
+def _run_status(conn: sqlite3.Connection, run_id: str | None) -> str | None:
+    row = conn.execute(
+        "SELECT status FROM runs WHERE id = ? AND deleted_at IS NULL", (run_id,)
+    ).fetchone()
+    return None if row is None else row[0] or None
+
+
 def local_ref_resolver(
     conn: sqlite3.Connection,
     *,
@@ -545,7 +589,7 @@ def local_ref_resolver(
             "ref": found.id,
             "href": href,
             "title": _title_of(conn, found.kind, found.id),
-            "status": None,
+            "status": _run_status(conn, found.id) if found.kind == "run" else None,
             "resolution": "ok" if found.resolution == "ok" else "alias",
         }
 

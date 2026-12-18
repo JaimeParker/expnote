@@ -8,4 +8,7 @@ globalThis.ExpnoteI18n.register("runs", "mixed", {
   "runs.doc.links.missing": "本 workspace 中未找到",
   "runs.doc.links.outgoing": "本文档中的链接 (Links)",
   "runs.doc.links.title": "链接 Links",
+  "runs.doc.linksUnresolved": "{count} 条链接 (links) 无法改写，可能已失效。",
+  "runs.doc.linksUpdated": "已更新 {documents} 中的 {count} 条链接 (links)。",
+  "runs.doc.nDocuments": "{count} 个文档",
 });
