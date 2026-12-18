@@ -11,10 +11,12 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -1443,10 +1445,25 @@ def test_resolve_id_finds_records_tables_and_aliases(store):
 
 def test_module_never_replaces_or_deletes_rows():
     # REPLACE conflict resolution skips the never-deleted triggers; the API only
-    # inserts rows and updates the columns that may change.
-    source = Path(ms.__file__).read_text(encoding="utf-8").upper()
-    for phrase in ("OR REPLACE", "REPLACE INTO", "ON CONFLICT", "DELETE FROM"):
-        assert phrase not in source, phrase
+    # inserts rows and updates the columns that may change. The scan reads the
+    # code and its SQL strings, not comments, and matches whole SQL phrases.
+    path = Path(ms.__file__)
+    with path.open("rb") as handle:
+        code = "\n".join(
+            token.string
+            for token in tokenize.tokenize(handle.readline)
+            if token.type != tokenize.COMMENT
+        ).upper()
+    for phrase in (r"OR\s+REPLACE", r"REPLACE\s+INTO", r"ON\s+CONFLICT"):
+        assert not re.search(rf"\b{phrase}\b", code), phrase
+    # Records, links, answers, words and events are never deleted. The only rows
+    # removed are bookkeeping: a draft batch once its last draft is sent, and a
+    # reader's cursor on an Ask that is recalled.
+    deleted = set(re.findall(r"\bDELETE\s+FROM\s+(\w+)", code))
+    assert deleted <= {"REVIEW_BATCHES", "READER_CURSORS"}, deleted
+    # The scan can see a real clause: it would catch one in a SQL string.
+    sample = "conn.execute('INSERT OR REPLACE INTO t VALUES (1)')  # ON CONFLICT"
+    assert re.search(r"\bOR\s+REPLACE\b", sample.upper())
 
 
 # ---- supersedes: only the user takes a record out of force (spec 16, items 7-10) ----

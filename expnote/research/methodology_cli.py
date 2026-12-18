@@ -3893,7 +3893,7 @@ def _supplement_meta(store, doc_id, version_seq):
 def doc_show(
     doc: str = typer.Argument(
         ...,
-        help="The document: a DOC- id, a note_uid (PLAN-...), or a path.",
+        help="The document: a DOC- id, a note_uid, or a path.",
     ),
     version: int | None = typer.Option(None, help="Version number (default: current)."),
     lines: str | None = typer.Option(None, help="Inclusive line slice a:b."),
@@ -4019,7 +4019,7 @@ def doc_show(
 def doc_versions(
     doc: str = typer.Argument(
         ...,
-        help="The document: a DOC- id, a note_uid (PLAN-...) or a path.",
+        help="The document: a DOC- id, a note_uid or a path.",
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -4045,7 +4045,7 @@ def doc_versions(
 def doc_diff(
     doc: str = typer.Argument(
         ...,
-        help="The document: a DOC- id, a note_uid (PLAN-...) or a path.",
+        help="The document: a DOC- id, a note_uid or a path.",
     ),
     from_version: int | None = typer.Option(
         None,
@@ -4084,7 +4084,7 @@ def doc_diff(
 def doc_record(
     doc: str = typer.Argument(
         ...,
-        help="Overview document: a DOC- id, a note_uid (PLAN-...) or a path.",
+        help="Overview document: a DOC- id, a note_uid or a path.",
     ),
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -4115,7 +4115,7 @@ def doc_record(
 def doc_annotate(
     doc: str = typer.Argument(
         ...,
-        help="Overview document: a DOC- id, a note_uid (PLAN-...) or a path.",
+        help="Overview document: a DOC- id, a note_uid or a path.",
     ),
     body_file: str = typer.Option(
         ...,
@@ -4234,7 +4234,7 @@ def doc_export(
     def run():
         actor = _audit_agent(agent)
         context = open_project(project)
-        discussions.prepare_store(context)
+        discussions.prepare_store(context, actor=actor)
         if not apply:
             with AnnotationStore.open_for_preview(context.entry.id) as store:
                 plan = discussions.plan_doc_export(
@@ -4328,7 +4328,7 @@ def doc_write_revisions(
     def run():
         actor = _audit_agent(agent)
         context = open_project(project)
-        discussions.prepare_store(context)
+        discussions.prepare_store(context, actor=actor)
         with AnnotationStore.open_for_preview(context.entry.id) as store:
             missing, present, unusable = discussions.plan_write_revisions(
                 store, context.entry.id

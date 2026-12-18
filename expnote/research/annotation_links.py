@@ -7,7 +7,7 @@ source:
 - create a pending Decision (`DSN-...`, status `open`) or link an existing
   pending one -- a Decision that has already been decided is a different
   act and is refused here (`ANNOTATION_LINK_TARGET_DECIDED`);
-- link an existing Plan (`PLAN-...`); creating the plan note itself is a
+- link an existing Plan (by its plan id); creating the plan note itself is a
   vault file write under the same project lock as the link;
 - ask the agent for a revision or for research through the existing
   per-item batch mechanism: one new annotation (intent `revision` or

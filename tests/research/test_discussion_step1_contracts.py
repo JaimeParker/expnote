@@ -1052,8 +1052,8 @@ with AnnotationStore.open(project_id) as store, DecisionStore.open(project_id) a
     outer_src.write_text("# Outer\n" + AUTHOR + "\nOuter text.\n", encoding="utf-8")
     real_open = AnnotationStore.open
 
-    def deny_commit_open(pid):
-        st = real_open(pid)
+    def deny_commit_open(pid, **kwargs):
+        st = real_open(pid, **kwargs)
         orig_tx = st.transaction
 
         @contextlib.contextmanager

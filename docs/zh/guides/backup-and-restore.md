@@ -73,7 +73,7 @@ expnote methodology restore-store --from ops/annotations.jsonl --apply
 `export-store` 写一份确定性的 `ops/annotations.jsonl`（外部 root 时是
 `<discussions root>/_expnote/annotations.jsonl`）。这个形式**只**携带旧的讨论表：
 轮次、批注、回复、brief、术语、topic map 及其事件日志。它**不**携带 methodology
-记录、用户的话、批次指示、plan 链接与豁免、文档正文、
+记录、用户的话、批次指示、plan 链接与豁免、文档正文、文档补充材料（哪些文档挂在哪个版本上）、
 `discussion_rounds.close_words` 或 `glossary_terms.words_id`。
 
 - `restore-store` 在预演和落地时都会打印警告 `STORE_RESTORE_PARTIAL`，所以恢复

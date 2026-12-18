@@ -7,10 +7,14 @@ doc that drifts from the code fails here instead of at the copy.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 import yaml
+
+# Importing this module turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 ROOT = Path(__file__).parents[2]
 ENVELOPE = (

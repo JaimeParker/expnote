@@ -8,6 +8,7 @@ emitted `ui.*.key` must exist in the `core` catalogs with matching placeholders.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from expnote.research.doctor import Check, _list_check, _ok
 from expnote.research.model import Finding
 from expnote.research.todos import _generated_todo_ui, _manual_item
 from expnote.research.writes import _gate_rows, gate_failed
+
+# Importing this module turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "expnote" / "research" / "static"
 

@@ -42,8 +42,6 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-import typer
-
 from expnote.db import now_iso
 from expnote.path_guard import (
     PathGuardError,
@@ -110,11 +108,8 @@ def _user_gate(project_id: str, what: str) -> None:
             remediation="the user runs this command in their own terminal; an "
             "agent only shows the dry run and its planHash",
         )
-    typed = typer.prompt(
-        f"Type the project id ({project_id}) to {what}",
-        default="",
-        show_default=False,
-        err=True,
+    typed = discuss_cli.prompt_confirmation(
+        f"Type the project id ({project_id}) to {what}"
     )
     if typed.strip() != project_id:
         raise ResearchError(

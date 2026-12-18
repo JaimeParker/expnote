@@ -23,7 +23,7 @@ for writes. A CLI obtains a view with `view_for_project` (or the existing
 `open_view`) and a store with `AnnotationStore.open`, e.g.::
 
     with view_for_project(pid) as view:
-        doc = load_document(view, "plan", "PLAN-900A")
+        doc = load_document(view, "plan", "<plan-id>")
         with AnnotationStore.open(pid) as store, store.transaction():
             doc.record_version(store, expected_sha256=doc.body_sha256())
 

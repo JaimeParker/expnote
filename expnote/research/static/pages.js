@@ -658,7 +658,8 @@ function contextRail(ctx, shown, b, keyState) {
   ], { className: "plan-lights" });
   lights.setAttribute("aria-label", tt("core.pages.lights.aria"));
   bind(lights, "aria-label", (api) => api.t("core.pages.lights.aria"));
-  rail.append(lights, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => activate(issuesAt)), strip, bodyBox);
+  // `append` writes null as the text "null": leave out a block that has nothing to show.
+  rail.append(...[lights, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => activate(issuesAt)), strip, bodyBox].filter(Boolean));
   return rail;
 }
 

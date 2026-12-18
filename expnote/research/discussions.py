@@ -92,6 +92,9 @@ REMEDIATIONS = {
     "project again",
     "ANNOTATION_CATEGORY_UNKNOWN": "pick the category that says what the "
     "annotation asks of the agent: read, dispatch, revise or note",
+    "ANNOTATION_INTENT_UNKNOWN": "pick the intent that says what the "
+    "annotation is for: comment, question, revision or research (a "
+    "record-only note is category=note, not an intent)",
     "USAGE_NOT_A_FILE": "pass a regular file (not a directory, FIFO or device)",
     "USAGE_NOT_UTF8": "save the file as UTF-8 text",
     "USAGE_DUPLICATE_KEY": "give each key of a mapping once in the file",
@@ -109,6 +112,11 @@ REMEDIATIONS = {
     "EXPORT_FAILED": "expnote discuss export-store --apply --force",
     "EXPORT_INVALID": "pass a JSONL file written by `expnote discuss export-store`",
     "STORE_NOT_EMPTY": "pass --replace to restore over existing rows",
+    "STORE_BACKUP_UNVERIFIED": "check the existing annotations.sqlite.v<N>.bak "
+    "(it may be the only good copy), move it aside, then run the command again; "
+    "the store was not migrated",
+    "USAGE_BAD_PATH": "pass a path to a real directory or file inside the "
+    "expected folder, without symbolic links",
     "RESTORE_NEEDS_BUNDLE": "stop the web server and copy a store backup "
     "(annotations.sqlite.v<N>.bak) over annotations.sqlite",
     "DRAFTS_PENDING": "ask the user to publish or discard the Web UI drafts",
@@ -607,7 +615,7 @@ def edit_items(old_lines, new_lines, base_loc, edit_loc, signatures=None):
     return out
 
 
-def prepare_store(context):
+def prepare_store(context, *, actor=None):
     """What every discussion command runs before it reads or writes.
 
     The decision store gets its domain column on the first command
@@ -629,19 +637,19 @@ def prepare_store(context):
     ensure_domain(project)
     if not store_path(project).is_file():
         return
+    ctx = WriteContext.for_project(context, actor=actor)
     with AnnotationStore.open_for_preview(project) as store:
         current = int(store.meta_get("schema_version") or 1) >= SCHEMA_VERSION
     if current:
-        with AnnotationStore.open(project):
+        with AnnotationStore.open(project, actor=ctx.actor):
             return
-    ctx = WriteContext.for_project(context)
-    with write_lock(ctx), AnnotationStore.open(project) as store:
+    with write_lock(ctx), AnnotationStore.open(project, actor=ctx.actor) as store:
         migrated = getattr(store, "migrated", False)
     if not migrated:
         return
     with contextlib.suppress(OSError):
         _append_audit(ctx, {"command": "discuss migrate", "op": "store-mutation"})
-    with AnnotationStore.open(project) as store:
+    with AnnotationStore.open(project, actor=ctx.actor) as store:
         with contextlib.suppress(ResearchError, OSError):
             annotation_export.sync_export(
                 store, ctx, annotations_export_path(context), command="discuss migrate"
@@ -1139,9 +1147,9 @@ def publish(
         )
         if existing:
             _rewrite_guard(preview, context, existing, reader, force_unread)
-    prepare_store(context)
+    prepare_store(context, actor=ctx.actor)
     warnings = []
-    with write_lock(ctx), AnnotationStore.open(project) as store:
+    with write_lock(ctx), AnnotationStore.open(project, actor=ctx.actor) as store:
         with store.transaction():
             store.get("discussion_topics", round_id)
             docs = store.rows("discussion_docs")

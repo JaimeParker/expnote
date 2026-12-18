@@ -565,6 +565,7 @@ await loadRail((data) => {
   data.gates = { next: [{ to: "running", ok: true, unmet: [] }, { to: "withdrawn", ok: true, unmet: [] }], currentUnmet: [] };
 });
 check("no user item: no Waiting on you block", main.byClass("rail-waiting").length === 0 && !railText().includes("Waiting on you"), railText());
+check("no user item: the rail shows no stray null", !rail().childNodes.some((n) => n.nodeType === 3 && n.textContent === "null"), railText());
 check("a WARN finding is not a failing check", !railText().includes("failing check") && railText().includes("ready") && !railText().includes("ready, but"), railText());
 check("empty waiting target is not a button", lightCell("waiting").tagName === "DIV" && lightCell("waiting").getAttribute("data-tone") === "off" && lightCount("waiting") === 0);
 await loadRail((data) => {

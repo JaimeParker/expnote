@@ -13,7 +13,6 @@ from typing import Annotated, Any
 import typer
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from starlette.middleware.gzip import GZipMiddleware
 
 from expnote import doc_links
 from expnote.db import (
@@ -35,6 +34,7 @@ from expnote.links import render_html_run_links
 from expnote.research import app_shell, doc_capabilities, runs_docs
 from expnote.research.errors import ResearchError
 from expnote.research.render import render_runs_markdown
+from expnote.run_media.web import GZipExceptMedia
 from expnote.run_templates.web import (
     annotate_rows,
     annotate_run_detail,
@@ -127,7 +127,7 @@ def create_app(
     )
 
     app = FastAPI(title="expnote", docs_url=None, redoc_url=None)
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipExceptMedia, minimum_size=1024)
     root = root.resolve()
     state_dir = state_dir.resolve() if state_dir is not None else None
     state_root = state_dir or root / ".expnote"

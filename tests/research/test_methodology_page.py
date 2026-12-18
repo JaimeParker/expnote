@@ -291,9 +291,11 @@ def test_payload_shape(world):
     assert [c["id"] for c in page["decisions"]["agentDefault"]] == [default]
     assert [q["id"] for q in page["questions"]] == [qst]
     assert [r["id"] for r in page["risks"]] == [risk]
-    # The same JSON as `methodology show` and `methodology trace`.
+    # The same JSON as `methodology show` and `methodology trace`; the page's
+    # record view only adds the annotations that link to a Decision (none here).
     shown = run("show", mine)["data"]
     got = world.client.get(f"{M}/records/{mine}").json()["data"]
+    assert got.pop("annotationSources") == []
     assert got == shown
     assert (
         world.client.get(f"{M}/trace/{mine}").json()["data"]

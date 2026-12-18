@@ -567,6 +567,14 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE decision_thread")
         conn.execute("DROP TABLE discussion_briefs")
+        # A v8 store has no `handled_at`, so none of its triggers can read it.
+        # The current recall triggers do (a later step re-creates them), and
+        # SQLite refuses to drop a column a trigger still names.
+        for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type='trigger' AND sql LIKE '%handled_at%'"
+        ).fetchall():
+            conn.execute(f'DROP TRIGGER "{name}"')
         conn.execute("ALTER TABLE annotations DROP COLUMN handled_at")
         conn.execute("ALTER TABLE annotations DROP COLUMN handled_by")
         conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
@@ -587,6 +595,14 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
             for new, before in zip(rows, old[table], strict=True):
                 assert {k: new[k] for k in before} == before
         assert all(r["handled_at"] is None for r in store.rows("annotations"))
+        # The triggers the fixture removed are back after the migration.
+        restored = {
+            r[0]
+            for r in store.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            )
+        }
+        assert {"annotations_no_unpublish", "annotations_status_flow"} <= restored
         assert store.rows("discussion_briefs") == store.rows("decision_thread") == []
     backup = path.with_name("annotations.sqlite.v8.bak")
     assert backup.is_file()

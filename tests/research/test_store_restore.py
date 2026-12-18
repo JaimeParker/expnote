@@ -45,6 +45,7 @@ USERS_WORDS_OR_DECISIONS = {
     "links",
     "plan_links",  # the user's request for a plan and its words
     "plan_exemptions",  # a plan the user left out of the map
+    "doc_supplements",  # the documents attached to a version (a bundle restores them)
     "records",
     "record_events",
     "record_aliases",
@@ -91,6 +92,7 @@ def test_the_restore_warning_names_the_bundle_restore():
         "user_words",
         "batch instructions",
         "plan links",
+        "document supplements",
         "close_words",
         "restore-export",
     ):

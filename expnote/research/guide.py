@@ -215,7 +215,7 @@ RESEARCH_GUIDE = {
             "methodology inbox: pending discussion items for the agent",
         ),
         _step(
-            "expnote methodology doc show <DOC-ID|PLAN-ID|path> "
+            "expnote methodology doc show <DOC-ID|NOTE-UID|path> "
             "--annotations --json",
             "the annotated-document payload; each annotation appends "
             "address, label, scope, localNo, legacyId (DOC-0042/ANN-1; "
@@ -223,7 +223,7 @@ RESEARCH_GUIDE = {
             "for Overview annotations",
         ),
         _step(
-            "expnote methodology doc record <PLAN-ID> --apply",
+            "expnote methodology doc record <NOTE-UID> --apply",
             "register an Overview document and record its current body "
             "version (dry-run default, exit 4; idempotent); then "
             "`methodology doc annotate <ref> --body-file F --anchor-json "

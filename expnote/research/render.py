@@ -1563,7 +1563,7 @@ class SupplementReference(InlineProcessor):
         if href is None:
             return None, None, None
         name = link_target(raw)
-        label = alias or (f"{name} › {heading}" if heading else name)
+        label = alias or (f"{name} › {section}" if section else name)
         el = etree.Element(
             "a",
             {

@@ -495,10 +495,11 @@ def test_image_endpoint_confines_requests_to_indexed_vault_images(world, tmp_pat
     write(root / "40 Resources/vector.svg", "<svg/>")
     client = make_client()
     ok(client, f"{P}/home", refresh=True)  # index the new files
-    indexed = index_rows(
+    # The indexer never lists a symlink (it could point outside the vault), so
+    # the link is not an addressable image at all.
+    assert not index_rows(
         vault_id(), "SELECT rel FROM files WHERE rel LIKE ?", "%demo_link.png"
     )
-    assert indexed, "the symlink must be indexed or this case tests nothing"
     cases = {
         "../../etc/passwd": {404},
         "..%2F..%2Fetc%2Fpasswd": {404},
@@ -506,7 +507,7 @@ def test_image_endpoint_confines_requests_to_indexed_vault_images(world, tmp_pat
         "%2Fetc%2Fpasswd": {404},
         "..\\secret.png": {404},
         "..": {404},
-        "demo_link.png": {404},  # symlink leaving the vault
+        "demo_link.png": {404},  # symlink leaving the vault: never indexed
         "note.txt": {415},
         "paper.pdf": {415},
         "理论.md": {404},  # a note, not an attachment

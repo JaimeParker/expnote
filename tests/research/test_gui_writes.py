@@ -176,6 +176,23 @@ def test_origin_and_host_must_be_the_local_server(world):
     assert snapshot_tree(world.root) == before
 
 
+def test_every_write_endpoint_refuses_a_request_without_the_write_token(world):
+    """Not only the listed few: each registered write route is behind the
+    token and origin gate, so a newly allowed endpoint cannot skip it."""
+    before = snapshot_tree(world.root)
+    refused = []
+    for path, methods in world.app.openapi()["paths"].items():
+        for method in methods:
+            if method.upper() in ("GET", "HEAD", "OPTIONS"):
+                continue
+            url = re.sub(r"\{[^}]+\}", "x", path.replace("{project_id}", "mockid"))
+            response = world.client.request(method.upper(), url, json={})
+            error_of(response, 403, "FORBIDDEN_TOKEN")
+            refused.append((method.upper(), path))
+    assert len(refused) > 50
+    assert snapshot_tree(world.root) == before and new_audit(world) == []
+
+
 # ---- the write set is exactly this list --------------------------------------------
 
 
@@ -197,6 +214,11 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/documents/{{kind}}/{{ident}}/versions"),
         ("POST", f"{prefix}/documents/{{kind}}/{{ident}}/annotations"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/reply"),
+        # The annotation's own acts: read, send an Ask now, recall it, link it.
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/read"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/send-now"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/recall"),
+        ("POST", f"{prefix}/discussions/annotations/{{ident}}/link"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/status"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/decide"),
         ("POST", f"{prefix}/discussions/annotations/{{ident}}/attribute"),
@@ -229,6 +251,14 @@ def test_only_the_listed_endpoints_can_write(world):
             "/ask-back",
         ),
         ("POST", "/api/research/layout"),
+        ("POST", "/api/research/theme"),
+        ("POST", "/api/research/theme/import"),
+        ("POST", "/api/research/theme/reset"),
+        # The user's document switches (global and per project) and an
+        # Overview document's body edit.
+        ("PUT", "/api/research/document-capabilities"),
+        ("PUT", f"{prefix}/document-capabilities"),
+        ("PUT", f"{prefix}/documents/{{kind}}/{{ident}}/body"),
         ("POST", f"{prefix}/templates"),
         ("POST", "/api/research/projects/{project_id}/storage"),
         ("POST", f"{prefix}/decisions/{{ident}}/approve"),
@@ -249,6 +279,7 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/methodology/decisions/{{ident}}/keep"),
         ("POST", f"{prefix}/methodology/decisions/{{ident}}/change"),
         ("POST", f"{prefix}/methodology/decisions/{{ident}}/reopen"),
+        ("POST", f"{prefix}/methodology/decisions/{{ident}}/request-options"),
         ("POST", f"{prefix}/methodology/agreements/{{ident}}/approve"),
         ("POST", f"{prefix}/methodology/agreements/{{ident}}/retire"),
         ("POST", f"{prefix}/methodology/glossary/{{ident}}/agree"),

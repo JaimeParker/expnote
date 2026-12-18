@@ -6,22 +6,30 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const {installDom,Element_,Text_}=await import('./dom_shim.mjs');
-installDom();
+const dom=installDom();
 const {PAGES}=await import('/research/pages.js');
 const {headingAt,placeCards,placementNote,replacedLine}=await import('/research/discussions.js');
 const P=JSON.parse(readFileSync(process.env.PAGES_PAYLOAD,'utf8'));
 const {ids}=P;
 const clone=(x)=>JSON.parse(JSON.stringify(x));
 const settle=()=>new Promise((r)=>setTimeout(r,0));
+// The page never scrolls a node that is not in the document (a scroll on a detached node
+// leaves the reader at the top), and polls for it to be attached. `open` therefore puts the
+// page in the document body, as the router does, and `landed` lets that poll run.
+const landed=()=>new Promise((r)=>setTimeout(r,60));
 const byAttr=(root,name,value)=>root.query((e)=>e.getAttribute&&e.getAttribute(name)===value);
 const button=(root,act,option)=>root.query((e)=>e.tagName==='BUTTON'&&e.getAttribute('data-act')===act&&(option===undefined||e.getAttribute('data-option')===option))[0];
 
 // Headings of the rendered document: the shim keeps no parsed HTML, so the page's heading
 // query returns these, which record where cards are put after them.
-const placed=[],placedSlots={};
+// A placed card is put in the document body (a heading's `after` would put it in the page),
+// so it is connected and the page may scroll to it.
+const placed=[],placedSlots={},inBody=[];
+const place=(slot)=>{placedSlots[slot.getAttribute('data-decision-slot')]=slot;inBody.push(slot);dom.body.append(slot);};
 const fakeHeadings=['Widget calibration','1. Setup','1.2.3 Probe','Loss terms','方法说明'].map((text)=>({
   textContent:text,
-  after(slot){placed.push([text,slot.getAttribute('data-decision-slot')]);placedSlots[slot.getAttribute('data-decision-slot')]=slot;},
+  isConnected:true,
+  after(slot){placed.push([text,slot.getAttribute('data-decision-slot')]);place(slot);},
 }));
 const query=Element_.prototype.querySelectorAll;
 Element_.prototype.querySelectorAll=function(selector){
@@ -29,7 +37,7 @@ Element_.prototype.querySelectorAll=function(selector){
   return query.call(this,selector);
 };
 // A card put after another one (the shim has no `after`).
-Element_.prototype.after=function(slot){placed.push([this.getAttribute('data-decision-slot'),slot.getAttribute('data-decision-slot')]);placedSlots[slot.getAttribute('data-decision-slot')]=slot;};
+Element_.prototype.after=function(slot){placed.push([this.getAttribute('data-decision-slot'),slot.getAttribute('data-decision-slot')]);place(slot);};
 // Scrolling: remember what the page scrolled to.
 const scrolled=[];
 Element_.prototype.scrollIntoView=function(){scrolled.push(this.getAttribute('data-decision-slot')||this.getAttribute('id'));};
@@ -44,7 +52,11 @@ async function open(payload,params=''){
     post:async(path,body)=>{posts.push([path,body]);return {ok:true,data:{}};},
   };
   const view=await PAGES.methodology(ctx);
-  await settle();
+  for(const old of dom.body.childNodes.filter((n)=>n.getAttribute&&n.getAttribute('data-test-page')))dom.body.removeChild(old);
+  for(const old of inBody.splice(0))if(old.parent)old.parent.removeChild(old);
+  view.node.setAttribute('data-test-page','1');
+  dom.body.append(view.node);
+  await landed();
   return view.node;
 }
 
@@ -91,6 +103,7 @@ assert.deepEqual(posts.at(-1),[`/projects/mockid/methodology/decisions/${ids.ope
   version:shown.version,status:'open',question:shown.question,chosen:null,
   options:shown.options.map((o)=>({label:o.label,text:o.text})),willSupersede:shown.willSupersede}}]);
 await settle();
+await landed();
 assert.equal(calls,2,'the document reloaded after the act');
 assert.ok(scrolled.includes(ids.open),`returned to the card: ${scrolled}`);
 

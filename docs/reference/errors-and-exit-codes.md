@@ -159,6 +159,7 @@ Exit `5` unless noted.
 | `CHECKSUM_MISMATCH` | a file's sha256 differs from the manifest |
 | `EXPORT_DIR_UNSET` | command form: no bundle directory is set |
 | `STORE_NOT_EMPTY` | `restore-export` into a store that already holds rows |
+| `STORE_BACKUP_UNVERIFIED` | exit `6`: a schema migration finds its `annotations.sqlite.v<N>.bak` already there but unreadable as that version; the file is left untouched and the store is not migrated |
 
 Warnings in this area never undo a committed act:
 
@@ -230,7 +231,7 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `DEMO_NOT_FOUND` | `demo remove` with no sample at the target | `3` |
 | `DEMO_MARKER_MISMATCH` | the marker names another sample, or the marker and the registry disagree | `5` |
 | `PROJECT_ID_TAKEN` | the sample's project id is registered for a different folder | `5` |
-| `USAGE_BAD_PATH` | `--dir` points at something that is not a directory | `2` |
+| `USAGE_BAD_PATH` | `--dir` points at something that is not a directory; also a discussion topic folder or `discuss ... --write` path that leaves the topic folder or crosses a symbolic link | `2` |
 
 ## Backup and machine switch
 

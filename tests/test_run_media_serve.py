@@ -453,6 +453,17 @@ def test_range_closed(video):
     assert response.headers["etag"]
 
 
+def test_artifact_bytes_are_never_gzipped(video):
+    # A gzipped 206 would count Content-Range in the wrong bytes and lose its
+    # Content-Length; the client asks for gzip as a browser does.
+    for extra in ({}, {"Range": "bytes=10-19"}):
+        client, url = video
+        response = client.get(url, headers={"Accept-Encoding": "gzip", **extra})
+        assert "content-encoding" not in response.headers
+        assert response.headers["content-length"] == str(len(response.content))
+        assert response.content == (BLOB[10:20] if extra else BLOB)
+
+
 def test_range_open_ended(video):
     response = ranged(video, "bytes=1000-")
     assert response.status_code == 206

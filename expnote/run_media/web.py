@@ -6,12 +6,14 @@ confinement rules (6.3) is the same `404 {"detail": "Not found"}`.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from expnote.db import readonly_transaction
 from expnote.run_media import rows as rows_module
@@ -32,6 +34,24 @@ _JSON_HEADERS = {
     "Cache-Control": "private, no-cache",
     "X-Content-Type-Options": "nosniff",
 }
+
+
+_FILE_ROUTE = re.compile(r"^/api/runs/[^/]+/artifacts/[^/]+/file$")
+
+
+class GZipExceptMedia(GZipMiddleware):
+    """gzip for the API, never for an artifact's bytes.
+
+    The file route serves the stored bytes: `Content-Length` and the
+    `Content-Range` of a 206 count those bytes (a gzipped partial response
+    would break seeking and drop `Content-Length`), and media is already
+    compressed."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and _FILE_ROUTE.match(scope["path"]):
+            await self.app(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
 
 
 def _not_found() -> HTTPException:

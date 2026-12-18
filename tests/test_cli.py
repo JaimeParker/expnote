@@ -4876,9 +4876,13 @@ def test_discuss_help_describes_every_command_and_option():
     }
     assert expected <= group.commands.keys()
     assert not {
-        "publish-report", "publish-summary", "reply", "ask",
+        "publish-report", "publish-summary", "ask",
         "decide", "approve", "link-decision",
     } & group.commands.keys()
+    # `reply` is the methodology reply (an annotation address and a body file),
+    # not the removed v1 mutation of that name.
+    reply = group.commands["reply"]
+    assert {"address", "body_file"} <= {p.name for p in reply.params}
     # `status` is the methodology status, not the removed annotation command.
     assert not [p for p in group.commands["status"].params if p.name == "ann_id"]
     assert {"new", "list", "show"} <= group.commands["topic"].commands.keys()

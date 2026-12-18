@@ -765,7 +765,7 @@ export async function discussionsPage(ctx) {
             return;
           }
           error.textContent = '';
-          error.append(e.code ? h('strong', null, `${e.code}: `) : '', text, formatted.remediation ? h('span', {class:'small muted'}, ` ${formatted.remediation}`) : null);
+          error.append(e.code ? h('strong', null, `${e.code}: `) : '', text, formatted.remediation ? h('span', {class:'small muted'}, ` ${formatted.remediation}`) : '');
         } finally {
           pendingActs.delete(card);
           release();

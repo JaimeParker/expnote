@@ -1307,9 +1307,9 @@ class AnnotationStore:
     # `plan_exemptions` table was created empty, not seeded.
     exemptions_unseeded = False
 
-    def __init__(self, conn, path):
+    def __init__(self, conn, path, *, actor="cli"):
         self.conn, self.path = conn, path
-        self.actor = "cli"
+        self.actor = actor or "cli"
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
 
@@ -1343,14 +1343,16 @@ class AnnotationStore:
         return store
 
     @classmethod
-    def open(cls, project_id, *, seed_plan_exemptions=True):
+    def open(cls, project_id, *, seed_plan_exemptions=True, actor="cli"):
         path = store_path(project_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         recover_two_store(path.parent)
-        return cls._open_file(path, seed_plan_exemptions=seed_plan_exemptions)
+        return cls._open_file(
+            path, seed_plan_exemptions=seed_plan_exemptions, actor=actor
+        )
 
     @classmethod
-    def open_at(cls, path):
+    def open_at(cls, path, *, actor="cli"):
         """The store file at `path`, created and migrated like a project's.
 
         Used for a workspace-local `<workspace_dir>/annotations.sqlite` (the
@@ -1361,7 +1363,7 @@ class AnnotationStore:
         # An interrupted workspace two-store commit (the sidecar and
         # `expnote.sqlite`, see `runs_docs.edit_doc`) is settled before a write.
         recover_two_store(path.parent)
-        return cls._open_file(path, seed_plan_exemptions=False)
+        return cls._open_file(path, seed_plan_exemptions=False, actor=actor)
 
     @classmethod
     def open_at_readonly(cls, path):
@@ -1391,10 +1393,11 @@ class AnnotationStore:
             return None
 
     @classmethod
-    def _open_file(cls, path, *, seed_plan_exemptions=True):
+    def _open_file(cls, path, *, seed_plan_exemptions=True, actor="cli"):
         store = cls(
             sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None),
             path,
+            actor=actor,
         )
         try:
             store.conn.execute("PRAGMA journal_mode=WAL")

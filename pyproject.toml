@@ -67,3 +67,6 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `tests` is a regular package so another installed project's `tests` cannot
+# shadow it; many modules also import their siblings by bare name.
+pythonpath = [".", "tests"]

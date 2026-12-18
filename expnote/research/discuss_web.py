@@ -3340,7 +3340,7 @@ def _make_mutate(service):
         adopt.refuse_page_write(project_id, action, body)
 
         if action in {"drafts", "asks", "publish", "send-now", "recall"}:
-            discussions.prepare_store(open_project(project_id))
+            discussions.prepare_store(open_project(project_id), actor="gui")
 
         def change(store, context, decisions=None):
             if action in {"map-comment", "map-rule"}:

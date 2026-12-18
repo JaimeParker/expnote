@@ -21,12 +21,17 @@ from expnote.cli import app
 
 SOURCE_DIR = Path(expnote.research.__file__).parent
 CJK = re.compile("[⺀-鿿　-〿＀-￯]")
+# UI content, not research content: the display names of the theme presets (the
+# picker shows the bilingual name of a preset). Only these lines are exempt.
+CJK_UI_CONTENT = {"themes.py": re.compile(r'^\s*"label": "[^"\n]*",$', re.M)}
 
 
 @pytest.mark.parametrize("path", sorted(SOURCE_DIR.glob("*.py")), ids=lambda p: p.name)
 def test_module_code_holds_no_project_constants(path):
     text = path.read_text(encoding="utf-8")
-    assert not CJK.search(text), "CJK text belongs in the profile"
+    exempt = CJK_UI_CONTENT.get(path.name)
+    stripped = exempt.sub("", text) if exempt else text
+    assert not CJK.search(stripped), "CJK text belongs in the profile"
     assert "demo_" not in text
     assert "PLAN-" not in text
     assert "vault:status" not in text

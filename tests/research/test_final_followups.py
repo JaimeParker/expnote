@@ -55,6 +55,7 @@ from expnote.research import methodology_export as me
 from expnote.research import methodology_load as ml
 from expnote.research import methodology_plan as mp
 from expnote.research import methodology_store as ms
+from expnote.research import methodology_views as mv
 from expnote.research.annotation_store import AnnotationStore, store_path
 from expnote.research.errors import ResearchError
 from expnote.workspace import config_home, data_home
@@ -129,7 +130,7 @@ def test_a_restored_migrated_decision_stays_in_the_migrated_group():
     assert "- **Status:** decided (by migration)" in section
     # The CLI and the page read the same words behind the restored choice.
     assert mc._standing(store, restored) == "invented migrated standing"
-    words = discuss_web._answer_words(store, old, "decided")
+    words = mv._answer_words(store, old, "decided")
     assert [w["kind"] for w in words] == ["migrated"]
 
 

@@ -936,11 +936,8 @@ def doc_caps_set(
                 "or uses Settings > Documents in the Web UI; an agent only "
                 "tells the user which switch to change",
             )
-        typed = typer.prompt(
-            f"Type the kind ({kind}) to change its switches",
-            default="",
-            show_default=False,
-            err=True,
+        typed = discuss_cli.prompt_confirmation(
+            f"Type the kind ({kind}) to change its switches"
         )
         if typed.strip() != kind:
             raise ResearchError(
@@ -1080,12 +1077,7 @@ def _mount_gate(root_id: str, what: str) -> None:
             remediation="the user runs this command in their own terminal; an "
             "agent only tells the user which root it needs",
         )
-    typed = typer.prompt(
-        f"Type the root id ({root_id}) to {what}",
-        default="",
-        show_default=False,
-        err=True,
-    )
+    typed = discuss_cli.prompt_confirmation(f"Type the root id ({root_id}) to {what}")
     if typed.strip() != root_id:
         raise ResearchError(
             "MOUNT_NOT_CONFIRMED",

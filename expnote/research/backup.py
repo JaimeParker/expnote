@@ -46,8 +46,6 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-import typer
-
 from expnote.path_guard import (
     NotRegularFileError,
     PathGuardError,
@@ -247,9 +245,7 @@ def require_user(verb: str) -> None:
             remediation="the user runs this command in their own terminal; an "
             "agent only shows the dry run",
         )
-    typed = typer.prompt(
-        f"Type '{verb}' to confirm", default="", show_default=False, err=True
-    )
+    typed = discuss_cli.prompt_confirmation(f"Type '{verb}' to confirm")
     if typed.strip() != verb:
         raise ResearchError(
             "BACKUP_NOT_CONFIRMED",

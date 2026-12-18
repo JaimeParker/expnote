@@ -84,14 +84,20 @@ def test_v14_migration(workflow, decision_store):
         assert {
             row[0] for row in store.conn.execute("SELECT note_id FROM plan_exemptions")
         } == set(workflow or ())
-    # One STORE_MIGRATED per step: v13 -> v14 (with its exemption notice),
-    # then v14 -> v15, then v15 -> v16.
-    assert [n["code"] for n in schema.drain_migration_notices()] == [
-        "STORE_MIGRATED",
-        *([] if workflow else ["LOOP.EXEMPTION_EMPTY"]),
-        "STORE_MIGRATED",
-        "STORE_MIGRATED",
+    # One STORE_MIGRATED per step, from the v13 store up to the current schema,
+    # and the v13 -> v14 step's exemption notice right after its own.
+    notices = schema.drain_migration_notices()
+    steps = [n for n in notices if n["code"] == "STORE_MIGRATED"]
+    assert [n["message"].split(";")[0] for n in steps] == [
+        f"discussion store migrated from schema {version}"
+        for version in range(13, SCHEMA_VERSION)
     ]
+    others = [n["code"] for n in notices if n["code"] != "STORE_MIGRATED"]
+    assert others == ([] if workflow else ["LOOP.EXEMPTION_EMPTY"])
+    if others:
+        assert notices.index(steps[0]) + 1 == next(
+            i for i, n in enumerate(notices) if n["code"] == others[0]
+        )
     backup = Path(f"{path}.v13.bak")
     saved = backup.read_bytes(), backup.stat().st_mtime_ns
     with closing(sqlite3.connect(backup)) as conn:

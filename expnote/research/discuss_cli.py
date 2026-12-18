@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import stat
+import sys
 from pathlib import Path
 
 import typer
@@ -528,8 +530,11 @@ def _write(
     # The audit names the group invoked: discuss or methodology.
     audit = invoked(audit)
     context = open_project(project)
+    # A named actor (gui, agent:<model>) is recorded as given; the default
+    # "cli" still defers to $EXPNOTE_ACTOR.
+    named = None if actor == "cli" else actor
     if prepare:
-        discussions.prepare_store(context)
+        discussions.prepare_store(context, actor=named)
     if not apply:
         with AnnotationStore.open_for_preview(context.entry.id) as source:
             with AnnotationStore.memory() as preview:
@@ -548,11 +553,13 @@ def _write(
                     exit_code=4,
                     warnings=_notices() + held,
                 )
-    ctx = WriteContext.for_project(context)
+    ctx = WriteContext.for_project(context, actor=named)
     warnings = _notices()
     rollbacks = []
     try:
-        with write_lock(ctx), AnnotationStore.open(context.entry.id) as store:
+        with write_lock(ctx), AnnotationStore.open(
+            context.entry.id, actor=actor
+        ) as store:
             store.actor = actor
             if two_store:
                 from expnote.research.decision_store import DecisionStore
@@ -615,7 +622,7 @@ def _write(
                     "message": f"SQLite committed; audit write failed: {error}",
                 }
             )
-    with AnnotationStore.open(context.entry.id) as store:
+    with AnnotationStore.open(context.entry.id, actor=actor) as store:
         try:
             annotation_export.sync_export(
                 store,
@@ -3240,9 +3247,20 @@ def root_cmd(
 
 def _interactive() -> bool:
     """True when a person is at the terminal (stdin is a TTY)."""
-    import sys
-
     return sys.stdin.isatty()
+
+
+def prompt_confirmation(text: str) -> str:
+    """Prompt on stderr without leaking prompt bytes or echoed input to stdout.
+
+    Typer 0.27+ vendors a prompt implementation that echoes `text[:-1]` to
+    stderr and passes `text[-1:]` to `visible_prompt_func` with stdout
+    unredirected, leaking the trailing prompt character to stdout in real
+    terminals (`--json > file`) and leaking `" <typed>\\n"` into
+    `CliRunner` `result.stdout`.
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        return typer.prompt(text, default="", show_default=False, err=True)
 
 
 @discuss_app.command("promote")
@@ -3289,12 +3307,9 @@ def promote_cmd(
         preview = _read(project, plan_only).data
         for item in preview["files"]:
             typer.echo(f"  {item['source']} -> {item['target']}", err=True)
-        typed = typer.prompt(
+        typed = prompt_confirmation(
             f"Type the topic id ({preview['topic']}) to copy these files into "
-            "the vault",
-            default="",
-            show_default=False,
-            err=True,
+            "the vault"
         )
         if typed.strip() != preview["topic"]:
             raise ResearchError(

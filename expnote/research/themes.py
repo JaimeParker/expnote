@@ -218,8 +218,8 @@ PRESETS = {
             "#5fe38a", "#ff8fb8", "#66d9ff", "#e6e66b",
         ),
     },
-    # 青绿山水 (千里江山图): 石青 accent, 石绿 for done, on aged silk;
-    # night is 黛青 ink-indigo.
+    # Blue-green landscape painting (qinglv shanshui): azurite-blue accent,
+    # malachite-green for done, on aged silk; night is dark ink-indigo.
     "qinglv": {
         "label": "青绿 qinglv",
         "light": _colors(
@@ -235,8 +235,8 @@ PRESETS = {
             "#e6cc5e", "#e48eb0", "#a98ee0", "#b5c4bc",
         ),
     },
-    # 浅绛山水 (黄公望): ink with a 赭石 wash and 花青, on cool 宣纸;
-    # night is ink black.
+    # Light-russet landscape painting (qianjiang shanshui): ink with an ochre
+    # wash and indigo, on cool rice paper; night is ink black.
     "qianjiang": {
         "label": "浅绛 qianjiang",
         "light": _colors(
@@ -252,9 +252,9 @@ PRESETS = {
             "#e07e9c", "#b9b1a2", "#b98ee0", "#4fb4b8",
         ),
     },
-    # 工笔重彩: 胭脂 accent on aged 绢; night is 绀青 paper with 泥金
-    # (gold-on-indigo sutras).
-    # The default open-annotation yellow vanishes on silk, so it takes a pale 胭脂.
+    # Heavy-colour fine-brush painting (gongbi): carmine accent on aged silk;
+    # night is deep-indigo paper with gold (gold-on-indigo sutras).
+    # The default open-annotation yellow vanishes on silk, so it takes a pale carmine.
     "gongbi": {
         "label": "工笔重彩 gongbi",
         "light": _colors(

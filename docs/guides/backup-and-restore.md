@@ -84,7 +84,8 @@ expnote methodology restore-store --from ops/annotations.jsonl --apply
 This form carries the **old discussion tables only**: rounds, annotations,
 replies, briefs, glossary terms, topic maps and their event log. It does **not**
 carry methodology records, user words, batch instructions, plan links or
-exemptions, document texts, `discussion_rounds.close_words` or
+exemptions, document texts, document supplements (which documents are attached
+to which version), `discussion_rounds.close_words` or
 `glossary_terms.words_id`.
 
 - `restore-store` prints the warning `STORE_RESTORE_PARTIAL` on both the dry run

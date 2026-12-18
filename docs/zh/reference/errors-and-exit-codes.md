@@ -157,6 +157,7 @@
 | `CHECKSUM_MISMATCH` | 文件的 sha256 与清单不符 |
 | `EXPORT_DIR_UNSET` | 命令形式：没有设置导出包目录 |
 | `STORE_NOT_EMPTY` | 用 `restore-export` 恢复到已有内容的库 |
+| `STORE_BACKUP_UNVERIFIED` | 退出码 `6`：库迁移时发现 `annotations.sqlite.v<N>.bak` 已存在，但无法确认是该版本的备份；该文件原样保留，库不迁移 |
 
 这一区域的警告从不撤销已提交的动作：
 
@@ -226,7 +227,7 @@
 | `DEMO_NOT_FOUND` | `demo remove` 时目标处没有示例 | `3` |
 | `DEMO_MARKER_MISMATCH` | 标记指向另一个示例，或标记与登记信息不一致 | `5` |
 | `PROJECT_ID_TAKEN` | 示例的项目编号已登记在别的目录 | `5` |
-| `USAGE_BAD_PATH` | `--dir` 指向的不是目录 | `2` |
+| `USAGE_BAD_PATH` | `--dir` 指向的不是目录；也用于讨论主题文件夹或 `discuss ... --write` 的路径离开主题文件夹或经过符号链接 | `2` |
 
 ## 备份与机器切换
 

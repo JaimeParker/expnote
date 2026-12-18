@@ -7,6 +7,7 @@ Artifact rows are inserted straight into SQLite so these tests do not depend on
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from typer.testing import CliRunner
 from expnote.cli import app
 from expnote.db import now_iso, transaction
 from expnote.web import create_app
+
+# Importing this module turns on the home guard, also outside pytest.
+os.environ["EXPNOTE_TEST_MODE"] = "1"
 
 runner = CliRunner()
 
