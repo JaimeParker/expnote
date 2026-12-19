@@ -75,7 +75,7 @@
 |---|---|
 | `methodology status` | 采用新模式的细节与各类条目计数，以及 `requestedPlans`（用户请求但尚无条目链接的计划） |
 | `methodology queue` | 用户队列包含待审 Blueprint 提案、待批 Ruling 文本、开放和审阅中的 Decision（`{count, blueprintProposals, rulingTexts, openDecisions, reviewDecisions, items}`）；也出现在 `next --owner user` 中 |
-| `methodology inbox [--since N] [--full]` | 一轮工作开始时等待你处理的事项（精简形状）：用户尚未被回答的提问（`asks`）、开放的批注批指示（每批带 `request` 和结掉它的确切命令）、`uninstructed` 批注批、游标之后的用户回答、审阅项，以及用户的 Blueprint 评论（`blueprintComments`）；`--full` 给出每批与每个提问的完整字段 |
+| `methodology inbox [--since N] [--full]` | 一轮工作开始时等待你处理的事项（精简形状）：用户尚未被回答的提问（`asks`）、开放的批注批指示（每批带它的 `request` 或 `action`、用户写下的任何 `instruction`，以及结掉它的确切命令）、`uninstructed` 批注批、游标之后的用户回答、审阅项，以及用户的 Blueprint 评论（`blueprintComments`）；`--full` 给出每批与每个提问的完整字段 |
 | `methodology decisions [--status --decided-by --doc --section --fields]` | Decision 的富卡片：状态、决定者、选定项、选项、迁移原话的效力、审阅标记、`willSupersede`、原话、来源、Finding、计划、raisedIn、dependsOn、supersedes、主题；`--doc`/`--section` 按引用的文档/章节筛选 |
 | `methodology questions [--status --doc --section --fields]`、`risks [--status --fields]`、`agreements [--all --fields]` | 其余条目类别的富卡片（Finding 与来源、raisedIn、用户原话） |
 | `revision <sha>` | 按哈希读取已发布版本的 `{sha, title, text, files}` |
@@ -85,8 +85,10 @@
 | `methodology glossary list [--topic --project-wide --all --format]` | 术语 |
 | `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态（不在任何已登记外部根目录下的旧 `markdown` 来源带 `unrooted: true`） |
 | `project mount list` | `file` 来源使用的已登记外部根目录（只读） |
-| `methodology batch-actions list [--all]` | 发布对话框的选项（按类别发布使用保留的 `category:read`、`category:dispatch`、`category:revise`、`category:note`，对话框从不列出它们） |
-| `methodology reply <address> --body-file F [--status answered\|settled]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；`--status settled` 同时把它结掉，`read` 批次的所有批注结掉后该批关闭 |
+| `methodology batch-actions list [--all]` | 发布对话框的选项（保留的 `category:read`、`category:dispatch`、`category:revise`、`category:note` 以及发布的 `request` 动作固定在代码里，对话框从不列出它们） |
+| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；每次回复都记录一个 outcome（`ack`、`answered`、`revised`、`researched`、`needs_review`、`linked`；默认是 `answered`，结掉时默认是满足要求的类型）并指明目标；带 `--outcome needs_review` 且没有 `--status` 时记录为何做不了；在 workflow-v2 批注上，满足要求的回复把它标为 `answered` 等待确认，而 `--status settled` 结掉旧版批注（agent 写的批注为 `SETTLE_NEEDS_USER_BASIS`），`read` 批次的所有批注都结掉后该批关闭 |
+| `methodology confirm-delivered <address> [--apply] --agent M` | 以 agent 身份确认一条已经交付的批注：它必须处于 `answered`，并且在用户最后一句话之后有一个满足要求的 outcome（逐项交付、满足要求的回复或随手提问）；记录下来的 outcome 就是审计依据，不再写新回复；它以 `status_by` 为 agent 结掉，绝不当作已由用户解决；默认只预览 |
+| `methodology review [--sync] [--json]` | 审阅中的方法论记录；`--sync` 查找并修复缺失的计划审阅标记（`LOOP.REVIEW_MARK_MISSING`），空修复也只预览并以 `4` 退出；`list`、`delegate`、`confirm` 和 `flag` 子命令是旧的审阅队列 |
 | `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开；文档的条目视图增加 `records`（在章节处引用它的 Decision/Question），主题/文档/批注增加 `raised`，批注增加 `replies` |
 | `methodology trace <DSN> [--depth N]` | Decision 的原话、来源、支持与反对的 Finding、检验它的计划、依赖它的条目 |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | 由有效链接生成的思维导图；带 `--topic`/`--since-round` 时为归档的主题地图 |
@@ -95,14 +97,14 @@
 ### Ruling
 
 ```bash
-# agent 只能提议；只有用户批准该确切文本后才生效
+# the agent proposes; the user's approval of that exact text puts it in force
 expnote methodology ruling propose --set subject --title "…" --text-file ruling.md --topic <topic> --apply --agent <model>
 expnote methodology ruling amend RUL-0001 --text-file ruling.md --reason "…" --apply --agent <model>
 expnote methodology ruling retire RUL-0001 --reason "…" --apply --agent <model>
 expnote methodology ruling withdraw RUL-0001 --apply --agent <model>
-# 用户的动作
-expnote methodology ruling approve RUL-0001 --text-id 2 --quote "<用户原话>" --apply --agent <model>
-expnote methodology ruling reject RUL-0001 --text-id 2 --quote "<用户原话>" --apply --agent <model>
+# the user's acts
+expnote methodology ruling approve RUL-0001 --text-id 2 --quote "<the user's words>" --apply --agent <model>
+expnote methodology ruling reject RUL-0001 --text-id 2 --quote "<the user's words>" --apply --agent <model>
 ```
 
 `--set` 为 `subject`、`constraints`、`main-line`、`evaluation` 之一。每组生效条目的
@@ -117,9 +119,9 @@ expnote methodology decision flag DSN-0001 --reason "…" --source FND-0002 --ap
 expnote methodology decision keep DSN-0001 --reasons "…" --apply --agent <model>
 expnote methodology decision change DSN-0001 --option b --reasons "…" --apply --agent <model>
 expnote methodology decision option-add DSN-0001 --option c="text" --apply --agent <model>
-# 用户的动作
-expnote methodology decision answer DSN-0001 --option b --quote "<用户原话>" --apply --agent <model>
-expnote methodology decision reopen DSN-0001 --quote "<用户原话>" --apply --agent <model>
+# the user's acts
+expnote methodology decision answer DSN-0001 --option b --quote "<the user's words>" --apply --agent <model>
+expnote methodology decision reopen DSN-0001 --quote "<the user's words>" --apply --agent <model>
 expnote methodology decision withdraw DSN-0001 --reason "…" --apply --agent <model>
 ```
 
@@ -177,7 +179,7 @@ diff 中有可选的单行 `short_label`（至多 40 个字符）。`export-temp
 expnote methodology question new --text "…" --apply --agent <model>
 expnote methodology question answer QST-0001 --answer "…" --finding FND-0001 --apply --agent <model>
 expnote methodology question convert QST-0001 --to DSN --apply --agent <model>
-expnote methodology question drop QST-0001 --quote "<用户原话>" --apply --agent <model>
+expnote methodology question drop QST-0001 --quote "<the user's words>" --apply --agent <model>
 
 expnote methodology finding add --plan PLAN-1 --statement "…" --grade toy --source '{"kind": "markdown", "target": "/abs/note.md"}' --supports DSN-0001 --apply --agent <model>
 expnote methodology finding no-consequence FND-0001 --reason "…" --apply --agent <model>
@@ -207,11 +209,11 @@ expnote methodology link remove FND-0001 supports DSN-0001 --reason "…" --appl
 
 ```bash
 expnote methodology agreement propose --text "…" --apply --agent <model>
-expnote methodology agreement add --text "…" --quote "<用户原话>" --apply --agent <model>
-expnote methodology agreement approve WA-0001 --expected-text "…" --quote "<用户原话>" --apply --agent <model>
-expnote methodology agreement retire WA-0001 --quote "<用户原话>" --apply --agent <model>
-expnote methodology glossary agree TERM-0001 --expected-version 1 --quote "<用户原话>" --apply --agent <model>
-expnote methodology glossary retire TERM-0001 --quote "<用户原话>" --apply --agent <model>
+expnote methodology agreement add --text "…" --quote "<the user's words>" --apply --agent <model>
+expnote methodology agreement approve WA-0001 --expected-text "…" --quote "<the user's words>" --apply --agent <model>
+expnote methodology agreement retire WA-0001 --quote "<the user's words>" --apply --agent <model>
+expnote methodology glossary agree TERM-0001 --expected-version 1 --quote "<the user's words>" --apply --agent <model>
+expnote methodology glossary retire TERM-0001 --quote "<the user's words>" --apply --agent <model>
 ```
 
 提议不生效；只有用户的同意才生效。停用一条提议中的术语等于拒绝它。
@@ -231,6 +233,10 @@ expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
 expnote methodology doc versions DOC-0001
 expnote methodology doc diff DOC-0001 --from 1 --to 2
+expnote methodology doc record DOC-0001 --apply
+expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
+expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
+expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -243,6 +249,31 @@ expnote methodology publish <tracked path> --from draft.md --apply --agent <mode
 `doc write-revisions` 为缺少 `revisions/<sha>.md` 的已存正文写出该文件（否则旧代码读取
 时会出现 `DOC_TEXTS_MISSING`）。
 
+`doc record` 登记一份 Overview 文档（plan、evidence、result 或 analysis 页面，可用
+`DOC-` 编号、`note_uid` 或路径指定）并把当前正文记为一个版本；已记录的正文返回其版本
+（`created: false`）。`doc annotate` 在 Overview 文档的当前正文上发布一条批注（发布即
+保存：没有草稿，也没有批注批）；必须给出 `--body-file`，`--anchor-json` 是 JSON 对象
+（`exact`、`sectionPath`；帮助里也列出 `targetKind`），`--expected-sha` 是
+`doc show --annotations --json` 中的 `sha256`（过期值为 `CONFLICT`，退出码 `5`），
+`--kind` 为 `comment` 或 `agent_question`，`--as` 为 `user` 或 `agent`。两者都与方法论
+条目分开，并且在已采用新模式的项目上仍可使用。`doc edit` 替换保存在 SQLite 中的
+Overview 文档（PLAN、exec-plan、result 或 Analysis）的正文，逐字节保留其前置信息，并把
+下一个版本记为 `source: edit`；`REF` 可为 `DOC-` 编号、`note_uid`、stem 或路径，解析
+方式与 `doc show` 相同；`--from` 给出不含前置信息的正文；`--expected-sha256` 取自
+`methodology doc show REF --json` 的 `sha256` 字段（过期值为 `CONFLICT`，退出码 `5`）；
+必须给出 `--agent`；不加 `--apply` 时为预演（退出码 `4`，`"applied": false`）。它与 Web
+编辑器遵守相同的编辑开关和锁定：`plan`（含 exec-plan）或 `result` 仅在 `draft` 时可编辑
+（已提交、已批准或已关闭的计划、已冻结的 exec-plan 和已确认的 result 为 `DOC_LOCKED`），
+`evidence` 默认关闭编辑（`EDIT_DISABLED`，用户可打开），`analysis` 除非 `frozen` 否则
+可编辑，保存在文件中的文档会被锁定（`carrier_not_sqlite`）。`doc publish` 只修订讨论
+文档：对 Overview 文档（`topic_id` 为空）会以 `USAGE_BAD_VALUE`（退出码 `2`）干净拒绝，
+并指向 `methodology doc edit`（PLAN 或 Analysis）、`ev publish`（EV 或附录）或
+`res publish`（RES）。`doc supplement-add` 把补充材料追加到指定的父版本（必须给出
+`--version`）；`--supplement FILE`（可重复）把补充报告发布为独立的 report `DOC` 并绑定
+到下一个槽位，`--supplements-manifest YAML` 接受 `supplements: [{title, file} | {doc,
+version}, slot?]`，其中 `file` 路径相对清单文件。已有绑定绝不会被覆盖，至少需要一项
+补充材料，且不会隐式扫描。
+
 ### 主题、轮次与一轮工作的收尾
 
 ```bash
@@ -251,7 +282,7 @@ expnote methodology topic list
 expnote methodology topic show <topic>
 expnote methodology round list
 expnote methodology round open <topic> --mode documents --apply
-expnote methodology round close <topic> --quote "<用户原话>" --apply --agent <model>
+expnote methodology round close <topic> --quote "<the user's words>" --apply --agent <model>
 expnote methodology read --json
 expnote methodology brief <topic> --body-file brief.md --apply --agent <model>
 expnote methodology turn check --json
@@ -273,11 +304,27 @@ expnote methodology promote --round N --apply
 ```bash
 expnote methodology batch instruct BAT-0001 --action rewrite --instruction "…" --apply --agent <model>
 expnote methodology batch deliver BAT-0001 --records DOC-0001 --note "…" --apply --agent <model>
-expnote methodology batch deliver BAT-0001 --ack --note "两条都读了" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --ack --note "read both comments" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --outcome DOC-0042/ANN-1=revised --outcome-note DOC-0042/ANN-1="…" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --outcomes-file outcomes.json --apply --agent <model>
+expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --outcome revised --outcome-doc DOC-0042 --outcome-version 2 --apply --agent <model>
 expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --status settled --apply --agent <model>
+expnote methodology confirm-delivered DOC-0042/ANN-1 --apply --agent <model>
 expnote methodology doc publish DOC-0002 --from draft-v3.md --for-batch BAT-0001 --apply --agent <model>
-expnote methodology batch-actions set rewrite --label "重写这一版" --delivers version --needs-text --ordinal 1 --apply --agent <model>
+expnote methodology batch-actions set rewrite --label "Rewrite this version" --delivers version --needs-text --ordinal 1 --apply --agent <model>
 ```
+
+逐项批注批（`request.perItem`）用每条批注一个 outcome 来交付：
+`--outcome <addr>=<kind>`（可重复；kind 为 `ack`、`answered`、`revised`、
+`researched`、`needs_review` 或 `linked`，空 kind 会自动推导）、
+`--outcomes-file FILE`（JSON 列表，元素为 `{annotation, kind?, note?, target?}`
+outcome）或 `--outcome-note <addr>=<text>` 覆盖单条 note。批量 ack 会被拒绝；
+问题的 `answered` 需要它自己的 `--outcome-note` 或已有回复（绝不能用批量的
+`--note`）。满足要求的 outcome 把批注标为 `answered` 等待用户确认，并把它移出
+`followUps`；`needs_review` 让它继续留在 `followUps` 下。批注批进度
+（`batch_view.progress`）把 `delivered` 与 `userResolved`、
+`pendingUserConfirmation` 对比计数。`confirm-delivered` 依据已记录的 outcome 结掉
+一条已经 answered 的批注，计入 `agentResolved`，而 `userResolved` 保持不变。
 
 页面上按 **request** 发布：`POST …/batches/{id}/publish` 发送
 `{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`，
@@ -316,7 +363,7 @@ research 或留下 note 是 `USAGE_BAD_OPTION`，`422`）。计数过期会被�
 ### 采用新模式与装入
 
 ```bash
-expnote methodology adopt --quote "<用户原话>" --apply --agent <model>
+expnote methodology adopt --quote "<the user's words>" --apply --agent <model>
 expnote methodology load file.yaml --apply --agent <model>
 ```
 
@@ -346,23 +393,34 @@ expnote methodology load file.yaml --apply --agent <model>
 | 组 | 命令 |
 |---|---|
 | `expnote plan` | `list`、`next-id`、`show`、`bundle`、`submit`、`checklist`、`condition`、`advance`、`close`、`withdraw`、`reopen`、`adopt`（`adopt --no-update-links` 不改写其他笔记里指向草稿旧文件名的链接，只统计数量） |
+| `expnote methodology plan` | `link <PLAN> --tests DSN-… --prediction "…"`（可重复 `--tests`；prediction 必填）记录计划检验什么；`request <PLAN> (--quote \| --choice) [--tests DSN-…] [--prediction "…"]` 记录用户的请求 |
 | `expnote decision` | `list`、`show`、`new`、`set`、`export`、`restore`、`migrate-scopes` |
 | `expnote exec` | `list`、`show`、`freeze`、`advance` |
 | `expnote ev` | `list`、`publish`、`register`、`split`、`label show` / `label set` / `label commit` |
 | `expnote res` | `list`、`publish`、`submit`、`review` |
 | `expnote deviation` | `list`、`show`、`add`、`close` |
 | `expnote todo` | `list`、`add`、`edit`、`done`、`drop`、`migrate`、`export`、`restore` |
-| `expnote new` | `plan`、`exec`、`ev`、`res`、`decision`、`profile` |
+| `expnote new` | `plan`、`exec`、`ev`、`res`、`analysis`、`decision`、`profile` |
 
 ```bash
+expnote methodology plan link PLAN-1 --tests DSN-0001 --prediction "…" --apply --agent <model>
+expnote methodology plan request PLAN-2 --quote "<the user's words>" --apply --agent <model>
 expnote plan bundle PLAN-1 --json
 expnote plan advance PLAN-1 --to running --apply
-expnote plan close PLAN-1 --authorization "<用户原话>" --apply
+expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
-expnote res review RES-1 --verdict pass --authorization "<用户原话>" --apply
+expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
+expnote new analysis --title "Summary" --results RES-1 --results RES-2 --apply
 expnote todo add "…" --owner agent --apply
 expnote todo done T-0001 --apply
 ```
+
+`plan submit` 同时支持 split 与 standalone（managed）项目。`ev register --from-file`
+接受 `{"<deliverable_id>": {"<declared file>": "<output path>"}}`（把每个已声明文件映射
+到其输出路径）。`ev publish --expected-sha256` 对 EV 页面取自 `ev label show <EV> --json`
+的 `publicationBaseSha256`，对其附录取自 `methodology doc show <stem> --json` 的
+`sha256`；`res publish --expected-sha256` 取自 `methodology doc show <RES stem> --json`
+的 `sha256`。
 
 非豁免计划没有有效链接时，`plan submit` 和 `plan advance --to approved` 会被拒绝
 （`LOOP.PLAN_UNLINKED`，退出码 `5`）。链接来自
@@ -376,6 +434,13 @@ Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO
 `res review --verdict pass` 会写入作者为 `system` 的审阅标记，并把相关 Decision 从
 `decided` 移到 `review`；提交之后发生的失败不影响结论已确认的状态，只给出
 `LOOP.REVIEW_MARK_MISSING` 警告。
+
+`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...]`
+会创建草稿 `research-analysis` 笔记，除非指定 `--apply` 否则只预览。每个
+选择的 Result 都必须存在且状态为 `confirmed`；笔记会链接这些 Result，并预填
+plan/status 对照表。vault 项目放在 profile 的 `folders.analysis`（默认
+`analyses`）；受管理的 SQLite-carried 项目存入 `annotations.sqlite`，并以
+`@docs/<doc-id>.md` 的 Overview `analysis` 文档显示。
 
 (zh-cli-layer-4)=
 
@@ -454,24 +519,24 @@ expnote theme reset [--json]
 再通用的 `EMBEDDING_*`；命令行选项优先于两者）：
 
 ```toml
-enabled = true                  # 默认 false；EXPNOTE_EMBEDDING_ENABLED
+enabled = true                  # default false; EXPNOTE_EMBEDDING_ENABLED
 provider = "openai_compat"      # openai_compat | qwen | openai | siliconflow |
                                 # ollama | local | fastembed | sentence-transformers
 model = "text-embedding-3-small"        # EXPNOTE_EMBEDDING_MODEL
 base_url = "https://api.openai.com/v1"  # EXPNOTE_EMBEDDING_BASE_URL
-api_key_env = "OPENAI_API_KEY"  # 保存密钥的环境变量的“名字”
-api_key_file = "semantic.key"   # 默认：<配置目录>/semantic.key（见下）
+api_key_env = "OPENAI_API_KEY"  # the NAME of the variable that holds the key
+api_key_file = "semantic.key"   # default: <config home>/semantic.key (see below)
 batch_size = 25
 timeout_seconds = 30
-max_chars = 8000                # 超出部分不参与嵌入
-dimensions = 1024               # 可选（Matryoshka 截断，见下）
-query_instruction = "..."       # 查询前缀里的任务描述；"" 表示关闭
-chunk_chars = 2000              # 更长的章节会被切成窗口
-chunk_overlap = 200             # 相邻窗口重复的字符数
-ann = "auto"                    # auto | off（见“大型索引”）
-ann_min_chunks = 20000          # `auto` 从这么多片段起生成 ANN 文件
-chunk_filter = true             # false：原样嵌入每个片段（见“片段过滤”）
-min_chunk_chars = 40            # 被过滤过的片段至少要剩下这么多个字母才会嵌入
+max_chars = 8000                # text beyond this is not embedded
+dimensions = 1024               # optional (Matryoshka truncation, see below)
+query_instruction = "..."       # task of the query prefix; "" turns it off
+chunk_chars = 2000              # longer sections are cut into windows
+chunk_overlap = 200             # characters repeated between windows
+ann = "auto"                    # auto | off (see "Large indexes")
+ann_min_chunks = 20000          # chunks from which `auto` builds an ANN file
+chunk_filter = true             # false: embed every chunk as written (see "Chunk filters")
+min_chunk_chars = 40            # letters a filtered chunk must keep to be embedded
 ```
 
 - `EXPNOTE_EMBEDDING_PROVIDER`（回退 `EMBEDDING_PROVIDER`）、`..._MODEL`、

@@ -1,56 +1,39 @@
 (en-concepts-index)=
 
-# Concepts
+# How it works
 
-These pages describe how expnote is put together: which store a fact belongs
-to, how records move between states, and where the line between the user and
-the agent runs. Read them in this order if the tool is new to you; each one
-stands alone if you are here for a specific question.
+These pages describe the cross-cutting pieces behind both expnote functions:
+where a fact lives, who may write it, and how records change state.
+
+In one paragraph: expnote has **two functions** — the **Run Registry**
+(function 1, recording runs, analysis documents and benchmark matrices) and the
+**Research SOP** (function 2, managing the Blueprint, discussion rounds,
+methodology records, gated plans, evidence, results and analysis). Records in
+both are kept in local SQLite stores; the research-loop notes you author
+(`PLAN`, `exec`, `EV`, `RES`) are plain Markdown files in a local research
+folder. Everything is linked: a run belongs to a topic, a plan tests a Decision,
+evidence cites runs, a result cites evidence, and findings feed back into the
+methodology. Mutating commands preview by default and need `--apply`, and
+authorship is explicit: agent acts name the agent, user acts carry the user's
+own words.
 
 | Page | Answers |
 | --- | --- |
-| {doc}`records-and-stores` | Which of the three stores holds what, and which one is authoritative for a given fact? |
-| {doc}`run-registry` | How do collections, topics, runs, analysis documents and benchmark matrices fit together? |
-| {doc}`research-loop` | How does a plan become an execution, evidence, a result and a finding, and what gates each step? |
-| {doc}`methodology-records` | What are Rulings, Decisions, Questions, Findings, Risks, agreements and terms, and how are they linked? |
-| {doc}`documents-and-rounds` | Where does a document's text live, what is a version, and how do annotation batches and rounds work? |
+| {doc}`records-and-stores` | Which store holds which fact, the two ID spaces, disk layout, and what is authored, generated or exported? |
 | {doc}`authorship` | What may an agent write, what needs the user's own words, and how is that enforced? |
 | {doc}`state-machines` | The state of every record kind, and the command that moves it. |
 
-## The one-page summary
+The function-specific concepts live with their hubs:
 
-- **Records are SQLite.** The run registry, the methodology store and the
-  decision store are databases; the Web UI and the CLI read and write the same
-  rows.
-- **Notes are Markdown.** Plans, exec plans, evidence pages and results are
-  authored files in a plain local research folder (`vault` — the historical
-  CLI/config term for that plain local Markdown root, which *can optionally* be
-  an Obsidian vault; no `.obsidian/` directory is required. See
-  {doc}`Glossary <../reference/glossary>` for the layout terminology).
-  expnote validates and indexes them; it does not quietly rewrite them.
-- **Everything is linked.** A run belongs to a topic; a plan tests a Decision;
-  evidence cites runs; a result cites evidence; a finding cites a source. The
-  links are the data, not decoration: `methodology trace` and the mind map are
-  generated from them.
-- **Writes preview.** Every mutating command is a dry run until `--apply` and
-  exits 4 with the pending change.
-- **Authorship is explicit.** Agent acts name the agent; user acts carry the
-  user's own words. Refusals are errors, not warnings.
+- Function 1: {doc}`run-registry` under {doc}`../runs/index`.
+- Function 2: {doc}`research-loop`, {doc}`documents-and-rounds`,
+  {doc}`methodology-records`, {doc}`blueprint`, {doc}`glossary-terms`,
+  {doc}`annotations` and {doc}`evidence-result-analysis` under
+  {doc}`../sop/index`.
 
 ## Where to read next
 
-- New to the tool: {doc}`../start/quickstart` and {doc}`../start/mental-model`.
+- New to the tool: {doc}`../start/mental-model` then
+  {doc}`../start/quickstart`.
 - Hands-on: {doc}`../tutorials/index`.
 - Command by command: {doc}`../reference/cli`.
-
-```{toctree}
-:hidden:
-
-records-and-stores
-run-registry
-research-loop
-methodology-records
-documents-and-rounds
-authorship
-state-machines
-```

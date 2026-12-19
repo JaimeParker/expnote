@@ -16,7 +16,7 @@ Research Web UI（`/research/`）通用。当前模式优先由 URL 参数
 `?lang=en|zh|mixed` 决定；没有该参数时在两个应用间共享记忆，默认是
 **中英混杂 · Mixed**，保留最初的中英混杂文案。切换语言会原地更新已打开的页面，
 不会重新加载，也不会丢失打开的表单与草稿；标准术语与标识（如 `PLAN`、`EV`、
-`RES`、`MOC`、`SQLite`、`Plotly`）在每种模式下都不翻译。写操作由页面先做预览，
+`RES`、`SQLite`、`Plotly`）在每种模式下都不翻译。写操作由页面先做预览，
 点下去才落地；对应的 CLI 命令见 {doc}`agent-protocol`。
 
 ## `#/` —— 项目索引
@@ -87,7 +87,8 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 5. **你请求的、还没有记录关联的 plan**：只读，预测明确标为 agent 的，不是你的。
 6. **Topics**（整幅宽）和生成的 mind map 入口。
 7. **页脚**（折叠）：*working agreements* 和 *glossary*，提案状态时给同意 / 驳回，
-   已同意时给 retire；细化项目级术语的条目会显示它细化了什么。
+   已同意时给 retire；细化项目级术语的条目会显示它细化了什么。见
+   {doc}`../concepts/glossary-terms`。
 8. **Archive**（折叠）：旧 ruling、`DQ-` decision、topic map 和 roadmap 节点，
    可按旧 id 搜索。只读；项目 adopt 之后才显示。
 
@@ -96,7 +97,8 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 
 ## `#/p/<project>/methodology/blueprint` —— Methodology Blueprint
 
-**Blueprint** 页是项目方法的主要全景视图（methodology 页头部的第一个链接）。
+**Blueprint** 页是项目方法的主要全景视图（methodology 页头部的第一个链接）；见
+{doc}`../concepts/blueprint`。
 它把方法显示为 phases × parts 网格中的有序步骤流水线，每一步指向支撑它的
 Ruling、Decision、Question 和 Risk。步骤状态总是由这些记录实时计算，从不存储；
 批准或驳回一个版本也从不修改任何记录。生成的 **Link map** 仍可从 Blueprint 的
@@ -196,7 +198,8 @@ Carried-Forward feedback、*标为已处理*、轮次批准和 topic 评论表�
 版本选择器列出每个已存版本，diff 视图比较其中两个。批注留在它们被写下的那个版本上
 —— 那是历史，不会往前带。
 
-**发布批注会打开一个对话框。** 页面收集你的草稿；“publish N annotations” 随后给出
+**发布批注会打开一个对话框。** 字段与交付规则见
+{doc}`../concepts/annotations`。页面收集你的草稿；“publish N annotations” 随后给出
 两个勾选框 —— **rewrite**（agent 给这篇文档一个新版本）和 **research**（agent 在
 这个 topic 里写一份新文档）—— 以及给 agent 的**备注（note）**，并发送
 `{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`：
@@ -249,11 +252,14 @@ inbox` 会在 `asks` 里看到它，用 `methodology reply` 回答（记为 answ
 `methodology inbox` 只列还在等 agent 的那些。
 
 agent 在回复框里回答一条批注（Markdown 与 LaTeX 会被渲染），或在命令行用
-`methodology reply DOC-0042/ANN-1 --body-file F`；用 `--status settled` 把它
-结掉——`read` 批次的所有批注都被结掉（或 dismissed）时该批关闭。类别对应的动作固定在
-代码里；发布对话框的选项是数据（`methodology batch-actions set`，按用户的话），
-服务于旧的发布路径：选项可以改名、禁用，或设成必须填写文字。按类别功能出现之前
-发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的标签。
+`methodology reply DOC-0042/ANN-1 --body-file F` 记录一个 `--outcome`，或用
+`--status settled` 结掉一条旧版批注——`read` 批次的所有批注都被结掉（或
+dismissed）时该批关闭。在 workflow-v2 批注上，满足要求的回复会让它保持
+`answered` 等你确认；`methodology confirm-delivered` 把它结为 agent 的确认。
+类别对应的动作固定在代码里；发布对话框的选项是数据（`methodology batch-actions
+set`，按用户的话），服务于旧的发布路径：选项可以改名、禁用，或设成必须填写文字。
+按类别功能出现之前发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的
+标签。
 
 ### 文档里的图表
 

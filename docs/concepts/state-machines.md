@@ -94,6 +94,33 @@ Which option is chosen is data, not a state: `decidedBy` records `user` or
 `agent-default`, so an agent-decided point is always visible as such and always
 reopenable.
 
+## Methodology rounds
+
+Each Methodology discussion topic has numbered rounds (`<topic>#<n>`) with
+`status` `open` or `closed`; there is at most one open round per topic.
+
+| State | Means | Moved on by |
+| --- | --- | --- |
+| `open` | the topic's current round; its documents, annotations and batches belong to it | `round close <topic> --quote "<the user's words>"` (user act) |
+| `closed` | finished; documents and annotations stay on the round, and open Decisions are carried past it | terminal; `round open <topic>` starts `<topic>#<n+1>` |
+
+## Blueprint versions and proposals
+
+Approved versions are immutable snapshots with sequential numbers. At most one
+proposal waits at a time; a new proposal or step edit marks the waiting one
+`replaced` and inserts a fresh `proposed` version.
+
+| State | Means | Moved on by |
+| --- | --- | --- |
+| `proposed` | the waiting proposal | `blueprint approve --revision N` or `blueprint reject --revision N` (user act), or replaced by a newer proposal |
+| `approved` | an immutable approved version | a later proposal is based on it; it is never edited |
+| `rejected` | the user rejected the proposal | terminal |
+| `replaced` | a newer proposal took its place while waiting | terminal |
+
+Step states (`settled`, `settled_unconfirmed`, `only_in_document`, `open`,
+`under_review`, `in_conflict`, `missing`, `postponed`) are computed from the
+linked Rulings, Decisions, Questions and Risks on every read and never stored.
+
 ## Questions
 
 | State | Moved on by |
@@ -140,12 +167,25 @@ A retracted Finding stays readable; new links to it are refused
 
 ## Annotation batches
 
-| State | Means | Moved on by |
+A batch is a `review_batches` row with `status` `draft` or `published`; its
+instruction (`batch_instructions`) is `open` or `closed`; and each annotation
+has `status` `draft`, `open`, `needs_research`, `answered`, `settled` or
+`dismissed`.
+
+| Kind / state | Means | Moved on by |
 | --- | --- | --- |
-| published, uninstructed | the user published but no instruction was recorded | `batch instruct` |
-| instructed | the batch carries the user's chosen option | `batch deliver` |
-| delivered | the agent delivered the matching kind of record | terminal |
-| historical | published before the dialog existed | terminal, asks for nothing |
+| batch `draft` | created from the user's drafts; not sent yet | publishing the annotations |
+| batch `published` | published with the user's instruction or publish request | terminal for the batch row (never reverts) |
+| instruction `open` | waiting for the agent | `batch deliver`, `doc publish --for-batch`, `doc new --for-batch`, or `batch instruct` (user's words); a `note` batch closes at publishing |
+| instruction `closed` | delivered, or the user's notes closed at once | terminal |
+| annotation `draft` → `open` | editable draft, then published and waiting | the user publishes it |
+| annotation `needs_research` → `answered` | needs investigation, then an agent fulfilment is recorded | a reply or delivery records the outcome; on a workflow-v2 annotation a fulfilling outcome leaves it `answered` pending confirmation |
+| annotation `settled` | delivered and confirmed | `confirm-delivered` (agent basis) or the user; terminal unless the user reopens it |
+| annotation `dismissed` | set aside with an agent or user basis | terminal unless the user reopens it |
+
+Only the user reopens a `settled` or `dismissed` annotation. A published batch
+whose instruction row does not exist yet is shown as `uninstructed` until
+`batch instruct` records the user's words.
 
 ## Runs (the registry)
 

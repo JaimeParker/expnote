@@ -1,267 +1,332 @@
 (en-tutorial-research)=
 
-# Run a research project
+# Read a finished research cycle
 
-Research in expnote is one loop with a paper trail at every step: you record the
-**methodology**, a **plan** tests one decision, you **freeze** the execution
-rules, the **runs** produce **evidence**, the evidence supports a **result**, the
-result produces **findings**, and the findings go back into the **methodology**.
-Nothing is asked of your memory: every step is a record the next step cites.
+This tour reads the built-in TRPO-to-PPO sample in loop order. The finished
+first cycle is under `PLAN-001`; it is not a command sequence to replay.
 
-**Audience:** the researcher who owns the project. Your agent writes most
-records; you approve, answer, and label.
-**Time:** 15 minutes on the built-in sample.
+**Audience:** a researcher who owns or is reviewing a study.
+**Time:** 15 minutes.
 
-```{note}
-Three practical facts before you start:
+The page and CLI paths below are read-only except where the page explicitly
+says **you act**.
 
-1. Your authored research-loop notes (`PLAN`, `exec`, `EV`, `RES`) live as
-   plain Markdown files in any local folder you choose. Edit them in any
-   editor; Obsidian is purely optional, and no `.obsidian/` folder is needed
-   (the folder may optionally be an Obsidian vault).
-2. Methodology documents and records live in SQLite (`annotations.sqlite`).
-3. This walkthrough uses the Research Web UI and the CLI with zero
-   `.obsidian/` setup.
-```
+## Prepare the sample
 
-```{tip}
-Want to look before you run anything? The {doc}`../start/live-demo` page embeds
-the sample's real Web UIs — methodology, plans, evidence, runs, Plotly charts
-and the benchmark matrix — as a read-only in-browser preview.
-```
-
-## The loop at a glance
-
-```{figure} ../_static/img/plan-loop.svg
-:alt: The plan-to-finding loop: methodology, the "what it tests" gate, PLAN, EXEC freeze, runs and evidence, RES, Finding, and the close gate that returns to the methodology.
-:width: 100%
-
-Each step cites the record before it, and the two gates are the steps expnote
-refuses to let you skip.
-```
-
-```text
-Methodology → Plan → Exec freeze → Runs + Evidence → Result → Finding → Methodology
-     ↑                                                                    |
-     └──────────────────────── findings change the method ────────────────┘
-```
-
-| Step | You | Your agent |
-|---|---|---|
-| Methodology | approve or reject a Ruling's exact text; answer a Decision | propose Rulings, Decisions, Questions, Risks, agreements, terms |
-| Plan | approve the plan for this comparison | submit the plan, link it to what it tests, state the prediction |
-| Exec freeze | read the rules summary once, then freeze it | write the execution plan and its rules hash |
-| Runs and evidence | label the endpoint table after reading the figure | register the runs, render the evidence page and its appendix |
-| Result | pass or return the readout | write the readout around the pre-registered verdicts |
-| Finding | — | record each Finding with a grade and sources, link it or mark it of no consequence |
-
-### Two kinds of Decision
-
-These are easy to confuse, and they are different records with different jobs.
-
-| | Methodology Decision | Plan approval |
-|---|---|---|
-| Example | `DSN-0001`, `DSN-0002` | `PPO-DEC-0001` … `PPO-DEC-0004` |
-| Asks | one design point: which update rule, which arm next | may this plan and this stage proceed? |
-| Lives in | the methodology store | the project's decision log (`ops/decisions.jsonl`) |
-| You act by | answering one of its options on the methodology page | approving or rejecting it in **Waiting on you** |
-| Changes | what the project will do | what the project may start |
-
-For the difference in practice, see {doc}`../concepts/methodology-records` and
-{doc}`../concepts/state-machines`.
-
-## Start the sample
+Use a fresh temporary home for every CLI run:
 
 ```console
+$ T=$(mktemp -d)
+$ export EXPNOTE_DATA_HOME=$T/data EXPNOTE_CONFIG_HOME=$T/config
 $ expnote demo init
-sample ready: <data home>/expnote/demos/trpo-to-ppo
+sample ready: …/expnote/demos/trpo-to-ppo
 project: ppo  workspace: ppo-runs
 next: expnote check --project ppo ; expnote web --demo
-
 $ expnote web --demo
-expnote demo: <data home>/expnote/demos/trpo-to-ppo
+expnote demo: …/expnote/demos/trpo-to-ppo
 expnote web: http://localhost:8765
 ```
 
-The sample is a complete study of TRPO versus PPO-clip with ten minutes of work
-left for you. Open `http://localhost:8765/research/#/p/ppo` and keep that tab
-open; the sections below say what to look at and what to click.
+`expnote web --demo` uses the default port 8765 and prints
+`http://localhost:8765`; the Research UI is served at
+`http://localhost:8765/research/`. Keep the browser open while you work through
+the stops below. Each Web UI route below is a hash route on that Research UI.
 
-## Walk one finished loop
+The loop has a separate question and Methodology phase before it reaches a
+plan. See {doc}`/concepts/research-loop` for the states, gates and the step
+names used in the stop headings.
 
-### The methodology round
+## Stop 0 · loop step 0: Read the Blueprint
 
-The topic **TRPO to PPO** (`#/p/ppo/methodology/topic/20260105_trpo-to-ppo`)
-holds one closed round and two documents. `DOC-0001` *Update rule: TRPO or
-PPO-clip* exists twice: version 1 is what the agent published, version 2 is the
-rewrite after you published the annotation batch `BAT-0001`. Your two remarks on
-version 1 — *"Both arms should sit in one plan, not two."* and *"State the KL
-target before the run."* — became `RUL-0001` and `RUL-0002`, both in force. Open
-the document page `#/p/ppo/methodology/doc/DOC-0001` and use the version
-selector and the diff: the annotation stays on the version it was written on, and
-the rewrite carries the change note *"Both arms in one plan; KL target stated."*
-
-The round also raised `DSN-0001` (which update rule the first comparison tests).
-You answered it with the clipped surrogate, and `QST-0001` asks whether that
-clipped objective stays inside the trust region.
-
-### The plan and its frozen stage
-
-`PLAN-001` *TRPO vs PPO-clip baseline* is approved, run, read out, and closed.
-Two things make it usable as evidence:
-
-- It was approved by `PPO-DEC-0001` — a plan-approval decision, not a
-  methodology Decision.
-- Its stage `PLAN-001-S1` was frozen by `PPO-DEC-0002` after you read the
-  **Rules summary** (two arms, two seeds, one budget, the KL target of 0.015,
-  and the rule that a broken run is a deviation). The rules hash in the
-  execution plan's frontmatter is what makes "we did not change the rules
-  afterwards" checkable.
-
-### Evidence
-
-`EV--PLAN-001 Two-arm comparison` shows the figure `trpo-vs-ppo.svg` and the
-endpoint table. Its appendix mirrors the table row for row and lists the four
-registered runs with their arm, seed, and `synthetic` flag. You labelled the
-figure — TRPO as the reference arm, PPO-clip as *not worse within seed spread* —
-and the evidence moved to `labelled` only then; the observation was written
-after your labels, never before. The numbers (3.75 and 3.72 mean return, 0.007
-and 0.012 mean KL) are synthetic.
-
-### Result, findings, and the loop back
-
-`RES-PLAN-001` was confirmed by your review, which is also what pushed
-`DSN-0001` into **under review**: the result it produced is worth re-examining
-against the decision it tested. Two Findings close the loop:
-
-- `FND-0001` supports `QST-0001` and is what answers it: on the toy task the
-  clipped arm matches the TRPO arm's return inside the seed spread. The answer
-  adds that the mean KL stays below the trust-region target. It also supports
-  `DSN-0001` and `RUL-0001`.
-- `FND-0002` states that seed variance alone explains the gap between the two
-  arms, and supports `RUL-0002`.
-
-With both Findings resolved, `PLAN-001` closed. The next plan, `PLAN-002` *Clip
-epsilon ablation*, is still a draft, and the methodology holds the open question
-`QST-0002`, the open risk `RSK-0001`, the proposed Ruling `RUL-0003`, and the
-proposed working agreement `WA-0001`.
-
-## The three items waiting for you
-
-Everything the sample leaves open is on one page: `#/p/ppo/methodology`. Its
-header counts your queue in three lines — *Ruling 待批文字*, *待你决定的 Decision*,
-*待重看的 Decision* — and the panels below hold the items. Top to bottom:
-
-1. **Rulings · 裁定 → Constraints · 约束 → `RUL-0003`** is *proposed*, with its
-   text, the reason, and the topic it came from. Read the text and select **批准**
-   (approve) or **驳回** (reject). Until you do, the rule is not in force — an
-   agent can only propose.
-2. **Decisions · 决定 → 待你决定 → `DSN-0002`** asks *which arm does the next
-   comparison run?*: `eps3`, an epsilon sweep over three clip ranges
-   (recommended), or `klpen`, the adaptive KL-penalty variant. The buttons read
-   **选 eps3** and **选 klpen**, with a box for an optional sentence. Your click
-   and your words are stored together.
-3. **Decisions · 决定 → 待重看 → `DSN-0001`** was pushed back by the confirmed
-   result. Select **维持** (keep), **改选 → 改为 trpo** (change to another option),
-   or **重开** (reopen it as an open Decision). A review that ends without your
-   act stays open and keeps showing here.
-
-One more item sits outside the methodology page, on the project home
-`#/p/ppo`: **Waiting on you → Decisions to approve** lists `PPO-DEC-0004`,
-*Choose the next arm for PLAN-002*. Open it, read the reason, add an optional
-**Note**, and select **Approve**; the preview then has **Apply**. This is the
-plan-approval decision that gates the next stage; while it is still `proposed`, a
-plan step that cites it is refused with the gate `DEC.NOT_CONFIRMED`, so
-`PLAN-002` cannot move. Approving it clears that gate; which arm to run is
-`DSN-0002`, above.
-
-```{tip}
-Every page act stores what the page showed. If a card changed since the page
-loaded, the write is refused as stale (`PAGE_STALE`) and you are asked to
-reload. Nothing is applied twice on your behalf.
-```
-
-## Read the project from the terminal
-
-You do not need the terminal to review, but it is the fastest way to see what
-waits and whether the records are consistent.
+**Open:** `#/p/ppo/methodology/blueprint`
 
 ```console
-$ expnote methodology status --project ppo
-Adoption: not adopted
-Rulings: inForce=2, proposed=1, pendingTexts=1
-Decisions: open=1, decided=0, review=1, agentDefault=0
-Questions: open=1
-Risks: open=1
-Batches: open=0, uninstructed=0
-
-$ expnote next --project ppo --owner user
-1. [plan-awaiting-approval] draft plan PLAN-002 waits for a decision: PPO-DEC-0004
-2. [decision-proposed] PPO-DEC-0004 is proposed and waits for the user
-...
-waiting on agent: 0 item(s)
+$ expnote methodology blueprint show --project ppo --json
+{"command": "methodology blueprint show", "ok": true, "data": {"current": {"seq": 1, "status": "approved", "version": 1}, "attention": ["next-arm"], "allRecords": {"counts": {"now": 6, "later": 1, "principle": 1}}, "proposal": {"revision": 2, "proposedBy": "agent:demo-agent", "reason": "Add the write-up step and a later longer-runs step, and tighten the update-rule wording"}, …}, …}
 ```
 
-`next --owner user` lists your queue in order, each item naming the record that
-needs you. The sample also lists three `discussion-ruling-confirmation` entries
-for the `PPO-DEC-0001` … `PPO-DEC-0003` it already records as approved: its seed
-data carries no page confirmations, so `next` still offers them. They change
-nothing, and on a project you built yourself they disappear as soon as you
-confirm each decision where it is shown. Use `expnote next --project ppo` without
-`--owner` to see the agent's queue instead.
+The approved v1 maps the study's phases and links its live Rulings, Decisions,
+Questions and Risks. Revision 2 is a waiting proposal: it adds a write-up step
+and a later longer-runs step, and tightens the update-rule wording (see
+Stop 9). Notice that the Blueprint describes progress without storing step
+status: the UI computes it from the linked records.
 
-Two checks answer different questions:
+See {doc}`/concepts/blueprint` for the Blueprint model.
+
+## Stop 1 · loop step 1: Read the question and topic
+
+**Open:** `#/p/ppo/methodology/topic/20260105_trpo-to-ppo`
 
 ```console
-$ expnote methodology check --project ppo
-methodology check: clean
-
-$ expnote check --project ppo
-INFO LINK.ORPHAN_IMAGES Attachments/trpo: images dir holds 1 files, 0 unreferenced inside the project
-WARN DEC.NO_OPTIONS #1: no 'Options' section listing considered options
-WARN DEC.NO_OPTIONS #3: no 'Options' section listing considered options
-INFO DEC.NO_OPTIONS #2: no 'Options' section listing considered options
-FAIL 0  WARN 0  INFO 1
+$ expnote methodology topic list --project ppo --json
+{"command": "methodology topic list", "ok": true, "data": {"items": [{"topic_id": "20260105_trpo-to-ppo", "title": "TRPO to PPO", "status": "open", "doc_count": 2, "docs": [{"doc_id": "DOC-0001", "title": "Update rule: TRPO or PPO-clip", "current_version_seq": 2}, {"doc_id": "DOC-0002", "title": "Round summary: update rule", "current_version_seq": 1}], …}, {"topic_id": "20260119_clip-vs-kl", "title": "Epsilon or KL-penalty", "status": "open", "doc_count": 1, …}], …}, …}
 ```
 
-`methodology check` reads the methodology records and their sources; `clean`
-means no FAIL line. `expnote check` reads the vault notes and the decision log as
-well. It exits 0 here: the `DEC.NO_OPTIONS` lines only say the sample's decision
-export has no *Options* section, and a WARN never fails either command. When a
-check does fail it names the record and the repair, for example the FAIL
-`LOOP.REVIEW_MARK_MISSING` that `expnote methodology review --sync --apply`
-repairs. The full code list is in {doc}`../reference/errors-and-exit-codes`.
+This is the first Methodology discussion topic. `20260105_trpo-to-ppo` is a
+dated conversation container, not a Run Registry topic. Its round 1 is closed;
+`DOC-0001` v2 and `DOC-0002` belong to it. `QST-0001` is raised in `DOC-0001` and
+answered from `FND-0001`. The second topic has the open round and `DOC-0003`.
 
-To follow one record instead of the whole project:
+See {doc}`/concepts/documents-and-rounds` and
+{doc}`/concepts/blueprint`.
 
-```bash
-expnote methodology show DSN-0001 --project ppo
-expnote methodology trace DSN-0001 --project ppo
-expnote methodology ruling list --project ppo
+## Stop 2 · loop step 2: Read the document rewrite and its annotations
+
+**Open:** `#/p/ppo/methodology/doc/DOC-0001?v=2` (use the version selector, or
+`?v=1` for the first version and its annotations)
+
+```console
+$ expnote methodology doc versions DOC-0001 --project ppo --json
+{"command": "methodology doc versions", "ok": true, "data": {"items": [{"version_seq": 1, "annotation_count": 2, "change_note": "", …}, {"version_seq": 2, "annotation_count": 0, "change_note": "Both arms in one plan; KL target stated.", …}], …}, …}
+$ expnote methodology doc show DOC-0001 --version 1 --annotations --project ppo --json
+{"command": "methodology doc show", "ok": true, "data": {"doc_id": "DOC-0001", "versionSeq": 1, "annotations": [{"address": "DOC-0001/ANN-1", "body": "Both arms should sit in one plan, not two.", "status": "settled", "batchId": "BAT-0001"}, {"address": "DOC-0001/ANN-2", "body": "State the KL target before the run.", "status": "settled", "batchId": "BAT-0001"}], "batches": [{"batchId": "BAT-0001", "state": "delivered", "delivered": {"doc": "DOC-0001", "versionSeq": 2}, …}], …}, …}
+$ expnote methodology show RUL-0001 --project ppo --json
+{"command": "methodology show", "ok": true, "data": {"record": {"id": "RUL-0001", "kind": "ruling", "title": "One plan per comparison", "state": "in-force", "text": "Each method comparison is one pre-registered plan with both arms in it.", …}, …}, …}
+$ expnote methodology show RUL-0002 --project ppo --json
+{"command": "methodology show", "ok": true, "data": {"record": {"id": "RUL-0002", "kind": "ruling", "title": "State the KL target first", "state": "in-force", "text": "The KL target is written in the plan before the run.", …}, …}, …}
 ```
 
-`show` prints the record's fields, the user's words, its sources and links;
-`trace` walks from the Decision through its plans, Findings, and dependents;
-`ruling list` groups Rulings by set and shows each pending text separately.
+`DOC-0001` records the update-rule question. v1 became v2 after
+`BAT-0001` carried two user annotations:
+"Both arms should sit in one plan, not two." became `RUL-0001`, and
+"State the KL target before the run." became `RUL-0002`. Both Rulings were
+approved and are in force.
 
-## What comes next
+Notice that the exact anchor and originating version remain audit material:
+this is how a rewrite stays tied to the words that caused it, rather than
+becoming an anonymous summary.
 
-The sample stops at a clean boundary: one loop closed, one plan draft, one
-decision open. To continue it you would answer `DSN-0002`, have your agent link
-`PLAN-002` to it with a prediction, run the two arms, and repeat the evidence →
-result → finding path. The agent commands for that turn are in
-{doc}`agent-round`.
+## Stop 3 · loop step 2: Read the first Decision
 
-When you stop for the day, the complete backup of the methodology store is the
-export bundle; {doc}`../guides/backup-and-restore` covers it, and
-{doc}`../guides/upgrade-and-rollback` covers moving an older project forward.
+**Open:** `#/p/ppo/m/DSN-0001`
 
-## Where to read more
+```console
+$ expnote methodology decisions --project ppo --json
+{"command": "methodology decisions", "ok": true, "data": {"decisions": [{"id": "DSN-0001", "title": "Update rule: clip vs trpo", "question": "Which update rule does the first comparison test?", "chosen": {"label": "clip", "text": "A clipped surrogate with a trust-region target"}, "status": "review", "options": [{"label": "clip", …}, {"label": "trpo", …}], "plans": [{"id": "PLAN-001", …}], "reviewMarks": [{"mark": 1, …}], …}, {"id": "DSN-0002", "title": "Next arm: eps3 sweep or klpen", "chosen": null, "status": "open", "options": [{"label": "eps3", …}, {"label": "klpen", …}], "plans": [{"id": "PLAN-002", …}], …}], …}, …}
+```
 
-- {doc}`../concepts/research-loop` — the loop as a set of states and gates.
-- {doc}`../concepts/methodology-records` — every record kind, its prefix, and who
-  may change it.
-- {doc}`../concepts/authorship` — why the user's words are stored verbatim.
-- {doc}`../guides/web-ui-research` — every page and control in the research UI.
-- {doc}`../templates/plan-exec-evidence-result` — a plan, its stage, its evidence,
-  and its result as templates.
+`DSN-0001` asks which update rule the first comparison tests. The user chose
+the clipped surrogate; TRPO remains the other arm and the comparison
+reference. The user's answer is stored with their words ("Use the clipped
+surrogate for the first comparison, with TRPO as the other arm."). The
+confirmed Result puts `DSN-0001` under review (Stop 9).
+
+See {doc}`/concepts/methodology-records`.
+
+## Stop 4 · loop step 3: Read the approved Plan and test link
+
+**Open:** `#/p/ppo/plan/PLAN-001`
+
+```console
+$ expnote decision show PPO-DEC-0001 --project ppo --json
+{"command": "decision show", "ok": true, "data": {"decision": {"id": "PPO-DEC-0001", "title": "Approve PLAN-001", "layer": "research", "status": "confirmed", "confirmedBy": "agent-for-user", "confirmedOn": "2026-12-09", "authorization": "Approve PLAN-001 and run the baseline as written.", "plans": ["PLAN-001"], …}, …}, …}
+$ expnote plan show PLAN-001 --project ppo --json
+{"command": "plan show", "ok": true, "data": {"plan": {"id": "PLAN-001", "title": "TRPO vs PPO-clip baseline", "status": "closed", "result": "RES-PLAN-001", "approvedDecision": "PPO-DEC-0001", "closedDecision": "PPO-DEC-0003", "strictWorkflow": true, "workflow": {"approval": 1, "deliverables": {"comparison": {"review": "user", "files": ["curve"], "criteria": "Final mean return and mean KL on the toy task"}}, "checklist": {"PLAN-001-S1": {"status": "done", "deliverables": ["comparison"]}}, …}, …}, "gates": {"current": "closed", "known": true, "currentUnmet": []}, …}, …}
+$ expnote methodology trace DSN-0001 --project ppo --json
+{"command": "methodology trace", "ok": true, "data": {"decision": {"id": "DSN-0001", "status": "review", …}, "plans": [{"id": "PLAN-001", "prediction": "PPO-clip final mean return is within the seed spread of TRPO while its mean KL stays below the trust-region target.", "produced": ["FND-0001", "FND-0002"], …}], "findings": [{"id": "FND-0001", …}, {"id": "FND-0002", …}], …}, …}
+```
+
+`PLAN-001` is a pre-registration that tests `DSN-0001`: the trace shows the
+recorded prediction and the two Findings the plan produced. The plan names
+both arms, the synthetic task, the seeds, the readout, and the "not worse"
+verdict before execution.
+
+The plan is enrolled in the strict workflow: it was submitted with a workflow
+contract for one `comparison` deliverable (`review: user`, files `curve`,
+criteria final mean return and mean KL) and approved by the confirmed research
+decision `PPO-DEC-0001` (`confirmedBy: agent-for-user`, with the synthetic
+authorization "Approve PLAN-001 and run the baseline as written.").
+`PPO-DEC-0003` later closed it.
+
+The approval link matters: a Plan cannot move past the approval gate without
+testing a live Methodology Decision or Question or recording a direct user
+request.
+
+## Stop 5 · loop step 4: Read the frozen execution stage and bound Runs
+
+**Open:** `#/p/ppo/plan/PLAN-001`
+
+```console
+$ expnote exec show PLAN-001-S1 --project ppo --json
+{"command": "exec show", "ok": true, "data": {"exec": {"id": "PLAN-001-S1", "plan": "PLAN-001", "stage": "S1", "status": "done", "frozen": true, "frozenOn": "2026-12-09", "rulesDecision": "PPO-DEC-0002", "rulesSha256Computed": "9042cbe1fae074f4b93943180982c50a5e9292521c76711faf4f330fda94217d", "rulesSha256Stored": "9042cbe1fae074f4b93943180982c50a5e9292521c76711faf4f330fda94217d", "rulesShaMatches": true, "runBinding": {"approval": 1, "planRevision": "4c9d0b841343815f9e8d6e06d23fa7f318915e09b1238763715625b5a08c8157", "execRevision": "b254aed8a4285161b236ffc77bb6dff8bfd294e52af9e0aa4a62c6966f04e8df", "runs": {"t2p-ppo-s1": "ppo-runs", "t2p-ppo-s2": "ppo-runs", "t2p-trpo-s1": "ppo-runs", "t2p-trpo-s2": "ppo-runs"}}, …}, …}, …}
+```
+
+`PLAN-001-S1` is frozen under the confirmed engineering decision
+`PPO-DEC-0002` (`confirmedBy: agent-for-user`, authorization "Confirm the
+rules summary for the first stage; freeze it."). Its stored and computed rules
+hashes match, and `runBinding` maps all four run ids to workspace `ppo-runs`.
+The exec note itself is `#/p/ppo/note/exec--PLAN-001 Two-arm comparison`.
+A rule change would require a deviation and re-freeze; freezing is what
+separates a planned method from a later rewrite.
+
+Open the four Run Registry pages too:
+
+- `#/run/t2p-trpo-s1`
+- `#/run/t2p-trpo-s2`
+- `#/run/t2p-ppo-s1`
+- `#/run/t2p-ppo-s2`
+
+```console
+$ expnote run show t2p-trpo-s1 --workspace ppo-runs --json
+{"id": "t2p-trpo-s1", "status": "finished", "purpose": "TRPO arm, seed 1", "metadata": {"arm": "trpo", "seed": "1", "synthetic": "true"}, …}
+$ expnote run show t2p-ppo-s1 --workspace ppo-runs --json
+{"id": "t2p-ppo-s1", "status": "finished", "purpose": "PPO arm, seed 1", "metadata": {"arm": "ppo", "seed": "1", "synthetic": "true"}, …}
+```
+
+The stage is bound to two seeds for each arm. In the Run Registry, the four
+runs belong to the `Default` collection and the `Two-arm baseline` topic in
+workspace `ppo-runs`; the `run show` results report `status: finished` and
+`metadata.synthetic: true`. A bound Run belongs to the stage; `exec advance`
+does not create or launch it.
+
+## Stop 6 · loop step 5: Read the Evidence
+
+**Open:** `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison`
+
+```console
+$ expnote ev list --project ppo --json
+{"command": "ev list", "ok": true, "data": {"ev": [{"stem": "EV--PLAN-001 Two-arm comparison", "recordId": "record-a1091d879286502fa9e2c6bfbb08e27d", "status": "labelled", "labelState": "filled", "labelledBy": "agent-for-user", "labelAuthorization": "These are my labels for the two arms; commit them.", "plan": "PLAN-001", "execPlan": "exec--PLAN-001 Two-arm comparison", "figures": ["trpo-vs-ppo.svg"], "runs": ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"], "path": "@docs/DOC-0006.md", "appendix": {"stem": "appendix--EV--PLAN-001 Two-arm comparison", "path": "@docs/DOC-0007.md"}, …}], …}, …}
+$ expnote methodology doc show "EV--PLAN-001 Two-arm comparison" --project ppo --json
+{"command": "methodology doc show", "ok": true, "data": {"doc_id": "DOC-0006", "file_key": "@docs/DOC-0006.md", "sha256": "36e4185aff4c39f80c1de5413efa3d1b73445f0e75a5a829be2cad1f5beef166", "text": "1: ---\n2: schema: 3\n…", "versionSeq": 2}, …}
+```
+
+The Evidence page contains the endpoint table and `trpo-vs-ppo.svg`.
+`EV--PLAN-001` cites the four bound Runs and was rendered before the
+observation was written. Its Overview document is `DOC-0006`
+(`@docs/DOC-0006.md`) and its appendix is `DOC-0007` (`@docs/DOC-0007.md`),
+mirroring the endpoint table row for row. It was registered from the
+`comparison` deliverable file `evidence/curve.json`, and the user labelled it
+(`labelledBy: agent-for-user`): TRPO is the reference arm and PPO-clip is not
+worse within the seed spread.
+
+Evidence is not yet a Result: its job is to present observations and let the
+user label their meaning.
+
+See {doc}`/concepts/evidence-result-analysis`.
+
+## Stop 7 · loop step 5: Read the Result
+
+**Open:** `#/p/ppo/note/RES--PLAN-001 Two-arm readout`
+
+```console
+$ expnote res list --project ppo --json
+{"command": "res list", "ok": true, "data": {"results": [{"id": "RES-PLAN-001", "stem": "RES--PLAN-001 Two-arm readout", "plan": "PLAN-001", "status": "confirmed", "statusRaw": "confirmed", "deviationImpact": "none", "evidence": ["EV--PLAN-001 Two-arm comparison"], "path": "@docs/DOC-0008.md", …}], …}, …}
+$ expnote methodology doc show "RES-PLAN-001" --project ppo --json
+{"command": "methodology doc show", "ok": true, "data": {"doc_id": "DOC-0008", "file_key": "@docs/DOC-0008.md", "sha256": "e118edce9b52c219803d9e45a070e62ba833b122e7e5cc48ff24c9b7f98c0851", "text": "1: ---\n2: schema: 3\n…", "versionSeq": 2}, …}
+```
+
+`RES-PLAN-001` confirms the pre-registered not-worse verdict for the synthetic
+toy task: PPO-clip's mean return stayed inside the TRPO seed spread and its
+mean KL stayed below the target. Its SQLite-carried document is `DOC-0008`
+(`@docs/DOC-0008.md`). The user reviewed and confirmed it: the note page shows
+`reviewed_by: agent-for-user`, `reviewed_on: 2026-12-09`, status `confirmed`,
+`deviation_impact: none`, and
+`review_authorization: "Pass the two-arm readout; the pre-registered verdicts hold."`
+
+The Result is the Plan's verdict. It is not Evidence itself, and it is not
+a cross-plan research Analysis.
+
+## Stop 8 · loop step 6: Read the Findings
+
+**Open:** `#/p/ppo/m/FND-0001` and `#/p/ppo/m/FND-0002`
+
+```console
+$ expnote methodology show FND-0001 --project ppo --json
+{"command": "methodology show", "ok": true, "data": {"record": {"id": "FND-0001", "kind": "finding", "grade": "toy", "statement": "On the toy task the clipped arm matches the TRPO arm's return inside the seed spread.", "status": "recorded", "noConsequence": null, …}, …}, …}
+$ expnote methodology show FND-0002 --project ppo --json
+{"command": "methodology show", "ok": true, "data": {"record": {"id": "FND-0002", "kind": "finding", "grade": "toy", "statement": "Seed variance alone explains the gap between the two arms.", "status": "recorded", "noConsequence": "It bounds the interpretation but changes no method choice.", …}, …}, …}
+```
+
+`FND-0001` supports the answer to `QST-0001` and the clip choice.
+`FND-0002` records the seed-variance explanation and is explicitly
+no-consequence for the method.
+
+Notice that Findings close the interpretation gap left by a Result; they do
+not replace the Result or silently change a Decision. The second topic's
+literature notes produce `FND-0003` and `FND-0004`, which support `QST-0002`,
+`RSK-0001` and the proposed `RUL-0003`.
+
+## Stop 9 · loop step 7: Read the feedback waiting for the next round
+
+**Open:** `#/p/ppo/methodology`
+
+The confirmed Result puts `DSN-0001` under review. The separate
+`DSN-0002` is open: "Which arm does the next comparison run?"
+
+```console
+$ expnote methodology decisions --project ppo --json
+{"command": "methodology decisions", "ok": true, "data": {"decisions": [{"id": "DSN-0001", "status": "review", …}, {"id": "DSN-0002", "status": "open", "options": [{"label": "eps3", …}, {"label": "klpen", …}], "plans": [{"id": "PLAN-002", …}], …}], …}, …}
+```
+
+Open the remaining stops:
+
+- `DSN-0002`: `#/p/ppo/m/DSN-0002`
+- `PLAN-002`: `#/p/ppo/plan/PLAN-002`
+- `PPO-DEC-0004`, proposed for `PLAN-002`:
+  `#/p/ppo/decision/PPO-DEC-0004`
+- Blueprint v2 proposal: `#/p/ppo/methodology/blueprint`
+
+```console
+$ expnote plan show PLAN-002 --project ppo --json
+{"command": "plan show", "ok": true, "data": {"plan": {"id": "PLAN-002", "title": "Clip epsilon ablation", "status": "draft", …}, "gates": {"current": "draft", …}, …}, …}
+$ expnote decision list --project ppo --json
+{"command": "decision list", "ok": true, "data": {"decisions": [{"id": "PPO-DEC-0001", "title": "Approve PLAN-001", "status": "confirmed", "confirmedBy": "agent-for-user", "plans": ["PLAN-001"], …}, {"id": "PPO-DEC-0002", "title": "Confirm the rules summary of PLAN-001 S1", "status": "confirmed", "confirmedBy": "agent-for-user", "plans": ["PLAN-001"], …}, {"id": "PPO-DEC-0003", "title": "Close PLAN-001", "status": "confirmed", "confirmedBy": "agent-for-user", "plans": ["PLAN-001"], …}, {"id": "PPO-DEC-0004", "title": "Choose the next arm for PLAN-002", "status": "proposed", "plans": ["PLAN-002"], …}], …}, …}
+```
+
+`PLAN-002`, "Clip epsilon ablation", is a draft that tests `DSN-0002`.
+The workflow decision `PPO-DEC-0004`, "Choose the next arm for PLAN-002", is
+still proposed; `PPO-DEC-0001` to `PPO-DEC-0003` call the confirmed approval,
+rules freeze and close of `PLAN-001`. The Blueprint's proposed revision 2 is
+waiting beside it: it adds a write-up step and a later longer-runs step, and
+tightens the update-rule wording.
+
+Notice that feedback is not a new design by implication: a confirmed Result
+marks the old Decision for review, a draft Plan names the next test, and a
+Blueprint proposal explains the changed overall work plan.
+
+## Stop 10 · loop step 2: Read the Glossary proposals
+
+**Open:** `#/p/ppo/methodology/topic/20260119_clip-vs-kl` (the Glossary panel;
+the Methodology index `#/p/ppo/methodology` also shows the project terms)
+
+```console
+$ expnote methodology glossary list --project ppo --project-wide --json
+{"command": "methodology glossary list", "ok": true, "data": {"items": [{"id": "TERM-0001", "term": "trust-region target", "level": "project", "status": "proposed", "topic": null, …}, {"id": "TERM-0002", "term": "clip range", "level": "topic", "status": "proposed", "topic": "20260119_clip-vs-kl", …}, {"id": "TERM-0003", "term": "KL-penalty variant", "level": "topic", "status": "proposed", "topic": "20260119_clip-vs-kl", …}], "topic": null, …}, …}
+```
+
+All three terms are proposals, not settled vocabulary. One is project-wide;
+two are specific to the second Methodology topic.
+
+**You act:** open the Glossary panel and read one proposed term. Select
+**Agree** to put a term in force, or **Reject** or **Edit and agree** according
+to the definition you intend to use. An agent proposed the term; only your act
+changes its status. See {doc}`/concepts/glossary-terms`.
+
+## What is waiting for you
+
+- Blueprint revision 2, proposing a write-up step and a later longer-runs step:
+  `#/p/ppo/methodology/blueprint`
+- `DSN-0001`, under review after the confirmed Result:
+  `#/p/ppo/m/DSN-0001`
+- `DSN-0002`, open with `eps3` and `klpen`:
+  `#/p/ppo/m/DSN-0002`
+- `PPO-DEC-0004`, proposed for `PLAN-002`:
+  `#/p/ppo/decision/PPO-DEC-0004`
+- `QST-0002`, open:
+  `#/p/ppo/m/QST-0002`
+- `RUL-0003`, proposed: "No new second-order solver":
+  `#/p/ppo/m/RUL-0003`
+- `WA-0001`, proposed: "Run the two-arm comparison before widening to a third
+  arm.": `#/p/ppo/m/WA-0001`
+- `TERM-0001..3`, all proposed in the Glossary
+- the agent-recorded confirmations of `PPO-DEC-0001` to `PPO-DEC-0003` that
+  `expnote next --project ppo --owner user` still lists
+
+These waits preserve the boundary of authorship: the agent prepared candidates
+and consequences, while you approve, answer or agree.
+
+## Next
+
+- Continue the unfinished study in
+  {doc}`/tutorials/research-next-cycle`.
+- Run the collaboration turn in {doc}`/tutorials/agent-round`.

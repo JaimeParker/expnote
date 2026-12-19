@@ -146,6 +146,7 @@ Exit `5` unless noted.
 | `USAGE_NOT_A_FILE` | exit `2`: a directory, FIFO or device given as a file |
 | `USAGE_NOT_UTF8` | exit `2`: input text is not UTF-8 |
 | `USAGE_DUPLICATE_KEY` | exit `2`: a YAML mapping repeats a key |
+| `USAGE_BAD_VALUE` | exit `2`: `doc publish` on an Overview document (plan, exec-plan, evidence/appendix, result, analysis); the remediation points to `methodology doc edit` or `ev publish` / `res publish` |
 
 ## Bundle and restore
 
@@ -265,3 +266,4 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `SEMANTIC_UNAVAILABLE` | semantic search is disabled, not built, or its provider failed; `search --mode hybrid` and `auto` only warn | `6` |
 | `SQLITE_BUSY`, `SQLITE_LOCKED`, `SQLITE_CANTOPEN`, `SQLITE_READONLY` | SQLite could not open or lock the store | `6` |
 | `PROJECT_NOT_REGISTERED`, `PROJECT_NOT_FOUND` | no such project, or not registered | `3` |
+| `RESULT_NOT_CONFIRMED` | `new analysis` selected a Result that is not `confirmed` | `5` |

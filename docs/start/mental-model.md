@@ -1,145 +1,126 @@
 (en-mental-model)=
 
-# Mental model
+# Overview: the two functions
 
-expnote is three stores and two views of one command line. Once you know which
-store a fact belongs to, every question about "where do I change this?" answers
-itself.
+expnote does two jobs, and you can use either without the other:
 
-## The three stores
+1. **Experiment & training logs (Run Registry)** — a queryable SQLite record of
+   what you ran, what it scored, and how it compared.
+2. **Research SOP (Methodology)** — the paper trail of how a study's method
+   evolved: Methodology → Plan → Runs → Evidence/Result → Analysis → back to
+   Methodology.
 
-| Store | What it holds | Where it lives | Reached with |
-| --- | --- | --- | --- |
-| **Run registry** | topics, runs, artifacts, relations, analysis documents, benchmark matrices, collections | `expnote.sqlite` in a workspace (`~/.local/share/expnote/workspaces/<name>/`) | `expnote run`, `expnote doc`, `expnote benchmark`, `expnote web` |
-| **Research folder (`vault`)** | authored Markdown: profile, plans, exec plans, evidence pages, results, deviations | the plain local folder you chose (a normal folder of `.md` files; Obsidian optional, no `.obsidian/` required) | `expnote plan`, `expnote exec`, `expnote ev`, `expnote res`, `expnote check` |
-| **Methodology store** | Rulings, Decisions, Questions, Findings, Risks, agreements, terms, source references, links, documents, annotation batches, rounds | `annotations.sqlite` (plus `decisions.sqlite`) in the expnote data home, per project | `expnote methodology`, the methodology page in `/research/` |
+## Function 1: Experiment & training logs
 
-Two audit logs mirror writes: `events.jsonl` next to each store. They are
-append-only and meant to be read, not edited.
+**Use it** whenever you want to remember an experiment or training run: its
+purpose, what it was compared against, its headline result, notes, and typed
+metadata. Group runs into a topic inside a collection, write cross-run
+**analysis documents** whose charts are backed by CSV or NPZ data, and compare
+arms in a task × algorithm **benchmark matrix** where an empty cell means "not
+run yet".
 
-The run registry and the methodology store are SQLite databases, and SQLite is
-the source of truth for what is in them. The research folder is different: the Markdown
-files are the source of truth for the notes you author, and the tool reads them
-and writes only the parts it owns. A document body in the methodology store is
-*not* a file — {doc}`../concepts/documents-and-rounds` explains where documents
-live and when a file appears.
+It works on its own: `expnote init --workspace my-runs`, `run`, `benchmark`,
+`doc` and the Web UI at `/` need no research project, no methodology store and
+no vault. Plenty of projects stop there.
 
-## The registry stands on its own
+Details: {doc}`../runs/index` (hub), {doc}`../concepts/run-registry`
+(relationships and fields), and {doc}`../tutorials/experiments` (worked
+example).
 
-The run registry needs nothing else. No vault, no research project, no
-methodology, no Obsidian:
+## Function 2: Research SOP
 
-```bash
-expnote init --workspace my-runs
-expnote collection add --workspace my-runs --collection-id main --title "Main"
-expnote topic add "Batch warmup" --workspace my-runs --collection-id main
-expnote run add --workspace my-runs --collection-id main --topic "Batch warmup" \
-  --run-id run00001 --purpose "Baseline batch size" --status running
-expnote web --workspace my-runs
+**Use it** when a study needs more than a log: a remembered method, pending
+decisions, approvals, and evidence that can be traced to a pre-registered plan.
+A research project keeps a **Blueprint** of the whole method, discussion topics
+and rounds that turn questions into Decisions and Rulings, **Plans** that state
+what they test before running, frozen **execution** steps, labelled **Evidence**
+and a confirmed **Result**, then Findings and an optional summary **Analysis**
+that feed back into the Methodology for the next round. A project can use its
+own local Markdown folder or be standalone (`layout: managed`, documents
+carried in SQLite); neither needs a vault.
+
+It lives in the Research Web UI at `/research/` and the `expnote methodology`
+command group.
+
+Details: {doc}`../sop/index` (hub), {doc}`../concepts/research-loop` (the
+seven-step loop), and {doc}`../tutorials/research` (read a finished cycle).
+
+## How the two connect
+
+```text
+Research SOP (research project)                  Run Registry (run workspace)
+────────────────────────────────────────         ────────────────────────────
+Blueprint → discussion topic → round             collection → topic → run
+        ↓                                                 ▲
+      Plan (pre-registered, says what it tests)           │
+        ↓                                                 │
+   EXEC stage ── expnote exec advance EXEC --to running --run RUN_ID
+        ↓
+   Evidence ── cites only runs bound to that EXEC ──► Result → Finding
+        ↓
+   optional summary Analysis ──► back to Methodology (next round, Blueprint)
 ```
 
-That is the whole install-and-use loop: runs, a topic, a benchmark matrix and a
-Web UI over `expnote.sqlite`. Plenty of projects stop there, and that is a
-supported setup rather than a reduced one.
+The Run Registry stands alone and never needs a research project. A research
+project can link one or more run workspaces by name, and the connection is
+explicit: an execution step binds existing registry runs with
+`expnote exec advance EXEC --to running --run RUN_ID`. Evidence may only cite
+runs bound to its execution; the SOP never creates, launches or edits runs.
 
-Adding a research project later does not move any registry data: a project links
-to workspaces by name (`expnote project init --workspace my-runs`), and the run
-records stay where they are.
+## Who acts
 
-## Obsidian is optional
+expnote is built for a person working with an agent, and the split is enforced:
 
-The research folder (`vault`) is a plain local folder of Markdown files. expnote reads their front
-matter, checks their structure against the project's profile note, and builds an
-index of them. It does not need Obsidian, a plugin, or a specific app:
+| Who | Does |
+| --- | --- |
+| **The user (you)** | Settles the acts that carry your judgment: answering a Decision, approving or rejecting a Ruling text or Blueprint revision, agreeing or retiring a term or working agreement, dropping a Question, labelling Evidence, reviewing/confirming a Result, closing a round or plan, and promoting a round into the research folder. |
+| **The agent** | Reads the state (`methodology inbox`, `expnote next`), records what it found, drafts documents, plans, evidence and results, proposes Rulings/terms/risks/questions, and links plans to what they test. |
 
-- Any editor works. A plain folder of `.md` files works.
-- No `.obsidian/` folder is required: `project init` accepts any plain local
-  directory, with or without `--vault-root`.
-- expnote never modifies `.obsidian/` or its settings, and never requires a
-  specific folder layout beyond the project profile. It only checks whether
-  `.obsidian/` exists, to find the vault root during optional vault discovery
-  (`project init`), and a legacy migration backup includes a read-only copy of
-  it.
+The agent names itself on every write (`--agent <model>`). A user act carries
+your own words verbatim (`--quote` or `--choice` for methodology acts;
+`--authorization` for workflow acts such as `decision set`, `res review` and
+`plan close`; or a Web UI click). Without those words the command is refused
+with `USER_WORDS_REQUIRED` (exit code 7). Writes preview by default and need
+`--apply`. The full protocol is in {doc}`../concepts/authorship`.
 
-There is no generic external-channel importer. Review natively in the Web UI,
-or simply tell the agent your feedback or decision in the terminal so the
-agent records your exact words via `--quote` / `--choice` on supported
-commands; `methodology doc import-comments` only imports explicit `by user:`
-passages from a Markdown copy. Methodology discussions and documents live
-directly in SQLite (`annotations.sqlite`), while the authored research-loop
-notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) are saved as ordinary Markdown
-files in the local project directory and expnote reads and indexes them by
-path — convenient for Obsidian or Obsidian MCP users who choose them, with no
-fragile two-way sync: each fact's single source of truth is its SQLite row or
-its Markdown file, never both.
+## Two Web apps, one server
 
-Use Obsidian if you like the note-taking side (links, graph, mobile capture).
-expnote's guarantees do not depend on it.
+`expnote web` serves both applications on `127.0.0.1`:
 
-## Two kinds of decision, and why both exist
+| Path | What it serves |
+| --- | --- |
+| `/` | **Run Registry** — runs, analysis documents with charts, and benchmark matrices. |
+| `/research/` | **Research SOP** — projects, Overview, Methodology, Blueprint, discussion topics, documents and annotations, plans, evidence and results. |
 
-This is the distinction that confuses people most, and the sample shows it:
+Both are views over the same local stores: anything a page shows, a command
+prints, and anything a command writes, the next page load shows.
 
-| | Methodology Decision (`DSN-`) | Plan-execution Decision (`<PROJECT>-DEC-`) |
-| --- | --- | --- |
-| Answers | *what the method is*: which update rule, which metric, which baseline | *may this step of running happen*: approve the plan, freeze these rules, close the plan |
-| Stored in | the methodology store (SQLite) | the decision store (`decisions.sqlite`), with a derived `ops/decisions.jsonl` backup in the research folder; the prefix comes from the project profile |
-| In the sample | `DSN-0001` "which update rule does the first comparison test?" (answered `clip`, now under review) | `PPO-DEC-0001` approves `PLAN-001`, `PPO-DEC-0002` freezes the `S1` rules, `PPO-DEC-0003` closes it, `PPO-DEC-0004` proposes the next arm |
-| Linked to a plan by | `methodology plan link PLAN --tests DSN-0001` | the plan's own front matter: `approved_decision: PPO-DEC-0001` |
-| Read with | `expnote methodology decisions`, the methodology page | `expnote decision list --project <project>` |
-| Who settles it | the user, in their own words | the user, recorded as the authorization for that step |
+## Where the facts live
 
-The short version: `DSN-` records what you decided the method is, so that later
-Findings can support or contradict it; `<PROJECT>-DEC-` records that a specific
-execution step was authorized, so the plan's history can show who allowed the
-run. A plan usually has both: `PLAN-001` tests `DSN-0001` and was approved by
-`PPO-DEC-0001`.
+The Run Registry, the methodology records and the decision store are SQLite
+databases. The authored research-loop documents (`PLAN`, `exec`, `EV`, `RES`,
+Analysis) live either as Markdown files in a project's local research folder
+(`vault` or `split` layout) or, in a standalone `managed` project, as rows in
+`annotations.sqlite` with `@docs/DOC-000N.md` paths.
 
-## Who does what
+The built-in sample project `ppo` is standalone (`layout: managed`,
+`carrier: sqlite`): its state is under
+`$EXPNOTE_DATA_HOME/expnote/research/projects/ppo` (`profile.md`,
+`images/trpo-vs-ppo.svg`, `evidence/curve.json`, `ops/` backups and the SQLite
+stores), its workspace is
+`$EXPNOTE_DATA_HOME/expnote/workspaces/ppo-runs`, and the demo root
+`$EXPNOTE_DATA_HOME/expnote/demos/trpo-to-ppo` holds the marker and the
+methodology bundle. No vault folder is involved.
 
-expnote is built for a person working with an agent, and the split is enforced
-rather than advisory.
-
-**The agent** reads the state (`methodology inbox`, `expnote next`), records what
-it found (`finding add`), proposes (`ruling propose`, `agreement propose`,
-`glossary` terms, `risk add`, `question new`), drafts documents and deliverables,
-and links plans to what they test.
-
-**The user** settles: answering a Decision, approving or rejecting the exact
-text of a Ruling, agreeing or retiring an agreement or a term, dropping a
-Question, closing a round, approving and closing a plan, adopting the new
-model, promoting a round into the research folder, and choosing what an annotation batch
-means.
-
-The mechanism is authorship:
-
-- An agent act names the agent: `--agent <model>`, or `EXPNOTE_ACTOR=agent:<model>`.
-  The names `user`, `web` and `system` are reserved; claiming one is a usage
-  error (`USAGE_BAD_ACTOR`).
-- A user act carries the user's words, verbatim: exactly one of `--quote`,
-  `--choice` or `--choice-file`. Without them the command is refused
-  (`USER_WORDS_REQUIRED`, exit code 7) instead of guessing.
-- An act settles at once. There is no "confirm it later" queue to keep in sync.
-
-{doc}`../concepts/authorship` has the full protocol, including what the Web UI
-records when the user clicks.
-
-## Two views
-
-The same server answers on two paths:
-
-- `/` — the run registry: runs, benchmarks, analysis documents.
-- `/research/` — projects: plans, evidence, results, and the methodology page
-  with the queue of what waits for the user.
-
-Both are views over the stores. Anything a page shows, a command prints; anything
-a command writes, the next page load shows. If a page write times out or is
-refused, reload: the page tells you it cannot know whether the act was recorded.
+A vault project's research folder is a plain local folder of Markdown —
+Obsidian is optional, and the full Obsidian, plain-folder and importer answer
+is in {doc}`faq`. For which store holds which fact, the two ID spaces and the
+disk layout, see {doc}`../concepts/records-and-stores`.
 
 ## Next
 
-- {doc}`../concepts/records-and-stores` — the same three stores as a design
-  decision, with what belongs in each.
-- {doc}`../concepts/authorship` — the human/agent protocol in detail.
-- {doc}`../concepts/research-loop` — how a plan, an execution, evidence and a
-  result connect.
+- {doc}`quickstart` — ten minutes on the built-in sample.
+- {doc}`../runs/index` — start with experiment and training logs.
+- {doc}`../sop/index` — start with the research SOP.
+- {doc}`../reference/glossary` — short definitions, including the two kinds of
+  topic and the three things called Analysis.

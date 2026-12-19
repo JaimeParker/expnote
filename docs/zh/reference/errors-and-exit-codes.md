@@ -144,6 +144,7 @@
 | `USAGE_NOT_A_FILE` | 退出码 `2`：把目录、FIFO 或设备当作文件传入 |
 | `USAGE_NOT_UTF8` | 退出码 `2`：输入文本不是 UTF-8 |
 | `USAGE_DUPLICATE_KEY` | 退出码 `2`：YAML 映射中键重复 |
+| `USAGE_BAD_VALUE` | 退出码 `2`：对 Overview 文档（plan、exec-plan、evidence/appendix、result、analysis）执行 `doc publish`；补救说明指向 `methodology doc edit` 或 `ev publish` / `res publish` |
 
 ## 导出包与恢复
 
@@ -261,3 +262,4 @@
 | `SEMANTIC_UNAVAILABLE` | 语义搜索未开启、未构建，或其提供方失败；`search --mode hybrid` 与 `auto` 只发警告 | `6` |
 | `SQLITE_BUSY`、`SQLITE_LOCKED`、`SQLITE_CANTOPEN`、`SQLITE_READONLY` | SQLite 无法打开或锁定库 | `6` |
 | `PROJECT_NOT_REGISTERED`、`PROJECT_NOT_FOUND` | 没有这个项目，或它未登记 | `3` |
+| `RESULT_NOT_CONFIRMED` | `new analysis` 选择了未处于 `confirmed` 状态的 Result | `5` |

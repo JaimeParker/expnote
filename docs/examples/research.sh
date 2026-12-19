@@ -1,386 +1,488 @@
-# start project
-demo_dir=$(mktemp -d)
-export EXPNOTE_CONFIG_HOME="$demo_dir/config"
-export EXPNOTE_DATA_HOME="$demo_dir/data"
+#!/usr/bin/env bash
+# Run docs/tutorials/research-next-cycle.md end to end against
+# the worktree code, in throwaway EXPNOTE_DATA_HOME / EXPNOTE_CONFIG_HOME.
+set -euo pipefail
 
-vault="$demo_dir/research-vault"
-project_dir="$vault/Research/warmup"
-images="$vault/Attachments/warmup"
-mkdir -p "$project_dir" "$images"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PYTHON="${PYTHON:-python}"
+expnote() { PYTHONPATH="$REPO" "$PYTHON" -m expnote.cli "$@"; }
 
-expnote init --workspace warmup-runs
-expnote project init --id warmup --name "Warmup study" \
-  --vault-root "$vault" \
-  --project-dir "$project_dir" --images-dir "$images" \
-  --profile-note "$project_dir/expnote-profile.md" --workspace warmup-runs --apply
-expnote check
-# end project
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+export EXPNOTE_DATA_HOME="$T/data"
+export EXPNOTE_CONFIG_HOME="$T/config"
 
-# start discussion
-# The methodology records and the documents themselves live in SQLite:
-# publishing (`doc new`) stores the document text in SQLite (`doc_texts`)
-# and creates no Markdown file for the document. A readable Markdown file
-# exists only after you explicitly run `doc export`.
-expnote methodology topic new 20261207_warmup-method --title "Warmup methodology" --apply
+# The built-in standalone sample: ppo / ppo-runs, PLAN-001 closed, PLAN-002 draft.
+expnote demo init
+expnote methodology status --project ppo
 
-# Placeholders for the user's own words. This walkthrough is synthetic: in a real
-# study the user types these sentences (in the Web UI, or in a terminal dialog
-# you show) and you record them verbatim. Never put words in the user's mouth.
-answer_words='Use the peak over the first five steps.'
-approve_words='Go ahead with the peak comparison.'
-label_words='Those are the values I read off the figure.'
-review_words='The readout is what I asked for; pass it.'
-close_words='Close it, the readout is settled.'
+PROJECT_DIR="$EXPNOTE_DATA_HOME/expnote/research/projects/ppo"
+IMAGES="$PROJECT_DIR/images"
+EVIDENCE="$PROJECT_DIR/evidence"
 
-cat > "$demo_dir/readout.md" <<'NOTE'
-# Warmup readout plan
+# `sha` is the stored-document sha256 used by `methodology doc edit` and by
+# `ev publish` / `res publish`; `ev_sha` is the EV label CAS base from
+# `ev label show`.
+sha() {
+  expnote methodology doc show "$1" --project ppo --json \
+    | "$PYTHON" -c 'import sys,json; print(json.load(sys.stdin)["data"]["sha256"])'
+}
+ev_sha() {
+  expnote ev label show "$1" --project ppo --json \
+    | "$PYTHON" -c 'import sys,json; print(json.load(sys.stdin)["data"]["ev"]["sha256"])'
+}
 
-- Model: example-agent
-- Dispatcher: tutorial
-- Date: 2026-12-02
-- Status: draft
+# ---- step 1 (loop step 0): approve the waiting Blueprint v2 proposal ---------
+expnote methodology blueprint show --project ppo
+expnote methodology blueprint diff --to proposal --project ppo
+expnote methodology blueprint approve --revision 2 \
+  --quote "Approve Blueprint revision 2; record the write-up and longer-runs steps." \
+  --agent reader --project ppo --apply
 
-Compare the peak loss over the first five steps of each trace. The arm with
-the lower peak wins; equal peaks are a tie.
-NOTE
-expnote methodology doc new --from "$demo_dir/readout.md" --kind report \
-  --slug readout --title "Warmup readout plan" \
-  --topic 20261207_warmup-method --agent example-agent --apply
-expnote methodology doc show DOC-0001 --lines 1:8
-# Publishing stored the document text in SQLite and created no Markdown
-# file for it; `doc export` is the explicit command that writes a file.
-expnote methodology doc export DOC-0001 --apply
+# ---- step 2: settle DSN-0002 and agree a project Glossary term ---------------
+expnote methodology decision answer DSN-0002 --option eps3 \
+  --quote "Run the epsilon sweep over three clip ranges." \
+  --agent reader --project ppo --apply
+expnote methodology glossary agree TERM-0001 --expected-version 1 \
+  --quote "Agree: the trust-region target is the mean KL the update is not meant to exceed." \
+  --agent reader --project ppo --apply
+# TERM-0002 is a topic-level term; the CLI agrees project-level terms only.
+if expnote methodology glossary agree TERM-0002 --expected-version 1 \
+    --quote "Agree: clip range is the epsilon." \
+    --agent reader --project ppo --apply 2>/dev/null; then
+  echo "expected USAGE_BAD_OPTION for a topic-level term" >&2
+  exit 1
+fi
 
-# A Decision is one design point the user decides. A Question stays open until
-# a Finding answers it, and it is what a plan can be linked to.
-expnote methodology decision new --title "Readout rule" \
-  --question "Which value decides the demonstration?" \
-  --option peak='The peak over the first five steps' \
-  --option final='The value at the last step' --recommend peak \
-  --topic 20261207_warmup-method --agent example-agent --apply
-expnote methodology decision answer DSN-0001 --option peak \
-  --quote "$answer_words" --agent example-agent --apply
-expnote methodology question new \
-  --text "Does linear warmup reduce the early loss peak?" \
-  --raised-in DOC-0001 --agent example-agent --apply
-
-# An agent only proposes a Ruling, a working agreement or a term: it is in force
-# only after the user approves that exact text.
-cat > "$demo_dir/ruling.md" <<'NOTE'
-Compare the two arms on the peak synthetic loss over steps 1–5; equal peaks are a tie, not a win.
-NOTE
-expnote methodology ruling propose --set evaluation --title "Readout rule" \
-  --text-file "$demo_dir/ruling.md" --topic 20261207_warmup-method \
-  --reason "Restates the answered Decision as a project principle." \
-  --agent example-agent --apply
-expnote methodology agreement propose \
-  --text "Call the synthetic loss values synthetic in every readout." \
-  --note "From the demonstration's scope note." --agent example-agent --apply
-expnote methodology risk add \
-  --statement "The synthetic traces hide real training noise." \
-  --fallback "Repeat the comparison on a recorded run before relying on it." \
-  --agent example-agent --apply
-
-expnote methodology status
-expnote methodology decisions
-expnote methodology questions
-
-# The export bundle is written outside the vault, and a round close writes it.
-expnote methodology export-dir --set "$demo_dir/methodology-export" --apply
-expnote methodology round close \
-  --note "Readout rule settled for the demonstration." \
-  --quote "$close_words" --topic 20261207_warmup-method \
-  --agent example-agent --apply
-# end discussion
-
-# start plan
-# Exit status 4 indicates a pending write.
-expnote new plan --id PLAN-001 --title "Warmup study" || test "$?" -eq 4
-expnote new plan --id PLAN-001 --title "Warmup study" --apply
-
-# Keep the generated frontmatter and replace the empty section headings.
-plan="$project_dir/plans/PLAN-001--Warmup study.md"
-awk '1; /^---$/ && ++delimiters == 2 { exit }' "$plan" > "$demo_dir/frontmatter"
-{
-  cat "$demo_dir/frontmatter"
-  cat <<'NOTE'
-# PLAN-001: Warmup study
+# ---- step 3: author PLAN-002, submit it, and confirm PPO-DEC-0004 ------------
+cat > "$T/plan2-body.md" <<'NOTE'
+# PLAN-002: Clip epsilon ablation
 
 ## 1. Question
 
-Does linear warmup reduce early loss spikes?
+Does an epsilon sweep (several clip ranges) or a KL-penalty variant keep the
+clipped objective inside the trust region with less tuning on the same toy task?
 
 ## 2. Scope and non-goals
 
-One demonstration with two synthetic loss traces.
+In scope: one toy task, an epsilon sweep and the KL-penalty variant as two arms.
+Non-goals: no new second-order solver, no real training run, and no claim beyond
+the toy setting.
 
 ## 3. What to test
 
-Compare an arm with no warmup and an arm with linear warmup.
+The user chose the epsilon sweep (`eps3`, DSN-0002). The sweep runs three clip
+ranges on the same seeds and update budget as the baseline; the KL-penalty
+variant remains the alternative.
 
 ## 4. How to read the results
 
-Compare peak loss over the first five steps. The arm with the lower peak
-wins this demonstration. Equal peaks count as a tie.
+The readout compares mean return and mean KL against the trust-region target and
+reports where each arm crosses it.
+
+## 5. Alternatives and prior evidence
+
+The baseline readout is RES-PLAN-001. The literature notes in DOC-0003 cover the
+KL-penalty variant; DSN-0002 records the user's choice of the epsilon sweep.
 NOTE
-} > "$plan"
+expnote methodology doc edit PLAN-002 --from "$T/plan2-body.md" \
+  --expected-sha256 "$(sha PLAN-002)" \
+  --note "Record the chosen eps3 arm" \
+  --agent reader --project ppo --apply
 
-# A non-exempt plan needs a link to what it tests (a Decision or a Question)
-# before it can be approved; the link also records the agent's prediction.
-expnote methodology plan link PLAN-001 --tests QST-0001 \
-  --prediction "The linear-warmup arm has the lower peak loss over steps 1-5." \
-  --agent example-agent --apply
-
-expnote decision new --title "Approve the warmup study" --layer research \
-  --decided "Compare peak loss across the two arms." \
-  --reason "The question has a defined comparison and a fixed readout." \
-  --options "A schedule sweep would answer a broader question." \
-  --plans PLAN-001 --apply
-expnote next --owner user
-# end plan
-
-# start execution
-# The user approves that decision in the Research UI. On the command line the
-# same act needs the user's own words; the quote here is the placeholder above.
-expnote decision set WARMUP-DEC-0001 --status confirmed \
-  --authorization "$approve_words" --apply
-expnote plan advance PLAN-001 --to approved --decision WARMUP-DEC-0001 --no-quiet --apply
-expnote new exec --plan PLAN-001 --stage S1 --title "Compare traces" --apply
-
-execution="$project_dir/ops/exec--PLAN-001 Compare traces.md"
-awk '1; /^---$/ && ++delimiters == 2 { exit }' "$execution" > "$demo_dir/frontmatter"
+cat > "$T/contract.json" <<'JSON'
 {
-  cat "$demo_dir/frontmatter"
-  cat <<'NOTE'
-# Execution plan: Compare traces
+  "deliverables": [
+    {
+      "id": "sweep",
+      "question": "Does the epsilon sweep keep the mean KL below the trust-region target with one fixed clip range?",
+      "files": ["readout"],
+      "criteria": "Mean KL below the trust-region target and mean return inside the baseline seed spread",
+      "review": "user"
+    }
+  ]
+}
+JSON
+expnote plan submit PLAN-002 --decision PPO-DEC-0004 \
+  --workflow "$T/contract.json" --project ppo --apply
+expnote decision set PPO-DEC-0004 --status confirmed \
+  --authorization "Confirm PPO-DEC-0004: approve PLAN-002 to run the epsilon sweep." \
+  --project ppo --apply
+expnote plan list --project ppo
+
+# ---- step 4: EXEC stage, confirm the rules, freeze, register and bind runs ---
+expnote new exec --plan PLAN-002 --stage S1 --title "Clip epsilon ablation" \
+  --project ppo --apply
+cat > "$T/exec-body.md" <<'NOTE'
+# Execution plan: PLAN-002 Clip epsilon ablation
+
+Plan: [[PLAN-002--Clip epsilon ablation]].
 
 ## 1. Stages
 
-Compare two five-step synthetic loss traces.
+One stage: run the epsilon sweep over clip ranges 0.1, 0.2 and 0.3 on the same
+toy task and seed set as PLAN-001, then render one evidence page and its
+appendix.
 
 ## 2. Materials and commands
 
-Generate the fixed traces with Python and plot both on the same axes.
+Synthetic toy runs only. The two new Run Registry records are registered under
+the Runs topic "Clip epsilon ablation" in workspace ppo-runs.
 
 ## Rules summary (needs confirmation)
 
-Use the peak over steps 1–5 for each arm. The arm with the lower peak wins.
-Equal peaks count as a tie. This restates the approved plan.
+- **Arms**: epsilon sweep with clip ranges 0.1, 0.2 and 0.3, same seeds and
+  update budget as PLAN-001.
+- **Verdict**: the sweep keeps mean KL below the trust-region target of 0.015
+  with one fixed clip range.
+- **Deviation impact**: a broken run is reported as a deviation before the
+  labels are read.
 
 ## 3. Risks and resources
 
-Synthetic loss values demonstrate the workflow. A real study would
-use a training protocol, recorded seeds, and measured loss values.
+Synthetic toy task only; no real training run.
 NOTE
-} > "$execution"
+expnote methodology doc edit PLAN-002-S1 --from "$T/exec-body.md" \
+  --expected-sha256 "$(sha PLAN-002-S1)" \
+  --note "Author the S1 rules summary" \
+  --agent reader --project ppo --apply
 
-expnote exec freeze PLAN-001-S1 --self-approve --no-new-rules --no-quiet --apply
-expnote plan advance PLAN-001 --to running --no-quiet --apply
-expnote exec advance PLAN-001-S1 --to running --no-quiet --apply
-# end execution
+expnote decision new --title "Confirm the rules summary of PLAN-002 S1" \
+  --layer engineering \
+  --decided "Freeze the S1 execution rules as summarized in the exec plan." \
+  --reason "The rules hash freezes the sweep rules before the synthetic runs are read." \
+  --plans PLAN-002 --targets "exec--PLAN-002 Clip epsilon ablation" \
+  --project ppo --apply
+expnote decision set PPO-DEC-0005 --status confirmed \
+  --authorization "Confirm the PLAN-002 S1 rules summary and freeze it." \
+  --project ppo --apply
+expnote exec freeze PLAN-002-S1 --rules-decision PPO-DEC-0005 \
+  --no-quiet --project ppo --apply
+cat > "$T/checklist.json" <<'JSON'
+{"PLAN-002-S1": {"deliverables": ["sweep"]}}
+JSON
+expnote plan checklist PLAN-002 --from-file "$T/checklist.json" \
+  --project ppo --apply
+expnote plan advance PLAN-002 --to running --no-quiet --project ppo --apply
 
-# start runs
-expnote collection add --workspace warmup-runs --collection-id warmup --title "Warmup study"
-expnote topic add "Peak loss" --workspace warmup-runs --collection-id warmup
+# Register the two synthetic runs in the ppo-runs workspace under a Runs topic
+# (not the Methodology discussion topic).
+expnote topic add "Clip epsilon ablation" --workspace ppo-runs \
+  --collection-id default --summary "Synthetic epsilon sweep for PLAN-002" --json
+expnote run add --workspace ppo-runs --collection-id default \
+  --topic "Clip epsilon ablation" --run-id t2p-eps3-s1 \
+  --purpose "Synthetic epsilon sweep, clip range 0.1, seed 1" --status running \
+  --meta arm=eps3 --meta seed=1 --meta synthetic=true
+expnote run add --workspace ppo-runs --collection-id default \
+  --topic "Clip epsilon ablation" --run-id t2p-eps3-s2 \
+  --purpose "Synthetic epsilon sweep, clip range 0.1, seed 2" --status running \
+  --meta arm=eps3 --meta seed=2 --meta synthetic=true
+expnote exec advance PLAN-002-S1 --to running \
+  --run t2p-eps3-s1 --run t2p-eps3-s2 --no-quiet --project ppo --apply
+expnote run update t2p-eps3-s1 --workspace ppo-runs --status finished \
+  --result "Mean return 3.74; mean KL 0.009 (synthetic)" \
+  --relation "Same toy task and budget as PLAN-001 baseline"
+expnote run update t2p-eps3-s2 --workspace ppo-runs --status finished \
+  --result "Mean return 3.70; mean KL 0.013 (synthetic)" \
+  --relation "Same toy task and budget as PLAN-001 baseline"
 
-expnote run add --workspace warmup-runs --collection-id warmup --topic "Peak loss" \
-  --run-id warm0001 --purpose "Demonstrate the no-warmup arm" --status finished \
-  --result "Peak synthetic loss 1.20 over steps 1–5" --meta arm=none
-expnote run add --workspace warmup-runs --collection-id warmup --topic "Peak loss" \
-  --run-id warm0002 --purpose "Demonstrate the linear-warmup arm" --status finished \
-  --result "Peak synthetic loss 0.67 over steps 1–5" --meta arm=linear
-
-MPLBACKEND=Agg python - "$images/warmup-loss.png" <<'PY'
-import sys
-
-import matplotlib.pyplot as plt
-
-steps = range(1, 6)
-plt.plot(steps, [0.8, 1.2, 0.6, 0.4, 0.25], marker="o", label="No warmup")
-plt.plot(steps, [0.67, 0.58, 0.49, 0.36, 0.25], marker="o", label="Linear warmup")
-plt.title("Synthetic training traces")
-plt.xticks(steps)
-plt.xlabel("Step")
-plt.ylabel("Loss")
-plt.legend()
-plt.tight_layout()
-plt.savefig(sys.argv[1])
-PY
-# end runs
-
-# start evidence
-expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Peak loss" --apply
-evidence="$project_dir/evidence/EV--PLAN-001 Peak loss.md"
-appendix="$project_dir/ops/appendix--EV--PLAN-001 Peak loss.md"
-today=$(date +%F)
-
-cat > "$evidence" <<NOTE
+# ---- step 5: EV (publish, register, label), stage done, RES (publish, review) -
+expnote new ev --plan PLAN-002 --exec PLAN-002-S1 --title "Epsilon sweep readout" \
+  --project ppo --apply
+cat > "$IMAGES/eps3-kl.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="200" viewBox="0 0 420 200">
+  <rect width="420" height="200" fill="#ffffff"/>
+  <text x="16" y="28" font-family="sans-serif" font-size="14">Synthetic epsilon sweep: mean KL by clip range</text>
+  <rect x="60" y="120" width="60" height="40" fill="#4c72b0"/>
+  <rect x="170" y="110" width="60" height="50" fill="#dd8452"/>
+  <rect x="280" y="100" width="60" height="60" fill="#55a868"/>
+  <text x="70" y="180" font-family="sans-serif" font-size="12">0.1</text>
+  <text x="180" y="180" font-family="sans-serif" font-size="12">0.2</text>
+  <text x="290" y="180" font-family="sans-serif" font-size="12">0.3</text>
+</svg>
+SVG
+cat > "$EVIDENCE/eps3.json" <<'JSON'
+{"mean_return": [3.74, 3.70], "mean_kl": [0.009, 0.013]}
+JSON
+cat > "$T/ev.md" <<'NOTE'
 ---
 schema: 3
 type: evidence
-created: "$today"
-plan: "[[PLAN-001--Warmup study]]"
-exec_plan: "[[exec--PLAN-001 Compare traces]]"
-question: "Does linear warmup reduce early loss spikes?"
-status: rendered
-figures: ["warmup-loss.png"]
-runs: ["warm0001", "warm0002"]
-appendix: "[[appendix--EV--PLAN-001 Peak loss]]"
+created: "2026-12-19"
+plan: "[[PLAN-002--Clip epsilon ablation]]"
+exec_plan: "[[exec--PLAN-002 Clip epsilon ablation]]"
+question: "Does the epsilon sweep keep the clipped objective inside the trust region with less tuning?"
+figures: ["eps3-kl.svg"]
+runs: ["t2p-eps3-s1", "t2p-eps3-s2"]
+appendix: "[[appendix--EV--PLAN-002 Epsilon sweep readout]]"
 ---
-# Peak loss
+# EV--PLAN-002 Epsilon sweep readout
 
-Run identity and provenance: [[appendix--EV--PLAN-001 Peak loss]].
+Numbers, run identity and provenance: see the appendix [[appendix--EV--PLAN-002 Epsilon sweep readout]].
 
 ## Figures
 
-![[warmup-loss.png]]
+![[eps3-kl.svg]]
+
+**Synthetic data.** Two synthetic runs with clip range 0.1; the bars are
+illustrative, not training output.
 
 ## Endpoint table
 
-| Arm | Peak synthetic loss over steps 1–5 |
-|---|---:|
-| No warmup | 1.20 |
-| Linear warmup | 0.67 |
+| Arm | Final mean return | Mean KL |
+|---|---|---|
+| eps3 seed 1 | 3.74 | 0.009 |
+| eps3 seed 2 | 3.70 | 0.013 |
 
 ## Figure labels
 
-| Arm | Value |
+| Arm | Reading |
 |---|---|
-| No warmup | |
-| Linear warmup | |
+| eps3 seed 1 |  |
+| eps3 seed 2 |  |
 
 ## Observation
 
-Both traces end at 0.25. The pre-registered comparison uses their peaks.
+Synthetic epsilon sweep with clip range 0.1. Both seeds report mean KL below
+the trust-region target of 0.015 while mean return stays close to the baseline.
 NOTE
+EV="EV--PLAN-002 Epsilon sweep readout"
+expnote ev publish "$EV" --from-file "$T/ev.md" \
+  --expected-sha256 "$(sha "$EV")" --project ppo --apply
 
-cat > "$appendix" <<NOTE
+cat > "$T/appendix.md" <<'NOTE'
 ---
 schema: 3
 type: evidence-appendix
-created: "$today"
-parent: "[[EV--PLAN-001 Peak loss]]"
-plan: "[[PLAN-001--Warmup study]]"
-runs: ["warm0001", "warm0002"]
+created: "2026-12-19"
+parent: "[[EV--PLAN-002 Epsilon sweep readout]]"
+plan: "[[PLAN-002--Clip epsilon ablation]]"
+runs: ["t2p-eps3-s1", "t2p-eps3-s2"]
+expnote_snapshot: ""
+generated_by: "agent:reader"
 ---
-# Peak loss appendix
+# appendix--EV--PLAN-002 Epsilon sweep readout
 
-Evidence page: [[EV--PLAN-001 Peak loss]].
+Evidence page: [[EV--PLAN-002 Epsilon sweep readout]].
 
 ## Run identity
 
-warm0001 is the no-warmup arm. warm0002 is the linear-warmup arm.
+| Run | Arm | Seed | Synthetic |
+|---|---|---|---|
+| t2p-eps3-s1 | eps3 | 1 | true |
+| t2p-eps3-s2 | eps3 | 2 | true |
 
 ## Tables
 
-| Arm | Peak synthetic loss over steps 1–5 |
-|---|---:|
-| No warmup | 1.20 |
-| Linear warmup | 0.67 |
-
-| Arm | Synthetic losses at steps 1–5 |
-|---|---|
-| No warmup | 0.80, 1.20, 0.60, 0.40, 0.25 |
-| Linear warmup | 0.67, 0.58, 0.49, 0.36, 0.25 |
+| Arm | Final mean return | Mean KL |
+|---|---|---|
+| eps3 seed 1 | 3.74 | 0.009 |
+| eps3 seed 2 | 3.70 | 0.013 |
 
 ## Checks
 
-Both traces have five steps. The table and figure use the same values.
+The two synthetic runs use clip range 0.1, the same toy task and seed set as
+the PLAN-001 baseline. The figure lives in the project images directory as
+`eps3-kl.svg`.
 NOTE
+APPENDIX="appendix--EV--PLAN-002 Epsilon sweep readout"
+expnote ev publish "$APPENDIX" --from-file "$T/appendix.md" \
+  --expected-sha256 "$(sha "$APPENDIX")" --project ppo --apply
 
-# The label table is the user's. On the command line the same act as
-# Save and mark labelled in the Research UI needs the user's own words.
-ev="EV--PLAN-001 Peak loss"
-expnote ev label set "$ev" --row "No warmup" --value Value=1.20 \
-  --authorization "$label_words" --no-quiet --apply
-expnote ev label set "$ev" --row "Linear warmup" --value Value=0.67 \
-  --authorization "$label_words" --no-quiet --apply
-expnote ev label commit "$ev" --authorization "$label_words" --no-quiet --apply
+cat > "$T/outputs.json" <<'JSON'
+{"sweep": {"readout": "evidence/eps3.json"}}
+JSON
+expnote ev register "$EV" --exec PLAN-002-S1 \
+  --from-file "$T/outputs.json" --project ppo --apply
 
-expnote next --owner user
-# end evidence
+expnote ev label set "$EV" --row "eps3 seed 1" \
+  --value "Reading=mean KL 0.009, below target" \
+  --authorization "The figure is synthetic; label seed 1 mean KL below target." \
+  --expected-sha256 "$(ev_sha "$EV")" --no-quiet --project ppo --apply
+expnote ev label set "$EV" --row "eps3 seed 2" \
+  --value "Reading=mean KL 0.013, below target" \
+  --authorization "The figure is synthetic; label seed 2 mean KL below target." \
+  --expected-sha256 "$(ev_sha "$EV")" --no-quiet --project ppo --apply
+expnote ev label commit "$EV" \
+  --authorization "I have labelled both synthetic sweep rows; mark the evidence labelled." \
+  --expected-sha256 "$(ev_sha "$EV")" --no-quiet --project ppo --apply
 
-# start result
-expnote new res --plan PLAN-001 --title "Warmup readout" --apply
-result="$project_dir/results/RES--PLAN-001 Warmup readout.md"
+# The stage can move to done once its evidence is registered and labelled.
+expnote exec advance PLAN-002-S1 --to done --no-quiet --project ppo --apply
 
-cat > "$result" <<NOTE
+expnote new res --plan PLAN-002 --title "Epsilon sweep readout" \
+  --project ppo --apply
+cat > "$T/res.md" <<'NOTE'
 ---
 schema: 3
 type: result
-id: "RES-PLAN-001"
-plan: "[[PLAN-001--Warmup study]]"
-status: draft
-evidence: ["[[EV--PLAN-001 Peak loss]]"]
+id: "RES-PLAN-002"
+plan: "[[PLAN-002--Clip epsilon ablation]]"
+evidence: ["[[EV--PLAN-002 Epsilon sweep readout]]"]
 decisions: []
-reviewed_by: ""
-created: "$today"
+created: "2026-12-19"
 ---
-# Warmup readout
+# RES--PLAN-002 Epsilon sweep readout
 
 ## 1. Question and summary
 
-Does linear warmup reduce early loss spikes?
+Does the epsilon sweep with one fixed clip range keep the clipped objective
+inside the trust region with less tuning? On the synthetic toy task both seeds
+report mean KL below the trust-region target while mean return stays close to
+the baseline.
 
 ## 2. Pre-registered verdicts
 
-The linear-warmup arm has the lower peak in [[EV--PLAN-001 Peak loss]]
-and wins by the rule in [[exec--PLAN-001 Compare traces]].
+The pre-registered prediction was that one of the two arms keeps the mean KL
+below the trust-region target with a single setting. The eps3 sweep with one
+clip range holds for both synthetic seeds: mean KL stays below the target for
+both.
 
 ## 3. Exploratory analysis
 
-Both traces end at the same value.
+Mean return stays inside the seed spread of the baseline toy task. The sweep was
+not run on real training and no clip range beyond the chosen one is reported.
 
 ## 4. Scope and limits
 
-The verdict covers these two synthetic traces.
+The data is synthetic and covers one toy task and two seeds. The verdict is a
+synthetic exercise only.
 
 ## 5. Deviations
 
-The demonstration followed the frozen comparison.
+No deviations from the frozen rules.
 NOTE
+expnote res publish RES-PLAN-002 --from-file "$T/res.md" \
+  --expected-sha256 "$(sha "RES--PLAN-002 Epsilon sweep readout")" --project ppo --apply
+expnote res submit RES-PLAN-002 --deviation-impact none --no-quiet \
+  --project ppo --apply
+expnote res review RES-PLAN-002 --verdict pass \
+  --authorization "Pass the synthetic epsilon sweep readout; the pre-registered verdict holds." \
+  --no-quiet --project ppo --apply
 
-expnote res submit RES-PLAN-001 --deviation-impact none --no-quiet --apply
-# Passing the review is the user's act. It also writes the review marks on the
-# records the plan tests (`methodology review --sync --apply` repairs them after a crash).
-expnote res review RES-PLAN-001 --verdict pass \
-  --authorization "$review_words" --no-quiet --apply
-
-# A Finding cites the plan's result analysis, and is linked to what it answers.
-expnote methodology finding add --plan PLAN-001 \
-  --statement "Linear warmup lowered the peak synthetic loss in this demonstration (1.20 to 0.67)." \
+# ---- step 6: Finding, close PLAN-002, and the user-decided summary Analysis --
+expnote methodology finding add --plan PLAN-002 \
+  --statement "On the synthetic toy task, clip range 0.1 keeps mean KL below the 0.015 trust-region target for both seeds." \
   --grade toy \
-  --source '{"kind":"plan-material","planPart":"result","target":"RES-PLAN-001"}' \
-  --supports QST-0001 --agent example-agent --apply
-expnote methodology finding add --plan PLAN-001 \
-  --statement "Both traces end at the same loss, so warmup changes the path, not the endpoint." \
-  --grade toy \
-  --source '{"kind":"plan-material","planPart":"result","target":"RES-PLAN-001"}' \
-  --agent example-agent --apply
-# A Finding that changes no decision is marked with a reason instead of a link.
-expnote methodology finding no-consequence FND-0002 \
-  --reason "The shared endpoint is outside the pre-registered comparison." \
-  --agent example-agent --apply
+  --source '{"kind":"plan-material","planPart":"result","target":"RES-PLAN-002"}' \
+  --agent reader --project ppo --apply
+# The close gate refuses while the Finding has no consequence link.
+if expnote plan close PLAN-002 \
+    --reason "Close after the confirmed epsilon sweep readout." \
+    --authorization "Close PLAN-002; the synthetic readout is confirmed." \
+    --project ppo --apply; then
+  echo "expected the close gate to refuse an unresolved Finding" >&2
+  exit 1
+fi
+expnote methodology link add FND-0005 supports DSN-0002 \
+  --note "Supports keeping eps3 as the next arm." \
+  --agent reader --project ppo --apply
+expnote plan close PLAN-002 \
+  --reason "Close after the confirmed epsilon sweep readout." \
+  --authorization "Close PLAN-002; the synthetic readout is confirmed." \
+  --no-quiet --project ppo --apply
 
-expnote methodology question answer QST-0001 \
-  --answer "Yes, in this demonstration: the linear-warmup arm had the lower peak." \
-  --finding FND-0001 --agent example-agent --apply
+expnote new analysis --title "Clip epsilon sweep synthesis" \
+  --results RES-PLAN-001 --results RES-PLAN-002 --project ppo --apply
+cat > "$T/analysis-body.md" <<'NOTE'
+# Analysis: Clip epsilon sweep synthesis
 
-expnote next --owner user
-# end result
+## Question this analysis answers
 
-# start close
-# Before a Finding exists, closing fails with LOOP.NO_FINDING (exit 5); a Finding
-# left unlinked fails with LOOP.FINDING_UNRESOLVED and names the Findings.
-# `plan close --force` skips the lifecycle gates, never this close gate.
-expnote plan advance PLAN-001 --to read-out --no-quiet --apply
-# `plan advance PLAN-001 --to closed` runs the same close gate as `plan close`.
-expnote plan advance PLAN-001 --to confirmed --no-quiet --apply
-# The close gate needs a recorded Finding and no unresolved one.
-expnote plan close PLAN-001 --reason "Close after the confirmed readout." \
-  --authorization "$close_words" --apply
+Does the epsilon sweep change how the trust-region target should be read for the
+next comparison?
 
-expnote methodology export --apply
-expnote methodology check
-expnote check
-# end close
+## Results compared
+
+| Result | Plan | Verdict/status |
+|---|---|---|
+| [[RES--PLAN-001 Two-arm readout]] | [[PLAN-001--TRPO vs PPO-clip baseline]] | confirmed |
+| [[RES--PLAN-002 Epsilon sweep readout]] | [[PLAN-002--Clip epsilon ablation]] | confirmed |
+
+## Synthesis
+
+Both confirmed Results are synthetic toy readouts. RES-PLAN-001 kept PPO-clip
+inside the TRPO seed spread with mean KL below the trust-region target.
+RES-PLAN-002 repeated the check for the eps3 sweep with one clip range and again
+kept mean KL below the target. Across the two cycles the trust-region target
+reads as a stable pre-registered threshold, not a quantity that moved when the
+arm changed.
+
+## Consequences for methodology
+
+The outcome supports keeping `DSN-0001` and `DSN-0002` decided and recording the
+next-arm outcome on the Blueprint (revision 3). `RSK-0001` stays open: a fixed
+clip range may still drift on longer runs, so the next cycle tests `QST-0003`.
+
+## Open questions
+
+Does a fixed clip range drift from the trust region on longer runs?
+NOTE
+expnote methodology doc edit "Analysis--Clip epsilon sweep synthesis" \
+  --from "$T/analysis-body.md" \
+  --expected-sha256 "$(sha "Analysis--Clip epsilon sweep synthesis")" \
+  --note "Write the cross-Result synthesis" \
+  --agent reader --project ppo --apply
+expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" \
+  --project ppo --lines 1:24
+
+# ---- step 7: review Decisions, Blueprint v3, next round and Question ----------
+expnote methodology decision answer DSN-0001 --option clip \
+  --quote "Keep the clipped surrogate as the update rule; the toy result supports it." \
+  --agent reader --project ppo --apply
+expnote methodology decision answer DSN-0002 --option eps3 \
+  --quote "Keep eps3; the synthetic sweep stayed below the KL target." \
+  --agent reader --project ppo --apply
+
+expnote methodology blueprint export-template --out "$T/blueprint.yml" --project ppo
+"$PYTHON" - "$T/blueprint.yml" <<'PY'
+import sys
+import yaml
+
+path = sys.argv[1]
+data = yaml.safe_load(open(path, encoding="utf-8"))
+for step in data["steps"]:
+    if step["key"] == "next-arm":
+        step["title"] = "Choose and run the next arm"
+        step["summary"] = (
+            "Run the epsilon sweep over three clip ranges and check mean KL "
+            "against the trust-region target; PLAN-002 confirmed the synthetic readout."
+        )
+        step["records"] = [
+            {
+                "id": "DSN-0002",
+                "role": "settles",
+                "note": "User chose eps3; PLAN-002 synthetic readout confirmed.",
+            }
+        ]
+    if step["key"] == "klpen-variant":
+        step["summary"] = (
+            "Try the adaptive KL-penalty variant after the epsilon sweep readout."
+        )
+yaml.safe_dump(data, open(path, "w", encoding="utf-8"), sort_keys=False)
+PY
+expnote methodology blueprint propose "$T/blueprint.yml" --agent reader \
+  --reason "Record the confirmed PLAN-002 epsilon sweep outcome on the next-arm step." \
+  --project ppo --apply
+expnote methodology blueprint approve --revision 3 \
+  --quote "Approve Blueprint revision 3; record the confirmed epsilon sweep outcome." \
+  --agent reader --project ppo --apply
+
+expnote methodology round close --topic 20260119_clip-vs-kl \
+  --quote "Close round 1; the epsilon sweep owned the next arm." \
+  --note "PLAN-002 confirmed the synthetic eps3 readout." \
+  --agent reader --project ppo --apply
+expnote methodology round open --topic 20260119_clip-vs-kl --mode documents \
+  --note "Next cycle: test whether longer runs drift the clip range." \
+  --project ppo --apply
+expnote methodology question new \
+  --text "Does a fixed clip range drift from the trust region on longer runs?" \
+  --raised-in 20260119_clip-vs-kl --step longer-runs \
+  --agent reader --project ppo --apply
+expnote methodology link add QST-0003 depends-on DSN-0001 \
+  --note "Longer-run drift test builds on the chosen clipped update rule." \
+  --agent reader --project ppo --apply
+
+expnote methodology trace DSN-0002 --project ppo
+expnote methodology check --project ppo
+expnote check --project ppo

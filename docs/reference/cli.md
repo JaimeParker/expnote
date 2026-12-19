@@ -89,7 +89,9 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 | `methodology source list <id> [--all]` | a record's sources with their last check state (`unrooted: true` on a legacy `markdown` source outside every registered external root) |
 | `project mount list` | the registered external roots that `file` sources use (read only) |
 | `methodology batch-actions list [--all]` | the publish dialog's options (the reserved `category:read`, `category:dispatch`, `category:revise`, `category:note` and publish `request` actions are fixed in code and never listed) |
-| `methodology reply <address> --body-file F [--status answered\|settled]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; `--status settled` settles it, and a `read` batch closes when all its annotations are settled |
+| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; every reply records an outcome (`ack`, `answered`, `revised`, `researched`, `needs_review`, `linked`; default `answered` or the fulfilling kind when settling) naming its target; `--outcome needs_review` with no `--status` records why it cannot be done; on a workflow-v2 annotation a fulfilling reply marks it `answered` pending confirmation, while `--status settled` settles a legacy annotation (`SETTLE_NEEDS_USER_BASIS` for an agent-written one) and a `read` batch closes when all its annotations are settled |
+| `methodology confirm-delivered <address> [--apply] --agent M` | confirm an already-delivered annotation as the agent: it must be `answered` with a fulfilling outcome since the user's last word (a per-item delivery, a fulfilling reply, or an ask-now); the recorded outcome is the audit basis and no new reply is written; it settles with `status_by` agent, never as the user's resolution; previews by default |
+| `methodology review [--sync] [--json]` | the methodology records under review; `--sync` finds and repairs missing plan review marks (`LOOP.REVIEW_MARK_MISSING`) and previews an empty repair with exit `4`; the `list`, `delegate`, `confirm` and `flag` subcommands are the legacy review queue |
 | `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project; a document's record view adds `records` (section-anchored Decisions/Questions citing it), topic/document/annotation adds `raised`, an annotation adds `replies` |
 | `methodology trace <DSN> [--depth N]` | a Decision's words, sources, Findings for and against, plans that test it, dependents |
 | `methodology map [--topic --since-round --format json\|mermaid --with-sources --all]` | the mind map from live links; `--topic`/`--since-round` gives the archived topic map |
@@ -247,6 +249,10 @@ expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
 expnote methodology doc versions DOC-0001
 expnote methodology doc diff DOC-0001 --from 1 --to 2
+expnote methodology doc record DOC-0001 --apply
+expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
+expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
+expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -259,6 +265,41 @@ expnote methodology publish <tracked path> --from draft.md --apply --agent <mode
 `VER_-` / `DOC-` ids are stable. `doc write-revisions` writes `revisions/<sha>.md`
 for stored texts that lack one (`DOC_TEXTS_MISSING` blocks old code from reading
 them otherwise).
+
+`doc record` registers an Overview document (a plan, evidence, result or
+analysis page named by `DOC-` id, `note_uid` or path) and records its current
+body as a version; a body already recorded returns its version (`created:
+false`). `doc annotate` publishes one annotation on an Overview document's
+current body (publish-on-save: no draft, no batch); `--body-file` is required,
+`--anchor-json` is a JSON object (`exact`, `sectionPath`; the help also names
+`targetKind`), `--expected-sha` is the
+body's `sha256` from `doc show --annotations --json` (a stale value is a
+`CONFLICT`, exit `5`), `--kind` is `comment` or `agent_question`, and `--as` is
+`user` or `agent`. Both stay apart from the methodology records and work on an
+adopted project. `doc edit` replaces the body of a SQLite-carried Overview
+document (a PLAN, an exec-plan, a result or an Analysis), keeping its
+frontmatter byte for byte and writing the next version with `source: edit`;
+`REF` is a `DOC-` id, `note_uid`, stem or path resolved as `doc show` does,
+`--from` is the body text without frontmatter, `--expected-sha256` is the
+`sha256` field of `methodology doc show REF --json` (a stale value is
+`CONFLICT`, exit `5`), `--agent` is required, and without `--apply` it is a dry
+run (exit `4`, `"applied": false`). It obeys the same edit switches and locks
+as the Web editor: a `plan` (including an exec-plan) or `result` is editable
+only while `draft` (a submitted, approved or closed plan, a frozen exec-plan
+and a confirmed result are `DOC_LOCKED`), `evidence` editing is off by default
+(`EDIT_DISABLED`; the user may switch it on), an `analysis` is editable unless
+`frozen`, and a document held in a file is locked (`carrier_not_sqlite`).
+`doc publish` revises discussion documents only: on an Overview document
+(`topic_id` null) it refuses cleanly with `USAGE_BAD_VALUE` (exit `2`) and
+points to `methodology doc edit` for a PLAN or Analysis, `ev publish` for an EV
+or appendix, and `res publish` for a RES. `doc supplement-add` appends
+supplements to one named parent
+version (`--version` is required); `--supplement FILE` (repeatable) publishes a
+supplement report as its own report `DOC` and binds it to the next slot, and
+`--supplements-manifest YAML` takes `supplements: [{title, file} | {doc,
+version}, slot?]` with `file` paths relative to the manifest. Existing bindings
+are never overwritten, at least one supplement is required, and nothing is
+scanned implicitly.
 
 ### Topics, rounds and turn hygiene
 
@@ -293,10 +334,28 @@ EXPORT_FAILED`, and the close stands either way.
 expnote methodology batch instruct BAT-0001 --action rewrite --instruction "…" --apply --agent <model>
 expnote methodology batch deliver BAT-0001 --records DOC-0001 --note "…" --apply --agent <model>
 expnote methodology batch deliver BAT-0001 --ack --note "read both comments" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --outcome DOC-0042/ANN-1=revised --outcome-note DOC-0042/ANN-1="…" --apply --agent <model>
+expnote methodology batch deliver BAT-0001 --outcomes-file outcomes.json --apply --agent <model>
+expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --outcome revised --outcome-doc DOC-0042 --outcome-version 2 --apply --agent <model>
 expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --status settled --apply --agent <model>
+expnote methodology confirm-delivered DOC-0042/ANN-1 --apply --agent <model>
 expnote methodology doc publish DOC-0002 --from draft-v3.md --for-batch BAT-0001 --apply --agent <model>
 expnote methodology batch-actions set rewrite --label "Rewrite this version" --delivers version --needs-text --ordinal 1 --apply --agent <model>
 ```
+
+A per-item batch (`request.perItem`) is delivered with one outcome per
+annotation: `--outcome <addr>=<kind>` (repeatable; kind `ack`, `answered`,
+`revised`, `researched`, `needs_review` or `linked`, an empty kind derives it),
+`--outcomes-file FILE` (a JSON list of `{annotation, kind?, note?, target?}`
+outcomes) or `--outcome-note <addr>=<text>` to override one note. A bulk ack is
+refused, and a question's `answered` needs its own `--outcome-note` or an
+existing reply (never the bulk `--note`). A fulfilling outcome marks the
+annotation `answered` pending the user's confirmation and takes it out of
+`followUps`; `needs_review` leaves it open under `followUps`. Batch progress
+(`batch_view.progress`) counts `delivered` against `userResolved` and
+`pendingUserConfirmation`. `confirm-delivered` settles an already-answered
+annotation from its recorded outcome, counting it as `agentResolved` while
+`userResolved` stays unchanged.
 
 On the page a batch is published with a **request**: `POST
 …/batches/{id}/publish` with `{expectedVersion, request: {rewrite, research,
@@ -381,23 +440,35 @@ the `--apply` / exit `4` contract.
 | Group | Commands |
 |---|---|
 | `expnote plan` | `list`, `next-id`, `show`, `bundle`, `submit`, `checklist`, `condition`, `advance`, `close`, `withdraw`, `reopen`, `adopt` (`adopt --no-update-links` leaves the links of other notes that name the draft's old file name; they are only counted) |
+| `expnote methodology plan` | `link <PLAN> --tests DSN-… --prediction "…"` (repeat `--tests`; prediction required) records what the plan tests; `request <PLAN> (--quote \| --choice) [--tests DSN-…] [--prediction "…"]` records the user's request for it |
 | `expnote decision` | `list`, `show`, `new`, `set`, `export`, `restore`, `migrate-scopes` |
 | `expnote exec` | `list`, `show`, `freeze`, `advance` |
 | `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` |
 | `expnote res` | `list`, `publish`, `submit`, `review` |
 | `expnote deviation` | `list`, `show`, `add`, `close` |
 | `expnote todo` | `list`, `add`, `edit`, `done`, `drop`, `migrate`, `export`, `restore` |
-| `expnote new` | `plan`, `exec`, `ev`, `res`, `decision`, `profile` |
+| `expnote new` | `plan`, `exec`, `ev`, `res`, `analysis`, `decision`, `profile` |
 
 ```bash
+expnote methodology plan link PLAN-1 --tests DSN-0001 --prediction "…" --apply --agent <model>
+expnote methodology plan request PLAN-2 --quote "<the user's words>" --apply --agent <model>
 expnote plan bundle PLAN-1 --json
 expnote plan advance PLAN-1 --to running --apply
 expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
 expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
+expnote new analysis --title "Summary" --results RES-1 --results RES-2 --apply
 expnote todo add "…" --owner agent --apply
 expnote todo done T-0001 --apply
 ```
+
+`plan submit` works on split and standalone (managed) projects. `ev register
+--from-file` takes `{"<deliverable_id>": {"<declared file>": "<output path>"}}`
+(each declared file mapped to its output path). `ev publish --expected-sha256`
+takes `publicationBaseSha256` from `ev label show <EV> --json` for an EV page,
+or the `sha256` from `methodology doc show <stem> --json` for its appendix;
+`res publish --expected-sha256` takes the `sha256` from `methodology doc show
+<RES stem> --json`.
 
 `plan submit` and `plan advance --to approved` refuse a non-exempt plan with no
 valid link (`LOOP.PLAN_UNLINKED`, exit `5`). A link comes from
@@ -412,6 +483,14 @@ does not skip that gate. A plan that existed at the v14 migration is exempt
 `res review --verdict pass` writes review marks with author `system` and moves
 linked Decisions from `decided` to `review`; a failure after the commit keeps the
 result confirmed and warns `LOOP.REVIEW_MARK_MISSING`.
+
+`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...]`
+creates a draft `research-analysis` note and dry-runs unless `--apply`. Every
+selected Result must exist and be `confirmed`; the note links those Results and
+pre-fills a plan/status comparison table. In vault projects it is placed in the
+profile's `folders.analysis` directory (default `analyses`); in managed
+SQLite-carried projects it is stored in `annotations.sqlite` and appears at
+`@docs/<doc-id>.md` as an Overview `analysis` document.
 
 (en-cli-layer-4)=
 

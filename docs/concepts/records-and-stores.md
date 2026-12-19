@@ -22,7 +22,7 @@ stay readable with no expnote installed.
 | a topic, a collection, artifacts, run relations | run registry | SQLite | `expnote topic`, `expnote collection`, `expnote artifact` |
 | an analysis document over several runs | run registry | SQLite (body + chart definitions) | `expnote doc add/update`, the document page |
 | a benchmark's tasks, algorithms and cells | run registry | SQLite | `expnote benchmark` |
-| a plan, exec plan, evidence page, result, deviation | research folder (`vault`; any plain local folder; no `.obsidian/` required) | the Markdown file where it lives on disk | your editor, then `expnote check` |
+| a plan, exec plan, evidence page, result, deviation | research folder (`vault`; any plain local folder, see {doc}`/start/faq`) | the Markdown file where it lives on disk | your editor, then `expnote check` |
 | an approval, a rules freeze, a close | decision store (`decisions.sqlite`, with a derived `ops/decisions.jsonl` backup) | SQLite, exported on write | `expnote plan`, `expnote exec`, `expnote decision` |
 | a Ruling, Decision, Question, Finding, Risk, agreement, term | methodology store (`annotations.sqlite`) | SQLite | `expnote methodology`, the methodology page |
 | a methodology document and its versions | methodology store | SQLite | `methodology doc new/publish` |
@@ -33,23 +33,15 @@ Two rules follow, and they answer most "why did that happen?" questions:
 1. **A record is not a file.** Editing a run's result through the CLI does not
    touch any note. Editing a plan's front matter by hand is the only way to
    change a plan, because the vault is where plans live.
-2. **A methodology document is not a file either.** Publishing (`methodology doc
-   new` / `doc publish` / `publish`) stores its text, and every version of it, in
-   `annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
-   disk. Readable files appear only on explicit `doc export`, `methodology
-   export`, or user-only `promote`.
+2. **A methodology document is not a file either.** Publishing stores its text,
+   and every version of it, in `annotations.sqlite` (`doc_texts`); only explicit
+   `doc export`, `methodology export` or user-only `promote` write a readable
+   file ({doc}`/start/faq`).
 3. **One source of truth per fact, never two-way sync.** Methodology
-   discussions and documents live directly in SQLite (`annotations.sqlite`),
-   while the authored research-loop notes (`PLAN-*`, `exec--*`, `EV--*`,
-   `RES--*`) are saved as ordinary Markdown files in the local project
-   directory and expnote reads and indexes them by path — handy for Obsidian
-   or Obsidian MCP users who choose them. There is no generic external-channel
-   importer: review natively in the Web UI, or tell the agent your feedback or
-   decision in the terminal so the agent records your exact words via
-   `--quote` / `--choice` on supported commands; `methodology doc
-   import-comments` only imports explicit `by user:` passages from a Markdown
-   copy. Exporting to Obsidian/Markdown is optional, and no `.obsidian/`
-   folder is required.
+   discussions and documents live in SQLite while the authored research-loop
+   notes (`PLAN-*`, `exec--*`, `EV--*`, `RES--*`) are ordinary Markdown files
+   read and indexed by path; see {doc}`/start/faq` for the plain-folder,
+   Obsidian and importer details.
 
 ## The two ID spaces
 

@@ -33,23 +33,26 @@ of the docs build.
 Every page below exists twice, once in English under `docs/` and once in
 Simplified Chinese under `docs/zh/`, at the same relative path:
 
-| Section | Pages |
+The English sidebar is grouped by the two functions (see `docs/index.rst`):
+
+| Section / sidebar group | Pages |
 | --- | --- |
-| `start/` | `install`, `quickstart`, `mental-model`, `faq` |
-| `concepts/` | `index`, `records-and-stores`, `run-registry`, `research-loop`, `methodology-records`, `authorship`, `documents-and-rounds`, `state-machines` |
-| `tutorials/` | `index`, `experiments`, `research`, `agent-round`, `migrate-from-obsidian` |
-| `guides/` | `index`, `web-ui-runs`, `web-ui-research`, `agent-protocol`, `backup-and-restore`, `upgrade-and-rollback`, `collection-rename`, `doc-links`, `troubleshooting` |
+| `start/` (Getting started) | `install`, `mental-model` (retitled "Overview: the two functions"), `quickstart`, `live-demo`, `faq` |
+| `runs/` (Function 1 hub) | `index` |
+| `sop/` (Function 2 hub) | `index` |
+| `concepts/` | `index` (How it works); Function 1: `run-registry`; Function 2: `research-loop`, `blueprint`, `documents-and-rounds`, `methodology-records`, `glossary-terms`, `annotations`, `evidence-result-analysis`; cross-cutting: `authorship`, `records-and-stores`, `state-machines` |
+| `tutorials/` | `index`, `experiments`, `research`, `research-next-cycle`, `agent-round`, `migrate-from-obsidian` |
+| `guides/` | `index`, `web-ui-runs`, `web-ui-research`, `run-templates`, `run-templates-extending`, `agent-protocol`, `backup-and-restore`, `upgrade-and-rollback`, `collection-rename`, `doc-links`, `troubleshooting` |
 | `reference/` | `index`, `cli`, `json-envelope`, `errors-and-exit-codes`, `storage-layout`, `env-vars`, `glossary` |
 | `templates/` | `training-record-example`, `plan-exec-evidence-result` |
 
 Three English pages have no Chinese counterpart, on purpose:
 
-- `research-vault.md`
-- `agent-quickstart.md`
-- `guides/discussion-agent-guide.md`
+- `research-vault.md` (compatibility hub for the historical guide)
+- `agent-quickstart.md` (compatibility hub)
+- `guides/discussion-agent-guide.md` (long-form protocol reference for agents)
 
-They are older, long reference pages that are still current for agents. They are
-listed in the English `Reference` toctree so the build never reports
+They are listed in the English `Reference` toctree so the build never reports
 `toc.not_included`.
 
 `docs/design/` holds local design notes. It is excluded from the build.

@@ -237,13 +237,19 @@ expnote web --demo          # 或者：expnote demo open
 
 在 `ppo-runs` 里可以对着真实的（合成的）对象看到：
 
-- 合集 `default`，topic *Two-arm baseline*；
-- run `t2p-trpo-s1`、`t2p-trpo-s2`、`t2p-ppo-s1`、`t2p-ppo-s2`，每条都有 purpose、
-  与另一臂的 relation、合成 result 以及 `arm`/`seed` 元数据；
-- 分析文档 `t2p-analysis`（“Two-arm analysis”），关联四条 run，正文里有两个
+- 合集 `default`，含两个 topic：*Two-arm baseline*（四条玩具 run）和
+  *Arm policy evaluation (robotics)*，后者对 `rt-eval-a` 和 `rt-eval-b` 使用
+  `robotics-policy-eval` 模板，并固定 rig `demo-arm` 的修订 1 和 2；
+- 六条已完成的 run —— `t2p-trpo-s1`、`t2p-trpo-s2`、`t2p-ppo-s1`、`t2p-ppo-s2`
+  （每条都有 purpose、与另一臂的 relation、合成 result 以及 `arm`/`seed`
+  元数据），加上 `rt-eval-a` 和 `rt-eval-b`（成功率 `k/n`、失败次数以及模板的
+  机器人章节）；
+- 分析文档 `t2p-analysis`（“Two-arm analysis”），关联四条玩具 run，正文里有两个
   `series` 图（`returns`、`kl`），数据分别来自 `returns.csv` 和 `kl.csv`；
-- benchmark `trpo-vs-ppo`：task *Toy locomotion* 填了 TRPO 和 PPO-clip，
-  *Adaptive-KL* 那一列还空着（破折号格子）。
+- benchmark `trpo-vs-ppo`：两个 task 行（*Toy locomotion*、*Adaptive-KL*）×
+  三个算法列（TRPO、PPO-clip、Adaptive-KL）。只有 *Toy locomotion* 行的 TRPO
+  和 PPO-clip 两格填上了（`t2p-trpo-s2`、`t2p-ppo-s2`）；其余四格空着，显示为
+  破折号。
 
 示例里的每个数字都是合成的。`expnote demo reset` 重建它，`expnote demo remove` 删除它。
 

@@ -267,15 +267,21 @@ expnote web --demo          # or: expnote demo open
 
 In `ppo-runs` you can see, on real (synthetic) objects:
 
-- Collection `default` with topic *Two-arm baseline*;
-- runs `t2p-trpo-s1`, `t2p-trpo-s2`, `t2p-ppo-s1`, `t2p-ppo-s2`, each with a
-  purpose, a relation to the other arm, a synthetic result and `arm`/`seed`
-  metadata;
-- analysis document `t2p-analysis` ("Two-arm analysis"), linked to all four runs,
-  whose body carries two `series` charts (`returns`, `kl`) over `returns.csv` and
-  `kl.csv`;
-- benchmark `trpo-vs-ppo`: task *Toy locomotion* with TRPO and PPO-clip filled in,
-  and an *Adaptive-KL* algorithm column left open (an em dash cell).
+- Collection `default` with two topics: *Two-arm baseline* (four toy runs) and
+  *Arm policy evaluation (robotics)*, which uses the `robotics-policy-eval`
+  template for `rt-eval-a` and `rt-eval-b` and pins rig `demo-arm` revisions 1
+  and 2;
+- six finished runs — `t2p-trpo-s1`, `t2p-trpo-s2`, `t2p-ppo-s1`, `t2p-ppo-s2`
+  (each with a purpose, a relation to the other arm, a synthetic result and
+  `arm`/`seed` metadata), plus `rt-eval-a` and `rt-eval-b` (success `k/n`,
+  failure counts and the template's robotics sections);
+- analysis document `t2p-analysis` ("Two-arm analysis"), linked to the four toy
+  runs, whose body carries two `series` charts (`returns`, `kl`) over
+  `returns.csv` and `kl.csv`;
+- benchmark `trpo-vs-ppo`: two task rows (*Toy locomotion*, *Adaptive-KL*) ×
+  three algorithm columns (TRPO, PPO-clip, Adaptive-KL). Only the *Toy
+  locomotion* cells for TRPO and PPO-clip are filled (`t2p-trpo-s2`,
+  `t2p-ppo-s2`); the other four cells are left open, shown as an em dash.
 
 Every number in the sample is synthetic. `expnote demo reset` rebuilds it,
 `expnote demo remove` deletes it.

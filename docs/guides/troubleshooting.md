@@ -208,8 +208,8 @@ page. `numpy` is needed only for `.npz` chart sources.
 
 The project's registered local Markdown root cannot be reached — a moved folder,
 an unmounted drive, another machine. (The historical term is `vault`:
-`--vault-root`, `vaultRoot`; Obsidian is optional and no `.obsidian/` directory
-is required.) The error lists every path it tried and the rebind command:
+`--vault-root`, `vaultRoot`; see {doc}`/start/faq`.) The error lists every path
+it tried and the rebind command:
 
 ```bash
 expnote project show example --json

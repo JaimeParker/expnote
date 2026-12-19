@@ -254,11 +254,8 @@ expnote next --owner agent --json            # your own queue, with commands
 ```
 
 Read methodology records with commands, never by grepping files: document texts
-live in SQLite, and publishing (`methodology doc new` / `doc publish` /
-`publish`) stores the body in `annotations.sqlite` (`doc_texts`) and creates no
-Markdown document file on disk (the store, `events.jsonl`, and derived backups
-such as `ops/annotations.jsonl` update normally; readable files are written
-only by explicit `doc export`, `methodology export`, or user-only `promote`).
+live in SQLite, and only explicit `doc export`, `methodology export` or
+user-only `promote` write a readable file ({doc}`/start/faq`).
 
 ## Documents
 

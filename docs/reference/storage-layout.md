@@ -19,11 +19,11 @@ variables; see {doc}`env-vars`.
 
 ~/.local/share/expnote/
   workspaces/<name>/         one run-registry workspace
-  research/index/<vault_id>/ rebuildable note index (trigram full text)
+  research/index/<index_id>/ rebuildable note index (trigram full text)
   research/<vault_key>/      write lock for the vault
   research/spill/            scratch space for large bundles
-  research/projects/<id>/    one project's methodology and decision state
-  demos/trpo-to-ppo/         the built-in sample
+  research/projects/<id>/    one project's state: documents, methodology, decisions, profile and assets
+  demos/trpo-to-ppo/         the built-in sample: marker and methodology-bundle copy
 ```
 
 `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` relocate the two roots; `expnote` is
@@ -35,12 +35,13 @@ One table per project, keyed by the project id. Each entry records:
 
 | Key | Meaning |
 |---|---|
-| `vault_root` | the registered local Markdown root: a plain folder of Markdown files and figures (Obsidian optional; no `.obsidian/` required) (`vault_root_alternates` hold former paths, e.g. after a mount change) |
-| `project_dir` | the project folder inside that research folder |
+| `vault_root` | the registered root: a plain local folder of Markdown files and figures for `vault`/`split` projects, or the state directory itself for a `managed` project (see {doc}`/start/faq`); `vault_root_alternates` hold former paths, e.g. after a mount change |
+| `project_dir` | the project folder inside that root; for a `managed` project it is the same state directory |
 | `images_dir` | the figure directory |
 | `profile_note` | the profile note: every convention of the project |
 | `workspaces` | the run-registry workspaces linked to this project |
-| `layout` | `vault` or `split` |
+| `layout` | `vault`, `split` or `managed` |
+| `carrier` | `file` (authored Overview documents on disk) or `sqlite` (`managed` projects: documents in `annotations.sqlite`) |
 | `results_in_vault`, `evidence_in_vault` | per-kind placement in a `split` project |
 | `discussions_dir` | an external discussions root, or empty for the default |
 | `quiet_window_seconds` | the writeback settle window |
@@ -76,24 +77,31 @@ rewrite the local paths in `config.toml`.
 
 ```text
 ~/.local/share/expnote/research/projects/<id>/
-  annotations.sqlite             the methodology (discussion) store
+  annotations.sqlite             the methodology and document store
   annotations.sqlite.v<N>.bak    one backup per automatic schema step, never overwritten
   .annotations.sqlite.txbak      the store image a two-store commit can roll back to
   .two_store_pending.json        the two-store commit marker, removed on a clean commit
   .two_store.lock                the lock held while both stores commit
-  decisions.sqlite               the decision store (read only from the CLI's side)
+  decisions.sqlite               workflow and plan-loop decisions
   events.jsonl                   append-only audit log
   journal/                       pre-image journal for writeback
-  revisions/<sha256>.md          a document text, content addressed
+  revisions/<sha256>.md          a document resource, content addressed
   backups/adopt-<UTC>/           the backup `methodology adopt` takes before it commits
-  .expnote-demo.json             present only when the sample owns the directory
+  profile.md                     (managed projects) the profile note
+  images/                        (managed projects) figures
+  evidence/                      (managed projects) registered evidence files
+  ops/decisions.jsonl            (managed projects) the decision backup expnote writes
+  ops/annotations.jsonl          (managed projects) the discussion backup
 ```
 
 The project id is the only key; the directory name replaces `/` with `_`.
 `annotations.sqlite` is the source of truth for Rulings, Decisions, Questions,
 Findings, Risks, sources, links, agreements, glossary terms, plan links, batches,
 documents, document texts and the user's words. `decisions.sqlite` holds the
-older per-decision records and is still read for the plan exemption set.
+plan-loop and strict-workflow decisions. In a standalone `managed` project the
+document paths shown by commands look like `@docs/DOC-0004.md`, and the state
+directory holds only the profile, figures, evidence files, backups and the two
+SQLite stores plus their WAL/lock files; there is no vault folder.
 
 A document's text is a row, not a file. `revisions/<sha256>.md` is a hash-named
 copy that `doc write-revisions` writes for older code paths; it is derived, and
@@ -126,14 +134,21 @@ A bundle is written after a round closes, or by `methodology export --apply`.
 `methodology restore-export` verifies the manifest and every checksum first and
 requires an empty target store.
 
-## Vault layout vs split layout
+## Vault, split and managed layouts
 
-A project has one of two layouts, set at `expnote project init`.
+A project has one of three layouts, set at `expnote project init`.
 
-**`vault`** (the default). Every authored file lives in the project folder
-inside the research folder. The arrangement below (`Research/`, `Attachments/`)
-is one illustrative example; expnote follows the project profile, and no
-`.obsidian/` directory is part of it:
+**`managed`** (standalone). `expnote project init NAME` with no `--project-dir`
+creates no folder outside expnote's own data home. The project lives entirely
+under `research/projects/<id>/` (`layout: managed`, `carrier: sqlite`):
+`profile.md` and `images/` are ordinary files, `evidence/` and the `ops/`
+exports sit beside them, and the Overview and discussion documents are rows in
+`annotations.sqlite`.
+
+**`vault`** (the default for a project pointing at a folder). Every authored
+file lives in the project folder inside the research folder. The arrangement
+below (`Research/`, `Attachments/`)
+is one illustrative example; expnote follows the project profile ({doc}`/start/faq`):
 
 ```text
 <research folder>/               the registered local Markdown root (vault_root)
@@ -195,12 +210,31 @@ current record either way.
 
 ```text
 ~/.local/share/expnote/demos/trpo-to-ppo/
-  .expnote-demo.json         marker: id, version, complete, root, workspace
-  vault/                     the bundled local Markdown research folder for the sample project
-  images/                    the synthetic figure
-  methodology-bundle/        a bundle, restored into the project's store at init
+  .expnote-demo.json         marker: id, name, version, layout, complete, root,
+                             projectDir, workspace, workspaceDir, initializedAt
+  methodology-bundle/        the bundle restored into the project's store at init
 ```
 
-`demo init` also registers a project in `projects.toml` and a workspace under
-`workspaces/<name>/`. `demo remove` deletes the sample root, the project state
-directory and that workspace, then unregisters both — and nothing else.
+The sample is a standalone (`layout: managed`, `carrier: sqlite`) project
+`ppo` with no `vault/` folder. `expnote demo init` writes the marker and the
+bundle copy above, and the project state under
+`~/.local/share/expnote/research/projects/ppo/`:
+
+```text
+~/.local/share/expnote/research/projects/ppo/
+  profile.md                 the sample profile (`images.dir: images`)
+  images/trpo-vs-ppo.svg     the synthetic figure
+  evidence/curve.json        the synthetic deliverable registered as evidence
+  annotations.sqlite         DOC-0001..DOC-0009, methodology records, annotations
+  decisions.sqlite           PPO-DEC-0001..0004 and workflow state
+  events.jsonl               audit log
+  ops/decisions.jsonl        decision backup
+  ops/annotations.jsonl      discussion backup
+  revisions/                 derived hash-named revision copies
+```
+
+Its run-registry workspace is `~/.local/share/expnote/workspaces/ppo-runs/`
+(six runs, the `t2p-analysis` document and its CSV chart assets). The sample
+project id and workspace are registered in `projects.toml` and `config.toml`.
+`demo remove` deletes the sample root, the project state directory and that
+workspace, then unregisters both — and nothing else.

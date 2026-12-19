@@ -17,7 +17,7 @@ Registry (`/`) and the Research Web UI (`/research/`). The mode follows the
 the two apps, and defaults to **中英混杂 · Mixed**, which preserves the original
 mixed English/Chinese copy. Switching language updates the mounted page in
 place without reloading or losing open forms and drafts; standard terms and
-ids (for example `PLAN`, `EV`, `RES`, `MOC`, `SQLite`, `Plotly`) stay
+ids (for example `PLAN`, `EV`, `RES`, `SQLite`, `Plotly`) stay
 untranslated in every mode. Writes are previewed
 by the page and settle when you click; the CLI equivalents live in
 {doc}`agent-protocol`.
@@ -101,7 +101,8 @@ the publish dialog.
 6. **Topics** (full width) and a link to the generated mind map.
 7. **Footer** (folded): *working agreements* and *glossary*, each item with
    agree / reject while it is a proposal and retire once agreed; a term that
-   refines a project-level term is shown with what it refines.
+   refines a project-level term is shown with what it refines. See
+   {doc}`../concepts/glossary-terms`.
 8. **Archive** (folded): old rulings, `DQ-` decisions, topic maps and roadmap
    nodes, searchable by old id. Read only; shown once the project is adopted.
 
@@ -112,7 +113,7 @@ uses the old model; the old write endpoints are refused there
 ## `#/p/<project>/methodology/blueprint` — the Methodology Blueprint
 
 The **Blueprint** page is the primary whole-picture view of a project's method
-(the first link in the Methodology header). It shows an ordered pipeline of
+(the first link in the Methodology header); see {doc}`../concepts/blueprint`. It shows an ordered pipeline of
 steps in a phases × parts grid, each step pointing at the Rulings, Decisions,
 Questions and Risks behind it. Step states are always computed live from those
 records and never stored; approving or rejecting a version never edits a
@@ -239,7 +240,8 @@ The version selector lists every stored version; the diff view compares two of
 them. Annotations stay on the version they were written on — they are history,
 not carried forward.
 
-**Publishing annotations opens a dialog.** The page collects your drafts; "publish
+**Publishing annotations opens a dialog.** The fields and delivery rules are in
+{doc}`../concepts/annotations`. The page collects your drafts; "publish
 N annotations" then shows two checkboxes — **rewrite** (the agent gives this
 document a new version) and **research** (the agent writes a new document in the
 topic) — and a **note** for the agent, and sends
@@ -305,9 +307,12 @@ version apart under `asks` -- every one, answered or not -- and `methodology
 inbox` lists only the ones still waiting for the agent.
 
 The agent answers an annotation in the reply box (Markdown and LaTeX are
-rendered), from the CLI with `methodology reply DOC-0042/ANN-1 --body-file F`,
-or settles it with `--status settled` — a `read` batch closes when all its
-annotations are settled (or dismissed). The option set the categories map to is
+rendered), from the CLI with `methodology reply DOC-0042/ANN-1 --body-file F`
+recording an `--outcome`, or settles a legacy annotation with `--status
+settled` — a `read` batch closes when all its annotations are settled (or
+dismissed). On a workflow-v2 annotation a fulfilling reply leaves it `answered`
+pending your confirmation; `methodology confirm-delivered` settles it as the
+agent's confirmation. The option set the categories map to is
 fixed in code; the dialog's options are data (`methodology batch-actions set`,
 on the user's words) for the legacy publish path, where an option can be
 renamed, disabled, or made to require text. A batch published before categories

@@ -9,14 +9,14 @@ expnote 让一个人和一个 agent 操作同一批记录。让它安全的规�
 
 | | Agent | 用户 |
 | --- | --- | --- |
-| 如何表明身份 | `--agent <model>`，或 `EXPNOTE_ACTOR=agent:<model>` | 用户的原话：`--quote`、`--choice`、`--choice-file` |
-| 可以做 | 读一切；记录 Finding；提议 Ruling、协作约定与术语；添加 Risk；提出 Question；链接计划；交付文档；写证据与结论 | agent 能做的全部，加上拍板 |
+| 如何表明身份 | `--agent <model>`，或 `EXPNOTE_ACTOR=agent:<model>` | 用户本人的话：`--quote`、`--choice`、`--choice-file` |
+| 可以做 | 读一切；记录 Finding；提议 Ruling、协作约定与术语；添加 Risk；提出 Question；链接计划；交付文档；写证据和结果 | agent 能做的全部，加上拍板 |
 | 不能做 | 替用户回答 Decision、批准 Ruling 文本、同意术语、放弃 Question、结束一轮、给计划结题、adopt、promote | — |
 
 `user`、`web`、`system` 是审计日志的保留名。当成 agent 名来用会被拒绝
 （`USAGE_BAD_ACTOR`，退出码 2），相似写法也一样，所以模型没法悄悄给自己提权。
 
-## 为什么必须带上用户原话
+## 为什么必须带上用户的话
 
 预演很便宜，错记成别人的决定不便宜。expnote 拒绝推测意图，所以每个用户动作都要
 以下面三种形式之一原样带上用户的话：
@@ -44,20 +44,20 @@ expnote methodology decision answer DSN-0002 --option eps3 --project ppo \
 | `CHOICE_MISMATCH`（7） | `selected` 不是对话框展示过的选项 |
 | `CHOICE_TEXT_MISMATCH`（7） | 被批准的文本不是待批准的那段原文 |
 | `SUPERSEDE_NOT_SHOWN`（7） | 这个回答取代了一条用户定的记录，而原话里没提到它 |
-| `USAGE_AGENT_ACT`（2） | 把用户原话给了只有 agent 才能做的动作 |
+| `USAGE_AGENT_ACT`（2） | 把用户的话给了只有 agent 才能做的动作 |
 
 没有确认队列。动作写入即生效；记录库从不保存“大概是这个意思”的状态。
 
 ## Web UI 记录了什么
 
-点一下也是用户的原话。用户在某条 Decision 上回答时，页面会把它**展示过的内容**
-一起发出去——问题、选项、选中的那一个——记录库把它记成用户的动作，并带上 `shown`。
-如果这条记录在页面加载之后变过，动作会被拒绝（`PAGE_STALE`，HTTP 409），什么都
-不写：刷新，再看一眼。
+点一下也是用户的话。用户在某条 Decision 上回答时，页面会把它展示过的内容发出去
+——问题、选项、选中的那一个——记录库把它记成用户的动作，并带上 `shown`。如果
+这条记录在页面加载之后变过，动作会被拒绝（`PAGE_STALE`，HTTP 409），什么都不写：
+刷新，再看一眼。
 
 完全不带 `shown` 的页面写入会被拒绝（`PAGE_SHOWN_REQUIRED`）。每个页面写入在
-30 秒后超时（`TIMEOUT`），此时页面会明确说它无法确定这次操作是否已被记录，而不是
-假装成功。
+30 秒后超时（`TIMEOUT`），此时页面会明确说它无法确定这次操作是否已被记录，而
+不是假装成功。
 
 ## 谁在等谁
 
@@ -69,9 +69,9 @@ expnote next --project ppo --json                     # agent 的有序下一步
 expnote next --project ppo --owner user --json        # 用户要做的
 ```
 
-`inbox` 列出游标之后用户的回答、待处理的批次指令、`uninstructed` 批次（发布时
-没带指令，所以 agent 必须去问），以及正在 review 的记录。它只读：读 inbox 不会让
-任何东西落定。
+`inbox` 列出游标之后用户的回答、打开着的批次指令、`uninstructed` 批次（发布时
+没带指令，所以 agent 必须去问），以及正在 review 的记录。它只读：读 inbox 不会
+让任何东西落定。
 
 ## 审计线索
 
@@ -85,15 +85,15 @@ expnote next --project ppo --owner user --json        # 用户要做的
 两个可以依赖的结论：
 
 - 一条记录的历史能回答“这是谁写的”，而不必去信提交信息里的叙述。
-- 真正的空操作——例如把同一个 YAML 文件加载两次——不会写审计行，所以日志记的是
-  变化，而不是尝试。
+- 真正的空操作——例如把同一个 YAML 文件加载两次——不会写审计行，所以日志记的
+  是变化，而不是尝试。
 
 ## 边界在实践中
 
 | 情形 | 谁动手 |
 | --- | --- |
 | 用户说“用裁剪后的代理目标” | agent 用 `--quote` 转述；由记录库决定那条 Decision |
-| 用户就在方法记录页上 | 用户点一下，记录下 `shown` 和原话，不需要 agent 参与 |
+| 用户就在方法论页面上 | 用户点一下，记录下 `shown` 和原话，不需要 agent 参与 |
 | agent 认为某个次要参数需要一个值 | `decision default`，附上公开方法引用；单独列出，可被重开 |
 | agent 发现了东西 | `finding add`，并引用来源 |
 | agent 认为项目需要一条原则 | `ruling propose`；在用户批准那段文本之前，什么都不生效 |

@@ -32,7 +32,16 @@ import sys
 from pathlib import Path
 
 # Published sections, each mirrored under docs/zh/<section>/.
-SECTIONS = ("start", "concepts", "tutorials", "guides", "reference", "templates")
+SECTIONS = (
+    "start",
+    "runs",
+    "sop",
+    "concepts",
+    "tutorials",
+    "guides",
+    "reference",
+    "templates",
+)
 # Root pages: docs/index.rst and the English-only legacy pages that still live
 # at the top level (docs/research-vault.md, docs/agent-quickstart.md).
 SKIP_ROOT_PAGES = frozenset({"README"})

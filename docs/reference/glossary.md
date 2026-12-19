@@ -13,11 +13,10 @@ has a profile note and, usually, a linked run-registry workspace.
 `--project <id>` selects one. See **Research folder (`vault`)** below.
 
 **Research folder (`vault`)**
-: An ordinary local folder holding plain Markdown files and figures — editable
-  in any text or Markdown editor. Obsidian is strictly optional; no
-  `.obsidian/` directory is needed. The historical CLI/config term `vault`
+: An ordinary local folder holding plain Markdown files and figures, editable in
+  any text or Markdown editor. The historical CLI/config term `vault`
   (`--vault-root`, `--layout vault`, `vaultRoot`) refers to this plain local
-  Markdown root, which *can optionally* be an Obsidian vault.
+  Markdown root; see {doc}`/start/faq` for the folder and Obsidian details.
 
 **Workspace**
 : A run-registry store: one `expnote.sqlite`, one `events.jsonl`, one
@@ -28,6 +27,13 @@ has a profile note and, usually, a linked run-registry workspace.
 **Collection**
 : A named group of topics in the run registry. It is the first level of
   organisation, and topics belong to a collection. `expnote collection`.
+
+**Topic**
+: Two different things share this name. A **Runs topic** groups runs inside one
+  Run Registry collection ({doc}`../concepts/run-registry`). A **Methodology
+  topic** (discussion topic) is a dated `YYYYMMDD_<slug>` container for rounds,
+  documents and annotations inside a research project
+  ({doc}`../concepts/documents-and-rounds`). They never share IDs or tables.
 
 **Run template**
 : A JSON file that tells the Run Registry which typed fields, sections, list
@@ -41,13 +47,13 @@ has a profile note and, usually, a linked run-registry workspace.
 **`vault` layout**
 : The default project placement in which authored research-loop notes
   (`PLAN`, `exec`, `EV`, `RES`) live under the project folder inside the
-  research folder. It does not require Obsidian.
+  research folder.
 
 **`split` layout**
 : The project placement in which drafts live in a shared folder while
   `expnote` publishes reviewed copies into the project folder; heavy evidence
   and results may also live in that external material directory, as the
-  per-kind placement flags decide. It does not require Obsidian.
+  per-kind placement flags decide.
 
 **Discussions root**
 : The directory holding a project's discussion topic folders. By default
@@ -109,12 +115,13 @@ ids on an adopted project.
   agent default and can be reopened.
 
 **Execution Decision (`<PROJ>-DEC-`)**
-: A decision in the older decision store, using the project's own decision prefix
-  (for example `<PROJ>-DEC-0004`); engineering-scope decisions use `ED-`. These are
-  the *how to run it* decisions, not the methodology point. The two are different
-  records in different stores: a `DSN-` is a methodology Decision, a
-  `<PROJ>-DEC-` is an execution decision. After adoption, a `DQ-…` id is an
-  archived Decision and a `DSN-` id is the live one.
+: A plan-loop decision in `decisions.sqlite` (the decision log that authorizes
+  plan steps), using the project's own decision prefix (for example
+  `<PROJ>-DEC-0004`); engineering-scope decisions use `ED-`. These are the *how
+  to run it* decisions, not the methodology point. The two are different
+  records in different stores: a `DSN-` is a Methodology Decision in
+  `annotations.sqlite`, a `<PROJ>-DEC-` is a plan-loop Execution Decision. After
+  adoption, a `DQ-…` id is an archived Decision and a `DSN-` id is the live one.
 
 **Ruling (`RUL-`)**
 : Project-wide consensus in one of four sets: `subject`, `constraints`,
@@ -140,8 +147,10 @@ ids on an adopted project.
   force; only the user's agreement is.
 
 **Glossary Term (`TERM-`)**
-: A term and its definition, with optional aliases. Proposed by an agent, agreed,
-  reworded or rejected by the user.
+: A Methodology record: a term and its definition, with optional aliases
+  (project- or topic-scoped). Proposed by an agent, agreed, reworded or
+  rejected by the user with `methodology glossary list|agree|retire`. It is not
+  this documentation glossary; see {doc}`../concepts/glossary-terms`.
 
 **Source reference**
 : A read-only pointer a Finding, Decision, Question or Risk cites. The kinds are
@@ -166,13 +175,31 @@ ids on an adopted project.
   SQLite; publishing creates no Markdown document file on disk, and only an
   explicit `doc export` writes a readable file out.
 
+**Round**
+: A numbered discussion packet (`<topic>#<n>`) inside a Methodology topic,
+  grouping the documents, annotations and batches between two user
+  checkpoints. Open or close it with `expnote methodology round open|close`; it
+  is not a Question (`QST-`). See {doc}`../concepts/documents-and-rounds`.
+
+**Blueprint**
+: The whole method of a research project as ordered steps over phases and
+  parts. Approved versions are immutable; an edit creates a proposal that only
+  the user approves. Step states are computed from linked Rulings, Decisions,
+  Questions and Risks, never stored. `expnote methodology blueprint`; see
+  {doc}`../concepts/blueprint`.
+
+**Analysis**
+: Three distinct things: (1) the per-run `Analysis` field on a Run Registry
+  row; (2) a Run Registry **analysis document** (a collection-level write-up
+  with charts); (3) a research summary **Analysis** overview document in the
+  Research SOP, written across Results. See
+  {doc}`../concepts/evidence-result-analysis`.
+
 **Publish**
 : `methodology doc new` / `doc publish` / `publish` stores the document body in
   `annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
-  disk. The SQLite store, the audit log `events.jsonl`, and derived
-  metadata/export backups such as `ops/annotations.jsonl` update normally;
-  readable Markdown files are written only when you explicitly run
-  `doc export`, `methodology export`, or user-only `promote`.
+  disk; see {doc}`/start/faq` for the derived backups and the explicit export
+  commands.
 
 **Annotation (`ANN-`)**
 : A comment on one document version, written by the user or the agent, with a

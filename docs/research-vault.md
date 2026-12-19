@@ -5,10 +5,9 @@
 This page keeps its historical `research-vault` name (and URL) for backwards
 compatibility. Here, `vault` means a plain local Markdown research folder: an
 ordinary folder of Markdown files and figures, editable in any text or
-Markdown editor. Obsidian is strictly optional — expnote works with zero
-Obsidian app and zero `.obsidian/` directory — and the historical CLI/config
-term `vault` (`--vault-root`, `--layout vault`) refers to that plain local
-Markdown root, which *can optionally* be an Obsidian vault.
+Markdown editor, and the historical CLI/config term `vault` (`--vault-root`,
+`--layout vault`) refers to that plain local Markdown root. See
+{doc}`/start/faq` for the folder, Obsidian and importer details.
 
 This page used to be the long research-vault guide. The material now lives in
 shorter pages, each with one job; this page stays so an older link
@@ -47,14 +46,9 @@ links, working agreements and glossary terms are rows in SQLite with typed ids
 `methodology map`; never by grepping files.
 
 **Documents are not files.** A document's text, and every version of it,
-lives in the store. Publishing (`methodology doc new` / `doc publish` /
-`publish`) stores the body in `annotations.sqlite` (`doc_texts`) and creates
-no Markdown document file on disk (the SQLite store, audit log `events.jsonl`,
-and derived backups such as `ops/annotations.jsonl` update normally); readable
-files are written only by explicit `doc export`, `methodology export`, or
-user-only `promote`. A file changed on disk does not become a version or a
-feedback item. See
-{doc}`Documents and rounds <concepts/documents-and-rounds>`.
+lives in the store; publishing creates no Markdown file on disk, and readable
+files appear only on explicit export or user-only promote ({doc}`/start/faq`).
+See {doc}`Documents and rounds <concepts/documents-and-rounds>`.
 
 **`expnote methodology` is the command group.** `expnote discuss` is the same
 app registered under the old name, so every old command line still parses. The
@@ -86,9 +80,9 @@ home, not in the research folder. Cite a run by id in an evidence note and open 
 Web UI. See {doc}`Storage layout <reference/storage-layout>`.
 
 **Where do decisions live?** Methodology Decisions (`DSN-`) are in the project's
-methodology store. Execution decisions (`<PROJ>-DEC-`) are in the older decision
-store, next to it, and are read for the plan exemption set. Neither is a note you
-edit.
+methodology store. Execution decisions (`<PROJ>-DEC-`) are in the plan-loop
+decision log (`decisions.sqlite`), next to it, and are read for the plan
+exemption set. Neither is a note you edit.
 
 **Which backup should I take?** The export bundle (`methodology export`,
 restored by `methodology restore-export`) is complete. The JSONL backup

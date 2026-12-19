@@ -1,127 +1,113 @@
 (zh-mental-model)=
 
-# 心智模型
+# 总览：两大功能
 
-expnote 是三个存储，加同一套命令行上的两个界面。一旦你知道某个事实属于哪个
-存储，“这个该在哪里改”就自然有答案了。
+expnote 干两件事，而且你可以只用其中一件，不用另一件：
 
-## 三个存储
+1. **实验与训练日志（Run 登记库）** —— 一份可查询的 SQLite 记录，记下你跑了什么、
+   得分如何、怎么对比。
+2. **科研 SOP（方法论）** —— 一项研究的方法如何演进的完整痕迹：方法论 →
+   Plan → Runs → Evidence/Result → Analysis → 回到方法论。
 
-| 存储 | 存什么 | 在哪里 | 用什么操作 |
-| --- | --- | --- | --- |
-| **run 登记库** | topic、run、artifact、relation、分析文档、benchmark 矩阵、合集 | 工作区里的 `expnote.sqlite`（`~/.local/share/expnote/workspaces/<name>/`） | `expnote run`、`expnote doc`、`expnote benchmark`、`expnote web` |
-| **本地 Markdown 研究文件夹（`vault`）** | 手写的 Markdown：profile、计划、执行计划、证据页、结论、偏差 | 你选定的普通本地文件夹（一个普通的 `.md` 文件夹；Obsidian 可选，不需要 `.obsidian/`） | `expnote plan`、`expnote exec`、`expnote ev`、`expnote res`、`expnote check` |
-| **方法记录库** | Ruling、Decision、Question、Finding、Risk、协作约定、术语、来源引用、链接、文档、批注批次、轮次 | expnote 数据目录下按项目分放的 `annotations.sqlite`（外加 `decisions.sqlite`） | `expnote methodology`、`/research/` 里的方法记录页 |
+## 功能一：实验与训练日志
 
-两个存储旁边还有审计日志 `events.jsonl`：只追加，用来读，不用来改。
+当你想记住一次实验或训练 run 时就用它：它的目的、和什么对比、头条结果、笔记
+以及带类型的 metadata。把 run 归进合集里的一个 topic，写跨 run 的**分析文档**，
+其图表由 CSV 或 NPZ 数据支撑；再在任务 × 算法的 **benchmark 矩阵**里比较各组，
+空格就表示“还没跑”。
 
-run 登记库和方法记录库是 SQLite 数据库，里面的记录以 SQLite 为准。研究文件夹不一样：
-你写的笔记以那些 Markdown 文件为准，工具只读它们，并且只写它自己负责的部分。
-方法记录库里的文档正文**不是**文件——文档到底存在哪里、什么时候才会出现文件，见
-{doc}`../concepts/documents-and-rounds`。
+它完全可以单独使用：`expnote init --workspace my-runs`、`run`、`benchmark`、
+`doc` 以及 `/` 上的 Web UI，都不需要科研项目、方法记录库或 vault。很多项目就
+停在这里。
 
-## 登记库可以完全独立使用
+细节见：{doc}`../runs/index`（功能入口）、{doc}`../concepts/run-registry`（对象
+关系与字段）、{doc}`../tutorials/experiments`（动手示例）。
 
-run 登记库不需要其它任何东西。不用 vault、不用科研项目、不用方法记录库、不用
-Obsidian：
+## 功能二：科研 SOP
 
-```bash
-expnote init --workspace my-runs
-expnote collection add --workspace my-runs --collection-id main --title "Main"
-expnote topic add "Batch warmup" --workspace my-runs --collection-id main
-expnote run add --workspace my-runs --collection-id main --topic "Batch warmup" \
-  --run-id run00001 --purpose "Baseline batch size" --status running
-expnote web --workspace my-runs
+当一项研究需要的不只是一份日志——需要被记住的方法、待决事项、批准，以及能追溯到
+预先注册的计划的证据——就用它。科研项目保存整份方法的 **Blueprint**；讨论 topic
+与轮次把问题变成 Decision 和 Ruling；**Plan** 在动手前先说明它检验什么，执行步骤
+先冻结再绑定 run，接着是打上标签的 **Evidence** 和经确认的 **Result**，然后是
+Finding 和可选的汇总 **Analysis**，它们回流进方法论，开启下一轮。项目可以使用
+自己的本地 Markdown 文件夹，也可以是独立模式（`layout: managed`，文档存在 SQLite
+里）；两种都不需要 vault。
+
+它住在 `/research/` 上的 Research Web UI 和 `expnote methodology` 命令组里。
+
+细节见：{doc}`../sop/index`（功能入口）、{doc}`../concepts/research-loop`（七步
+闭环）、{doc}`../tutorials/research`（读一个走完的轮次）。
+
+## 两者如何衔接
+
+```text
+科研 SOP（科研项目）                            Run 登记库（run 工作区）
+──────────────────────────                     ──────────────────────────
+Blueprint → 讨论 topic → 轮次                   collection → topic → run
+        ↓                                                 ▲
+      Plan（预注册，说明它检验什么）                        │
+        ↓                                                 │
+   EXEC 阶段 ── expnote exec advance EXEC --to running --run RUN_ID
+        ↓
+   Evidence ── 只引用绑定到该 EXEC 的 run ──────────► Result → Finding
+        ↓
+   可选的汇总 Analysis ──► 回到方法论（下一轮、Blueprint）
 ```
 
-这就是完整的“装好就能用”的闭环：run、topic、benchmark 矩阵，以及一个读
-`expnote.sqlite` 的 Web UI。很多项目就停在这里，这是一种受支持的用法，而不是
-被砍掉功能的版本。
-
-以后再加科研项目也不会搬动任何登记库数据：项目通过名字关联工作区
-（`expnote project init --workspace my-runs`），run 记录留在原处。
-
-## Obsidian 是可选的
-
-研究文件夹（`vault`）就是一个普通本地 Markdown 文件夹。expnote 读它们的 front matter，按项目的
-profile 笔记检查结构，并建立索引。它不需要 Obsidian、不需要插件、也不需要某个
-特定应用：
-
-- 任何编辑器都行。一个普通的 `.md` 文件夹就行。
-- 不需要 `.obsidian/` 目录：`project init` 接受任何普通本地目录，加不加
-  `--vault-root` 都可以。
-- expnote 从不修改 `.obsidian/` 及其设置，除了项目 profile 之外也不要求特定的目录
-  结构。它只会在可选的 vault 发现（`project init`）时检查 `.obsidian/` 是否存在，
-  以确定 vault 根目录；旧版迁移备份会包含 `.obsidian/` 的只读副本。
-
-expnote 没有通用的外部渠道导入器。你可以在 Web UI 里原生审阅，或者直接在终端里
-把反馈或决定告诉 agent，由 agent 用支持该动作的命令通过 `--quote` / `--choice`
-把你的原话逐字记录下来；`methodology doc import-comments` 只从一份 Markdown 副本
-中导入明确的 `by user:` 片段。方法记录讨论和文档直接存在 SQLite
-（`annotations.sqlite`）里，而手写的科研循环笔记（`PLAN-*`、`exec--*`、`EV--*`、
-`RES--*`）以普通 Markdown 文件保存在本地项目目录，expnote 按路径读取和索引——
-对选择使用 Obsidian 或 Obsidian MCP 的用户同样方便，也没有脆弱的双向同步：每项
-事实的唯一来源要么是它的 SQLite 记录，要么是它的 Markdown 文件，二者只居其一。
-
-喜欢 Obsidian 的记笔记体验（双链、关系图、移动端随手记）就用它。expnote 的
-保证不依赖它。
-
-## 两种 Decision，以及为什么两种都要有
-
-这是最容易混淆的地方，内置示例正好把两者都摆出来了：
-
-| | 方法 Decision（`DSN-`） | 计划执行 Decision（`<PROJECT>-DEC-`） |
-| --- | --- | --- |
-| 回答什么 | *方法本身是什么*：用哪种更新规则、哪个指标、哪个基线 | *这一步能不能执行*：批准计划、冻结规则、给计划结题 |
-| 存在哪里 | 方法记录库（SQLite） | 决策库（`decisions.sqlite`），并在研究文件夹中带一份派生的 `ops/decisions.jsonl` 备份；前缀来自项目 profile |
-| 示例里是 | `DSN-0001`“第一次对照检验哪种更新规则？”（选了 `clip`，现在在 review） | `PPO-DEC-0001` 批准 `PLAN-001`，`PPO-DEC-0002` 冻结 `S1` 的规则，`PPO-DEC-0003` 给它结题，`PPO-DEC-0004` 提出下一组实验 |
-| 怎么关联到计划 | `methodology plan link PLAN-001 --tests DSN-0001` | 计划自己的 front matter：`approved_decision: PPO-DEC-0001` |
-| 怎么读 | `expnote methodology decisions`、方法记录页 | `expnote decision list --project <project>` |
-| 谁定 | 用户，用他自己的话 | 用户，作为这一步的授权记录 |
-
-一句话版本：`DSN-` 记录你决定了方法是什么，好让后来的 Finding 能支持或反驳它；
-`<PROJECT>-DEC-` 记录某一步执行被授权，好让计划的历史能说明是谁允许这次运行的。
-一份计划通常两者都有：`PLAN-001` 检验 `DSN-0001`，由 `PPO-DEC-0001` 批准。
+Run 登记库单独运转，永远不需要科研项目。科研项目可以按名字关联一个或多个 run
+工作区，连接是显式的：执行步骤用 `expnote exec advance EXEC --to running --run
+RUN_ID` 绑定已存在的登记库 run。Evidence 只能引用绑定到该执行步骤的 run；SOP
+从不创建、启动或修改 run。
 
 ## 谁做什么
 
-expnote 是为“一个人和一个 agent 一起干活”设计的，而且这个分工是被强制执行的，
-不是靠约定。
+expnote 为“一个人和一个 agent 一起干活”而设计，而且这个分工是被强制执行的：
 
-**Agent** 读状态（`methodology inbox`、`expnote next`），记录发现
-（`finding add`），提出建议（`ruling propose`、`agreement propose`、术语、
-`risk add`、`question new`），起草文档和交付物，并把计划链接到它检验的东西上。
+| 谁 | 做什么 |
+| --- | --- |
+| **用户（你）** | 拍板那些带有你判断的动作：回答 Decision、批准或驳回 Ruling 文本或 Blueprint 修订、同意或废止术语与协作约定、放弃 Question、给 Evidence 打标签、审阅/确认 Result、结束轮次或计划，以及把一轮提升进研究文件夹。 |
+| **Agent** | 读状态（`methodology inbox`、`expnote next`）、记录发现、起草文档、计划、证据和结果、提议 Ruling/术语/风险/问题，并把计划链接到它检验的东西上。 |
 
-**用户** 拍板：回答 Decision、批准或驳回 Ruling 的确切文本、同意或废止协作约定
-与术语、放弃 Question、结束一轮、批准并给计划结题、切换到新模型、把一轮提升进
-研究文件夹、选择一批批注该怎么处理。
+Agent 在每次写入时署上自己的名字（`--agent <model>`）。用户动作原样带上你自己的
+话（方法论动作带 `--quote` 或 `--choice`；工作流动作如 `decision set`、`res
+review` 和 `plan close` 带 `--authorization`；或者在 Web UI 上点一下）。没有这些
+话，命令会被拒绝，报 `USER_WORDS_REQUIRED`（退出码 7）。写入默认只预演，需要
+`--apply` 才生效。完整协议见 {doc}`../concepts/authorship`。
 
-机制是署名：
+## 两个 Web 应用，一个服务器
 
-- agent 的动作要署名：`--agent <model>`，或者 `EXPNOTE_ACTOR=agent:<model>`。
-  `user`、`web`、`system` 是保留名，冒用会被当作用法错误
-  （`USAGE_BAD_ACTOR`）。
-- 用户的动作要带上用户的原话，形式只能是 `--quote`、`--choice`、
-  `--choice-file` 之一。没有就拒绝（`USER_WORDS_REQUIRED`，退出码 7），而不是
-  替你猜。
-- 动作一旦写入就生效。没有“稍后再确认”的队列要同步。
+`expnote web` 在 `127.0.0.1` 上同时提供两个应用：
 
-完整的协议，包括 Web UI 上点一下到底记录了什么，见 {doc}`../concepts/authorship`。
+| 路径 | 提供什么 |
+| --- | --- |
+| `/` | **Run 登记库** —— run、带图表的分析文档和 benchmark 矩阵。 |
+| `/research/` | **科研 SOP** —— 项目、总览、方法论、Blueprint、讨论 topic、文档与批注、计划、证据与结果。 |
 
-## 两个视图
+两者都是同一批本地存储之上的视图：页面上展示的，命令都能打印；命令写入的，下次
+打开页面就能看到。
 
-同一个服务在两个路径上应答：
+## 事实住在哪里
 
-- `/` —— run 登记库：run、benchmark、分析文档。
-- `/research/` —— 科研项目：计划、证据、结论，以及带有待办队列的方法记录页。
+Run 登记库、方法记录和决策库都是 SQLite 数据库。手写的科研循环文档（`PLAN`、
+`exec`、`EV`、`RES`、Analysis）要么作为 Markdown 文件保存在项目的本地研究文件夹
+里（`vault` 或 `split` 布局），要么在独立的 `managed` 项目里作为行存在
+`annotations.sqlite` 中，路径显示为 `@docs/DOC-000N.md`。
 
-两者都是存储之上的视图。页面上看到的，命令都能打出来；命令写进去的，下次打开
-页面就能看到。如果页面写入超时或被拒绝，刷新一下：页面会明确告诉你，它无法确定
-这次操作是否已经记录。
+内置示例项目 `ppo` 是独立的（`layout: managed`、`carrier: sqlite`）：它的状态在
+`$EXPNOTE_DATA_HOME/expnote/research/projects/ppo`（`profile.md`、
+`images/trpo-vs-ppo.svg`、`evidence/curve.json`、`ops/` 备份以及 SQLite 库），
+它的工作区是 `$EXPNOTE_DATA_HOME/expnote/workspaces/ppo-runs`，示例根目录
+`$EXPNOTE_DATA_HOME/expnote/demos/trpo-to-ppo` 放着标记和 methodology bundle。
+不涉及 vault 文件夹。
+
+vault 项目的研究文件夹就是一个普通的本地 Markdown 文件夹——Obsidian 可选；
+关于 Obsidian、普通文件夹与导入器的完整回答见 {doc}`faq`。哪个库存哪个事实、
+两套 id 空间以及磁盘布局，见 {doc}`../concepts/records-and-stores`。
 
 ## 接下来
 
-- {doc}`../concepts/records-and-stores` —— 同样三个存储，但讲的是设计取舍，以及
-  什么该放进哪一个。
-- {doc}`../concepts/authorship` —— 人机协议的细节。
-- {doc}`../concepts/research-loop` —— 计划、执行、证据、结论之间怎么连。
+- {doc}`quickstart` —— 十分钟，用内置示例走一遍。
+- {doc}`../runs/index` —— 从实验与训练日志开始。
+- {doc}`../sop/index` —— 从科研 SOP 开始。
+- {doc}`../reference/glossary` —— 简短定义，包括两种 topic 和三种叫做 Analysis
+  的东西。

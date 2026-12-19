@@ -1,230 +1,271 @@
 (en-tutorial-agent-round)=
 
-# One Human–Agent round
+# One Human-Agent round
 
-This tutorial is one complete collaboration turn at expnote's methodology
-workbench, from "your turn" to "your turn". It is written for the agent, and for
-the researcher who wants to know exactly what the agent does with a click.
+This tutorial follows one real collaboration turn in the built-in sample. The
+sample has no invented batch or record; `BAT-0002` and `DOC-0010` are the live
+counters a fresh demo gives after you publish the browser annotation and
+create the report.
 
-**Audience:** agents that run methodology turns; researchers who work with them.
+**Audience:** an agent working with the researcher who owns the project.
 **Time:** 10–15 minutes.
 
-The rule that shapes everything: **a turn ends on the page.** The user reads the
-Web UI, not a terminal transcript. So every turn publishes its documents, records
-what it found in a brief, and checks that the page is current before handing
-back.
-
-The setting is the sample's second topic, *Epsilon or KL-penalty*: one open round,
-`DOC-0003` (the literature notes), `DSN-0002` (*which arm does the next
-comparison run?*), and `RUL-0003` waiting for the user's approval. Start it once:
+Use one temporary home and keep it through the turn:
 
 ```console
+$ T=$(mktemp -d)
+$ export EXPNOTE_DATA_HOME=$T/data EXPNOTE_CONFIG_HOME=$T/config
 $ expnote demo init
-sample ready: <data home>/expnote/demos/trpo-to-ppo
+sample ready: …/expnote/demos/trpo-to-ppo
 project: ppo  workspace: ppo-runs
 next: expnote check --project ppo ; expnote web --demo
+$ expnote web --demo
+expnote demo: …/expnote/demos/trpo-to-ppo
+expnote web: http://localhost:8765
 ```
 
-## Step 1 — Read the inbox
+The second Methodology topic is
+`20260119_clip-vs-kl`, "Epsilon or KL-penalty". It has an open round and
+`DOC-0003`, "TRPO and PPO-clip: literature notes".
 
-`inbox` is read-only and tells you what waits at the start of the turn: open batch
-instructions, `uninstructed` batches, the user's words recorded since `--since`,
-and the records under review.
+**Open:** `#/p/ppo/methodology/topic/20260119_clip-vs-kl`
 
-```bash
-expnote methodology inbox --project ppo --since 4 --json
+## 1. You annotate in the Web UI
+
+The second topic's document has no published batch in a fresh demo. This is
+the one step that does not have a discussion-document CLI path: the CLI has no
+`doc annotate` command for a stored discussion document. The available
+`methodology doc annotate` command publishes an annotation on an Overview
+document's current body (publish-on-save, no draft, no batch), not on
+`DOC-0003`.
+
+**You act in the Web UI:**
+
+1. Open `#/p/ppo/methodology/doc/DOC-0003?v=1`.
+2. Select text in the "PPO-clip" section.
+3. Add an annotation that asks to compare eps3 and klpen on mean return and
+   mean KL. Keep the category **Read** and set the annotation intent to
+   **Research**.
+4. Open the publish dialog and choose the **research** instruction.
+
+Publishing the batch creates the next batch ID. Because `BAT-0001` already
+exists in the first topic, a fresh demo's next batch is `BAT-0002`, and the
+first annotation's address is `DOC-0003/ANN-1` (document-scoped; it can differ
+if you add more than one item). The publish also records a user word, so the
+inbox cursor moves from `6` to `7`.
+
+The publish action is a user action. Do not create or infer the batch from a
+terminal command.
+
+## 2. The agent reads the inbox
+
+```console
+$ expnote methodology inbox --project ppo --since 0 --json
+{"command": "methodology inbox", "ok": true, "data": {"cursor": 7, "batches": [{"batch": "BAT-0002", "doc": "DOC-0003", "topic": "20260119_clip-vs-kl", "request": {"rewrite": false, "research": true, "note": "", "perItem": true}, "annotations": [{"addr": "DOC-0003/ANN-1", "intent": "research", "quote": "PPO-clip", "body": "Compare eps3 and klpen on mean return and mean KL in the next report.", "status": "open", …}], "progress": {"awaitingAgent": 1, "delivered": 0, "pendingUserConfirmation": 0, "total": 1, "userResolved": 0}, …}], "answers": […], "review": [{"id": "DSN-0001", "kind": "decision", "mark": 1, …}], …}, …}
 ```
 
-On the sample this returns one answer and one review item, with `cursor` `5`:
+Fresh demo output is longer: this shortened JSON keeps the fields that govern
+the turn. The batch address and all fields in the real result take precedence
+if the browser page has changed since initialization.
 
-| Field | What it holds |
-|---|---|
-| `answers` | the user's acts after the cursor, each with its `quote` or `choice`, `wordsId`, and the `acts` it settled |
-| `batches` | published batches whose instruction is open, with their annotations and the option the user chose |
-| `uninstructed` | batches published without an instruction; ask the user, then record it |
-| `review` | records marked for review, for example `DSN-0001` pushed back by the confirmed `RES-PLAN-001` |
-| `cursor` | the highest `wordsId` delivered; pass it as `--since` next turn |
+Use `--since 7` on later turns to read only words added after the current
+cursor.
 
-An `uninstructed` batch is not an instruction. Ask the user which option they
-meant, then record their answer with `methodology batch instruct BAT-…
---action rewrite|research|free|record-only` and their own words in `--quote` or
-`--choice`. Never pick the option yourself.
+## 3. The agent prepares the work
 
-## Step 2 — Deliver what the batch asked for
+For a research instruction, write a report and deliver it with `--for-batch`.
+The report content can stay in the temporary home:
 
-```{note}
-The sample has no open batch yet, so this step continues the story: it assumes
-you annotated `DOC-0003` and published that batch with the *research* option, and
-that your project assigned the batch `BAT-0002` and the new document `DOC-0004`.
-```
-
-`methodology batch-actions list` shows the dialog's options. A `research`
-instruction ("write the next document") is delivered with `doc new --for-batch`; a
-`rewrite` instruction with `doc publish --for-batch` on the batch's own document.
-
-Write the text to a scratch file first. The store keeps the text; no file appears
-in the topic folder until someone runs `doc export`. Every document starts with an
-author block:
-
-```bash
-cat > /tmp/epsilon-sketch.md <<'NOTE'
-# Epsilon sweep: plan sketch
+```console
+$ cat >$T/epsilon-notes.md <<'NOTE'
+# Epsilon versus KL-penalty
 
 > - Model: example-agent
 > - Dispatcher: main
-> - Date: 2026-12-10
+> - Date: 2026-12-19
 > - Status: draft
 
-## 1 Question
+## 1 Comparison
 
-Does one clip range hold the trust-region target across both seeds?
+Compare eps3 and klpen on mean return and mean KL.
 NOTE
-
-expnote methodology doc new --from /tmp/epsilon-sketch.md --kind report \
-  --slug epsilon-sketch --title "Epsilon sweep: plan sketch" \
-  --for-batch BAT-0002 --agent example-agent --apply
 ```
 
-The command assigns the next number and path itself (`DOC-0004`,
-`reports/02_epsilon-sketch.md` in this topic) and infers the topic because exactly
-one topic has an open round. Do not name a path or a number: a document is a
-stored text with a version history, not a file you place.
+On a fresh demo, the next Methodology document counter is `DOC-0010`.
+Dry-run this real command shape before writing:
 
-## Step 3 — Write the turn's `respond` file
+```console
+$ expnote methodology doc new --from $T/epsilon-notes.md \
+    --topic 20260119_clip-vs-kl --kind report \
+    --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
+    --for-batch BAT-0002 \
+    --outcome DOC-0003/ANN-1=researched \
+    --agent agent:example-agent --project ppo --json
+{"command": "methodology doc new", "ok": true, "data": {"applied": false, "document": {"doc_id": "DOC-0010", "current_version_seq": 1, "title": "Epsilon versus KL-penalty", …}, "delivered": {"batch": {"batchId": "BAT-0002", "state": "delivered"}, "outcomes": [{"kind": "researched", "target": {"docId": "DOC-0010", "versionSeq": 1}}], "pendingUserConfirmation": ["ANN-0005"], …}, …}, …}
+```
 
-One YAML file carries the whole turn: the user's acts you transcribe, your new
-records, the links between them, the deliveries, and the brief. In this turn you
-answered `DSN-0002` in the terminal, so the file records the answer under
-`answers`; the document was published for the batch, so `deliver` names it.
-Nothing is written unless the whole file validates.
+The real counter should be read from the `document.doc_id` result, not from
+the example. The new document is the outcome target automatically;
+`--outcome` names the annotation and the outcome kind, not the target
+document. Apply only after the batch and outcome target are present:
+
+```console
+$ expnote methodology doc new --from $T/epsilon-notes.md \
+    --topic 20260119_clip-vs-kl --kind report \
+    --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
+    --for-batch BAT-0002 \
+    --outcome DOC-0003/ANN-1=researched \
+    --agent agent:example-agent --project ppo --apply --json
+{"command": "methodology doc new", "ok": true, "data": {"applied": true, "document": {"doc_id": "DOC-0010", "current_version_seq": 1, …}, "delivered": {"batch": {"batchId": "BAT-0002", "state": "delivered"}, "outcomes": [{"kind": "researched", "target": {"docId": "DOC-0010", "versionSeq": 1}}], "pendingUserConfirmation": ["ANN-0005"], …}, …}, …}
+```
+
+## 4. Reply and record the outcome
+
+Reply to the exact annotation address from `inbox`, with the delivered
+document as evidence:
+
+```console
+$ cat >$T/reply.md <<'NOTE'
+The literature comparison now identifies eps3 and klpen as two variants to test.
+NOTE
+$ expnote methodology reply DOC-0003/ANN-1 \
+    --body-file $T/reply.md \
+    --outcome researched --outcome-doc DOC-0010 --outcome-version 1 \
+    --agent agent:example-agent --project ppo --apply --json
+{"command": "methodology reply", "ok": true, "data": {"applied": true, "outcome": {"kind": "researched", "target": {"docId": "DOC-0010", "versionSeq": 1}, …}, "pendingUserConfirmation": true, …}, …}
+```
+
+The `doc new --for-batch` call already recorded the `researched` outcome and
+moved the workflow-v2 annotation to `answered`; the reply adds the written
+answer to the thread and records its own outcome. Do not pass
+`--status answered` here: the item is already `answered`, and a second status
+change is refused. The fulfilling outcome does not settle the item as the
+user's resolution; it stays pending confirmation.
+
+## 5. Write the `respond` YAML
+
+The turn can add a brief and point delivery at the document already published:
 
 ```yaml
-cursor: 5
-answers:
-  - decision: DSN-0002
-    option: eps3
-    quote: "Run the epsilon sweep next; three ranges is enough."
-records:
-  - question:
-      text: "Does one clip range hold the trust-region target across both seeds?"
-      raised_in: DOC-0003
-  - risk:
-      statement: "Three clip ranges may all cross the trust-region target on the second seed."
-      fallback: "Fall back to the KL-penalty variant."
-      depends_on: DSN-0002
-links:
-  - [QST-0003, depends-on, DSN-0002]
-deliver:
-  - batch: BAT-0002
-    doc: DOC-0004
-    note: "Epsilon sweep plan sketch, written from the literature notes."
+cursor: 7
 brief:
   model: example-agent
   body: |
-    The literature notes are in and the arm question is answered: the sweep runs
-    next. The sketch raises the seed question and the fallback risk. Next: link
-    PLAN-002 to DSN-0002 with a prediction, then run the two arms.
+    DOC-0003 distinguishes eps3 and klpen. The delivered report sets them up
+    as the next comparison without choosing one for the user.
 ```
 
-What each key is for:
-
-| Key | Content |
-|---|---|
-| `answers` | the user's acts with `quote` or `choice`, verbatim. An act the user did on the page arrives through `inbox`; do not record it again here |
-| `records` | your records, one kind per item: `question`, `risk`, `finding`, `ruling`, `decision`, `source`, `no_consequence`, `flag`, `default`. A record may carry `key:`, and later items name it `@key` |
-| `links` | `[SRC, REL, DST]` between records, using the relations the store allows (`supports`, `contradicts`, `tests`, `produced`, `supersedes`, `depends-on`, `raised-in`) |
-| `deliver` | `{batch, doc, note}` for a published document, or `{batch, records, note}` for records that answer a `free` instruction |
-| `brief` | what you found this turn, at most 2000 characters; the page shows it first |
-
-The user's words are the one thing you never invent. A `quote` is the sentence
-they typed, byte for byte, in their language: not completed, not translated, not
-tidied into an option label. If you cannot quote them, the act waits.
-
-## Step 4 — Dry run, then apply
-
-Every write previews by default. Exit status `4` means "valid, nothing written
-yet":
+Dry-run the file first:
 
 ```console
-$ expnote methodology respond /tmp/turn.yaml --project ppo --agent example-agent
-{
-  "dryRun": true,
-  ...
-  "written": { "answers": [{"outcome": "decided", ...}], "records": [...], "links": [...] }
-}
-$ echo $?
-4
+$ expnote methodology respond $T/turn.yaml \
+    --project ppo --topic 20260119_clip-vs-kl \
+    --agent agent:example-agent --json
+{"command": "methodology respond", "ok": true, "data": {"dryRun": true, "topic": "20260119_clip-vs-kl", "round": 1, "written": {"brief": "BR-0002", "replies": [], "rulings": [], "decisions": [], "questions": [], "settled": [], …}, …}, …}
 ```
 
-Read `written`: it names every record the file would create, in order. If a link
-is refused, the error names the pair of kinds the relation does not join, and
-nothing is written. Then apply the same file:
+Real dry-runs exit with status 4 until `--apply`. The real `written` block can
+show no record changes while still creating the brief.
 
-```bash
-expnote methodology respond /tmp/turn.yaml --project ppo --agent example-agent --apply
-```
-
-`--agent` is how the store knows the actor; `user`, `web`, and `system` are
-refused, so a record can never claim to be the user. With `--apply` the answer
-settles at once (there is no later confirmation step), `QST-0003` and `RSK-0002`
-exist, `BAT-0002` is delivered and closed, and the brief becomes the topic's
-latest.
-
-## Step 5 — Check the turn
+Apply the same file:
 
 ```console
-$ expnote methodology turn check --project ppo
-<topic>: the page is up to date
+$ expnote methodology respond $T/turn.yaml \
+    --project ppo --topic 20260119_clip-vs-kl \
+    --agent agent:example-agent --apply --json
+{"command": "methodology respond", "ok": true, "data": {"dryRun": false, "topic": "20260119_clip-vs-kl", "round": 1, "written": {"brief": "BR-0002", "replies": [], "rulings": [], "decisions": [], "questions": [], "settled": [], …}, …}, …}
 ```
 
-`turn check` is read-only and exits `1` with findings. Each finding names the
-repair:
+The whole YAML is validated before anything is written. The actor must be an
+agent model; never use `--agent user`, `--agent web`, or `--agent system`.
 
-- `UNPUBLISHED_DOCUMENTS` — a file in the topic folder looks like a document but
-  is not tracked; publish it or move it out.
-- `ANSWER_NEEDS_FOLLOW_UP` — the user answered a Decision and neither a Ruling
-  came from the answer nor a reply sits under the Decision.
-- `USER_ITEMS_UNREPLIED` — the user's items in the open round still wait for you.
-- `NO_BRIEF_SINCE_USER_ACTIVITY` — the user acted after your last brief.
+The current `respond` schema uses `records`, `links`, `answers`, `deliver`,
+`brief`, `cursor` and `round` only for real records in the inbox or file. Do
+not invent IDs.
 
-Fix what it reports and run it again. A turn is not finished while the check has
-findings.
-
-## Step 6 — Hand back
+## 6. Run the turn check
 
 ```console
+$ expnote methodology turn check --project ppo --json
+{"command": "methodology turn check", "ok": true, "data": {"clean": true, "topic": "20260119_clip-vs-kl", "findings": [], "blueprintWarnings": [{"code": "BLUEPRINT_PROPOSAL_WAITING", "items": [2], "message": "blueprint proposal revision 2 is waiting for the user", …}], …}, …}
+```
+
+A clean check can still report a Blueprint proposal as a waiting user action.
+The finding list is the work left for this turn, not an excuse to act for the
+user.
+
+If `turn check` reports:
+
+- `UNPUBLISHED_DOCUMENTS`, publish or move the file;
+- `ANSWER_NEEDS_FOLLOW_UP`, provide a Ruling or reply under the answer;
+- `USER_ITEMS_UNREPLIED`, answer the user's open items;
+- `NO_BRIEF_SINCE_USER_ACTIVITY`, store a new brief.
+
+## 7. Confirm delivery and hand back
+
+Confirm the delivered item, then read the user's queue:
+
+```console
+$ expnote methodology confirm-delivered DOC-0003/ANN-1 \
+    --agent agent:example-agent --project ppo --json
+{"command": "methodology confirm-delivered", "ok": true, "data": {"applied": false, "confirmedBy": "agent:example-agent", "evidence": [{"kind": "researched", "target": {"docId": "DOC-0010", "versionSeq": 1}, …}], "pendingUserConfirmation": false, "progress": {"agentResolved": 1, "awaitingAgent": 0, "delivered": 1, "pendingUserConfirmation": 0, "total": 1, "userResolved": 0}, "statusBasis": "ANN-0005", "statusBy": "agent", "userResolved": false, …}, …}
+$ expnote methodology confirm-delivered DOC-0003/ANN-1 \
+    --agent agent:example-agent --project ppo --apply --json
+{"command": "methodology confirm-delivered", "ok": true, "data": {"applied": true, "confirmedBy": "agent:example-agent", "evidence": [{"kind": "researched", "target": {"docId": "DOC-0010", "versionSeq": 1}, …}], "pendingUserConfirmation": false, "progress": {"agentResolved": 1, "awaitingAgent": 0, "delivered": 1, "pendingUserConfirmation": 0, "total": 1, "userResolved": 0}, "statusBasis": "ANN-0005", "statusBy": "agent", "userResolved": false, …}, …}
+```
+
+Do not confirm if the batch still has a missing outcome or the item has been
+followed up. `inbox --full` shows the evidence and current status.
+
+```console
+$ expnote methodology inbox --project ppo --since 7 --json
+{"command": "methodology inbox", "ok": true, "data": {"cursor": 7, "batches": [], "followUps": [], "answers": [], "review": [{"id": "DSN-0001", "kind": "decision", "mark": 1, …}], …}, …}
+$ expnote methodology queue --project ppo --json
+{"command": "methodology queue", "ok": true, "data": {"count": 4, "blueprintProposals": 1, "rulingTexts": 1, "openDecisions": 1, "reviewDecisions": 1, "items": [{"queueKind": "blueprint-proposal", "id": "blueprint", "revision": 2, …}, {"queueKind": "ruling-text", "id": "RUL-0003", …}, {"queueKind": "decision-open", "id": "DSN-0002", …}, {"queueKind": "decision-review", "id": "DSN-0001", …}]}, …}
 $ expnote next --project ppo --owner user
-1. [plan-awaiting-approval] draft plan PLAN-002 waits for a decision: PPO-DEC-0004
-2. [decision-proposed] PPO-DEC-0004 is proposed and waits for the user
-3. [discussion-ruling-confirmation] Approve PLAN-001
-...
-waiting on agent: 0 item(s)
+1. [methodology-blueprint-proposal] Add the write-up step and a later longer-runs step, and tighten the update-rule wording
+   $ expnote methodology queue --project ppo --json
+2. [methodology-ruling-text] No new second-order solver
+   $ expnote methodology queue --project ppo --json
+3. [methodology-decision-open] Next arm: eps3 sweep or klpen
+   $ expnote methodology queue --project ppo --json
+4. [methodology-decision-review] Update rule: clip vs trpo
+   $ expnote methodology queue --project ppo --json
+5. [decision-proposed] PPO-DEC-0004 is proposed and waits for the user
+6. [discussion-ruling-confirmation] Approve PLAN-001
+7. [discussion-ruling-confirmation] Confirm the rules summary of PLAN-001 S1
+8. [discussion-ruling-confirmation] Close PLAN-001
+waiting on agent: 2 item(s)
 ```
 
-`next --owner user` lists the user's queue in order, each item naming the record
-that needs them. It reads the plans and the decision log; the methodology records
-are the methodology page's queue instead, so `RUL-0003` and `DSN-0002` wait for the
-user at `#/p/ppo/methodology`, not in this list. Run `expnote next --project ppo`
-without `--owner` to see what still waits on you. The hand-back is done when the
-user's queues and the page agree: documents published, brief stored, decisions
-open, and `turn check` clean.
+The two items waiting on the agent are the sample's open Overview-document
+annotations `DOC-0004/ANN-1` and `DOC-0004/ANN-2`; they are outside this topic
+round. Hand back only when the user's queue and the page agree. The user's next
+acts are to agree or reject `RUL-0003`, answer `DSN-0002`, review `DSN-0001`,
+decide the proposed `PPO-DEC-0004` and confirm the relayed `PPO-DEC-0001` to
+`PPO-DEC-0003`, and act on the Blueprint proposal if they choose. The agent
+never approves those items.
 
 ## What the agent never does
 
-| Never | Why |
-|---|---|
-| Approve a Ruling, answer a Decision, agree a term, or close a round on your own judgement | these are the user's acts; record them only with the user's words |
-| Run `methodology promote --apply` | promoting a round into the vault is the user's act, and only from an interactive terminal or the Web UI |
-| Pick an option for an `uninstructed` batch | ask the user, then `batch instruct` |
-| Edit a tracked document file and expect the store to notice | the store keeps the text; a new version comes from `doc publish DOC --from FILE` |
-| Take "no reply" as consent | silence settles nothing |
+- It does not annotate or publish `DOC-0003` in the CLI; the user does that in
+  the Web UI. `methodology doc annotate` is for Overview documents only.
+- It does not invent `BAT-0002`, `DOC-0010`, Rulings, Decisions or Findings:
+  it consumes published IDs and the live counter.
+- It does not run `expnote methodology promote --round 1 --topic
+  20260119_clip-vs-kl --apply`. Promotion is the user's interactive terminal or
+  Web UI act.
+- It does not perform the user-only acts waiting in the queue:
+  `expnote methodology decision answer DSN-0002`,
+  `expnote methodology glossary agree TERM-…`,
+  `expnote methodology ruling approve RUL-0003`, or
+  `expnote methodology round close`. In the CLI an agent relays the user's
+  words with `--agent <model>` and `--quote`/`--choice`; the user's own route
+  is the Web UI.
 
 ## Where to read more
 
-- {doc}`../guides/discussion-agent-guide` — the complete command reference for this
-  workflow, including batches, rulings, and the export bundle.
-- {doc}`../guides/agent-protocol` — the same rules as an operating protocol.
-- {doc}`../concepts/documents-and-rounds` — documents, versions, batches, and
-  annotations.
-- {doc}`../concepts/methodology-records` — the record kinds and the link rules.
-- {doc}`research` — the same loop from the researcher's side.
+- {doc}`/concepts/documents-and-rounds`
+- {doc}`/concepts/annotations`
+- {doc}`/concepts/methodology-records`
+- {doc}`/guides/discussion-agent-guide`

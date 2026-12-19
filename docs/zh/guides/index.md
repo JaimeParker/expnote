@@ -79,10 +79,6 @@
 :maxdepth: 1
 :hidden:
 
-web-ui-runs
-web-ui-research
-run-templates
-run-templates-extending
 agent-protocol
 backup-and-restore
 upgrade-and-rollback

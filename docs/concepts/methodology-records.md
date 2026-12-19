@@ -13,6 +13,9 @@ project's methodology page.
 
 ## The kinds
 
+The following table separates the core record kinds and shows who may set their
+meaning. RUL and DSN carry the most durable methodology choices.
+
 | Kind | Prefix | What it is | Who may change it |
 | --- | --- | --- | --- |
 | Ruling | {bdg-primary}`RUL-` | a project-wide principle in one of four sets: subject, constraints, main line, evaluation | an agent proposes; only the user's approval puts a text **in force** |
@@ -22,6 +25,13 @@ project's methodology page.
 | Risk | {bdg-warning}`RSK-` | a known risk with its fallback | an agent |
 | Working agreement | {bdg-secondary}`WA-` | how this project works ("run the two-arm comparison before widening") | an agent proposes; the user agrees |
 | Glossary term | {bdg-secondary}`TERM-` | a shared definition | an agent proposes; the user agrees |
+
+These kinds arise at different parts of the loop: QST records come from steps
+1–2, discussion yields RUL and DSN plus TERM and QST updates, Risks and
+Findings are linked to Plans and Results, and the next round reopens, changes
+or supersedes them. The Glossary feature is covered at
+{doc}`/concepts/glossary-terms`; it is separate from the documentation term
+list.
 
 Sources and links are records too, in the sense that they are rows you can cite
 and audit; they are covered below.
@@ -36,8 +46,9 @@ only through the user.
   pending proposal the user can approve or reject.
 - Amending a Ruling creates a new text; retiring one needs a reason. Both are
   agent proposals until the user approves the exact text they were shown —
-  `ruling approve RUL-0003 --text-id …` with a `--choice` that contains the text
-  verbatim, or you get `CHOICE_TEXT_MISMATCH`.
+  `ruling approve RUL-0003 --text-id 3 --agent <model> --quote "…" --apply`
+  (or `--choice` containing the text verbatim), or you get
+  `CHOICE_TEXT_MISMATCH`.
 - There is a soft limit of 15 in force (`METHOD.RULING_SOFT_LIMIT` is a warning,
   not a refusal): a short set of principles stays useful, a long one becomes a
   second rulebook nobody reads.
@@ -46,7 +57,7 @@ only through the user.
 expnote methodology ruling list --project ppo --all
 expnote methodology ruling propose --project ppo --agent analyst-model \
   --set constraints --title "No new second-order solver" \
-  --topic 20260105_trpo-to-ppo --text-file ruling.md --apply
+  --topic 20260119_clip-vs-kl --text-file ruling.md --apply
 ```
 
 ## Decisions
@@ -60,9 +71,12 @@ DSN-0001  Which update rule does the first comparison test?
 ```
 
 - At least two options (`--allow-single` for the rare exception).
-- The user's answer is stored with the words they used: `decision answer DSN-0001
-  --option clip --quote "Use the clipped surrogate…"`. The choice must name an
-  option the dialog showed, or the store refuses (`CHOICE_MISMATCH`).
+- The user's answer is stored with the words they used:
+  `decision answer DSN-0001 --option clip --project ppo --agent <model> --quote
+  "Use the clipped surrogate for the first comparison, with TRPO as the other
+  arm." --apply`. In the Web UI you choose on the page; a CLI relay names the
+  agent and carries your words. The choice must name an option the dialog
+  showed, or the store refuses (`CHOICE_MISMATCH`).
 - An agent may close a *minor* point with `decision default --option … --method-ref
   … --reasons …`. Such Decisions are listed apart, as `agent-default`, and the
   user can reopen any of them.
@@ -76,9 +90,10 @@ DSN-0001  Which update rule does the first comparison test?
 
 **Questions** keep the things nobody has settled yet. They are raised from a
 document, a topic or a Decision (`--raised-in`), answered from a recorded
-Finding (`question answer QST-0001 --answer … --finding FND-0001`), or converted
-into a Decision (`question convert QST-0002 --to DSN-0003`, which supersedes the
-Question).
+Finding (`question answer QST-0001 --answer "…" --finding FND-0001 --project ppo
+--agent <model> --apply`), or converted into a Decision (`question convert
+QST-0002 --to DSN-0003 --project ppo --agent <model> --apply`, which supersedes
+the Question).
 
 **Findings** are what the work produced. Each has a statement, a grade and at
 least one source:
@@ -91,9 +106,10 @@ least one source:
 | `literature` | taken from published work |
 
 A Finding that the work produced but that changes nothing can be marked
-`finding no-consequence --reason "…"` — an explicit statement beats silence. A
-wrong Finding is `finding retract --reason "…"`; it stays readable, and links to
-it are refused afterwards (`FINDING_RETRACTED`).
+`finding no-consequence FND-0002 --reason "…" --project ppo --agent <model> --apply`
+— an explicit statement beats silence. A wrong Finding is `finding retract
+--reason "…"`; it stays readable, and links to it are refused afterwards
+(`FINDING_RETRACTED`).
 
 **Risks** carry a known failure and its fallback, and may hang on Decisions
 (`--depends-on`). When a Risk is `realized`, every Decision it depends on goes

@@ -2,13 +2,13 @@
 
 # 状态机
 
-expnote 里每种记录的状态空间都很小：一条命令把它推到下一个状态，不允许的移动会被
-拒绝。这一页把它们集中起来，这样看到一个 id 和状态，你就知道下一步可能是什么。
+expnote 里每种记录的状态空间都很小：有一条命令把它推到下一个状态，也有对不允许
+转移的拒绝。这一页把它们集中起来，这样你从 id 和状态就能看出下一步可能发生什么。
 
 两条规则处处适用：
 
 - **写入先预演。** 不带 `--apply` 的命令是 dry run，退出码 4。
-- **拒绝就是错误。** 被拒绝的移动什么都不写，并返回退出码 5（冲突或闸门），除非
+- **拒绝就是错误。** 被拒绝的转移什么都不写，并返回退出码 5（冲突或闸门），除非
   下表另有说明。
 
 ## 计划
@@ -26,10 +26,10 @@ expnote 里每种记录的状态空间都很小：一条命令把它推到下一
 
 路上的闸门：
 
-- **审批**需要一条方法链接：`methodology plan link … --tests DSN-…` 或
+- **审批**需要一条方法论链接：`methodology plan link … --tests DSN-…` 或
   `methodology plan request … --quote …`。没有就是 `LOOP.PLAN_UNLINKED`（5）。
   在 v14 迁移时就存在的计划豁免。
-- **`GATE_FAILED`（退出码 1）** 表示这一步还没准备好，输出里会列出缺什么。
+- **`GATE_FAILED`（退出码 1）** 表示这一步还没准备好；输出里会列出缺什么。
 - **`confirmed`** 需要该计划有一份已确认的结论。
 - **结题**在这份计划产出的任何 Finding 还没落实时会被拒绝（`LOOP.NO_FINDING`、
   `LOOP.FINDING_UNRESOLVED`），`--force` 不跳过这个闸门。
@@ -58,8 +58,8 @@ expnote 里每种记录的状态空间都很小：一条命令把它推到下一
 | `labelled` | 用户给图和端点表打过标签 | 终态 |
 | `label-na` | 不适用打标签，并已说明 | 终态 |
 
-打标签的步骤需要用户授权；`ev label show` 会打印标签表和作为 compare-and-swap 基准
-的 sha256。
+打标签的步骤需要用户授权；`ev label show` 会打印标签表和作为 compare-and-swap
+基准的 sha256。
 
 ## 结论
 
@@ -67,19 +67,19 @@ expnote 里每种记录的状态空间都很小：一条命令把它推到下一
 | --- | --- | --- |
 | `draft` | agent 的初稿，还没被读 | `res submit` |
 | `first-read` | 可以给用户看了 | `res review --verdict pass` 或 `--verdict return` |
-| `confirmed` | 用户确认了这份解读 | 终态（计划可以结题） |
+| `confirmed` | 用户确认了这份读解 | 终态（计划可以结题） |
 | `superseded` / `withdrawn` | 被取代或撤回 | 终态 |
 
-`res review` 是用户动作，需要 `--authorization` 带上用户原话（没有就退出码 7）。
-确认时会为计划检验过的方法记录写 review 标记，并把那些 Decision 移到 `review`；
-如果提交之后写标记失败，结论仍是已确认，同时得到 `LOOP.REVIEW_MARK_MISSING`
-（用 `methodology review --sync --apply` 修）。
+`res review` 是用户动作，需要 `--authorization` 带上用户本人的话（没有就退出码
+7）。确认时会为计划检验过的方法记录写 review 标记，并把那些 Decision 移到
+`review`；如果提交之后写标记失败，结论仍是已确认，同时得到
+`LOOP.REVIEW_MARK_MISSING`（用 `methodology review --sync --apply` 修）。
 
-## 方法 Decision
+## 方法论 Decision
 
 | 状态 | 含义 | 由什么推动 |
 | --- | --- | --- |
-| `open` | 等用户决定 | `decision answer`（用户原话），或 `decision default`（agent 按公开方法） |
+| `open` | 等用户决定 | `decision answer`（用户的话），或 `decision default`（agent 按已发布方法） |
 | `decided` | 已选定某个选项 | `decision flag`（用户定的需带 Finding），或计划结论被确认 |
 | `review` | 正在重新审视这个选择 | `decision keep`、`decision change` |
 | `superseded` | 被另一条 Decision 取代 | 终态 |
@@ -87,6 +87,32 @@ expnote 里每种记录的状态空间都很小：一条命令把它推到下一
 
 选了哪个选项是数据而不是状态：`decidedBy` 记录 `user` 还是 `agent-default`，
 所以 agent 决定的点永远看得出来，也永远可以重开。
+
+## 方法论轮次
+
+每个方法论讨论 topic 都有编号的轮次（`<topic>#<n>`），`status` 为 `open` 或
+`closed`；每个 topic 至多有一个打开的轮次。
+
+| 状态 | 含义 | 由什么推动 |
+| --- | --- | --- |
+| `open` | topic 当前的轮次；它的文档、批注和批次都属于它 | `round close <topic> --quote "<用户的话>"`（用户动作） |
+| `closed` | 已结束；文档和批注留在这一轮上，打开的 Decision 会带到下一轮 | 终态；`round open <topic>` 开启 `<topic>#<n+1>` |
+
+## Blueprint 版本与提议
+
+已批准的版本是带顺序编号的不可变快照。同一时刻至多一份提议在等待；一份新提议
+或步骤编辑会把等待中的那份标成 `replaced`，并插入一个新的 `proposed` 版本。
+
+| 状态 | 含义 | 由什么推动 |
+| --- | --- | --- |
+| `proposed` | 等待中的提议 | `blueprint approve --revision N` 或 `blueprint reject --revision N`（用户动作），或被更新的提议取代 |
+| `approved` | 不可变的已批准版本 | 后来的提议基于它；它永远不会被编辑 |
+| `rejected` | 用户驳回了这份提议 | 终态 |
+| `replaced` | 等待期间被更新的提议取代 | 终态 |
+
+步骤状态（`settled`、`settled_unconfirmed`、`only_in_document`、`open`、
+`under_review`、`in_conflict`、`missing`、`postponed`）每次读取时由关联的
+Ruling、Decision、Question 和 Risk 计算，从不存储。
 
 ## Question
 
@@ -133,12 +159,23 @@ expnote 里每种记录的状态空间都很小：一条命令把它推到下一
 
 ## 批注批次
 
-| 状态 | 含义 | 由什么推动 |
+批次是 `review_batches` 里的一行，`status` 为 `draft` 或 `published`；它的指令
+（`batch_instructions`）为 `open` 或 `closed`；每条批注的 `status` 为 `draft`、
+`open`、`needs_research`、`answered`、`settled` 或 `dismissed`。
+
+| 种类/状态 | 含义 | 由什么推动 |
 | --- | --- | --- |
-| 已发布、无指令 | 用户发布了，但没记下指令 | `batch instruct` |
-| 已下令 | 批次带着用户选择的选项 | `batch deliver` |
-| 已交付 | agent 交付了对应类型的记录 | 终态 |
-| 历史批次 | 在对话框出现之前发布的 | 终态，什么都不要求 |
+| 批次 `draft` | 由用户的草稿创建；还没发出 | 发布这些批注 |
+| 批次 `published` | 带着用户的指令或发布请求发布 | 对批次行来说是终态（永不回退） |
+| 指令 `open` | 等待 agent | `batch deliver`、`doc publish --for-batch`、`doc new --for-batch`，或 `batch instruct`（用户的话）；`note` 批次在发布时即关闭 |
+| 指令 `closed` | 已交付，或用户的笔记立即关闭了它 | 终态 |
+| 批注 `draft` → `open` | 可编辑的草稿，然后发布并等待 | 用户发布它 |
+| 批注 `needs_research` → `answered` | 需要调查，然后记录了 agent 的满足 | 回复或交付记录结果；在 workflow-v2 批注上，满足性的结果会让它保持 `answered` 等待确认 |
+| 批注 `settled` | 已交付并确认 | `confirm-delivered`（agent 依据）或用户；除非用户重开，否则是终态 |
+| 批注 `dismissed` | 带着 agent 或用户依据被搁置 | 除非用户重开，否则是终态 |
+
+只有用户能重开一条 `settled` 或 `dismissed` 批注。已发布但指令行还不存在的批次
+会显示为 `uninstructed`，直到 `batch instruct` 记录用户的话。
 
 ## run（登记库）
 

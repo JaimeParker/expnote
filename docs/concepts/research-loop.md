@@ -1,170 +1,257 @@
 (en-research-loop)=
 
-# The research loop
+# The research loop: from question to the next round
 
-A research plan is a pre-registration: it says what will be measured, how the
-result will be read, and what would count as a failure — *before* the data
-exists. expnote makes that loop explicit and refuses to skip its gates.
+A research SOP is a way to keep a study answerable. It records not only the
+numbers, but also the question, the rules used to produce the numbers, the
+user's reading of the result and the consequences for the next attempt.
 
-```{figure} ../_static/img/plan-loop.svg
-:alt: The plan-to-finding loop: methodology, the "what it tests" gate, PLAN moving from draft to approved to running, EXEC freeze, runs and evidence, RES, Finding, and the close gate that returns to the methodology.
-:width: 100%
-
-The loop with its two gates: a plan must say what it tests before it is
-approved, and a plan cannot close while a Finding it produced is unresolved.
-```
+Follow the loop when you begin a study or start a follow-up cycle. The sample
+TRPO-to-PPO study shows the complete first cycle and leaves a draft for cycle
+two.
 
 ```text
-PLAN ──► EXEC (freeze rules) ──► EV (label) ──► RES (review) ──► Finding ──► close
-  ▲                                                              │
-  └──────────────── methodology records: DSN / QST ◄─────────────┘
+0 Blueprint ──► 1 Question/topic ──► 2 Methodology round ──► 3 Plan
+                                                           │
+                                                           v
+4 EXEC + Runs ──► 5 EV + RES ──► 6 Findings/Analysis
+        ▲                                  │
+        │                                  v
+        └────────── 7 Next round ◄─────────┘
+             │
+             ├──► 2 new Methodology round
+             └──► 0 Blueprint revision
 ```
 
-## 1. Plan
+The tables below are a command map, not the full state model. See
+{doc}`/concepts/state-machines` for every state and transition. In the CLI an
+agent names itself on every write (`--agent <model>`); a user act relayed by an
+agent carries the user's words verbatim (`--quote` or `--choice` for
+methodology acts, `--authorization` for workflow acts such as `ev label`,
+`decision set`, `res review` and `plan close`). The user's own route is the
+Web UI.
 
-A plan is a Markdown note in the research folder (`vault`): a plain local
-folder of Markdown files, editable in any text or Markdown editor — Obsidian
-is optional and no `.obsidian/` directory is needed. (For the `vault` /
-`split` layout terminology, see {doc}`Glossary <../reference/glossary>`.) It
-has YAML front matter and a fixed set of
-sections: the question, scope and non-goals, what to test, how to read the
-results, and alternatives and prior evidence.
+## 0. Start with a Blueprint
 
-```yaml
----
-schema: 3
-type: plan
-id: "PLAN-001"
-title: "TRPO vs PPO-clip baseline"
-status: draft
-created: "2026-12-01"
-owner: "demo"
-approved_decision: "PPO-DEC-0001"
-result: "[[RES--PLAN-001 Two-arm readout]]"
-closed_decision: "PPO-DEC-0003"
----
-```
+**Why this step exists:** a new study can generate many decisions before it
+produces one result. A Blueprint is a simple progress map of the whole study,
+so the team can see what is settled, what is open and what is still later.
+It is recommended first because it changes with the linked records instead of
+becoming an unrelated checklist.
 
-The section "how to read the results" is the point of the whole exercise: it
-records the verdicts *before* anyone can be tempted by the numbers.
+This step produces and reads the following objects:
 
-## 2. Approval, and what an approval now requires
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| Blueprint v1 (approved) | the agent (or you) proposes; you approve | `expnote methodology blueprint show`, `export-template`, `propose`, `approve`, `reject` | `#/p/ppo/methodology/blueprint` |
 
-`expnote plan submit` binds the note to a proposed `<PROJECT>-DEC-` decision; the
-user confirms it, and `expnote plan advance PLAN-001 --to approved` moves the
-plan on.
+A Blueprint maps ordered phases and parts of steps to RUL, DSN, QST and RSK
+records. Step status is computed, not stored. In the built-in sample, v1 is
+approved and a proposed v2 is waiting. See {doc}`/concepts/blueprint`.
 
-A plan must also say **what it tests**. Before approval, record one of:
+## 1. Define or discover the question
 
-- `methodology plan link PLAN-001 --tests DSN-0001 --prediction "…"` — the plan
-  tests a methodology Decision (or a Question), with a written prediction;
-- `methodology plan request PLAN-001 --quote "<the user's words>"` — the user
-  asked for this plan directly.
+**Why this step exists:** a topic, a document or a conversation should not
+silently become the question. A `QST-` record gives the open problem a stable
+name, while a dated Methodology topic gives that problem a place for discussion.
+Keeping the two distinct lets later decisions point to the question itself.
 
-Without either, approval fails with `LOOP.PLAN_UNLINKED` (exit 5) and the
-remediation names the two commands. Plans that existed when a project was
-migrated to schema v14 are exempt.
+Use this table to distinguish the Question record from the discussion topic:
 
-## 3. Execution: freeze the rules
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| QST-0001, or a dated Methodology topic | agent or user raises a question; user may answer/drop | `expnote methodology question new --text "..." --apply` | `#/p/ppo/methodology` |
+| Topic `20260105_trpo-to-ppo` | agent creates; user checkpoints | `expnote methodology topic new 20260105_trpo-to-ppo --title "TRPO vs PPO"` | `#/p/ppo/methodology/topic/20260105_trpo-to-ppo` |
 
-`expnote exec freeze PLAN-001-S1` stores a hash of the stage's rules summary and
-marks the stage frozen. From then on, a change to those rules is a deviation, not
-an edit.
+The topic is a dated conversation container, not the question record.
 
-- `--rules-decision <id>` freezes against a user-confirmed rules decision.
-- `--self-approve --no-new-rules` is the agent path for a stage that adds no new
-  judgement rules; it records that claim as a decision.
+## 2. Discuss in Methodology
 
-Freezing is what makes "we did not change the scoring after seeing the data"
-checkable: the hash is in the note, and `expnote check` compares it.
+**Why this step exists:** discussion turns unstructured reading and feedback
+into reusable Methodology records. Rulings state principles, Decisions settle
+design points, Questions preserve open problems, Risks name failures and
+Findings summarize evidence. Documents and annotations keep the exact words
+and the version they referred to.
 
-## 4. Evidence: label before reading
+The following table identifies the outputs of discussion and who can change
+them:
 
-An evidence page collects the figures and the endpoint table of a stage, and
-lists the runs behind it.
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| RUL-0001, DSN-0001, TERM-0001, QST-0002, RSK-0001, FND-0001 | agent proposes/records; **you approve, answer or agree** | `expnote methodology round open|close`, `ruling`, `decision`, `glossary`, `finding`, `question` | `#/p/ppo/methodology/topic/20260105_trpo-to-ppo` |
+| DOC-0001 and versions; BAT-0001 annotations | you annotate and publish; agent replies | `expnote methodology doc new|publish|show`; `reply`; `confirm-delivered` | Methodology document page |
 
-```yaml
-type: evidence
-plan: "[[PLAN-001--TRPO vs PPO-clip baseline]]"
-exec_plan: "[[exec--PLAN-001 Two-arm comparison]]"
-status: labelled
-figures: ["trpo-vs-ppo.svg"]
-runs: ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"]
-appendix: "[[appendix--EV--PLAN-001 Two-arm comparison]]"
-labelled_by: agent-for-user
-labelled_on: 2026-12-09
-```
+Documents, versions and section-anchored annotations preserve the exact words
+and target version. See {doc}`/concepts/documents-and-rounds` and
+{doc}`/concepts/annotations`.
 
-The user labels the figures and the endpoint table (`expnote ev label …`) before
-the observation is written. The appendix mirrors the numbers row for row, so a
-provenance check can compare them. Registering the runs on the evidence page is
-what ties the research folder back to the registry.
+## 3. Make and approve a Plan
 
-## 5. Result: draft, first read, review
+**Why this step exists:** a Plan is pre-registration. Before data exists, it
+states the question, scope, predictions, measurements and verdicts. This makes
+it possible to distinguish a planned readout from an after-the-fact story.
 
-A result note states the question, the pre-registered verdicts, the exploratory
-analysis, the limits of the study, and any deviations.
+**The approval link gate:** a Plan must say what Methodology Decision or
+Question it tests, or it must record that you directly requested it. The
+`methodology plan link` command gives the Plan a test link and written
+prediction. Without such a link or request, approval refuses to continue.
 
-```text
-res publish  → draft
-res submit   → first-read          (the agent's read, ready for the user)
-res review --verdict pass|return   (the user's act; needs their words)
-```
+The Plan and approval acts are:
 
-`expnote res review --verdict pass` requires `--authorization` with the user's
-own words (exit 7 without it) and, when it confirms the readout, writes review
-marks on the methodology records the plan tested and moves those Decisions from
-`decided` to `review`. `--verdict return` sends the result back to draft with
-remarks.
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| PLAN-001, linked to DSN-0001 or QST-0001 | agent drafts; **you approve** | `expnote new plan --id PLAN-001 --title "..." --apply`; `expnote methodology plan link PLAN-001 --tests DSN-0001 --prediction "..." --agent <model> --apply` | `#/p/ppo/plan/PLAN-001` |
 
-## 6. Findings: what the plan found
+Approval is gated: the plan must test a live DSN or QST or contain a recorded
+user request. The built-in sample's `PLAN-001` tests `DSN-0001`.
+`expnote methodology plan request` records a direct user request instead.
 
-A Finding is a statement, a grade and at least one source. For a plan, the
-sources must cite the plan's result or an analysis linked to it:
+## 4. Execute and register Runs
 
-```bash
-expnote methodology finding add --agent analyst-model --project ppo \
-  --statement "PPO-clip matches TRPO's return inside the seed spread." \
-  --grade toy \
-  --source '{"kind": "plan-material", "target": "RES-PLAN-001", "plan_part": "result"}' \
-  --supports DSN-0001 --plan PLAN-001 --apply
-```
+**Why this step exists:** the training or experiment can happen outside
+expnote, but the study must record which Run Registry runs belong to it.
+The EXEC stage freezes the rules first, so later changes cannot silently
+rewrite the method.
 
-Every produced Finding must then be either linked to the method (`supports`,
-`contradicts`, or a `raised-in` Decision, Question or Risk) or explicitly marked
-`finding no-consequence --reason "…"`.
+Execution has two linked parts: freeze an EXEC stage, then bind existing Runs:
 
-## 7. Close, and the close gate
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| PLAN-001-S1, frozen rules hash | agent prepares; user rules are confirmed | `expnote new exec --plan PLAN-001 --stage S1 --title "Two-arm comparison" --apply`; `expnote exec freeze PLAN-001-S1 --rules-decision PPO-DEC-0002 --apply` | `#/p/ppo/plan/PLAN-001` |
+| Registered Run rows `t2p-trpo-s1`, bound to EXEC | the agent registers/finishes Runs; user approves no rule changes | `expnote run add`, `expnote run update`; `expnote exec advance <EXEC> --to running --run t2p-trpo-s1 --apply` | Run Registry `#/run/t2p-trpo-s1` |
 
-`expnote plan close PLAN-001 --reason "…" --authorization "<the user's words>"`
-records a confirmed close decision and settles the plan. The gate refuses while
-any produced Finding is unresolved (`LOOP.NO_FINDING`,
-`LOOP.FINDING_UNRESOLVED`), and `--force` does not skip it. A plan that the user
-requested without `tests` links closes with a reminder instead of a gate.
+The EXEC freeze pins a rules hash before runs start. A rules change requires a
+deviation and re-freeze. Run registration is separate: `exec advance --run`
+binds an existing Run record; it does not create or launch training.
 
-Closing the plan is not the end of the thread: the Decisions it tested are now
-under review, and `methodology trace DSN-0001` shows the words, the result, the
-findings for and against, and every dependent record.
+## 5. Render Evidence and write the Result
+
+**Why this step exists:** humans can be pulled toward a desired answer once
+they see a result. Evidence labelling asks you to identify the meaning of
+observations before the full readout, making blind-ish reading explicit.
+
+**The close gate:** a Result alone is not enough to close a Plan. You review
+and confirm the verdict, and every Finding produced by the Plan must be resolved
+or given an explicit no-consequence reason.
+
+Evidence and Result use separate actors and gates:
+
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| EV--PLAN-001 Two-arm comparison, rendered then labelled | agent renders; **you label before reading** | `expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Two-arm comparison" --apply`; `expnote ev label ...` | `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison` |
+| RES-PLAN-001, confirmed | agent submits; **you review and confirm or return** | `expnote new res --plan PLAN-001 --title "..." --apply`; `expnote res submit`; `expnote res review --verdict pass --authorization "..." --apply` | `#/p/ppo/note/RES--PLAN-001 Two-arm readout` |
+
+EV is per EXEC stage and may cite only Runs bound to that stage. RES is one
+per Plan cycle and states the verdict against the prediction. Labelling and
+confirmation are user acts. See {doc}`/concepts/evidence-result-analysis`.
+
+## 6. Record Findings and decide on Analysis
+
+**Why this step exists:** a verdict is not yet a consequence for the method.
+Findings separate specific claims from the result and connect them to Rulings,
+Decisions, Questions or Risks. An Analysis is an optional larger synthesis
+across Results; you decide whether that synthesis is needed.
+
+The outputs and acts in this stage are:
+
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| FND-0001 / FND-0002 linked to PLAN-001 and DSN-0001 | agent proposes; user resolves consequences | `expnote methodology finding add ... --apply`; `finding no-consequence` | `#/p/ppo/methodology` |
+| Optional research Analysis | **you decide whether to write it**; agent drafts | `expnote new analysis --title "..." --results RES-A --results RES-B --apply` | `#/p/ppo/methodology/doc/<DOC-id>` |
+
+The Analysis command is new and intentionally refuses unconfirmed Results.
+Every Plan cycle still has one final Result. Findings differ from both Evidence
+and Analysis: a Finding is a sourced claim or interpretation linked into
+Methodology.
+
+## 7. Feed back and start the next round
+
+**Why this step exists:** the loop is useful only if it changes the next
+study. Confirmed Results move Decisions to review, Findings can create or
+answer Methodology records, and a Blueprint proposal can revise the whole
+plan of work. A new round or Plan turns those consequences into a next test.
+
+The feedback side can produce several linked changes:
+
+| Produce | Acts | CLI | Web UI |
+| --- | --- | --- | --- |
+| DSN under review, new RUL/QST/RSK, Findings | agent prepares; **you keep/change decisions** | `expnote methodology trace DSN-0001`; `expnote methodology round open|close` | Methodology index/topic page |
+| Blueprint revision proposal v2 | agent proposes; **you approve or reject** | `expnote methodology blueprint propose FILE --agent <model> --apply`; `expnote methodology blueprint approve --revision N --agent <model> --quote "..." --apply` | `#/p/ppo/methodology/blueprint` |
+| PLAN-002 and a new round | agent drafts; user approves the new plan | `expnote new plan --id PLAN-002 --title "..." --apply` | `#/p/ppo/plan/PLAN-002` |
+
+The close gate requires a confirmed Result and resolution of every Finding
+produced by the Plan. `expnote plan close ... --authorization "..." --apply`
+cannot bypass unresolved Findings with `--force`.
+
+## The loop in the sample
+
+The built-in `ppo` project is standalone (`layout: managed`, `carrier: sqlite`);
+its documents are SQLite-carried and show `@docs/DOC-000N.md` paths. It begins
+at Methodology topic `20260105_trpo-to-ppo`. Round 1 is a documents round and
+contains `DOC-0001` ("Update rule"), whose first version was reviewed and
+rewritten as v2, and `DOC-0002`, the round summary.
+
+Publishing `BAT-0001` attached two user annotations to the exact document:
+"Both arms should sit in one plan, not two." became `RUL-0001`,
+and "State the KL target before the run." became `RUL-0002`. The agent delivered
+`DOC-0001` v2, and the two annotations are settled. `RUL-0001` and `RUL-0002`
+were approved as in-force rulings.
+
+The discussion also produced `DSN-0001`, "Which update rule does the first
+comparison test?" The user chose `clip`, with the words "Use the clipped
+surrogate for the first comparison, with TRPO as the other arm."
+
+The user-approved chain then becomes `PLAN-001`. It was submitted with a
+strict-workflow contract for one `comparison` deliverable (`review: user`,
+files `curve`, criteria final mean return and mean KL) and approved by the
+confirmed research decision `PPO-DEC-0001` (`confirmedBy: agent-for-user`, with
+the synthetic authorization "Approve PLAN-001 and run the baseline as written.").
+The Plan tests `DSN-0001` and pre-registers that PPO-clip is not worse when its
+return stays inside the TRPO seed spread and its mean KL stays below the target.
+
+Before execution, `PLAN-001-S1` is frozen under the confirmed engineering
+decision `PPO-DEC-0002` (`confirmedBy: agent-for-user`; authorization "Confirm
+the rules summary for the first stage; freeze it."). Its stored and computed
+rules hashes match, and it is bound to four existing Run Registry records in
+workspace `ppo-runs`, topic "Two-arm baseline": `t2p-trpo-s1`, `t2p-trpo-s2`,
+`t2p-ppo-s1` and `t2p-ppo-s2`. The runs are `finished` and tagged
+`metadata.synthetic: true`.
+
+Evidence note `EV--PLAN-001 Two-arm comparison` (`DOC-0006`, appendix
+`DOC-0007`) is registered from `evidence/curve.json` and presents the endpoint
+table and `trpo-vs-ppo.svg`; the user labelled it (`labelledBy: agent-for-user`): TRPO is the reference arm and PPO-clip is not worse within the
+seed spread.
+
+`RES-PLAN-001` (`DOC-0008`) confirms the pre-registered verdict for the
+synthetic toy task. The user reviewed and confirmed it (`reviewed_by: agent-for-user`; authorization "Pass the two-arm readout; the pre-registered
+verdicts hold."). Two Findings follow: `FND-0001` says the clipped arm matches
+TRPO within the seed spread, and `FND-0002` says seed variance explains the gap.
+FND-0002 is marked no-consequence because it changes no method choice.
+`PPO-DEC-0003` (`confirmedBy: agent-for-user`; authorization "Close the baseline
+plan; the readout is confirmed.") closed `PLAN-001`.
+
+The second topic `20260119_clip-vs-kl` ("Epsilon or KL-penalty") has an open
+round with `DOC-0003`, the open question `QST-0002`, the risk `RSK-0001`, the
+findings `FND-0003` and `FND-0004`, and the proposed constraint `RUL-0003`.
+
+The confirmed Result puts `DSN-0001` under review. A separate Decision,
+`DSN-0002`, is open: "Which arm does the next comparison run?" Its options are
+an epsilon sweep or an adaptive KL-penalty variant. `PLAN-002`, named "Clip
+epsilon ablation", is a draft that tests DSN-0002, and the workflow decision
+`PPO-DEC-0004`, "Choose the next arm for PLAN-002", is proposed. The Blueprint's
+v2 proposal is waiting for you to approve or reject it; it adds a write-up step
+and a later longer-runs step. The working agreement `WA-0001`, the proposed
+ruling `RUL-0003` and the three glossary terms are also waiting for the user.
 
 ## Deviations
 
-Anything that departed from the frozen rules goes in the deviation register
-with an impact (`none`, `weak`, `moderate`, `affects`). The impact is carried
-into the result note, so a reader can tell a clean readout from a compromised
-one without reading the whole history.
-
-## Where things stand
-
-```bash
-expnote next --project ppo                 # the agent's ordered next steps
-expnote next --project ppo --owner user    # the user's
-expnote plan list --project ppo            # status of every plan and its result
-expnote plan bundle PLAN-002 --project ppo # all materials in one call
-expnote check --project ppo                # structure and consistency checks
-```
+Anything outside the frozen EXEC rules goes in the deviation register with an
+impact: `none`, `weak`, `moderate` or `affects`. Carry the impact into the
+Result so later readers can judge a compromised readout.
 
 ## Next
 
-- {doc}`methodology-records` — the records a plan is linked to.
-- {doc}`state-machines` — every status and the command that moves it.
-- {doc}`../tutorials/research` — the loop end to end on the built-in sample.
+- {doc}`/concepts/evidence-result-analysis`
+- {doc}`/concepts/methodology-records`
+- {doc}`/concepts/state-machines`
+- {doc}`/tutorials/research`

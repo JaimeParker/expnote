@@ -88,7 +88,7 @@ expnote methodology ruling approve RUL-0001 --text-id 4 \
   而你的话没有点名那个 id，报 `SUPERSEDE_NOT_SHOWN`（7）。
 - 三个里给两个是 `USAGE_BAD_OPTION`。
 
-你绝不把自己的措辞放时 `--quote`，绝不把用户的自由句子改造成选项，也绝不把自己
+你绝不把自己的措辞放进 `--quote`，绝不把用户的自由句子改造成选项，也绝不把自己
 执行的操作呈现成用户的点击：转述时审计事件记的是 `agent-for-user`。
 
 ## 一个回合，按顺序
@@ -234,12 +234,9 @@ expnote next --owner user --json             # 用户必须做的事
 expnote next --owner agent --json            # 你自己的队列，带命令
 ```
 
-methodology 记录只通过命令读，绝不用 grep 找文件：文档正文存在 SQLite 里，而且
-发布（`methodology doc new` / `doc publish` / `publish`）把正文存进
-`annotations.sqlite`（`doc_texts`），不会在磁盘上创建 Markdown 文档文件（SQLite
-存储、`events.jsonl` 以及 `ops/annotations.jsonl` 这类派生备份会照常更新；可读
-文件只在明确运行 `doc export`、`methodology export` 或仅限用户执行的 `promote`
-时才会被写出）。
+methodology 记录只通过命令读，绝不用 grep 找文件：文档正文存在 SQLite 里，只有
+明确的 `doc export`、`methodology export` 或仅限用户执行的 `promote` 才会写出
+可读文件（{doc}`../start/faq`）。
 
 ## 文档
 
