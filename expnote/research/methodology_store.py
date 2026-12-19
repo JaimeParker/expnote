@@ -2120,6 +2120,18 @@ def view_plan_material(view):
             if error.code in ("PLAN_NOT_FOUND", "NOT_FOUND"):
                 return None
             raise
+        if note.carrier == "sqlite":
+            from expnote.research.carriers import note_bytes
+
+            raw = note_bytes(view.project_id, note)
+            if raw is None:
+                return None
+            title = note.get("title")
+            if not _filled(title):
+                title = markdown_title(raw, note.stem)
+            # No file on disk: the location names the note by its stem, the
+            # name its page is served under (as a vault file's path does).
+            return Material(title, raw, f"{note.stem}.md")
         path = view.abs_path(note)
         raw = _read(os.path.realpath(path))
         if raw is None:

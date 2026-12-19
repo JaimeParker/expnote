@@ -19,7 +19,7 @@
         }
       ],
       "id": "trpo-vs-ppo",
-      "summary": "Synthetic matrix: one task, two algorithms, one open cell",
+      "summary": "Synthetic matrix: 2 tasks \u00d7 3 algorithms, 4 open cells",
       "tasks": [
         "Toy locomotion",
         "Adaptive-KL"

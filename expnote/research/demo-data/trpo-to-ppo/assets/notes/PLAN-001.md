@@ -3,12 +3,8 @@ schema: 3
 type: plan
 id: "PLAN-001"
 title: "TRPO vs PPO-clip baseline"
-status: closed
 created: "2026-12-01"
 owner: "demo"
-approved_decision: "PPO-DEC-0001"
-result: "[[RES--PLAN-001 Two-arm readout]]"
-closed_decision: "PPO-DEC-0003"
 ---
 # PLAN-001: TRPO vs PPO-clip baseline
 

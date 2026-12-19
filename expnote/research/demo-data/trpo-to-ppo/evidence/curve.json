@@ -1,0 +1,20 @@
+{
+  "arms": [
+    "TRPO",
+    "PPO-clip"
+  ],
+  "final_mean_return": {
+    "PPO-clip": 3.72,
+    "TRPO": 3.75
+  },
+  "mean_kl": {
+    "PPO-clip": 0.012,
+    "TRPO": 0.007
+  },
+  "seeds": [
+    1,
+    2
+  ],
+  "synthetic": true,
+  "task": "Toy locomotion"
+}

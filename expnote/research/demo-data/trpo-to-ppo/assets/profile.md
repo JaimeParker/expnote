@@ -4,7 +4,7 @@ schema: "3"
 project_id: "ppo"
 images:
   required_prefix: ""
-  dir: "Attachments/trpo"
+  dir: "images"
 headings:
   rules: "Rules summary (needs confirmation)"
   labels: ["Figure labels", "User remarks"]

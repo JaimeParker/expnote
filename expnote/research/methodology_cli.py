@@ -3531,6 +3531,9 @@ def doc_publish(
     from expnote.research import discussions
 
     def action(store, context, by):
+        discussions.refuse_overview_publish(
+            store.get("discussion_docs", doc)
+        )
         exempt = ()
         if for_batch is not None:
             ms.open_instruction(store, for_batch, "version")
@@ -3576,6 +3579,132 @@ def doc_publish(
         return data
 
     _write_cmd("doc publish", as_json, project, apply, agent, action)
+
+
+def _overview_document(store, context, ref):
+    """`(doc, view)` for the Overview document `ref` names (DOC id, note_uid,
+    stem or path), resolved as `doc show` does. Refuses a discussion document;
+    the caller closes the view."""
+    row, candidates = _overview_candidates(store, ref)
+    if row is not None and row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
+        raise ResearchError(
+            "USAGE_BAD_VALUE",
+            f"{ref!r} is a {row.get('doc_kind')} document, not an Overview document",
+            exit_code=2,
+            remediation="revise a discussion document with `expnote methodology "
+            "doc publish`",
+        )
+    for doc_kind, ident in candidates:
+        got = _model_document(context, doc_kind, ident, store=store)
+        if got:
+            return got
+    aa.resolve_doc_ref(store, ref)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
+    raise ResearchError("ADDRESS_NOT_FOUND", f"no document: {ref}", exit_code=3)
+
+
+@doc_app.command("edit")
+def doc_edit(
+    doc: str = typer.Argument(
+        ...,
+        help="The Overview document: a DOC- id, note_uid, stem or path.",
+    ),
+    source: str = typer.Option(
+        ...,
+        "--from",
+        help="The new body text, frontmatter excluded: a UTF-8 Markdown file "
+        "anywhere (or - for stdin).",
+    ),
+    expected_sha256: str = typer.Option(
+        ...,
+        "--expected-sha256",
+        help="The document's current sha256 from `methodology doc show REF "
+        "--json` (field `sha256`); a stale value is CONFLICT (exit 5).",
+    ),
+    note: str = typer.Option("", "--note", help="One line for the change record."),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Replace the body of a SQLite-carried Overview document (plan,
+    exec-plan, result or analysis), keeping its frontmatter byte for byte, as
+    the next version with source `edit`. The body is given without frontmatter
+    (the same as the Web editor); `--expected-sha256` is the `sha256` from
+    `doc show REF --json`. The edit switches and per-document locks apply:
+    plan and result are editable only while draft, evidence editing is off by
+    default, and a file-carried document is locked. Reserved names stay
+    refused. Requires --agent; without --apply it is a dry run (exit 4,
+    applied false)."""
+    def run():
+        by = _agent(agent)
+        if not (expected_sha256 or "").strip():
+            raise _usage(
+                "--expected-sha256 is empty",
+                "pass the document's sha256 from `methodology doc show REF --json`",
+            )
+
+        def change(store, context):
+            text = discuss_cli._utf8(_doc_input(source), source)
+            model, view = _overview_document(store, context, doc)
+            try:
+                kind = model.kind
+                edit = model.edit_body(
+                    store,
+                    body=text,
+                    expected_sha256=expected_sha256,
+                    actor=by,
+                    change_note=note,
+                )
+            finally:
+                view.close()
+            return {
+                "kind": kind,
+                "docId": edit["docId"],
+                "versionSeq": edit["versionSeq"],
+                "sha256": edit["sha256"],
+                "beforeSha256": edit["beforeSha256"],
+                "applied": True,
+            }
+
+        if not apply:
+            return _preview(project, change)
+        result = discuss_cli._write(
+            project,
+            True,
+            change,
+            actor=by,
+            audit="doc edit",
+            projections=False,
+        )
+        edit = result.data
+        if edit.get("docId"):
+            from expnote.research.writeback import WriteContext, _append_audit
+
+            try:
+                context = open_project(project)
+                _append_audit(
+                    WriteContext.for_project(context, actor=by),
+                    {
+                        "command": "doc edit",
+                        "op": "doc.edit",
+                        "kind": edit.get("kind"),
+                        "docId": edit["docId"],
+                        "versionSeq": edit["versionSeq"],
+                        "beforeSha256": edit["beforeSha256"],
+                        "afterSha256": edit["sha256"],
+                    },
+                )
+            except OSError as error:
+                result.warnings.append(
+                    {
+                        "code": "AUDIT_WRITE_FAILED",
+                        "message": "the edit was saved, but its audit line was "
+                        f"not written: {error}",
+                    }
+                )
+        return result
+
+    run_command("discuss doc edit", as_json, run)
 
 
 @doc_app.command("supplement-add")

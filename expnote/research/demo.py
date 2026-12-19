@@ -1,9 +1,11 @@
 """The built-in sample project: materialize, reset, remove and open it.
 
-The assets live in readable package data (``demo-data/<sample>/``): a vault with
-the authored notes, a figure, a methodology-bundle export and the run-registry
-seed. Every command writes only inside the sample's own root and the expnote
-homes; nothing is taken from a user's project.
+The assets live in readable package data (``demo-data/<sample>/``): a profile
+and the authored note bodies, a figure, an evidence file, a methodology-bundle
+export and the run-registry seed. ``materialize`` builds a standalone (managed)
+project from them by replaying the real workflow writers under a fixed clock.
+Every command writes only inside the sample's own root and the expnote homes;
+nothing is taken from a user's project.
 """
 
 from __future__ import annotations
@@ -97,14 +99,17 @@ def _write_marker(root: Path, payload: dict) -> None:
 
 
 def _paths(root: Path, meta: dict) -> dict:
-    vault = root / meta["vaultRel"]
+    from expnote.research.writeback import project_state_dir
+
+    state = project_state_dir(meta["id"])
     return {
         "root": root,
-        "vault": vault,
-        "projectDir": vault / meta["projectDirRel"],
-        "imagesDir": vault / meta["imagesDirRel"],
-        "profile": vault / meta["profileRel"],
-        "decisions": vault / meta["decisionsRel"],
+        "state": state,
+        "projectDir": state,
+        "imagesDir": state / "images",
+        "profile": state / "profile.md",
+        "decisions": state / "ops" / "decisions.jsonl",
+        "annotations": state / "ops" / "annotations.jsonl",
         "bundle": root / meta["methodologyBundleRel"],
     }
 
@@ -132,14 +137,21 @@ def _registered_project(project_id: str) -> dict | None:
         "projectDir": entry.project_dir,
         "vaultRoot": entry.vault_root,
         "workspace": entry.workspaces[0] if entry.workspaces else None,
+        "layout": entry.layout,
+        "carrier": entry.carrier,
     }
 
 
-def _refuse_registered_elsewhere(root: Path, project_id: str) -> None:
+def _refuse_registered_elsewhere(root: Path, meta: dict) -> None:
+    project_id = meta["id"]
     entry = _registered_project(project_id)
     if entry is None:
         return
-    if Path(entry["vaultRoot"]).resolve() != (root / "vault").resolve():
+    expected = _paths(root, meta)["projectDir"].resolve()
+    if (
+        Path(entry["vaultRoot"]).resolve() != expected
+        or Path(entry["projectDir"]).resolve() != expected
+    ):
         raise ResearchError(
             "PROJECT_ID_TAKEN",
             f"project id {project_id!r} is already registered for "
@@ -152,7 +164,7 @@ def _refuse_registered_elsewhere(root: Path, project_id: str) -> None:
 def _refuse_inside_vault(root: Path, meta: dict) -> None:
     from expnote.workspace import ProjectionDisabled, research_vault_overlapping
 
-    own = (root / meta["vaultRel"]).resolve()
+    own = _paths(root, meta)["projectDir"].resolve()
     ancestors = [root, *root.parents]
     for candidate in ancestors:
         if (candidate / ".obsidian").is_dir() and candidate.resolve() != own:
@@ -183,7 +195,9 @@ def _refuse_inside_vault(root: Path, meta: dict) -> None:
     )
 
 
-def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
+def _seed_workspace(
+    assets: Path, seed: dict, workspace_dir: Path, status_overrides: dict | None = None
+) -> dict:
     from expnote import doc_links
     from expnote.db import append_event, init_store, now_iso, transaction
     from expnote.rigs import store as rigs
@@ -224,6 +238,7 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                 ),
             )
         for run in seed["runs"]:
+            status = (status_overrides or {}).get(run["id"], run["status"])
             conn.execute(
                 "INSERT OR REPLACE INTO runs(id, topic_id, purpose, relation, result, "
                 "status, started_at, updated_at, analysis, metadata_json) "
@@ -234,7 +249,7 @@ def _seed_workspace(assets: Path, seed: dict, workspace_dir: Path) -> dict:
                     run["purpose"],
                     run["relation"],
                     run["result"],
-                    run["status"],
+                    status,
                     stamp,
                     stamp,
                     run["analysis"],
@@ -416,6 +431,91 @@ def _restore_decisions(paths: dict, meta: dict) -> int:
     return len(rows)
 
 
+def _repair_restored_plan(plan: dict, notes_dir: Path) -> None:
+    """Make restored DOC-0004 the SQLite-carried full-Markdown PLAN-001."""
+    from expnote.research.carriers import sha256_bytes
+
+    raw_text = (notes_dir / "PLAN-001.md").read_text(encoding="utf-8")
+    new_sha = sha256_bytes(raw_text.encode("utf-8"))
+    result_sha = sha256_bytes(
+        (notes_dir / "RES--PLAN-001.md").read_text(encoding="utf-8").encode("utf-8")
+    )
+    legacy = plan["legacy"]
+    old_shas: set[str] = set()
+    for row in legacy.get("discussion_docs", []):
+        if row.get("doc_id") == "DOC-0004":
+            old_shas.update(
+                value
+                for value in (row.get("current_sha256"), row.get("disk_sha256"))
+                if value
+            )
+            row["carrier"] = "sqlite"
+            row["file_key"] = "@docs/DOC-0004.md"
+            row["current_sha256"] = new_sha
+            row["disk_sha256"] = new_sha
+    for row in legacy.get("doc_versions", []):
+        if row.get("doc_id") == "DOC-0004":
+            old_shas.add(row.get("sha256"))
+            row["sha256"] = new_sha
+    texts = plan["records"].get("doc_texts", [])
+    replaced = False
+    for row in texts:
+        if row.get("sha256") in old_shas:
+            row["sha256"] = new_sha
+            row["body"] = raw_text
+            row["size"] = len(raw_text.encode("utf-8"))
+            replaced = True
+    if not replaced:
+        texts.append(
+            {
+                "sha256": new_sha,
+                "body": raw_text,
+                "size": len(raw_text.encode("utf-8")),
+                "stored_at": "2026-12-10T12:00:00+00:00",
+            }
+        )
+
+    def fix_anchor(value) -> None:
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                if (
+                    key == "path"
+                    and isinstance(item, str)
+                    and item.endswith("PLAN-001--TRPO vs PPO-clip baseline.md")
+                ):
+                    value[key] = "@docs/DOC-0004.md"
+                elif key == "sha256" and item in old_shas:
+                    value[key] = new_sha
+                else:
+                    fix_anchor(item)
+        elif isinstance(value, list):
+            for item in value:
+                fix_anchor(item)
+
+    for row in legacy.get("annotations", []):
+        if row.get("doc_id") != "DOC-0004":
+            continue
+        row["version_sha256"] = new_sha
+        anchor = json.loads(row.get("anchor_json") or "{}")
+        fix_anchor(anchor)
+        row["anchor_json"] = json.dumps(anchor, ensure_ascii=False)
+    for row in legacy.get("annotation_events", []):
+        for key, value in list(row.items()):
+            if isinstance(value, str):
+                for old in old_shas:
+                    value = value.replace(old, new_sha)
+                row[key] = value
+    for row in plan["records"].get("source_refs", []):
+        if (
+            row.get("kind") == "plan-material"
+            and row.get("plan_part") == "result"
+            and row.get("target") == "RES-PLAN-001"
+        ):
+            row["content_sha256"] = result_sha
+            row["location"] = "RES--PLAN-001 Two-arm readout.md"
+            row["title"] = "RES--PLAN-001 Two-arm readout"
+
+
 def _restore_methodology(paths: dict, meta: dict) -> dict:
     from expnote.research.methodology_export import apply_restore, plan_restore
     from expnote.research.registry import open_project
@@ -426,6 +526,7 @@ def _restore_methodology(paths: dict, meta: dict) -> dict:
         str(paths["bundle"]),
         plan_regex=context.profile.plan_id_regex,
     )
+    _repair_restored_plan(plan, assets_root() / meta["notesRel"])
     apply_restore(plan)
     return plan["counts"]
 
@@ -457,12 +558,13 @@ def _init_payload(
         "initialized": not already_initialized,
         "project": meta["id"],
         "name": meta["name"],
+        "layout": meta["layout"],
         "root": str(root),
-        "vault": str(paths["vault"]),
         "projectDir": str(paths["projectDir"]),
         "imagesDir": str(paths["imagesDir"]),
         "profile": str(paths["profile"]),
         "decisionsPath": str(paths["decisions"]),
+        "annotationsPath": str(paths["annotations"]),
         "bundle": str(paths["bundle"]),
         "workspace": meta["workspace"],
         "workspaceDir": workspace_dir,
@@ -488,17 +590,337 @@ def _already_initialized(root: Path, meta: dict) -> bool:
         return False
     paths = _paths(root, meta)
     entry = _registered_project(meta["id"])
-    if entry is None:
+    if entry is None or entry.get("layout") != "managed":
         return False
     return (
         Path(entry["projectDir"]).resolve() == paths["projectDir"].resolve()
-        and Path(entry["vaultRoot"]).resolve() == paths["vault"].resolve()
+        and Path(entry["vaultRoot"]).resolve() == paths["projectDir"].resolve()
         and paths["profile"].is_file()
     )
 
 
+SAMPLE_CLOCK_START = datetime(2026, 12, 9, 4, 5, 30, tzinfo=UTC)
+
+
+def _apply_build(project_id: str, clock, command: str, build):
+    from expnote.research.view import open_view
+    from expnote.research.writes import execute_plan
+
+    with open_view(project_id, clock=clock) as view:
+        plan = build(view)
+        result = execute_plan(view, plan, command=command, apply=True)
+    return result.data, result.warnings
+
+
+def _author_doc(project_id: str, doc_id: str, text: str) -> None:
+    """Replace a just-created SQLite-carried note with its authored text.
+
+    The creation step injects `record_id`/`aliases` into evidence notes; keep
+    them when the authored asset does not spell them out, so the note's
+    identity does not move after its first write."""
+    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.carriers import SqliteCarrier
+    from expnote.research.edits import edit_frontmatter, yaml_list, yaml_quote
+    from expnote.research.frontmatter import split_frontmatter
+    from expnote.research.model import parse_note
+
+    def fields(raw: str) -> dict:
+        fm_text, _ = split_frontmatter(raw)
+        if fm_text is None:
+            return {}
+        note = parse_note(Path("note.md"), "note.md", raw)
+        return note.fm
+
+    with AnnotationStore.open(project_id) as store, store.transaction():
+        carrier = SqliteCarrier(store, actor="cli")
+        row = store.get("discussion_docs", doc_id)
+        head = row["current_sha256"]
+        current = carrier.read(doc_id).decode("utf-8")
+        old_fm, new_fm = fields(current), fields(text)
+        items = []
+        if "record_id" in old_fm and "record_id" not in new_fm:
+            items.append(("record_id", yaml_quote(str(old_fm["record_id"]))))
+        if "aliases" in old_fm and "aliases" not in new_fm:
+            aliases = old_fm["aliases"]
+            if not isinstance(aliases, list):
+                aliases = [aliases]
+            items.append(("aliases", yaml_list([str(a) for a in aliases])))
+        if items:
+            text = edit_frontmatter(text, items)
+        carrier.write(
+            doc_id,
+            text.encode("utf-8"),
+            expected_sha256=head,
+            source="publish",
+            actor="cli",
+        )
+
+
+def _finish_runs(workspace: str, run_ids: list[str]) -> None:
+    from expnote.db import append_event, now_iso, row_to_dict, transaction
+    from expnote.workspace import resolve_workspace
+
+    ctx = resolve_workspace(workspace=workspace)
+    rows = []
+    with transaction(ctx.root, state_dir=ctx.workspace_dir) as conn:
+        stamp = now_iso()
+        for run_id in run_ids:
+            conn.execute(
+                "UPDATE runs SET status=?, updated_at=? WHERE id=?",
+                ("finished", stamp, run_id),
+            )
+            row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            rows.append(row_to_dict(row))
+    for data in rows:
+        append_event(ctx.root, "run.update", data, state_dir=ctx.workspace_dir)
+
+
+def _replay_sample(meta: dict, paths: dict, clock, seed: dict) -> None:
+    from expnote.research import lifecycle, newnote, workflow, writes
+
+    pid = meta["id"]
+    notes = assets_root() / meta["notesRel"]
+
+    def run(command, build):
+        return _apply_build(pid, clock, command, build)
+
+    def note(name: str) -> str:
+        return (notes / name).read_text(encoding="utf-8")
+
+    # PLAN-001: proposed decision -> submit -> user confirm -> approved.
+    run(
+        "decision new",
+        lambda view: writes.plan_decision_new(
+            view,
+            title="Approve PLAN-001",
+            layer="research",
+            decided=(
+                "Run the two-arm TRPO versus PPO-clip baseline as written in "
+                "PLAN-001."
+            ),
+            reason=(
+                "The plan asks one falsifiable question and pre-registers how "
+                "the readout is interpreted."
+            ),
+            plans="PLAN-001",
+            targets="PLAN-001--TRPO vs PPO-clip baseline",
+        ),
+    )
+    contract = {
+        "deliverables": [
+            {
+                "id": "comparison",
+                "question": (
+                    "Does the clipped objective stay inside the trust region "
+                    "on the toy task?"
+                ),
+                "files": ["curve"],
+                "criteria": "Final mean return and mean KL on the toy task",
+                "review": "user",
+            }
+        ]
+    }
+    run(
+        "plan submit",
+        lambda view: workflow.plan_submission(
+            view, "PLAN-001", "PPO-DEC-0001", True, contract
+        ),
+    )
+    run(
+        "decision set",
+        lambda view: writes.plan_decision_set(
+            view,
+            "PPO-DEC-0001",
+            "confirmed",
+            authorization="Approve PLAN-001 and run the baseline as written.",
+            apply=True,
+        ),
+    )
+    exec_data, _ = run(
+        "new exec",
+        lambda view: newnote.plan_new_exec(
+            view,
+            plan_id="PLAN-001",
+            stage="S1",
+            title="Two-arm comparison",
+        ),
+    )
+    _author_doc(pid, exec_data["created"][0]["docId"], note("exec--PLAN-001-S1.md"))
+
+    # Engineering rules decision, user-confirmed -> freeze -> checklist -> running.
+    run(
+        "decision new",
+        lambda view: writes.plan_decision_new(
+            view,
+            title="Confirm the rules summary of PLAN-001 S1",
+            layer="engineering",
+            decided="Freeze the S1 execution rules as summarized in the exec plan.",
+            reason="The rules hash freezes the scoring rules before the data is read.",
+            plans="PLAN-001",
+            targets="exec--PLAN-001 Two-arm comparison",
+        ),
+    )
+    run(
+        "decision set",
+        lambda view: writes.plan_decision_set(
+            view,
+            "PPO-DEC-0002",
+            "confirmed",
+            authorization="Confirm the rules summary for the first stage; freeze it.",
+            apply=True,
+        ),
+    )
+    run(
+        "exec freeze",
+        lambda view: writes.plan_exec_freeze(
+            view, "PLAN-001-S1", rules_decision="PPO-DEC-0002"
+        ),
+    )
+    run(
+        "plan checklist",
+        lambda view: lifecycle.plan_checklist(
+            view, "PLAN-001", {"PLAN-001-S1": {"deliverables": ["comparison"]}}
+        ),
+    )
+    run(
+        "plan advance",
+        lambda view: writes.plan_plan_advance(
+            view, "PLAN-001", "running", apply=True
+        ),
+    )
+    bound_runs = sorted(
+        row["id"] for row in seed["runs"] if row["id"].startswith("t2p-")
+    )
+    run(
+        "exec advance",
+        lambda view: writes.plan_exec_advance(
+            view, "PLAN-001-S1", "running", runs=tuple(bound_runs)
+        ),
+    )
+
+    # Evidence page and appendix, registered, labelled by the user.
+    ev_data, _ = run(
+        "new ev",
+        lambda view: newnote.plan_new_ev(
+            view,
+            plan_id="PLAN-001",
+            title="Two-arm comparison",
+            exec_ident="PLAN-001-S1",
+        ),
+    )
+    ev_doc, appendix_doc = [item["docId"] for item in ev_data["created"]]
+    _author_doc(pid, ev_doc, note("EV--PLAN-001.md"))
+    _author_doc(pid, appendix_doc, note("appendix--EV--PLAN-001.md"))
+    outputs = {"comparison": {"curve": "evidence/curve.json"}}
+    registered, _ = run(
+        "ev register",
+        lambda view: lifecycle.register_evidence(
+            view,
+            "EV--PLAN-001 Two-arm comparison",
+            "PLAN-001-S1",
+            outputs,
+            True,
+        ),
+    )
+    ev_ident = registered["evidenceId"]
+    label_quote = "These are my labels for the two arms; commit them."
+    for row, value in (
+        ("TRPO", "reference arm"),
+        ("PPO-clip", "not worse within seed spread"),
+    ):
+        run(
+            "ev label set",
+            lambda view, row=row, value=value: writes.plan_ev_label_set(
+                view,
+                ev_ident,
+                row=row,
+                values=[f"Verdict={value}"],
+                remark=None,
+                authorization=label_quote,
+            ),
+        )
+    run(
+        "ev label commit",
+        lambda view: writes.plan_ev_label_commit(
+            view, ev_ident, authorization=label_quote
+        ),
+    )
+    _finish_runs(meta["workspace"], bound_runs)
+    run(
+        "exec advance",
+        lambda view: writes.plan_exec_advance(view, "PLAN-001-S1", "done"),
+    )
+
+    # Result: authored body -> submit -> user review -> plan close.
+    res_data, _ = run(
+        "new res",
+        lambda view: newnote.plan_new_res(
+            view, plan_id="PLAN-001", title="Two-arm readout"
+        ),
+    )
+    res_id = res_data["id"]
+    _author_doc(pid, res_data["created"][0]["docId"], note("RES--PLAN-001.md"))
+    run(
+        "res submit",
+        lambda view: writes.plan_res_submit(
+            view, res_id, deviation_impact="none"
+        ),
+    )
+    run(
+        "res review",
+        lambda view: writes.plan_res_review(
+            view,
+            res_id,
+            verdict="pass",
+            authorization=(
+                "Pass the two-arm readout; the pre-registered verdicts hold."
+            ),
+        ),
+    )
+    run(
+        "plan close",
+        lambda view: writes.plan_plan_close(
+            view,
+            "PLAN-001",
+            reason="The readout is confirmed and the plan is complete.",
+            authorization="Close the baseline plan; the readout is confirmed.",
+            apply=True,
+        ),
+    )
+
+    # PLAN-002 stays a draft waiting on the proposed next-arm decision.
+    plan2_data, _ = run(
+        "new plan",
+        lambda view: newnote.plan_new_plan(
+            view, plan_id="PLAN-002", title="Clip epsilon ablation"
+        ),
+    )
+    _author_doc(pid, plan2_data["created"][0]["docId"], note("PLAN-002.md"))
+    run(
+        "decision new",
+        lambda view: writes.plan_decision_new(
+            view,
+            title="Choose the next arm for PLAN-002",
+            layer="research",
+            decided=(
+                "Pick the epsilon sweep or the KL-penalty variant for the next "
+                "comparison."
+            ),
+            reason="The literature notes do not settle which knob is cheaper to tune.",
+            options=(
+                "eps3=An epsilon sweep over three clip ranges | "
+                "klpen=The adaptive KL-penalty variant"
+            ),
+            plans="PLAN-002",
+            targets="PLAN-002--Clip epsilon ablation",
+        ),
+    )
+
+
 def materialize(root: Path | None = None) -> dict:
-    """Write the sample under ``root`` (the default demo dir) once."""
+    """Write the standalone sample under ``root`` (the default demo dir) once."""
+    from expnote.db import fixed_clock, now_iso
+
     _require_pyyaml()
     meta = metadata()
     root = (root or default_root()).expanduser().absolute()
@@ -522,7 +944,7 @@ def materialize(root: Path | None = None) -> dict:
             already_initialized=True,
         )
     _refuse_inside_vault(root, meta)
-    _refuse_registered_elsewhere(root, meta["id"])
+    _refuse_registered_elsewhere(root, meta)
     marker = _read_marker(root)
     if marker is not None:
         if marker.get("id") != meta["id"]:
@@ -540,78 +962,93 @@ def materialize(root: Path | None = None) -> dict:
             exit_code=5,
             remediation=f"choose an empty --dir for the sample ({ACTIVE} --dir PATH)",
         )
-    from expnote.research.writeback import project_state_dir
+    # Warm the schema-introspection cache outside the fixed clock: its first
+    # migration calls now_iso() and must not shift the sample's timestamps.
+    from expnote.research import methodology_export
 
-    marker_payload = {
-        "id": meta["id"],
-        "name": meta["name"],
-        "version": meta["version"],
-        "complete": False,
-        "root": str(root),
-        "vaultRoot": str(paths["vault"]),
-        "projectDir": str(paths["projectDir"]),
-        "workspace": meta["workspace"],
-        "workspaceDir": target_workspace_dir,
-        "initializedAt": datetime.now(UTC).replace(microsecond=0).isoformat(),
-    }
-    _write_marker(root, marker_payload)
-    vault_assets = assets / meta["vaultRel"]
-    if vault_assets.is_dir():
-        _copy_tree(vault_assets, paths["vault"])
-    _copy_tree(assets / meta["imagesRel"], paths["imagesDir"])
-    _copy_tree(assets / meta["methodologyBundleRel"], paths["bundle"])
+    methodology_export._schema()
+    with fixed_clock(SAMPLE_CLOCK_START) as clock:
+        paths = _paths(root, meta)
+        state = paths["state"]
+        marker_payload = {
+            "id": meta["id"],
+            "name": meta["name"],
+            "version": meta["version"],
+            "layout": meta["layout"],
+            "complete": False,
+            "root": str(root),
+            "projectDir": str(paths["projectDir"]),
+            "workspace": meta["workspace"],
+            "workspaceDir": target_workspace_dir,
+            "initializedAt": now_iso(),
+        }
+        _write_marker(root, marker_payload)
+        _copy_tree(assets / meta["methodologyBundleRel"], paths["bundle"])
 
-    from expnote.research.project_init import project_init
+        state.mkdir(parents=True, exist_ok=True)
+        paths["profile"].write_text(
+            (assets / meta["profileRel"]).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
 
-    project_init(
-        project_dir=paths["projectDir"],
-        project_id=meta["id"],
-        name=meta["name"],
-        vault_root=paths["vault"],
-        images_dir=paths["imagesDir"],
-        profile_note=paths["profile"],
-        workspaces=[meta["workspace"]],
-        apply=True,
-        layout=meta.get("layout", "vault"),
-    )
+        from expnote.research.project_init import project_init
 
-    workspace_dir = _seed_workspace(assets, seed, Path(target_workspace_dir))
-    from expnote.workspace import write_workspace_config
+        project_init(
+            project_dir=None,
+            project_id=meta["id"],
+            name=meta["name"],
+            vault_root=None,
+            images_dir=None,
+            profile_note=None,
+            workspaces=[meta["workspace"]],
+            apply=True,
+            layout=meta["layout"],
+        )
+        _copy_tree(assets / meta["imagesRel"], paths["imagesDir"])
+        _copy_tree(assets / meta["evidenceRel"], state / "evidence")
 
-    write_workspace_config(
-        workspace=meta["workspace"],
-        workspace_dir=Path(workspace_dir["workspaceDir"]),
-        set_active=False,
-    )
-    # The bundle restore refuses a store that already holds rows, and the
-    # decision restore adds its review flags to that same store: order matters.
-    counts = _restore_methodology(paths, meta)
-    decisions = _restore_decisions(paths, meta)
-    _sync_annotations_export(meta)
+        running = {
+            row["id"]: "running"
+            for row in seed["runs"]
+            if row["id"].startswith("t2p-")
+        }
+        workspace_dir = _seed_workspace(
+            assets, seed, Path(target_workspace_dir), running
+        )
+        from expnote.workspace import write_workspace_config
 
-    from expnote.research.index import refresh_index
-    from expnote.research.registry import open_project
+        write_workspace_config(
+            workspace=meta["workspace"],
+            workspace_dir=Path(workspace_dir["workspaceDir"]),
+            set_active=False,
+        )
+        counts = _restore_methodology(paths, meta)
+        _replay_sample(meta, paths, clock, seed)
+        _sync_annotations_export(meta)
 
-    stats = refresh_index(open_project(meta["id"]))
-    marker_payload["complete"] = True
-    marker_payload["workspaceDir"] = workspace_dir["workspaceDir"]
-    _write_marker(root, marker_payload)
-    state = project_state_dir(meta["id"])
-    state.mkdir(parents=True, exist_ok=True)
-    (state / MARKER_FILE).write_text(
-        json.dumps(marker_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    _audit(
-        "demo init",
-        {"op": "materialize", "root": str(root), "decisions": decisions},
-    )
+        from expnote.research.index import refresh_index
+        from expnote.research.registry import open_project
+
+        stats = refresh_index(open_project(meta["id"]))
+        marker_payload["complete"] = True
+        marker_payload["workspaceDir"] = workspace_dir["workspaceDir"]
+        _write_marker(root, marker_payload)
+        _audit(
+            "demo init",
+            {
+                "op": "materialize",
+                "root": str(root),
+                "decisions": 4,
+                "methodology": counts,
+            },
+        )
     return _init_payload(
         root,
         paths,
         meta,
         workspace_dir["workspaceDir"],
         already_initialized=False,
-        decisions_count=decisions,
+        decisions_count=4,
         methodology_counts=counts,
         notes_count=stats.notes,
     )

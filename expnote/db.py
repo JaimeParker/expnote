@@ -21,6 +21,9 @@ SCHEMA_VERSION = 8
 _STRICT_READ: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "expnote_strict_workspace_read", default=False
 )
+_FIXED_CLOCK: contextvars.ContextVar = contextvars.ContextVar(
+    "expnote_fixed_clock", default=None
+)
 
 _BACKUP_TAG = "pre-collection"
 _BACKUP_TAG_V8 = "pre-v8"
@@ -41,7 +44,28 @@ class ExpnotePaths:
     config_path: Path
 
 
+@contextmanager
+def fixed_clock(start: datetime):
+    """Freeze `now_iso()` and yield a clock that advances by one second a call."""
+    current = start.astimezone(UTC).replace(microsecond=0)
+
+    def tick() -> datetime:
+        nonlocal current
+        at = current
+        current = current + timedelta(seconds=1)
+        return at
+
+    token = _FIXED_CLOCK.set(tick)
+    try:
+        yield tick
+    finally:
+        _FIXED_CLOCK.reset(token)
+
+
 def now_iso() -> str:
+    tick = _FIXED_CLOCK.get()
+    if tick is not None:
+        return tick().astimezone(UTC).replace(microsecond=0).isoformat()
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 

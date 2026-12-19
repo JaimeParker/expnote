@@ -7,13 +7,14 @@ import re
 from pathlib import Path
 
 from expnote.research import entities
-from expnote.research.edits import edit_frontmatter, yaml_quote
+from expnote.research.edits import edit_frontmatter, yaml_list, yaml_quote
 from expnote.research.errors import ResearchError
 from expnote.research.frontmatter import (
     FrontmatterError,
     load_frontmatter,
     split_frontmatter,
 )
+from expnote.research.model import Note
 from expnote.research.snapshot import earlier_cycle_links
 from expnote.research.textkit import fold, normalize_text
 from expnote.research.view import ProjectView
@@ -32,6 +33,7 @@ DEFAULT_NAMES = {
     "ev": "EV--{pid} {title}",
     "appendix": "appendix--{stem}",
     "res": "RES--{pid} {title}",
+    "analysis": "Analysis--{title}",
 }
 DEFAULT_FOLDERS = {
     "discuss": "discussions",
@@ -40,6 +42,7 @@ DEFAULT_FOLDERS = {
     "ev": "evidence",
     "appendix": "ops",
     "res": "results",
+    "analysis": "analyses",
 }
 BUILTIN_TEMPLATES = {
     "plan": """---
@@ -156,6 +159,31 @@ created: "{{date}}"
 ## 4. Scope and limits
 
 ## 5. Deviations
+""",
+    "analysis": """---
+schema: 3
+type: research-analysis
+title: "{{title}}"
+results: []
+created: "{{date}}"
+---
+# Analysis: {{title}}
+
+## Question this analysis answers
+
+## Results compared
+
+| Result | Plan | Verdict/status |
+|---|---|---|
+{{results_table}}
+
+## Synthesis
+
+## Consequences for methodology
+
+Link relevant DSN/RUL/QST/Blueprint items with [[...]].
+
+## Open questions
 """,
 }
 
@@ -499,6 +527,92 @@ def plan_new_res(view: ProjectView, *, plan_id: str, title: str) -> WritePlan:
     return WritePlan([edit], data, warnings=_warnings(left, "res"))
 
 
+def plan_new_analysis(
+    view: ProjectView, *, results: list[str], title: str
+) -> WritePlan:
+    if not results:
+        raise ResearchError(
+            "USAGE_MISSING_OPTION",
+            "at least one --results RES id is required",
+            exit_code=2,
+        )
+
+    chosen: list[tuple[Note, str, str]] = []
+    seen: set[str] = set()
+    for ident in results:
+        ident = ident.strip()
+        if not ident:
+            raise ResearchError(
+                "USAGE_BAD_VALUE", "--results cannot be empty", exit_code=2
+            )
+        if ident in seen:
+            continue
+        seen.add(ident)
+        try:
+            note = entities.find_by_id(view, "result", ident)
+        except ResearchError as error:
+            raise ResearchError(
+                "NOT_FOUND",
+                f"no Result with id {ident!r}",
+                exit_code=3,
+                details={"entity": "result", "ident": ident},
+            ) from error
+        status = entities.normalized_result_status(view, note)
+        if status != "confirmed":
+            raise ResearchError(
+                "RESULT_NOT_CONFIRMED",
+                f"Result {ident!r} must be confirmed first",
+                exit_code=5,
+                details={"result": ident, "status": status or "missing"},
+                remediation="run `expnote res review <RES_ID> --verdict pass --apply` "
+                "after the required user authorization",
+            )
+        plan_note = None
+        plan_stem = note.link_field("plan")
+        if plan_stem:
+            plan_note = view.snapshot.note(plan_stem)
+        plan_id = (
+            str(plan_note.get("id"))
+            if plan_note and isinstance(plan_note.get("id"), str)
+            else (str(note.get("plan")) if note.get("plan") else "")
+        )
+        # Link the plan by its note stem: in a vault the bare id is not a note.
+        plan_target = plan_note.stem if plan_note is not None else plan_id
+        chosen.append((note, plan_target, status))
+
+    profile = view.profile
+    stem = check_name(format_name(names_for(profile)["analysis"], title=title))
+    _unique_stem(view, stem)
+    result_links = [f"[[{note.stem}]]" for note, _plan_id, _status in chosen]
+    table_rows = []
+    for note, plan_id, status in chosen:
+        plan_link = f"[[{plan_id}]]" if plan_id else ""
+        table_rows.append(f"| [[{note.stem}]] | {plan_link} | {status} |")
+    text, left = render_template(
+        view,
+        "analysis",
+        _default_subs(
+            view,
+            title=title,
+            results=", ".join(result_links),
+            results_table="\n".join(table_rows),
+        ),
+    )
+    text = edit_frontmatter(text, [("results", yaml_list(result_links))])
+    path = _note_path(view, "analysis", stem)
+    edit = _create_edit(view, path, text)
+    data = {
+        "title": title,
+        "results": [
+            str(note.get("id") or note.stem)
+            for note, _plan, _status in chosen
+        ],
+        "created": _created(view, [path]),
+        "leftoverPlaceholders": left,
+    }
+    return WritePlan([edit], data, warnings=_warnings(left, "analysis"))
+
+
 # ---- profile scaffold --------------------------------------------------------
 
 
@@ -571,12 +685,14 @@ def profile_text(project_id: str, name: str, images_rel: str | None = None) -> s
         '  ev: "EV--{pid} {title}"',
         '  appendix: "appendix--{stem}"',
         '  res: "RES--{pid} {title}"',
+        '  analysis: "Analysis--{title}"',
         "folders:",
         '  plan: "plans"',
         '  exec: "ops"',
         '  ev: "evidence"',
         '  appendix: "ops"',
         '  res: "results"',
+        '  analysis: "analyses"',
         "---",
         f"# {name}: expnote profile",
         "",

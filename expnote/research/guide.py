@@ -501,7 +501,8 @@ RESEARCH_GUIDE = {
                 "expnote ev register <EV> --exec <EXEC> --from-file <JSON> --apply",
                 "record EV/appendices/files under the frozen "
                     "execution; --from-file JSON: "
-                "{<deliverable_id>: [<output file>...]} (result id stays the plan id; "
+                '{"<deliverable_id>": {"<declared file>": "<output path>"}} '
+                "(result id stays the plan id; "
                 "additive evidenceId is the EV record id)",
             ),
             _step(

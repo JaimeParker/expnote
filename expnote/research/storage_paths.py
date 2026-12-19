@@ -14,7 +14,7 @@ def document_dir(resolved, profile, kind: str, location: str | None = None) -> P
         return resolved.discussions_dir
     folders = folders_for(profile) if profile else DEFAULT_FOLDERS
     split = resolved.research_dir is not None
-    vault_owned = kind == "plan" or (
+    vault_owned = kind in {"plan", "analysis"} or (
         kind in {"ev", "appendix", "res", "discuss"}
         and (
             location

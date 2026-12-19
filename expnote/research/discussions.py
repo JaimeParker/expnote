@@ -3876,6 +3876,37 @@ def doc_new(
     return {"document": result["documents"][0], "_warnings": result["_warnings"]}
 
 
+def refuse_overview_publish(doc):
+    """Refuse `doc publish` on an Overview document (topic_id NULL) with a
+    coded error that points at the command that revises it."""
+    if doc.get("topic_id") is not None:
+        return
+    kind = doc.get("doc_kind")
+    if kind == "evidence":
+        remediation = (
+            "publish an EV page or appendix with `expnote ev publish <EV> "
+            "--from-file FILE --apply`"
+        )
+    elif kind == "result":
+        remediation = (
+            "publish a RES with `expnote res publish <RES> --from-file FILE "
+            "--apply`"
+        )
+    else:
+        remediation = (
+            f"edit the Overview body with `expnote methodology doc edit "
+            f"{doc['doc_id']} --from FILE --expected-sha256 <sha256> --apply "
+            "--agent <model>`"
+        )
+    raise ResearchError(
+        "USAGE_BAD_VALUE",
+        f"{doc['doc_id']} is an Overview document ({kind}); `doc publish` "
+        "only revises discussion documents of a topic",
+        exit_code=2,
+        remediation=remediation,
+    )
+
+
 def doc_publish(
     store, context, doc_id, raw, *, note="", force_unread=False, unread_exempt=(),
     inherit_supplements=True,
@@ -3884,6 +3915,7 @@ def doc_publish(
     publish`); the same flow as `publish <tracked path> --from <file>`.
     `unread_exempt`: feedback items that are not unread for this version."""
     doc = store.get("discussion_docs", doc_id)
+    refuse_overview_publish(doc)
     result = publish_paths(
         store,
         context,

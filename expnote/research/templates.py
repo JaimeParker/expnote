@@ -35,6 +35,7 @@ KINDS = {
     "ev": "evidence",
     "appendix": "evidence-appendix",
     "res": "result",
+    "analysis": "research-analysis",
 }
 SCOPES = ("project", "global")
 GLOBAL_DIR = "research-templates"
@@ -250,6 +251,14 @@ def _example_subs(context: ProjectContext, kind: str) -> dict[str, str]:
         extra.update(id=f"{plan_id}-{stage}", stage=stage)
     elif kind == "res":
         extra.update(id=f"RES-{plan_id}")
+    elif kind == "analysis":
+        extra.update(
+            results="[[RES-EXAMPLE-9100A]]",
+            results_table=(
+                "| [[RES-EXAMPLE-9100A]] | "
+                "[[EXAMPLE-9100A--Example]] | confirmed |"
+            ),
+        )
     else:
         extra.update(ev=ev, appendix=appendix)
     return newnote.template_subs(context, "2026-01-02", **extra)
@@ -286,6 +295,10 @@ def _sample(context: ProjectContext, kind: str, text: str, scope: str) -> str:
         },
         "appendix": {"plan": plan_link, "parent": f"[[{subs.get('ev')}]]"},
         "res": {"id": subs.get("id"), "plan": plan_link, "status": "draft"},
+        "analysis": {
+            "title": subs["title"],
+            "results": ["[[RES-EXAMPLE-9100A]]"],
+        },
     }[kind]
     for key, value in required.items():
         if note.get(key) != value:

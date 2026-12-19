@@ -97,6 +97,9 @@ async def _call(app, url: str) -> tuple[int, dict[str, str], bytes]:
         "headers": [[b"host", b"testserver"], [b"accept", b"application/json"]],
         "client": ("testserver", 1),
         "server": ("testserver", 80),
+        # Starlette's FileResponse waits for an http.disconnect under older
+        # spec versions; this one-shot harness sends only the first request.
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
     }
     status: int | None = None
     headers: dict[str, str] = {}

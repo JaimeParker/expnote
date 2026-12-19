@@ -3,15 +3,9 @@ schema: 3
 type: result
 id: "RES-PLAN-001"
 plan: "[[PLAN-001--TRPO vs PPO-clip baseline]]"
-status: confirmed
 evidence: ["[[EV--PLAN-001 Two-arm comparison]]"]
 decisions: []
-reviewed_by: agent-for-user
 created: "2026-12-03"
-deviation_impact: none
-submitted_on: 2026-12-09
-reviewed_on: 2026-12-09
-review_authorization: "Pass the two-arm readout; the pre-registered verdicts hold."
 ---
 # RES--PLAN-001 Two-arm readout
 

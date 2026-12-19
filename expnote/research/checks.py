@@ -737,7 +737,7 @@ def _check_evidence(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
                 where,
                 f"figure {figure} not found in the vault",
             )
-        if figure.casefold() not in embeds:
+        if link_stem(figure).casefold() not in embeds:
             sink.add(
                 "WARN",
                 "EV.FIGURE_NOT_EMBEDDED",

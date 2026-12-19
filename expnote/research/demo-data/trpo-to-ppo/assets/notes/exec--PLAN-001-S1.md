@@ -4,15 +4,9 @@ type: exec-plan
 id: "PLAN-001-S1"
 plan: "[[PLAN-001--TRPO vs PPO-clip baseline]]"
 stage: "S1"
-status: done
 created: "2026-12-02"
 servers: []
 expnote_topic: ""
-rules_decision: "PPO-DEC-0002"
-approved_by: user
-new_rules: true
-rules_sha256: 9042cbe1fae074f4b93943180982c50a5e9292521c76711faf4f330fda94217d
-frozen_on: 2026-12-09
 ---
 # Execution plan: PLAN-001 Two-arm comparison
 

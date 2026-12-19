@@ -3,7 +3,6 @@ schema: 3
 type: plan
 id: "PLAN-002"
 title: "Clip epsilon ablation"
-status: draft
 created: "2026-12-08"
 owner: "demo"
 ---

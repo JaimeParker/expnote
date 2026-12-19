@@ -89,20 +89,22 @@ def test_init_writes_the_sample_and_registers_it():
     root = demo_dir()
     assert data["initialized"] is True and data["alreadyInitialized"] is False
     assert data["project"] == "ppo" and data["workspace"] == "ppo-runs"
+    assert data["layout"] == "managed"
     assert Path(data["root"]) == root
 
-    project = root / "vault/Research/trpo-to-ppo"
-    assert (project / "profile.md").is_file()
-    assert (project / "plans/PLAN-001--TRPO vs PPO-clip baseline.md").is_file()
-    assert (project / "plans/PLAN-002--Clip epsilon ablation.md").is_file()
-    assert (project / "evidence/EV--PLAN-001 Two-arm comparison.md").is_file()
-    assert (project / "ops/decisions.jsonl").is_file()
-    assert (
-        project / "ops/appendix--EV--PLAN-001 Two-arm comparison.md"
-    ).is_file()
-    assert (root / "vault/Attachments/trpo/trpo-vs-ppo.svg").is_file()
+    state = data_home() / "research/projects/ppo"
+    assert data["projectDir"] == str(state)
+    assert data["profile"] == str(state / "profile.md")
+    assert (state / "profile.md").is_file()
+    assert (state / "images/trpo-vs-ppo.svg").is_file()
+    assert (state / "evidence/curve.json").is_file()
+    assert (state / "annotations.sqlite").is_file()
+    assert (state / "decisions.sqlite").is_file()
+    assert (state / "ops/decisions.jsonl").is_file()
+    assert (state / "ops/annotations.jsonl").is_file()
     assert (root / "methodology-bundle/MANIFEST.json").is_file()
     assert (root / ".expnote-demo.json").is_file()
+    assert not (root / "vault").exists()
 
     workspace = data_home() / "workspaces/ppo-runs"
     assert (workspace / "doc-assets/t2p-analysis/charts.json").is_file()
@@ -110,7 +112,10 @@ def test_init_writes_the_sample_and_registers_it():
     assert (workspace / "doc-assets/t2p-analysis/kl.csv").is_file()
 
     entry = project_entries()["ppo"]
-    assert entry["project_dir"] == str(project)
+    assert entry["project_dir"] == str(state)
+    assert entry["vault_root"] == str(state)
+    assert entry["layout"] == "managed"
+    assert entry["carrier"] == "sqlite"
     assert entry["workspaces"] == ["ppo-runs"]
     assert workspace_registry()["workspace.ppo-runs.dir"] == str(workspace)
 
@@ -128,6 +133,331 @@ def test_init_writes_the_sample_and_registers_it():
     assert '"demo.seed"' in events
     audit = data_home() / "research/projects/ppo/events.jsonl"
     assert "materialize" in audit.read_text(encoding="utf-8")
+
+
+def test_sample_is_enrolled_in_the_strict_workflow(sample_clock):
+    ok("demo", "init")
+    project = ok("project", "show", "ppo")
+    assert project["layout"] == "managed"
+    assert project["project"]["carrier"] == "sqlite"
+    assert project["evidenceLocation"] == "sqlite"
+
+    plans = {p["id"]: p for p in ok("plan", "list", "--project", "ppo")["plans"]}
+    assert {key: (row["status"], row["path"]) for key, row in plans.items()} == {
+        "PLAN-001": ("closed", "@docs/DOC-0004.md"),
+        "PLAN-002": ("draft", "@docs/DOC-0009.md"),
+    }
+    shown = ok("plan", "show", "PLAN-001", "--project", "ppo")
+    assert shown["plan"]["strictWorkflow"] is True
+    workflow = shown["plan"]["workflow"]
+    assert workflow["approval"] == 1
+    assert workflow["deliverables"]["comparison"]["review"] == "user"
+    assert workflow["checklist"]["PLAN-001-S1"]["deliverables"] == ["comparison"]
+
+    results = ok("res", "list", "--project", "ppo")["results"]
+    assert [(row["id"], row["status"]) for row in results] == [
+        ("RES-PLAN-001", "confirmed")
+    ]
+    evidence = ok("ev", "list", "--project", "ppo")["ev"]
+    assert [
+        (row["stem"], row["status"], row["labelState"], row["labelledBy"])
+        for row in evidence
+    ] == [
+        (
+            "EV--PLAN-001 Two-arm comparison",
+            "labelled",
+            "filled",
+            "agent-for-user",
+        )
+    ]
+    check = ok("check", "--project", "ppo")
+    assert check["summary"]["fail"] == 0
+    methodology = ok("methodology", "check", "--project", "ppo")
+    assert methodology["counts"] == {"fail": 0, "warn": 0, "info": 0}
+
+
+def test_sample_binds_the_four_runs_to_plan_001_s1():
+    from expnote.research import demo
+    from expnote.research.view import open_view
+
+    ok("demo", "init")
+    expected = {"t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"}
+    with open_view("ppo") as view:
+        state = view.cache["workflow"]["PLAN-001-S1"]
+        assert state["fields"]["status"] == "done"
+        assert set(state["start"]["runs"]) == expected
+        assert set(state["start"]["runs"].values()) == {"ppo-runs"}
+        assert set(state["completedRuns"]) == expected
+    runs = {row["id"]: row for row in ok("run", "list", "--workspace", "ppo-runs")}
+    seed = json.loads(
+        (demo.assets_root() / demo.metadata()["workspaceRel"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_runs = {
+        row["id"]: (row["status"], row["result"], row["analysis"])
+        for row in seed["runs"]
+        if row["id"] in expected
+    }
+    assert {
+        run_id: (
+            runs[run_id]["status"],
+            runs[run_id]["result"],
+            runs[run_id]["analysis"],
+        )
+        for run_id in expected
+    } == expected_runs
+    assert {status for status, _, _ in expected_runs.values()} == {"finished"}
+
+
+def test_sample_decisions_and_dates_match_the_timeline():
+    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.carriers import SqliteCarrier
+
+    ok("demo", "init")
+    decisions = {
+        row["id"]: row
+        for row in ok("decision", "list", "--project", "ppo")["decisions"]
+    }
+    assert sorted(decisions) == [
+        "PPO-DEC-0001",
+        "PPO-DEC-0002",
+        "PPO-DEC-0003",
+        "PPO-DEC-0004",
+    ]
+    assert {
+        ident: (row["status"], row["layer"], row["confirmedOn"])
+        for ident, row in decisions.items()
+    } == {
+        "PPO-DEC-0001": ("confirmed", "research", "2026-12-09"),
+        "PPO-DEC-0002": ("confirmed", "engineering", "2026-12-09"),
+        "PPO-DEC-0003": ("confirmed", "research", "2026-12-09"),
+        "PPO-DEC-0004": ("proposed", "research", None),
+    }
+    state = data_home() / "research/projects/ppo"
+    rows = [
+        json.loads(line)
+        for line in (state / "ops/decisions.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()
+    ]
+    exported = {row["id"]: row for row in rows if row.get("kind") == "decision"}
+    assert sorted(exported) == sorted(decisions)
+    assert {row["date"] for row in exported.values()} == {"2026-12-09"}
+    assert exported["PPO-DEC-0001"]["authorization"] == (
+        "Approve PLAN-001 and run the baseline as written."
+    )
+    assert exported["PPO-DEC-0002"]["authorization"] == (
+        "Confirm the rules summary for the first stage; freeze it."
+    )
+    assert exported["PPO-DEC-0003"]["authorization"] == (
+        "Close the baseline plan; the readout is confirmed."
+    )
+    assert exported["PPO-DEC-0004"]["authorization"] is None
+
+    with AnnotationStore.open("ppo") as store:
+        carrier = SqliteCarrier(store)
+        plan_text = carrier.read("DOC-0004").decode("utf-8")
+        evidence_text = carrier.read("DOC-0006").decode("utf-8")
+        result_text = carrier.read("DOC-0008").decode("utf-8")
+    assert 'created: "2026-12-01"' in plan_text
+    assert 'created: "2026-12-03"' in evidence_text
+    assert 'created: "2026-12-03"' in result_text
+
+
+def test_sample_supports_new_analysis():
+    ok("demo", "init")
+    made = ok(
+        "new",
+        "analysis",
+        "--title",
+        "Clip vs trust region so far",
+        "--results",
+        "RES-PLAN-001",
+        "--project",
+        "ppo",
+        "--apply",
+    )
+    assert made["created"][0]["path"] == "@docs/DOC-0010.md"
+    assert made["results"] == ["RES-PLAN-001"]
+
+
+def test_plan_002_submits_and_confirms_on_the_sample(tmp_path):
+    ok("demo", "init")
+    contract = tmp_path / "contract.json"
+    contract.write_text(
+        json.dumps(
+            {
+                "deliverables": [
+                    {
+                        "id": "comparison",
+                        "question": (
+                            "Does an epsilon sweep stay inside the trust region?"
+                        ),
+                        "files": ["curve"],
+                        "criteria": "Mean KL and final return",
+                        "review": "agent",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    submitted = ok(
+        "plan",
+        "submit",
+        "PLAN-002",
+        "--decision",
+        "PPO-DEC-0004",
+        "--workflow",
+        str(contract),
+        "--project",
+        "ppo",
+        "--apply",
+    )
+    assert submitted["applied"] is True
+    confirmed = ok(
+        "decision",
+        "set",
+        "PPO-DEC-0004",
+        "--status",
+        "confirmed",
+        "--authorization",
+        "Confirm PLAN-002 for the epsilon sweep.",
+        "--project",
+        "ppo",
+        "--apply",
+    )
+    assert confirmed["applied"] is True
+    shown = ok("plan", "show", "PLAN-002", "--project", "ppo")
+    assert shown["plan"]["status"] == "approved"
+    assert shown["frontmatter"]["approved_decision"] == "PPO-DEC-0004"
+    assert shown["plan"]["workflow"]["deliverables"]["comparison"]["review"] == (
+        "agent"
+    )
+
+
+def _logical_snapshot(home: Path) -> dict:
+    import sqlite3
+
+    state = home / "expnote/research/projects/ppo"
+    out: dict = {
+        "profile": (state / "profile.md").read_text(encoding="utf-8"),
+        "image": (state / "images/trpo-vs-ppo.svg").read_text(encoding="utf-8"),
+        "evidence": (state / "evidence/curve.json").read_text(encoding="utf-8"),
+        "decisionsExport": (state / "ops/decisions.jsonl").read_text(
+            encoding="utf-8"
+        ),
+        "annotationsExport": (state / "ops/annotations.jsonl").read_text(
+            encoding="utf-8"
+        ),
+        "docs": [],
+        "annotations": [],
+        "decisions": [],
+        "workflow": [],
+        "runs": [],
+    }
+    conn = sqlite3.connect(state / "annotations.sqlite")
+    conn.row_factory = sqlite3.Row
+    for row in conn.execute(
+        "SELECT d.doc_id, d.slug, d.title, d.doc_kind, d.carrier, d.note_uid, "
+        "d.current_version_seq, d.current_sha256, t.body FROM discussion_docs d "
+        "JOIN doc_texts t ON t.sha256=d.current_sha256 WHERE d.topic_id IS NULL "
+        "ORDER BY d.doc_id"
+    ):
+        out["docs"].append(
+            (
+                row["doc_id"],
+                row["slug"],
+                row["title"],
+                row["doc_kind"],
+                row["carrier"],
+                row["note_uid"],
+                row["current_version_seq"],
+                row["current_sha256"],
+                bytes(row["body"]),
+            )
+        )
+    for row in conn.execute(
+        "SELECT id, doc_id, version_seq, version_sha256, status, anchor_json, body "
+        "FROM annotations ORDER BY id"
+    ):
+        out["annotations"].append(tuple(row))
+    conn.close()
+    conn = sqlite3.connect(state / "decisions.sqlite")
+    conn.row_factory = sqlite3.Row
+    for row in conn.execute(
+        "SELECT number, id, title, date, status, layer, decided, reason, options, "
+        "plans, targets, confirmed_by, confirmed_on, authorization, source, "
+        "created_at, updated_at, version FROM decisions ORDER BY number"
+    ):
+        out["decisions"].append(tuple(row))
+    for row in conn.execute("SELECT id, state FROM workflow ORDER BY id"):
+        out["workflow"].append((row["id"], json.loads(row["state"])))
+    conn.close()
+    workspace = home / "expnote/workspaces/ppo-runs/expnote.sqlite"
+    conn = sqlite3.connect(workspace)
+    conn.row_factory = sqlite3.Row
+    for row in conn.execute(
+        "SELECT id, topic_id, purpose, relation, result, status, started_at, "
+        "updated_at, analysis, metadata_json FROM runs ORDER BY id"
+    ):
+        out["runs"].append(tuple(row))
+    conn.close()
+    return out
+
+
+def test_two_inits_in_separate_temp_homes_have_the_same_logical_state(
+    tmp_path, monkeypatch
+):
+    from expnote.research import demo
+
+    snapshots = []
+    for name in ("one", "two"):
+        base = tmp_path / name
+        monkeypatch.setenv("EXPNOTE_DATA_HOME", str(base / "data"))
+        monkeypatch.setenv("EXPNOTE_CONFIG_HOME", str(base / "config"))
+        demo.materialize()
+        snapshots.append(_logical_snapshot(base / "data"))
+    assert snapshots[0] == snapshots[1]
+    assert {row[3] for row in snapshots[0]["decisions"]} == {"2026-12-09"}
+    assert {row[4] for row in snapshots[0]["decisions"]} == {
+        "confirmed",
+        "proposed",
+    }
+
+
+def test_doc_0004_is_full_markdown_with_its_annotations_on_the_current_version():
+    ok("demo", "init")
+    from expnote.research.render import locate_anchor
+
+    state = data_home() / "research/projects/ppo"
+    import sqlite3
+
+    conn = sqlite3.connect(state / "annotations.sqlite")
+    conn.row_factory = sqlite3.Row
+    doc = conn.execute(
+        "SELECT d.doc_id, d.carrier, d.current_version_seq, d.current_sha256, "
+        "t.body FROM discussion_docs d JOIN doc_texts t "
+        "ON t.sha256=d.current_sha256 WHERE d.doc_id='DOC-0004'"
+    ).fetchone()
+    assert doc["carrier"] == "sqlite"
+    assert doc["current_version_seq"] == 1
+    text = bytes(doc["body"]).decode("utf-8")
+    assert text.startswith("---\nschema: 3\ntype: plan\n")
+    assert 'id: "PLAN-001"' in text
+    annotations = conn.execute(
+        "SELECT id, version_seq, version_sha256, anchor_json FROM annotations "
+        "WHERE doc_id='DOC-0004' ORDER BY id"
+    ).fetchall()
+    conn.close()
+    assert [row["id"] for row in annotations] == ["ANN-0003", "ANN-0004"]
+    for row in annotations:
+        assert row["version_seq"] == doc["current_version_seq"]
+        assert row["version_sha256"] == doc["current_sha256"]
+        anchor = json.loads(row["anchor_json"])
+        assert locate_anchor(text, anchor["exact"])["found"] is True
+        assert anchor["path"] == "@docs/DOC-0004.md"
 
 
 def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
@@ -173,16 +503,26 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
         assert counters == {
             "ann:doc:DOC-0001": 3,
             "ann:doc:DOC-0004": 3,
-            "doc": 5,
+            "doc": 10,
         }
         docs = {row["doc_id"]: row for row in store.rows("discussion_docs")}
-        assert set(docs) == {"DOC-0001", "DOC-0002", "DOC-0003", "DOC-0004"}
+        assert set(docs) == {f"DOC-{n:04d}" for n in range(1, 10)}
         assert docs["DOC-0004"]["doc_kind"] == "plan"
         assert docs["DOC-0004"]["topic_id"] is None
+        assert docs["DOC-0004"]["carrier"] == "sqlite"
+        assert docs["DOC-0004"]["file_key"] == "@docs/DOC-0004.md"
+        assert docs["DOC-0004"]["current_version_seq"] == 1
+        assert rows["ANN-0003"]["version_seq"] == 1
+        assert rows["ANN-0003"]["version_sha256"] == docs["DOC-0004"][
+            "current_sha256"
+        ]
+        assert docs["DOC-0006"]["carrier"] == "sqlite"
+        assert docs["DOC-0008"]["carrier"] == "sqlite"
         assert all(
             row["topic_id"] is not None
             for doc_id, row in docs.items()
-            if doc_id != "DOC-0004"
+            if doc_id not in {"DOC-0004", "DOC-0005", "DOC-0006", "DOC-0007",
+                              "DOC-0008", "DOC-0009"}
         )
 
     manifest = json.loads(
@@ -196,8 +536,8 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
     ops = [
         json.loads(line)
         for line in (
-            demo_dir()
-            / "vault/Research/trpo-to-ppo/ops/annotations.jsonl"
+            data_home()
+            / "research/projects/ppo/ops/annotations.jsonl"
         )
         .read_text(encoding="utf-8")
         .splitlines()
@@ -236,11 +576,12 @@ def test_first_methodology_write_after_init_has_no_export_warning():
 
 def test_init_is_idempotent_and_keeps_every_file():
     first = ok("demo", "init")
-    before = {
+    before_files = {
         path.relative_to(demo_dir()).as_posix(): path.read_bytes()
         for path in demo_dir().rglob("*")
         if path.is_file()
     }
+    before_state = _logical_snapshot(data_home().parent)
     second = ok("demo", "init")
     assert second["alreadyInitialized"] is True and second["initialized"] is False
     assert set(first) == set(second)
@@ -248,13 +589,15 @@ def test_init_is_idempotent_and_keeps_every_file():
         second["decisionsPath"], str
     )
     assert first["decisionsPath"] == second["decisionsPath"]
+    assert first["decisionsPath"].endswith("research/projects/ppo/ops/decisions.jsonl")
     assert first["counts"]["decisions"] == 4
-    after = {
+    after_files = {
         path.relative_to(demo_dir()).as_posix(): path.read_bytes()
         for path in demo_dir().rglob("*")
         if path.is_file()
     }
-    assert after == before
+    assert after_files == before_files
+    assert _logical_snapshot(data_home().parent) == before_state
 
 
 def test_init_missing_pyyaml_leaves_directory_clean(monkeypatch):
@@ -449,17 +792,18 @@ def test_plan_bundle_carries_methodology_runs_and_analysis_docs():
 
 def test_the_vault_and_the_bundle_carry_synthetic_labelling():
     ok("demo", "init")
-    project = demo_dir() / "vault/Research/trpo-to-ppo"
-    figure = (
-        demo_dir() / "vault/Attachments/trpo/trpo-vs-ppo.svg"
-    ).read_text(encoding="utf-8")
+    from expnote.research.annotation_store import AnnotationStore
+    from expnote.research.carriers import SqliteCarrier
+
+    state = data_home() / "research/projects/ppo"
+    figure = (state / "images/trpo-vs-ppo.svg").read_text(encoding="utf-8")
     assert "Synthetic data: TRPO vs PPO-clip" in figure
-    assert "not training output" in (
-        project / "results/RES--PLAN-001 Two-arm readout.md"
-    ).read_text(encoding="utf-8")
-    assert "synthetic" in (
-        project / "evidence/EV--PLAN-001 Two-arm comparison.md"
-    ).read_text(encoding="utf-8").lower()
+    with AnnotationStore.open("ppo") as store:
+        carrier = SqliteCarrier(store)
+        result = carrier.read("DOC-0008").decode("utf-8")
+        evidence = carrier.read("DOC-0006").decode("utf-8")
+    assert "not training output" in result
+    assert "synthetic" in evidence.lower()
     returns = (
         data_home() / "workspaces/ppo-runs/doc-assets/t2p-analysis/returns.csv"
     ).read_text(encoding="utf-8")
@@ -621,21 +965,23 @@ def test_demo_open_initializes_and_serves(monkeypatch):
 
 def test_reset_rebuilds_a_clean_sample(sample_clock):
     ok("demo", "init")
-    (demo_dir() / "vault/stray.md").write_text("stray", encoding="utf-8")
+    state = data_home() / "research/projects/ppo"
+    (demo_dir() / "stray.md").write_text("stray", encoding="utf-8")
+    (state / "stray.md").write_text("stray", encoding="utf-8")
     data = ok("demo", "reset")
     assert data["initialized"] is True and data["removed"]["removed"] is True
-    assert not (demo_dir() / "vault/stray.md").exists()
+    assert not (demo_dir() / "stray.md").exists()
+    assert not (state / "stray.md").exists()
     assert ok("check", "--project", "ppo")["summary"]["fail"] == 0
 
 
 def test_remove_deletes_the_sample_its_state_and_its_registrations():
     ok("demo", "init")
-    project = demo_dir() / "vault/Research/trpo-to-ppo"
+    project = data_home() / "research/projects/ppo"
     data = ok("demo", "remove")
     assert data["removed"] is True
     assert not demo_dir().exists()
     assert not project.exists()
-    assert not (data_home() / "research/projects/ppo").exists()
     assert not (data_home() / "workspaces/ppo-runs").exists()
     assert "ppo" not in project_entries()
     assert "workspace.ppo-runs.dir" not in workspace_registry()
@@ -712,3 +1058,27 @@ def test_robotics_demo_runs_show_the_run_template_feature(client):
     assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
     verify = ok("artifact", "verify", "rt-eval-b", "--workspace", "ppo-runs")
     assert {row["status"] for row in verify} == {"ok"}
+
+
+def test_finding_sources_link_to_served_note_pages(client):
+    # FND-0001/2 cite RES-PLAN-001, a SQLite-carried note: the source link must
+    # name the note's stem, which is what the note page is served under.
+    base = "/api/research/projects/ppo"
+    for finding in ("FND-0001", "FND-0002"):
+        sources = ok("methodology", "show", finding, "--project", "ppo")["sources"]
+        urls = [s["url"] for s in sources if s["kind"] == "plan-material"]
+        assert urls == ["#/p/ppo/note/RES--PLAN-001%20Two-arm%20readout"], urls
+        stem = urls[0].split("/note/", 1)[1]
+        response = client.get(f"{base}/note/{stem}")
+        assert response.status_code == 200, response.text
+
+
+def test_plan_material_of_a_carried_note_records_its_stem():
+    from expnote.research import methodology_store as ms
+    from expnote.research.view import open_view
+
+    ok("demo", "init")
+    with open_view("ppo") as view:
+        material = ms.view_plan_material(view)("result", "RES-PLAN-001")
+    assert material is not None
+    assert Path(material.location).stem == "RES--PLAN-001 Two-arm readout"

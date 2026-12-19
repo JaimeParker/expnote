@@ -13,7 +13,7 @@ import re
 from expnote.research.migrate_profile import read_data
 from expnote.research.profile import Profile
 
-TEMPLATE_KINDS = ("plan", "exec", "ev", "appendix", "res")
+TEMPLATE_KINDS = ("plan", "exec", "ev", "appendix", "res", "analysis")
 EXTRA_TEMPLATES = ("todo",)
 
 

@@ -11,14 +11,23 @@ say so in their titles and text.
 
 ## What it contains
 
-- **Two plans.** `PLAN-001` (TRPO vs PPO-clip baseline) is closed: approved,
-  run, labelled by the user, read out and confirmed. `PLAN-002` (clip epsilon
-  ablation) is still a draft and waits on the user's choice between an epsilon
-  sweep and the KL-penalty variant.
-- **One frozen stage** with its rules hash, its evidence page and its appendix
-  (the endpoint table is mirrored row for row in both).
-- **A confirmed result** with the user's review and two findings: one answers
-  the open question, one records that seed variance alone explains the gap.
+The sample is a standalone (`layout: managed`, carrier `sqlite`) project: its
+documents live in `annotations.sqlite`, its workflow state and decisions live in
+`decisions.sqlite`, and only `profile.md` and `images/` are ordinary files.
+
+- **Two plans.** `PLAN-001` (TRPO vs PPO-clip baseline) went through the whole
+  strict workflow: submitted with a workflow contract, approved by a confirmed
+  decision, frozen and checklist-bound, run against four bound runs, labelled
+  by the user, read out and confirmed by a result review, then closed.
+  `PLAN-002` (clip epsilon ablation) is still a draft and waits on the user's
+  choice between an epsilon sweep and the KL-penalty variant.
+- **One frozen stage** (`PLAN-001-S1`) with its rules hash, its evidence page
+  and its appendix (the endpoint table is mirrored row for row in both),
+  bound to the four synthetic runs `t2p-trpo-s1`, `t2p-trpo-s2`,
+  `t2p-ppo-s1`, `t2p-ppo-s2`.
+- **A confirmed result** (`RES-PLAN-001`) with the user's review and two
+  findings: one answers the open question, one records that seed variance
+  alone explains the gap.
 - **A methodology store** with a closed round (two documents; the first document
   was rewritten after the user's annotation batch), two rulings in force, one
   proposed ruling, one decided and one open methodology decision, an answered
@@ -28,13 +37,13 @@ say so in their titles and text.
   steps over three phases and three parts, built from the records above. The
   approval carries a clearly synthetic quote. The bundle's Blueprint rows were
   generated with `expnote methodology blueprint propose/approve` and exported.
-- **A run registry workspace** (`ppo-runs`) with the four synthetic runs, a
-  benchmark matrix (TRPO and PPO-clip linked; Adaptive-KL still open) and a
+- **A run registry workspace** (`ppo-runs`) with six synthetic runs, a
+  benchmark matrix of 2 tasks x 3 algorithms (6 cells; 2 linked and 4 open) and a
   cross-run analysis document backed by two standard-library CSV series.
 - **A robotics run-template example** in the same workspace: the topic
   "Arm policy evaluation (robotics)" uses the `robotics-policy-eval` template and
-  holds two synthetic runs (`rt-eval-a`, `rt-eval-b`) that pin revision 1 and 2 of
-  the rig `demo-arm`, with success k/n, failure counts, a per-trial `.jsonl`
+  holds two synthetic runs (`rt-eval-a`, `rt-eval-b`) that pin revision 1 and
+  2 of the rig `demo-arm`, with success k/n, failure counts, a per-trial `.jsonl`
   artifact and one tiny generated PNG (no video).
 
 ## How to use it
@@ -53,12 +62,19 @@ already registered for another folder, `expnote demo init` refuses with
 `PROJECT_ID_TAKEN`. It also never makes itself the active project or the active
 workspace when one is already set.
 
+The project state lives under the expnote data home at
+`research/projects/ppo/` (profile, images, evidence artifact, SQLite stores and
+the `ops/` exports) and the run registry at `workspaces/ppo-runs/`. The sample
+root under `demos/trpo-to-ppo/` holds the marker and the restored methodology
+bundle copy.
+
 ## Layout of these assets
 
-- `vault/` the bundled plain local Markdown research folder (optionally
-  openable in Obsidian; no `.obsidian/` is required or shipped)
-  (profile note, plans, ops, evidence, results, decision export)
+- `assets/profile.md` the sample's managed profile (`images.dir: images`)
+- `assets/notes/` the authored note bodies (lifecycle fields stripped; the
+  workflow replay writes their state and fields into the stores)
 - `images/trpo-vs-ppo.svg` the deterministic SVG figure (no plotting library)
+- `evidence/curve.json` the synthetic deliverable registered as evidence
 - `methodology-bundle/` a `methodology export` bundle with its manifest and
   checksums
 - `workspace.json` the run-registry seed (runs, docs, benchmark matrix)

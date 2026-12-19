@@ -84,8 +84,8 @@ AuthorizationOption = Annotated[
 ]
 
 new_app = typer.Typer(
-    help="Create notes from templates: plan, exec, ev, res, decision, profile "
-    "(dry-run unless --apply).",
+    help="Create notes from templates: plan, exec, ev, res, analysis, "
+    "decision, profile (dry-run unless --apply).",
     epilog="Example: `expnote new exec --plan <PLAN_ID> --stage <STAGE> "
     '--title "<TITLE>" --apply`.',
 )
@@ -596,7 +596,8 @@ def plan_submit(
 
     --workflow JSON schema: {deliverables: [{id, question, files[],
     criteria, review: user|agent, condition?}], impact?, reopen?}.
-    Split layout only; the decision must target this PLAN.
+    Works on split and standalone (managed) layouts; the decision must target
+    this PLAN.
     """
     from expnote.research.lifecycle import read_json
     from expnote.research.workflow import plan_submission
@@ -1053,10 +1054,12 @@ def ev_publish(
             "--from-file",
             exists=True,
             dir_okay=False,
-            help="UTF-8 Markdown candidate file (type evidence or evidence-appendix "
-                "in split layout); pair with --expected-sha256 "
-                "<publicationBaseSha256 from `ev show`>. Without it a changed note "
-                    "stages a pending publication instead of overwriting.",
+            help="UTF-8 Markdown candidate file (type evidence or evidence-appendix); "
+                "pair with --expected-sha256. For an EV page the base is "
+                "publicationBaseSha256 in `ev label show <EV> --json`; for its "
+                "appendix, the sha256 in `methodology doc show <stem> --json`. "
+                "Without it a changed note stages a pending publication instead "
+                "of overwriting.",
         ),
     ],
     expected_sha256: ExpectedOption = None,
@@ -1094,10 +1097,10 @@ def res_publish(
             "--from-file",
             exists=True,
             dir_okay=False,
-            help="UTF-8 Markdown candidate file (type result in split "
-                "layout); pair with --expected-sha256 "
-                "<publicationBaseSha256>. Without it a changed note stages a "
-                    "pending publication instead of overwriting.",
+            help="UTF-8 Markdown candidate file (type result); pair with "
+                "--expected-sha256 <sha256 from `methodology doc show <stem> "
+                "--json`>. Without it a changed note stages a pending "
+                "publication instead of overwriting.",
         ),
     ],
     expected_sha256: ExpectedOption = None,
@@ -1227,8 +1230,9 @@ def ev_register(
         Path,
         typer.Option(
             "--from-file",
-            help="UTF-8 JSON: {<deliverable_id>: [<output file name>...]} "
-                "mapping outputs by deliverable and file name.",
+            help="UTF-8 JSON: {<deliverable_id>: {<declared file>: "
+                "<output path>}} mapping each deliverable's declared files to "
+                "their output paths.",
         ),
     ],
     project: ProjectOption = None,
@@ -1237,7 +1241,7 @@ def ev_register(
 ) -> None:
     """Register an EV, its appendix and delivered files for a frozen execution.
 
-    --from-file JSON schema: {"<deliverable_id>": ["<file>", ...]}.
+    --from-file JSON schema: {"<deliverable_id>": {"<declared file>": "<output path>"}}.
     Result keeps id = plan id (additive: evidenceId = this EV's record id).
     """
     from expnote.research.lifecycle import read_json, register_evidence
@@ -1903,6 +1907,33 @@ def new_res(
     run_write(
         "new res",
         lambda view: newnote.plan_new_res(view, plan_id=plan_id, title=title),
+        project=project,
+        apply=apply,
+        no_quiet=no_quiet,
+        as_json=as_json,
+    )
+
+
+@new_app.command("analysis")
+def new_analysis(
+    title: Annotated[
+        str, typer.Option("--title", help="Analysis title (one sentence).")
+    ],
+    results: Annotated[
+        list[str] | None,
+        typer.Option("--results", help="Confirmed Result id (repeat for more)."),
+    ] = None,
+    project: ProjectOption = None,
+    apply: ApplyOption = False,
+    no_quiet: NoQuietOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Create a draft summary Analysis from one or more confirmed Results."""
+    run_write(
+        "new analysis",
+        lambda view: newnote.plan_new_analysis(
+            view, results=results or [], title=title
+        ),
         project=project,
         apply=apply,
         no_quiet=no_quiet,
