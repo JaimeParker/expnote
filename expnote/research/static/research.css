@@ -1481,23 +1481,35 @@ a.hit-title:hover { color: var(--accent); }
   .doc-reader.is-no-outline > .annotation-panel { grid-column: 2; }
 }
 .doc-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
-/* Plan: the context rail joins the reader grid (appended by extraPanels). */
+/* Plan: the context rail joins the reader grid (appended by extraPanels).
+   Below 1800px there is no side outline: the fold inside main is the contents.
+   Rail and annotation panel stack in the right column and both stick. A grid
+   row does not bound sticky travel, so each gets its own slice of the viewport:
+   the rail at most 55dvh, the panel stuck below that. The panel also leaves the
+   56px page padding under the reader, so the reader end cannot push it up into
+   the rail. */
 @media (min-width: 1100px) and (max-width: 1799.98px) {
-  .plan-page .doc-reader { grid-template-columns: minmax(0, 1fr) clamp(440px, 36%, 560px); }
-  .plan-page .doc-reader > .discussion-main { grid-column: 1; }
-  .plan-page .doc-reader > .rail { grid-column: 2; }
-  .plan-page .doc-reader > .annotation-panel { grid-column: 2; }
+  .plan-page .doc-reader { grid-template-columns: minmax(0, 1fr) clamp(440px, 36%, 560px); grid-template-rows: auto 1fr; }
+  .plan-page .doc-reader > .outline-side, .plan-page .doc-reader > .doc-outline-toggle { display: none; }
+  .plan-page .doc-reader .outline-fold { display: block; }
+  .plan-page .doc-reader > .discussion-main { grid-column: 1; grid-row: 1 / span 2; }
+  .plan-page .doc-reader > .rail { grid-column: 2; grid-row: 1; max-height: 55dvh; overflow-y: auto; }
+  .plan-page .rail-body { min-height: 10rem; }
+  .plan-page .doc-reader > .annotation-panel { grid-column: 2; grid-row: 2; top: calc(var(--bar-h) + 32px + 55dvh); max-height: calc(45dvh - var(--bar-h) - 88px); }
 }
 @media (min-width: 1800px) {
-  .plan-page .doc-reader { grid-template-columns: 210px minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); }
+  /* dense: the annotation column precedes the rail's, but follows it in the DOM. */
+  .plan-page .doc-reader { grid-template-columns: 210px minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); grid-auto-flow: row dense; }
   .plan-page .doc-reader > .outline-side { grid-column: 1; }
   .plan-page .doc-reader > .discussion-main { grid-column: 2; }
   .plan-page .doc-reader > .annotation-panel { grid-column: 3; }
   .plan-page .doc-reader > .rail { grid-column: 4; }
-  .plan-page .doc-reader.is-outline-hidden { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); }
-  .plan-page .doc-reader.is-outline-hidden > .discussion-main { grid-column: 1; }
-  .plan-page .doc-reader.is-outline-hidden > .annotation-panel { grid-column: 2; }
-  .plan-page .doc-reader.is-outline-hidden > .rail { grid-column: 3; }
+  /* Outline hidden, or no headings (an empty .outline-side): no outline track. */
+  .plan-page .doc-reader.is-outline-hidden, .plan-page .doc-reader:has(> .outline-side:empty) { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem) clamp(480px, 32%, 640px); }
+  .plan-page .doc-reader:has(> .outline-side:empty) > .outline-side { display: none; }
+  .plan-page .doc-reader.is-outline-hidden > .discussion-main, .plan-page .doc-reader:has(> .outline-side:empty) > .discussion-main { grid-column: 1; }
+  .plan-page .doc-reader.is-outline-hidden > .annotation-panel, .plan-page .doc-reader:has(> .outline-side:empty) > .annotation-panel { grid-column: 2; }
+  .plan-page .doc-reader.is-outline-hidden > .rail, .plan-page .doc-reader:has(> .outline-side:empty) > .rail { grid-column: 3; }
 }
 @media (max-width: 1099.98px) {
   .plan-page .doc-reader > .rail { order: -1; }
