@@ -230,7 +230,7 @@
   .runs-view .pill { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border: 1px solid var(--runs-line); border-radius: 999px; background: var(--panel); color: var(--muted); }
 
   /* ---- run / doc records ---- */
-  .runs-view .run-sections { display: grid; gap: 12px; margin-top: 16px; }
+  .runs-view .run-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 16px; }
   .runs-view .record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
   .runs-view .edit-form { display: grid; gap: 12px; max-width: 1040px; margin-top: 16px; padding: 16px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
   .runs-view .edit-field { display: grid; gap: 6px; }
@@ -246,7 +246,8 @@
   .runs-view .metadata-list li { margin: 4px 0; }
   .runs-view .runs-doc { min-width: 0; }
   .runs-view .runs-doc .doc-page { padding: 0; }
-  /* Runs docs have no annotations rail, so give the reader the full two-column width. */
+  /* Runs docs have no annotations rail, so give the reader the full two-column width;
+     the annotation panel sits under the document. */
   .runs-view .runs-doc .doc-reader { grid-template-columns: 200px minmax(0, 1fr); align-items: start; }
   .runs-view .runs-doc .doc-reader > .outline-side {
     display: block; grid-column: 1; position: sticky; top: calc(var(--bar-h) + 1rem);
@@ -258,11 +259,17 @@
   .runs-view .runs-doc .doc-reader.is-no-outline { grid-template-columns: minmax(0, 1fr); }
   .runs-view .runs-doc .doc-reader.is-outline-hidden > .discussion-main,
   .runs-view .runs-doc .doc-reader.is-no-outline > .discussion-main { grid-column: 1; }
+  .runs-view .runs-doc .doc-reader.is-outline-hidden > .outline-side,
+  .runs-view .runs-doc .doc-reader.is-no-outline > .outline-side { display: none; }
+  .runs-view .runs-doc .doc-reader > .annotation-panel { grid-column: 2; position: static; max-height: none; }
+  .runs-view .runs-doc .doc-reader.is-outline-hidden > .annotation-panel,
+  .runs-view .runs-doc .doc-reader.is-no-outline > .annotation-panel { grid-column: 1; }
   @media (max-width: 1080px) {
     .runs-view .runs-doc .doc-reader { grid-template-columns: minmax(0, 1fr); }
     .runs-view .runs-doc .doc-reader > .outline-side { display: none; }
     .runs-view .runs-doc .doc-reader > .discussion-main { grid-column: 1; }
     .runs-view .runs-doc .doc-reader .outline-fold { display: block; }
+    .runs-view .runs-doc .doc-reader > .annotation-panel { grid-column: 1; }
   }
 
   /* ---- charts ---- */
