@@ -1,6 +1,7 @@
 import { h, chip, emptyState, icon, led, mdBlock, store, withStyle } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
-import { awaitingLine, mentionHint, messageRow, overlappingThreads, threadPicker, threadProducts } from '/research/thread-ui.js';
+import { authorOf, awaitingLine, mentionHint, messageRow, overlappingThreads, replyAuthors, threadPicker, threadProducts } from '/research/thread-ui.js';
+import { avatarEl } from '/research/avatars.js';
 import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
 
 const L = (key, params) => t(key, params);
@@ -2104,10 +2105,15 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       // title is only the reply count and the unread count; an Ask
       // card keeps its first line as the folded peek, with the counts
       // only when there are replies to count. The ANN stays in the head.
+      // An Ask card's first message sits inside the fold, so its title
+      // says who is talking: the asker before the peek, and whoever
+      // replied beside the count.
       fold.append(
         h('summary', {class:'annotation-thread-summary'},
+          foldQuestion ? avatarEl(authorOf(ann)) : null,
           foldQuestion ? h('span', {class:'annotation-thread-preview'}, foldPreviewNodes(ann)) : null,
           replies.length ? replyCount : null,
+          foldQuestion && replies.length ? replyAuthors(replies) : null,
           unread ? unreadChip : null,
         ),
       );

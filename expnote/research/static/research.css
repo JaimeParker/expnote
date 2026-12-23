@@ -3112,6 +3112,9 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .annotation-awaiting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; }
 .annotation-awaiting-agent { display: inline-flex; align-items: center; gap: 4px; }
 .annotation-awaiting .avatar { width: 18px; height: 18px; }
+.annotation-thread-summary .avatar { width: 20px; height: 20px; vertical-align: middle; margin-right: 4px; }
+.annotation-thread-summary .avatar .icon, .annotation-thread-summary .avatar .icon svg { width: 12px; height: 12px; }
+.annotation-fold-authors { display: inline-flex; gap: 2px; vertical-align: middle; }
 .annotation-mentions { list-style: none; margin: 4px 0 0; padding: 4px; max-height: 11rem; overflow-y: auto; border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--panel); }
 .annotation-mentions[hidden] { display: none; }
 .annotation-mentions > li { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: var(--r-sm); cursor: pointer; }

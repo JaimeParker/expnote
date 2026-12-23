@@ -249,4 +249,21 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
   await settle();
   assert.deepEqual(writes, [['annotations/ANN-1/read', {replySeq: 0}, 'POST']]);
 }
+// a folded Ask card says who asked and who replied
+{
+  useState();
+  const methodology = {...overview, createPath: 'annotations', askPath: 'annotations/ask', supportsBatches: true};
+  const ask = thread({ask: 1, intent: 'question', status: 'answered', replies: [
+    {reply_id: 5, author_type: 'agent', author: agent('gemini-cli', {model: 'gemini-4'}), body: 'Short answer', created_at: '2026-04-02T10:00:00Z'},
+    {reply_id: 6, author_type: 'user', author: {type: 'user', product: null}, body: 'Thanks', created_at: '2026-04-02T11:00:00Z'},
+    {reply_id: 7, author_type: 'agent', author: agent('gemini-cli', {model: 'gemini-4'}), body: 'More', created_at: '2026-04-02T12:00:00Z'},
+  ]});
+  const {panel} = mount([ask], {adapter: methodology});
+  const summary = panel.byClass('annotation-thread-summary')[0];
+  assert.ok(summary, 'the Ask card folds its conversation');
+  const kinds = summary.byClass('avatar').map(a => a.getAttribute('data-avatar'));
+  assert.equal(kinds[0], 'user', 'the asker comes first, before the peek');
+  const repliers = summary.byClass('annotation-fold-authors')[0].byClass('avatar');
+  assert.equal(repliers.length, 2, 'one avatar per distinct reply author');
+}
 console.log('annotation conversation UI passed');

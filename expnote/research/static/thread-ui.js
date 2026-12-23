@@ -46,6 +46,21 @@ export function messageRow(tag, row, { userLabel = null, body = [], props = {} }
     h('div', { class: 'annotation-msg-main' }, meta, ...body));
 }
 
+// Who wrote the replies of a folded thread: one avatar per distinct author
+// (the user, each agent product, or each unnamed model), in reply order.
+export function replyAuthors(replies) {
+  const seen = new Set();
+  const node = h('span', { class: 'annotation-fold-authors' });
+  for (const reply of replies || []) {
+    const author = authorOf(reply);
+    const key = author.type === 'agent' ? `agent:${author.product || author.model || ''}` : 'user';
+    if (seen.has(key)) continue;
+    seen.add(key);
+    node.append(avatarEl(author));
+  }
+  return seen.size ? node : null;
+}
+
 // "Waiting for" the products in `awaitingAgents`; `["*"]` is any agent.
 export function awaitingLine(awaiting) {
   if (!Array.isArray(awaiting) || !awaiting.length) return null;
