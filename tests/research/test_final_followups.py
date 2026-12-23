@@ -2,7 +2,7 @@
 Decision, `doc export --dest` into expnote's own folders, a terminal choice
 whose dialog labels differ from the Decision's, LOOP.PLAN_UNLINKED on plans
 that are over, `methodology check` before the move to schema 14, the page's
-rejection of a working agreement, the page's TIMEOUT wording and the typed
+rejection of a working agreement and the typed
 alias text of a glossary agreement.
 
 All content is invented placeholder text.
@@ -11,9 +11,6 @@ All content is invented placeholder text.
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -319,26 +316,6 @@ def test_page_reject_of_an_agreement_is_a_reject_event(world):  # noqa: F811
         mine,
     )
     assert (last["action"], last["actor"]) == ("withdraw", AGENT)
-
-
-# ---- the page's TIMEOUT wording leaves the outcome open ---------------------------
-
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_timeout_wording_says_the_outcome_is_unknown():
-    if not shutil.which("node"):
-        pytest.skip("node not found")
-    done = subprocess.run(
-        ["node", "--import", "./register.mjs", "final_followups.mjs"],
-        cwd=Path(__file__).parent / "js",
-        env={**os.environ, "RESEARCH_STATIC": str(ROOT / "expnote/research/static")},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stdout + done.stderr
 
 
 # ---- L7: the typed alias text must read as the aliases applied --------------------

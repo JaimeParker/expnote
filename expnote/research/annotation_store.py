@@ -850,16 +850,20 @@ def user_editable(store, ann, replies):
     return store.get("review_batches", ann["batch_id"])["status"] == "draft"
 
 
+def _closed(ann):
+    """Whether the thread is out of everyone's queue: unpublished, settled,
+    dismissed, corrected, or marked as handled by the user."""
+    return bool(
+        ann.get("visibility") != "published"
+        or ann.get("status") in ("settled", "dismissed")
+        or ann.get("confirmation") == "corrected"
+        or ann.get("handled_at")
+    )
+
+
 def annotation_awaiting(ann, replies):
     """Single source of truth for whether an annotation owes agent or user action."""
-    if ann.get("visibility") != "published":
-        return None
-    if ann.get("status") in ("settled", "dismissed"):
-        return None
-    if ann.get("confirmation") == "corrected":
-        return None
-    if ann.get("handled_at"):
-        # The user marked it as handled: it waits for nobody.
+    if _closed(ann):
         return None
     if review_pending(ann):
         # Nothing is owed until the user hands it over; a thread waits on
@@ -867,6 +871,12 @@ def annotation_awaiting(ann, replies):
         if not replies:
             return None
         return "user" if replies[-1]["author_type"] == "agent" else "agent"
+    if ann.get("status") == "answered" and not (
+        replies and replies[-1]["author_type"] == "user"
+    ):
+        # Delivered: nobody owes a move. The user's own message still goes to
+        # the agent (the answer to an agent's question is sent as answered).
+        return None
     if replies:
         last = replies[-1]["author_type"]
         if last == "agent":
@@ -892,10 +902,13 @@ def awaiting_agents(ann, replies):
     * a product's reply ends its own turn (a reply of an unknown product ends
       them all) and adds the other products it mentions.
     """
-    awaiting = annotation_awaiting(ann, replies)
-    # A not-handed-over item with no reply owes nothing (`awaiting` None) but
-    # agents may discuss it, so its turn is computed like any user message.
-    if awaiting is None and not (review_pending(ann) and not replies):
+    # A delivery with no reply leaves no message to answer. An answered thread
+    # with replies is still read through: an agent's `@codex` hands it on.
+    # A not-handed-over item with no reply owes nothing but agents may discuss
+    # it, so its turn is computed like any user message.
+    if _closed(ann) or (
+        not replies and ann.get("status") == "answered" and not review_pending(ann)
+    ):
         return []
     seen: set[str] = set()
     pending: set[str] = set()

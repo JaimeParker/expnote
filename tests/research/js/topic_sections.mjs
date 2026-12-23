@@ -188,7 +188,7 @@ const tabOf = (panel, key) => panel.byClass('act-tab').find((e) => e.getAttribut
   const label = tabOf(mixed, 'unread').byClass('act-tab-label')[0];
   assert.equal(label.byClass('act-tab-main')[0].textContent, 'Unread replies');
   assert.equal(label.byClass('act-tab-sub')[0].textContent, '未读回复');
-  assert.equal(tabOf(mixed, 'review').byClass('act-tab-sub')[0].textContent, '待确认');
+  assert.equal(tabOf(mixed, 'review').byClass('act-tab-sub')[0].textContent, '需要你决定');
   setLang('zh');
   const zh = annotationActivityPanel({project: 'mockid', activity: {unread: [a]}});
   const zhLabel = tabOf(zh, 'unread').byClass('act-tab-label')[0];
@@ -240,17 +240,16 @@ const tabOf = (panel, key) => panel.byClass('act-tab').find((e) => e.getAttribut
   const open = rows[1];
   const meter = open.byClass('batch-meter')[0];
   const seg = (name) => meter.byClass(name)[0];
-  assert.equal(seg('is-resolved').style.getPropertyValue('flex-grow'), '2');
-  assert.equal(seg('is-review').style.getPropertyValue('flex-grow'), '1');
+  assert.equal(seg('is-delivered').style.getPropertyValue('flex-grow'), '3', 'resolved and delivered-unsettled alike');
+  assert.equal(meter.byClass('batch-seg').length, 2);
   assert.equal(seg('is-pending').style.getPropertyValue('flex-grow'), '2');
   assert.ok(meter.byTag('i').concat(meter.byClass('batch-seg')).every((e) => e.getAttribute('style') === null));
-  assert.match(open.byClass('annotation-progress')[0].textContent, /3\/5 delivered · 1 awaiting confirmation · 2 resolved/);
+  assert.match(open.byClass('annotation-progress')[0].textContent, /3\/5 delivered · 2 resolved/);
   assert.equal(rows[0].byClass('batch-meter').length, 0, 'no meter without progress');
   assert.equal(rows[0].byClass('annotation-progress').length, 0);
   // A finished meter has no empty remainder.
   const done = batchList([{batchId: 'BAT-0200', state: 'open', docId: 'DOC-0101', versionSeq: 1, annotations: [], progress: {total: 2, delivered: 2, pendingUserConfirmation: 0, userResolved: 2, agentResolved: 0}}], 'mockid');
   assert.equal(done.byClass('is-pending').length, 0);
-  assert.equal(done.byClass('is-review').length, 0);
   // An older payload without doc, count or dates still renders.
   const bare = batchList([{batchId: 'BAT-0300', state: 'notes'}], 'mockid');
   safe(bare);

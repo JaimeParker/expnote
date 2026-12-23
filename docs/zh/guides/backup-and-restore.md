@@ -66,12 +66,24 @@ expnote methodology restore-export /backups/example-methodology --apply
 
 ```bash
 expnote methodology export-store --json              # 预演：看看会写出什么
-expnote methodology export-store --apply             # 重写 ops/annotations.jsonl
-expnote methodology restore-store --from ops/annotations.jsonl --apply
+expnote methodology export-store --apply             # 更新 ops/annotations/
+expnote methodology restore-store --from ops/annotations --apply
 ```
 
-`export-store` 写一份确定性的 `ops/annotations.jsonl`（外部 root 时是
-`<discussions root>/_expnote/annotations.jsonl`）。这个形式**只**携带旧的讨论表：
+`export-store` 写一个确定性的 `ops/annotations/` 目录（外部 root 时是
+`<discussions root>/_expnote/annotations/`）：每篇文档、每个 topic 和项目各一个
+JSONL 文件（{doc}`布局 <../reference/storage-layout>`）。每次写操作都会让它保持最新。
+
+`restore-store` 读这个目录。`--from` 接受这种结构的目录或单个 JSONL 文件；不给
+`--from` 时，如果只有单个 `annotations.jsonl`（没有目录）就读它，两者都在则拒绝。恢复项目自己的目录时，如果 expnote 写过的文件有缺失，会被拒绝
+（`EXPORT_INCOMPLETE`）；每个 `--replace` 结果都列出 `droppedDocs`，即库里有而恢复
+内容里没有的文档，请在预演时查看。
+
+只有单文件 `annotations.jsonl` 的项目，在第一次写时得到这个目录。之后单文件若未被
+改过就删除（副本放进状态目录的 `journal/`）；改过的则保留并一直报告，直到你删掉它
+或传 `--force`。
+
+这个形式**只**携带旧的讨论表：
 轮次、批注、回复、brief、术语、topic map 及其事件日志。它**不**携带 methodology
 记录、用户的话、批次指示、plan 链接与豁免、文档正文、文档补充材料（哪些文档挂在哪个版本上）、
 `discussion_rounds.close_words` 或 `glossary_terms.words_id`。
@@ -81,9 +93,11 @@ expnote methodology restore-store --from ops/annotations.jsonl --apply
 - 一旦库里有了 methodology 记录，`restore-store --replace` 会被
   `RESTORE_NEEDS_BUNDLE`（退出 5）拒绝：replace 只对旧模型写出的库安全。
 - 恢复出来的、没有指示的已发布批次保持为历史：不会再有人被要求重新交付。
-- 如果有人手工改过生成的 `annotations.jsonl`，下一次写会警告 `EXPORT_FAILED` /
-  `DISCUSS_EXPORT_DIVERGED` 并放着文件不动；用
-  `expnote methodology export-store --apply --force` 修复。
+- 如果 `annotations/` 里的文件被手工改过，或里面有 expnote 没写过的文件（隐藏
+  文件除外），下一次写会警告 `EXPORT_FAILED` / `DISCUSS_EXPORT_DIVERGED`，列出这些
+  文件，并且整个导出一个字节也不写；用
+  `expnote methodology export-store --apply --force` 修复，它先把每个文件复制到
+  `journal/`，再覆盖或删除。
 
 需要一份可 diff 的旧表按行日志时用它，不要把它当作唯一的备份。
 
@@ -195,7 +209,7 @@ expnote methodology restore-export /backups/example-methodology --apply --json
 | --- | --- |
 | 一篇文档正文或一条批注被删了 | 把导出包恢复到临时库，`doc export` 那个版本，重新 publish |
 | methodology 库整个没了 | `restore-export <bundle> --apply` 到空状态目录 |
-| 只有旧模型的讨论数据坏了 | `restore-store --from <file.jsonl> --apply`，接受 `STORE_RESTORE_PARTIAL` |
+| 只有旧模型的讨论数据坏了 | `restore-store --from <annotations 目录或 file.jsonl> --apply`，接受 `STORE_RESTORE_PARTIAL` |
 | execution decision 丢了或被改了 | `decision restore --from ops/decisions.jsonl --apply` |
 | run 工作区丢了 | `workspace unpack <archive> --workspace <name> --replace` |
 | 一次错误的 `adopt` | 恢复 `backups/adopt-<UTC>/`，见 {doc}`upgrade-and-rollback` |

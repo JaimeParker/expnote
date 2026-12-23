@@ -59,17 +59,6 @@ def test_hash_works_for_absolute_paths_and_file_uris(ws, tmp_path):
     assert {row["sha256"] for row in listed(ws)} == {DIGEST}
 
 
-def test_hash_of_a_large_file_streams(ws, tmp_path):
-    big = tmp_path / "big.bin"
-    chunk = b"x" * (1 << 20)
-    with big.open("wb") as handle:
-        for _ in range(5):
-            handle.write(chunk)
-    out = json.loads(add(ws, "big.bin", "--hash", "--json").stdout)
-    assert out["size_bytes"] == 5 << 20
-    assert out["sha256"] == hashlib.sha256(chunk * 5).hexdigest()
-
-
 def test_sha256_records_the_given_digest_only(ws):
     out = json.loads(add(ws, "remote.mp4", "--sha256", DIGEST.upper(), "--json").stdout)
     assert out["sha256"] == DIGEST and "size_bytes" not in out

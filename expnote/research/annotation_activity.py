@@ -31,16 +31,12 @@ Buckets (a thread may appear in several):
   message of a thread an agent opened that the user has neither read
   (`mark_read` with `replySeq` 0) nor replied to.
 * `awaiting` -- `annotation_awaiting` says the agent owes the next move,
-  and no fulfilling/`needs_review` outcome is pending the user instead.
-* `review` -- pending the user's confirmation or decision: a fulfilling
-  outcome was delivered but the user has not settled it, the latest
-  outcome is `needs_review`, or the thread otherwise awaits the user.
-  One exception: an ordinary Ask Now (`ask` + question intent) thread
-  that is `answered` and whose reader progress reaches its latest agent
-  reply is no longer pending confirmation -- the answer was read, so
-  nothing awaits the user. An explicit latest `needs_review` outcome and
-  every non-ask intent keep the old rule; reading never settles the
-  thread or changes its status/version.
+  and the thread is not in `review`.
+* `review` -- the user's move: the latest current outcome is
+  `needs_review` (the agent cannot do it), or an agent's question
+  (`agent_question`) has no reply from the user yet. An `answered` thread
+  is never here for being answered: once its reply is read, nothing waits
+  for the user. Reading never settles a thread or changes its status.
 * `researched` -- a `researched` outcome was recorded (and no later
   `needs_review` supersedes it).
 """
@@ -220,20 +216,6 @@ def _summary(row, doc, unread_count):
     }
 
 
-def _is_read_answered_ask(row, entry, read_seq, needs_review):
-    """True for an ordinary answered Ask Now fully read to its latest
-    agent reply -- the one delivered thread that no longer awaits the
-    user's confirmation. A legacy ask row (stored intent NULL) derives
-    the question intent from its `ask` flag via `intent_of`; a row with
-    no `ask` evidence (an older schema) never qualifies."""
-    if needs_review or row.get("status") != "answered":
-        return False
-    if not row.get("ask") or outcomes_mod.intent_of(row) != "question":
-        return False
-    agent_ids = entry.get("agent_ids") or []
-    return bool(agent_ids) and read_seq >= agent_ids[-1]
-
-
 def _is_live(row):
     return (
         row.get("status") in LIVE_STATUSES
@@ -322,17 +304,16 @@ def activity(store, *, doc_id=None, topic_id=None, documents=False):
 
         if live and unread_count:
             add("unread")
-        delivered = row["status"] == "answered"
         if live:
-            if _is_read_answered_ask(row, entry, read_seq, needs_review):
-                # Answered ask already read to the latest agent reply:
-                # no confirmation is pending (and it is not awaiting the
-                # agent either). The unread bucket above simply has
-                # nothing to add, since the reader is caught up.
-                pass
-            elif delivered or needs_review or awaiting == "user":
-                # Delivered (or refused with needs_review): the next move
-                # is the user's confirmation/decision, not the agent's.
+            # The user's move: something the agent says it cannot do, or an
+            # agent's question nobody has replied to. A delivered thread
+            # waits for nobody; the unread bucket is its only signal.
+            asks_user = (
+                row.get("kind") == "agent_question"
+                and awaiting == "user"
+                and not entry["user_replied"]
+            )
+            if needs_review or asks_user:
                 add("review")
             elif awaiting == "agent":
                 add("awaiting")

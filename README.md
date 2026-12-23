@@ -62,7 +62,7 @@ batch of records after adoption.
 (`methodology doc new` / `doc publish` / `publish`) stores the body in
 `annotations.sqlite` (`doc_texts`) and creates no Markdown document file on
 disk; the SQLite store, audit log `events.jsonl`, and derived backups such as
-`ops/annotations.jsonl` update normally, and readable Markdown files are
+`ops/annotations/` update normally, and readable Markdown files are
 written only by explicit `doc export`, `methodology export`, or user-only
 `promote`. `doc import-comments` reads the user's `by user:` comments from one. A
 file changed on disk does not become a version or a feedback item. Topic paths

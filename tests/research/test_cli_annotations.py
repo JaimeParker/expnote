@@ -109,10 +109,7 @@ def test_doc_show_annotations_gain_address_fields(world):
     # JSON keys on the wire; the payload builds them in this order).
     assert {"address", "label", "scope", "localNo", "legacyId"} <= set(item)
     assert list(item) == sorted(item)  # deterministic on the wire
-
-
-def test_show_doc_annotations_same_payload(world):
-    ann = add_annotation(world)
+    # The top-level `show` carries the same payload.
     data = run("show", world.doc, "--annotations")["data"]
     assert data["annotations"][0]["address"] == f"{world.doc}/ANN-1"
     assert data["annotations"][0]["legacyId"] == ann["id"]
@@ -767,28 +764,18 @@ def draft(world, body="A placeholder comment.", anchor=None):
     )
 
 
-BAD_PATHS = [{"Part": 0}, "Part", [1, 2], [], 3]
-
-
-@pytest.mark.parametrize("path", [{"Part": 0}, "Part", [1, 2], 3])
-def test_an_ask_refuses_a_section_path_that_is_not_a_list_of_headings(world, path):
+def test_an_ask_and_a_draft_refuse_a_bad_section_path(world):
     """`anchor.sectionPath` is a list of headings (absent or null for none):
     anything else is 422 USAGE_BAD_VALUE and nothing is stored, instead of an
     ask the readers crash on."""
-    response = ask(world, anchor={"exact": "zeta rule", "sectionPath": path})
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "USAGE_BAD_VALUE"
-    with world.store() as store:
-        assert store.rows("annotations") == []
-
-
-@pytest.mark.parametrize("path", [{"Part": 0}, "Part", [1, 2], 3])
-def test_a_draft_refuses_a_section_path_that_is_not_a_list_of_headings(world, path):
-    response = draft(world, anchor={"exact": "zeta rule", "sectionPath": path})
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "USAGE_BAD_VALUE"
-    with world.store() as store:
-        assert store.rows("annotations") == []
+    for path in ({"Part": 0}, "Part", [1, 2], 3):
+        for write in (ask, draft):
+            case = (write.__name__, path)
+            response = write(world, anchor={"exact": "zeta rule", "sectionPath": path})
+            assert response.status_code == 422, (case, response.text)
+            assert response.json()["error"]["code"] == "USAGE_BAD_VALUE", case
+            with world.store() as store:
+                assert store.rows("annotations") == [], case
 
 
 def test_a_draft_patch_refuses_a_section_path_that_is_not_a_list(world):

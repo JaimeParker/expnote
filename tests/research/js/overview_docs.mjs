@@ -300,3 +300,6 @@ function noteEnv(type, stem, kind, docId) {
   console.log('cache: overview write fences cached annotated GET passed');
 }
 console.log('ok');
+// Every check above has run. A detached test page keeps retrying its
+// annotator mount for 10 s (doc-page.js), so leave instead of waiting.
+process.exit(0);

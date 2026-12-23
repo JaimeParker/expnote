@@ -91,7 +91,7 @@ rewrite the local paths in `config.toml`.
   images/                        (managed projects) figures
   evidence/                      (managed projects) registered evidence files
   ops/decisions.jsonl            (managed projects) the decision backup expnote writes
-  ops/annotations.jsonl          (managed projects) the discussion backup
+  ops/annotations/               (managed projects) the discussion backup
 ```
 
 The project id is the only key; the directory name replaces `/` with `_`.
@@ -158,7 +158,7 @@ is one illustrative example; expnote follows the project profile ({doc}`/start/f
     plans/                          plans
     ops/                            exec plans, evidence appendices, logs, deviation register
     ops/decisions.jsonl             the decision backup expnote writes
-    ops/annotations.jsonl           the discussion backup (default root)
+    ops/annotations/                the discussion backup (default root)
     evidence/                       evidence pages
     results/                        one final result per plan
     discussions/<topic>/            discussion topic folders (the default root)
@@ -194,7 +194,7 @@ into a topic folder.
 |---|---|
 | `FEEDBACK.md` | live: one section per topic |
 | `GLOSSARY.md` | live, written once a term exists |
-| `annotations.jsonl` | live, only when the discussions root is external |
+| `annotations/` | live, only when the discussions root is external (see below) |
 | the diagram exports | live |
 | `ROADMAP.md` | frozen after adoption |
 | `CONSENSUS.md` | frozen after adoption |
@@ -205,6 +205,26 @@ into a topic folder.
 a new topic or record never rewrites it. Before adoption the same files are
 regenerated from the store, and `METHODOLOGY.md` in the export bundle is the
 current record either way.
+
+## The discussion backup
+
+`annotations/` (`<discussions root>/_expnote/annotations/` with an external
+root, else `ops/annotations/`) holds the discussion tables as JSONL, one row per
+line:
+
+```text
+annotations/
+  docs/<DOC-ID>.jsonl        one per document: its versions, annotations,
+                             replies, reads, outcomes, batches and events
+  topics/<topic>.jsonl       what belongs to a topic but to no single document:
+                             rounds, briefs, decisions, glossary terms, maps
+  project.jsonl              project-wide rows: roadmap, main decisions, counters
+```
+
+Every row is in exactly one file, so a write changes only the files of the
+documents and topics it touched. File names are the ids. An id that cannot name a
+file on every system (a separator, `..`, a Windows reserved name, two ids that
+differ only in case) stops the export (`EXPORT_UNSAFE_ID`).
 
 ## The built-in sample
 
@@ -229,7 +249,7 @@ bundle copy above, and the project state under
   decisions.sqlite           PPO-DEC-0001..0004 and workflow state
   events.jsonl               audit log
   ops/decisions.jsonl        decision backup
-  ops/annotations.jsonl      discussion backup
+  ops/annotations/           discussion backup
   revisions/                 derived hash-named revision copies
 ```
 

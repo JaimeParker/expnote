@@ -341,14 +341,14 @@ def test_backup_round_trips_briefs_threads_and_handled_items(tmp_path):
     command("decision", "reopen", dq["id"], "--reason", "a question", "--apply")
     item = _comment(client, headers, "a note on the old round", 2)
     client.post(f"{P}/annotations/{item}/handled", headers=headers, json={})
-    exported = tmp_path / "backup.jsonl"
+    exported = tmp_path / "backup"
     command("export-store", "--apply")
     from expnote.research.discussions import annotations_export_path
     from expnote.research.registry import open_project
 
     source = annotations_export_path(open_project("mockid"))
-    shutil.copy(source, exported)
-    text = exported.read_text()
+    shutil.copytree(source, exported)
+    text = "".join(p.read_text() for p in sorted(exported.rglob("*.jsonl")))
     assert '"recordType": "discussion_briefs"' in text
     assert '"recordType": "decision_thread"' in text
     with AnnotationStore.open("mockid") as store:

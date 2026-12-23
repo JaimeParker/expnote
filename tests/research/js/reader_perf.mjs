@@ -376,3 +376,6 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
 }
 
 console.log('reader_perf: sliced viewport KaTeX + detachment, canonical index reuse, lazy mermaid, diff memo, observer cleanup and write invalidation passed');
+// Every check above has run. A detached test page keeps retrying its
+// annotator mount for 10 s (doc-page.js), so leave instead of waiting.
+process.exit(0);

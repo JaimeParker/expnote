@@ -421,6 +421,16 @@ const fakeScope = (root) => {
   const {ctx} = makeCtx({resolve: () => emptyPayload()});
   const view = await PAGES.methodology({...ctx, arg: 'blueprint'});
   assert.ok((view.node.getAttribute('class') || '').includes('bp-page'));
+
+  // `map` goes to the Link map page, which links back to the Blueprint.
+  const map = makeCtx({resolve: () => ({nodes: [], edges: [], orphans: [], adopted: false})});
+  const mapView = await PAGES.methodology({...map.ctx, arg: 'map'});
+  assert.equal(map.requests[0][0], '/projects/mockid/methodology/map');
+  assert.ok((mapView.node.getAttribute('class') || '').includes('gmap-page'));
+  assert.equal(
+    mapView.node.byClass('gmap-back-blueprint')[0].getAttribute('href'),
+    '#/p/mockid/methodology/blueprint',
+  );
 }
 
 // ---- full page render ----------------------------------------------------------------

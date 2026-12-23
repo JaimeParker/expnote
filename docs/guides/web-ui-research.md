@@ -315,9 +315,9 @@ The agent answers an annotation in the reply box (Markdown and LaTeX are
 rendered), from the CLI with `methodology reply DOC-0042/ANN-1 --body-file F`
 recording an `--outcome`, or settles a legacy annotation with `--status
 settled` — a `read` batch closes when all its annotations are settled (or
-dismissed). On a workflow-v2 annotation a fulfilling reply leaves it `answered`
-pending your confirmation; `methodology confirm-delivered` settles it as the
-agent's confirmation. The option set the categories map to is
+dismissed). On a workflow-v2 annotation a fulfilling reply leaves it `answered`:
+it shows as unread until you read it, and then nothing waits for you. You may
+follow up or settle it; `methodology confirm-delivered` lets the agent settle it. The option set the categories map to is
 fixed in code; the dialog's options are data (`methodology batch-actions set`,
 on the user's words) for the legacy publish path, where an option can be
 renamed, disabled, or made to require text. A batch published before categories

@@ -2497,6 +2497,9 @@ def test_every_user_act_takes_only_a_choice_that_names_it(store, note, name):
         assert ("declares no act" in error.message) == (picked == "Later")
     no_options = ms.chosen(f"Placeholder dialog? {text}", "Go", relayed_by=AGENT)
     refused("CHOICE_MISMATCH", perform, no_options)
+    if text and name != "close_round":
+        # An act on a text needs a choice that shows that text.
+        refused("CHOICE_TEXT_MISMATCH", perform, dialog(act, "Go", ""))
     assert everything(store) == before
     perform(dialog(act, "Go", text))
     stored = store.conn.execute(
@@ -3272,22 +3275,6 @@ def test_a_choice_drops_only_the_question_it_names(store):
 
 @pytest.mark.parametrize(
     "name",
-    sorted(
-        name
-        for name, (_, _, text) in USER_ACTS.items()
-        if text and name != "close_round"
-    ),
-)
-def test_a_choice_that_does_not_name_its_target_is_refused(store, note, name):
-    setup, act, _ = USER_ACTS[name]
-    perform = setup(store, note)
-    before = everything(store)
-    refused("CHOICE_TEXT_MISMATCH", perform, dialog(act, "Go", ""))
-    assert everything(store) == before
-
-
-@pytest.mark.parametrize(
-    "name",
     ["agent:user", "agent:Web", "agent:SYSTEM", "agent:agent:user", "agent:Agent:web"],
 )
 def test_the_store_refuses_reserved_agent_names(store, name):
@@ -3574,6 +3561,15 @@ def test_a_selected_description_is_stored_as_the_dialog_showed_it(store):
         "agent:mod\u00e8le",
         "agent:model/x",
         "agent:",
+        "agent:user.",
+        "agent:user_",
+        "agent:user-",
+        "agent:.web",
+        "agent:_system_",
+        "agent:-",
+        "agent:...",
+        "agent:_",
+        "agent:agent:user.",
     ],
 )
 def test_agent_names_are_ascii_and_look_alikes_of_reserved_names_are_reserved(
@@ -4078,28 +4074,6 @@ def test_a_selection_is_stored_in_the_shown_options_spelling(store):
         "SELECT selected_json FROM user_words ORDER BY words_id DESC LIMIT 1"
     ).fetchone()[0]
     assert json.loads(stored) == [{"act": "approve", "label": "Go"}]
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "agent:user.",
-        "agent:user_",
-        "agent:user-",
-        "agent:.web",
-        "agent:_system_",
-        "agent:-",
-        "agent:...",
-        "agent:_",
-        "agent:agent:user.",
-    ],
-)
-def test_punctuated_look_alikes_and_names_without_a_letter_are_refused(store, name):
-    before = everything(store)
-    assert not ms.is_agent(name)
-    refused("USAGE_BAD_ACTOR", ms.new_question, store, text="Q?", by=name)
-    refused("USAGE_BAD_ACTOR", ms.quoted, "Placeholder.", relayed_by=name)
-    assert everything(store) == before
 
 
 def test_names_with_a_letter_or_digit_and_no_reserved_core_are_agents():

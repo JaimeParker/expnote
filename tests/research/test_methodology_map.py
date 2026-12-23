@@ -246,24 +246,6 @@ def test_the_page_draws_the_map(project, tmp_path):  # noqa: F811
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_the_methodology_page_links_to_the_blueprint_and_map():
-    root = Path(__file__).resolve().parents[2] / "expnote/research/static"
-    methodology = (root / "methodology.js").read_text()
-    pages = (root / "pages.js").read_text()
-    blueprint = (root / "methodology-blueprint.js").read_text()
-    map_js = (root / "methodology-map.js").read_text()
-    request = (root / "request.js").read_text()
-    # The Blueprint is the primary whole-picture view; the map stays a secondary route.
-    assert "methodologyBlueprint" in methodology
-    assert 'part === "blueprint"' in pages
-    assert 'part === "map"' in pages
-    assert "methodologyMap" in blueprint
-    assert "methodologyBlueprint" in map_js
-    # The blueprint and its historical/diff reads navigate through the cache.
-    assert 'rest[1] === "blueprint"' in request
-    assert 'rest[2] === "diff"' in request
-
-
 def test_nodes_carry_their_group_source_count_and_raised_in(project, tmp_path):  # noqa: F811
     g = graph(tmp_path)
     by_id = {n["id"]: n for n in m("map")["data"]["nodes"]}

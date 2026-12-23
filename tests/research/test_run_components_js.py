@@ -42,36 +42,6 @@ def test_components_under_node(script):
     assert _node(script).endswith("ok")
 
 
-def test_every_phase1_component_has_its_module():
-    names = sorted(p.stem for p in COMPONENTS.glob("*.js"))
-    for (
-        expected
-    ) in "docs files kv markdown media metadata metrics rig-card table text".split():
-        assert expected in names
-    index = (COMPONENTS / "index.js").read_text(encoding="utf-8")
-    for (
-        module
-    ) in "docs files kv markdown media metadata metrics rig-card table text".split():
-        assert f"/research/runs/components/{module}.js" in index
-
-
-def test_components_hold_no_inline_code_external_urls_or_dynamic_eval():
-    files = sorted(COMPONENTS.glob("*.js"))
-    assert len(files) >= 11
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        name = path.name
-        assert not re.search(r"https?://(?!www\.w3\.org)", text), name
-        assert "unpkg" not in text and "googleapis" not in text, name
-        assert 'setAttribute("style"' not in text and "style:" not in text, name
-        assert not re.search(r"<[a-z][^>]* style=", text), name
-        assert not re.search(r"\bon(?:click|submit|error|load)=", text), name
-        assert "eval(" not in text and "new Function" not in text, name
-        assert ".style.cssText" not in text and ".style." not in text, name
-        assert "insertAdjacentHTML" not in text and "outerHTML" not in text, name
-        assert "document.write" not in text, name
-
-
 def test_only_server_rendered_html_reaches_innerhtml():
     allowed = {"text.js": 1, "docs.js": 1}
     for path in sorted(COMPONENTS.glob("*.js")):
@@ -93,10 +63,3 @@ def test_component_css_uses_theme_tokens_only():
     tokens = set(re.findall(r"var\(--([a-z-]+)", body))
     theme = {"ink", "muted", "rule", "panel", "accent", "green", "amber", "red"}
     assert tokens <= theme
-
-
-def test_trusted_image_pattern_is_the_only_ui_change():
-    ui = (STATIC / "ui.js").read_text(encoding="utf-8")
-    assert r"/^\/api\/runs\/[^/?#]+\/artifacts\/[^/?#]+\/file/]" in ui, (
-        "the contract 6.6 pattern is missing"
-    )

@@ -246,18 +246,6 @@ def test_runs_modules_are_served_under_the_shell_csp(client):
     assert client.get("/research/runs/../research.html").status_code == 404
 
 
-def test_runs_stylesheet_lives_in_its_layer_and_never_touches_the_page_root():
-    css = (RUNS / "runs.css").read_text(encoding="utf-8")
-    assert css.lstrip().startswith("/*") and "@layer runs {" in css
-    assert not re.search(r"(?m)^\s*(:root|html|body)\b", css)
-    inside = css[css.index("@layer runs {") :]
-    selectors = re.findall(r"(?m)^\s{2}([^\s@/}][^{]*)\{", inside)
-    assert selectors, "no rules found"
-    for selector in selectors:
-        for part in selector.split(","):
-            assert part.strip().startswith((".runs-view", ".runs-modal-backdrop")), part
-
-
 def test_runs_element_rules_never_reach_rendered_markdown():
     """Rendered Markdown (.prose) keeps research.css's measure and heading sizes.
 
@@ -282,24 +270,13 @@ def test_runs_element_rules_never_reach_rendered_markdown():
     assert not re.search(rf"\.runs-view (?:\.markdown )?({tags})\s*\{{", inside)
 
 
-def test_runs_modules_hold_no_inline_code_or_external_urls():
-    assert sorted(p.name for p in RUNS.glob("*.js"))
-    for path in [*RUNS.glob("*.js"), RUNS / "runs.css"]:
-        text = path.read_text(encoding="utf-8")
-        assert not re.search(r"https?://(?!www\.w3\.org)", text), path.name
-        assert "unpkg" not in text and "googleapis" not in text, path.name
-        if path.suffix == ".js":
-            assert 'setAttribute("style"' not in text and "style:" not in text, (
-                path.name
-            )
-            assert not re.search(r"<[a-z][^>]* style=", text), path.name
-            assert "onclick=" not in text and "onsubmit=" not in text, path.name
-
-
 def test_runs_pages_are_built_on_the_shared_page_classes():
     page = (RUNS / "page.js").read_text(encoding="utf-8")
     assert "extends PageView" in page
-    assert "extends RunsPage" in (RUNS / "run-page.js").read_text(encoding="utf-8")
+    run_page = (RUNS / "run-page.js").read_text(encoding="utf-8")
+    assert "extends RunsPage" in run_page
+    # only a re-export of TemplatePage under the old name, not a second run page
+    assert "TemplatePage as RunRecordPage" in run_page and len(run_page) < 800
     doc = (RUNS / "doc-page.js").read_text(encoding="utf-8")
     assert "withEditing(AnnotatableDocPage)" in doc
     editable = (STATIC / "editable-doc-page.js").read_text(encoding="utf-8")
@@ -350,27 +327,6 @@ def test_table_component_is_served_and_imported_once(client):
     for name in ("fitTable", "enhanceTables", "refitTable", "readingTable"):
         assert f"export function {name}" in text
     assert 'setAttribute("style"' not in text and "style:" not in text
-
-
-def test_legacy_asset_aliases_are_kept(client):
-    assert client.get("/assets/i18n.js").status_code == 200
-    assert client.get("/assets/i18n-runs-en.js").status_code == 200
-    assert client.get("/assets/plotly.min.js").status_code in (
-        200,
-        404,
-    )  # 404 without plotly
-
-
-# ---- the old inline page is gone ----------------------------------------------------
-
-
-def test_web_module_no_longer_embeds_a_page():
-    source = (Path(__file__).parents[1] / "expnote/web.py").read_text(encoding="utf-8")
-    assert (
-        "_INDEX_HTML" not in source
-        and "<script>" not in source
-        and "<style>" not in source
-    )
 
 
 def test_top_bar_keeps_every_tab_reachable_and_leaves_no_empty_search_box():

@@ -5754,7 +5754,7 @@ def _fulfilling_since_user(store, ann, outcomes=None):
 
 
 def _delivered_pending_ids(store, anns):
-    """Ids of annotations already agent-delivered and pending the user:
+    """Ids of annotations already agent-delivered and not settled:
     status `answered` with a fulfilling outcome since the last user reply
     (incremental progress made by reply, awaiting batch closure)."""
     out = set()
@@ -5774,8 +5774,8 @@ def _batch_progress(store, batch_id):
     ones the user has since resolved); `userResolved` the items the user
     settled/dismissed, including those withdrawn before delivery. When
     present, `agentResolved` counts separate agent confirmations.
-    `pendingUserConfirmation` counts the delivered rest,
-    waiting on the user; `awaitingAgent` the remainder."""
+    `pendingUserConfirmation` counts the delivered rest (delivered, not
+    settled; the user owes nothing); `awaitingAgent` the remainder."""
     anns = [
         a
         for a in batch_annotations(store, batch_id)
@@ -5893,7 +5893,7 @@ def _validate_batch_outcomes(
 
     A fulfilling outcome on a workflow-v2 annotation (explicit intent or
     a per-item batch) is `pending_user`: the delivery marks it `answered`
-    awaiting the user's confirmation and never settles it. Only a legacy
+    (delivered, not settled) and never settles it. Only a legacy
     annotation `settle`s on delivery. A question's `answered` outcome
     needs answer text of its own -- an individual outcome note or an
     existing agent reply: a bulk `--ack`/`--note` (or the derived-kind
@@ -6041,7 +6041,7 @@ def _validate_batch_outcomes(
                 "intent": intent,
                 "fulfilled": fulfilled,
                 # Legacy fulfilment settles; workflow-v2 fulfilment is an
-                # agent delivery pending the user's confirmation.
+                # agent delivery that leaves the item unsettled.
                 "settle": fulfilled and not workflow_v2,
                 "pending_user": fulfilled and workflow_v2,
             }
@@ -6092,8 +6092,8 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
     outcome fulfils its intent (`annotation_outcomes.FULFILLING`) or records
     `needs_review` (the agent cannot do it; the annotation stays open and
     reappears in `inbox` under `followUps`). A fulfilled workflow-v2
-    annotation (per-item batch or explicit intent) is marked `answered`,
-    pending the user's confirmation -- agent delivery never settles it;
+    annotation (per-item batch or explicit intent) is marked `answered`
+    (delivered, not settled) -- agent delivery never settles it;
     `delivered`/`pendingUserConfirmation` in the result name those ids and
     `batch` carries `progress` (delivered vs user-resolved). An item
     already delivered incrementally by a reply needs no second outcome:
@@ -6326,7 +6326,7 @@ def _reply_outcome(store, ann, intent, status, outcome, target, per_item=False):
     batch; a legacy annotation (intent derived from its category) settles
     as before. A workflow-v2 annotation (explicit intent or per-item) is
     never settled by the reply itself. A fulfilling reply maps to
-    `answered` pending confirmation, whatever --status was asked for."""
+    `answered`, whatever --status was asked for."""
     explicit = (
         ann.get("intent") in _outcomes.INTENTS or outcome is not None or per_item
     )
@@ -6478,10 +6478,10 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
 
     On a workflow-v2 annotation (explicit intent or per-item batch) a
     fulfilling reply is incremental agent progress: it marks the
-    annotation `answered`, pending the user's confirmation, however
-    `--status` was asked, and a later batch delivery closes the batch
-    without re-recording that evidence. The agent may separately confirm
-    delivery. A user follow-up requeues it. Legacy annotations without
+    annotation `answered` (delivered, not settled), however `--status`
+    was asked, and a later batch delivery closes the batch without
+    re-recording that evidence. The agent may separately settle it with
+    `confirm-delivered`. A user follow-up requeues it. Legacy annotations without
     an explicit intent settle on a reply as before.
 
     Returns {annotation, reply, closedBatchIds, outcome,
@@ -6618,10 +6618,11 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
 
 
 def confirm_delivered_annotation(store, ref, *, by):
-    """The agent confirms an annotation it has already delivered.
+    """The agent settles an annotation it has already delivered (optional
+    housekeeping).
 
     The explicit counterpart to a delivery: the annotation must be
-    `answered` (delivered pending the user's confirmation) with a
+    `answered` (delivered, not settled) with a
     fulfilling outcome recorded since the user's last word on it -- the
     delivery evidence is the audit basis, and no second reply or outcome
     is written. The annotation settles by the agent, on itself as its
@@ -6630,8 +6631,8 @@ def confirm_delivered_annotation(store, ref, *, by):
     An undelivered, follow-up-reopened or evidence-free `answered` item
     is refused (`NOT_PENDING_CONFIRMATION`): confirming never skips a
     delivery or an unresolved follow-up. Ordinary delivery and reply
-    are unchanged -- they still leave the item `answered` for the user,
-    who can still settle it or follow up (which requeues it) instead.
+    are unchanged -- they leave the item `answered`, and the user can
+    settle it or follow up (which requeues it) instead.
     Covers per-item batch annotations and ask-now annotations alike.
 
     Returns {annotation, confirmedBy, statusBy, statusBasis, evidence,
@@ -6674,9 +6675,9 @@ def confirm_delivered_annotation(store, ref, *, by):
                 + (
                     "no fulfilling outcome since the user's last word"
                     if ann.get("status") == "answered"
-                    else "nothing delivered pending confirmation"
+                    else "no unsettled delivery"
                 )
-                + "; only a delivered annotation can be confirmed",
+                + "; only a delivered annotation can be confirmed as delivered",
                 "deliver it first (a fulfilling outcome or reply), then "
                 "confirm it; a follow-up needs a new delivery",
             )

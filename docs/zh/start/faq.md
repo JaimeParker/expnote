@@ -104,7 +104,7 @@ Ruling 文本、同意术语、放弃 Question、结束一轮、采用模型，�
 
 不会。发布（`methodology doc new` / `doc publish` / `publish`）把文档正文存进
 SQLite（`annotations.sqlite`，即 `doc_texts`），不会在磁盘上创建 Markdown 文档
-文件；SQLite 存储、审计日志 `events.jsonl` 以及 `ops/annotations.jsonl` 这类
+文件；SQLite 存储、审计日志 `events.jsonl` 以及 `ops/annotations/` 这类
 派生备份会照常更新，可读的 Markdown 文件只在明确导出或仅限用户执行的 `promote`
 时才会写出。明确导出写到哪里取决于命令：`doc export DOC` 默认写到被跟踪的文档
 路径（可以在本地研究文件夹内，或用 `--dest` 写到受保护根目录之外）；

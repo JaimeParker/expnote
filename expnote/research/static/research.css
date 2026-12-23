@@ -2640,8 +2640,7 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .batch-progress-block > p { margin: 0; font: 500 .76rem/1.3 var(--font-mono); color: var(--muted); }
 .batch-meter { display: flex; gap: 2px; block-size: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--rule) 45%, transparent); }
 .batch-seg { flex-basis: 0; block-size: 100%; border-radius: 2px; }
-.batch-seg.is-resolved { background: var(--green); }
-.batch-seg.is-review { background: var(--amber); }
+.batch-seg.is-delivered { background: var(--green); }
 .batch-seg.is-pending { background: var(--rule); }
 .batch-note { font-size: var(--font-small); color: var(--muted); padding-inline-start: 9px; border-inline-start: 2px solid var(--rule); line-height: 1.45; }
 .batch-meta-col { display: grid; justify-items: end; align-content: start; gap: 4px; }

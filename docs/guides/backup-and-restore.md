@@ -74,12 +74,27 @@ is real.
 
 ```bash
 expnote methodology export-store --json              # dry run: what the export would write
-expnote methodology export-store --apply             # rewrite ops/annotations.jsonl
-expnote methodology restore-store --from ops/annotations.jsonl --apply
+expnote methodology export-store --apply             # update ops/annotations/
+expnote methodology restore-store --from ops/annotations --apply
 ```
 
-`export-store` writes a deterministic `ops/annotations.jsonl` (or
-`<discussions root>/_expnote/annotations.jsonl` with an external root).
+`export-store` writes a deterministic `ops/annotations/` directory (or
+`<discussions root>/_expnote/annotations/` with an external root): one JSONL file
+per document, per topic and for the project
+({doc}`layout <../reference/storage-layout>`). Every write keeps it up to date.
+
+`restore-store` reads that directory. `--from` takes a directory of this shape or
+one JSONL file; without `--from`, a single `annotations.jsonl` beside (or instead
+of) the directory is read when it is the only one, and the command refuses when
+both are there. Restoring the project's own directory is refused
+(`EXPORT_INCOMPLETE`) while files expnote wrote there are missing, and every
+`--replace` result lists `droppedDocs`, the documents of the store that the
+restored rows do not contain; read it in the dry run.
+
+A project that has the single file `annotations.jsonl` gets the directory on its
+first write. The single file is then deleted if it is unedited (a copy goes to the
+state directory's `journal/`); an edited one is kept and reported until you remove
+it or pass `--force`.
 
 This form carries the **old discussion tables only**: rounds, annotations,
 replies, briefs, glossary terms, topic maps and their event log. It does **not**
@@ -95,9 +110,11 @@ to which version), `discussion_rounds.close_words` or
   approved version, comment or step hint. Use the full bundle in that case.
 - A published batch restored without an instruction stays history: nobody is
   asked to re-deliver it.
-- If someone hand-edited the generated `annotations.jsonl`, the next write warns
-  `EXPORT_FAILED` / `DISCUSS_EXPORT_DIVERGED` and leaves the file alone; repair it
-  with `expnote methodology export-store --apply --force`.
+- If a file in `annotations/` was edited by hand, or a file expnote did not write
+  is in it (hidden files aside), the next write warns `EXPORT_FAILED` /
+  `DISCUSS_EXPORT_DIVERGED`, names the files and writes none of the export;
+  repair it with `expnote methodology export-store --apply --force`, which
+  overwrites or removes them after copying each to `journal/`.
 
 Use it when you need a diffable line log of the old tables, not as your only
 backup.
@@ -227,7 +244,7 @@ instead, `--vault-root` can be omitted.)
 | --- | --- |
 | A document body or an annotation was deleted | restore the bundle into a scratch store, `doc export` the version, re-publish it |
 | The methodology store is gone | `restore-export <bundle> --apply` into an empty state directory |
-| Only old-model discussion data is wrong | `restore-store --from <file.jsonl> --apply` and accept `STORE_RESTORE_PARTIAL` |
+| Only old-model discussion data is wrong | `restore-store --from <annotations dir or file.jsonl> --apply` and accept `STORE_RESTORE_PARTIAL` |
 | Execution decisions were lost or edited | `decision restore --from ops/decisions.jsonl --apply` |
 | A run workspace was lost | `workspace unpack <archive> --workspace <name> --replace` |
 | A bad `adopt` run | restore `backups/adopt-<UTC>/`, see {doc}`upgrade-and-rollback` |

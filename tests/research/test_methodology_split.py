@@ -659,7 +659,9 @@ def test_grouping_backup_in_the_external_root(tmp_path):
         False,
         None,
     )
-    assert "main_decisions" in (external / "_expnote/annotations.jsonl").read_text()
+    assert "main_decisions" in (
+        external / "_expnote/annotations/project.jsonl"
+    ).read_text()
     exported = vault.rglob("*.jsonl")
     assert not any("main_decision" in p.read_text() for p in exported)
     assert not any("Rule" in p.read_text() for p in vault.rglob("decisions.jsonl"))

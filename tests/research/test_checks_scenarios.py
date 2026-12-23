@@ -18,11 +18,41 @@ def codes(result, level=None):
     return {f.code for f in result.findings if level is None or f.level == level}
 
 
+# Scenarios whose expected codes (bar LINK.UNRESOLVED) must be at FAIL level.
+MUST_FAIL = {
+    "res_decision_not_linking",
+    "ev_no_appendix",
+    "ev_agent_without_authorization",
+    "frozen_rules_edited",
+    "plan_without_result",
+    "plan_running_needs_frozen_exec",
+}
+# Scenarios that must have no FAIL finding at all.
+NO_FAIL = {
+    "ev_agent_authorization_row4",
+    "ev_agent_authorization_quote",
+    "legacy_ev_exempt",
+    "legacy_exec_exempt",
+    "superseded_result_allowed",
+    "frozen_rules_amended",
+    "archived_duplicate_plan_id_ignored",
+    "ignored_preview_folder",
+    "alias_resolves_link",
+    "nfd_filename_link",
+}
+
+
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_scenario_produces_expected_codes(tmp_path, name):
+    assert MUST_FAIL | NO_FAIL <= set(SCENARIOS)
     expected = SCENARIOS[name][1]
-    found = codes(run(tmp_path, name))
+    result = run(tmp_path, name)
+    found = codes(result)
     assert expected <= found, (name, expected - found)
+    if name in MUST_FAIL:
+        assert codes(result, "FAIL") >= expected - {"LINK.UNRESOLVED"}, name
+    if name in NO_FAIL:
+        assert codes(result, "FAIL") == set(), name
 
 
 def test_base_vault_has_no_fail_and_only_info_new_codes(tmp_path):
@@ -31,42 +61,6 @@ def test_base_vault_has_no_fail_and_only_info_new_codes(tmp_path):
     assert [f for f in result.findings if f.level == "FAIL"] == []
     assert {f.code for f in new} == {"SCHEMA.OLD"}
     assert {f.code for f in regular} <= {"LINK.ORPHAN_IMAGES", "SCHEMA.LEGACY_FORMAT"}
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "res_decision_not_linking",
-        "ev_no_appendix",
-        "ev_agent_without_authorization",
-        "frozen_rules_edited",
-        "plan_without_result",
-        "plan_running_needs_frozen_exec",
-    ],
-)
-def test_failing_scenarios_have_fail_findings(tmp_path, name):
-    assert codes(run(tmp_path, name), "FAIL") >= SCENARIOS[name][1] - {
-        "LINK.UNRESOLVED"
-    }
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "ev_agent_authorization_row4",
-        "ev_agent_authorization_quote",
-        "legacy_ev_exempt",
-        "legacy_exec_exempt",
-        "superseded_result_allowed",
-        "frozen_rules_amended",
-        "archived_duplicate_plan_id_ignored",
-        "ignored_preview_folder",
-        "alias_resolves_link",
-        "nfd_filename_link",
-    ],
-)
-def test_clean_scenarios_have_no_fail(tmp_path, name):
-    assert codes(run(tmp_path, name), "FAIL") == set()
 
 
 def test_levels_of_selected_codes(tmp_path):

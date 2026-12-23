@@ -48,7 +48,7 @@ agent 重写文档、做后续研究，还是只读一读，可以附一句话�
 | 结果（Outcome） | agent | 读完或满足该条目之后 | `ack`、`answered`、`revised`、`researched`、`needs_review`、`linked` |
 
 类别是该条目固定的意义。意图告诉 agent 这个批次该怎么处理。结果记录实际上发生了
-什么。`needs_review` 表示 agent 没法完成该条目，需要你的关注；单独的 `linked`
+什么。`needs_review` 表示 agent 没法完成该条目，需要你决定；单独的 `linked`
 永远不算满足一个 question 或 research 请求。
 
 ## Agent 交付流程
@@ -63,11 +63,14 @@ Agent 会：
 2. 用 `expnote methodology batch deliver BAT-... --apply` 交付工作；
 3. 用一个正文文件和结果来回复：
    `expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --outcome revised --outcome-doc DOC-0042 --outcome-version 2 --agent agent:<model> --apply`；
-4. 用 `expnote methodology confirm-delivered DOC-0042/ANN-1 --agent agent:<model> --apply`
-   确认一条已经交付的回答。
+4. 可选：用 `expnote methodology confirm-delivered DOC-0042/ANN-1 --agent agent:<model> --apply`
+   结掉一条已经交付的回答。
 
-workflow-v2 的回复会把一条批注标为 `answered`，等待确认。`confirm-delivered`
-把它作为 agent 的交付确认来落定，而不是作为用户的回答。
+workflow-v2 的回复会把一条批注标为 `answered`。回复读过之后就没有任何事在等你：
+读之前它显示为未读；你可以追问（会交回给 agent）或结掉它，但不必操作。只有当
+agent 做不了某个条目（`needs_review`），或者它向你提了一个你还没回答的问题时，页面
+才要你决定。`confirm-delivered` 是以 agent 的身份结掉一条已交付的条目，不算用户的
+回答。
 
 ## 示例里的批注链
 
@@ -137,9 +140,8 @@ Methodology、Overview 和 Runs 文档把每条批注显示为一段对话。每
   `settled`。`draft` 批注是旧版本 expnote 遗留的，仍可编辑、删除或发送。
 - `open` 表示已发布的条目尚未关闭。
 - `needs_research` 标出需要进一步调查的条目。
-- `answered` 表示已记录一次 agent 的满足。在 workflow-v2 的回复里，它等待交付
-  确认。
-- `settled` 表示已交付并确认。示例里的批注在 agent 交付 DOC-0001 v2 之后落定。
+- `answered` 表示已记录一次 agent 的满足：已交付、未结掉。没有人欠下一步。
+- `settled` 表示已结掉。示例里的批注在 agent 交付 DOC-0001 v2 之后落定。
 - `dismissed` 表示该条目带着 agent 或用户的依据被搁置。
 - 用户用审阅完成发送批注时，批次变为 `published`。它的指令在还没有
   请求时从 `uninstructed` 开始（在记录用户指令之前 agent 无法交付它），等待 agent

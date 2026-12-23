@@ -1341,7 +1341,7 @@ def export_store(
         False, help="Explicitly overwrite a diverged export or conflicting destination."
     ),
 ):
-    """Regenerate the deterministic ops/annotations.jsonl backup from SQLite."""
+    """Regenerate the deterministic ops/annotations/ backup from SQLite."""
 
     def action():
         context = open_project(project)
@@ -1352,15 +1352,25 @@ def export_store(
             plan = annotation_export.plan_export(store, ctx, target, force=force)
             if plan.problem:
                 raise plan.problem
+            if plan.legacy_problem and not apply:
+                raise plan.legacy_problem
             warnings = []
+            kept_legacy = None
             if apply:
-                annotation_export.sync_export(
-                    store,
-                    ctx,
-                    target,
-                    command=invoked("discuss export-store"),
-                    force=force,
-                )
+                try:
+                    annotation_export.sync_export(
+                        store,
+                        ctx,
+                        target,
+                        command=invoked("discuss export-store"),
+                        force=force,
+                    )
+                except ResearchError as error:
+                    if not error.details.get("legacyOnly"):
+                        raise
+                    # The export is written; only the edited single file of an
+                    # earlier version is left. Finish, then report it.
+                    kept_legacy = error
                 if store.rows("discussion_topics"):
                     try:
                         discussions.sync_feedback_export(context, store, force=force)
@@ -1371,13 +1381,31 @@ def export_store(
                 warnings.extend(
                     discussions.sync_records_export(context, store, force=force)
                 )
+                if kept_legacy:
+                    raise kept_legacy
             return CommandResult(
-                {"sha256": plan.sha256, "dryRun": not apply},
+                {"sha256": plan.sha256, "files": len(plan.hashes), "dryRun": not apply},
                 warnings=warnings,
                 exit_code=4 if not apply and plan.change else 0,
             )
 
     run_command("discuss export-store", as_json, action)
+
+
+def _own_export(context) -> Path:
+    """The project's own export to restore when `--from` names none."""
+    directory = discussions.annotations_export_path(context)
+    legacy = annotation_export.legacy_export_path(directory)
+    if not legacy.is_file():
+        return directory
+    if not directory.is_dir():
+        return legacy
+    raise ResearchError(
+        "USAGE_BAD_OPTION",
+        f"both {directory} and {legacy} exist; say which one to restore",
+        exit_code=2,
+        remediation=f"pass --from {directory} or --from {legacy}",
+    )
 
 
 @discuss_app.command("restore-store")
@@ -1391,8 +1419,9 @@ def restore_store(
     source: str | None = typer.Option(
         None,
         "--from",
-        help="Annotation-export JSONL backup file to restore (default: the "
-        "store's own annotations.jsonl export; not Markdown).",
+        help="Annotation export to restore: a directory of JSONL files or one "
+        "JSONL file (default: the store's own annotations/ export, or the "
+        "single annotations.jsonl of an earlier version; not Markdown).",
     ),
     replace: bool = typer.Option(
         False, help="Replace existing annotation store rows during restore."
@@ -1402,20 +1431,28 @@ def restore_store(
 
     def action():
         context = open_project(project)
-        target = (
-            Path(source)
-            if source
-            else discussions.annotations_export_path(context)
+        chosen = Path(source) if source else _own_export(context)
+        own = discussions.annotations_export_path(context)
+        if chosen.resolve() == own.resolve():
+            with AnnotationStore.open_for_preview(context.entry.id) as store:
+                annotation_export.check_complete(store, own)
+        records = annotation_export.read_export(
+            chosen, lambda path: _bytes(str(path))
         )
-        records = annotation_export.parse_export(_bytes(str(target)))
-        return _write(
-            project,
-            apply,
-            lambda s, c: {
+
+        def restore(s, c):
+            dropped = (
+                {"droppedDocs": annotation_export.dropped_docs(s, records)}
+                if replace
+                else {}
+            )
+            return {
                 "restored": annotation_export.restore_rows(s, records, replace=replace),
+                **dropped,
                 "_warnings": annotation_export.restore_warnings(),
-            },
-        )
+            }
+
+        return _write(project, apply, restore)
 
     run_command("discuss restore-store", as_json, action)
 

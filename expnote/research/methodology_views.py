@@ -14,7 +14,10 @@ from urllib.parse import quote
 
 from expnote.research import agent_products, doc_kinds
 from expnote.research.annotation_store import awaiting_agents
-from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS  # noqa: F401
+from expnote.research.doc_kinds import (  # noqa: F401
+    DISCUSSION_DOC_KINDS,
+    OVERVIEW_DOC_KINDS,
+)
 from expnote.research.render import locate_anchor
 
 

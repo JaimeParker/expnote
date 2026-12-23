@@ -70,7 +70,8 @@ has a profile note and, usually, a linked run-registry workspace.
   `METHODOLOGY.md`, `records.jsonl`, every topic's documents and annotations, and
   `archive/archive.jsonl`. It is restored by `methodology restore-export` and is
   the backup a rollback relies on. Distinct from the **JSONL backup**
-  (`export-store`/`restore-store`), which carries the old discussion tables only.
+  (`export-store`/`restore-store`: the `annotations/` directory, one file per
+  document), which carries the old discussion tables only.
 
 ## Notes in the research folder
 

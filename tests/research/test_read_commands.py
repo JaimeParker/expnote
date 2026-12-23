@@ -8,10 +8,8 @@ from pathlib import Path
 import pytest
 from decisionkit import seed
 from minivault import (
-    EV_PATH,
     EXEC_PATH,
     PLAN_PATH,
-    RES_PATH,
     build_vault,
     make_workspace,
     write,
@@ -434,10 +432,6 @@ def test_bundle_gates_explain_what_blocks_the_next_step(world):
     running = gates["next"][0]
     assert running["ok"] is False
     assert [u["code"] for u in running["unmet"]] == ["LIFE.PLAN_NO_FROZEN_EXEC"]
-
-
-def test_unused_paths_stay_referenced():
-    assert EV_PATH and EXEC_PATH and RES_PATH
 
 
 ITEM_KEYS = {

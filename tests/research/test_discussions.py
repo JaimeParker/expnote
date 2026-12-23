@@ -224,11 +224,12 @@ def test_restore_replace_and_mutation_previews(tmp_path):
     )
     command("ack", ann["id"], code=4)
     context = open_project("mockid")
-    target = context.resolved.material_dir / "ops/annotations.jsonl"
-    before = target.read_bytes()
+    target = context.resolved.material_dir / "ops/annotations"
+    before = {p: p.read_bytes() for p in sorted(target.rglob("*.jsonl"))}
+    assert before
     preview = command("restore-store", "--replace", code=4)
     restored = command("restore-store", "--replace", "--apply")
-    assert target.read_bytes() == before
+    assert {p: p.read_bytes() for p in sorted(target.rglob("*.jsonl"))} == before
     # The JSONL is a partial backup: both runs say so and name the bundle restore.
     for result in (preview, restored):
         (partial,) = [

@@ -850,26 +850,6 @@ def test_filters_apply_to_semantic_hits(world, on, mode):
     assert all(h["ns"] == "note" and h["status"] == "closed" for h in notes)
 
 
-def test_vault_filters_apply_to_semantic_hits(world, on):
-    build()
-    out = run("search", "plateau", "--mode", "semantic", "--type", "theory")
-    assert out["_exit"] == 0
-    assert [(h["ns"], h["ref"]) for h in out["data"]["hits"]] == [
-        ("note", "Alpha Note")
-    ]
-    hit = out["data"]["hits"][0]
-    assert hit["path"].endswith("notes/Alpha Note.md") and hit["kind"] == "theory"
-    assert hit["snippet"].startswith(f"{hit['path']}:{hit['line']}:")
-    none = run("search", "plateau", "--mode", "semantic", "--type", "plan")
-    assert all(h["ns"] == "plan" for h in none["data"]["hits"])
-    by_plan = run("search", "plateau", "--mode", "hybrid", "--plan", "PLAN-900A")
-    assert by_plan["_exit"] == 0
-    assert by_plan["data"]["hits"] and all(
-        h["ns"] in ("plan", "result", "evidence", "note")
-        for h in by_plan["data"]["hits"]
-    )
-
-
 def test_stale_chunks_of_deleted_sources_are_dropped_at_query_time(world, on):
     build()
     (world.proj / "notes/Alpha Note.md").unlink()

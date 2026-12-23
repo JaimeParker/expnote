@@ -141,7 +141,8 @@ moved the workflow-v2 annotation to `answered`; the reply adds the written
 answer to the thread and records its own outcome. Do not pass
 `--status answered` here: the item is already `answered`, and a second status
 change is refused. The fulfilling outcome does not settle the item as the
-user's resolution; it stays pending confirmation.
+user's resolution: it is delivered and unsettled, and the user does not have to
+act on it.
 
 ## 5. Write the `respond` YAML
 
@@ -202,9 +203,9 @@ If `turn check` reports:
 - `USER_ITEMS_UNREPLIED`, answer the user's open items;
 - `NO_BRIEF_SINCE_USER_ACTIVITY`, store a new brief.
 
-## 7. Confirm delivery and hand back
+## 7. Settle the delivery and hand back
 
-Confirm the delivered item, then read the user's queue:
+Optionally, settle the delivered item; then read the user's queue:
 
 ```console
 $ expnote methodology confirm-delivered DOC-0003/ANN-1 \

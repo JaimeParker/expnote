@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from readkit import invoke
 
-from expnote.research import discuss_cli, doc_capabilities
+from expnote.research import discuss_cli
 from expnote.research import doc_capabilities as caps
 from expnote.research.annotation_store import AnnotationStore, store_path
 from expnote.research.carriers import SqliteCarrier
@@ -84,6 +84,7 @@ def test_builtin_matrix():
         "runs_doc": (True, True),
         "evidence": (True, False),
     }
+    assert set(caps.KINDS) == set(expected)
     for kind, (annotate, edit) in expected.items():
         got = caps.resolve(kind, project={}, global_={}, facts=sqlite)
         assert (got["annotate"], got["edit"]) == (annotate, edit), kind
@@ -505,9 +506,3 @@ def test_a_vault_file_document_cannot_be_edited(tmp_path):
     )
     assert refused.status_code == 403, refused.text
     assert refused.json()["error"]["code"] == "DOC_LOCKED"
-
-
-def test_module_exports():
-    assert doc_capabilities.KINDS == (
-        "methodology", "plan", "evidence", "result", "analysis", "runs_doc"
-    )  # fmt: skip

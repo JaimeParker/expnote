@@ -127,7 +127,8 @@ $ expnote methodology reply DOC-0003/ANN-1 \
 `doc new --for-batch` 那次调用已经记录了 `researched` outcome，并把 workflow-v2
 批注移到 `answered`；这次 reply 把文字回答补进线程，并记录它自己的 outcome。
 这里不要传 `--status answered`：条目已经是 `answered`，第二次改状态会被拒绝。
-满足要求的 outcome 不会把条目当作已由用户解决；它会保持待确认。
+满足要求的 outcome 不会把条目当作已由用户解决：它是已交付、未结掉的状态，用户
+不必对它做任何操作。
 
 ## 5. 写 `respond` YAML
 
@@ -186,9 +187,9 @@ $ expnote methodology turn check --project ppo --json
 - `USER_ITEMS_UNREPLIED`：回答用户开放的那些条目；
 - `NO_BRIEF_SINCE_USER_ACTIVITY`：存一条新的 brief。
 
-## 7. 确认交付并交回
+## 7. 结掉交付并交回
 
-确认已交付的条目，然后读取用户的队列：
+可选：结掉已交付的条目；然后读取用户的队列：
 
 ```console
 $ expnote methodology confirm-delivered DOC-0003/ANN-1 \

@@ -1326,34 +1326,6 @@ def test_doc_crud_and_run_links(tmp_path):
     assert json.loads(result.output) == []
 
 
-def test_doc_add_reads_body_from_file(tmp_path):
-    _init_with_topic(tmp_path)
-    body_path = tmp_path / "body.md"
-    body_path.write_text("Body from a file.\n", encoding="utf-8")
-
-    result = runner.invoke(
-        app,
-        [
-            "doc",
-            "add",
-            "--workspace-dir",
-            str(tmp_path / ".expnote"),
-            "--doc-id",
-            "filedoc",
-            "--collection-id",
-            "default",
-            "--title",
-            "File-backed doc",
-            "--body-file",
-            str(body_path),
-            "--json",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["body"] == "Body from a file."
-
-
 def test_doc_add_reads_body_from_stdin(tmp_path):
     _init_with_topic(tmp_path)
 

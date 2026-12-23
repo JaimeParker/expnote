@@ -179,8 +179,8 @@ has `status` `draft`, `open`, `needs_research`, `answered`, `settled` or
 | instruction `open` | waiting for the agent | `batch deliver`, `doc publish --for-batch`, `doc new --for-batch`, or `batch instruct` (user's words); a `note` batch closes at publishing |
 | instruction `closed` | delivered, or the user's notes closed at once | terminal |
 | annotation `open` | saved: agents can read and reply; the document is revised after Review complete | the user saves it (legacy `draft` → `open` when sent) |
-| annotation `needs_research` → `answered` | needs investigation, then an agent fulfilment is recorded | a reply or delivery records the outcome; on a workflow-v2 annotation a fulfilling outcome leaves it `answered` pending confirmation |
-| annotation `settled` | delivered and confirmed | `confirm-delivered` (agent basis) or the user; terminal unless the user reopens it |
+| annotation `needs_research` → `answered` | needs investigation, then an agent fulfilment is recorded | a reply or delivery records the outcome; on a workflow-v2 annotation a fulfilling outcome leaves it `answered` (delivered; nobody has to act) |
+| annotation `settled` | closed | the user, or optionally `confirm-delivered` (agent basis) after a delivery; terminal unless the user reopens it |
 | annotation `dismissed` | set aside with an agent or user basis | terminal unless the user reopens it |
 
 Only the user reopens a `settled` or `dismissed` annotation. A published batch

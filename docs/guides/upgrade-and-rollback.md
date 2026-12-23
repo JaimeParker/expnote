@@ -36,7 +36,7 @@ A migration writes:
   version already exists;
 - one `STORE_MIGRATED` warning per step, so a v12 store opened once prints two;
 - one audit line (`discuss migrate`) in `events.jsonl`;
-- a rewrite of `<discussion root>/_expnote/annotations.jsonl`.
+- an update of `<discussion root>/_expnote/annotations/`.
 
 It never writes the decision store and never writes the vault. The migration
 cannot migrate the decision store's `workflow` table into anything; it only reads
@@ -157,9 +157,12 @@ cp <state-dir>/annotations.sqlite.v13.bak <state-dir>/annotations.sqlite
 expnote discuss export-store --apply --force
 ```
 
-Why step 4 matters: the JSONL export on disk was written by the newer code. The
-first write by the old code would warn `EXPORT_FAILED`, and `expnote check` would
-report `DISCUSS_EXPORT_DIVERGED` until the export matches the store again.
+Why step 4 matters: the export on disk was written by the newer code, and has to
+match the restored store again. Code that writes a single `annotations.jsonl`
+creates that file and leaves the `annotations/` directory as it is. The newer
+code, run again, deletes an unedited single file, and reports
+`DISCUSS_EXPORT_DIVERGED` if the directory does not match the store: delete the
+directory or run `export-store --apply --force`.
 
 **What is lost.** Everything written after the backup was taken: page acts,
 methodology records, plan links, review marks, and any document version published

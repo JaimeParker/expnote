@@ -22,11 +22,14 @@ def test_profiles_are_distinct_and_frozen():
 
 
 def test_raw_html_is_text_and_quotes_survive():
-    rendered = render_markdown("> quoted\n\n<script>alert(1)</script>\n\n`<b>`")
+    rendered = render_markdown(
+        "> quoted\n\n<script>alert(1)</script>\n\n`<b>`\n\n**ok**"
+    )
     assert "<blockquote>" in rendered  # the old html.escape broke `>` quotes
     assert "<script>" not in rendered
     assert "&lt;script&gt;" in rendered
     assert "<code>&lt;b&gt;</code>" in rendered
+    assert "<strong>ok</strong>" in rendered
 
 
 def test_comments_and_task_lists_are_left_as_written():

@@ -109,7 +109,7 @@ def _paths(root: Path, meta: dict) -> dict:
         "imagesDir": state / "images",
         "profile": state / "profile.md",
         "decisions": state / "ops" / "decisions.jsonl",
-        "annotations": state / "ops" / "annotations.jsonl",
+        "annotations": state / "ops" / "annotations",
         "bundle": root / meta["methodologyBundleRel"],
     }
 

@@ -1,13 +1,11 @@
 """Phase 1 step 1 (skeleton) of docs/design/run-templates.md.
 
-The stubs import, the two hooks run, the DDL of section 2.2 migrates twice, and a
+The two hooks run, the DDL of section 2.2 migrates twice, and a
 database from before the DDL migrates without changing any existing output.
 """
 
 from __future__ import annotations
 
-import importlib
-import json
 import sqlite3
 from pathlib import Path
 
@@ -20,36 +18,6 @@ from expnote.db import SCHEMA_VERSION, connect, migrate, paths_for
 from expnote.web import create_app
 
 runner = CliRunner()
-ROOT = Path(__file__).parents[1] / "expnote"
-
-MODULES = [
-    "expnote.ext_cli",
-    "expnote.ext_web",
-    "expnote.run_templates",
-    "expnote.run_templates.schema",
-    "expnote.run_templates.resolve",
-    "expnote.run_templates.fields",
-    "expnote.run_templates.cli",
-    "expnote.run_templates.web",
-    "expnote.rigs",
-    "expnote.rigs.store",
-    "expnote.rigs.cli",
-    "expnote.rigs.web",
-    "expnote.run_media",
-    "expnote.run_media.roots",
-    "expnote.run_media.serve",
-    "expnote.run_media.rows",
-    "expnote.run_media.hashing",
-    "expnote.run_media.cli",
-    "expnote.run_media.web",
-]
-DATA = [
-    "ml-rl",
-    "robotics",
-    "robotics-policy-eval",
-    "robotics-control-tuning",
-    "robotics-field-trial",
-]
 NEW_COLUMNS = {
     "topics": {"template"},
     "artifacts": {"sha256", "size_bytes", "metadata_json"},
@@ -101,19 +69,6 @@ def outputs(state: Path) -> dict[str, str]:
             "artifact", "list", "run-a", "--json", "--workspace-dir", s
         ).output,
     }
-
-
-@pytest.mark.parametrize("name", MODULES)
-def test_stubs_import(name):
-    importlib.import_module(name)
-
-
-def test_data_files_are_template_documents():
-    for name in DATA:
-        path = ROOT / "run_templates/data" / f"{name}.json"
-        loaded = json.loads(path.read_text())
-        # lanes A and R filled every file; each is a template document now
-        assert loaded["kind"] == "expnote-run-template" and loaded["id"] == name
 
 
 def test_hooks_run_and_register_their_lanes(ws):

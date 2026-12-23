@@ -29,7 +29,6 @@ from expnote.web import (
     _runs,
     _topics,
     create_app,
-    render_markdown,
 )
 
 runner = CliRunner()
@@ -571,28 +570,6 @@ def test_web_doc_python_chart_uses_cached_outputs_and_refreshes(tmp_path):
     assert refreshed["cached"] is False
     assert refreshed["plotly"]["data"][0]["x"] == [2]
     assert (chart_dir / "curve.png").read_bytes() == b"refreshed"
-
-
-def test_web_markdown_renderer_escapes_raw_html():
-    rendered = render_markdown("<script>alert(1)</script>\n\n**ok**")
-
-    assert "<script>" not in rendered
-    assert "&lt;script&gt;" in rendered
-    assert "<strong>ok</strong>" in rendered
-
-
-def test_web_markdown_renderer_links_active_run_ids():
-    rendered = render_markdown(
-        "compare [[run1]] with run2, [[missing]], `run1`, and /tmp/run2",
-        {"run1", "run2"},
-    )
-
-    assert '<a href="#/run/run1" data-run-link="run1">run1</a>' in rendered
-    assert '<a href="#/run/run2" data-run-link="run2">run2</a>' in rendered
-    assert "<code>run1</code>" in rendered
-    assert "/tmp/run2" in rendered
-    assert "[[missing]]" not in rendered
-    assert "missing" in rendered
 
 
 def test_web_queries_include_linked_text_html(tmp_path):

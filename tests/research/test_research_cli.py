@@ -9,7 +9,6 @@ import pytest
 from minivault import (
     IMAGES_REL,
     PROFILE_FIXTURE,
-    SCENARIOS,
     build_vault,
     scenario_vault,
 )
@@ -323,7 +322,3 @@ def test_alternate_root_reports_path_note(tmp_path):
     result = invoke("check", "--json")
     assert result.exit_code == 0
     assert str(stale) in payload(result)["meta"]["pathNote"]
-
-
-def test_every_scenario_is_listed_for_cli_smoke():
-    assert "base" in SCENARIOS  # guards the CLI tests against an emptied table

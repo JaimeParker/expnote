@@ -564,12 +564,12 @@ def test_root_move_never_nests_expnote(world, tmp_path):
     external = tmp_path / "elsewhere" / "discussion"
     external.mkdir(parents=True)
     run("root", "--set", str(external), "--move", "--apply")
-    assert (external / "_expnote" / "annotations.jsonl").is_file()
+    assert (external / "_expnote/annotations/project.jsonl").is_file()
     assert (external / "_expnote" / "placeholder.txt").is_file()
     assert not (external / "_expnote" / "_expnote").exists()
     run("root", "--clear", "--move", "--apply")
     assert not (internal / "_expnote" / "_expnote").exists()
-    assert Path(context.resolved.material_dir, "ops/annotations.jsonl").is_file()
+    assert Path(context.resolved.material_dir, "ops/annotations").is_dir()
 
 
 # ---- E3: the built-in methodology guide -----------------------------------------

@@ -85,13 +85,13 @@ def test_web_without_intent_is_unchanged(world):
     assert (item["intent"], item["ask"]) == ("comment", False)
 
 
-@pytest.mark.parametrize("intent", ["comment", "research", "nope", "", 1, ["question"]])
-def test_web_refuses_other_intents(world, intent):
+def test_web_refuses_other_intents(world):
     doc = seeded(world)
-    response = post(doc, intent=intent)
-    assert response.status_code >= 400, response.text
-    assert response.json()["error"]["code"] == "USAGE_BAD_VALUE"
-    assert run("inbox")["data"]["documentAnnotations"] == []
+    for intent in ("comment", "research", "nope", "", 1, ["question"]):
+        response = post(doc, intent=intent)
+        assert response.status_code >= 400, (intent, response.text)
+        assert response.json()["error"]["code"] == "USAGE_BAD_VALUE", intent
+        assert run("inbox")["data"]["documentAnnotations"] == [], intent
 
 
 def test_cli_annotate_takes_the_intent(world):

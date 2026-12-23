@@ -170,8 +170,8 @@ Ruling、Decision、Question 和 Risk 计算，从不存储。
 | 指令 `open` | 等待 agent | `batch deliver`、`doc publish --for-batch`、`doc new --for-batch`，或 `batch instruct`（用户的话）；`note` 批次在发布时即关闭 |
 | 指令 `closed` | 已交付，或用户的笔记立即关闭了它 | 终态 |
 | 批注 `open` | 已保存：agent 可读可回复；审阅完成后才修改文档 | 用户保存它（旧 `draft` 发送时变为 `open`） |
-| 批注 `needs_research` → `answered` | 需要调查，然后记录了 agent 的满足 | 回复或交付记录结果；在 workflow-v2 批注上，满足性的结果会让它保持 `answered` 等待确认 |
-| 批注 `settled` | 已交付并确认 | `confirm-delivered`（agent 依据）或用户；除非用户重开，否则是终态 |
+| 批注 `needs_research` → `answered` | 需要调查，然后记录了 agent 的满足 | 回复或交付记录结果；在 workflow-v2 批注上，满足性的结果会让它保持 `answered`（已交付，没有人必须操作） |
+| 批注 `settled` | 已结掉 | 用户，或交付后可选的 `confirm-delivered`（agent 依据）；除非用户重开，否则是终态 |
 | 批注 `dismissed` | 带着 agent 或用户依据被搁置 | 除非用户重开，否则是终态 |
 
 只有用户能重开一条 `settled` 或 `dismissed` 批注。已发布但指令行还不存在的批次

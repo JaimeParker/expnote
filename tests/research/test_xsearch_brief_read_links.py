@@ -27,7 +27,7 @@ from expnote.research import ref_text, refs, xsearch
 from expnote.research.annotation_store import AnnotationStore, store_path
 from expnote.research.app_shell import workspace_key
 from expnote.research.registry import open_project
-from expnote.research.textkit import link_target, parse_link
+from expnote.research.textkit import parse_link
 from expnote.research.view import open_view
 from expnote.workspace import data_home, default_workspace_dir
 
@@ -174,12 +174,6 @@ def view(**kwargs):
 def test_parse_link_keeps_section_label_and_embed(raw, expected):
     parsed = parse_link(raw)
     assert (parsed.target, parsed.section, parsed.label, parsed.embed) == expected
-
-
-def test_link_target_is_unchanged():
-    assert link_target("a#b|c") == "a"
-    assert link_target("Note.md") == "Note"
-    assert link_target("a\\|b") == "a"
 
 
 def test_wikilink_render_label_uses_the_parsed_section(world):
@@ -669,18 +663,6 @@ def test_build_brief_collects_every_section_and_top_three_next_steps(world):
     assert "staleRuns" in w1
 
 
-def test_build_brief_fast_skips_the_expensive_checks(world):
-    from expnote.research.brief import build_brief
-
-    with view() as v:
-        slow, _ = build_brief(v)
-        fast, _ = build_brief(v, fast=True)
-    assert slow["doctor"].get("skipped") is not True
-    assert fast["doctor"]["skipped"] is True and fast["findings"]["skipped"] is True
-    assert {k for k in slow if k not in ("doctor", "findings")} <= set(fast)
-    assert fast["workspaces"] == slow["workspaces"]
-
-
 def test_home_payload_shape_is_untouched_by_the_shared_helpers(world):
     from expnote.research.home import build_home
 
@@ -931,16 +913,6 @@ def test_typed_ids_render_in_workspace_markdown(world):
     assert "nothing-here" in html and 'data-ref="nothing-here"' not in html
     plain = render_runs_markdown("See [[abcd1234]].", {"abcd1234"})
     assert 'data-run-link="abcd1234"' in plain and "data-ref" not in plain
-
-
-def test_status_chip_css_is_class_based():
-    css = (
-        Path(xsearch.__file__)
-        .parent.joinpath("static/research.css")
-        .read_text(encoding="utf-8")
-    )
-    assert '.wl[data-status="in-force"]' in css or ".wl[data-status]" in css
-    assert "style=" not in css
 
 
 # ---- the resolver is shared and closed with its view -------------------------------
@@ -1313,6 +1285,9 @@ def test_brief_fast_never_calls_checks(world, monkeypatch):
     with view() as slow:
         full, _ = build_brief(slow)  # the full brief still runs them
     assert "skipped" not in full["findings"]
+    assert full["doctor"].get("skipped") is not True
+    assert {k for k in full if k not in ("doctor", "findings")} <= set(brief)
+    assert brief["workspaces"] == full["workspaces"]
 
 
 # -- the Web UI wires the typed refs -------------------------------------------------

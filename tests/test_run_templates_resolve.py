@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_run_templates_contract_doc import BLOCKS, _merge
+from test_run_templates_contract_doc import BLOCKS, COMPONENTS, FIELD_TYPES, _merge
 
 from expnote import run_templates
 from expnote.run_templates import resolve
@@ -84,6 +84,20 @@ def test_ml_rl_resolves_to_todays_page_and_list():
     ]  # fmt: skip
     assert resolved["statuses"] is None and resolved["validation"] == "off"
     assert resolved["namespace"] is None and resolved["benchmark"] is None
+    assert [s["title"] for s in resolved["sections"] if s["component"] == "text"] == [
+        "@runs.run.purpose", "@runs.run.relation", "@runs.run.result",
+    ]  # fmt: skip
+    assert [c["col"] for c in resolved["list"]["columns"]] == [
+        "id", "fit", "text", "text", "text"
+    ]  # fmt: skip
+    rows = {s["id"]: s.get("edit", {}).get("rows") for s in resolved["sections"]}
+    assert (rows["purpose"], rows["relation"], rows["result"], rows["analysis"]) == (
+        4, 4, 3, 12,
+    )  # fmt: skip
+    panels = {s["id"]: s for s in resolved["sections"] if s["component"] == "metrics"}
+    assert panels["wandb"]["dom_id"] == "wandb-panel"
+    assert panels["tensorboard"]["dom_id"] == "tensorboard-panel"
+    assert panels["wandb"]["when"] == {"present": "wandb_url"}
     assert "abstract" not in resolved and "extends" not in resolved
 
 
@@ -100,6 +114,10 @@ def test_each_contract_example_resolves_like_the_reference_merge(builtin, name):
     assert got.resolved["rig"]["fields"] == reference.get("rig", {}).get("fields", [])
     assert got.abstract is (name == "robotics")
     assert got.extends == BLOCKS[name].get("extends")
+    for section in got.resolved["sections"]:
+        assert section["component"] in COMPONENTS, (name, section["id"])
+        for column in section.get("options", {}).get("columns", []):
+            assert column["type"] in FIELD_TYPES, (name, section["id"], column)
 
 
 def test_presets_expand_use_entries_and_keep_parent_options(builtin):

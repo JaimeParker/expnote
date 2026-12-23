@@ -96,8 +96,8 @@
 | `methodology source list <id> [--all]` | 某个条目的来源及其最近一次检查状态（不在任何已登记外部根目录下的旧 `markdown` 来源带 `unrooted: true`） |
 | `project mount list` | `file` 来源使用的已登记外部根目录（只读） |
 | `methodology batch-actions list [--all]` | 发布对话框的选项（保留的 `category:read`、`category:dispatch`、`category:revise`、`category:note` 以及发布的 `request` 动作固定在代码里，对话框从不列出它们） |
-| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；每次回复都记录一个 outcome（`ack`、`answered`、`revised`、`researched`、`needs_review`、`linked`；默认是 `answered`，结掉时默认是满足要求的类型）并指明目标；带 `--outcome needs_review` 且没有 `--status` 时记录为何做不了；在 workflow-v2 批注上，满足要求的回复把它标为 `answered` 等待确认，而 `--status settled` 结掉旧版批注（agent 写的批注为 `SETTLE_NEEDS_USER_BASIS`），`read` 批次的所有批注都结掉后该批关闭 |
-| `methodology confirm-delivered <address> [--apply] --agent M` | 以 agent 身份确认一条已经交付的批注：它必须处于 `answered`，并且在用户最后一句话之后有一个满足要求的 outcome（逐项交付、满足要求的回复或随手提问）；记录下来的 outcome 就是审计依据，不再写新回复；它以 `status_by` 为 agent 结掉，绝不当作已由用户解决；默认只预览 |
+| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | 用 Markdown 与 LaTeX 回复一条已发布批注（只追加）；提问（`ask: true`，阅读时随手问的）默认记为 `answered` 并离开 `asks`；每次回复都记录一个 outcome（`ack`、`answered`、`revised`、`researched`、`needs_review`、`linked`；默认是 `answered`，结掉时默认是满足要求的类型）并指明目标；带 `--outcome needs_review` 且没有 `--status` 时记录为何做不了；在 workflow-v2 批注上，满足要求的回复把它标为 `answered`（已交付、未结掉），而 `--status settled` 结掉旧版批注（agent 写的批注为 `SETTLE_NEEDS_USER_BASIS`），`read` 批次的所有批注都结掉后该批关闭 |
+| `methodology confirm-delivered <address> [--apply] --agent M` | 可选的整理操作：以 agent 身份结掉一条已经交付的批注（并非必须）；它必须处于 `answered`，并且在用户最后一句话之后有一个满足要求的 outcome（逐项交付、满足要求的回复或随手提问）；记录下来的 outcome 就是审计依据，不再写新回复；它以 `status_by` 为 agent 结掉，绝不当作已由用户解决；默认只预览 |
 | `methodology review [--sync] [--json]` | 审阅中的方法论记录；`--sync` 查找并修复缺失的计划审阅标记（`LOOP.REVIEW_MARK_MISSING`），空修复也只预览并以 `4` 退出；`list`、`delegate`、`confirm` 和 `flag` 子命令是旧的审阅队列 |
 | `methodology show <id> [--version --lines --record]` | 任意条目；采用新模式后旧编号和 `DOC-` 编号也能打开；文档的条目视图增加 `records`（在章节处引用它的 Decision/Question），主题/文档/批注增加 `raised`，批注增加 `replies` |
 | `methodology trace <DSN> [--depth N]` | Decision 的原话、来源、支持与反对的 Finding、检验它的计划、依赖它的条目 |
@@ -232,7 +232,7 @@ expnote methodology glossary retire TERM-0001 --quote "<the user's words>" --app
 
 文档正文保存在库中：`methodology doc new` / `doc publish` / `publish` 把正文存进
 `annotations.sqlite`（`doc_texts`），不会在磁盘上创建 Markdown 文档文件。SQLite
-存储、审计日志 `events.jsonl` 以及 `ops/annotations.jsonl` 这类派生备份会照常
+存储、审计日志 `events.jsonl` 以及 `ops/annotations/` 这类派生备份会照常
 更新；可读的 Markdown 文件只在明确运行 `doc export`、`methodology export` 或仅限
 用户执行的 `promote` 时才会被写出。
 
@@ -331,11 +331,12 @@ expnote methodology batch-actions set rewrite --label "Rewrite this version" --d
 `--outcomes-file FILE`（JSON 列表，元素为 `{annotation, kind?, note?, target?}`
 outcome）或 `--outcome-note <addr>=<text>` 覆盖单条 note。批量 ack 会被拒绝；
 问题的 `answered` 需要它自己的 `--outcome-note` 或已有回复（绝不能用批量的
-`--note`）。满足要求的 outcome 把批注标为 `answered` 等待用户确认，并把它移出
-`followUps`；`needs_review` 让它继续留在 `followUps` 下。批注批进度
-（`batch_view.progress`）把 `delivered` 与 `userResolved`、
-`pendingUserConfirmation` 对比计数。`confirm-delivered` 依据已记录的 outcome 结掉
-一条已经 answered 的批注，计入 `agentResolved`，而 `userResolved` 保持不变。
+`--note`）。满足要求的 outcome 把批注标为 `answered`（已交付、未结掉；用户可以追问
+或结掉，但不必操作），并把它移出 `followUps`；`needs_review` 让它继续留在
+`followUps` 下，等用户决定。批注批进度（`batch_view.progress`）把 `delivered` 与
+`userResolved`、`pendingUserConfirmation`（已交付、未结掉）对比计数。
+`confirm-delivered` 是可选的：它依据已记录的 outcome 结掉一条已经 answered 的批注，
+计入 `agentResolved`，而 `userResolved` 保持不变。
 
 页面上按 **request** 发布：`POST …/batches/{id}/publish` 发送
 `{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`，
@@ -884,11 +885,14 @@ expnote methodology export [--dest DIR --exported-at TS] --apply
 expnote methodology export --topic <round> --dest DIR [--include-annotations --include-revisions --force] --apply
 expnote methodology restore-export DIR --apply
 expnote methodology export-store --apply
-expnote methodology restore-store FILE --apply
+expnote methodology restore-store [--from DIR|FILE] --apply
 ```
 
 不带 `--topic` 的 `export` 写出完整导出包；`--topic` 配 `--dest` 是旧的轮次导出。
-`export-store` 与 `restore-store` 只携带旧的讨论表，恢复时给出
+`export-store` 在 `annotations/` 下为每篇文档、每个 topic 和项目各写一个 JSONL
+文件；它的 `--json` 数据是 `sha256`（对各文件哈希的摘要）、`files`（文件数）和
+`dryRun`。`restore-store` 在自己的目录缺文件时以 `EXPORT_INCOMPLETE` 拒绝；带
+`--replace` 时把会丢掉的文档列在 `droppedDocs` 里。`export-store` 与 `restore-store` 只携带旧的讨论表，恢复时给出
 `WARN STORE_RESTORE_PARTIAL`；完整备份是导出包配 `restore-export`。见
 {doc}`备份与恢复 <../guides/backup-and-restore>` 与
 {doc}`升级与回滚 <../guides/upgrade-and-rollback>`。

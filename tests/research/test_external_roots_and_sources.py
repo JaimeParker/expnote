@@ -657,20 +657,6 @@ def test_the_cli_attaches_a_uri_and_lists_a_safe_link_only(lab, offline):
     assert mc.source_view(hostile, "mockid")["url"] == ""
 
 
-def test_the_page_script_links_only_allowed_schemes():
-    from pathlib import Path
-
-    script = (
-        Path(__file__).parents[2] / "expnote" / "research" / "static" / "methodology.js"
-    ).read_text(encoding="utf-8")
-    assert (
-        "const URI_SCHEMES = ['https:', 'http:', 'notion:', 'obsidian:', 'zotero:']"
-        in script
-    )
-    assert "rel: 'noopener noreferrer'" in script
-    assert ".innerHTML" not in script or "style=" not in script
-
-
 # ---- legacy kinds ------------------------------------------------------------------
 
 
@@ -936,10 +922,18 @@ assert.equal(
   mod.sourceHref('p', { kind: 'uri', url: 'https://example.invalid/x' }),
   'https://example.invalid/x'
 );
-assert.equal(
-  mod.sourceHref('p', { kind: 'uri', url: 'javascript:alert(1)' }),
-  null
-);
+for (const url of [
+  'http://example.invalid/x',
+  'notion://example.invalid/x',
+  'obsidian://open?vault=x',
+  'zotero://select/items/1',
+]) {
+  assert.equal(mod.sourceHref('p', { kind: 'uri', url }), url);
+}
+const refused = ['javascript:alert(1)', 'data:text/html,x', 'ftp://example.invalid/x'];
+for (const url of refused) {
+  assert.equal(mod.sourceHref('p', { kind: 'uri', url }), null, url);
+}
 assert.equal(
   mod.sourceHref('p', {
     kind: 'file',

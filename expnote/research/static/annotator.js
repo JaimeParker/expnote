@@ -809,15 +809,16 @@ function batchSource(batch){
   if(count)parts.push(t('ann.batchSource.annotations',{count}));
   return parts.join(' · ');
 }
-// Delivery progress of a per-item batch: a segmented meter (resolved, awaiting the user's
-// confirmation, still to deliver; widths set through the CSSOM, never a style attribute) and the words.
+// Delivery progress of a per-item batch: a segmented meter (delivered or resolved, still to
+// deliver; widths set through the CSSOM, never a style attribute) and the words.
 function batchProgress(progress){
   const resolved=(progress.userResolved||0)+(progress.agentResolved||0);
-  const review=progress.pendingUserConfirmation||0;
-  const rest=Math.max(0,(progress.total||0)-resolved-review);
+  // `pendingUserConfirmation`: delivered and not settled. It draws as delivered.
+  const done=resolved+(progress.pendingUserConfirmation||0);
+  const rest=Math.max(0,(progress.total||0)-done);
   const seg=(name,n)=>n>0?withStyle(h('i',{class:`batch-seg ${name}`}),'flex-grow',String(n)):null;
   return h('div',{class:'batch-progress-block'},
-    resolved+review+rest>0?h('div',{class:'batch-meter','aria-hidden':'true'},seg('is-resolved',resolved),seg('is-review',review),seg('is-pending',rest)):null,
+    done+rest>0?h('div',{class:'batch-meter','aria-hidden':'true'},seg('is-delivered',done),seg('is-pending',rest)):null,
     bindText(h('p',{class:'small num annotation-progress'}),'ann.batchState.progress',{...progress,resolved}),
   );
 }

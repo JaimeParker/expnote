@@ -1513,19 +1513,6 @@ def test_an_archived_annotation_refuses_a_cli_reply(tmp_path):
     )
 
 
-def test_post_adopt_overview_writes_are_not_retired(tmp_path):
-    """R7: Overview documents are not methodology rounds, so adopting a
-    project leaves both Overview write actions open."""
-    adopted(tmp_path)
-    client, headers = web()
-    base = "/api/research/projects/mockid/documents/plan/PLAN-900A"
-    for path in (f"{base}/annotations", f"{base}/versions"):
-        answer = client.post(path, headers=headers, json={})
-        payload = answer.json()
-        assert payload["ok"] is False, (path, payload)
-        assert payload["error"]["code"] != "RETIRED_ENDPOINT", path
-
-
 # ---- C9a item 7: the archive surface of every caller
 
 

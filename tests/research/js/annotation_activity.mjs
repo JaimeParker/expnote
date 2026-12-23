@@ -71,33 +71,22 @@ const item = (over = {}) => ({
 {
   assert.deepEqual(activitySignals({}), {unread: 0, awaiting: false, review: false, researched: false});
   assert.deepEqual(activitySignals({unreadCount: 2.9}), {unread: 2, awaiting: false, review: false, researched: false});
+  // A delivered (answered) thread waits for nobody: unread is its only signal.
   const s = activitySignals({
-    awaiting: 'agent', status: 'answered', intent: 'research', unreadCount: 1,
+    status: 'answered', intent: 'research', unreadCount: 1,
     outcomes: [{kind: 'researched'}, {kind: 'ack'}],
   });
-  assert.deepEqual(s, {unread: 1, awaiting: false, review: true, researched: true});
-  // A bare ack does not fulfil a research intent, so nothing is delivered yet.
-  assert.equal(activitySignals({status: 'answered', intent: 'research', outcomes: [{kind: 'ack'}]}).review, false);
-  // An ordinary answered ask read to its latest agent reply no longer
-  // awaits confirmation; still-unread asks keep both signals.
-  const askRead = {ask: true, intent: 'question', status: 'answered', unreadCount: 0, lastAgentReplyId: 9, readSeq: 9, outcomes: [{kind: 'answered'}]};
-  assert.deepEqual(activitySignals(askRead), {unread: 0, awaiting: false, review: false, researched: false});
-  assert.deepEqual(activitySignals({...askRead, unreadCount: 1, readSeq: 4}), {unread: 1, awaiting: false, review: true, researched: false}, 'unread ask keeps the unread hint and the pending confirmation');
-  assert.equal(activitySignals({...askRead, outcomes: [{kind: 'answered'}, {kind: 'needs_review'}]}).review, true, 'an explicit latest needs_review still shows');
-  assert.equal(activitySignals({...askRead, ask: false}).review, true, 'a non-ask question behaves as before');
-  assert.equal(activitySignals({...askRead, intent: 'revision', outcomes: [{kind: 'revised'}]}).review, true, 'revision intents are unchanged');
-  assert.equal(activitySignals({...askRead, intent: 'research', outcomes: [{kind: 'researched'}]}).review, true, 'research intents are unchanged');
-  assert.equal(activitySignals({...askRead, intent: 'comment', outcomes: [{kind: 'answered'}]}).review, true, 'ordinary comments are unchanged');
-  // Old payloads without the ask flag cannot prove an Ask Now thread, so
-  // they keep the old pending-confirmation signal (legacy/demo compat).
-  const legacy = {...askRead};
-  delete legacy.ask;
-  delete legacy.intent;
-  delete legacy.readSeq;
-  assert.equal(activitySignals(legacy).review, true, 'no ask flag: no suppression');
-  assert.equal(activitySignals({...askRead, ask: undefined, kind: 'agent_question'}).review, true, 'an agent question is not an Ask Now');
-  assert.equal(activitySignals({...askRead, lastAgentReplyId: null, readSeq: null}).review, true, 'no read-to-latest evidence: still pending');
-  assert.equal(activitySignals({...askRead, unreadCount: undefined, readSeq: 9}).review, false, 'readSeq at the latest reply alone proves the read');
+  assert.deepEqual(s, {unread: 1, awaiting: false, review: false, researched: true});
+  // What the agent cannot do is the user's decision, until it is closed.
+  const blocked = {status: 'open', intent: 'research', awaiting: 'agent', outcomes: [{kind: 'needs_review'}]};
+  assert.deepEqual(activitySignals(blocked), {unread: 0, awaiting: false, review: true, researched: false});
+  assert.equal(activitySignals({...blocked, status: 'settled'}).review, false);
+  assert.equal(activitySignals({...blocked, outcomes: [{kind: 'needs_review'}, {kind: 'researched'}]}).review, false);
+  // An agent's question waits for the user until the user replies.
+  const question = {kind: 'agent_question', status: 'open', awaiting: 'user', replies: []};
+  assert.equal(activitySignals(question).review, true);
+  assert.equal(activitySignals({...question, awaiting: 'agent', replies: [{author_type: 'user'}]}).review, false);
+  assert.equal(activitySignals({...question, kind: 'comment'}).review, false);
   console.log('activitySignals passed');
 }
 // ---- card mounting helpers -------------------------------------------------
@@ -146,7 +135,7 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   assert.equal(node.parentNode, card);
   assert.ok(card.childNodes.indexOf(node) < card.childNodes.indexOf(card.byClass('annotation-thread')[0]), 'outside (before) the folded thread');
   assert.match(node.textContent, /2 unread/);
-  assert.match(node.textContent, /Delivered · awaiting confirmation/, 'pending confirmation is neutral (the agent may confirm too)');
+  assert.ok(!/confirmation|Needs your decision/.test(node.textContent), 'a delivery asks nothing of the reader');
   // Delivery evidence renders in the deliveries slot, outside the reply
   // fold, so a delivery shows even when the replies stay folded.
   assert.equal(deliveries.parent, card, 'deliveries slot is a direct card child, outside the fold');
@@ -259,60 +248,36 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   console.log('explicit mark-read, refusal shown and retry passed');
 }
 
-// ---- ordinary ask: reading to the latest reply clears the pending chip ----
-{
+// ---- an answered thread: reading clears the unread signal, nothing is left ----
+for (const [intent, kind] of [['question', 'answered'], ['revision', 'revised']]) {
   const ann = {
-    id: 'ANN-ASK', address: 'DOC-1/ANN-ASK', ask: true, intent: 'question', status: 'answered',
-    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0, outcomes: [{kind: 'answered', note: 'Because.', target: {}}],
+    id: `ANN-${intent}`, ask: intent === 'question', intent, status: 'answered',
+    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0, outcomes: [{kind, note: 'Because.', target: {}}],
   };
-  const {card, fold, writes, reloads} = mountCard(ann, {open: true});
+  const data = {annotationActivity: {unread: [{id: ann.id, docId: 'DOC-1'}], review: []}};
+  const {card, fold, writes, reloads} = mountCard(ann, {open: true, data});
   const signalsRow = () => card.byClass('annotation-activity-signals')[0];
-  const chipWith = (text) => signalsRow().childNodes.find((c) => String(c.textContent || '').includes(text));
-  assert.ok(chipWith('awaiting confirmation'), 'unread: the pending-confirmation chip shows');
+  const shownChips = () => signalsRow().childNodes.filter((c) => !c.hidden && String(c.getAttribute?.('class') || '').includes('chip'));
+  assert.deepEqual(shownChips().map((c) => c.textContent), ['1 unread']);
   const composer = h('textarea', {class: 'annotation-reply-box'});
   composer.value = 'keep typing';
   card.append(composer);
   openThread(card, ann);
   await settle();
-  assert.deepEqual(readWrites(writes), [['annotations/ANN-ASK/read', {replySeq: 9}, 'POST']]);
+  assert.deepEqual(readWrites(writes), [[`annotations/${ann.id}/read`, {replySeq: 9}, 'POST']]);
   assert.equal(reloads(), 0, 'auto read settles locally');
-  assert.equal(chipWith('awaiting confirmation').hidden, true, 'the pending chip is gone once read to the latest reply');
-  assert.equal(signalsRow().childNodes.find((c) => String(c.textContent || '').includes('1 unread')).hidden, true);
+  assert.deepEqual(shownChips(), [], 'nothing waits once the reply is read');
   assert.equal(card.byClass('annotation-activity-mark-read')[0].hidden, true);
   assert.equal(ann.unreadCount, 0);
   assert.equal(ann.readSeq, 9);
+  assert.deepEqual(data.annotationActivity.unread, [], 'the local unread bucket follows');
   assert.equal(composer.parent, card);
   assert.equal(composer.value, 'keep typing', 'session input survives the local update');
   assert.equal(fold.open, true, 'scroll/fold state is untouched (no body swap)');
-  console.log('answered ask clears awaiting-confirmation locally passed');
 }
-// ---- ...and a refresh (already-read payload) never brings it back ----------
+console.log('answered threads leave nothing waiting passed');
+// ---- needs_review keeps its chip after a read --------------------------------
 {
-  const ann = {
-    id: 'ANN-ASK2', ask: true, intent: 'question', status: 'answered',
-    unreadCount: 0, lastAgentReplyId: 9, readSeq: 9, outcomes: [{kind: 'answered', note: 'Because.', target: {}}],
-  };
-  const staleBucket = {review: [{id: 'ANN-ASK2', docId: 'DOC-1'}]};
-  const {node, card, reloads} = mountCard(ann, {data: {annotationActivity: staleBucket}});
-  assert.ok(node, 'the delivery outcome still renders');
-  assert.ok(!/awaiting confirmation/.test(node.textContent), 'no pending chip even from a stale bucket');
-  assert.equal(card.byClass('annotation-activity-mark-read').length, 0);
-  assert.equal(reloads(), 0);
-  console.log('read ask stays read on refresh passed');
-}
-// ---- non-ask deliveries and explicit needs_review keep their chip ----------
-{
-  const revision = {
-    id: 'ANN-REV', ask: false, intent: 'revision', status: 'answered',
-    unreadCount: 1, lastAgentReplyId: 9, readSeq: 0,
-    outcomes: [{kind: 'revised', note: 'Rewrote.', target: {docId: 'DOC-1', versionSeq: 5}}],
-  };
-  const rev = mountCard(revision, {open: true});
-  openThread(rev.card, revision);
-  await settle();
-  assert.equal(rev.reloads(), 0);
-  const revChip = rev.card.byClass('annotation-activity-signals')[0].childNodes.find((c) => String(c.textContent || '').includes('awaiting confirmation'));
-  assert.equal(revChip.hidden, false, 'a revision still awaits confirmation after it is read');
   const blocked = {
     id: 'ANN-BLOCKED', ask: true, intent: 'question', status: 'open',
     unreadCount: 1, lastAgentReplyId: 9, readSeq: 0,
@@ -322,9 +287,10 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   openThread(blk.card, blocked);
   await settle();
   assert.equal(blk.reloads(), 0);
-  const blkChip = blk.card.byClass('annotation-activity-signals')[0].childNodes.find((c) => String(c.textContent || '').includes('Awaiting confirmation'));
+  const blkChip = blk.card.byClass('annotation-activity-signals')[0].childNodes.find((c) => String(c.textContent || '').includes('Needs your decision'));
   assert.ok(blkChip && blkChip.hidden === false, 'an explicit needs_review still shows after the read');
-  console.log('revision and needs_review chips survive a read passed');
+  assert.match(blk.card.textContent, /cannot run/);
+  console.log('needs_review chip survives a read passed');
 }
 // ---- a concurrent new reply is not swallowed by the read response ----------
 {
@@ -506,7 +472,7 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   const keys = [
     'ann.activity.aria', 'ann.activity.unread', 'ann.activity.awaiting', 'ann.activity.review',
     'ann.activity.researched', 'ann.activity.filterEmpty', 'ann.activity.markRead',
-    'ann.activity.readToast', 'ann.activity.delivered', 'ann.activity.outcomesHeading',
+    'ann.activity.readToast', 'ann.activity.outcomesHeading',
     'ann.activity.originalVersion', 'ann.activity.newVersion', 'ann.activity.diffLink',
   ];
   for (const lang of ['en', 'zh', 'mixed']) {
@@ -517,11 +483,11 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   }
   assert.equal(t('ann.activity.unread', {}, {lang: 'en'}), 'Unread replies');
   assert.equal(t('ann.activity.unread', {}, {lang: 'zh'}), '未读回复');
-  assert.equal(t('ann.activity.review', {}, {lang: 'mixed'}), 'Awaiting confirmation · 待确认');
-  assert.equal(t('ann.activity.review', {}, {lang: 'en'}), 'Awaiting confirmation', 'en pending-confirmation wording is neutral');
-  assert.equal(t('ann.activity.review', {}, {lang: 'zh'}), '待确认', 'zh pending-confirmation wording is neutral');
-  assert.equal(t('ann.activity.delivered', {}, {lang: 'en'}), 'Delivered · awaiting confirmation');
-  assert.equal(t('ann.activity.outcome.needs_review', {}, {lang: 'zh'}), '待确认');
+  for (const key of ['ann.activity.review', 'ann.activity.outcome.needs_review']) {
+    assert.equal(t(key, {}, {lang: 'en'}), 'Needs your decision');
+    assert.equal(t(key, {}, {lang: 'zh'}), '需要你决定');
+    assert.equal(t(key, {}, {lang: 'mixed'}), 'Needs your decision · 需要你决定');
+  }
   assert.equal(t('ann.activity.unreadCount', {count: 2}, {lang: 'zh'}), '2 条未读');
   for (const kind of ['ack', 'answered', 'revised', 'researched', 'needs_review', 'linked']) {
     assert.equal(t(`ann.activity.outcome.${kind}`, {}, {lang: 'zh'}) !== `ann.activity.outcome.${kind}`, true, kind);

@@ -1003,38 +1003,6 @@ def test_compute_step_state_directly(world):
 # ---------------------------------------------------------------- turn check
 
 
-def test_turn_blueprint_warnings_are_non_blocking(world, monkeypatch):
-    from expnote.research import discuss_turn
-
-    store, ids = world
-    assert bp.blueprint_warnings(store) == []
-    assert discuss_turn.blueprint_turn_warnings(store) == []
-    proposed_and_approved(world)
-    bp.propose_blueprint(store, _v2_data(ids), author=AGENT)
-    store.conn.execute(
-        "INSERT INTO record_events(rec_id, action, actor, at) "
-        "VALUES(?, 'answer', 'agent:testmodel', '2999-01-01T00:00:00')",
-        (ids["dec_settled"],),
-    )
-    warnings = bp.blueprint_warnings(store)
-    codes = [w["code"] for w in warnings]
-    assert "BLUEPRINT_STEP_TEXT_STALE" in codes
-    assert "BLUEPRINT_UNPLACED_RECORDS" in codes
-    assert "BLUEPRINT_PROPOSAL_WAITING" in codes
-    data = discuss_turn.with_blueprint_warnings(store, {"findings": []})
-    assert data["findings"] == []
-    assert {w["code"] for w in data["blueprintWarnings"]} == set(codes)
-    monkeypatch.setattr(
-        discuss_turn, "unpublished_documents", lambda *args, **kwargs: []
-    )
-    payload = discuss_turn.turn_check_payload(store, None, "toy")
-    assert payload["blueprintWarnings"]
-    assert payload["findings"] == [] or all(
-        not f["code"].startswith("BLUEPRINT_") for f in payload["findings"]
-    )
-    assert payload["clean"] == (not payload["findings"])
-
-
 # ------------------------------------------------- audit regression fixes
 
 

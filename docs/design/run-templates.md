@@ -8,7 +8,8 @@
   Where it says **must**, a deviation needs an amendment to this page first.
 - **Inputs**: two research reports (architecture, robotics). Their conclusions are folded in; they are not repeated.
 - **Examples are tested.** The `json template=<id>` blocks below are parsed and
-  checked by `tests/test_run_templates_contract_doc.py`; keep them valid when editing.
+  loaded by the product validator and resolver in `tests/test_run_templates_resolve.py`
+  and `tests/test_run_templates_schema.py`; keep them valid when editing.
 
 Run data stays synthetic in every example and test (fixture project id `mockid`).
 
@@ -922,7 +923,8 @@ Status labels: `enum.run.<status>` stays; a template's `statuses[].label` wins w
 |---|---|
 | `tests/test_run_templates_baseline.py` | CLI JSON shapes and event types; run note + MOC projection (exact text, timestamp-normalised); Analysis round-trip; soft-delete hiding; web payload keys; PATCH contract; run-list/status/section source facts; nested-static-file rules |
 | `tests/research/js/runs_baseline.mjs` | `paintView` section order, i18n keys, panel ids, edit-form dirty fields, list columns and `data-col`/`data-cell` hints, status badge markup |
-| `tests/test_run_templates_contract_doc.py` | this page's JSON examples, lane ownership table, Wilson reference values |
+| `tests/test_run_templates_contract_doc.py` | parses this page's JSON examples for the other tests; robotics presets share one library |
+| `tests/test_run_templates_resolve.py` | every JSON example resolves through the product code like the reference merge |
 
 ---
 

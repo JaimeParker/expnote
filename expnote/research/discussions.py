@@ -114,7 +114,14 @@ REMEDIATIONS = {
     "USAGE_PATH_PROTECTED": "export to a folder outside expnote's own data "
     "and config folders",
     "EXPORT_FAILED": "expnote discuss export-store --apply --force",
-    "EXPORT_INVALID": "pass a JSONL file written by `expnote discuss export-store`",
+    "EXPORT_INVALID": "pass the annotations export directory or JSONL file "
+    "written by `expnote discuss export-store`",
+    "EXPORT_INCOMPLETE": "put the missing files back (your sync client or git), "
+    "or write them again from the store: expnote discuss export-store --apply",
+    "EXPORT_UNSAFE_ID": "nothing was exported; the named id has to be a plain "
+    "file name (no separators, `..`, reserved or case-colliding names)",
+    "VAULT_UNAVAILABLE": "check that the vault or discussions root is mounted "
+    "and readable, then run the command again",
     "STORE_NOT_EMPTY": "pass --replace to restore over existing rows",
     "STORE_BACKUP_UNVERIFIED": "check the existing annotations.sqlite.v<N>.bak "
     "(it may be the only good copy), move it aside, then run the command again; "
@@ -1724,13 +1731,18 @@ def health(context):
         plan = annotation_export.plan_export(
             store, WriteContext.for_project(context), target
         )
-        if plan.problem or plan.change:
+        problem = plan.problem or plan.legacy_problem
+        if problem or plan.change:
+            repair = "expnote discuss export-store --apply"
+            if problem and problem.code == "EXPORT_DIVERGED":
+                repair = f"{problem.message}; {repair} --force"
+            elif problem:
+                repair = problem.message
             findings.append(
                 (
                     "DISCUSS_EXPORT_DIVERGED",
                     str(target),
-                    "annotations export needs repair: "
-                    "expnote discuss export-store --apply",
+                    f"annotations export needs repair: {repair}",
                 )
             )
     return findings
@@ -2098,16 +2110,17 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
 
 
 def annotations_export_path(context):
-    """The deterministic JSONL backup of the discussion store.
+    """The directory of the deterministic JSONL backup of the discussion store:
+    one file per document, per topic and for the project.
 
-    `<material dir>/ops/annotations.jsonl` by default; with an external
-    discussions root it is `<root>/_expnote/annotations.jsonl`, so feedback
-    text stays out of the vault.
+    `<material dir>/ops/annotations/` by default; with an external discussions
+    root it is `<root>/_expnote/annotations/`, so feedback text stays out of
+    the vault.
     """
     external = getattr(context.resolved, "discussions_dir", None)
     if external:
-        return external / "_expnote" / "annotations.jsonl"
-    return context.resolved.material_dir / "ops/annotations.jsonl"
+        return external / "_expnote" / "annotations"
+    return context.resolved.material_dir / "ops/annotations"
 
 
 def topic_root(context, store, topic):
@@ -6165,10 +6178,20 @@ def discussions_root_plan(context, store, new_root):
                         destination=str(destination / extra),
                     )
                 )
-        old_export = annotations_export_path(context)
         new_context = dataclasses.replace(context, resolved=new_resolved)
-        new_export = annotations_export_path(new_context)
-        if old_export.exists() and old_export != new_export:
+        old_dir = annotations_export_path(context)
+        new_dir = annotations_export_path(new_context)
+        # The export directory, and the single file of earlier versions when
+        # it has not been replaced yet.
+        for old_export, new_export in (
+            (old_dir, new_dir),
+            (
+                annotation_export.legacy_export_path(old_dir),
+                annotation_export.legacy_export_path(new_dir),
+            ),
+        ):
+            if not old_export.exists() or old_export == new_export:
+                continue
             # After the folder moves, never before them: moving the export
             # first creates the destination `_expnote/` directory, and the
             # later `_expnote` folder move would then nest inside it
@@ -6176,29 +6199,15 @@ def discussions_root_plan(context, store, new_root):
             # inside a moved folder, move it only from where it lands to
             # where the new root wants it (or not at all, when that is the
             # same path).
-            carried = None
+            source = old_export
             for move in moves:
-                source = Path(move["source"])
-                if old_export.is_relative_to(source):
-                    carried = Path(move["destination"]) / old_export.relative_to(
-                        source
-                    )
+                folder = Path(move["source"])
+                if old_export.is_relative_to(folder):
+                    source = Path(move["destination"]) / old_export.relative_to(folder)
                     break
-            if carried is None:
+            if source != new_export:
                 moves.append(
-                    dict(
-                        topic=None,
-                        source=str(old_export),
-                        destination=str(new_export),
-                    )
-                )
-            elif carried != new_export:
-                moves.append(
-                    dict(
-                        topic=None,
-                        source=str(carried),
-                        destination=str(new_export),
-                    )
+                    dict(topic=None, source=str(source), destination=str(new_export))
                 )
     for move in moves:
         if Path(move["destination"]).exists():

@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 
 import pytest
-from test_run_templates_contract_doc import BLOCKS
 
 from expnote.run_templates import resolve
 from expnote.run_templates.schema import (
@@ -31,11 +30,6 @@ def doc(**changes):
     out = copy.deepcopy(BASE)
     out.update(changes)
     return out
-
-
-@pytest.mark.parametrize("name", sorted(BLOCKS))
-def test_every_contract_example_is_a_valid_raw_document(name):
-    assert validate_raw(BLOCKS[name], name) == []
 
 
 def test_a_minimal_document_is_valid():
@@ -182,16 +176,6 @@ def test_merged_sections_need_unique_ids_and_a_section_unless_abstract():
 def test_use_without_a_parent_is_an_error():
     with pytest.raises(TemplateError, match="use"):
         merged(sections=[{"use": "purpose"}])
-
-
-def test_contract_examples_have_no_semantic_problems(tmp_path, monkeypatch):
-    for name, block in BLOCKS.items():
-        (tmp_path / f"{name}.json").write_text(__import__("json").dumps(block))
-    monkeypatch.setattr(resolve, "BUILTIN_DIR", tmp_path)
-    catalog = resolve.load_catalog(None)
-    assert catalog.errors == []
-    for entry in catalog.entries.values():
-        assert entry.problems == [], (entry.id, entry.problems)
 
 
 def test_semantic_problems_never_block_loading_but_name_the_reference():

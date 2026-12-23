@@ -4746,8 +4746,8 @@ def _follow_up_entries(store, project=None, full=False):
     kept as history, and the follow-up (the user's new reply, or an item
     delivered as `needs_review`) waits as a linked to-do. Slim entries
     carry each annotation's status, intent, outcomes and reply command.
-    An `answered` annotation is agent-delivered and pending the USER: it
-    is never a follow-up for the agent (only `open`/`needs_research`
+    An `answered` annotation is agent-delivered: it is never a follow-up
+    for the agent (only `open`/`needs_research`
     items are), and a user follow-up requeues it here."""
     if store.conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -5276,9 +5276,9 @@ def batch_deliver(
     A document is delivered with `doc publish` or `doc new` and --for-batch.
     A per-item batch (`perItem`) is delivered with one --outcome per
     annotation: a bulk ack over it is refused, and a fulfilling outcome
-    marks its annotation `answered` pending the user's confirmation (not
-    settled); a question's answer needs its own --outcome-note (or an
-    existing reply), never the bulk --note alone."""
+    marks its annotation `answered` (delivered, not settled); a question's
+    answer needs its own --outcome-note (or an existing reply), never the
+    bulk --note alone."""
 
     def action(store, context, by):
         return ms.deliver_batch(
@@ -5410,7 +5410,7 @@ def reply(
         help="The recorded outcome kind (ack, answered, revised, researched, "
         "needs_review, linked); default: answered, or the fulfilling kind "
         "when settling. On a workflow-v2 annotation a fulfilling reply "
-        "marks it answered. Use confirm-delivered separately to settle it.",
+        "marks it answered. confirm-delivered may settle it (optional).",
     ),
     outcome_doc: str | None = typer.Option(
         None, "--outcome-doc", help="Outcome target document (DOC-...)."
@@ -5437,8 +5437,8 @@ def reply(
     append-only. `--status settled` settles a legacy annotation (a `read`
     batch closes when all its annotations are settled); on a workflow-v2
     annotation (explicit intent or per-item batch) a fulfilling reply marks
-    it `answered` pending confirmation instead, and can be
-    recorded incrementally before the batch is delivered. The reply records
+    it `answered` (delivered, not settled) instead, and can be recorded
+    incrementally before the batch is delivered. The reply records
     an outcome (a `revised` target must be a newer version of the annotated
     document; a bare `linked` never fulfils a question or research);
     `--outcome needs_review` (no --status) records why it cannot be done.
@@ -5482,12 +5482,12 @@ def confirm_delivered(
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
-    """Confirm an already-delivered annotation as the agent: it must be
-    `answered` with a fulfilling outcome since the user's last word (a
-    per-item delivery or a fulfilling reply, an ask-now included). The
-    recorded outcome is the audit basis; no new reply is written. The
-    annotation settles with `status_by` agent, never as the user's
-    resolution. Previews by default (exit 4)."""
+    """Settle an already-delivered annotation as the agent (optional
+    housekeeping; nothing waits for it). It must be `answered` with a
+    fulfilling outcome since the user's last word (a per-item delivery or a
+    fulfilling reply, an ask-now included). The recorded outcome is the audit
+    basis; no new reply is written. The annotation settles with `status_by`
+    agent, never as the user's resolution. Previews by default (exit 4)."""
 
     def action(store, context, by):
         return ms.confirm_delivered_annotation(store, address, by=by)

@@ -58,7 +58,7 @@ The three fields answer different questions.
 
 Category is the fixed meaning of the item. Intent tells the agent how the
 batch should be handled. Outcome records what actually happened. `needs_review`
-means the agent could not complete the item and needs your attention;
+means the agent could not complete the item and needs your decision;
 `linked` alone never fulfills a question or research request.
 
 ## Agent delivery workflow
@@ -74,11 +74,15 @@ The agent:
 2. delivers work with `expnote methodology batch deliver BAT-... --apply`;
 3. replies with a body file and an outcome:
    `expnote methodology reply DOC-0042/ANN-1 --body-file reply.md --outcome revised --outcome-doc DOC-0042 --outcome-version 2 --agent agent:<model> --apply`;
-4. confirms an already delivered answer with
+4. optionally, settles an already delivered answer with
    `expnote methodology confirm-delivered DOC-0042/ANN-1 --agent agent:<model> --apply`.
 
-Workflow-v2 replies mark an annotation `answered` pending confirmation.
-`confirm-delivered` settles it as the agent's delivery confirmation, not as the
+Workflow-v2 replies mark an annotation `answered`. Once you have read the reply,
+nothing waits for you: until then it shows as unread, and you may follow up
+(which sends it back to the agent) or settle it, but you do not have to. The
+page asks for your decision only when the agent could not do an item
+(`needs_review`) or asked you a question you have not answered.
+`confirm-delivered` settles a delivered item as the agent's act, not as the
 user's answer.
 
 ## The sample annotation chain
@@ -174,9 +178,9 @@ The code tracks each annotation, then batch instructions and delivery:
   older versions of expnote; they can still be edited, deleted or sent.
 - `open` means the published item is not yet closed.
 - `needs_research` marks an item that needs further investigation.
-- `answered` means an agent fulfilment was recorded. In a workflow-v2 reply,
-  it is awaiting delivery confirmation.
-- `settled` means delivered and confirmed. The sample annotations settled
+- `answered` means an agent fulfilment was recorded: delivered, not settled.
+  Nobody owes a next move.
+- `settled` means closed. The sample annotations settled
   after the agent delivered DOC-0001 v2.
 - `dismissed` means the item was set aside with an agent or user basis.
 - A batch becomes `published` when the user's annotations are sent with

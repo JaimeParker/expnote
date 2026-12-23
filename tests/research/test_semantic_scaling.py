@@ -28,7 +28,7 @@ from test_semantic_search import (  # noqa: F401
 )
 from test_xsearch_brief_read_links import world  # noqa: F401
 
-from expnote.research import semantic, vecindex, xsearch
+from expnote.research import semantic, semantic_eval, vecindex
 from expnote.research.errors import ResearchError
 from expnote.workspace import config_home
 
@@ -920,9 +920,9 @@ def test_eval_instruction_override_changes_what_is_embedded(world, on, tmp_path)
     assert on.calls[0]["inputs"] == ["payoff"]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
+def test_eval_refuses_a_bad_query_file(world, on, tmp_path):
+    path = tmp_path / "bad.jsonl"
+    for text in (
         "",
         "not json\n",
         '{"query": "x"}\n',
@@ -930,11 +930,12 @@ def test_eval_instruction_override_changes_what_is_embedded(world, on, tmp_path)
         '{"query": "x", "expected": []}\n',
         '{"query": "x", "expected": [1]}\n',
         "[1, 2]\n",
-    ],
-)
-def test_eval_refuses_a_bad_query_file(world, on, tmp_path, text):
-    path = tmp_path / "bad.jsonl"
-    path.write_text(text, encoding="utf-8")
+    ):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ResearchError) as info:
+            semantic_eval.load_queries(path)
+        assert info.value.code == "USAGE_BAD_OPTION", text
+    # The command turns a loader refusal into its envelope and exit code.
     out = run("index", "semantic", "eval", "--queries", str(path))
     assert out["ok"] is False and out["error"]["code"] == "USAGE_BAD_OPTION"
     assert out["_exit"] == 2
@@ -954,7 +955,3 @@ def test_eval_needs_a_built_index_for_semantic_modes(world, on, tmp_path):
     assert missing["error"]["code"] == "USAGE_BAD_OPTION"
     bad = run("index", "semantic", "eval", "--queries", str(path), "--modes", "fuzzy")
     assert bad["error"]["code"] == "USAGE_BAD_OPTION"
-
-
-def test_vector_of_helper_is_importable():
-    assert len(vector_of("payoff")) == DIMS and xsearch.MODES

@@ -177,8 +177,9 @@ def test_quote_and_choice_exclude_each_other_and_one_is_required(project, tmp_pa
     both = w("decision", "answer", dsn, "--option", "a", "--quote", "a",
              "--choice", choice, code=2)  # fmt: skip
     assert both["error"]["code"] == "USAGE_BAD_OPTION"
-    neither = w("decision", "answer", dsn, "--option", "a", code=7)
-    assert neither["error"]["code"] == "USER_WORDS_REQUIRED"
+    for name in ("methodology", "discuss"):
+        neither = w("decision", "answer", dsn, "--option", "a", code=7, name=name)
+        assert neither["error"]["code"] == "USER_WORDS_REQUIRED", name
     path = tmp_path / "choice.json"
     path.write_text(choice, encoding="utf-8")
     both = w("decision", "answer", dsn, "--option", "a", "--choice", choice,
@@ -309,8 +310,9 @@ def test_a_users_agreement_or_term_by_choice_needs_its_text_shown(project, tmp_p
 
 def test_round_close_needs_the_users_words_and_stores_them(project, tmp_path):
     m("round", "open", "--topic", "toy", "--apply", name="discuss")
-    refused = w("round", "close", "--topic", "toy", code=7)
-    assert refused["error"]["code"] == "USER_WORDS_REQUIRED"
+    for name in ("methodology", "discuss"):
+        refused = w("round", "close", "--topic", "toy", code=7, name=name)
+        assert refused["error"]["code"] == "USER_WORDS_REQUIRED", name
     data = w("round", "close", "--topic", "toy", "--quote", "Close this round.")[
         "data"
     ]
@@ -352,8 +354,9 @@ def test_after_adoption_round_close_with_basis_is_refused(project, tmp_path):
     }
     refused = respond(tmp_path, payload, code=2, apply=False)
     assert refused["error"]["code"] == "USAGE_RETIRED_KEY"
-    refused = respond(tmp_path, {"round": {"close": True}}, code=7, apply=False)
-    assert refused["error"]["code"] == "USER_WORDS_REQUIRED"
+    for apply in (False, True):
+        refused = respond(tmp_path, {"round": {"close": True}}, code=7, apply=apply)
+        assert refused["error"]["code"] == "USER_WORDS_REQUIRED", apply
 
 
 # ---- respond: records, links, answers ------------------------------------------------
@@ -678,28 +681,6 @@ answers:
     statuses = {r["rec_id"]: r["status"] for r in rows(
         "SELECT rec_id, status FROM method_decisions")}  # fmt: skip
     assert statuses == {first: "decided", second: "open"}
-
-
-def test_user_words_required_exit_codes_for_a_round_close(project, tmp_path):
-    """5.4 commands exit 7; respond round.close 5 before adoption, 7 after."""
-    m("round", "open", "--topic", "toy", "--apply", name="discuss")
-    for name in ("methodology", "discuss"):
-        refused = w("round", "close", "--topic", "toy", code=7, name=name)
-        assert refused["error"]["code"] == "USER_WORDS_REQUIRED"
-        refused = w("decision", "answer", new_decision(), "--option", "a", code=7,
-                    name=name)  # fmt: skip
-        assert refused["error"]["code"] == "USER_WORDS_REQUIRED"
-    before = respond(tmp_path, {"round": {"close": True}}, code=5)
-    assert before["error"]["code"] == "USER_WORDS_REQUIRED"
-    conn = sqlite3.connect(store_path("mockid"))
-    with conn:
-        conn.execute(
-            "INSERT INTO adoptions(topics_json, backup_dir, counts_json, at) "
-            "VALUES('[]', '/placeholder', '{}', '2026-01-01T00:00:00')"
-        )
-    conn.close()
-    after = respond(tmp_path, {"round": {"close": True}}, code=7)
-    assert after["error"]["code"] == "USER_WORDS_REQUIRED"
 
 
 @pytest.mark.parametrize(

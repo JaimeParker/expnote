@@ -63,7 +63,7 @@
 : `methodology export` 写出的完整、带校验和的备份：`MANIFEST.json`、
   `METHODOLOGY.md`、`records.jsonl`、每个 topic 的文档和批注，以及
   `archive/archive.jsonl`。它由 `methodology restore-export` 恢复，也是回滚依赖的
-  备份。它与 **JSONL 备份**（`export-store`/`restore-store`）不同，后者只携带旧
+  备份。它与 **JSONL 备份**（`export-store`/`restore-store`：`annotations/` 目录，每篇文档一个文件）不同，后者只携带旧
   讨论表。
 
 ## 研究文件夹中的笔记

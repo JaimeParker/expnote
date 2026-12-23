@@ -262,7 +262,8 @@ agent 在回复框里回答一条批注（Markdown 与 LaTeX 会被渲染），�
 `methodology reply DOC-0042/ANN-1 --body-file F` 记录一个 `--outcome`，或用
 `--status settled` 结掉一条旧版批注——`read` 批次的所有批注都被结掉（或
 dismissed）时该批关闭。在 workflow-v2 批注上，满足要求的回复会让它保持
-`answered` 等你确认；`methodology confirm-delivered` 把它结为 agent 的确认。
+`answered`：读之前显示为未读，读过之后就没有任何事在等你。你可以追问或结掉它；
+`methodology confirm-delivered` 让 agent 来结掉它。
 类别对应的动作固定在代码里；发布对话框的选项是数据（`methodology batch-actions
 set`，按用户的话），服务于旧的发布路径：选项可以改名、禁用，或设成必须填写文字。
 按类别功能出现之前发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的

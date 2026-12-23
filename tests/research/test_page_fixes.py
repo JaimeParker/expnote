@@ -1,5 +1,5 @@
 """The page's fixes that need no project data: the request helper and the
-pending cue, a Question's and an archive annotation's record page
+pending cue, the TIMEOUT wording, a Question's and an archive annotation's record page
 (`page_fixes.mjs`), and the links the server renders for an annotation.
 
 All content is invented placeholder text.

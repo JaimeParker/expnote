@@ -101,8 +101,8 @@ and exits `4` with `"applied": false` unless `--apply` is given. Fields are in
 | `methodology source list <id> [--all]` | a record's sources with their last check state (`unrooted: true` on a legacy `markdown` source outside every registered external root) |
 | `project mount list` | the registered external roots that `file` sources use (read only) |
 | `methodology batch-actions list [--all]` | the publish dialog's options (the reserved `category:read`, `category:dispatch`, `category:revise`, `category:note` and publish `request` actions are fixed in code and never listed) |
-| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; every reply records an outcome (`ack`, `answered`, `revised`, `researched`, `needs_review`, `linked`; default `answered` or the fulfilling kind when settling) naming its target; `--outcome needs_review` with no `--status` records why it cannot be done; on a workflow-v2 annotation a fulfilling reply marks it `answered` pending confirmation, while `--status settled` settles a legacy annotation (`SETTLE_NEEDS_USER_BASIS` for an agent-written one) and a `read` batch closes when all its annotations are settled |
-| `methodology confirm-delivered <address> [--apply] --agent M` | confirm an already-delivered annotation as the agent: it must be `answered` with a fulfilling outcome since the user's last word (a per-item delivery, a fulfilling reply, or an ask-now); the recorded outcome is the audit basis and no new reply is written; it settles with `status_by` agent, never as the user's resolution; previews by default |
+| `methodology reply <address> --body-file F [--status answered\|settled] [--outcome KIND] [--outcome-doc DOC --outcome-version N \| --outcome-record ID \| --outcome-plan ID] [--outcome-section HEADING]` | reply to a published annotation with Markdown and LaTeX (append-only); an ask (`ask: true`, asked while reading) defaults to `answered` and leaves `asks`; every reply records an outcome (`ack`, `answered`, `revised`, `researched`, `needs_review`, `linked`; default `answered` or the fulfilling kind when settling) naming its target; `--outcome needs_review` with no `--status` records why it cannot be done; on a workflow-v2 annotation a fulfilling reply marks it `answered` (delivered, not settled), while `--status settled` settles a legacy annotation (`SETTLE_NEEDS_USER_BASIS` for an agent-written one) and a `read` batch closes when all its annotations are settled |
+| `methodology confirm-delivered <address> [--apply] --agent M` | optional housekeeping: settle an already-delivered annotation as the agent (nobody has to); it must be `answered` with a fulfilling outcome since the user's last word (a per-item delivery, a fulfilling reply, or an ask-now); the recorded outcome is the audit basis and no new reply is written; it settles with `status_by` agent, never as the user's resolution; previews by default |
 | `methodology review [--sync] [--json]` | the methodology records under review; `--sync` finds and repairs missing plan review marks (`LOOP.REVIEW_MARK_MISSING`) and previews an empty repair with exit `4`; the `list`, `delegate`, `confirm` and `flag` subcommands are the legacy review queue |
 | `methodology show <id> [--version --lines --record]` | any record; old ids and `DOC-` ids work on an adopted project; a document's record view adds `records` (section-anchored Decisions/Questions citing it), topic/document/annotation adds `raised`, an annotation adds `replies` |
 | `methodology trace <DSN> [--depth N]` | a Decision's words, sources, Findings for and against, plans that test it, dependents |
@@ -250,7 +250,7 @@ rejects it.
 A document's text lives in the store: `methodology doc new` / `doc publish` /
 `publish` store the body in `annotations.sqlite` (`doc_texts`) and create no
 Markdown document file on disk. The SQLite store, audit log `events.jsonl`, and
-derived backups such as `ops/annotations.jsonl` update normally; readable
+derived backups such as `ops/annotations/` update normally; readable
 Markdown files are written only by explicit `doc export`, `methodology
 export`, or user-only `promote`.
 
@@ -363,12 +363,13 @@ annotation: `--outcome <addr>=<kind>` (repeatable; kind `ack`, `answered`,
 outcomes) or `--outcome-note <addr>=<text>` to override one note. A bulk ack is
 refused, and a question's `answered` needs its own `--outcome-note` or an
 existing reply (never the bulk `--note`). A fulfilling outcome marks the
-annotation `answered` pending the user's confirmation and takes it out of
-`followUps`; `needs_review` leaves it open under `followUps`. Batch progress
+annotation `answered` (delivered, not settled; the user may follow up or settle
+it, but does not have to) and takes it out of `followUps`; `needs_review` leaves
+it open under `followUps`, for the user to decide. Batch progress
 (`batch_view.progress`) counts `delivered` against `userResolved` and
-`pendingUserConfirmation`. `confirm-delivered` settles an already-answered
-annotation from its recorded outcome, counting it as `agentResolved` while
-`userResolved` stays unchanged.
+`pendingUserConfirmation` (delivered, not settled). `confirm-delivered` is
+optional: it settles an already-answered annotation from its recorded outcome,
+counting it as `agentResolved` while `userResolved` stays unchanged.
 
 On the page a batch is published with a **request**: `POST
 …/batches/{id}/publish` with `{expectedVersion, request: {rewrite, research,
@@ -1027,12 +1028,16 @@ expnote methodology export [--dest DIR --exported-at TS] --apply
 expnote methodology export --topic <round> --dest DIR [--include-annotations --include-revisions --force] --apply
 expnote methodology restore-export DIR --apply
 expnote methodology export-store --apply
-expnote methodology restore-store FILE --apply
+expnote methodology restore-store [--from DIR|FILE] --apply
 ```
 
 `export` without `--topic` writes the complete bundle; `--topic` with `--dest` is
-the old round export. `export-store` and `restore-store` carry the old discussion
-tables only and restore with `WARN STORE_RESTORE_PARTIAL`; the complete backup is
+the old round export. `export-store` writes one JSONL file per document, per topic
+and for the project under `annotations/`; its `--json` data is `sha256` (over the
+file hashes), `files` (their number) and `dryRun`. `restore-store` refuses its own
+directory with `EXPORT_INCOMPLETE` when files are missing from it, and with
+`--replace` lists the documents it would drop as `droppedDocs`. `export-store` and
+`restore-store` carry the old discussion tables only and restore with `WARN STORE_RESTORE_PARTIAL`; the complete backup is
 the bundle plus `restore-export`. See
 {doc}`Backup and restore <../guides/backup-and-restore>` and
 {doc}`Upgrade and rollback <../guides/upgrade-and-rollback>`.

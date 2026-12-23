@@ -101,7 +101,7 @@ def test_init_writes_the_sample_and_registers_it():
     assert (state / "annotations.sqlite").is_file()
     assert (state / "decisions.sqlite").is_file()
     assert (state / "ops/decisions.jsonl").is_file()
-    assert (state / "ops/annotations.jsonl").is_file()
+    assert (state / "ops/annotations/project.jsonl").is_file()
     assert (root / "methodology-bundle/MANIFEST.json").is_file()
     assert (root / ".expnote-demo.json").is_file()
     assert not (root / "vault").exists()
@@ -348,9 +348,12 @@ def _logical_snapshot(home: Path) -> dict:
         "decisionsExport": (state / "ops/decisions.jsonl").read_text(
             encoding="utf-8"
         ),
-        "annotationsExport": (state / "ops/annotations.jsonl").read_text(
-            encoding="utf-8"
-        ),
+        "annotationsExport": {
+            path.relative_to(state / "ops/annotations").as_posix(): path.read_text(
+                encoding="utf-8"
+            )
+            for path in sorted((state / "ops/annotations").rglob("*.jsonl"))
+        },
         "docs": [],
         "annotations": [],
         "decisions": [],
@@ -533,14 +536,11 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
     assert manifest["schemaVersion"] == 15
     assert manifest["counts"]["documents"] == 4
     assert manifest["counts"]["recordsByKind"]["annotation"] == 4
+    export = data_home() / "research/projects/ppo/ops/annotations"
     ops = [
         json.loads(line)
-        for line in (
-            data_home()
-            / "research/projects/ppo/ops/annotations.jsonl"
-        )
-        .read_text(encoding="utf-8")
-        .splitlines()
+        for path in sorted(export.rglob("*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
     ]
     ann_ops = {row["id"]: row for row in ops if row.get("recordType") == "annotations"}
     assert set(ann_ops) == {"ANN-0001", "ANN-0002", "ANN-0003", "ANN-0004"}
@@ -695,20 +695,16 @@ def test_init_refuses_a_directory_inside_a_registered_vault(tmp_path):
 # ---- the sample is sound ----------------------------------------------------
 
 
-def test_check_has_no_findings_at_fail_or_warn(sample_clock):
+def test_the_fresh_sample_is_sound(sample_clock):
     ok("demo", "init")
+    # check: nothing at FAIL or WARN
     data = ok("check", "--project", "ppo")
     assert data["summary"]["fail"] == 0
     assert data["summary"]["warn"] == 0
     assert not [
         row for row in data["findings"] if row["level"] in {"FAIL", "WARN"}
     ]
-
-
-def test_methodology_check_is_clean_and_the_queue_holds_the_three_items(
-    sample_clock,
-):
-    ok("demo", "init")
+    # methodology check is clean and the queue holds the three items
     data = ok("methodology", "check", "--project", "ppo")
     assert data["counts"] == {"fail": 0, "warn": 0, "info": 0}
     decisions = ok("methodology", "decisions", "--project", "ppo")["decisions"]
@@ -727,10 +723,7 @@ def test_methodology_check_is_clean_and_the_queue_holds_the_three_items(
     assert trace["reviewMarks"] and trace["findings"]
     questions = ok("methodology", "questions", "--project", "ppo")["questions"]
     assert {row["id"]: row["status"] for row in questions} == {"QST-0002": "open"}
-
-
-def test_demo_ships_an_approved_blueprint_and_a_waiting_proposal(sample_clock):
-    ok("demo", "init")
+    # an approved blueprint and a waiting proposal
     data = ok("methodology", "blueprint", "show", "--project", "ppo", "--json")
     assert data["shown"]["currentVersion"] == 1
     assert data["shown"]["proposalRevision"] == 2
@@ -746,15 +739,7 @@ def test_demo_ships_an_approved_blueprint_and_a_waiting_proposal(sample_clock):
         "klpen-variant": "postponed",
     }
     assert data["allRecords"]["groups"]["not_placed"] == []
-    assert ok("methodology", "check", "--project", "ppo")["counts"] == {
-        "fail": 0,
-        "warn": 0,
-        "info": 0,
-    }
-
-
-def test_validate_and_doctor_are_clean():
-    ok("demo", "init")
+    # validate and doctor
     validate = ok("validate", "--workspace", "ppo-runs")
     assert validate["ok"] is True
     assert validate["counts"] == {

@@ -114,21 +114,6 @@ def test_run_json_keys_are_exact_for_add_show_and_list(ws):
     assert set(added) == RUN_KEYS
 
 
-def test_topic_json_has_no_template_key_until_one_is_set(ws):
-    listed = cli_json("topic", "list", "--workspace-dir", state(ws))
-    assert len(listed) == 1 and set(listed[0]) == TOPIC_KEYS
-    added = cli_json(
-        "topic",
-        "add",
-        "Second",
-        "--workspace-dir",
-        state(ws),
-        "--collection-id",
-        "baseline",
-    )
-    assert set(added) == {"id", "collection_id", "summary", "title"}
-
-
 def test_artifact_json_has_no_hash_or_metadata_keys_until_recorded(ws):
     listed = cli_json("artifact", "list", "run-a", "--workspace-dir", state(ws))
     assert len(listed) == 1 and set(listed[0]) == ARTIFACT_KEYS
@@ -346,71 +331,52 @@ def test_patch_contract_four_text_fields_with_optimistic_lock(ws, web):
     assert events(ws)[-1]["type"] == "run.update"
 
 
-def test_unknown_routes_that_phase_one_adds_do_not_exist_yet(web):
-    # Phase 1 introduces these; today they are 404s. Flip these when the lanes land.
-    assert web.get("/api/run-templates").status_code == 200  # lane A (contract 7.1)
-    assert web.get("/api/rigs").status_code == 200  # lane R (contract 7.3)
-    assert web.get("/api/runs/run-a/artifacts/x/file").status_code in (404, 405)
-
-
-# ---- the static Runs source: facts the template page must keep ----
-
-
-def test_run_page_and_list_source_facts():
-    # Switch-over (contract 13.2 step 3, 13.6): the facts that lived inline in
-    # `layout.js` and `run-page.js` now come from the ml-rl template and TemplatePage.
-    layout = (RUNS / "layout.js").read_text(encoding="utf-8")
-    assert 'for (const value of ["", "running", "finished", "failed"])' in layout
-    assert "DEFAULT_COLUMNS = ML_RL.list.columns" in layout and "heads" not in layout
-    assert "data-run-status" in layout and "status-${esc(raw.toLowerCase())}" in layout
-    ml_rl = json.loads(
-        (Path(__file__).parents[1] / "expnote/run_templates/data/ml-rl.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    columns = [(c["id"], c["col"]) for c in ml_rl["list"]["columns"]]
-    assert columns == [
-        ("run", "id"), ("status", "fit"), ("purpose", "text"),
-        ("relation", "text"), ("result", "text"),
-    ]  # fmt: skip
-    sections = {s["id"]: s for s in ml_rl["sections"]}
-    assert sections["wandb"]["dom_id"] == "wandb-panel"
-    assert sections["tensorboard"]["dom_id"] == "tensorboard-panel"
-    assert [s["id"] for s in ml_rl["sections"] if s.get("editable")] == [
-        "purpose", "relation", "result", "analysis",
-    ]  # fmt: skip
-    page = (RUNS / "template-page.js").read_text(encoding="utf-8")
-    assert '"data-slot": DOM_ID.test(section.id' in page  # data-slot="analysis" hook
-    assert "/api/runs/${enc(this.ctx.arg)}" in page
-    run_page = (RUNS / "run-page.js").read_text(encoding="utf-8")
-    assert "TemplatePage as RunRecordPage" in run_page and len(run_page) < 800
+# ---- the static Runs source: CSP and layer rules ----
 
 
 def test_every_runs_static_file_obeys_the_csp_rules_including_nested_ones():
-    """Nested `components/*.js` obey the same rules as test_runs_shell."""
+    """The one static-hygiene check for every Runs module and stylesheet, nested
+    `components/*.js` included: no inline code or style, no dynamic eval, no raw HTML
+    insertion, no external URL, and CSS stays in its layer under the Runs roots."""
     files = sorted(RUNS.rglob("*.js"))
-    assert files
+    names = {path.relative_to(RUNS).as_posix() for path in files}
+    assert {
+        "registry.js", "component.js", "template-page.js", "template-api.js",
+        "field-types.js", "user-components.js",
+    } <= names  # fmt: skip
+    assert len([n for n in names if n.startswith("components/")]) >= 11
     for path in files:
         text = path.read_text(encoding="utf-8")
         name = path.relative_to(RUNS).as_posix()
         assert not re.search(r"https?://(?!www\.w3\.org)", text), name
+        assert "unpkg" not in text and "googleapis" not in text, name
         assert 'setAttribute("style"' not in text and "style:" not in text, name
         assert not re.search(r"<[a-z][^>]* style=", text), name
         assert "onclick=" not in text and "onsubmit=" not in text, name
-        assert not re.search(r"\beval\(|new Function\(", text), name
-    for path in sorted(RUNS.rglob("*.css")):
+        assert not re.search(r"\bon(?:click|submit|error|load)=", text), name
+        assert "eval(" not in text and "new Function" not in text, name
+        assert ".style.cssText" not in text and ".style." not in text, name
+        assert "insertAdjacentHTML" not in text and "outerHTML" not in text, name
+        assert "document.write" not in text, name
+        # components/shared.js names `javascript:` in a comment about refusing it
+        if not name.startswith("components/"):
+            assert "javascript:" not in text, name
+    sheets = sorted(RUNS.rglob("*.css"))
+    assert {"runs.css", "components.css"} <= {path.name for path in sheets}
+    for path in sheets:
         css = path.read_text(encoding="utf-8")
-        assert "@layer runs {" in css, path.name
+        assert not re.search(r"https?://(?!www\.w3\.org)", css), path.name
+        assert "unpkg" not in css and "googleapis" not in css, path.name
+        assert css.lstrip().startswith("/*") and "@layer runs {" in css, path.name
         assert not re.search(r"(?m)^\s*(:root|html|body)\b", css), path.name
         inside = css[css.index("@layer runs {") :]
-        for selector in re.findall(r"(?m)^\s{2}([^\s@/}][^{]*)\{", inside):
+        selectors = re.findall(r"(?m)^\s{2}([^\s@/}][^{]*)\{", inside)
+        assert selectors, ("no rules found", path.name)
+        for selector in selectors:
             for part in selector.split(","):
                 assert part.strip().startswith(
                     (".runs-view", ".runs-modal-backdrop")
-                ), (
-                    path.name,
-                    part,
-                )
+                ), (path.name, part)
 
 
 def test_runs_page_baseline_in_node():

@@ -29,9 +29,9 @@ def client(ws):
     return ws.client()
 
 
-def assert_not_found(response):
-    assert response.status_code == 404
-    assert response.json() == NOT_FOUND_BODY
+def assert_not_found(response, case=None):
+    assert response.status_code == 404, case
+    assert response.json() == NOT_FOUND_BODY, case
 
 
 # --- happy paths ----------------------------------------------------------
@@ -85,13 +85,13 @@ MIME = {
 }
 
 
-@pytest.mark.parametrize("name,mime", sorted(MIME.items()))
-def test_mime_comes_from_the_extension_table(ws, client, name, mime):
-    (ws.root / name).write_bytes(b"content")
-    ws.add_artifact("art", name)
-    response = client.get(file_url("run-a", "art"))
-    assert response.status_code == 200
-    assert response.headers["content-type"] == mime
+def test_mime_comes_from_the_extension_table(ws, client):
+    for index, (name, mime) in enumerate(sorted(MIME.items())):
+        (ws.root / name).write_bytes(b"content")
+        ws.add_artifact(f"art-{index}", name)
+        response = client.get(file_url("run-a", f"art-{index}"))
+        assert response.status_code == 200, name
+        assert response.headers["content-type"] == mime, name
 
 
 def test_mime_never_comes_from_the_file_content(ws, client):
@@ -222,26 +222,26 @@ def test_symlink_that_stays_inside_the_roots_is_served(ws, client):
     assert client.get(file_url("run-a", "art")).content == PNG
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "a.csv",
-        "a.json",
-        "a.jsonl",
-        "a.yaml",
-        "a.bag",
-        "a.mcap",
-        "a.h5",
-        "a.log",
-        "a.txt",
-        "a.html",
-        "a",
-    ],
-)
-def test_extension_outside_the_allowlist(ws, client, name):
-    (ws.root / name).write_bytes(b"data")
-    ws.add_artifact("art", name)
-    assert_not_found(client.get(file_url("run-a", "art")))
+OUTSIDE_ALLOWLIST = [
+    "a.csv",
+    "a.json",
+    "a.jsonl",
+    "a.yaml",
+    "a.bag",
+    "a.mcap",
+    "a.h5",
+    "a.log",
+    "a.txt",
+    "a.html",
+    "a",
+]
+
+
+def test_extension_outside_the_allowlist(ws, client):
+    for index, name in enumerate(OUTSIDE_ALLOWLIST):
+        (ws.root / name).write_bytes(b"data")
+        ws.add_artifact(f"art-{index}", name)
+        assert_not_found(client.get(file_url("run-a", f"art-{index}")), name)
 
 
 def test_missing_file_is_not_found(ws, client):

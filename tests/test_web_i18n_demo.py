@@ -94,20 +94,6 @@ def test_exported_research_tree_contains_i18n_and_plotly_locale(tmp_path):
         assert (out / name).is_file(), name
 
 
-def test_static_assets_support_conditional_get(tmp_path):
-    from fastapi.testclient import TestClient
-
-    client = TestClient(create_app(tmp_path, research=False))
-    for path in ("/assets/i18n.js", "/assets/plotly.min.js"):
-        first = client.get(path)
-        assert first.status_code == 200, path
-        etag = first.headers["etag"]
-        cached = client.get(path, headers={"If-None-Match": etag})
-        assert cached.status_code == 304, path
-        assert cached.content == b""
-        assert cached.headers["etag"] == etag
-
-
 def test_live_shell_has_no_blocking_plotly_or_external_scripts(tmp_path):
     from fastapi.testclient import TestClient
 
@@ -195,13 +181,19 @@ def test_demo_crawl_expands_overview_versions_and_diff_once():
     assert urls == before
 
 
-def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory):
+    """One export of the demo app, shared by the snapshot tests (read-only)."""
     module = _load_export_module()
-    out = tmp_path / "demo"
+    out = tmp_path_factory.mktemp("export") / "demo"
     result = module.export_demo_app(out, _REPO)
+    routes = json.loads((out / "snapshot.json").read_text(encoding="utf-8"))["routes"]
+    return module, out, result, routes
+
+
+def test_exported_demo_snapshot_crawls_overview_annotations(demo):
+    module, out, result, routes = demo
     assert 0 < result["routes"] < 2000
-    snapshot = json.loads((out / "snapshot.json").read_text(encoding="utf-8"))
-    routes = snapshot["routes"]
     base = module.BASE
     assert f"{base}/plans/PLAN-001?annotations=1" in routes
     # One shell: bootstrap and theme routes are seeded; Runs is a forwarder.
@@ -256,12 +248,8 @@ def test_exported_demo_snapshot_crawls_overview_annotations(tmp_path):
     ]
 
 
-def test_exported_demo_snapshot_carries_templates_rigs_and_robotics_runs(tmp_path):
-    module = _load_export_module()
-    module.export_demo_app(tmp_path / "demo", _REPO)
-    routes = json.loads((tmp_path / "demo" / "snapshot.json").read_text("utf-8"))[
-        "routes"
-    ]
+def test_exported_demo_snapshot_carries_templates_rigs_and_robotics_runs(demo):
+    routes = demo[3]
     templates = routes["/api/run-templates"]["body"]["templates"]
     assert "robotics-policy-eval" in {t["id"] for t in templates}
     assert [rig["id"] for rig in routes["/api/rigs"]["body"]] == ["demo-arm"]

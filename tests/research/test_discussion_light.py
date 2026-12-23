@@ -95,23 +95,6 @@ def test_user_only_respond_rolls_back(tmp_path):
         assert len(store.rows("annotations")) == 2
 
 
-def test_ruling_custom_layers(tmp_path):
-    registered_vault(tmp_path)
-    result = invoke(
-        "discuss", "topic", "new", "20261207_topic", "--title", "Topic",
-        "--apply", "--json",
-    )  # fmt: skip
-    assert result.exit_code == 0, result.output
-    payload = tmp_path / "rule.yaml"
-    payload.write_text(
-        "relayed:\n  - quote: Use this rule\nrulings:\n"
-        "  - title: Rule\n    decided: Do this\n"
-        "    reason: User approval\n    basis: relayed[0]\n"
-    )
-    result = invoke("discuss", "respond", str(payload), "--apply", "--json")
-    assert result.exit_code == 0, result.output
-
-
 def test_documents_scenarios_and_four_invocations(tmp_path):
     """Scenarios 3–5, 9–10: history, source refs, publish metadata and one cycle."""
     from test_discussions import command, respond_fixture

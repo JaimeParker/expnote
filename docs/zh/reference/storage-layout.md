@@ -88,7 +88,7 @@ expnote 在研究文件夹之外保留两个根目录：一个**配置 home** �
   images/                        （managed 项目）插图
   evidence/                      （managed 项目）已注册的证据文件
   ops/decisions.jsonl            （managed 项目）expnote 写出的决策备份
-  ops/annotations.jsonl          （managed 项目）讨论备份
+  ops/annotations/               （managed 项目）讨论备份
 ```
 
 项目编号是唯一的键；目录名把 `/` 换成 `_`。`annotations.sqlite` 是以下内容的
@@ -150,7 +150,7 @@ expnote 跟随项目 profile（{doc}`../start/faq`）：
     plans/                 计划
     ops/                   执行计划、证据附录、日志、偏差登记
     ops/decisions.jsonl    expnote 写出的决策备份
-    ops/annotations.jsonl  讨论备份（默认根目录）
+    ops/annotations/       讨论备份（默认根目录）
     evidence/              证据页面
     results/               每个计划一份最终结论
     discussions/<topic>/   讨论 topic 文件夹（默认根目录）
@@ -183,7 +183,7 @@ expnote 跟随项目 profile（{doc}`../start/faq`）：
 |---|---|
 | `FEEDBACK.md` | 有效：每个 topic 一节 |
 | `GLOSSARY.md` | 有效，出现术语之后写出 |
-| `annotations.jsonl` | 有效，仅在讨论根目录位于 vault 之外时写出 |
+| `annotations/` | 有效，仅在讨论根目录位于 vault 之外时写出（见下） |
 | 图表导出 | 有效 |
 | `ROADMAP.md` | 采用新模式后冻结 |
 | `CONSENSUS.md` | 采用新模式后冻结 |
@@ -193,6 +193,24 @@ expnote 跟随项目 profile（{doc}`../start/faq`）：
 「冻结」意味着文件保留采用新模式那一刻的文本，不再重新生成；新建 topic 或记录
 永远不会改写它。采用新模式之前，同样这些文件由库重新生成；而无论哪种情况，导出
 包中的 `METHODOLOGY.md` 都是当前的记录。
+
+## 讨论备份
+
+`annotations/`（外部 root 时为 `<discussions root>/_expnote/annotations/`，否则为
+`ops/annotations/`）以 JSONL 保存讨论表，每行一条记录：
+
+```text
+annotations/
+  docs/<DOC-ID>.jsonl        每篇文档一个：它的版本、批注、回复、已读、处理结果、
+                             批次与事件
+  topics/<topic>.jsonl       属于某个 topic、但不属于单篇文档的内容：轮次、brief、
+                             decision、术语、图
+  project.jsonl              项目级记录：路线图、主要决定、计数器
+```
+
+每条记录只在一个文件里，所以一次写只改动它涉及的文档和 topic 的文件。文件名就是
+id。无法在所有系统上作为文件名的 id（含分隔符或 `..`、Windows 保留名、两个只有
+大小写不同的 id）会让导出停止（`EXPORT_UNSAFE_ID`）。
 
 ## 内置示例
 
@@ -216,7 +234,7 @@ expnote 跟随项目 profile（{doc}`../start/faq`）：
   decisions.sqlite           PPO-DEC-0001..0004 与工作流状态
   events.jsonl               审计日志
   ops/decisions.jsonl        决策备份
-  ops/annotations.jsonl      讨论备份
+  ops/annotations/           讨论备份
   revisions/                 派生的按哈希命名修订副本
 ```
 

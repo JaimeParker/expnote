@@ -119,7 +119,7 @@ the user annotates wants the second.
 No. Publishing (`methodology doc new` / `doc publish` / `publish`) stores the
 document body in SQLite (`annotations.sqlite`, `doc_texts`) and creates no
 Markdown document file on disk; the SQLite store, audit log `events.jsonl`, and
-derived backups such as `ops/annotations.jsonl` update normally, and readable
+derived backups such as `ops/annotations/` update normally, and readable
 Markdown files are written only by explicit export or user-only `promote`.
 Where an explicit export lands depends on the command: `doc export DOC`
 defaults to the tracked document path (which can be inside the local research

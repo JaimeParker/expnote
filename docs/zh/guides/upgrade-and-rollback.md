@@ -32,7 +32,7 @@ methodology 库（`annotations.sqlite`）带一个模式版本。当前代码读
   用 SQLite 备份 API，**如果该版本已有备份就不覆盖**；
 - 每步一条 `STORE_MIGRATED` 警告，所以一个 v12 库被打开一次会打印两条；
 - `events.jsonl` 里一行审计（`discuss migrate`）；
-- 重写 `<discussion root>/_expnote/annotations.jsonl`。
+- 更新 `<discussion root>/_expnote/annotations/`。
 
 它从不写 decision 库，也从不写 vault。迁移不会把 decision 库的 `workflow` 表搬到
 别处；它只读它。
@@ -143,9 +143,10 @@ cp <state-dir>/annotations.sqlite.v13.bak <state-dir>/annotations.sqlite
 expnote discuss export-store --apply --force
 ```
 
-第 4 步为什么重要：磁盘上的 JSONL 导出是新代码写的。旧代码的第一次写会警告
-`EXPORT_FAILED`，`expnote check` 会一直报 `DISCUSS_EXPORT_DIVERGED`，直到导出和库
-重新一致。
+第 4 步为什么重要：磁盘上的导出是新代码写的，要和恢复出来的库重新一致。写单个
+`annotations.jsonl` 的代码会创建该文件，`annotations/` 目录保持原样。再次运行新
+代码时，未改过的单文件会被删除；若目录和库不一致，会报
+`DISCUSS_EXPORT_DIVERGED`：删掉目录，或运行 `export-store --apply --force`。
 
 **会丢什么。** 备份之后写的一切：页面操作、methodology 记录、plan 链接、review
 mark，以及备份之后发布的文档版本。decision 库、vault 和 `events.jsonl` 保留新代码

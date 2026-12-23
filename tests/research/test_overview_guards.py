@@ -29,15 +29,6 @@ def _overview_ann(
     return doc, ann
 
 
-def test_doc_kind_constants():
-    assert discussions.DISCUSSION_DOC_KINDS == ("summary", "report", "note")
-    assert discussions.OVERVIEW_DOC_KINDS == ("plan", "evidence", "result", "analysis")
-    assert discussions.DOC_KINDS == discussions.DISCUSSION_DOC_KINDS
-    assert not (
-        set(discussions.DISCUSSION_DOC_KINDS) & set(discussions.OVERVIEW_DOC_KINDS)
-    )
-
-
 def test_relay_and_ask_back_use_topic_allocator(tmp_path):
     imported(tmp_path)
     with AnnotationStore.open("mockid") as store, store.transaction():
@@ -353,14 +344,6 @@ def test_doctor_lists_detached_overview_docs(tmp_path):
     assert f"{doc['doc_id']}/ANN-1" in hit["annotations"]
     check = doctor._detached_docs_check(context)
     assert check is not None and check.id == "DOC_DETACHED" and check.status == "warn"
-
-
-def test_adopt_leaves_overview_actions_open(tmp_path):
-    imported(tmp_path)
-    from expnote.research import methodology_adopt as adopt
-
-    assert "overview-annotate" not in adopt.RETIRED_ENDPOINTS
-    assert "overview-record-version" not in adopt.RETIRED_ENDPOINTS
 
 
 def test_discussion_projections_filter_overview(tmp_path):

@@ -93,57 +93,11 @@ const BUCKET_LABEL_KEYS = {
   review: 'ann.activity.review',
   researched: 'ann.activity.researched',
 };
-// Which outcome kinds fulfil which intent (annotation_outcomes.FULFILLING).
-const FULFILLING = {
-  comment: ['ack', 'answered', 'linked'],
-  question: ['answered'],
-  revision: ['revised'],
-  research: ['researched'],
-};
 const OUTCOME_KINDS = ['ack', 'answered', 'revised', 'researched', 'needs_review', 'linked'];
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-function intentOfAnn(ann) {
-  if (FULFILLING[ann?.intent]) return ann.intent;
-  if (ann?.ask || ann?.kind === 'agent_question') return 'question';
-  if (ann?.category === 'revise') return 'revision';
-  return 'comment';
-}
 function outcomesOf(ann) {
   return Array.isArray(ann?.outcomes) ? ann.outcomes.filter((o) => o && typeof o === 'object') : [];
-}
-// An ordinary Ask Now thread: the user's own immediately-published
-// question (`ask` set, question intent). An agent's question
-// (`kind: 'agent_question'`, no `ask` flag) and every other intent are
-// not Ask Now threads and keep their existing signals.
-function isOrdinaryAskNow(ann) {
-  return Boolean(ann?.ask) && intentOfAnn(ann) === 'question';
-}
-function lastAgentReplyIdOf(ann) {
-  const direct = num(ann?.lastAgentReplyId ?? ann?.last_agent_reply_id);
-  if (direct !== null) return direct;
-  let last = null;
-  for (const reply of Array.isArray(ann?.replies) ? ann.replies : []) {
-    const id = num(reply?.reply_id ?? reply?.replyId);
-    if (reply?.author_type === 'agent' && id !== null) last = Math.max(last ?? id, id);
-  }
-  return last;
-}
-// True when an ordinary Ask Now thread is `answered` and the reader has
-// seen its latest agent reply, so no confirmation is pending any more.
-// Requires positive read evidence (an explicit unread count of zero, or
-// a read cursor at/above the latest agent reply): payloads that carry
-// neither (older shapes, the offline demo) keep the old signal. An
-// explicit latest `needs_review` outcome always still shows.
-function askReadSuppressed(ann) {
-  if (!isOrdinaryAskNow(ann) || ann?.status !== 'answered') return false;
-  if (outcomesOf(ann).at(-1)?.kind === 'needs_review') return false;
-  const last = lastAgentReplyIdOf(ann);
-  if (last === null) return false;
-  const readSeq = num(ann?.readSeq ?? ann?.read_seq);
-  if (readSeq !== null) return readSeq >= last;
-  const unread = num(ann?.unreadCount ?? ann?.unread_count);
-  return unread !== null && unread <= 0;
 }
 // What a card has to say, derived only from the fields its payload carries.
 // The buckets may overlap (a thread can be unread AND researched); signals
@@ -151,12 +105,16 @@ function askReadSuppressed(ann) {
 export function activitySignals(ann) {
   const unread = Math.max(0, Math.floor(num(ann?.unreadCount) ?? 0));
   const outcomes = outcomesOf(ann);
-  const fulfilling = FULFILLING[intentOfAnn(ann)] || [];
-  const suppressed = askReadSuppressed(ann);
-  const review = !suppressed && ann?.status === 'answered' && outcomes.some((o) => fulfilling.includes(o.kind));
+  // The user's move (the server's `review` bucket): the agent cannot do it, or
+  // an agent's question has no reply yet. A delivered thread asks nothing.
+  const needsReview = ['open', 'needs_research'].includes(ann?.status)
+    && outcomes.at(-1)?.kind === 'needs_review';
+  const unansweredQuestion = ann?.kind === 'agent_question' && ann?.awaiting === 'user'
+    && !(ann.replies || []).some((r) => r?.author_type === 'user');
+  const review = needsReview || unansweredQuestion;
   return {
     unread,
-    awaiting: !suppressed && !review && ann?.awaiting === 'agent',
+    awaiting: !review && ann?.awaiting === 'agent',
     review,
     researched: outcomes.some((o) => o.kind === 'researched'),
   };
@@ -373,9 +331,6 @@ export function mountAnnotationActivity(ctx) {
     const items = data?.annotationActivity?.[key];
     if (Array.isArray(items)) signals[key] = items.some(item => item.id === ann.id);
   }
-  // A read-to-latest answered ask never resurrects its pending chip,
-  // even when a stale/cached bucket still lists it in `review`.
-  if (askReadSuppressed(ann)) { signals.review = false; signals.awaiting = false; }
   // A plain answer's outcome copies the first nonblank reply line.
   // Keep standalone deliveries and anything carrying evidence links.
   const replyLines = new Set((ann.replies || []).filter(r => r.author_type === 'agent')
@@ -421,8 +376,7 @@ export function mountAnnotationActivity(ctx) {
   if (unreadChip) chipsRow.append(unreadChip);
   if (markReadBtn) chipsRow.append(markReadBtn);
   if (signals.awaiting && !waitingSaysAwaiting) chipsRow.append(locChip('ann.activity.awaiting', null, 'info'));
-  const reviewChip = signals.review ? locChip(ann.status === 'answered' ? 'ann.activity.delivered' : 'ann.activity.review', null, 'warn') : null;
-  if (reviewChip) chipsRow.append(reviewChip);
+  if (signals.review) chipsRow.append(locChip('ann.activity.review', null, 'warn'));
   if (signals.researched && !outcomes.length) chipsRow.append(locChip('ann.activity.outcome.researched', null, 'ok'));
   node.append(chipsRow);
 
@@ -481,9 +435,6 @@ export function mountAnnotationActivity(ctx) {
           for (const item of buckets.unread) if (item?.id === ann.id) item.unreadCount = remaining;
         } else buckets.unread = buckets.unread.filter((item) => item?.id !== ann.id);
       }
-      if (remaining === 0 && askReadSuppressed(ann) && Array.isArray(buckets.review)) {
-        buckets.review = buckets.review.filter((item) => item?.id !== ann.id);
-      }
     } catch { /* local bookkeeping only */ }
   };
   // Advance read progress locally. Automatic reads post only `seenSeq`
@@ -534,7 +485,6 @@ export function mountAnnotationActivity(ctx) {
       if (markReadBtn) { setHidden(markReadBtn, true); markReadBtn.removeAttribute?.('disabled'); }
       fold?.removeAttribute?.('data-unread');
       byClassAll(card, 'annotation-thread-unread')[0]?.remove();
-      if (reviewChip && askReadSuppressed(ann)) setHidden(reviewChip, true);
     }
     syncLocalBuckets(remaining);
     if (typeof onToast === 'function') { try { onToast(L('ann.activity.readToast')); } catch { /* headless */ } }

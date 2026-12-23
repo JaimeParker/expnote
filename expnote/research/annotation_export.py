@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from expnote.db import now_iso
 from expnote.research.annotation_store import (
@@ -14,9 +18,63 @@ from expnote.research.annotation_store import (
     backfill_annotation_scopes,
     methodology_rows,
 )
-from expnote.research.decision_export import ExportPlan, sha256_bytes
+from expnote.research.decision_export import sha256_bytes
 from expnote.research.errors import ResearchError
-from expnote.research.writeback import _apply_one, plan_owned_file, write_lock
+from expnote.research.writeback import (
+    _append_audit,
+    _busy,
+    _create_no_clobber,
+    _journal_copy,
+    _replace_with_retry,
+    _write_temp,
+    cas_mismatch,
+    vault_rel,
+    write_lock,
+)
+
+# Meta keys (machine-local: the bundle leaves every `*_export_sha256` out).
+# `{relative path: sha256}` of the export files expnote wrote, and of the files
+# the running write is about to produce; `export_sha256` is the hash of the
+# single `annotations.jsonl` that earlier versions wrote.
+EXPORT_META = "annotations_export_sha256"
+PENDING_META = "annotations_pending_export_sha256"
+LEGACY_META = "export_sha256"
+
+PROJECT_FILE = "project.jsonl"
+# Full primary key of each table: the order of the rows within one export file.
+SORT_KEYS = {
+    "discussion_topics": ("topic_id",),
+    "discussion_rounds": ("topic_id", "round_no"),
+    "discussion_docs": ("doc_id",),
+    "doc_versions": ("doc_id", "version_seq"),
+    "review_batches": ("batch_id",),
+    "annotations": ("number", "id"),
+    "annotation_replies": ("reply_id",),
+    "user_confirmations": ("target",),
+    "reader_cursors": ("reader_id", "annotation_id"),
+    "annotation_events": ("seq",),
+    "map_nodes": ("topic_id", "node_id"),
+    "map_edges": ("topic_id", "src", "rel", "dst"),
+    "map_rulings": ("topic_id", "node_id", "decision_scope", "decision_number"),
+    "map_changes": ("seq",),
+    "roadmap_subjects": ("subject_id",),
+    "roadmap_nodes": ("node_id",),
+    "ruling_meta": ("target",),
+    "user_decisions": ("number", "id"),
+    "decision_cursors": ("reader_id", "decision_id"),
+    "main_decisions": ("id",),
+    "main_decision_members": ("target",),
+    "review_flags": ("target",),
+    "decision_thread": ("number",),
+    "discussion_briefs": ("number", "id"),
+    "discussion_diagrams": ("diagram_id",),
+    "glossary_terms": ("number", "id"),
+    "glossary_cursors": ("reader_id", "term_id"),
+    "review_delegation": ("number",),
+    "counters": ("name",),
+    "annotation_outcomes": ("seq",),
+    "annotation_reads": ("annotation_id",),
+}
 
 RESTORE_PARTIAL = {
     "code": "STORE_RESTORE_PARTIAL",
@@ -195,6 +253,18 @@ def export_bytes(
     whole store, drafts, every event and the `sqlite_sequence` marks too.
     `exclude_overview` leaves out every row of an Overview or Runs document
     (a methodology bundle carries none)."""
+    records = _export_records(
+        store,
+        round_id=round_id,
+        include_drafts=include_drafts,
+        exclude_overview=exclude_overview,
+    )
+    return "".join(_json_line(r) for r in records).encode("utf-8")
+
+
+def _export_records(
+    store, *, round_id=None, include_drafts=False, exclude_overview=False
+) -> list[dict]:
     scope = OverviewScope(store) if exclude_overview else None
     records = []
     published = {
@@ -305,7 +375,253 @@ def export_bytes(
                 )
             )
         ]
-    return "".join(_json_line(r) for r in records).encode("utf-8")
+    return records
+
+
+# The tables `Owners` looks a record's owner up in.
+_OWNER_INDEX = (
+    "annotations",
+    "annotation_replies",
+    "annotation_outcomes",
+    "review_batches",
+    "user_decisions",
+    "ruling_meta",
+    "glossary_terms",
+    "discussion_briefs",
+    "discussion_diagrams",
+)
+
+
+class Owners:
+    """Which export file holds each record: its document, else its topic, else
+    the project file. Every record has exactly one owner."""
+
+    def __init__(self, rows: dict[str, list[dict]]):
+        def index(table, key, value):
+            return {str(r[key]): r.get(value) for r in rows.get(table, [])}
+
+        self.annotations = {
+            str(r["id"]): (r.get("doc_id"), r.get("topic_id"))
+            for r in rows.get("annotations", [])
+        }
+        self.replies = index("annotation_replies", "reply_id", "annotation_id")
+        self.outcomes = index("annotation_outcomes", "seq", "annotation_id")
+        self.batches = index("review_batches", "batch_id", "doc_id")
+        self.decisions = index("user_decisions", "id", "topic_id")
+        self.rulings = index("ruling_meta", "target", "topic_id")
+        self.terms = index("glossary_terms", "id", "topic_id")
+        self.briefs = index("discussion_briefs", "id", "topic_id")
+        self.diagrams = index("discussion_diagrams", "diagram_id", "topic_id")
+
+    @classmethod
+    def of_store(cls, store):
+        present = _present_tables(store)
+        return cls({t: store.rows(t) for t in _OWNER_INDEX if t in present})
+
+    def file_of(self, record) -> str:
+        """The relative path of the file that holds `record` (with its
+        `recordType`)."""
+        table = record["recordType"]
+        if table in ("discussion_docs", "doc_versions", "review_batches"):
+            return _doc_file(record["doc_id"])
+        if table == "annotations":
+            if record.get("doc_id"):
+                return _doc_file(record["doc_id"])
+            return _topic_file(record.get("topic_id"))
+        if table in ("annotation_replies", "reader_cursors", *WORKFLOW_TABLES):
+            return self._annotation(record.get("annotation_id"))
+        if table in ("user_confirmations", "review_flags"):
+            return self._target(record.get("target"))
+        if table == "counters":
+            # `ann:doc:DOC-x` and `ann:topic:x` number annotations.
+            prefix, _, scope = str(record.get("name")).partition(":")
+            kind, _, ident = scope.partition(":")
+            if prefix == "ann" and kind == "doc":
+                return _doc_file(ident)
+            if prefix == "ann" and kind == "topic":
+                return _topic_file(ident)
+            return PROJECT_FILE
+        if table == "decision_cursors":
+            return _topic_file(self.decisions.get(str(record.get("decision_id"))))
+        if table == "glossary_cursors":
+            return _topic_file(self.terms.get(str(record.get("term_id"))))
+        if table == "annotation_events":
+            return self._event(record["entity_type"], str(record["entity_id"]))
+        # Topic-owned rows name their topic; project-wide ones (main decisions,
+        # the roadmap, the review delegation) have no `topic_id`.
+        return _topic_file(record.get("topic_id"))
+
+    def _annotation(self, ident):
+        doc_id, topic = self.annotations.get(str(ident), (None, None))
+        return _doc_file(doc_id) if doc_id else _topic_file(topic)
+
+    def _target(self, target):
+        target = str(target)
+        if target.startswith("ANN-"):
+            return self._annotation(target)
+        if target.startswith("dq:"):
+            return _topic_file(self.decisions.get(target[3:]))
+        return _topic_file(self.rulings.get(target))
+
+    def _event(self, kind, ident):
+        if kind in ("annotation", "cursor", "read"):
+            return self._annotation(ident)
+        if kind in ("doc", "version"):
+            return _doc_file(ident)
+        if kind == "reply":
+            return self._annotation(self.replies.get(ident))
+        if kind == "outcome":
+            return self._annotation(self.outcomes.get(ident))
+        if kind == "batch":
+            doc_id = self.batches.get(ident)
+            return _doc_file(doc_id) if doc_id else PROJECT_FILE
+        if kind in ("topic", "round"):
+            return _topic_file(None if ident == "None" else ident)
+        if kind == "promotion":
+            return _topic_file(ident.rpartition("#")[0])
+        if kind in ("confirmation", "review-flag", "ruling"):
+            return self._target(ident)
+        lookup = {
+            "brief": self.briefs,
+            "diagram": self.diagrams,
+            "glossary": self.terms,
+            "decision-request": self.decisions,
+            "decision-thread": self.decisions,
+        }.get(kind, {})
+        return _topic_file(lookup.get(ident))
+
+
+def _doc_file(doc_id) -> str:
+    return f"docs/{doc_id}.jsonl"
+
+
+def _topic_file(topic_id) -> str:
+    return PROJECT_FILE if topic_id is None else f"topics/{topic_id}.jsonl"
+
+
+def _sort_key(table, row):
+    return tuple(
+        (row.get(c) is not None, 0 if row.get(c) is None else row.get(c))
+        for c in SORT_KEYS[table]
+    )
+
+
+def export_files(store) -> dict[str, bytes]:
+    """The published rows of `export_bytes`, one JSONL file per owner; each in
+    `TABLES` order, then primary key."""
+    owners = Owners.of_store(store)
+    order = {table: n for n, table in enumerate(TABLES)}
+    grouped: dict[str, list[dict]] = {}
+    for record in _export_records(store):
+        grouped.setdefault(owners.file_of(record), []).append(record)
+    return {
+        name: "".join(
+            _json_line(r)
+            for r in sorted(
+                records,
+                key=lambda r: (
+                    order[r["recordType"]],
+                    _sort_key(r["recordType"], r),
+                ),
+            )
+        ).encode("utf-8")
+        for name, records in sorted(grouped.items())
+    }
+
+
+_UNSAFE_CHARS = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
+_RESERVED_NAMES = frozenset(
+    ("con", "prn", "aux", "nul")
+    + tuple(f"{p}{n}" for p in ("com", "lpt") for n in range(1, 10))
+)
+
+
+def unsafe_names(files) -> list[str]:
+    """The export paths whose id cannot safely name a file on every system."""
+    bad, seen = [], {}
+    for name in sorted(files):
+        if name == PROJECT_FILE:
+            continue
+        folder, _, rest = name.partition("/")
+        ident = rest.removesuffix(".jsonl")
+        folded = (folder, ident.casefold())
+        if (
+            ident in ("", ".")
+            or ".." in ident
+            or _UNSAFE_CHARS.search(ident)
+            or ident.split(".")[0].rstrip().casefold() in _RESERVED_NAMES
+            or len(rest.encode("utf-8")) > 240
+        ):
+            bad.append(name)
+        elif folded in seen:
+            bad += [seen[folded], name]
+        seen.setdefault(folded, name)
+    return bad
+
+
+def export_sources(directory: Path) -> list[Path]:
+    """The export files of a directory, in the order a restore reads them."""
+    paths = [directory / PROJECT_FILE]
+    for folder in ("topics", "docs"):
+        paths += sorted((directory / folder).glob("*.jsonl"))
+    return [p for p in paths if p.name[:1] != "." and os.path.lexists(p)]
+
+
+def read_export(path: Path, read=Path.read_bytes) -> dict[str, list[dict]]:
+    """The records of an export: a directory of per-owner files, or one JSONL
+    file. `read` returns the bytes of one file."""
+    path = Path(path)
+    if not path.is_dir():
+        return parse_export(read(path))
+    sources = export_sources(path)
+    if not sources:
+        raise ResearchError(
+            "EXPORT_INVALID",
+            f"{path} holds no annotations export files",
+            exit_code=2,
+        )
+    records = parse_export(b"\n".join(read(p) for p in sources))
+    try:
+        for table, rows in records.items():
+            if table in SORT_KEYS:
+                rows.sort(key=lambda r, table=table: _sort_key(table, r))
+    except TypeError as error:
+        raise ResearchError(
+            "EXPORT_INVALID", f"invalid annotations export: {error}", exit_code=2
+        ) from None
+    return records
+
+
+def check_complete(store, directory: Path) -> None:
+    """Refuse to restore the project's own export while files expnote wrote are
+    missing from it: a restore would drop their rows. After an interrupted write
+    the files it was writing count, not the ones it was replacing or removing."""
+    expected = store.meta_get(PENDING_META) or store.meta_get(EXPORT_META) or "{}"
+    missing = [n for n in json.loads(expected) if not (directory / n).is_file()]
+    if missing:
+        raise ResearchError(
+            "EXPORT_INCOMPLETE",
+            f"{directory} is missing export files: {_capped(missing)}",
+            exit_code=2,
+            remediation="put the files back (your sync client or git), or write "
+            "them again from the store: expnote discuss export-store --apply",
+            details={"paths": sorted(missing)[:10]},
+        )
+
+
+def dropped_docs(store, records) -> list[str]:
+    """The documents of the store that a replacing restore would not bring back."""
+    restored = {r.get("doc_id") for r in records.get("discussion_docs", [])}
+    return sorted(
+        r["doc_id"]
+        for r in store.rows("discussion_docs")
+        if r["doc_id"] not in restored
+    )
+
+
+def legacy_export_path(target: Path) -> Path:
+    """The single JSONL file that the export directory `target` replaces."""
+    return target.with_name(f"{target.name}.jsonl")
 
 
 def parse_export(data: bytes) -> dict[str, list[dict]]:
@@ -333,37 +649,254 @@ def parse_export(data: bytes) -> dict[str, list[dict]]:
     return _upgrade_records(records)
 
 
-def plan_export(store, ctx, target, *, force=False):
-    data = export_bytes(store)
-    # Nothing to back up before the first topic exists: no file is created.
-    if not store.rows("discussion_topics") and not target.exists():
-        return ExportPlan(None, data, sha256_bytes(data), None)
-    change = plan_owned_file(ctx, target, data, "annotations-export")
-    problem = None
-    if change is not None and change.before_sha256 is not None and not force:
-        if change.before_sha256 != store.meta_get("export_sha256"):
-            problem = ResearchError(
-                "EXPORT_DIVERGED",
-                f"{target} changed outside expnote",
-                exit_code=5,
-                remediation="expnote discuss export-store --apply --force",
-            )
-    return ExportPlan(change, data, sha256_bytes(data), problem)
+@dataclass
+class StoreExportPlan:
+    """What a sync would do to the export directory `target`."""
+
+    target: Path
+    # The export files the store produces now, and their hashes.
+    files: dict[str, bytes] = field(default_factory=dict)
+    hashes: dict[str, str] = field(default_factory=dict)
+    # Hashes of the files on disk that the sync replaces or keeps.
+    found: dict[str, str] = field(default_factory=dict)
+    write: list[str] = field(default_factory=list)
+    remove: list[str] = field(default_factory=list)
+    # Files edited outside expnote; `--force` overwrites or removes them.
+    diverged: list[str] = field(default_factory=list)
+    # The single file of earlier versions, when this sync deletes it.
+    legacy: tuple[Path, str] | None = None
+    # Nothing to back up: no topic yet and no export on disk.
+    skip: bool = False
+    # Blocks the whole export.
+    problem: ResearchError | None = None
+    # The edited single file, kept: reported after the export is written.
+    legacy_problem: ResearchError | None = None
+
+    @property
+    def change(self) -> bool:
+        return bool(self.write or self.remove or self.legacy)
+
+    @property
+    def sha256(self) -> str:
+        return _digest(self.hashes)
+
+
+def _digest(hashes) -> str:
+    return sha256_bytes(_hash_map(hashes).encode("utf-8"))
+
+
+def _hash_map(hashes) -> str:
+    return json.dumps(hashes, ensure_ascii=False, sort_keys=True)
+
+
+def _capped(paths, limit=10) -> str:
+    paths = sorted(paths)
+    more = f" (+{len(paths) - limit} more)" if len(paths) > limit else ""
+    return ", ".join(paths[:limit]) + more
+
+
+def _diverged(message, **details) -> ResearchError:
+    return ResearchError(
+        "EXPORT_DIVERGED",
+        message,
+        exit_code=5,
+        remediation="expnote discuss export-store --apply --force",
+        details=details,
+    )
+
+
+def _read(ctx, path: Path) -> bytes:
+    vault_rel(ctx, path)
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise ResearchError(
+            "VAULT_UNAVAILABLE", f"cannot read {path}: {error}", exit_code=6
+        ) from None
+
+
+def _files_on_disk(ctx, target: Path) -> dict[str, str]:
+    """`{relative path: sha256}` of the directory; hidden files (temporary
+    files, sync and desktop clutter) are not export files."""
+    found = {}
+    for path in sorted(target.rglob("*")):
+        rel = path.relative_to(target)
+        if any(part.startswith(".") for part in rel.parts) or not path.is_file():
+            continue
+        found[rel.as_posix()] = sha256_bytes(_read(ctx, path))
+    return found
+
+
+def plan_export(store, ctx, target, *, force=False) -> StoreExportPlan:
+    """The files a sync writes and removes under `target`, and what stops it.
+
+    Writes nothing. A file is expnote's own when it holds what the store
+    produces now, what the last sync wrote, or what an interrupted sync was
+    writing."""
+    plan = StoreExportPlan(target)
+    legacy = legacy_export_path(target)
+    vault_rel(ctx, target)
+    if (
+        not store.rows("discussion_topics")
+        and not target.exists()
+        and not legacy.exists()
+    ):
+        plan.skip = True
+        return plan
+    plan.files = export_files(store)
+    plan.hashes = {name: sha256_bytes(data) for name, data in plan.files.items()}
+    bad = unsafe_names(plan.files)
+    if bad:
+        plan.problem = ResearchError(
+            "EXPORT_UNSAFE_ID",
+            f"these ids cannot name an export file, so nothing is written: "
+            f"{_capped(bad)}",
+            exit_code=5,
+            details={"paths": sorted(bad)[:10]},
+        )
+        return plan
+    if target.exists() and not target.is_dir():
+        plan.problem = ResearchError(
+            "EXPORT_DIVERGED",
+            f"{target} is not a directory, so the export cannot be written there",
+            exit_code=5,
+            remediation="move that file aside, then run the command again",
+        )
+        return plan
+    known = json.loads(store.meta_get(EXPORT_META) or "{}")
+    pending = json.loads(store.meta_get(PENDING_META) or "{}")
+    plan.found = _files_on_disk(ctx, target)
+    for name in sorted(set(plan.hashes) | set(plan.found)):
+        current = plan.found.get(name)
+        wanted = plan.hashes.get(name)
+        if current == wanted:
+            continue
+        if current is not None and current not in (known.get(name), pending.get(name)):
+            plan.diverged.append(name)
+        (plan.remove if wanted is None else plan.write).append(name)
+    edited_legacy = False
+    if legacy.is_file():
+        current = sha256_bytes(_read(ctx, legacy))
+        if (
+            force
+            or current == store.meta_get(LEGACY_META)
+            or current == sha256_bytes(export_bytes(store))
+        ):
+            plan.legacy = (legacy, current)
+        else:
+            edited_legacy = True
+    if plan.diverged and not force:
+        paths = plan.diverged + ([str(legacy)] if edited_legacy else [])
+        plan.problem = _diverged(
+            f"{target} changed outside expnote: {_capped(paths)}",
+            paths=sorted(paths)[:10],
+        )
+    elif edited_legacy:
+        plan.legacy_problem = _diverged(
+            f"{legacy} changed outside expnote; the export is one file per "
+            f"document under {target}. Keep what you need from the old file, "
+            "then --force removes it",
+            paths=[str(legacy)],
+            legacyOnly=True,
+        )
+    return plan
+
+
+def _put(path: Path, data: bytes, expected: str | None) -> None:
+    """Atomically create or replace one export file that still holds the
+    planned bytes (`expected`, None: absent)."""
+    if expected is None:
+        _create_no_clobber(path, data)
+        return
+    current = sha256_bytes(path.read_bytes())
+    if current != expected:
+        raise cas_mismatch(path, expected, current)
+    mode = path.stat().st_mode & 0o7777
+    _replace_with_retry(_write_temp(path, data, mode), path)
+
+
+def _delete(path: Path, expected: str) -> None:
+    current = sha256_bytes(path.read_bytes())
+    if current != expected:
+        raise cas_mismatch(path, expected, current)
+    try:
+        path.unlink()
+    except PermissionError:
+        raise _busy(path) from None
+
+
+def _write_export(ctx, plan, *, command) -> dict:
+    """Carry out `plan` under the caller's write lock; one audit event."""
+    target = plan.target
+    # Copies first of everything expnote did not write itself, and of the
+    # single file it replaces.
+    journals = [
+        str(_journal_copy(ctx, vault_rel(ctx, path), path.read_bytes()))
+        for path in [target / name for name in plan.diverged]
+        + ([plan.legacy[0]] if plan.legacy else [])
+    ]
+    record = {
+        "command": command,
+        "path": vault_rel(ctx, target),
+        "op": "export",
+        "address": "annotations-export",
+        "beforeSha256": _digest(plan.found) if plan.found else None,
+        "afterSha256": plan.sha256,
+        "authorization": None,
+        "noQuiet": True,
+        "journal": None,
+        "journals": journals,
+        "written": [],
+        "removed": [],
+    }
+    try:
+        for name in plan.write:
+            path = target / name
+            rel = vault_rel(ctx, path)
+            _put(path, plan.files[name], plan.found.get(name))
+            record["written"].append(rel)
+        for name in plan.remove:
+            path = target / name
+            rel = vault_rel(ctx, path)
+            _delete(path, plan.found[name])
+            record["removed"].append(rel)
+        # Last, once every new file is in place.
+        if plan.legacy:
+            path, digest = plan.legacy
+            _delete(path, digest)
+            record["removed"].append(vault_rel(ctx, path))
+    finally:
+        if record["written"] or record["removed"]:
+            _append_audit(ctx, record)
+    return record
 
 
 def sync_export(store, ctx, target, *, command, force=False):
-    with write_lock(ctx), store.transaction():
-        plan = plan_export(store, ctx, target, force=force)
-        if plan.problem:
-            raise plan.problem
-        record = (
-            _apply_one(
-                ctx, plan.change, command=command, authorization=None, no_quiet=True
-            )
-            if plan.change
-            else None
-        )
-        store.meta_set("export_sha256", plan.sha256)
+    """Bring the export directory up to date; returns (plan, audit record).
+
+    The planned hashes are committed as pending before any file is written, so
+    a sync interrupted between files is finished by the next one."""
+    with write_lock(ctx):
+        record = None
+        with store.transaction():
+            plan = plan_export(store, ctx, target, force=force)
+            if plan.problem:
+                raise plan.problem
+            if plan.change:
+                store.meta_set(EXPORT_META, _hash_map(plan.found))
+                store.meta_set(PENDING_META, _hash_map(plan.hashes))
+        if not plan.skip:
+            if plan.change:
+                record = _write_export(ctx, plan, command=command)
+            with store.transaction():
+                store.meta_set(EXPORT_META, _hash_map(plan.hashes))
+                dropped = [PENDING_META]
+                if not legacy_export_path(target).exists():
+                    dropped.append(LEGACY_META)
+                for key in dropped:
+                    store.conn.execute("DELETE FROM meta WHERE key=?", (key,))
+    if plan.legacy_problem:
+        raise plan.legacy_problem
     return plan, record
 
 

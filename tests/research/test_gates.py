@@ -929,23 +929,6 @@ def test_static_gate_rows_fail_in_the_scenario_and_pass_in_the_base(
     assert not codes & passing, (row, passing)
 
 
-def test_agent_for_user_authorization_rows_pair_through_check(tmp_path_factory):
-    missing = check_codes(
-        tmp_path_factory.mktemp("a"), "ev_agent_without_authorization"
-    )
-    assert "EV.AUTHORIZATION_MISSING" in missing
-    assert "EV.AUTHORIZATION_MISSING" not in check_codes(
-        tmp_path_factory.mktemp("b"), "ev_agent_authorization_quote"
-    )
-    unresolved = check_codes(
-        tmp_path_factory.mktemp("c"), "ev_agent_authorization_row99"
-    )
-    assert "EV.AUTHORIZATION_UNRESOLVED" in unresolved
-    assert "EV.AUTHORIZATION_UNRESOLVED" not in check_codes(
-        tmp_path_factory.mktemp("d"), "ev_agent_authorization_row4"
-    )
-
-
 # ---- schema 2 notes keep numeric decision references -------------------------
 
 

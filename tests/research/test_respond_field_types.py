@@ -201,20 +201,21 @@ def snapshot():
         }
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_a_wrong_type_is_a_usage_error_without_a_write(project, case):
+def test_a_wrong_type_is_a_usage_error_without_a_write(project):
+    # One world for every case: each is refused and writes nothing.
     path = project / "respond.yaml"
-    path.write_text(yaml.safe_dump(CASES[case]), encoding="utf-8")
     before = snapshot()
-    result = invoke(
-        "methodology", "respond", str(path), "--topic", TOPIC, *AGENT, "--apply",
-        "--json",
-    )  # fmt: skip
-    assert result.exception is None or isinstance(result.exception, SystemExit), (
-        case,
-        result.output,
-    )
-    assert result.exit_code == 2, (case, result.output)
-    error = json.loads(result.stdout)["error"]
-    assert error["code"] == "USAGE_BAD_OPTION", (case, error)
-    assert snapshot() == before
+    for case in sorted(CASES):
+        path.write_text(yaml.safe_dump(CASES[case]), encoding="utf-8")
+        result = invoke(
+            "methodology", "respond", str(path), "--topic", TOPIC, *AGENT,
+            "--apply", "--json",
+        )  # fmt: skip
+        assert result.exception is None or isinstance(result.exception, SystemExit), (
+            case,
+            result.output,
+        )
+        assert result.exit_code == 2, (case, result.output)
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "USAGE_BAD_OPTION", (case, error)
+        assert snapshot() == before, case

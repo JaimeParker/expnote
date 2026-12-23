@@ -91,7 +91,7 @@ def test_setting_validates_and_is_stored(tmp_path):
         "root": str(external),
         "external": True,
         "setting": str(external),
-        "annotationsExport": str(external / "_expnote/annotations.jsonl"),
+        "annotationsExport": str(external / "_expnote/annotations"),
     }
     registry = Path(os.environ["EXPNOTE_CONFIG_HOME"]) / "expnote/projects.toml"
     assert f'discussions_dir = "{external}"' in registry.read_text()
@@ -143,7 +143,12 @@ def test_in_place_adoption_and_generated_files(tmp_path):
         },
     )
     expected_generated = {
-        "_expnote/annotations.jsonl",
+        "_expnote/annotations/docs/DOC-0001.jsonl",
+        "_expnote/annotations/docs/DOC-0002.jsonl",
+        "_expnote/annotations/docs/DOC-0003.jsonl",
+        "_expnote/annotations/docs/DOC-0004.jsonl",
+        "_expnote/annotations/project.jsonl",
+        "_expnote/annotations/topics/toy_discussion_20261201.jsonl",
         "_expnote/CONSENSUS.md",
         "_expnote/DECISIONS.md",
         "_expnote/ROADMAP.md",
@@ -256,8 +261,8 @@ def test_moving_an_internal_project_to_an_external_root_and_back(tmp_path):
     assert (external / "moved/02_summary.md").is_file()
     assert (external / "_expnote/FEEDBACK.md").is_file()
     assert not (external / "moved/_expnote").exists()
-    assert (external / "_expnote/annotations.jsonl").is_file()
-    assert not (context.resolved.material_dir / "ops/annotations.jsonl").exists()
+    assert (external / "_expnote/annotations/project.jsonl").is_file()
+    assert not (context.resolved.material_dir / "ops/annotations").exists()
     items_after = command("read", "--all")["data"]["items"]
     assert [(a["id"], a["body"]) for a in items_after] == [
         (a["id"], a["body"]) for a in items_before
