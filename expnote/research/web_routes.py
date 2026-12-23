@@ -45,6 +45,7 @@ from expnote.research import (
     appearance,
     doc_capabilities,
     entities,
+    settings_info,
     templates,
     themes,
     todo_writes,
@@ -819,6 +820,17 @@ def build_shell_router(service: ResearchService) -> APIRouter:
             )
         except ResearchError as error:
             return _failure("document capabilities", error)
+
+    # ---- what the Settings page shows read-only ----------------------------------
+    # Paths and configuration: the local user's only, and never a secret.
+
+    @router.get(f"{api}/settings-info")
+    @_guarded("settings info")
+    def settings_page_info(
+        request: Request, project: str | None = None
+    ) -> JSONResponse:
+        service.authorize_loopback(request)
+        return _ok("settings info", settings_info.read(project))
 
     # ---- avatars (the user's own global store, `user.sqlite`) --------------------
 
@@ -2349,10 +2361,29 @@ def _lang_query(request: Request | None) -> str:
     return f"?lang={lang}" if lang in _VALID_LANGS else ""
 
 
+def _settings_hash(rest: str) -> str:
+    tail = "/".join(quote(part, safe="") for part in rest.split("/") if part)
+    return f"/settings/{tail}" if tail else "/settings"
+
+
 def build_static_router() -> APIRouter:
     """Static GUI assets under `/research/` (shared by every start mode)."""
     router = APIRouter()
     assets = {p.name: p for p in STATIC_DIR.glob("*") if p.suffix in ASSET_TYPES}
+
+    # `/settings/<group>/<section>` as a path: the page itself is a hash route.
+    @router.get("/settings")
+    @router.get("/settings/{rest:path}")
+    def settings_redirect(request: Request, rest: str = "") -> RedirectResponse:
+        return RedirectResponse(f"/{_lang_query(request)}#{_settings_hash(rest)}")
+
+    @router.get("/research/settings")
+    @router.get("/research/settings/{rest:path}")
+    def research_settings_redirect(
+        request: Request, rest: str = ""
+    ) -> RedirectResponse:
+        query = _lang_query(request)
+        return RedirectResponse(f"/research/{query}#{_settings_hash(rest)}")
 
     def _serve_static(
         prefix: str, directory: Path, media_types: dict[str, str]

@@ -12,13 +12,12 @@ function page({ fields = [], confirmOpen = false } = {}) {
   };
 }
 // The document around `scope`: open dialogs, the body-anchored annotation composer,
-// pending writes (aria-busy), the Settings panel, and the live text selection all
+// pending writes (aria-busy), and the live text selection all
 // live here, outside the page scope.
 function doc({
   dialogOpen = false,
   composerHidden = null,
   pending = false,
-  settingsOpen = false,
   selection = "",
 } = {}) {
   return {
@@ -28,7 +27,6 @@ function doc({
       if (sel === "dialog[open]") return dialogOpen ? {} : null;
       if (sel === ".annotation-composer") return composerHidden === null ? null : { hidden: composerHidden };
       if (sel === "[aria-busy='true']") return pending ? {} : null;
-      if (sel === "#settingsPanel") return settingsOpen ? { hidden: false } : { hidden: true };
       return null;
     },
     querySelectorAll: () => [],
@@ -112,22 +110,6 @@ function setup(scope, docOpts) {
   const s = setup(page(), { composerHidden: true });
   s.onChange();
   check("refreshes when the annotation composer is hidden", s.calls.n === 1);
-}
-{
-  const s = setup(page(), { settingsOpen: true });
-  s.onChange();
-  check("skipped when the Settings panel is open", s.calls.n === 0);
-}
-{
-  // The language live-switch re-renders only the page scope, so an open Settings
-  // panel (where the language can be changed) does not hold it back; page work does.
-  const d = doc({ settingsOpen: true });
-  check("an open Settings panel counts as work by default", hasWorkInProgress(page(), d) === true);
-  check("{settings: false} ignores the open Settings panel", hasWorkInProgress(page(), d, { settings: false }) === false);
-  check("{settings: false} still sees a dirty page field",
-    hasWorkInProgress(page({ fields: [field("INPUT", "ok", "")] }), d, { settings: false }) === true);
-  check("{settings: false} still sees a pending write",
-    hasWorkInProgress(page(), doc({ settingsOpen: true, pending: true }), { settings: false }) === true);
 }
 {
   const s = setup(page(), { pending: true });

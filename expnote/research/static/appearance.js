@@ -13,27 +13,31 @@ const DEFAULTS = {
 
 const FILE = "research-layout.toml";
 
-// The Appearance and Typography panes edit one draft of research-layout.toml:
-// each pane previews live, and its Save writes every key; its Restore
-// defaults resets only that pane's keys. Formulas always keep KaTeX's own
+// The General (home layout), Appearance and Typography sections write
+// research-layout.toml: a change applies at once and is saved by itself (a slider
+// previews while it moves and saves on release). A section's Restore defaults
+// resets and saves only that section's keys. Formulas always keep KaTeX's own
 // LaTeX fonts, so they have no setting here.
-// `alert` is one dialog-level node for save errors, so a failure stays in view
-// whichever Settings tab is showing.
-export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
+// `alert` is one page-level node for save errors, so a failure stays in view
+// whichever Settings section is showing.
+export function wireAppearance({ panes, alert, api, post, onApply }) {
   const root = document.documentElement;
   const system = window.matchMedia("(prefers-color-scheme: dark)");
   let defaults = DEFAULTS;
   let saved = DEFAULTS;
-  let draft = null;
-  let saving = false;
+  let pending = {}; // changed keys the server has not confirmed yet
+  let writes = Promise.resolve();
+  let saving = 0;
+  let savedTimer = null;
+  const shown = () => ({ ...saved, ...pending });
 
   function applyTheme() {
-    const theme = (draft || saved).theme;
+    const theme = shown().theme;
     root.setAttribute("data-theme", theme === "system" ? (system.matches ? "dark" : "light") : theme);
   }
 
   function apply() {
-    const settings = draft || saved;
+    const settings = shown();
     root.style.setProperty("--ui-font-size", `${settings.ui_font_size}px`);
     root.style.setProperty("--prose-font-size", `${settings.prose_font_size}px`);
     root.setAttribute("data-density", settings.density);
@@ -48,7 +52,8 @@ export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
     const output = h("output", { for: id });
     const input = h("input", {
       id, name, type: "range", min, max, step: 1,
-      oninput: () => change(name, Number(input.value)),
+      oninput: () => preview({ [name]: Number(input.value) }),
+      onchange: () => change({ [name]: Number(input.value) }),
     });
     const label = h("label", { for: id }, t(labelKey));
     bind(label, "text", (api) => api.t(labelKey));
@@ -68,7 +73,7 @@ export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
       bind(opt, "text", (api) => api.t(textKey));
       return opt;
     });
-    const input = h("select", { id, name, onchange: () => change(name, input.value) }, optionEls);
+    const input = h("select", { id, name, onchange: () => change({ [name]: input.value }) }, optionEls);
     const label = h("label", { for: id }, t(labelKey));
     bind(label, "text", (api) => api.t(labelKey));
     return {
@@ -99,30 +104,27 @@ export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
     prose_font_size: range("prose_font_size", "common.appearance.proseFontSize", 14, 24),
   };
   const PANE_KEYS = {
-    appearance: ["theme", "density", "home_layout"],
+    general: ["home_layout"],
+    appearance: ["theme", "density"],
     typography: ["ui_font", "code_font", "ui_font_size", "prose_font_size"],
   };
-  const NOTES = { typography: ["common.appearance.fontNote", "common.appearance.mathNote"] };
+  const NOTES = { typography: ["common.appearance.fontOnly", "common.appearance.fontNote", "common.appearance.mathNote"] };
 
   const warnings = [];
+  const statuses = {}; // by section: the brief "Saved"
   const failures = [alert];
-  const fieldsets = [];
   for (const [pane, keys] of Object.entries(PANE_KEYS)) {
     const warning = h("p", { class: "appearance-warning small", role: "status", hidden: true });
     const restoreButton = h("button", { type: "button", class: "btn small ghost", onclick: () => restoreDefaults(keys) }, t("common.appearance.restoreDefaults"));
     bind(restoreButton, "text", (api) => api.t("common.appearance.restoreDefaults"));
-    const cancelButton = h("button", { type: "button", class: "btn small", onclick: () => { cancel(); open(); onDone(); } }, t("common.actions.cancel"));
-    bind(cancelButton, "text", (api) => api.t("common.actions.cancel"));
-    const saveButton = h("button", { type: "submit", class: "btn small primary" }, t("common.actions.save"));
-    bind(saveButton, "text", (api) => api.t("common.actions.save"));
-    const fieldset = h("fieldset", null,
+    const status = h("span", { class: "settings-saved small", role: "status" });
+    panes[pane].append(warning, h("div", { class: "appearance-controls", "data-pane": pane },
       keys.map((key) => controls[key].row),
       (NOTES[pane] || []).map(note),
-      h("div", { class: "appearance-actions" }, restoreButton, cancelButton, saveButton),
-    );
-    panes[pane].append(warning, h("form", { onsubmit: save }, fieldset));
+      h("div", { class: "appearance-actions" }, restoreButton, status),
+    ));
+    statuses[pane] = status;
     warnings.push(warning);
-    fieldsets.push(fieldset);
   }
 
   function localizeWarning(text) {
@@ -141,77 +143,78 @@ export function wireAppearance({ panes, alert, api, post, onApply, onDone }) {
     }
   }
 
-  function preview() {
-    for (const [name, control] of Object.entries(controls)) control.set(draft[name]);
+  function markSaved(panesShown) {
+    clearTimeout(savedTimer);
+    for (const [pane, status] of Object.entries(statuses)) {
+      status.textContent = panesShown.includes(pane) ? t("common.settings.saved") : "";
+    }
+    if (panesShown.length) savedTimer = setTimeout(() => markSaved([]), 2000);
+    savedTimer?.unref?.();
+  }
+
+  function refresh() {
+    const settings = shown();
+    for (const [name, control] of Object.entries(controls)) control.set(settings[name]);
     apply();
   }
 
-  function change(name, value) {
-    draft[name] = value;
-    controls[name].set(value);
-    apply();
+  // Show a value without saving it (a slider still moving).
+  function preview(values) {
+    Object.assign(pending, values);
+    refresh();
+  }
+
+  function change(values) {
+    markSaved([]);
+    message(failures, "");
+    preview(values);
+    saving += 1;
+    writes = writes.then(() => write(values));
+  }
+
+  // Writes are in order, each with every key: the saved values plus this change.
+  async function write(values) {
+    const sent = Object.entries(values);
+    const settled = () => {
+      // A newer change to the same key stays pending: its own write is queued.
+      for (const [name, value] of sent) if (pending[name] === value) delete pending[name];
+    };
+    try {
+      const { data } = await post("/layout", { ...saved, ...values });
+      saved = { ...DEFAULTS, ...data.settings };
+      settled();
+      message(warnings, "");
+      markSaved(Object.keys(PANE_KEYS).filter((pane) => PANE_KEYS[pane].some((key) => key in values)));
+    } catch (error) {
+      settled();
+      message(failures, formatError(error).message || t("common.appearance.couldNotSave", { file: FILE }));
+    } finally {
+      saving -= 1;
+      refresh();
+    }
   }
 
   function restoreDefaults(keys) {
-    for (const key of keys) draft[key] = defaults[key];
-    preview();
-  }
-
-  function cancel() {
-    if (saving || draft === null) return;
-    draft = null;
-    apply();
-  }
-
-  function open() {
-    if (draft !== null) return;
-    draft = { ...saved };
-    message(failures, "");
-    preview();
-  }
-
-  function busy(on) {
-    for (const fieldset of fieldsets) {
-      if (on) fieldset.setAttribute("disabled", "");
-      else fieldset.removeAttribute("disabled");
-    }
-    for (const pane of Object.values(panes)) {
-      if (on) pane.setAttribute("aria-busy", "true");
-      else pane.removeAttribute("aria-busy");
-    }
-  }
-
-  async function save(event) {
-    event.preventDefault();
-    if (saving || draft === null) return;
-    saving = true;
-    busy(true);
-    message(failures, "");
-    let success = false;
-    try {
-      const { data } = await post("/layout", draft);
-      saved = { ...DEFAULTS, ...data.settings };
-      message(warnings, "");
-      success = true;
-    } catch (error) {
-      message(failures, formatError(error).message || t("common.appearance.couldNotSave", { file: FILE }));
-    } finally {
-      saving = false;
-      busy(false);
-    }
-    if (success) {
-      cancel();
-      open();
-      onDone();
-    }
+    change(Object.fromEntries(keys.map((key) => [key, defaults[key]])));
   }
 
   apply();
   system.addEventListener?.("change", applyTheme);
 
   return {
-    isSaving: () => saving,
-    open, cancel,
+    isSaving: () => saving > 0,
+    // Show what is saved (or on its way there) each time a section opens.
+    open() {
+      message(failures, "");
+      markSaved([]);
+      refresh();
+    },
+    // Leaving the page: a slider preview that was never released is dropped.
+    cancel() {
+      if (saving) return;
+      pending = {};
+      apply();
+    },
     async load() {
       try {
         const { data } = await api("/layout");

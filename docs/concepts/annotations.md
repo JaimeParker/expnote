@@ -164,7 +164,7 @@ products in the thread, then the known ones.
   Delete asks first.
 - **Reading an agent's thread.** A thread an agent opened is unread until you see
   it or reply.
-- **Avatars.** In **Settings → Avatars** you can upload your own picture and
+- **Avatars.** In **Settings → Personal → Avatars** you can upload your own picture and
   replace a product's logo (PNG, JPEG or WebP, up to 512 KB). They are kept for
   this user in `user.sqlite` in the expnote data directory, not in a project.
   Removing an override brings the bundled logo back.

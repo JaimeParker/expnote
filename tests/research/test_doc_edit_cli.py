@@ -171,7 +171,7 @@ def test_doc_edit_refuses_when_edit_is_switched_off(tmp_path, monkeypatch):
     )
     assert result["_exit"] == 7, result
     assert result["error"]["code"] == "EDIT_DISABLED"
-    assert "Settings > Documents" in result["error"]["remediation"]
+    assert "Settings > Project > Documents" in result["error"]["remediation"]
     after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
     assert after["sha256"] == before["sha256"]
 

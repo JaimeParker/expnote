@@ -1,7 +1,8 @@
-// Settings > Documents: which documents can be annotated and which can be edited in the
-// Web UI. A switch has a value per layer (this project, all projects, built in) and the
-// most specific layer that sets it wins; a document that is locked (not a draft, frozen,
-// an old version, a linked workspace) stays locked whatever the switches say.
+// Settings > Documents (one project) and Defaults (all projects): which documents can
+// be annotated and which can be edited in the Web UI. A switch has a value per layer
+// (this project, all projects, built in) and the most specific layer that sets it wins;
+// a document that is locked (not a draft, frozen, an old version, a linked workspace)
+// stays locked whatever the switches say.
 //
 // Writing is the user's act: the PUT carries the page's write token, and the server
 // records every change in the audit log.
@@ -17,20 +18,21 @@ const KIND_LABELS = {
   runs_doc: "core.docCaps.kind.runsDoc",
   methodology: "core.docCaps.kind.methodology",
 };
-const SCOPE_LABELS = { project: "core.docCaps.scope.project", global: "core.docCaps.scope.global" };
+// Where the value in effect comes from. A fixed kind no switch can change is "Locked";
+// the per-document locks (frozen, not a draft, ...) are on the documents themselves.
 const SOURCE_LABELS = {
   project: "core.docCaps.source.project",
   global: "core.docCaps.source.global",
   builtin: "core.docCaps.source.builtin",
+  lock: "core.docCaps.source.lock",
 };
 
 const toValue = (stored) => (stored === true ? "true" : stored === false ? "false" : "inherit");
 const fromValue = (text) => (text === "true" ? true : text === "false" ? false : "inherit");
 
-export function wireDocumentSettings({ panel, api, put }) {
+export function wireDocumentSettings({ panel, api, put, scope }) {
   let project = null;
-  let scope = "global";
-  let state = null; // { global: payload, project: payload|null }
+  let state = null; // the payload of this scope
   let saving = false;
   let loadId = 0;
   let status = null;
@@ -46,10 +48,6 @@ export function wireDocumentSettings({ panel, api, put }) {
     status.setAttribute("class", `settings-note small ${kind}`.trim());
     status.textContent = key ? t(key) : "";
     if (key) bind(status, "text", (lang) => lang.t(key));
-  }
-
-  function view() {
-    return scope === "project" && state?.project ? state.project : state?.global;
   }
 
   function selectFor(row, name) {
@@ -68,9 +66,16 @@ export function wireDocumentSettings({ panel, api, put }) {
     const note = h("span", { class: "doc-caps-effective small muted" },
       text("span", { class: `doc-caps-state ${effective.value ? "on" : "off"}` },
         effective.value ? "core.docCaps.value.on" : "core.docCaps.value.off"),
-      " · ",
-      text("span", null, sourceKey));
-    return h("td", null, h("div", { class: "doc-caps-cell" }, label, select, note));
+      " ",
+      text("span", { class: "doc-caps-source", "data-source": effective.source }, sourceKey));
+    // The same as choosing Inherit: offered where this level sets the switch.
+    const reset = row[name][scope] === null || row[name][scope] === undefined ? null
+      : text("button", {
+        type: "button", class: "btn small ghost doc-caps-reset", disabled: saving,
+        "data-switch": `${row.kind}-${name}`,
+        onclick: () => change(row.kind, name, "inherit"),
+      }, "core.docCaps.reset");
+    return h("td", null, h("div", { class: "doc-caps-cell" }, label, select, note, reset));
   }
 
   function table(payload) {
@@ -81,7 +86,9 @@ export function wireDocumentSettings({ panel, api, put }) {
       const label = text("th", { scope: "row" }, KIND_LABELS[row.kind] || KIND_LABELS.plan);
       if (row.fixed) {
         return h("tr", { class: "doc-caps-fixed" }, label,
-          text("td", { colspan: String(SWITCHES.length), class: "muted small" }, "core.docCaps.fixed"));
+          h("td", { colspan: String(SWITCHES.length), class: "muted small" },
+            text("span", { class: "doc-caps-source", "data-source": "lock" }, SOURCE_LABELS.lock), " ",
+            text("span", null, "core.docCaps.fixed")));
       }
       return h("tr", null, label, ...SWITCHES.map((name) => selectFor(row, name)));
     });
@@ -91,33 +98,26 @@ export function wireDocumentSettings({ panel, api, put }) {
   function draw() {
     clear(panel);
     const intro = text("p", { class: "settings-note small" }, "core.docCaps.intro");
-    const tabs = h("div", { class: "doc-caps-scope", role: "group" });
-    bind(tabs, "aria-label", (lang) => lang.t("core.docCaps.scope.label"));
-    for (const name of project ? ["project", "global"] : ["global"]) {
-      const button = text("button", {
-        type: "button", class: "btn small", "aria-pressed": String(name === scope),
-        onclick: () => { scope = name; draw(); },
-      }, SCOPE_LABELS[name]);
-      tabs.append(button);
-    }
+    // Which way the two levels go, said where each one is edited.
+    const inherit = h("p", { class: "settings-note small doc-caps-inherit" },
+      text("span", null, scope === "global" ? "core.docCaps.inheritDefaults" : "core.docCaps.inheritProject"), " ",
+      scope === "global" ? null : text("a", { href: "#/settings/personal/defaults" }, "core.docCaps.openDefaults"));
     status = h("p", { class: "settings-note small", role: "status" });
     const lock = text("p", { class: "settings-note small muted" }, "core.docCaps.locks");
-    panel.append(intro, tabs, table(view()), lock, status);
-    const path = state?.global?.path;
-    if (scope === "global" && path) panel.append(h("p", { class: "settings-note small muted" }, path));
+    panel.append(intro, inherit, table(state), lock, status);
   }
 
-  async function fetchAll(requestProject) {
+  const url = () => (scope === "project"
+    ? `/projects/${encodeURIComponent(project)}/document-capabilities`
+    : "/document-capabilities");
+
+  async function fetchAll() {
     const request = ++loadId;
     clear(panel).append(text("p", { role: "status", class: "muted" }, "core.docCaps.loading"));
     try {
-      const globalPayload = (await api("/document-capabilities")).data;
-      const projectPayload = requestProject
-        ? (await api(`/projects/${encodeURIComponent(requestProject)}/document-capabilities`)).data
-        : null;
+      const { data } = await api(url());
       if (request !== loadId) return;
-      state = { global: globalPayload, project: projectPayload };
-      if (!projectPayload) scope = "global";
+      state = data;
       draw();
     } catch (error) {
       if (request !== loadId) return;
@@ -128,13 +128,10 @@ export function wireDocumentSettings({ panel, api, put }) {
   async function change(kind, name, value) {
     if (saving) return;
     saving = true;
-    const url = scope === "project" && project
-      ? `/projects/${encodeURIComponent(project)}/document-capabilities`
-      : "/document-capabilities";
     try {
-      await put(url, { kind, [name]: value });
+      await put(url(), { kind, [name]: value });
       saving = false;
-      await fetchAll(project);
+      await fetchAll();
       say("core.docCaps.saved");
     } catch (error) {
       saving = false;
@@ -151,8 +148,7 @@ export function wireDocumentSettings({ panel, api, put }) {
   return {
     open(currentProject) {
       project = currentProject || null;
-      scope = project ? "project" : "global";
-      return fetchAll(project);
+      return fetchAll();
     },
     reset() {
       loadId += 1;

@@ -327,3 +327,16 @@ def test_doc_editing_switches_and_settings_documents():
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip().endswith("ok")
+
+
+def test_settings_page_without_a_project_and_its_routes():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "settings_page.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().endswith("ok")

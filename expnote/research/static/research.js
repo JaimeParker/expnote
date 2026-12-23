@@ -1,4 +1,4 @@
-import { wireSettings } from "/research/settings.js";
+import { settingsRoute, wireSettings } from "/research/settings.js";
 import { wireImageViewer } from "/research/image-viewer.js";
 import { LANGUAGES, applyDom, bind, getLang, init, onLangChange, setLang, t, withLangHref } from "/research/i18n-research.js";
 // expnote research GUI: shell, hash router and API client. Pages live in pages.js.
@@ -215,9 +215,8 @@ function wireLanguageSwitch() {
     // scroll position and the `?sel=` selection. With work in progress
     // (drafts, dialogs, composers, a typed reason) `main` is left alone and
     // bound nodes update in place via bind()/applyDom instead.
-    // An open Settings panel (where the language can also be changed) does
-    // not hold the refresh back: it lives outside `main`.
-    if (!hasWorkInProgress(main, document, { settings: false }) && nav.refresh) {
+    // The Settings page redraws its own text, and a silent refresh leaves it alone.
+    if (!hasWorkInProgress(main, document) && nav.refresh) {
       const refreshed = nav.refresh({ silent: true });
       if (refreshed && typeof refreshed.catch === "function") refreshed.catch(() => {});
     }
@@ -232,7 +231,21 @@ export { parseHash };
 // The Runs views load on demand: a Research-only session never fetches them.
 const runsPage = async (ctx) => (await import("/research/runs/index.js")).runsPage(ctx);
 
+// Set by start(): the Settings page (one instance for the session).
+let settingsPage = null;
+
+// The project Settings shows: `?project=` when it names one, else the one last open.
+function settingsContext({ parts, params }) {
+  const wanted = params.get("project");
+  const project = state.projects.some((p) => p.id === wanted) ? wanted : state.project;
+  return { parts, project, projectName: state.projects.find((p) => p.id === project)?.name };
+}
+
 function resolveRoute({ parts, params }) {
+  if (parts[0] === "settings") {
+    const ctx = settingsContext({ parts, params });
+    return { kind: "settings", page: settingsPage.view, ctx };
+  }
   if (!parts.length) {
     if (runsHome) return { kind: "runs", page: runsPage, ctx: { params, parts: ["collections"] } };
     return { kind: "home", page: PAGES.home, ctx: { params } };
@@ -267,7 +280,7 @@ nav.onWriteHash = (nextHash) => {
 const laneLoaded = new Set();
 const laneLoading = new Map();
 const laneEpochs = new Map();
-const NO_LANE_KINDS = new Set(["home", "methodology", "m", "runs"]);
+const NO_LANE_KINDS = new Set(["home", "methodology", "m", "runs", "settings"]);
 
 // Plan colours follow the plan list order, so fetch lightweight plan IDs once per project.
 // The epoch fences a load that was in flight when invalidateProject ran: its (possibly
@@ -320,6 +333,32 @@ async function show({ silent = false } = {}) {
     hash = moved;
   }
   const parsed = parseHash(hash);
+  if (parsed.parts[0] === "settings") {
+    const route = settingsRoute(parsed.parts);
+    if (!route.canonical && window.history?.replaceState) {
+      const query = parsed.params.toString();
+      hash = `#/settings/${route.group}/${route.section}${query ? `?${query}` : ""}`;
+      window.history.replaceState(null, "", hash);
+      parsed.parts = ["settings", route.group, route.section];
+    }
+    // Another section of the page already shown: it moves in place, keeping drafts.
+    if (nav.view?.settings) {
+      if (silent) return;
+      const ctx = settingsContext(parsed);
+      if (!nav.view.navigate(ctx)) {
+        if (shownHash !== null) window.history?.replaceState?.(null, "", shownHash);
+        return;
+      }
+      ++navigation;
+      state.project = ctx.project || state.project;
+      updateChrome(parsed);
+      nav.baseKey = baseOf(hash);
+      shownHash = hash;
+      try { getScrollRestoration().syncRouteKey(hash); } catch { /* headless */ }
+      window.scrollTo(0, 0);
+      return;
+    }
+  }
   // Only `?sel=` changed on a master-detail page: move the selection, keep the page.
   if (nav.view && nav.view.select && baseOf(hash) === nav.baseKey) {
     // Address-bar-only selection: window.location.hash already carries the
@@ -329,7 +368,10 @@ async function show({ silent = false } = {}) {
     return;
   }
   // Leaving a page with an unsaved draft asks first; declining puts the old hash back.
-  if (!silent && nav.view && viewDirty(nav.view) && !window.confirm(t("common.dirty.leave"))) {
+  // A view with its own `canLeave` (Settings) asks, or refuses while saving, itself.
+  if (!silent && nav.view && (nav.view.canLeave
+    ? !nav.view.canLeave()
+    : viewDirty(nav.view) && !window.confirm(t("common.dirty.leave")))) {
     if (shownHash !== null && window.history && window.history.replaceState) window.history.replaceState(null, "", shownHash);
     return;
   }
@@ -456,7 +498,12 @@ function renderSwitcher() {
   }
   const select = h(
     "select",
-    { "aria-label": t("common.project.label"), onchange: (e) => (window.location.hash = route.project(e.target.value)) },
+    {
+      "aria-label": t("common.project.label"),
+      // On Settings the switcher changes which project the page shows.
+      onchange: (e) => (window.location.hash = window.location.hash.startsWith("#/settings")
+        ? settingsPage.hrefFor(e.target.value) : route.project(e.target.value)),
+    },
     state.projects.map((p) => {
       const opt = h("option", { value: p.id, selected: p.id === state.project ? true : null }, p.vaultOk ? p.name : t("common.project.offline", { name: p.name }));
       if (!p.vaultOk) bind(opt, "text", (api) => api.t("common.project.offline", { name: p.name }));
@@ -482,6 +529,9 @@ const SECTIONS = [
 
 function updateChrome({ parts }) {
   const project = parts[0] === "p" ? parts[1] : null;
+  const settingsButton = document.getElementById("settingsButton");
+  if (parts[0] === "settings") settingsButton?.setAttribute("aria-current", "page");
+  else settingsButton?.removeAttribute("aria-current");
   renderSwitcher();
   clear(topnav);
   if (!project) {
@@ -567,7 +617,7 @@ function toggleHelp(open) {
   }
 }
 
-function wireKeys(settings, closeImage) {
+function wireKeys(closeImage) {
   topnav.addEventListener("scroll", markTabOverflow);
   window.addEventListener("resize", markTabOverflow);
   document.getElementById("searchForm").addEventListener("submit", (event) => {
@@ -581,13 +631,6 @@ function wireKeys(settings, closeImage) {
   document.addEventListener("keydown", (event) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((event.target.tagName || "").toUpperCase());
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (settings.isOpen()) {
-      if (event.key === "Escape") {
-        settings.close();
-        event.preventDefault();
-      }
-      return;
-    }
     if (event.key === "Escape") {
       if (help && !help.box.hasAttribute("hidden")) toggleHelp(false);
       else if (event.target === searchInput) {
@@ -625,13 +668,14 @@ async function start() {
   try { initScrollRestoration(); } catch { /* headless/shim: restoration is best-effort */ }
   wireLanguageSwitch();
   const settings = wireSettings({
-    api, post, put, currentProject: () => state.project,
+    api, post, put,
     onApply(homeLayout) {
       state.homeLayout = homeLayout;
       nav.view?.setHomeLayout?.(homeLayout);
       markTabOverflow();
     },
   });
+  settingsPage = settings;
   installThemeRuntime();
   setEscapeHandler(() => settings.openTheme());
   onThemeChange((palette) => { try { viewOf(nav.view)?.onThemeChange?.(palette); } catch { /* a page that cannot restyle keeps its look */ } });
@@ -641,7 +685,7 @@ async function start() {
     event.preventDefault();
     event.returnValue = "";
   });
-  wireKeys(settings, wireImageViewer(main));
+  wireKeys(wireImageViewer(main));
   // A tab left open goes stale; refresh it on return unless the user has work in progress.
   // The revisit first drops the routed project's cached responses, so external edits made
   // while the tab was hidden are never served stale (the silent refresh also bypasses).
@@ -653,7 +697,8 @@ async function start() {
     // The route no longer waits for the layout document: appearance.load() applies the
     // saved theme/fonts/home-layout through onApply when it lands (the overview's
     // setHomeLayout reparents its panels in place, preserving drafts), and the Settings
-    // button stays disabled until then, so no draft can start from the defaults.
+    // page waits for it (its button stays disabled until then), so no draft can start
+    // from the defaults.
     settings.load().catch(() => {});
     if (boot.hasResearch) {
       const body = await api("/projects");
@@ -674,7 +719,6 @@ async function start() {
   window.addEventListener("popstate", () => { historyNav = true; });
   window.addEventListener("hashchange", () => {
     show();
-    settings.projectChanged();
   });
   if (!window.location.hash) window.location.hash = "#/";
   else await show();

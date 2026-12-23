@@ -1333,8 +1333,9 @@ class OverviewDoc(AnnotatableDoc):
                 "ANNOTATE_DISABLED",
                 f"annotating {self.kind} documents is switched off",
                 exit_code=7,
-                remediation="the user turns it on in Settings > Documents or "
-                "with `expnote project doc-caps set`",
+                remediation="the user turns it on in Settings > Project > "
+                "Documents (this project) or Settings > Personal > Defaults "
+                "(all projects), or with `expnote project doc-caps set`",
             )
         text = self.body()
         sha = self.body_sha256()

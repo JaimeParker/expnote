@@ -933,7 +933,8 @@ def doc_caps_set(
                 "only in an interactive terminal with a typed confirmation",
                 exit_code=5,
                 remediation="the user runs this command in their own terminal, "
-                "or uses Settings > Documents in the Web UI; an agent only "
+                "or uses Settings > Project > Documents (or Personal > Defaults) "
+                "in the Web UI; an agent only "
                 "tells the user which switch to change",
             )
         typed = discuss_cli.prompt_confirmation(

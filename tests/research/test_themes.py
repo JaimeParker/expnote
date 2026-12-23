@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from expnote.cli import app as cli_app
-from expnote.research import themes
+from expnote.research import appearance, themes
 from expnote.research.errors import ResearchError
 from expnote.research.web_routes import create_research_app
 from expnote.workspace import config_home
@@ -78,7 +78,7 @@ def test_unknown_tokens_and_modes_are_rejected():
 
 def test_cockpit_preset_equals_research_css_defaults():
     css = (STATIC / "research.css").read_text(encoding="utf-8")
-    light = css[css.index("\n:root {") : css.index(':root[data-ui-font="system"]')]
+    light = css[css.index("\n:root {") : css.index(':root[data-theme="dark"] {')]
     dark = css[
         css.index(':root[data-theme="dark"] {') : css.index(
             ':root[data-density="compact"]'
@@ -614,3 +614,46 @@ def test_check_css_result_is_cached_by_text():
 )
 def test_font_values_close_their_quoted_strings(value, ok):
     assert themes.valid_token_value("font-body", value) is ok
+
+
+# ---- one font system: Typography picks, "Theme default" keeps the theme's fonts ----
+
+
+def test_a_typography_choice_stands_above_theme_tokens_and_theme_default_does_not():
+    css = (STATIC / "research.css").read_text(encoding="utf-8")
+    order = re.search(r"^@layer ([^{;]+);", css, re.M).group(1).split(", ")
+    assert order.index("user-tokens") < order.index("typography")
+    assert order.index("typography") < order.index("user-css")
+    layer = css[css.index("\n@layer typography {") :]
+    layer = layer[: layer.index("\n}\n}") + 4]
+    for selector in (
+        ':root[data-ui-font="system"]',
+        ':root[data-ui-font="source-han"]',
+        ':root[data-code-font="system"]',
+    ):
+        assert selector in layer and css.count(selector + " {") == 1
+    # Theme default (the stored defaults) has no rule of its own: the built-in
+    # stacks, a preset's fonts and an older theme's font tokens show through.
+    assert appearance.DEFAULTS["ui_font"] == "default"
+    assert appearance.DEFAULTS["code_font"] == "jetbrains"
+    assert 'data-ui-font="default"' not in css
+    assert 'data-code-font="jetbrains"' not in css
+
+
+def test_an_older_theme_file_with_font_tokens_still_loads_and_applies():
+    config_home().mkdir(parents=True, exist_ok=True)
+    (config_home() / themes.THEME_FILE).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "preset": "paper",
+                "tokens": {"light": {"font-body": '"Old Face", serif'}, "dark": {}},
+                "custom_css_enabled": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = themes.load_config()
+    assert config["preset"] == "paper"
+    assert config["tokens"]["light"] == {"font-body": '"Old Face", serif'}
+    assert '--font-body: "Old Face", serif;' in themes.render_theme_css(config)

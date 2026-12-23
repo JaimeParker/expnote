@@ -6,14 +6,13 @@ const FIELDS = "input, textarea, select";
 const ACTIVE_REVIEW = ".confirm-panel, .confirm-slot > *, .review-layout[data-open]";
 // Work that can live outside the page `scope` (the main content element): an open
 // native dialog (batch publish, image viewer, ...), the annotation composer anchored
-// to the body, a write still in flight (aria-busy), and the open Settings panel.
+// to the body, and a write still in flight (aria-busy).
 // Language switching is presentation-only (bound via bind()), so it never needs
 // this guard and never discards a draft, dry-run panel, or typed reason.
 const OUTSIDE_WORK = {
   dialog: "dialog[open]",
   composer: ".annotation-composer",
   pending: "[aria-busy='true']",
-  settingsPanel: "#settingsPanel",
 };
 
 function isDirty(field) {
@@ -51,13 +50,6 @@ function composerVisible(el) {
   return !(el.offsetWidth === 0 && el.offsetHeight === 0);
 }
 
-function settingsOpen(el) {
-  if (!el) return false;
-  if (typeof el.hidden === "boolean") return !el.hidden;
-  if (typeof el.hasAttribute === "function") return !el.hasAttribute("hidden");
-  return true;
-}
-
 function selectionText(doc) {
   try {
     const view = doc?.defaultView || globalThis;
@@ -68,9 +60,7 @@ function selectionText(doc) {
   }
 }
 
-// `settings: false` leaves the Settings panel out: it sits outside `scope`, so
-// re-rendering `scope` (the language live-switch) cannot touch its drafts.
-export function hasWorkInProgress(scope, doc, { settings: withSettings = true } = {}) {
+export function hasWorkInProgress(scope, doc) {
   if (!scope) return false;
   const root = doc || scope.ownerDocument || globalThis.document;
   if (safeQuery(scope, ACTIVE_REVIEW)) return true;
@@ -79,9 +69,6 @@ export function hasWorkInProgress(scope, doc, { settings: withSettings = true } 
     if (safeQuery(root, OUTSIDE_WORK.dialog)) return true;
     if (composerVisible(safeQuery(root, OUTSIDE_WORK.composer))) return true;
     if (safeQuery(root, OUTSIDE_WORK.pending)) return true;
-    const settings = withSettings ? safeQuery(root, OUTSIDE_WORK.settingsPanel) : null;
-    if (settingsOpen(settings)) return true;
-    if (settings && anyDirty(settings)) return true;
   }
   if (selectionText(root).trim()) return true;
   return false;

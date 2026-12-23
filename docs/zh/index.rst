@@ -243,6 +243,7 @@ expnote 中文文档
    tutorials/research-next-cycle
    tutorials/agent-round
    guides/web-ui-research
+   guides/settings
 
 .. toctree::
    :maxdepth: 2

@@ -1,5 +1,5 @@
-// The Settings "Theme" pane: preset cards, a Light / Dark token editor, a JSON
-// bundle (export / import), and the user's own CSS. Every edit previews at once
+// The theme editor of Settings: preset cards, a Light / Dark token editor and a JSON
+// bundle (export / import) in Appearance, the user's own CSS in Custom CSS. One draft. Every edit previews at once
 // through theme-runtime.js (constructed stylesheets, nothing inline, nothing saved)
 // and only Save writes: tokens through POST /theme, CSS checked again by the server.
 
@@ -13,7 +13,6 @@ const GROUP_KEYS = {
   text: "common.theme.group.text",
   status: "common.theme.group.status",
   annotation: "common.theme.group.annotation",
-  font: "common.theme.group.font",
   shape: "common.theme.group.shape",
 };
 const CONTRAST_PAIRS = [
@@ -68,7 +67,7 @@ const hex6 = (value) => (/^#[0-9a-f]{6}$/i.test(String(value || "")) ? value : n
 
 // ---- the pane ---------------------------------------------------------------------------------
 
-export function wireThemeEditor({ pane, api, post, alert, onDone }) {
+export function wireThemeEditor({ pane, cssPane, api, post, alert }) {
   let schema = { groups: [], presets: [], maxCssBytes: 65536 };
   let saved = null;
   let draft = null;
@@ -87,7 +86,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
   const cssEnabled = h("input", { type: "checkbox", id: "theme-css-enabled" });
   const cssErrors = h("ul", { class: "theme-css-errors", role: "alert", hidden: true });
   const cssCount = h("span", { class: "small muted" });
-  const unsaved = h("p", { class: "settings-note small", role: "status", hidden: true });
+  const unsaved = [0, 1].map(() => h("p", { class: "settings-note small", role: "status", hidden: true }));
   const fileInput = h("input", { type: "file", accept: "application/json,.json", hidden: true });
 
   const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -100,8 +99,10 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
   function dirty() {
     return draft !== null && saved !== null && JSON.stringify(snapshot(draft)) !== JSON.stringify(snapshot(saved));
   }
+  // Key order must not count as a change: a token removed and set again moves last.
+  const sorted = (tokens) => Object.fromEntries(MODES.map((name) => [name, Object.fromEntries(Object.entries(tokens?.[name] || {}).sort())]));
   const snapshot = (state) => ({
-    preset: state.preset, tokens: state.tokens, enabled: state.enabled, css: state.css,
+    preset: state.preset, tokens: sorted(state.tokens), enabled: state.enabled, css: state.css,
   });
 
   function preview() {
@@ -110,10 +111,12 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
       tokens: draft.tokens,
       customCss: draft.enabled ? draft.css : null,
     });
-    unsaved.textContent = dirty() ? t("common.theme.unsaved") : "";
-    if (dirty()) unsaved.removeAttribute("hidden");
-    else unsaved.setAttribute("hidden", "");
+    note(dirty() ? "common.theme.unsaved" : "");
     refreshRows();
+  }
+
+  function note(key) {
+    for (const node of unsaved) showMessage(node, key ? t(key) : "");
   }
 
   function showMessage(node, message) {
@@ -147,7 +150,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
   }
 
   function renderModes() {
-    modeBar.replaceChildren(...MODES.map((name) => {
+    modeBar.replaceChildren(text("span", { class: "theme-modes-label small" }, "common.theme.editColors"), ...MODES.map((name) => {
       const key = `common.theme.mode.${name}`;
       const button = h("button", {
         type: "button", class: "btn small", "aria-pressed": String(mode === name),
@@ -162,7 +165,9 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
 
   function buildRows() {
     rows.clear();
-    groups.replaceChildren(...schema.groups.map((group) => {
+    // Fonts are chosen in Typography only. A font an older theme saved is kept in
+    // the draft (and written back) until the preset's colors and shape are restored.
+    groups.replaceChildren(...schema.groups.filter((group) => group.kind !== "font").map((group) => {
       const legend = text("legend", null, GROUP_KEYS[group.id] || group.id);
       const list = group.tokens.map((name) => buildRow(name, group.kind));
       return h("fieldset", { class: "theme-group" }, legend, ...list);
@@ -202,7 +207,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
       const own = draft.tokens[mode][name];
       const value = own || defaultOf(name);
       if (document.activeElement !== entry.textInput) entry.textInput.value = own || "";
-      entry.textInput.setAttribute("placeholder", defaultOf(name) || t("common.theme.inheritedFont"));
+      entry.textInput.setAttribute("placeholder", defaultOf(name));
       if (entry.picker) {
         const asHex = hex6(value);
         entry.picker.value = asHex || "#000000";
@@ -313,9 +318,13 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
     if (file) importBundle(await file.text());
     fileInput.value = "";
   });
-  const cancelButton = text("button", { type: "button", class: "btn small" }, "common.actions.cancel");
-  cancelButton.addEventListener("click", () => { cancel(); open(); onDone?.(); });
-  const saveButton = text("button", { type: "submit", class: "btn small primary" }, "common.actions.save");
+  // Each pane has its own form over the one draft; either Save writes all of it.
+  function actions() {
+    const cancelButton = text("button", { type: "button", class: "btn small" }, "common.actions.cancel");
+    cancelButton.addEventListener("click", () => { cancel(); open(); });
+    const saveButton = text("button", { type: "submit", class: "btn small primary" }, "common.actions.save");
+    return h("div", { class: "appearance-actions" }, cancelButton, saveButton);
+  }
 
   async function save(event) {
     event.preventDefault();
@@ -323,7 +332,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
     saving = true;
     showMessage(alert, "");
     showMessage(cssErrors, "");
-    pane.setAttribute("aria-busy", "true");
+    for (const node of [pane, cssPane]) node.setAttribute("aria-busy", "true");
     let ok = false;
     try {
       const body = {
@@ -342,12 +351,12 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
       if (!showCssErrors(error)) showMessage(alert, formatError(error).message || t("common.theme.couldNotSave"));
     } finally {
       saving = false;
-      pane.removeAttribute("aria-busy");
+      for (const node of [pane, cssPane]) node.removeAttribute("aria-busy");
     }
-    if (ok) { open(); onDone?.(); }
+    if (ok) { open(); note("common.settings.saved"); }
   }
 
-  const form = h("form", { onsubmit: save },
+  const form = h("form", { class: "theme-form", onsubmit: save },
     h("fieldset", null,
       text("h3", { class: "theme-title" }, "common.theme.preset"),
       presetBox,
@@ -361,17 +370,20 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
         bundleBox,
         h("div", { class: "appearance-actions" }, exportButton, importButton, fileButton, fileInput),
         bundleStatus),
-      h("details", { class: "theme-custom" },
-        text("summary", null, "common.theme.customCss"),
-        text("p", { class: "settings-note small" }, "common.theme.customNote"),
-        h("label", { for: "theme-css-enabled", class: "theme-enable" }, cssEnabled, " ", text("span", null, "common.theme.customEnable")),
-        cssInput,
-        cssCount,
-        cssErrors,
-        text("p", { class: "settings-note small" }, "common.theme.escape")),
-      unsaved,
-      h("div", { class: "appearance-actions" }, cancelButton, saveButton)));
+      unsaved[0],
+      actions()));
+  const cssForm = h("form", { class: "theme-form theme-custom", onsubmit: save },
+    h("fieldset", null,
+      text("p", { class: "settings-note small" }, "common.theme.customNote"),
+      h("label", { for: "theme-css-enabled", class: "theme-enable" }, cssEnabled, " ", text("span", null, "common.theme.customEnable")),
+      cssInput,
+      cssCount,
+      cssErrors,
+      text("p", { class: "settings-note small" }, "common.theme.escape"),
+      unsaved[1],
+      actions()));
   pane.append(form);
+  cssPane.append(cssForm);
 
   // ---- lifecycle ----------------------------------------------------------------------------------------
 
@@ -399,7 +411,7 @@ export function wireThemeEditor({ pane, api, post, alert, onDone }) {
     buildRows();
     refreshRows();
     clearPreview(saved.preset);
-    unsaved.setAttribute("hidden", "");
+    note("");
   }
 
   function cancel() {

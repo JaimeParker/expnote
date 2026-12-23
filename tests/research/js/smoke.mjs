@@ -33,6 +33,8 @@ const routes = [
   ["search", `#/p/${enc(project)}/search?q=${enc(process.env.SEARCH_QUERY || "plan")}`],
   ["search-empty", `#/p/${enc(project)}/search`],
   ["health", `#/p/${enc(project)}/health`],
+  ["settings", "#/settings"],
+  ["settings-overview", `#/settings/project/overview?project=${enc(project)}`],
   ...[...new Set(plans)].map((id) => [`plan ${id}`, `#/p/${enc(project)}/plan/${enc(id)}`]),
   ...decisions.slice(-6).map((d) => [`decision ${d.id}`, `#/p/${enc(project)}/decision/${enc(d.id)}`]),
   ...evs.map((s) => [`ev ${s}`, `#/p/${enc(project)}/ev/${enc(s)}`]),
@@ -609,151 +611,235 @@ check("Retry enables itself after retryAfterMs", !retry.hasAttribute("disabled")
 const shown = actions.toast("Decision #9 approved", { journal: "/data/journal/x.orig" });
 check("toast names the action and the journal path", shown.textContent.includes("Decision #9 approved") && shown.textContent.includes("/data/journal/x.orig"));
 
+{
+// ---- the Settings page: routes, sidebar, search, and every control in its section ---------------------
 // User layout state is shared across tabs and saved through the same local API.
-// The home layout the setting drives is the plans dashboard's.
 await go(`#/p/${enc(project)}/plans`);
 const settingsButton = dom.ids.settingsButton;
 settingsButton.dispatch("click");
-const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
-const settingsPane = (key) => settings.query((n) => n.getAttribute("id") === `settings-${key}`)[0];
-const settingsTab = (key) => settings.query((n) => n.getAttribute("id") === `tab-${key}`)[0];
-const general = settingsPane("general");
-check("Settings opens General first, with seven categories in order",
-  !settings.hasAttribute("hidden") && !general.hasAttribute("hidden") &&
-  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-documents,tab-avatars,tab-templates");
-settingsTab("general").dispatch("keydown", { key: "ArrowDown" });
-check("ArrowDown moves to the next category", !settingsPane("appearance").hasAttribute("hidden") && general.hasAttribute("hidden"));
-settingsTab("appearance").dispatch("click");
-settingsTab("theme").dispatch("keydown", { key: "ArrowDown" });
-const documentsPane = settingsPane("documents");
-check("ArrowDown from Theme opens Documents", !documentsPane.hasAttribute("hidden"));
-check("Documents lists the switches of each kind", await waitForDocumentRows(documentsPane));
-settingsTab("documents").dispatch("keydown", { key: "End" });
-const templates = settingsPane("templates");
-check("End opens the last category (Templates)", !templates.hasAttribute("hidden"));
-
-async function waitForDocumentRows(pane) {
-  for (let i = 0; i < 200 && pane.byTag("select").length < 10; i++) await new Promise((r) => setTimeout(r, 10));
-  return pane.byTag("select").length >= 10;
-}
-function templateControl(id) {
-  return templates.query((n) => n.getAttribute("id") === id)[0];
-}
-async function waitForSetting(predicate) {
-  for (let i = 0; i < 200 && !predicate(); i++) await new Promise((r) => setTimeout(r, 10));
+check("the top-bar button opens Settings at the section last shown", dom.location.hash.startsWith("#/settings/project/overview"), dom.location.hash);
+await go("#/settings/personal/general");
+const settingsRoot = main.query((n) => n.getAttribute("id") === "settingsPage")[0];
+const sectionOf = (id) => settingsRoot.query((n) => n.getAttribute("id") === `settings-${id}`)[0];
+const named = (root, name) => root.query((n) => n.getAttribute("name") === name);
+const byId = (id) => settingsRoot.query((n) => n.getAttribute("id") === id)[0];
+const navEl = () => settingsRoot.byTag("nav")[0];
+const links = () => navEl().byTag("a");
+const linkIds = () => links().map((a) => a.getAttribute("data-section")).join(",");
+const currentLink = () => links().filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.getAttribute("data-section")).join(",");
+const shownSections = () => settingsRoot.byClass("settings-section").filter((n) => !n.hasAttribute("hidden")).map((n) => n.getAttribute("data-section")).join(",");
+const waitFor = async (predicate) => {
+  for (let i = 0; i < 300 && !predicate(); i++) await new Promise((r) => setTimeout(r, 10));
   return predicate();
-}
-check("Template editor loads Markdown", await waitForSetting(() => templateControl("template-markdown")));
+};
+const open = async (group, section, query = "") => { await go(`#/settings/${group}/${section}${query}`); };
+const ALL = "general,appearance,typography,avatars,defaults,overview,documents,templates,agents,sources,semantic-search,backup,custom-css,about";
+check("the sidebar lists every section in the scope groups", linkIds() === ALL &&
+  navEl().byTag("h3").map((n) => n.textContent).join("|") === `个人 Personal|项目 Project — ${(await api("/projects")).data.projects[0].name}|集成 Integrations|高级 / 关于 Advanced / About`,
+  `${linkIds()} ${navEl().byTag("h3").map((n) => n.textContent).join("|")}`);
+check("only General shows, marked current", shownSections() === "general" && currentLink() === "general" &&
+  settingsButton.getAttribute("aria-current") === "page", `${shownSections()} ${currentLink()}`);
+check("the page has a heading and each section its own", settingsRoot.byTag("h1").length === 1 &&
+  ALL.split(",").every((id) => sectionOf(id).byTag("h2").length === 1 && sectionOf(id).byClass("settings-scope-badge").length >= 1));
+await go("#/settings");
+check("#/settings is General", dom.location.hash === "#/settings/personal/general" && shownSections() === "general", dom.location.hash);
+await go("#/settings/personal/nope");
+check("an unknown section falls back to its group's first", dom.location.hash === "#/settings/personal/general", dom.location.hash);
+await open("personal", "appearance");
+check("a deep link opens its section", shownSections() === "appearance" && currentLink() === "appearance" && byId("settingsPicker").value === "appearance");
+const picker = byId("settingsPicker");
+check("the narrow-screen picker offers every section", picker.byTag("option").map((o) => o.getAttribute("value")).join(",") === ALL);
+picker.value = "backup";
+picker.dispatch("change");
+check("choosing in the picker navigates", dom.location.hash === "#/settings/integrations/backup", dom.location.hash);
+await go(dom.location.hash);
+
+const search = byId("settingsSearch");
+const type = (value) => { search.value = value; search.dispatch("input"); };
+type("font");
+check("search keeps the sections that hold a match", linkIds().split(",").includes("typography") && !linkIds().split(",").includes("backup"), linkIds());
+type("密钥");
+check("search reads the Chinese strings in the mixed language", linkIds() === "semantic-search", linkIds());
+type("zzz-nothing");
+check("search says when nothing matches", links().length === 0 && navEl().textContent.includes("No settings match"));
+type("");
+check("clearing the search restores the sidebar", linkIds() === ALL);
+
+check("General holds the language and the home layout", named(sectionOf("general"), "language").length === 1 && named(sectionOf("general"), "home_layout").length === 1);
+check("Appearance holds mode, density and the theme editor", named(sectionOf("appearance"), "theme").length === 1 &&
+  named(sectionOf("appearance"), "density").length === 1 && sectionOf("appearance").byClass("theme-preset").length === 7 &&
+  sectionOf("appearance").byClass("theme-json").length === 1 && sectionOf("appearance").byClass("theme-css").length === 0);
+check("Typography is the fonts and sizes", ["ui_font", "code_font", "ui_font_size", "prose_font_size"].every((name) => named(sectionOf("typography"), name).length === 1) &&
+  sectionOf("typography").textContent.includes("KaTeX"));
+check("Custom CSS holds the CSS editor", sectionOf("custom-css").byClass("theme-css").length === 1 &&
+  sectionOf("custom-css").query((n) => n.getAttribute("id") === "theme-css-enabled").length === 1);
+await open("personal", "avatars");
+check("Avatars lists the user and agent rows", sectionOf("avatars").byClass("avatar-setting").length >= 1 &&
+  sectionOf("avatars").query((n) => n.getAttribute("data-avatar-row") === "user").length === 1);
+await open("personal", "defaults");
+check("Defaults holds the all-project switches and templates", await waitFor(() => sectionOf("defaults").byTag("table").length === 1 && byId("global-template-markdown")) &&
+  !byId("global-template-source"), sectionOf("defaults").textContent.slice(0, 200));
+await open("project", "documents");
+check("Project Documents holds this project's switches", await waitFor(() => sectionOf("documents").byTag("table").length === 1) &&
+  sectionOf("documents").byTag("select").length === 10);
+await open("project", "overview");
+check("a project section keeps the project in its link", links().find((a) => a.getAttribute("data-section") === "overview").getAttribute("href") === `#/settings/project/overview?project=${enc(project)}`);
+const row = (section, id) => sectionOf(section).query((n) => n.getAttribute("data-row") === id)[0];
+check("Overview shows values with the command that changes them", await waitFor(() => row("overview", "vaultRoot")) &&
+  row("overview", "vaultRoot").textContent.includes(`expnote project rebind ${project} --vault-root`) &&
+  row("overview", "quietWindowSeconds").textContent.includes("projects.toml") &&
+  buttonLike(row("overview", "vaultRoot"), "Copy") !== undefined);
+check("every section header says where it is stored", ALL.split(",").filter((id) => !["semantic-search", "about"].includes(id))
+  .every((id) => sectionOf(id).byClass("settings-stored")[0].textContent.includes("Stored in:")),
+  ALL.split(",").map((id) => `${id}=${sectionOf(id).byClass("settings-stored")[0].textContent}`).join(" ; "));
+check("Agents, Sources, Semantic search, Backup and About are read-only rows",
+  row("agents", "signatures") && row("sources", "mediaRoots") && row("semantic-search", "keyPresent") &&
+  row("backup", "url") && row("about", "version") && row("about", "diagnostics").textContent.includes("expnote doctor") &&
+  ["agents", "sources", "semantic-search", "backup"].every((id) => sectionOf(id).byTag("select").length === 0 && sectionOf(id).byTag("input").length === 0));
+localStorage.setItem("expnote.research.evView", "\"figures\"");
+localStorage.setItem("expnote.lang", "mixed");
+await open("advanced", "about");
+buttonLike(sectionOf("about"), "Reset view state").dispatch("click");
+check("Reset view state clears view keys, not the language", localStorage.getItem("expnote.research.evView") === null && localStorage.getItem("expnote.lang") === "mixed");
+
+// ---- project templates: preview, save, restore, and the unsaved-draft guard ----------------------------
+let confirms = [];
+const answer = async (value, run) => {
+  const before = window.confirm;
+  window.confirm = (message) => { confirms.push(message); return value; };
+  try { return await run(); } finally { window.confirm = before; }
+};
+const unloadBlocked = () => {
+  let blocked = false;
+  dom.fireWindow("beforeunload", { preventDefault() { blocked = true; } });
+  return blocked;
+};
+await open("project", "templates");
+const templates = sectionOf("templates");
+const templateControl = (id) => templates.query((n) => n.getAttribute("id") === id)[0];
+check("Template editor loads Markdown", await waitFor(() => templateControl("template-markdown")) && templateControl("template-source"));
+check("Project Templates says which template new documents use, and links to the shared ones",
+  templates.byClass("template-inherit")[0].textContent.includes("all projects") &&
+  templates.byClass("template-inherit")[0].byTag("a")[0].getAttribute("href") === "#/settings/personal/defaults");
 let markdown = templateControl("template-markdown");
-const original = markdown.value;
+const loaded = markdown.value;
 markdown.value += "\n## Settings smoke test\n";
 markdown.dispatch("input");
 buttonLike(templates, "Preview example").dispatch("click");
-check("Preview uses the draft and renders Markdown", await waitForSetting(() =>
+check("Preview uses the draft and renders Markdown", await waitFor(() =>
   templates.byClass("template-preview")[0]?.textContent.includes("Settings smoke test")));
+check("an unsaved template blocks closing the tab", unloadBlocked());
+confirms = [];
+await answer(false, () => go("#/settings/personal/general"));
+check("switching sections with an unsaved template asks, and declining stays", confirms.length === 1 &&
+  dom.location.hash.startsWith("#/settings/project/templates") && shownSections() === "templates" &&
+  templateControl("template-markdown").value.includes("Settings smoke test"), `${confirms.length} ${dom.location.hash}`);
+confirms = [];
+await answer(false, () => go(`#/p/${enc(project)}/plans`));
+check("leaving the page with an unsaved template asks, and declining stays", confirms.length === 1 &&
+  dom.location.hash.startsWith("#/settings/project/templates") &&
+  main.query((n) => n.getAttribute("id") === "settingsPage").length === 1, dom.location.hash);
+await answer(true, () => go("#/settings/personal/general"));
+check("accepting moves on", shownSections() === "general" && !unloadBlocked(), shownSections());
+await open("project", "templates");
+check("the discarded draft is gone", await waitFor(() => templateControl("template-markdown")?.value === loaded));
+markdown = templateControl("template-markdown");
+markdown.value += "\n## Settings smoke test\n";
+markdown.dispatch("input");
 templates.byTag("form")[0].dispatch("submit");
-check("Save template persists from Settings", await waitForSetting(() => templates.textContent.includes("Template saved.")));
+check("Save template persists from Settings", await waitFor(() => templates.textContent.includes("Template saved.")));
 check("Saved Markdown is editable", templateControl("template-markdown").value.includes("Settings smoke test"));
+const firstSave = templateControl("template-markdown").value;
+markdown = templateControl("template-markdown");
+markdown.value += "\n## Second save\n";
+markdown.dispatch("input");
+templates.byTag("form")[0].dispatch("submit");
+check("a second save persists", await waitFor(() => templateControl("template-markdown")?.value.includes("Second save") &&
+  buttonLike(templates, "Restore previous").getAttribute("disabled") === null));
 buttonLike(templates, "Restore previous").dispatch("click");
-check("Restore previous puts the original text back", await waitForSetting(() =>
-  templateControl("template-markdown").value === original));
+check("Restore previous puts the earlier text back", await waitFor(() => templateControl("template-markdown").value === firstSave));
 
-settingsTab("appearance").dispatch("click");
-const appearance = settingsPane("appearance");
-check("Appearance is a Settings category", !appearance.hasAttribute("hidden") && templates.hasAttribute("hidden"));
-const typography = settingsPane("typography");
-check("font sizes and fonts live in Typography, theme/density/layout in Appearance",
-  ["ui_font", "code_font", "ui_font_size", "prose_font_size"].every((name) => typography.query((n) => n.getAttribute("name") === name).length === 1) &&
-  ["theme", "density", "home_layout"].every((name) => appearance.query((n) => n.getAttribute("name") === name).length === 1) &&
-  typography.textContent.includes("KaTeX"));
-if (appearance) {
-  // One draft spans both panes: look controls up anywhere in the panel.
-  const input = (name) => settings.query((n) => n.getAttribute("name") === name)[0];
-  const overview = () => main.query((n) => n.hasAttribute("data-home-layout"))[0];
-  const layout = () => overview()?.getAttribute("data-home-layout");
+// ---- Appearance, Typography and home layout apply and save at once --------------------------------------
+{
+  await open("personal", "appearance");
+  const input = (name) => named(settingsRoot, name)[0];
   const root = document.documentElement;
-  const originalPanels = ["waiting-panel", "plans-panel", "feed-panel"].map((name) => main.byClass(name)[0]);
-  const folded = main.byClass("fold")[0];
-  folded?.setAttribute("open", "");
-  const draftTodo = main.byClass("todo-text")[0];
-  if (draftTodo) draftTodo.value = "Unsaved TODO";
-  const set = (key, value) => {
+  const writes = [];
+  const realFetch_ = globalThis.fetch;
+  let failWrites = false;
+  globalThis.fetch = (url, options) => {
+    if (url === "/api/research/layout" && options?.method === "POST") {
+      writes.push(JSON.parse(options.body));
+      if (failWrites) return Promise.resolve(new Response(JSON.stringify({ ok: false, error: { message: "Test save failed." } }), { status: 503 }));
+    }
+    return realFetch_(url, options);
+  };
+  const set = (key, value, type) => {
     const control = input(key);
     control.value = String(value);
-    control.dispatch(control.tagName === "SELECT" ? "change" : "input");
+    control.dispatch(type || (control.tagName === "SELECT" ? "change" : "change"));
   };
-  set("ui_font_size", 20);
-  check("UI size previews independently", root.style.getPropertyValue("--ui-font-size") === "20px" &&
-    root.style.getPropertyValue("--prose-font-size") === "17px");
-  set("prose_font_size", 22);
+  const current = async () => (await api("/layout")).data.settings;
+  const savedAs = async (key, value) => {
+    for (let i = 0; i < 200 && (await current())[key] !== value; i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 30));
+    return (await current())[key] === value;
+  };
   set("theme", "dark");
+  check("Mode applies at once and is saved by itself", root.getAttribute("data-theme") === "dark" &&
+    await savedAs("theme", "dark") && writes.length === 1 && writes[0].theme === "dark" && Object.keys(writes[0]).length === 7, JSON.stringify(writes));
+  check("a brief Saved shows in its section", sectionOf("appearance").byClass("settings-saved")[0].textContent.endsWith("Saved.") &&
+    sectionOf("typography").byClass("settings-saved")[0].textContent === "");
   set("density", "compact");
-  set("home_layout", "task-first");
-  check("theme, density and layout preview in place", layout() === "task-first" &&
-    root.getAttribute("data-theme") === "dark" && root.getAttribute("data-density") === "compact");
-  check("font presets start at their defaults", root.getAttribute("data-ui-font") === "default" &&
-    root.getAttribute("data-code-font") === "jetbrains");
+  check("density is one write", await savedAs("density", "compact") && writes.length === 2 && root.getAttribute("data-density") === "compact");
+  check("Appearance has no layout Save button", !sectionOf("appearance").byClass("appearance-controls")[0].byTag("button")
+    .some((b) => b.textContent === "Save" || b.textContent === "Cancel"));
+  await open("personal", "typography");
+  check("Typography says it is the only font control", sectionOf("typography").textContent.includes("唯一的字体设置") &&
+    input("ui_font").byTag("option")[0].textContent.startsWith("Theme default") &&
+    input("code_font").byTag("option")[0].textContent.startsWith("Theme default"));
+  set("ui_font_size", 20, "input");
+  check("a moving slider previews without writing", root.style.getPropertyValue("--ui-font-size") === "20px" && writes.length === 2);
+  set("ui_font_size", 20, "change");
+  check("releasing it writes once", await savedAs("ui_font_size", 20) && writes.length === 3, String(writes.length));
   set("ui_font", "source-han");
   set("code_font", "system");
-  check("font presets preview in place", root.getAttribute("data-ui-font") === "source-han" &&
-    root.getAttribute("data-code-font") === "system");
-  check("layout preview moves the same panels", ["waiting-panel", "plans-panel", "feed-panel"]
-    .every((name, i) => main.byClass(name)[0] === originalPanels[i]) && folded?.hasAttribute("open") &&
-    draftTodo?.value === "Unsaved TODO" && main.byClass("todo-text")[0] === draftTodo);
-  const current = async () => (await api("/layout")).data.settings;
-  check("preview has not saved", (await current()).ui_font_size === 15);
-  dom.fireKeyDown({ key: "Escape", target: input("ui_font_size") });
-  check("Escape restores saved appearance", settings.hasAttribute("hidden") && layout() === "default" &&
-    root.style.getPropertyValue("--ui-font-size") === "15px" && root.getAttribute("data-ui-font") === "default" &&
-    root.getAttribute("data-code-font") === "jetbrains");
-
-  settingsButton.dispatch("click");
+  check("fonts apply at once, one write each", await savedAs("code_font", "system") && (await current()).ui_font === "source-han" &&
+    writes.length === 5 && root.getAttribute("data-ui-font") === "source-han" && root.getAttribute("data-code-font") === "system");
+  await open("personal", "general");
   set("home_layout", "single-column");
-  set("prose_font_size", 22);
-  set("code_font", "system");
-  const submit = () => appearance.byTag("form")[0].dispatch("submit");
-  const fetchBeforeSave = globalThis.fetch;
-  globalThis.fetch = (url, options) => url === "/api/research/layout" && options?.method === "POST"
-    ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { message: "Test save failed." } }), { status: 503 }))
-    : fetchBeforeSave(url, options);
-  submit();
-  await afterFetch();
-  check("save failure keeps the preview and shows the error",
-    !settings.hasAttribute("hidden") && layout() === "single-column" &&
-    settings.textContent.includes("Test save failed.") && (await current()).home_layout === "default");
-  settingsTab("general").dispatch("click");
-  const saveAlert = settings.query((n) => n.getAttribute("role") === "alert" && n.textContent.includes("Test save failed."))[0];
-  check("the save error stays in view on another Settings tab", saveAlert && !saveAlert.hasAttribute("hidden") &&
-    !settings.byClass("settings-body")[0].contains(saveAlert));
-  settingsTab("appearance").dispatch("click");
-  globalThis.fetch = fetchBeforeSave;
-  submit();
-  for (let i = 0; i < 200 && !settings.hasAttribute("hidden"); i++) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  check("Save persists changes", (await current()).home_layout === "single-column" && (await current()).prose_font_size === 22 &&
-    (await current()).code_font === "system");
-  settingsButton.dispatch("click");
-  buttonLike(appearance, "Restore defaults").dispatch("click");
-  check("restoring defaults is a preview", layout() === "default" && (await current()).home_layout === "single-column");
-  check("Appearance's Restore defaults leaves Typography alone",
-    root.style.getPropertyValue("--prose-font-size") === "22px" && root.getAttribute("data-code-font") === "system");
-  buttonLike(typography, "Restore defaults").dispatch("click");
-  check("Typography's Restore defaults resets fonts and sizes",
-    root.style.getPropertyValue("--prose-font-size") === "17px" && root.getAttribute("data-code-font") === "jetbrains");
-  buttonLike(appearance, "Cancel").dispatch("click");
-  check("Cancel returns to the saved layout", layout() === "single-column" && root.getAttribute("data-code-font") === "system");
+  check("home layout is saved from General", await savedAs("home_layout", "single-column") && writes.length === 6);
+  failWrites = true;
+  set("home_layout", "task-first");
+  await waitFor(() => settingsRoot.textContent.includes("Test save failed."));
+  check("a failed write says so and shows the saved value again", input("home_layout").value === "single-column" &&
+    (await current()).home_layout === "single-column");
+  await open("personal", "avatars");
+  failWrites = false;
+  await open("personal", "typography");
+  buttonLike(sectionOf("typography"), "Restore defaults").dispatch("click");
+  check("Typography's Restore defaults writes its keys once, and no other section's", await savedAs("ui_font_size", 15) &&
+    writes.length === 8 && (await current()).ui_font === "default" && (await current()).code_font === "jetbrains" &&
+    (await current()).density === "compact" && (await current()).home_layout === "single-column", String(writes.length));
+  globalThis.fetch = realFetch_;
+  await go(`#/p/${enc(project)}/plans`);
+  check("the saved home layout reaches the plans dashboard, without asking",
+    main.query((n) => n.hasAttribute("data-home-layout"))[0]?.getAttribute("data-home-layout") === "single-column" &&
+    settingsButton.getAttribute("aria-current") === null);
 
   // ---- Theme: presets, per-mode tokens, saved through POST /theme ----------------------------
-  settingsTab("theme").dispatch("click");
-  const themePane = settingsPane("theme");
+  await open("personal", "appearance");
+  const themePane = sectionOf("appearance");
   const savedTheme = async () => (await api("/theme")).data;
   check("Theme lists the seven presets with cockpit selected",
     themePane.byClass("theme-preset").map((b) => b.getAttribute("data-preset-id")).join(",") === "cockpit,paper,slate,high-contrast,qinglv,qianjiang,gongbi" &&
     themePane.byClass("theme-preset")[4].byClass("theme-preset-name")[0].textContent === "青绿 qinglv" &&
     themePane.byClass("theme-preset")[0].getAttribute("aria-checked") === "true");
   check("Theme edits Light and Dark tokens separately",
-    themePane.byClass("theme-modes")[0].byTag("button").length === 2 && themePane.byClass("theme-row").length >= 30);
+    themePane.byClass("theme-modes")[0].byTag("button").length === 2 && themePane.byClass("theme-row").length >= 30 &&
+    themePane.byClass("theme-modes")[0].textContent.includes("Edit colors for:"));
+  check("the theme editor is colors and shape: no font rows", themePane.textContent.includes("Colors and shape") &&
+    themePane.query((n) => String(n.getAttribute("data-token")).startsWith("font-")).length === 0);
   themePane.byClass("theme-modes")[0].byTag("button")[0].dispatch("click");
   const accent = themePane.query((n) => n.getAttribute("id") === "theme-token-accent")[0];
   accent.value = "#123456";
@@ -761,23 +847,53 @@ if (appearance) {
   check("a token edit is a preview: marked changed, not saved",
     themePane.query((n) => n.getAttribute("data-token") === "accent")[0].getAttribute("data-changed") === "true" &&
     (await savedTheme()).config.tokens.light.accent === undefined && themePane.textContent.includes("unsaved"));
+  check("an unsaved color blocks closing the tab", unloadBlocked());
+  confirms = [];
+  await answer(false, () => go("#/settings/advanced/custom-css"));
+  check("switching sections with unsaved colors asks, and declining stays", confirms.length === 1 &&
+    shownSections() === "appearance" && accent.value === "#123456", `${confirms.length} ${shownSections()}`);
+  confirms = [];
+  await answer(false, () => go(`#/p/${enc(project)}/plans`));
+  check("leaving with unsaved colors asks too", confirms.length === 1 && dom.location.hash === "#/settings/personal/appearance", dom.location.hash);
   themePane.byClass("theme-preset")[1].dispatch("click");
   check("choosing a preset checks its card", themePane.byClass("theme-preset")[1].getAttribute("aria-checked") === "true" &&
     root.getAttribute("data-preset") === "paper");
-  themePane.byTag("form")[0].dispatch("submit");
-  check("Theme Save writes preset and tokens", await waitForSetting(async () => false) || true);
+  themePane.byTag("form").find((f) => f.byClass("theme-preset").length).dispatch("submit");
   for (let i = 0; i < 200 && (await savedTheme()).config.preset !== "paper"; i++) await new Promise((r) => setTimeout(r, 10));
   const afterSave = await savedTheme();
   check("saved theme has the preset and the light token", afterSave.config.preset === "paper" &&
     afterSave.config.tokens.light.accent === "#123456" && afterSave.hasOverrides === true);
+  // Custom CSS has its own Save over the same draft, and keeps the saved colours.
+  await open("advanced", "custom-css");
+  const css = sectionOf("custom-css").byClass("theme-css")[0];
+  css.value = "body { letter-spacing: 0; }";
+  css.dispatch("input");
+  confirms = [];
+  await answer(false, () => go("#/settings/personal/general"));
+  check("unsaved CSS asks before a section switch", confirms.length === 1 && shownSections() === "custom-css" && unloadBlocked());
+  await answer(true, () => go("#/settings/personal/general"));
+  await open("advanced", "custom-css");
+  check("accepting drops the CSS draft", css.value === "" && !unloadBlocked(), css.value);
+  css.value = "body { letter-spacing: 0; }";
+  css.dispatch("input");
+  sectionOf("custom-css").byTag("form")[0].dispatch("submit");
+  for (let i = 0; i < 200 && !(await savedTheme()).customCss.includes("letter-spacing"); i++) await new Promise((r) => setTimeout(r, 10));
+  check("Custom CSS saves without losing the theme", (await savedTheme()).config.preset === "paper" &&
+    (await savedTheme()).customCss.includes("letter-spacing"));
+  // Alt+Shift+T lands on the Appearance section.
+  await go(`#/p/${enc(project)}/plans`);
+  dom.fireDocument("keydown", { altKey: true, shiftKey: true, code: "KeyT", key: "T" });
+  check("Alt+Shift+T opens the theme section", dom.location.hash === "#/settings/personal/appearance", dom.location.hash);
+  await go(dom.location.hash);
+  check("the theme section shows", shownSections() === "appearance");
   // put the server back on cockpit so the pages below are unaffected
-  settingsButton.dispatch("click");
-  settingsTab("theme").dispatch("click");
-  buttonLike(themePane, "Use cockpit (original look)").dispatch("click");
-  themePane.byTag("form")[0].dispatch("submit");
+  buttonLike(sectionOf("appearance"), "Use cockpit (original look)").dispatch("click");
+  sectionOf("appearance").byTag("form").find((f) => f.byClass("theme-preset").length).dispatch("submit");
   for (let i = 0; i < 200 && (await savedTheme()).config.preset !== "cockpit"; i++) await new Promise((r) => setTimeout(r, 10));
   check("Use cockpit saves the original look", (await savedTheme()).hasOverrides === false &&
     root.getAttribute("data-preset") === "cockpit");
+}
+
 }
 
 // ---- live language switching: presentation-only, updated in place ---------------------------------
@@ -799,12 +915,17 @@ if (appearance) {
     dom.root.getAttribute("lang") === "en" && langSwitch.value === "en" && navLabels()[0] === "Overview" && navLabels()[1] === "Plans" && navLabels().includes("Decisions"),
     `${dom.root.getAttribute("lang")} ${langSwitch.value} ${navLabels().join(",")}`);
   check("the Runs link carries the explicit lang", (dom.ids.runsLink.getAttribute("href") || "").includes("lang=en"), dom.ids.runsLink.getAttribute("href"));
-  const settingsLanguage = dom.ids.settingsControls.query((n) => n.getAttribute("id") === "settings-language")[0];
+  await go("#/settings/personal/general");
+  const settingsLanguage = main.query((n) => n.getAttribute("id") === "settings-language")[0];
   check("Settings > General language follows the top-bar switch", settingsLanguage?.value === "en", settingsLanguage?.value);
   settingsLanguage.value = "zh";
   settingsLanguage.dispatch("change");
   check("changing the language in Settings switches the page and the top bar",
     dom.root.getAttribute("lang") === "zh-CN" && langSwitch.value === "zh", `${dom.root.getAttribute("lang")} ${langSwitch.value}`);
+  const settingsNav = () => main.byClass("settings-nav")[0].textContent;
+  check("the Settings page follows the language in place", settingsNav().includes("通用") && settingsNav().includes("语义搜索"), settingsNav());
+  await go(`#/p/${enc(project)}`);
+  await afterFetch();
   switchTo("en");
   switchTo("zh");
   check("live switch to zh updates html lang, nav and settings in place",
@@ -832,22 +953,6 @@ if (appearance) {
   check("live switch preserves the Runs link base across languages",
     (dom.ids.runsLink.getAttribute("href") || "").startsWith("../runs/index.html?"),
     dom.ids.runsLink.getAttribute("href"));
-  // From Settings > General, with the panel still open: the page body follows.
-  // (This fake DOM never resolves #settingsPanel for the work-in-progress guard;
-  // revisit.mjs unit-checks that guard's `settings: false` option.)
-  switchTo("en");
-  await afterFetch();
-  dom.ids.settingsButton.dispatch("click");
-  const panelLanguage = dom.ids.settingsControls.query((n) => n.getAttribute("id") === "settings-language")[0];
-  panelLanguage.value = "zh";
-  panelLanguage.dispatch("change");
-  await afterFetch();
-  for (let i = 0; i < 200 && !(main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策")); i++) await new Promise((r) => setTimeout(r, 10));
-  check("a language change in open Settings re-renders the page body",
-    !dom.ids.settingsControls.byClass("settings-panel")[0].hasAttribute("hidden") &&
-    main.byTag("h1")[0] && main.byTag("h1")[0].textContent.includes("决策"),
-    main.byTag("h1")[0] && main.byTag("h1")[0].textContent);
-  dom.ids.settingsButton.dispatch("click");
   switchTo("mixed");
   await afterFetch();
   check("live switch preserves the Runs link base back in mixed",

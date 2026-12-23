@@ -553,7 +553,8 @@ Page routes, hashes and the user's cards are described in
 expnote theme reset [--json]
 ```
 
-Settings > Theme keeps its state in the config home: `theme-config.json` (preset
+The theme editors (Settings > Personal > Appearance, and Settings > Advanced /
+About > Custom CSS) keep their state in the config home: `theme-config.json` (preset
 and Light/Dark tokens) and `custom.css` (your own CSS, at most 64 KB).
 `theme reset` writes the default `cockpit` preset with no tokens, turns custom CSS
 off and empties it, and appends one `theme.reset` line to the config home's
@@ -975,7 +976,8 @@ expnote project doc-caps set --kind KIND [--annotate on|off|inherit] [--edit on|
 run (exit 4) until `--apply`, and applying is the user's act: an interactive terminal
 and the kind typed back. From a script or an agent it is `USER_ONLY` (exit 5). Every
 change is written to `events.jsonl`. The Web UI has the same switches in Settings >
-Documents and writes them through `PUT /api/research/document-capabilities` and
+Project > Documents (this project) and Settings > Personal > Defaults (all projects),
+and writes them through `PUT /api/research/document-capabilities` and
 `PUT /api/research/projects/{project}/document-capabilities`.
 
 Annotations on plan, evidence, result and analysis documents stay available after a

@@ -4,7 +4,7 @@
 /* Cascade layers, lowest to highest. `cockpit` is this file (the default look);
    themes.css adds `presets`, the saved token sheet `user-tokens`, the user's own CSS
    `user-css`, and the safe-mode bar `chrome-guard`. */
-@layer base, cockpit, presets, runs, user-tokens, user-css, chrome-guard;
+@layer base, cockpit, presets, runs, user-tokens, typography, user-css, chrome-guard;
 
 @font-face {
   font-family: "JetBrains Mono";
@@ -72,22 +72,6 @@
   --gut: 24px;
   --r-sm: 4px;
   --r-md: 8px;
-}
-:root[data-ui-font="system"] {
-  --font-display: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
-    "Noto Sans CJK SC", sans-serif;
-  --font-body: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
-    "Noto Sans CJK SC", sans-serif;
-}
-:root[data-ui-font="source-han"] {
-  --font-display: "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI",
-    system-ui, sans-serif;
-  --font-body: "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI",
-    system-ui, sans-serif;
-}
-:root[data-code-font="system"] {
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo,
-    "Noto Sans Mono CJK SC", "Microsoft YaHei UI", monospace;
 }
 
 :root[data-theme="dark"] {
@@ -310,48 +294,53 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
   border-radius: var(--r-sm); padding: 4px 8px; min-height: 32px; max-width: 9.5rem; cursor: pointer;
 }
 .lang-switch:hover { border-color: var(--muted); }
-.settings-panel {
-  position: absolute; top: calc(100% + 8px); right: 0; z-index: 45;
-  width: min(44rem, calc(100vw - 2 * var(--gut)));
-  max-height: min(80dvh, calc(100dvh - var(--bar-h) - 16px)); overflow: auto;
-  padding: .85rem 1rem; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md);
+.settings-page { max-width: 76rem; margin: 0 auto; min-width: 0; }
+.settings-page [hidden] { display: none; }
+.settings-page fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.settings-search { display: flex; gap: .6rem; flex-wrap: wrap; margin: .4rem 0 1rem; }
+.settings-search input, .settings-picker {
+  flex: 1 1 14rem; max-width: 24rem; min-width: 0; font: inherit; color: var(--ink); background: var(--ground);
+  border: 1px solid var(--rule); border-radius: var(--r-sm); padding: .35rem .55rem; min-height: 32px;
 }
-.settings-panel[data-category="templates"] { width: min(68rem, calc(100vw - 2 * var(--gut))); }
-.settings-panel[data-category="documents"] { width: min(52rem, calc(100vw - 2 * var(--gut))); }
-.settings-panel [hidden], .settings-panel[hidden] { display: none; }
-.settings-head { display: flex; justify-content: space-between; align-items: center; }
-.settings-head .icon { margin: 0; }
-.settings-pane { min-width: 0; }
+.settings-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.settings-nav { position: sticky; top: calc(var(--bar-h) + 8px); max-height: calc(100dvh - var(--bar-h) - 16px); overflow: auto; }
+.settings-nav h3 { margin: .9rem 0 .25rem; font-size: var(--font-small); color: var(--muted); overflow-wrap: anywhere; }
+.settings-group:first-child h3 { margin-top: 0; }
+.settings-nav ul { list-style: none; margin: 0; padding: 0; }
+.settings-nav a { display: block; padding: .28rem .6rem; border-left: 3px solid transparent; color: var(--muted); text-decoration: none; }
+.settings-nav a:hover { color: var(--ink); }
+.settings-nav a[aria-current="page"] { color: var(--ink); border-left-color: var(--accent); font-weight: 600; }
+.settings-hits { display: block; padding: 0 .6rem .2rem .8rem; overflow-wrap: anywhere; }
+.settings-picker { display: none; }
+.settings-content { min-width: 0; }
+.settings-section { min-width: 0; }
+.settings-section-head { margin-bottom: 1rem; padding-bottom: .6rem; border-bottom: 1px solid var(--rule); }
+.settings-section-head h2 { margin: 0 0 .3rem; }
+.settings-scope { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
+.settings-scope-badge { border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 0 .45rem; color: var(--muted); }
+.settings-stored { margin: .35rem 0 0; overflow-wrap: anywhere; }
 .settings-note { color: var(--muted); font-size: var(--font-small); margin: .6rem 0 0; }
-.settings-tabs { display: flex; gap: .15rem; margin: .45rem 0 .9rem; border-bottom: 1px solid var(--rule); }
-.settings-tab {
-  cursor: pointer; padding: .4rem .65rem; border: 0; border-bottom: 2px solid transparent;
-  background: transparent; color: var(--muted);
-}
-.settings-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
-@media (max-width: 39.99rem) {
-  /* A row of tabs scrolls on its own instead of widening the panel; fields stack. */
-  .settings-tabs { overflow-x: auto; }
-  .settings-tab { flex: none; white-space: nowrap; }
-  .appearance-field { grid-template-columns: minmax(0, 1fr); }
+.settings-block { margin-bottom: 1.2rem; }
+.settings-rows { margin: 0; }
+.settings-row { display: grid; grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr); gap: .25rem 1rem; padding: .5rem 0; border-bottom: 1px solid var(--rule); }
+.settings-row dt { color: var(--muted); }
+.settings-row dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.settings-values { list-style: none; margin: 0; padding: 0; }
+.settings-source { margin-left: .5rem; }
+.settings-row code, .settings-change code { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-saved { color: var(--green); margin-left: auto; }
+.theme-modes-label { align-self: center; color: var(--muted); }
+.doc-caps-source { border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 0 .4rem; white-space: nowrap; }
+.settings-change { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-top: .2rem; }
+.settings-change code { overflow-wrap: anywhere; }
+.settings-reset { margin-top: 1rem; }
+@media (max-width: 759.98px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-nav { display: none; }
+  .settings-picker { display: block; max-width: none; }
+  .appearance-field, .settings-row { grid-template-columns: minmax(0, 1fr); }
   .appearance-field output { text-align: left; }
 }
-@media (min-width: 40rem) {
-  .settings-body {
-    display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 1.25rem; align-items: start;
-  }
-  .settings-tabs {
-    flex-direction: column; align-items: stretch;
-    border-bottom: 0; border-right: 1px solid var(--rule);
-  }
-  .settings-tab {
-    text-align: left; border-bottom: 0; border-left: 3px solid transparent;
-  }
-  .settings-tab[aria-selected="true"] {
-    border-bottom-color: transparent; border-left-color: var(--accent);
-  }
-}
-.settings-panel fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .appearance-field {
   display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, max-content);
   align-items: center; gap: .25rem .75rem; margin-bottom: .6rem;
@@ -366,7 +355,7 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 .appearance-actions .ghost { margin-right: auto; }
 .appearance-warning { color: var(--red); margin: .5rem 0; overflow-wrap: anywhere; }
 .template-project { margin-bottom: .6rem; overflow-wrap: anywhere; }
-.template-fields { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: .65rem; }
+.template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .65rem; }
 .template-field { display: grid; gap: .3rem; min-width: 0; align-content: start; }
 .template-field label { font-size: var(--font-secondary); font-weight: 600; }
 .template-field :is(select, textarea) {
@@ -3088,6 +3077,27 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .theme-bundle, .theme-custom { margin-block: 10px; }
 .theme-css-errors { margin: 6px 0; padding-inline-start: 1.1rem; list-style: disc; color: var(--red); }
 .theme-enable { display: inline-flex; gap: 6px; align-items: center; }
+}
+
+/* Typography is the only font control: a choice other than the theme default stands
+   above the saved theme's tokens (custom CSS still overrides it). */
+@layer typography {
+:root[data-ui-font="system"] {
+  --font-display: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+}
+:root[data-ui-font="source-han"] {
+  --font-display: "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI",
+    system-ui, sans-serif;
+  --font-body: "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI",
+    system-ui, sans-serif;
+}
+:root[data-code-font="system"] {
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo,
+    "Noto Sans Mono CJK SC", "Microsoft YaHei UI", monospace;
+}
 }
 
 /* ---- annotation conversations: chat rows, avatars, awaited, mentions, picker ---- */

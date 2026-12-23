@@ -326,7 +326,8 @@ existed has `category: null`, so the page shows the option's saved label.
 Each annotation is a chat-style thread with avatars, and the same page lets you
 reply over text that already has a thread, pick among several threads on one
 highlight, and edit or delete your own unanswered message; Overview and Runs
-pages do the same, without batches. Avatars are set in **Settings → Avatars**.
+pages do the same, without batches. Avatars are set in **Settings → Personal → Avatars**
+({doc}`settings` describes the whole page).
 See {doc}`../concepts/annotations`.
 
 ### Diagrams in documents
@@ -407,3 +408,4 @@ Press `?` to show the list. Keys do nothing while you type in a field.
 - The command side of the same loop: {doc}`agent-protocol`.
 - Methodology records as a model: {doc}`../concepts/methodology-records`.
 - Runs, docs and charts: {doc}`web-ui-runs`.
+- Every setting and its scope: {doc}`settings`.

@@ -14,6 +14,7 @@ already know what a run record, a methodology record and a document are
 | --- | --- |
 | {doc}`web-ui-runs` | How do I read and edit the Run Registry at `/`? Collections, runs, docs, benchmarks, charts. |
 | {doc}`web-ui-research` | How do I read and use the Research Web UI at `/research/`? Overview, Methodology, records, the publish dialog. |
+| {doc}`settings` | Where is each setting, whom does it apply to, what saves at once, and which ones are changed from the command line? |
 | {doc}`run-templates` | How do I choose a template for a topic, record a robot evaluation, attach video and logs, and keep a versioned rig? |
 | {doc}`run-templates-extending` | How do I write my own template, field type or page component? |
 | {doc}`agent-protocol` | What is an agent allowed to do, with which flags, and in which order during a turn? |

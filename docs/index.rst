@@ -260,6 +260,7 @@ How to start
    tutorials/research-next-cycle
    tutorials/agent-round
    guides/web-ui-research
+   guides/settings
 
 .. toctree::
    :maxdepth: 2

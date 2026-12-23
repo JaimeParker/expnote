@@ -759,7 +759,10 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
       bind(edit, "text", (api) => api.t("core.doc.edit"));
     } else if (caps.edit === false) {
       const key = `core.doc.editOff.${caps.editLock || "switch"}`;
-      edit = h("span", { class: "doc-edit-off small muted" }, tt(key));
+      // A switch can be changed, so the notice links to where; a lock cannot.
+      const attrs = caps.editLock ? { class: "doc-edit-off small muted" }
+        : { class: "doc-edit-off small muted", href: `#/settings/project/documents?project=${enc(this.ctx.project)}` };
+      edit = h(caps.editLock ? "span" : "a", attrs, tt(key));
       bind(edit, "text", (api) => api.t(key));
     }
     if (!edit) return record;

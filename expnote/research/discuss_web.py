@@ -276,7 +276,8 @@ def _annotate_disabled(kind):
         "ANNOTATE_DISABLED",
         f"annotating {kind} documents is switched off",
         exit_code=7,
-        remediation="the user turns it on in Settings > Documents or with "
+        remediation="the user turns it on in Settings > Project > Documents "
+        "(this project) or Settings > Personal > Defaults (all projects), or with "
         "`expnote project doc-caps set`",
     )
 

@@ -97,8 +97,8 @@ def annotate_disabled():
         "ANNOTATE_DISABLED",
         "annotating Runs documents is switched off",
         exit_code=7,
-        remediation="the user turns it on in Settings > Documents or with "
-        "`expnote project doc-caps set`",
+        remediation="the user turns it on in Settings > Personal > Defaults or "
+        "with `expnote project doc-caps set --scope global`",
     )
 
 

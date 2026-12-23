@@ -408,8 +408,9 @@ def deny_edit(caps, ident=""):
             "EDIT_DISABLED",
             f"editing {ident or 'this document'} is switched off",
             exit_code=7,
-            remediation="the user turns it on in Settings > Documents or with "
-            "`expnote project doc-caps set`",
+            remediation="the user turns it on in Settings > Project > Documents "
+            "(this project) or Settings > Personal > Defaults (all projects), "
+            "or with `expnote project doc-caps set`",
             details={"editSource": caps.get("editSource")},
         )
     return ResearchError(

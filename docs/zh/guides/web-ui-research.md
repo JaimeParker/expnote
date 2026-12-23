@@ -269,7 +269,7 @@ set`，按用户的话），服务于旧的发布路径：选项可以改名、�
 按类别功能出现之前发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的
 标签。
 
-每条批注是一段带头像的对话；在这一页还可以对已有批注的文字直接回复、在一处高亮的多条批注之间选择、编辑或删除自己尚无回复的批注。Overview 和 Runs 页面相同，只是没有批次。头像在**设置 → 头像**里设置。见 {doc}`../concepts/annotations`。
+每条批注是一段带头像的对话；在这一页还可以对已有批注的文字直接回复、在一处高亮的多条批注之间选择、编辑或删除自己尚无回复的批注。Overview 和 Runs 页面相同，只是没有批次。头像在**设置 → 个人 → 头像**里设置（整个页面见 {doc}`settings`）。见 {doc}`../concepts/annotations`。
 
 ### 文档里的图表
 
@@ -337,3 +337,4 @@ Plan、Evidence、Result、Analysis、笔记，不再只限于 Runs。卡片始�
 - 同一个循环的命令侧：{doc}`agent-protocol`。
 - 作为模型的 methodology 记录：{doc}`../concepts/methodology-records`。
 - run、文档和图表：{doc}`web-ui-runs`。
+- 每个设置及其适用范围：{doc}`settings`。

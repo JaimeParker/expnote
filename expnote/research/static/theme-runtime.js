@@ -125,6 +125,8 @@ export function disableCustomCss() {
   if (element) element.disabled = true;
   previewTokens = previewCustom = null;
   if (sheetsSupported()) setAdopted();
+  // An unsaved preview had switched the saved tokens off; custom CSS stays off.
+  suspendSaved(false);
   notifyThemeChange();
 }
 

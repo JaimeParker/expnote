@@ -13,6 +13,7 @@
 | --- | --- |
 | {doc}`web-ui-runs` | 怎么读和改 `/` 上的 Run Registry？合集、run、doc、benchmark、图表。 |
 | {doc}`web-ui-research` | 怎么读和用 `/research/` 上的 Research Web UI？总览、Methodology、记录页、发布对话框。 |
+| {doc}`settings` | 每个设置在哪里、对谁生效、哪些立即保存、哪些要用命令行修改？ |
 | {doc}`run-templates` | 怎么给 topic 选模板、记录机器人评测、附加视频和日志、维护带版本的 rig？ |
 | {doc}`run-templates-extending` | 怎么写自己的模板、字段类型或页面组件？ |
 | {doc}`agent-protocol` | agent 能做什么、用哪些参数、一个回合按什么顺序做？ |

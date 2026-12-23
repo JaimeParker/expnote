@@ -498,7 +498,7 @@ expnote demo open   [--dir PATH] [--host 127.0.0.1] [--port 8765] [--open|--no-o
 expnote theme reset [--json]
 ```
 
-设置 > 主题把状态保存在配置目录：`theme-config.json`（预设与浅色/深色配色）和
+主题编辑器（设置 > 个人 > 外观，以及 设置 > 高级 / 关于 > 自定义 CSS）把状态保存在配置目录：`theme-config.json`（预设与浅色/深色配色）和
 `custom.css`（你自己的 CSS，至多 64 KB）。`theme reset` 写入默认的 `cockpit` 预设、
 不带任何配色，关闭并清空自定义 CSS，并在配置目录的 `events.jsonl` 追加一行
 `theme.reset`。`--json` 输出 `{custom_css_enabled, had_custom_state, preset, reset}`。
@@ -815,7 +815,7 @@ expnote project doc-caps set --kind KIND [--annotate on|off|inherit] [--edit on|
 
 `show` 列出每类文档的取值、来自哪一层以及锁定情况。`set` 在 `--apply` 之前是试运行
 （退出码 4），应用是用户本人的操作：需要交互式终端并回敲文档类型；脚本或 agent 调用
-会得到 `USER_ONLY`（退出码 5）。每次修改都写入 `events.jsonl`。Web UI 的“设置 > 文档”
+会得到 `USER_ONLY`（退出码 5）。每次修改都写入 `events.jsonl`。Web UI 的“设置 > 项目 > 文档”（本项目）和“设置 > 个人 > 默认设置”（所有项目）
 有同样的开关，通过 `PUT /api/research/document-capabilities` 和
 `PUT /api/research/projects/{project}/document-capabilities` 写入。
 

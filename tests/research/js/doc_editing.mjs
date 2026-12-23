@@ -346,7 +346,7 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   assert.deepEqual(writes, [{path: 'annotations/ANN-0001/read', body: {replySeq: 7}, method: 'POST'}], 'Mark as read posts the newest agent reply only');
   console.log('document threads: unread badge and mark-read, no round lights passed');
 }
-// ---- Settings > Documents ---------------------------------------------------------------------------
+// ---- Settings: Documents (project) and Defaults (all projects) ---------------------------------------------------------------------------
 {
   const {wireDocumentSettings} = await import('/research/documents-settings.js');
   const kinds = ['plan', 'evidence', 'result', 'analysis', 'runs_doc', 'methodology'].map(kind => ({
@@ -360,26 +360,41 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   const put = async (path, body) => { puts.push({path, body}); return {ok: true, data: {}}; };
   const panel = document.createElement('section');
   document.body.append(panel);
-  const docs = wireDocumentSettings({panel, api, put});
+  const docs = wireDocumentSettings({panel, api, put, scope: 'project'});
   await docs.open('mockid');
   await settle();
-  assert.deepEqual(gets, ['/document-capabilities', '/projects/mockid/document-capabilities']);
-  const selects = panel.byTag('select');
+  assert.deepEqual(gets, ['/projects/mockid/document-capabilities']);
+  let selects = panel.byTag('select');
   assert.equal(selects.length, 10, 'two switches for each of the five switchable kinds');
   assert.equal(panel.byClass('doc-caps-fixed').length, 1, 'methodology is shown as fixed');
+  const badges = panel.byClass('doc-caps-source').map(e => e.getAttribute('data-source'));
+  assert.ok(badges.includes('project') && badges.includes('builtin') && badges.includes('lock'), `source badges: ${badges}`);
+  const badge = source => panel.byClass('doc-caps-source').find(e => e.getAttribute('data-source') === source).textContent;
+  assert.deepEqual(['builtin', 'project', 'lock'].map(badge), ['默认 Default', '本项目 This project', '已锁定 Locked']);
+  const resets = panel.byClass('doc-caps-reset');
+  assert.deepEqual(resets.map(e => e.getAttribute('data-switch')), ['plan-edit'], 'only a switch set here can be reset');
+  assert.equal(resets[0].textContent, '恢复继承 Reset to inherited');
+  resets[0].dispatch('click', {type: 'click'});
+  await settle(6);
+  assert.deepEqual(puts, [{path: '/projects/mockid/document-capabilities', body: {kind: 'plan', edit: 'inherit'}}], 'reset is choosing Inherit');
+  puts.length = 0; gets.length = 1;
+  selects = panel.byTag('select');
   const planEdit = selects.find(s => s.getAttribute('name') === 'plan-edit');
   assert.equal(planEdit.value, 'true', 'the project layer value is shown for the open project');
   planEdit.value = 'false';
   planEdit.dispatch('change', {type: 'change'});
   await settle(6);
   assert.deepEqual(puts, [{path: '/projects/mockid/document-capabilities', body: {kind: 'plan', edit: false}}]);
-  // no project open: only the global layer, written to the global endpoint
+  // the Defaults section: only the global layer, written to the global endpoint
   puts.length = 0; gets.length = 0;
-  await docs.open(null);
+  const defaults = document.createElement('section');
+  document.body.append(defaults);
+  await wireDocumentSettings({panel: defaults, api, put, scope: 'global'}).open();
   await settle();
   assert.deepEqual(gets, ['/document-capabilities']);
-  panel.byTag('select').find(s => s.getAttribute('name') === 'result-annotate').value = 'inherit';
-  panel.byTag('select').find(s => s.getAttribute('name') === 'result-annotate').dispatch('change', {type: 'change'});
+  assert.ok(defaults.textContent.includes('各项目继承这些设置'), 'Defaults says projects inherit');
+  defaults.byTag('select').find(s => s.getAttribute('name') === 'result-annotate').value = 'inherit';
+  defaults.byTag('select').find(s => s.getAttribute('name') === 'result-annotate').dispatch('change', {type: 'change'});
   await settle(6);
   assert.deepEqual(puts, [{path: '/document-capabilities', body: {kind: 'result', annotate: 'inherit'}}]);
   assert.equal(panel.query(e => Object.keys(e.attrs || {}).some(n => n === 'style' || /^on/i.test(n))).length, 0, 'no inline style or handler attribute in the settings panel');
@@ -388,13 +403,13 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
 // ---- the new strings exist in English, Chinese and mixed, with no CJK in the English ------------------
 {
   const {t, has} = await import('/research/i18n-research.js');
-  const keys = ['core.doc.edit', 'core.doc.editBody', 'core.doc.editOff.switch', 'core.doc.editOff.status_not_draft', 'core.docCaps.intro', 'core.docCaps.value.inherit', 'core.docCaps.kind.runsDoc', 'common.settings.tab.documents'];
+  const keys = ['core.doc.edit', 'core.doc.editBody', 'core.doc.editOff.switch', 'core.doc.editOff.status_not_draft', 'core.docCaps.intro', 'core.docCaps.value.inherit', 'core.docCaps.kind.runsDoc', 'common.settings.section.documents'];
   for (const key of keys) {
     for (const lang of ['en', 'zh', 'mixed']) assert.ok(has(key, {lang}), `${key} in ${lang}`);
     assert.ok(!/[\u3400-\u9fff]/.test(t(key, {}, {lang: 'en'})), `${key} en has no CJK`);
     assert.ok(/[\u3400-\u9fff]/.test(t(key, {}, {lang: 'zh'})), `${key} zh is Chinese`);
   }
-  assert.equal(t('common.settings.tab.documents', {}, {lang: 'en'}), 'Documents');
+  assert.equal(t('common.settings.section.documents', {}, {lang: 'en'}), 'Documents');
   console.log('i18n: en/zh/mixed present passed');
 }
 console.log('ok');

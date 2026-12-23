@@ -226,6 +226,8 @@ export function installDom() {
     setItem: (k, v) => { storageMap.set(String(k), String(v)); },
     removeItem: (k) => { storageMap.delete(String(k)); },
     clear: () => { storageMap.clear(); },
+    key: (i) => [...storageMap.keys()][i] ?? null,
+    get length() { return storageMap.size; },
   };
   const history = {
     state: null,
