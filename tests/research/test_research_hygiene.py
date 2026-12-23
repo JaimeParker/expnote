@@ -24,6 +24,9 @@ CJK = re.compile("[⺀-鿿　-〿＀-￯]")
 # UI content, not research content: the display names of the theme presets (the
 # picker shows the bilingual name of a preset). Only these lines are exempt.
 CJK_UI_CONTENT = {"themes.py": re.compile(r'^\s*"label": "[^"\n]*",$', re.M)}
+# `demo.py` builds the bundled sample project; its sample plan ids are sample
+# content, the one module allowed to name them.
+SAMPLE_CONTENT = {"demo.py"}
 
 
 @pytest.mark.parametrize("path", sorted(SOURCE_DIR.glob("*.py")), ids=lambda p: p.name)
@@ -33,7 +36,7 @@ def test_module_code_holds_no_project_constants(path):
     stripped = exempt.sub("", text) if exempt else text
     assert not CJK.search(stripped), "CJK text belongs in the profile"
     assert "demo_" not in text
-    assert "PLAN-" not in text
+    assert path.name in SAMPLE_CONTENT or "PLAN-" not in text
     assert "vault:status" not in text
 
 

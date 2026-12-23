@@ -112,8 +112,6 @@ ALLOWED: dict[str, list[tuple[str, str]]] = {
     "docs/zh/reference/storage-layout.md": [
         (r"MOC 改名为合集|`moc\.(add|update|delete)`|`moc_id`", "old event names in pre-rename log lines"),
     ],
-    "docs/guides/web-ui-research.md": [(r"`MOC`,", "MOC in the list of untranslated research ids")],
-    "docs/zh/guides/web-ui-research.md": [(r"`MOC`、", "MOC in the list of untranslated research ids")],
     "docs/design/run-templates.md": [
         (r"moc_columns|/api/mocs|\bMOC\b|expnote:moc-table", "historical design doc, kept as written"),
     ],

@@ -51,6 +51,19 @@
 PYTHONPATH=. PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q
 ```
 
+- The full suite takes about 15 minutes in one process. `tests/conftest.py`
+  keeps it there: it builds the CLI's click command once per app (typer
+  otherwise rebuilds all commands on every `CliRunner.invoke`), and test
+  processes skip disk syncing (`os.fsync` is a no-op, SQLite runs with
+  `synchronous=OFF`). Keep both; a test that checks fsync patches it itself.
+- `PYTEST_TIME_SUMMARY=10` prints the slowest files and functions at the end
+  of a run. After a full run, a file or function new near the top needs a
+  reason.
+- A check repeated for every entry (every command, document kind, endpoint)
+  must be cheap per case. Run an expensive path (a web page render, a Node
+  DOM run, a subprocess) once per group or on named representatives, unless
+  the behaviour really differs per entry.
+
 Run lint before handoff:
 
 ```bash

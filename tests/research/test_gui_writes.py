@@ -255,6 +255,9 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", "/api/research/theme"),
         ("POST", "/api/research/theme/import"),
         ("POST", "/api/research/theme/reset"),
+        # The user's own avatar images (`user.sqlite`).
+        ("PUT", "/api/research/avatars/{key}"),
+        ("DELETE", "/api/research/avatars/{key}"),
         # The user's document switches (global and per project) and an
         # Overview document's body edit.
         ("PUT", "/api/research/document-capabilities"),
