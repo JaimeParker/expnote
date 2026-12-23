@@ -268,7 +268,7 @@ def test_revision_command_returns_text(world):
 def test_template_list_and_show(world):
     catalog = cli_data("template", "list")
     kinds = {t["id"] for t in catalog["templates"]}
-    assert {"plan", "exec", "ev", "appendix", "res"} == kinds
+    assert {"plan", "exec", "ev", "appendix", "res", "analysis"} == kinds
     shown = cli_data("template", "show", "plan")["template"]
     assert shown["id"] == "plan"
     assert shown["files"]["project"]["text"]
@@ -385,6 +385,13 @@ def test_doc_show_annotations_one_command_payload(world):
                 "startOffset": 4,
                 "endOffset": 9,
             },
+        )
+        # Marked handled, so it does not hold back the publish below (a saved
+        # comment otherwise waits for "Review complete").
+        s.conn.execute(
+            "UPDATE annotations SET handled_at='2026-01-01', handled_by='user'"
+            " WHERE id=?",
+            (old_open["id"],),
         )
         old_settled = s.add_annotation(
             world.doc,

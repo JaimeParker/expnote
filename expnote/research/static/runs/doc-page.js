@@ -109,8 +109,10 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
   followupWriteBase() { return this.writeBase(); }
   createPath() { return "annotations"; }
   createBodyExtra() { return { kind: "comment" }; }
-  // Annotations are published at once; "Ask now" has no route here.
+  // Annotations are published at once; "Ask now" has no route here: the
+  // composer sends the intent with the annotation, as on Overview documents.
   askPath() { return null; }
+  annotatorAdapter(env) { return { ...super.annotatorAdapter(env), sendsIntent: true }; }
   hrefForVersion(seq) {
     let base = "";
     try { base = String(globalThis.location?.hash || "").split("?")[0]; } catch { base = ""; }

@@ -38,6 +38,7 @@ from fastapi.responses import (
 )
 from starlette.middleware.gzip import GZipMiddleware
 
+from expnote import user_store
 from expnote.research import (
     adopt,
     app_shell,
@@ -124,12 +125,15 @@ IMAGE_TYPES = {
     "bmp": "image/bmp",
 }
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
+AVATAR_TYPES = {".svg": "image/svg+xml", ".png": "image/png"}
 REFRESH_INTERVAL_SECONDS = 10.0
 BACKLINK_LIMIT = 100
 STATUS_BY_EXIT = {2: 422, 3: 404, 5: 409, 6: 503}
 STATUS_BY_CODE = {
     "IMAGE_UNSUPPORTED_TYPE": 415,
     "IMAGE_TOO_LARGE": 413,
+    "AVATAR_TOO_LARGE": 413,
+    "AVATAR_BAD_TYPE": 415,
     "SOURCE_FILE_TOO_LARGE": 413,
     "SOURCE_NOT_TEXT": 415,
     "GATE_FAILED": 422,
@@ -815,6 +819,53 @@ def build_shell_router(service: ResearchService) -> APIRouter:
             )
         except ResearchError as error:
             return _failure("document capabilities", error)
+
+    # ---- avatars (the user's own global store, `user.sqlite`) --------------------
+
+    @router.get(f"{api}/avatars")
+    @_guarded("avatars")
+    def list_avatars(request: Request) -> JSONResponse:
+        service.authorize_loopback(request)
+        return _ok("avatars", {"avatars": user_store.list_avatars()})
+
+    @router.get(f"{api}/avatars/{{key}}")
+    def avatar_image(key: str, request: Request) -> Response:
+        try:
+            service.authorize_loopback(request)
+            found = user_store.get_avatar(user_store.check_key(key))
+        except ResearchError as error:
+            return _failure("avatar", error)
+        if found is None:
+            return Response("not found", status_code=404, headers=SECURITY_HEADERS)
+        etag = f'"{found["sha256"][:32]}"'
+        headers = {**SECURITY_HEADERS, "Cache-Control": "no-cache", "ETag": etag}
+        if _etag_matches(request.headers.get("if-none-match") or "", etag):
+            return Response(status_code=304, headers=headers)
+        return Response(found["bytes"], media_type=found["mime"], headers=headers)
+
+    @router.put(f"{api}/avatars/{{key}}")
+    async def put_avatar(key: str, request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            # One byte past the limit is enough to refuse: never buffer more.
+            data = bytearray()
+            async for chunk in request.stream():
+                data += chunk
+                if len(data) > user_store.MAX_AVATAR_BYTES:
+                    break
+            saved = await run_in_threadpool(user_store.put_avatar, key, bytes(data))
+            return _ok("avatar", saved)
+        except ResearchError as error:
+            return _failure("avatar", error)
+
+    @router.delete(f"{api}/avatars/{{key}}")
+    async def delete_avatar(key: str, request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            removed = await run_in_threadpool(user_store.delete_avatar, key)
+            return _ok("avatar", {"key": key, "removed": removed})
+        except ResearchError as error:
+            return _failure("avatar", error)
 
     # ---- theme ------------------------------------------------------------------
 
@@ -2331,6 +2382,7 @@ def build_static_router() -> APIRouter:
     _serve_static("mermaid", STATIC_DIR / "mermaid", MERMAID_TYPES)
     _serve_static("panzoom", STATIC_DIR / "panzoom", PANZOOM_TYPES)
     _serve_static("runs", STATIC_DIR / "runs", ASSET_TYPES)
+    _serve_static("avatars", STATIC_DIR / "avatars", AVATAR_TYPES)
 
     @router.get("/research/{asset}")
     def research_asset(asset: str, request: Request):

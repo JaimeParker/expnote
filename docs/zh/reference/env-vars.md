@@ -28,6 +28,7 @@ EXPNOTE_CONFIG_HOME=/tmp/scratch/config EXPNOTE_DATA_HOME=/tmp/scratch/data expn
 | 变量 | 作用 |
 |---|---|
 | `EXPNOTE_ACTOR` | 写入审计日志的 actor，也是方法论写入时 agent 名字的回退 |
+| `EXPNOTE_AGENT_PRODUCT` | agent 程序的 slug（`codex`、`pi` 等），`--product` 的默认值；未设置时识别 `CLAUDECODE=1` 和 `GEMINI_CLI=1` |
 
 方法论写入时该值必须写成 `agent:<model>`；首选 `--agent <model>`，且它优先于变量。
 格式不对，或者使用了保留名（`user`、`web`、`system` 及其形似写法），都是

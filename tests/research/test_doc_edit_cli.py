@@ -6,12 +6,16 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
 from readkit import invoke
+from test_split_carrier_migration import PLAN, _carrier, _split_world
 from typer.testing import CliRunner
 
 from expnote.cli import app
 from expnote.research import discuss_cli
 from expnote.research.annotation_store import AnnotationStore
+from expnote.research.document_model import load_document
+from expnote.research.view import open_view
 from expnote.research.writeback import project_state_dir
 
 PID = "ppo"
@@ -188,6 +192,123 @@ def test_doc_edit_refuses_a_plan_past_draft(tmp_path):
     assert result["error"]["details"]["editLock"] == "status_not_draft"
     after = ok("methodology", "doc", "show", "DOC-0004", "--project", PID)
     assert after["sha256"] == closed["sha256"]
+
+
+@pytest.fixture
+def exec_world(tmp_path, monkeypatch):
+    """A split-layout project carried by SQLite, with an approved plan and two
+    draft exec-plans: S1 migrated from a file, S2 made by `new exec` after the
+    migration. `{project, decision, S1, S2}`, a stage being `(exec id, doc id)`."""
+    _project, decision = _split_world(tmp_path)
+    with open_view() as view:
+        pid = view.project_id
+    first = ok("new", "exec", "--plan", PLAN, "--stage", "S1", "--title", "One",
+               "--apply")  # fmt: skip
+    monkeypatch.setattr(discuss_cli, "_interactive", lambda: True)
+    plan_hash = _carrier("--to", "sqlite")["data"]["planHash"]
+    done = _carrier(
+        "--to", "sqlite", "--apply", "--expected-plan-hash", plan_hash,
+        confirm_id=pid,
+    )  # fmt: skip
+    assert done["_exit"] == 0, done
+    second = ok("new", "exec", "--plan", PLAN, "--stage", "S2", "--title", "Two",
+                "--apply")  # fmt: skip
+    with open_view(pid) as view:
+        docs = {n.get("id"): n.doc_id for n in view.snapshot.notes}
+    return {
+        "project": pid,
+        "decision": decision,
+        "S1": (first["id"], docs[first["id"]]),
+        "S2": (second["id"], docs[second["id"]]),
+    }
+
+
+def exec_shown(world, ref):
+    return ok(
+        "methodology", "doc", "show", ref, "--annotations",
+        "--project", world["project"],
+    )  # fmt: skip
+
+
+def exec_edit(world, tmp_path, ref, body, sha, *extra):
+    return run(
+        "methodology", "doc", "edit", ref, "--from", body_file(tmp_path, body),
+        "--expected-sha256", sha, "--project", world["project"],
+        "--agent", "test-model", *extra,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("stage", ["S1", "S2"])
+def test_doc_edit_edits_a_draft_exec_plan_by_every_ref(tmp_path, exec_world, stage):
+    exec_id, doc_id = exec_world[stage]
+    with AnnotationStore.open(exec_world["project"]) as store:
+        row = store.get("discussion_docs", doc_id)
+    file_key = row["file_key"]
+    if stage == "S1":
+        assert file_key.startswith("ops/")
+    else:
+        assert file_key == f"@docs/{doc_id}.md"
+    # What the Web editor does: the loader alone, under the `plan` kind.
+    with (
+        open_view(exec_world["project"]) as view,
+        AnnotationStore.open(exec_world["project"]) as store,
+    ):
+        for ref in (exec_id, doc_id):
+            model = load_document(view, "plan", ref, store=store)
+            assert model.note.get("id") == exec_id
+            assert model.capabilities(store)["edit"] is True
+    for ref in (exec_id, doc_id, file_key, row["slug"]):
+        before = exec_shown(exec_world, doc_id)
+        head, body = split_frontmatter(before["markdown"])
+        new_body = body + f"\nEdited through {ref}.\n"
+        dry = exec_edit(exec_world, tmp_path, ref, new_body, before["sha256"])
+        assert dry["_exit"] == 4, (ref, dry)
+        assert dry["data"]["applied"] is False
+        assert exec_shown(exec_world, doc_id)["sha256"] == before["sha256"]
+        done = exec_edit(
+            exec_world, tmp_path, ref, new_body, before["sha256"], "--apply"
+        )
+        assert done["_exit"] == 0, (ref, done)
+        assert done["data"]["kind"] == "plan" and done["data"]["docId"] == doc_id
+        assert done["data"]["versionSeq"] == before["versionSeq"] + 1
+        assert exec_shown(exec_world, doc_id)["markdown"] == head + new_body
+
+
+@pytest.mark.parametrize("stage", ["S1", "S2"])
+def test_exec_freeze_hashes_the_edited_rules_and_locks_the_page(
+    tmp_path, exec_world, stage
+):
+    pid = exec_world["project"]
+    exec_id, doc_id = exec_world[stage]
+    with open_view(pid) as view:
+        heading = f"## {view.profile.heading_rules}"
+    before = ok("exec", "show", exec_id, "--project", pid)["exec"]
+    page = exec_shown(exec_world, doc_id)
+    _head, body = split_frontmatter(page["markdown"])
+    assert heading in body
+    edited = exec_edit(
+        exec_world, tmp_path, exec_id,
+        body.replace(heading, heading + "\n\nUse the approved protocol."),
+        page["sha256"], "--apply",
+    )  # fmt: skip
+    assert edited["_exit"] == 0, edited
+    after = ok("exec", "show", exec_id, "--project", pid)["exec"]
+    assert after["rulesSha256Computed"] != before["rulesSha256Computed"]
+    frozen = ok(
+        "exec", "freeze", exec_id, "--rules-decision", exec_world["decision"],
+        "--project", pid, "--apply",
+    )  # fmt: skip
+    assert frozen["rulesSha256"] == after["rulesSha256Computed"]
+
+    locked = exec_shown(exec_world, doc_id)
+    for ref in (exec_id, doc_id):
+        refused = exec_edit(
+            exec_world, tmp_path, ref, "# Changed\n", locked["sha256"], "--apply"
+        )
+        assert refused["_exit"] == 7, refused
+        assert refused["error"]["code"] == "DOC_LOCKED"
+        assert refused["error"]["details"]["editLock"] == "status_not_draft"
+    assert exec_shown(exec_world, doc_id)["sha256"] == locked["sha256"]
 
 
 def test_doc_edit_requires_an_agent(tmp_path, monkeypatch):

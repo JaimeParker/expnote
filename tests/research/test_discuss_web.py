@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from legacy_drafts import legacy_draft
 from test_discussions import command, publish_fixture
 from writekit import registered_vault
 
@@ -45,7 +46,8 @@ def world(tmp_path):
 @pytest.mark.parametrize(
     "method,path",
     [
-        ("POST", "docs/x/drafts"),
+        ("POST", "docs/x/annotations"),
+        ("POST", "docs/x/review"),
         ("POST", "docs/x/asks"),
         ("PATCH", "annotations/x"),
         ("DELETE", "annotations/x"),
@@ -85,13 +87,11 @@ def test_batch_versions_decision(tmp_path):
     assert "data-block-idx=" in rendered["html"]
     assert 'data-row="1"' in rendered["html"]
     for kind in ["text", "table_cell", "formula"]:
-        result = post(
-            "docs/" + doc["doc_id"] + "/drafts",
-            {
-                "expectedSha256": doc["current_sha256"],
-                "body": "“verbatim” <script>",
-                "anchor": {"exact": "x", "targetKind": kind, "start": 0, "end": 1},
-            },
+        result = legacy_draft(
+            doc["doc_id"],
+            doc["current_sha256"],
+            "“verbatim” <script>",
+            {"exact": "x", "targetKind": kind, "start": 0, "end": 1},
         )
     assert len(client.get(url).json()["data"]["annotations"]) == 3
     with AnnotationStore.open("mockid") as store:
@@ -162,15 +162,12 @@ def test_batch_versions_decision(tmp_path):
 def test_draft_edit_delete_status_and_approval(tmp_path):
     client, headers, doc, *_ = world(tmp_path)
     path = P + "/docs/" + doc["doc_id"]
-    draft = client.post(
-        path + "/drafts",
-        headers=headers,
-        json={
-            "expectedSha256": doc["current_sha256"],
-            "body": "original",
-            "anchor": {"exact": "A", "start": 0, "end": 1},
-        },
-    ).json()["data"]
+    draft = legacy_draft(
+        doc["doc_id"],
+        doc["current_sha256"],
+        "original",
+        {"exact": "A", "start": 0, "end": 1},
+    )
     ident = draft["annotation"]["id"]
     ann_path = P + "/annotations/" + ident
     edit = client.patch(
@@ -261,17 +258,10 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
     data = client.get(url).json()["data"]
     assert data["previousVersionBanner"]["openCount"] == 2
     assert [a["body"] for a in data["carriedOpen"]] == ["first", "second"]
-    draft = client.post(
-        url + "/drafts",
-        headers=headers,
-        json={
-            "expectedSha256": doc["current_sha256"],
-            "body": "old draft",
-            "anchor": {"exact": "bold"},
-        },
+    draft = legacy_draft(
+        doc["doc_id"], doc["current_sha256"], "old draft", {"exact": "bold"}
     )
-    assert draft.status_code == 200, draft.text
-    batch = draft.json()["data"]["batch"]
+    batch = draft["batch"]
     assert batch["version_seq"] == 1
     older = client.get(url + "?version=1").json()["data"]
     assert older["activeDraftBatch"]["batch_id"] == batch["batch_id"]
@@ -286,7 +276,7 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
     )
     assert published.status_code == 200, published.text
     with AnnotationStore.open("mockid") as store:
-        ann = store.get("annotations", draft.json()["data"]["annotation"]["id"])
+        ann = store.get("annotations", draft["annotation"]["id"])
         import json
 
         assert json.loads(ann["anchor_json"])["source"]["lineStart"] == 3
@@ -298,17 +288,7 @@ def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     url = P + "/docs/" + doc["doc_id"]
 
     def draft(sha, body):
-        response = client.post(
-            url + "/drafts",
-            headers=headers,
-            json={
-                "expectedSha256": sha,
-                "body": body,
-                "anchor": {"exact": "Section"},
-            },
-        )
-        assert response.status_code == 200, response.text
-        return response.json()["data"]
+        return legacy_draft(doc["doc_id"], sha, body, {"exact": "Section"})
 
     first = draft(doc["current_sha256"], "first")
     source.write_text("# Second\n")

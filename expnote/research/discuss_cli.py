@@ -12,8 +12,8 @@ from pathlib import Path
 import typer
 
 from expnote.path_guard import PathGuardError, resolve_within
+from expnote.research import agent_products, annotation_export, discussions
 from expnote.research import annotation_address as aa
-from expnote.research import annotation_export, discussions
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
 from expnote.research.commands import JsonOption, ProjectOption
 from expnote.research.doc_kinds import OVERVIEW_DOC_KINDS
@@ -439,11 +439,19 @@ def _overview_annotations_payload(store, context, doc, *, version=None,
         and r.get("status") in ("open", "needs_research")
     ]
 
+    from expnote.research import annotation_outcomes
+
+    outcomes = annotation_outcomes.outcomes_by_annotation(
+        store, [r["id"] for r in selected + carried]
+    )
+
     def payload(row):
         try:
             from expnote.research import methodology_views as mv
 
-            return mv._annotation_payload(store, context, row, doc, text_for)
+            return mv._annotation_payload(
+                store, context, row, doc, text_for, outcomes
+            )
         except Exception:  # noqa: BLE001 - a broken anchor is not a lost row
             return {
                 "id": row.get("id"),
@@ -452,7 +460,7 @@ def _overview_annotations_payload(store, context, doc, *, version=None,
                 "status": row.get("status"),
                 "visibility": row.get("visibility"),
                 "batchId": row.get("batch_id"),
-                "author": row.get("author_model") or row.get("author_id"),
+                "author": agent_products.author_object(row),
                 "authorType": row.get("author_type"),
                 "authorId": row.get("author_id"),
                 "authorModel": row.get("author_model"),
@@ -2068,6 +2076,12 @@ def light_respond(
         "choice): <model> or agent:<model> (default: $EXPNOTE_ACTOR when it is "
         "agent:<model>).",
     ),
+    product: str | None = typer.Option(
+        None,
+        "--product",
+        help="The agent program (claude-code, codex, ...), recorded on replies "
+        "and questions (default: $EXPNOTE_AGENT_PRODUCT, else detected).",
+    ),
 ):
     """Apply one YAML file (stdin `-` or a UTF-8 file).
     Adopted schema: records, links, answers and deliver (see
@@ -2232,7 +2246,11 @@ def light_respond(
                         )
         return CommandResult(data, warnings=warnings)
 
-    run_command("discuss respond", as_json, action)
+    def run():
+        with agent_products.acting(agent_products.resolve(product)):
+            return action()
+
+    run_command("discuss respond", as_json, run)
 
 
 # The v2 surface replaces the individual v1 mutation commands.

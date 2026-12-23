@@ -27,7 +27,9 @@ annotations on methodology documents: drafts, notes, archived rows
 
 Buckets (a thread may appear in several):
 
-* `unread` -- agent replies past the reader's `reply_seq`.
+* `unread` -- agent replies past the reader's `reply_seq`, and the opening
+  message of a thread an agent opened that the user has neither read
+  (`mark_read` with `replySeq` 0) nor replied to.
 * `awaiting` -- `annotation_awaiting` says the agent owes the next move,
   and no fulfilling/`needs_review` outcome is pending the user instead.
 * `review` -- pending the user's confirmation or decision: a fulfilling
@@ -102,6 +104,15 @@ def _agent_reply_ids(replies):
     ]
 
 
+def _unread_root(row, reads, ident, user_replied):
+    """1 while an agent-opened thread's first message is unseen, else 0."""
+    return int(
+        row.get("author_type") == "agent"
+        and ident not in reads
+        and not user_replied
+    )
+
+
 def enrich_rows(store, rows):
     """Add `unreadCount`, `lastAgentReplyId`, `readSeq` and `outcomes` to
     serialized annotation payload rows, in place, from two grouped queries
@@ -140,6 +151,13 @@ def enrich_rows(store, rows):
         agent_ids = _agent_reply_ids(replies) if eligible else []
         row["readSeq"] = read_seq
         row["unreadCount"] = sum(1 for rid in agent_ids if rid > read_seq)
+        if eligible:
+            row["unreadCount"] += _unread_root(
+                row,
+                reads,
+                row.get("id"),
+                any(r.get("author_type") == "user" for r in replies),
+            )
         row["lastAgentReplyId"] = max(agent_ids) if agent_ids else None
         row["outcomes"] = outcomes.get(row.get("id"), [])
     return rows
@@ -167,8 +185,11 @@ def _reply_stats(store, ids):
         ids,
     ):
         entry = stats.setdefault(
-            reply["annotation_id"], {"agent_ids": [], "last_author": None}
+            reply["annotation_id"],
+            {"agent_ids": [], "last_author": None, "user_replied": False},
         )
+        if reply["author_type"] == "user":
+            entry["user_replied"] = True
         entry["last_author"] = reply["author_type"]
         if reply["author_type"] == "agent":
             entry["agent_ids"].append(reply["reply_id"])
@@ -274,9 +295,13 @@ def activity(store, *, doc_id=None, topic_id=None, documents=False):
     buckets = {name: [] for name in BUCKETS}
     stamps = {}
     for row, doc in eligible:
-        entry = stats.get(row["id"], {"agent_ids": [], "last_author": None})
+        entry = stats.get(
+            row["id"],
+            {"agent_ids": [], "last_author": None, "user_replied": False},
+        )
         read_seq = int(reads.get(row["id"], 0) or 0)
         unread_count = sum(1 for rid in entry["agent_ids"] if rid > read_seq)
+        unread_count += _unread_root(row, reads, row["id"], entry["user_replied"])
         thread_outcomes = outcomes.get(row["id"], [])
         latest = thread_outcomes[-1] if thread_outcomes else None
         needs_review = latest is not None and latest.get("kind") == "needs_review"
@@ -348,7 +373,8 @@ def mark_read(store, ident, reply_seq, *, actor="gui"):
     """Advance the reader's progress on one thread through `reply_seq`.
 
     `reply_seq` must be the `reply_id` of an agent reply in this same
-    annotation; anything else is refused and nothing moves. Progress is
+    annotation, or 0 for a thread an agent opened (its first message was
+    seen); anything else is refused and nothing moves. Progress is
     monotonic (`max` semantics in one upsert), so a stale or repeated
     call -- or a reply that lands while it runs -- can never move the
     cursor backwards or past the validated reply. No annotation status
@@ -356,9 +382,14 @@ def mark_read(store, ident, reply_seq, *, actor="gui"):
     `annotation_events` (the web write pipeline audits the mutation as
     usual). Returns the thread's resulting read state.
     """
-    if not isinstance(reply_seq, int) or isinstance(reply_seq, bool) or reply_seq < 1:
-        raise _bad("replySeq must be a positive integer (an agent reply id)")
     ann = _resolve(store, ident)
+    opening = reply_seq == 0 and ann.get("author_type") == "agent"
+    if (
+        not isinstance(reply_seq, int)
+        or isinstance(reply_seq, bool)
+        or (reply_seq < 1 and not opening)
+    ):
+        raise _bad("replySeq must be a positive integer (an agent reply id)")
     if (
         ann["visibility"] != "published"
         or ann.get("category") == "note"
@@ -373,6 +404,8 @@ def mark_read(store, ident, reply_seq, *, actor="gui"):
         "WHERE reply_id=? AND annotation_id=?",
         (reply_seq, ann["id"]),
     ).fetchone()
+    if opening:
+        reply = {"author_type": "agent"}
     if reply is None:
         raise ResearchError(
             "READ_REPLY_NOT_FOUND",
@@ -393,7 +426,7 @@ def mark_read(store, ident, reply_seq, *, actor="gui"):
     ).fetchone()
     before = int(current[0]) if current else 0
     effective = max(before, reply_seq)
-    if effective > before:
+    if effective > before or (opening and current is None):
         store.conn.execute(
             "INSERT INTO annotation_reads(annotation_id, reply_seq) VALUES(?,?) "
             "ON CONFLICT(annotation_id) DO UPDATE SET "

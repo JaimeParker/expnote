@@ -40,6 +40,8 @@
 | `USER_ONLY` | `403` |
 | `FORBIDDEN_ORIGIN`、`FORBIDDEN_TOKEN` | `403` |
 | `IMAGE_TOO_LARGE` | `413` |
+| `AVATAR_TOO_LARGE` | `413` |
+| `AVATAR_BAD_TYPE` | `415` |
 | `IMAGE_UNSUPPORTED_TYPE` | `415` |
 | `ADDRESS_NOT_FOUND`、`GATE_FAILED` | `422` |
 | `PAGE_STALE`、`BATCH_ACTIONS_CHANGED`、`MERGE_PENDING` | `409` |
@@ -111,6 +113,7 @@
 | `USAGE_BAD_OPTION` | 退出码 `2` / `422`：request 里出现 `rewrite`、`research`、`note` 之外的键，标志不是布尔值，或没有任何 send 批注却要求（`rewrite`、`research` 或 note） |
 | `ANNOTATION_CATEGORY_UNKNOWN` | 退出码 `2`：类别不是 `read`、`dispatch`、`revise` 或 `note` |
 | `SETTLE_NEEDS_USER_BASIS` | 退出码 `2`：回复要结掉一条 agent 写的批注（agent 以用户的批注为依据结掉） |
+| `AGENT_THREAD_NO_OUTCOME` | 退出码 `5`：在 agent 开的讨论串里回复时指定了交付结果（这只是讨论） |
 
 ## 页面动作
 
@@ -123,6 +126,7 @@
 | `USAGE_BAD_VALUE` | `aliasesText` 与 `aliases` 不一致 | `2` / `422` |
 | `FORBIDDEN_ORIGIN`、`FORBIDDEN_TOKEN` | 请求来自其他来源，或缺少页面 token | `7` / `403` |
 | `IMAGE_TOO_LARGE`、`IMAGE_UNSUPPORTED_TYPE`、`IMAGE_NOT_FOUND` | 图片上传限制 | `2` / `413`、`415`、`404` |
+| `AVATAR_TOO_LARGE`, `AVATAR_BAD_TYPE` | 上传的头像超过 512 KB，或不是 PNG/JPEG/WebP | `2` / `413`, `415` |
 | `TIMEOUT` | 页面的请求助手在 30 秒后放弃 | — |
 
 ## 采用新模式、装入与文档

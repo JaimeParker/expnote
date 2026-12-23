@@ -129,8 +129,8 @@ def _insert(conn, rec_id, **fields):
     )
 
 
-def test_schema_version_is_25():
-    assert st.SCHEMA_VERSION == 25
+def test_schema_version_has_the_v25_step():
+    assert st.SCHEMA_VERSION >= 25
     assert 24 in st.MIGRATIONS
 
 
@@ -138,7 +138,7 @@ def test_v25_migrates_keeps_everything_and_writes_a_backup(v24):
     path, finding, expected = v24
     with AnnotationStore.open(PID) as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == "25"
+        assert store.meta_get("schema_version") == "27"
         conn = store.conn
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -146,8 +146,8 @@ def test_v25_migrates_keeps_everything_and_writes_a_backup(v24):
         for table, count in expected["counts"].items():
             if table not in {"annotation_events", "meta"}:
                 assert after[table] == count, table
-        # Only the migration's own audit event is new.
-        assert after["annotation_events"] == expected["counts"]["annotation_events"] + 1
+        # Only the audit events of the three steps (v25 to v27) are new.
+        assert after["annotation_events"] == expected["counts"]["annotation_events"] + 3
         # Rows (the removed one too) are identical, and so is every index and
         # trigger of the table: the unique index and all six triggers.
         assert _rows(conn) == expected["rows"]
@@ -165,7 +165,7 @@ def test_v25_migrates_keeps_everything_and_writes_a_backup(v24):
         ).fetchone() == ("24",)
         assert _rows(conn) == expected["rows"]
     notices = st.drain_migration_notices()
-    assert [n["code"] for n in notices] == ["STORE_MIGRATED"]
+    assert [n["code"] for n in notices] == ["STORE_MIGRATED"] * 3
     assert "schema 24" in notices[0]["message"]
 
 
@@ -217,9 +217,9 @@ def test_a_second_open_is_a_no_op(v24):
     first = path.read_bytes()
     with AnnotationStore.open(PID) as store:
         assert not store.migrated
-        assert store.meta_get("schema_version") == "25"
+        assert store.meta_get("schema_version") == "27"
     assert path.stat().st_size == len(first)
-    assert not path.with_name(f"{path.name}.v25.bak").exists()
+    assert not path.with_name(f"{path.name}.v27.bak").exists()
     st.drain_migration_notices()
 
 
@@ -230,7 +230,7 @@ def test_migrated_copy_leaves_the_v24_source_untouched(v24):
         copy = st.migrated_copy(source)
         assert copy is not source
         assert str(copy.path) == ":memory:"
-        assert copy.meta_get("schema_version") == "25"
+        assert copy.meta_get("schema_version") == "27"
         assert _rows(copy.conn) == expected["rows"]
         _insert(copy.conn, finding, kind="uri")
         copy.conn.close()
@@ -246,7 +246,7 @@ def test_migrated_copy_leaves_the_v24_source_untouched(v24):
 
 def test_a_fresh_memory_store_is_v25():
     with AnnotationStore.memory() as store:
-        assert store.meta_get("schema_version") == "25"
+        assert store.meta_get("schema_version") == "27"
         sql = store.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name='source_refs'"
         ).fetchone()[0]

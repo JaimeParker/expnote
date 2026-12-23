@@ -18,7 +18,7 @@ const actions=JSON.parse(readFileSync(process.env.BATCH_ACTIONS,'utf8'));
 const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
 const checksOf=dialog=>dialog.byTag('input').filter(i=>i.getAttribute('type')==='checkbox');
 const noteOf=dialog=>dialog.byTag('textarea')[0];
-const submitOf=dialog=>dialog.byTag('button').find(b=>/^(Publish|发布)/.test(b.textContent));
+const submitOf=dialog=>dialog.byTag('button').find(b=>/^(Send|发送)/.test(b.textContent));
 const check=dialog=>dialog.byClass('batch-publish-ack-hint')[0];
 
 // The summary line splits send/notes (the older per-category counts object
@@ -33,8 +33,8 @@ assert.equal(checksOf(dialog).length,2);
 assert.deepEqual(dialog.byClass('batch-publish-request-option').map(l=>l.textContent),['改写当前文档','进行后续调研']);
 assert.equal(noteOf(dialog).getAttribute('aria-label'),'给 agent 的备注（可选）');
 assert.equal(check(dialog).hidden,false,'hint shown when nothing is checked and the note is empty');
-assert.match(dialog.textContent,/发布这些批注/);
-assert.match(submitOf(dialog).textContent,/发布 3 条批注/);
+assert.match(dialog.textContent,/将这些批注发送给 agent/);
+assert.match(submitOf(dialog).textContent,/发送 3 条批注/);
 assert.ok(!submitOf(dialog).hasAttribute('disabled'));
 submitOf(dialog).dispatch('click');await settle();
 assert.deepEqual(sent,[{request:{rewrite:false,research:false,note:''},counts:{send:2,notes:1}}]);
@@ -42,7 +42,7 @@ assert.deepEqual(sent,[{request:{rewrite:false,research:false,note:''},counts:{s
 // Checking a box or writing a note hides the hint; clearing both shows it again.
 dialog=publishDialog({send:5,notes:0},()=>{});
 assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent,/5 条批注将发送 · 0 条笔记待归档/);
-assert.match(submitOf(dialog).textContent,/发布 5 条批注/);
+assert.match(submitOf(dialog).textContent,/发送 5 条批注/);
 checksOf(dialog)[0].checked=true;checksOf(dialog)[0].dispatch('change');
 assert.equal(check(dialog).hidden,true,'hint hidden once a box is checked');
 checksOf(dialog)[0].checked=false;checksOf(dialog)[0].dispatch('change');
@@ -76,7 +76,7 @@ dialog=publishDialog({},()=>{});
 assert.equal(dialog.byTag('input').length,0);
 assert.equal(dialog.byTag('textarea').length,0);
 assert.ok(submitOf(dialog).hasAttribute('disabled'));
-assert.match(dialog.textContent,/没有可发布的草稿批注/);
+assert.match(dialog.textContent,/没有待发送的批注/);
 
 // A refused publish shows the reason in the dialog.
 dialog=publishDialog({send:1,notes:0},async()=>{throw new Error('refused for a placeholder reason');});
@@ -87,9 +87,9 @@ assert.match(dialog.textContent,/refused for a placeholder reason/);
 // stale counts come back as BATCH_DRAFTS_CHANGED (409) and read as the stale lead.
 dialog=publishDialog({send:1,notes:0},async()=>{const e=new Error('the drafts changed since the page was loaded');e.code='BATCH_DRAFTS_CHANGED';e.status=409;throw e;});
 submitOf(dialog).dispatch('click');await settle();await settle();
-assert.match(dialog.textContent,/没有发布/);
+assert.match(dialog.textContent,/未发送任何内容/);
 assert.match(dialog.textContent,/BATCH_DRAFTS_CHANGED: the drafts changed since the page was loaded/);
-assert.match(dialog.byClass('annotation-error')[0].textContent,/^这一批批注在你打开页面之后已被改动/);
+assert.match(dialog.byClass('annotation-error')[0].textContent,/^打开页面后这些批注有变化/);
 dialog=publishDialog({send:1,notes:0},async()=>{const e=new Error('The server did not answer.');e.code='TIMEOUT';throw e;});
 submitOf(dialog).dispatch('click');await settle();await settle();
 assert.match(dialog.textContent,/发布没有得到回应/);
@@ -123,7 +123,7 @@ assert.equal(cancelled,1);
 // Tab order: the request controls first, then Publish, then Cancel.
 dialog=publishDialog({send:1,notes:0},()=>{});
 const order=dialog.query(e=>['INPUT','TEXTAREA','BUTTON'].includes(e.tagName)).map(e=>e.tagName==='BUTTON'?e.textContent.slice(0,2):e.tagName);
-assert.deepEqual(order,['INPUT','INPUT','TEXTAREA','发布','取消']);
+assert.deepEqual(order,['INPUT','INPUT','TEXTAREA','发送','取消']);
 
 // What a published batch shows (the stock action labels are still used here).
 const label=actions[0].label;
@@ -160,29 +160,29 @@ assert.match(list.byTag('a')[0].getAttribute('href'),/methodology\/doc\/DOC-0002
 // On the page: the publish button opens the request dialog; the request and
 // the send/notes counts go with the write.
 const writes=[];
-const data={doc_id:'DOC-0001',sha256:'x',project_id:'mockid',batchActions:actions,activeDraftBatch:{batch_id:'BAT-0009',version:4},
+const data={doc_id:'DOC-0001',sha256:'x',versionSeq:1,project_id:'mockid',batchActions:actions,activeDraftBatch:{batch_id:'BAT-0009',version:4},
   batches:[{batchId:'BAT-0003',state:'history'}],
   annotations:[{id:'ANN-0001',author_type:'user',status:'draft',visibility:'draft',batch_id:'BAT-0009',version:1,body:'Draft',anchor:{exact:'x'}}]};
 const panel=annotate(new Element_('article'),data,async(...args)=>{writes.push(args);},async()=>{},false,new Element_('div'));
 assert.match(panel.textContent,/发布于选项对话框之前/);
-panel.byTag('button').find(b=>/文档批注完成/.test(b.textContent)).dispatch('click');
+panel.byTag('button').find(b=>/审阅完成/.test(b.textContent)).dispatch('click');
 const opened=document.body.byClass('batch-publish-dialog').at(-1);
 assert.ok(opened,'dialog opened');
 assert.match(opened.byClass('batch-publish-summary-line')[0].textContent,/1 条批注将发送 · 0 条笔记待归档/);
-// The page reviews the batch's drafts: the request and counts go with the
+// The page reviews the waiting annotations: the request and counts go with the
 // write, and so does the selection of the ticked rows (workflow v2 B).
 assert.deepEqual(opened.byClass('batch-publish-item').map(i=>i.getAttribute('data-ann-id')),['ANN-0001']);
 submitOf(opened).dispatch('click');await settle();
-assert.deepEqual(writes,[['batches/BAT-0009/publish',{expectedVersion:4,request:{rewrite:false,research:false,note:''},counts:{send:1,notes:0},
+assert.deepEqual(writes,[['docs/DOC-0001/review',{versionSeq:1,request:{rewrite:false,research:false,note:''},counts:{send:1,notes:0},
   selection:[{id:'ANN-0001',expectedVersion:1,body:'Draft',intent:null,category:'read'}]}]]);
 console.log('batch publish dialog passed');
 
-// Two draft batches on one version: the button, the dialog summary and the
-// POST count only the active batch's drafts, splitting send (everything but
-// `note`, including NULL/unknown categories) from notes.
+// Legacy drafts in two draft batches and a saved annotation on one version:
+// "Review complete" lists them all, splitting send (everything but `note`,
+// including NULL/unknown categories) from notes.
 {
   const twoWrites=[];
-  const twoData={doc_id:'DOC-0002',sha256:'y',project_id:'mockid',batchActions:actions,activeDraftBatch:{batch_id:'BAT-ACTIVE',version:7},batches:[],
+  const twoData={doc_id:'DOC-0002',sha256:'y',versionSeq:2,project_id:'mockid',batchActions:actions,activeDraftBatch:{batch_id:'BAT-ACTIVE',version:7},batches:[],
     annotations:[
       {id:'ANN-A1',author_type:'user',status:'draft',visibility:'draft',batch_id:'BAT-ACTIVE',category:'note',version:1,body:'active note',anchor:{exact:'x'}},
       {id:'ANN-A2',author_type:'user',status:'draft',visibility:'draft',batch_id:'BAT-ACTIVE',category:null,version:1,body:'active plain',anchor:{exact:'x'}},
@@ -191,21 +191,21 @@ console.log('batch publish dialog passed');
       {id:'ANN-B2',author_type:'user',status:'draft',visibility:'draft',batch_id:'BAT-OTHER',category:'revise',version:1,body:'other revise',anchor:{exact:'x'}},
     ]};
   const twoPanel=annotate(new Element_('article'),twoData,async(...args)=>{twoWrites.push(args);},async()=>{},false,new Element_('div'));
-  const twoButton=twoPanel.byTag('button').find(b=>/文档批注完成/.test(b.textContent));
-  assert.ok(twoButton,'publish button for the active batch');
-  assert.match(twoButton.textContent,/发布 3 条批注/,'button counts only the active batch');
+  const twoButton=twoPanel.byTag('button').find(b=>/审阅完成/.test(b.textContent));
+  assert.ok(twoButton,'review button');
+  assert.match(twoButton.textContent,/发送 5 条批注/,'button counts every waiting annotation');
   twoButton.dispatch('click');
   const twoDialog=document.body.byClass('batch-publish-dialog').at(-1);
   assert.ok(twoDialog,'dialog opened');
-  // The summary counts the active batch's ticked rows: its two sendable
-  // drafts, with its note (and the other batch's drafts) left out.
-  assert.match(twoDialog.byClass('batch-publish-summary-line')[0].textContent,/2 条批注将发送 · 0 条笔记待归档/,'summary counts only the active batch');
-  // The note is listed apart and left unticked: 2 send, 0 notes.
-  assert.match(submitOf(twoDialog).textContent,/发布 2 条批注/);
+  // The summary counts the ticked rows: the sendable ones, with the note
+  // left out.
+  assert.match(twoDialog.byClass('batch-publish-summary-line')[0].textContent,/4 条批注将发送 · 0 条笔记待归档/,'summary counts the ticked rows');
+  // The note is listed apart and left unticked: 4 send, 0 notes.
+  assert.match(submitOf(twoDialog).textContent,/发送 4 条批注/);
   const twoChecks=twoDialog.byClass('batch-publish-select');
   // Rows are grouped: the sendable drafts first, the note apart and last.
-  assert.deepEqual(twoDialog.byClass('batch-publish-item').map(i=>i.getAttribute('data-ann-id')),['ANN-A2','ANN-A3','ANN-A1']);
-  assert.deepEqual(twoChecks.map(c=>c.hasAttribute('checked')),[true,true,false],'only the sendable drafts are ticked');
+  assert.deepEqual(twoDialog.byClass('batch-publish-item').map(i=>i.getAttribute('data-ann-id')),['ANN-A2','ANN-A3','ANN-B1','ANN-B2','ANN-A1']);
+  assert.deepEqual(twoChecks.map(c=>c.hasAttribute('checked')),[true,true,true,true,false],'only the sendable ones are ticked');
   const twoRequest=twoDialog.byTag('input').filter(i=>i.getAttribute('type')==='checkbox'&&(i.getAttribute('class')||'').includes('batch-publish-request-check'));
   twoRequest[1].checked=true;twoRequest[1].dispatch('change');
   // In review mode the first textarea is a row's body; the request note is
@@ -213,12 +213,14 @@ console.log('batch publish dialog passed');
   const twoNote=twoDialog.byClass('batch-publish-request-note')[0];
   twoNote.value='  做完回我一声  ';twoNote.dispatch('input');
   submitOf(twoDialog).dispatch('click');await settle();
-  assert.deepEqual(twoWrites,[['batches/BAT-ACTIVE/publish',{expectedVersion:7,request:{rewrite:false,research:true,note:'做完回我一声'},counts:{send:2,notes:0},
+  assert.deepEqual(twoWrites,[['docs/DOC-0002/review',{versionSeq:2,request:{rewrite:false,research:true,note:'做完回我一声'},counts:{send:4,notes:0},
     selection:[
       {id:'ANN-A2',expectedVersion:1,body:'active plain',intent:null,category:'read'},
       {id:'ANN-A3',expectedVersion:1,body:'active unknown',intent:null,category:'read'},
+      {id:'ANN-B1',expectedVersion:1,body:'other dispatch',intent:null,category:'dispatch'},
+      {id:'ANN-B2',expectedVersion:1,body:'other revise',intent:null,category:'revise'},
     ]}]]);
-  console.log('two draft batches: only the active batch is counted and posted');
+  console.log('two draft batches: every waiting annotation is counted and posted');
 }
 
 // ---- i18n: golden locks the mixed catalog; the request payload is
@@ -272,7 +274,7 @@ console.log('batch publish dialog passed');
       checksOf(d)[1].dispatch('change');
       noteOf(d).value = combo.note;
       noteOf(d).dispatch('input');
-      d.byTag('button').find(b => /Publish|发布/.test(b.textContent)).dispatch('click');
+      d.byTag('button').find(b => /^(Send|发送)/.test(b.textContent)).dispatch('click');
       await settle();
       posted[lang] = JSON.stringify(sent);
       d.dispatch('close');
@@ -294,23 +296,23 @@ console.log('batch publish dialog passed');
   noteOf(live).dispatch('input');
   setLang('en');
   assert.equal(live.parent, document.body);
-  assert.match(live.textContent, /Publish these annotations/);
+  assert.match(live.textContent, /Send these annotations to the agent/);
   assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);
   assert.match(live.textContent, /Do follow-up research/);
   assert.match(live.textContent, /Note to the agent \(optional\)/);
-  assert.match(live.byTag('button').find(b => /^Publish/.test(b.textContent)).textContent, /Publish 3 annotations/);
+  assert.match(live.byTag('button').find(b => /^Send/.test(b.textContent)).textContent, /Send 3 annotations/);
   assert.equal(checksOf(live)[0].checked, true, 'rewrite survives switch to en');
   assert.ok(!checksOf(live)[1].checked, 'research survives switch to en');
   assert.equal(noteOf(live).value, '保留这句备注', 'note survives switch to en');
   assert.equal(check(live).hidden, true, 'hint stays hidden in en');
   setLang('zh');
-  assert.match(live.textContent, /发布这些批注/);
+  assert.match(live.textContent, /将这些批注发送给 agent/);
   assert.match(live.textContent, /改写当前文档/);
   assert.match(live.textContent, /进行后续调研/);
   assert.equal(checksOf(live)[0].checked, true, 'rewrite survives switch to zh');
   assert.equal(noteOf(live).value, '保留这句备注', 'note survives switch to zh');
-  live.byTag('button').find(b => /^发布/.test(b.textContent)).dispatch('click');
+  live.byTag('button').find(b => /^发送/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(liveSent, {request:{rewrite:true, research:false, note:'保留这句备注'}, counts:{send:2, notes:1}});
   live.dispatch('close');

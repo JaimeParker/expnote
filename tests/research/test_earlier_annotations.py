@@ -1,0 +1,158 @@
+"""Unresolved annotations of earlier versions are listed on the current page
+(`earlierOpen`), for Overview documents and Runs documents."""
+
+from __future__ import annotations
+
+import hashlib
+
+from fastapi.testclient import TestClient
+from test_doc_edit_cli import body_file, ok, shown, split_frontmatter
+from test_runs_doc_annotations import BASE, _annotate, _annotations, _sha, world
+
+from expnote.research.web_routes import create_research_app
+
+__all__ = ["world"]
+
+PLAN = "/api/research/projects/ppo/plans/PLAN-002"
+DOCS = "/api/research/projects/ppo/documents/plan/PLAN-002/annotations"
+THREADS = "/api/research/projects/ppo/discussions/annotations"
+
+
+def _client():
+    app = create_research_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8812")
+    return client, {"X-Expnote-Token": app.state.research.write_token}
+
+
+def _page(client, **params):
+    response = client.get(
+        PLAN, params={"annotations": "1", "refresh": "true", **params}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["annotation"]
+
+
+def _earlier(client, ids):
+    """The listed earlier items among `ids` (the demo plan has its own too)."""
+    return [a for a in _page(client)["earlierOpen"] if a["id"] in ids]
+
+
+def _edit(tmp_path, extra):
+    sha = ok("methodology", "doc", "show", "DOC-0009", "--project", "ppo")["sha256"]
+    _head, body = split_frontmatter(shown("DOC-0009")["markdown"])
+    ok(
+        "methodology", "doc", "edit", "DOC-0009",
+        "--from", body_file(tmp_path, body + extra),
+        "--expected-sha256", sha,
+        "--project", "ppo", "--agent", "test-model", "--apply",
+    )
+
+
+def _post(client, headers, url, body):
+    response = client.post(url, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def test_overview_lists_unresolved_annotations_of_earlier_versions(tmp_path):
+    ok("demo", "init")
+    client, headers = _client()
+    first = _page(client)
+    made = [
+        _post(client, headers, DOCS, {
+            "body": text, "anchor": {"exact": "PLAN-002"},
+            "expectedSha256": first["sha256"], "intent": "revision",
+        })["annotation"]
+        for text in ("first remark", "second remark")
+    ]
+    seq = made[0]["version_seq"]
+    ids = [a["id"] for a in made]
+    # On their own version they are current, not earlier.
+    assert _earlier(client, ids) == []
+    assert _page(client, version=seq)["earlierOpen"] == []
+
+    _edit(tmp_path, "\nRevised.\n")
+    page = _page(client)
+    assert page["annotations"] == []
+    assert [(a["id"], a["versionSeq"]) for a in _earlier(client, ids)] == [
+        (ids[0], seq), (ids[1], seq),
+    ]
+    # Every listed item is unresolved and older; the demo's v1 ones follow.
+    listed = page["earlierOpen"]
+    assert all(a["status"] not in ("settled", "dismissed") for a in listed)
+    assert [a["versionSeq"] for a in listed] == sorted(
+        (a["versionSeq"] for a in listed), reverse=True
+    )
+    item = _earlier(client, ids)[0]
+    assert item["anchor"]["exact"] == "PLAN-002"
+    assert item["replies"] == [] and item["unreadCount"] == 0
+    # The old version's page is as before.
+    old = _page(client, version=seq)
+    assert old["earlierOpen"] == []
+    assert set(ids) <= {a["id"] for a in old["annotations"]}
+
+    # Reply and status reach an annotation of an older version.
+    ident, other = ids
+    _post(client, headers, f"{THREADS}/{ident}/reply",
+          {"expectedVersion": item["version"], "body": "and more"})
+    item = _earlier(client, ids)[0]
+    assert [r["body"] for r in item["replies"]] == ["and more"]
+    _post(client, headers, f"{THREADS}/{ident}/status",
+          {"expectedVersion": item["version"], "status": "answered"})
+    item = _earlier(client, ids)[0]
+    assert item["status"] == "answered"
+    _post(client, headers, f"{THREADS}/{ident}/status",
+          {"expectedVersion": item["version"], "status": "settled"})
+    assert [a["id"] for a in _earlier(client, ids)] == [other]
+    _post(client, headers, f"{THREADS}/{other}/status",
+          {"expectedVersion": made[1]["version"], "status": "dismissed"})
+    assert _earlier(client, ids) == []
+
+
+def test_earlier_open_is_newest_version_first(tmp_path):
+    ok("demo", "init")
+    client, headers = _client()
+    ids = []
+    for text in ("on the first", "on the second"):
+        sha = _page(client)["sha256"]
+        ids.append(_post(client, headers, DOCS, {
+            "body": text, "anchor": {"exact": "PLAN-002"}, "expectedSha256": sha,
+        })["annotation"]["id"])
+        _edit(tmp_path, f"\n{text}.\n")
+    assert [a["id"] for a in _earlier(client, ids)] == ids[::-1]
+
+
+def test_runs_doc_lists_unresolved_annotations_of_earlier_versions(world):
+    client, headers, _state, _tmp = world
+    old = "# Heading\n\ntext"
+    ann = _annotate(client, headers, _sha(old)).json()["data"]["annotation"]
+    assert _annotations(client)["earlierOpen"] == []
+    new = old + "\n\nsecond paragraph\n"
+    edited = client.put(
+        f"{BASE}/body", headers=headers,
+        json={"body": new, "expectedSha256": hashlib.sha256(old.encode()).hexdigest()},
+    )
+    assert edited.status_code == 200, edited.text
+
+    page = _annotations(client)
+    assert page["annotations"] == []
+    (item,) = page["earlierOpen"]
+    assert (item["id"], item["versionSeq"]) == (ann["id"], 1)
+    assert item["unreadCount"] == 0
+    detail = client.get("/api/docs/doc-a").json()["annotation"]
+    assert [a["id"] for a in detail["earlierOpen"]] == [ann["id"]]
+    assert _annotations(client, version=1)["earlierOpen"] == []
+
+    reply = client.post(
+        f"{BASE}/annotations/{ann['id']}/reply", headers=headers,
+        json={"body": "still?", "expectedVersion": item["version"]},
+    )
+    assert reply.status_code == 200, reply.text
+    (item,) = _annotations(client)["earlierOpen"]
+    assert [r["body"] for r in item["replies"]] == ["still?"]
+    done = client.post(
+        f"{BASE}/annotations/{ann['id']}/status", headers=headers,
+        json={"status": "settled", "expectedVersion": item["version"]},
+    )
+    assert done.status_code == 200, done.text
+    assert _annotations(client)["earlierOpen"] == []

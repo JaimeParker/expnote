@@ -17,7 +17,11 @@ from expnote.path_guard import (
     resolve_within,
 )
 from expnote.research import annotation_address, annotation_export
-from expnote.research.annotation_store import AnnotationStore, conflict
+from expnote.research.annotation_store import (
+    AnnotationStore,
+    conflict,
+    review_pending,
+)
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
@@ -119,7 +123,12 @@ REMEDIATIONS = {
     "expected folder, without symbolic links",
     "RESTORE_NEEDS_BUNDLE": "stop the web server and copy a store backup "
     "(annotations.sqlite.v<N>.bak) over annotations.sqlite",
-    "DRAFTS_PENDING": "ask the user to publish or discard the Web UI drafts",
+    "DRAFTS_PENDING": "wait for the user's Review complete",
+    "REVIEW_NOT_COMPLETE": "reply in the thread and wait for the user's Review "
+    "complete before changing the status or recording an outcome",
+    "ANNOTATION_LOCKED": "it was answered or sent: add a reply or a new "
+    "annotation instead",
+    "USAGE_BAD_VALUE": "correct the value the message names, then retry",
     "FEEDBACK_UNREAD": "answer (respond.replies) or acknowledge (ack) the items, "
     "then publish",
     "STORAGE_PATH": "keep document paths inside the topic folder",
@@ -1052,23 +1061,32 @@ def _change(ctx, path, raw, *, before=None, before_known=False):
 
 
 def _rewrite_guard(store, context, doc, reader, force_unread, unread_exempt=()):
-    """Refuse a new version while the user has Web UI drafts on the document
+    """Refuse a new version while the user has a review in progress on the
+    document (saved annotations not handed over, or legacy drafts)
     or, unless `force_unread`, while the reader has unread feedback on it
     other than the items in `unread_exempt` (the annotations of the batch the
     version delivers)."""
     import os
 
     doc_id = doc["doc_id"]
+    archived = {
+        r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")
+    }
     if any(
-        a["doc_id"] == doc_id and a["visibility"] == "draft"
+        a["doc_id"] == doc_id
+        and (
+            a["visibility"] == "draft"
+            or (review_pending(a) and a["id"] not in archived)
+        )
         for a in store.rows("annotations")
     ):
         raise ResearchError(
             "DRAFTS_PENDING",
-            f"the user has unpublished Web UI drafts on {doc['file_key']}",
+            f"the user has a review in progress on {doc['file_key']}",
             exit_code=5,
-            remediation="ask the user to publish or discard the drafts in the "
-            "Web UI, then publish the new version",
+            remediation="wait for the user's Review complete in the Web UI (the "
+            "annotations then arrive as a batch); reply in their threads to "
+            "discuss meanwhile",
         )
     owner = store.get("discussion_topics", doc["topic_id"])["owner_reader"]
     active_reader = reader or os.environ.get("EXPNOTE_READER") or owner

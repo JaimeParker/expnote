@@ -3390,11 +3390,22 @@ def doc_add(
     _emit(data, json_output)
 
 
+AgentProductOption = Annotated[
+    str | None,
+    typer.Option(
+        "--product",
+        help="The agent program (claude-code, codex, gemini-cli, ...): a lowercase "
+        "slug (default: $EXPNOTE_AGENT_PRODUCT, else detected).",
+    ),
+]
+
+
 @doc_app.command(
     "inbox",
     help="Annotations the user made on documents that wait for you (read only): "
     "this workspace's Runs documents and, with --project, that project's Overview "
-    "documents. Methodology rounds are not listed here.",
+    "documents. Methodology rounds are not listed here. With --product (or "
+    "$EXPNOTE_AGENT_PRODUCT), the threads awaiting that agent or any agent.",
 )
 def doc_inbox_command(
     workspace: WorkspaceOption = None,
@@ -3407,15 +3418,21 @@ def doc_inbox_command(
             "analysis annotations.",
         ),
     ] = None,
+    product: AgentProductOption = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    from expnote.research import doc_inbox
+    from expnote.research import agent_products, doc_inbox
     from expnote.research.errors import ResearchError
 
     ctx = _workspace_context(workspace, workspace_dir)
+    try:
+        product = agent_products.resolve(product)
+    except ResearchError as error:
+        typer.echo(f"{error.code}: {error.message}", err=True)
+        raise typer.Exit(error.exit_code) from None
     warnings: list[dict[str, str]] = []
     items = doc_inbox.workspace_items(
-        ctx.root, ctx.workspace_dir, ctx.name, warnings=warnings
+        ctx.root, ctx.workspace_dir, ctx.name, warnings=warnings, product=product
     )
     if project:
         from expnote.research.methodology_cli import _readonly_preview_store
@@ -3427,7 +3444,10 @@ def doc_inbox_command(
             # opened `mode=ro` and migrated in memory (nothing is recovered,
             # created or upgraded on disk).
             with _readonly_preview_store(context.entry.id) as store:
-                items = doc_inbox.project_items(store, context.entry.id) + items
+                items = (
+                    doc_inbox.project_items(store, context.entry.id, product)
+                    + items
+                )
         except ResearchError as error:
             typer.echo(f"{error.code}: {error.message}", err=True)
             raise typer.Exit(error.exit_code) from None
@@ -3444,7 +3464,7 @@ def doc_inbox_command(
         where = item["workspace"] or f"project {project}"
         typer.echo(
             f"{item['address']} ({item['docKind']} {item['docRef']} "
-            f"v{item['versionSeq']}, {where}): {item['preview']}"
+            f"v{item['versionSeq']}, {where}) [{item['intent']}]: {item['preview']}"
         )
 
 
@@ -3480,25 +3500,20 @@ def doc_reply_command(
             "default `agent`. The names user, web, gui and system are reserved.",
         ),
     ] = None,
+    product: AgentProductOption = None,
     apply: Annotated[
         bool,
         typer.Option("--apply", help="Record the reply (default: preview, exit 4)."),
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    from expnote.research import runs_docs
+    from expnote.research import agent_products, runs_docs
     from expnote.research.errors import ResearchError
 
     ctx = _workspace_context(workspace, workspace_dir)
-    by = (agent or "agent").strip()
     try:
-        if by.removeprefix("agent:") in {"", "user", "web", "gui", "system"}:
-            raise ResearchError(
-                "USAGE_BAD_VALUE",
-                f"{by!r} cannot be the agent's name",
-                exit_code=2,
-                remediation="pass --agent <model>",
-            )
+        by = _runs_agent(agent)
+        product = agent_products.resolve(product)
         runs_docs.check_agent_reply(body, status)
         with runs_docs.open_readonly(ctx.workspace_dir) as store:
             if store is None:
@@ -3515,6 +3530,7 @@ def doc_reply_command(
             "workspace": ctx.name,
             "author_type": "agent",
             "author": by,
+            "product": product,
             "status": status,
             "applied": False,
         }
@@ -3523,7 +3539,7 @@ def doc_reply_command(
             raise typer.Exit(4)
         with runs_docs.locked_doc(
             ctx.root, ctx.workspace_dir, runs_id, ctx.workspace_dir
-        ) as (store, _row):
+        ) as (store, _row), agent_products.acting(product):
             done = runs_docs.agent_reply(
                 store, ann["id"], body=body, by=by, status=status
             )
@@ -3552,6 +3568,137 @@ def doc_reply_command(
         data["warnings"] = [
             {"code": "AUDIT_WRITE_FAILED", "message": str(error)}
         ]
+    _emit(data, json_output)
+
+
+def _runs_agent(agent):
+    from expnote.research.errors import ResearchError
+
+    by = (agent or "agent").strip()
+    if by.removeprefix("agent:") in {"", "user", "web", "gui", "system"}:
+        raise ResearchError(
+            "USAGE_BAD_VALUE",
+            f"{by!r} cannot be the agent's name",
+            exit_code=2,
+            remediation="pass --agent <model>",
+        )
+    return by
+
+
+@doc_app.command(
+    "annotate",
+    help="Open a thread, as the agent, on a Runs document of this workspace: an "
+    "annotation that waits for the user. Previews by default (exit 4); --apply "
+    "writes it to the workspace's annotations.sqlite and audits it.",
+)
+def doc_annotate_command(
+    doc_id: Annotated[str, typer.Argument(help="The Runs document id.")],
+    anchor_json: Annotated[
+        str,
+        typer.Option(
+            "--anchor-json",
+            help="Anchor as a JSON object: exact (the quoted text), sectionPath.",
+        ),
+    ],
+    body: Annotated[
+        str, typer.Option("--body", help="The text (Markdown, LaTeX allowed).")
+    ] = "",
+    expected_sha: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-sha",
+            help="SHA-256 of the body as read (printed by the preview); a stale "
+            "value is a CONFLICT.",
+        ),
+    ] = None,
+    kind: Annotated[
+        str, typer.Option("--kind", help="comment or agent_question.")
+    ] = "comment",
+    workspace: WorkspaceOption = None,
+    workspace_dir: WorkspaceDirOption = None,
+    agent: Annotated[
+        str | None,
+        typer.Option("--agent", help="<model> or agent:<model>; default `agent`."),
+    ] = None,
+    product: AgentProductOption = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Write (default: preview, exit 4).")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    from expnote.research import agent_products, doc_capabilities, runs_docs
+    from expnote.research.errors import ResearchError
+    from expnote.research.refs import linked_project_id
+
+    ctx = _workspace_context(workspace, workspace_dir)
+    try:
+        by = _runs_agent(agent)
+        product = agent_products.resolve(product)
+        try:
+            anchor = json.loads(anchor_json)
+        except ValueError:
+            raise ResearchError(
+                "USAGE_BAD_VALUE", "--anchor-json is a JSON object", exit_code=2
+            ) from None
+        if not body.strip():
+            raise ResearchError(
+                "USAGE_BAD_VALUE", "--body is required", exit_code=2
+            )
+        project_id = linked_project_id(ctx.name)
+        layer = (
+            doc_capabilities.read_project_layer(project_id) if project_id else {}
+        )
+        caps = runs_docs.capabilities(project_layer=layer)
+        conn = runs_docs.open_runs_readonly(ctx.root, ctx.workspace_dir)
+        try:
+            sha = runs_docs.text_sha(runs_docs.live_doc(conn, doc_id)["body"])
+        finally:
+            conn.close()
+        data = {
+            "document": doc_id,
+            "workspace": ctx.name,
+            "author_type": "agent",
+            "author": by,
+            "product": product,
+            "sha256": sha,
+            "applied": False,
+        }
+        if not apply:
+            _emit(data, json_output)
+            raise typer.Exit(4)
+        with runs_docs.locked_doc(
+            ctx.root, ctx.workspace_dir, doc_id, ctx.workspace_dir
+        ) as (store, row), agent_products.acting(product):
+            done = runs_docs.create_annotation(
+                store,
+                row,
+                body=body,
+                anchor=anchor,
+                expected_sha256=expected_sha or sha,
+                kind=kind,
+                caps=caps,
+                author_type="agent",
+                author_id=by,
+                author_model=None if by == "agent" else by.removeprefix("agent:"),
+            )
+        data = {**data, "applied": True, "annotation": done["annotation"]}
+    except ResearchError as error:
+        typer.echo(f"{error.code}: {error.message}", err=True)
+        raise typer.Exit(error.exit_code) from None
+    try:
+        append_event(
+            ctx.root,
+            "doc.annotate",
+            {
+                "annotation": data["annotation"]["id"],
+                "document": doc_id,
+                "author_type": "agent",
+                "author": by,
+            },
+            state_dir=ctx.workspace_dir,
+        )
+    except OSError as error:
+        data["warnings"] = [{"code": "AUDIT_WRITE_FAILED", "message": str(error)}]
     _emit(data, json_output)
 
 

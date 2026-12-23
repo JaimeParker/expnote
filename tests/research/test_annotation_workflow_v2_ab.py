@@ -12,6 +12,7 @@ import json
 import sqlite3
 
 import pytest
+from legacy_drafts import legacy_draft
 from test_batches import World, rows
 
 from expnote.research import annotation_store as st
@@ -547,19 +548,11 @@ def test_no_selection_keeps_the_old_whole_batch_publish():
 
 
 def manual_draft(world, body, **extra):
+    """A legacy draft, as one made before annotations were saved at once."""
     doc = world.page()
-    response = world.client.post(
-        P + "/docs/" + doc["doc_id"] + "/drafts",
-        headers=world.headers,
-        json={
-            "expectedSha256": doc["sha256"],
-            "body": body,
-            "anchor": {"exact": "placeholder"},
-            **extra,
-        },
+    return legacy_draft(
+        doc["doc_id"], doc["sha256"], body, {"exact": "placeholder"}, **extra
     )
-    assert response.status_code == 200, response.text
-    return response.json()["data"]
 
 
 def fresh_ann(ann_id):

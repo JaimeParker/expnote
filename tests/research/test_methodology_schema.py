@@ -720,6 +720,37 @@ def test_interrupted_migration_leaves_v12_and_keeps_the_backup(monkeypatch):
         assert counts(conn)["discussion_topics"] == 2
 
 
+def test_enable_wal_retries_a_busy_switch(monkeypatch):
+    """Two connections switching one file to WAL at once: SQLite answers the
+    loser "database is locked" at once, without a busy wait; open retries."""
+
+    class Busy(sqlite3.OperationalError):
+        sqlite_errorname = "SQLITE_BUSY"
+
+    class Conn:
+        calls = 0
+
+        def execute(self, sql):
+            assert sql == "PRAGMA journal_mode=WAL"
+            Conn.calls += 1
+            if Conn.calls < 3:
+                raise Busy("database is locked")
+
+    monkeypatch.setattr(st.time, "sleep", lambda _s: None)
+    st._enable_wal(Conn())
+    assert Conn.calls == 3
+
+    class Other(sqlite3.OperationalError):
+        sqlite_errorname = "SQLITE_IOERR"
+
+    class Broken:
+        def execute(self, sql):
+            raise Other("disk I/O error")
+
+    with pytest.raises(Other):
+        st._enable_wal(Broken())
+
+
 def test_concurrent_opens_migrate_once(monkeypatch):
     path = store_path("mockid")
     make_v12(path).conn.close()
@@ -1937,6 +1968,8 @@ def test_v14_to_v15_backfill_backup_triggers_and_sequence(tmp_path, monkeypatch)
             "annotations_status_flow",
             "annotations_agent_settle_requires_basis",
             "annotations_insert_agent_settle_requires_basis",
+            # v26: the user may delete an unanswered, not-handed-over one.
+            "annotations_no_delete_published",
         }
         assert "b.scope_kind=NEW.scope_kind" in after_triggers[
             "annotations_agent_settle_requires_basis"
@@ -2546,14 +2579,14 @@ def test_the_v19_step_adds_doc_supplements_only():
 def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "25"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute("DROP TABLE doc_supplements")
         conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "25"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
         assert "doc_supplements" in tables(store.conn)
         assert (
             store.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
@@ -2672,7 +2705,7 @@ def test_blueprint_immutability_triggers():
 def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "25"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             conn.execute(f"DROP TABLE {table}")
@@ -2680,7 +2713,7 @@ def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == "25"
+        assert store.meta_get("schema_version") == "27"
         present = tables(store.conn)
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             assert table in present

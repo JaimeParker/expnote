@@ -17,10 +17,12 @@ import shutil
 import sqlite3
 import stat
 import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from expnote.db import now_iso
+from expnote.research import agent_products
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import KIND_NAMES
 from expnote.research.writeback import project_state_dir
@@ -246,7 +248,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 27
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -809,6 +811,45 @@ def check_annotation_intent(intent):
     return intent
 
 
+def review_pending(ann):
+    """Whether `ann` is one of the user's saved annotations on a methodology
+    document that has not been handed over with "Review complete": agents may
+    read and reply to it, but the document is not revised for it. Notes, asks
+    (already a request) and closed threads are never pending."""
+    return bool(
+        ann.get("visibility") == "published"
+        and ann.get("topic_id")
+        and ann.get("doc_id")
+        and not ann.get("batch_id")
+        and not ann.get("ask")
+        and ann.get("author_type") == "user"
+        and ann.get("origin") == "ui"
+        and ann.get("kind") == "comment"
+        and (ann.get("category") or "read") != "note"
+        and ann.get("status") not in ("settled", "dismissed")
+        and ann.get("confirmation") != "corrected"
+        and not ann.get("handled_at")
+    )
+
+
+def user_editable(store, ann, replies):
+    """Whether the user may still edit or delete `ann`: their own page
+    annotation, one message only, not handed over (a draft batch is not)."""
+    if (
+        ann.get("author_type") != "user"
+        or ann.get("origin") != "ui"
+        or ann.get("kind") != "comment"
+        or (ann.get("target") or "doc") != "doc"
+        or ann.get("confirmation") == "corrected"
+        or ann.get("decision_number") is not None
+        or replies
+    ):
+        return False
+    if not ann.get("batch_id"):
+        return True
+    return store.get("review_batches", ann["batch_id"])["status"] == "draft"
+
+
 def annotation_awaiting(ann, replies):
     """Single source of truth for whether an annotation owes agent or user action."""
     if ann.get("visibility") != "published":
@@ -820,17 +861,63 @@ def annotation_awaiting(ann, replies):
     if ann.get("handled_at"):
         # The user marked it as handled: it waits for nobody.
         return None
+    if review_pending(ann):
+        # Nothing is owed until the user hands it over; a thread waits on
+        # whoever did not write the last message.
+        if not replies:
+            return None
+        return "user" if replies[-1]["author_type"] == "agent" else "agent"
     if replies:
         last = replies[-1]["author_type"]
         if last == "agent":
-            if ann.get("status_by") == "user" and ann.get("status") in (
-                "open",
-                "needs_research",
+            # A user's request stays the agent's until answered; a thread an
+            # agent opened asks nothing of anyone, so it goes back to the user.
+            if (
+                ann.get("author_type") != "agent"
+                and ann.get("status_by") == "user"
+                and ann.get("status") in ("open", "needs_research")
             ):
                 return "agent"
             return "user"
         return "agent"
     return "user" if ann.get("author_type") == "agent" else "agent"
+
+
+def awaiting_agents(ann, replies):
+    """The agent products that owe a message in this thread (`["*"]`: any
+    agent; `[]`: none). Each agent keeps its own turn:
+
+    * a user message asks the products it mentions, else every product that
+      has written in the thread, else any agent;
+    * a product's reply ends its own turn (a reply of an unknown product ends
+      them all) and adds the other products it mentions.
+    """
+    awaiting = annotation_awaiting(ann, replies)
+    # A not-handed-over item with no reply owes nothing (`awaiting` None) but
+    # agents may discuss it, so its turn is computed like any user message.
+    if awaiting is None and not (review_pending(ann) and not replies):
+        return []
+    seen: set[str] = set()
+    pending: set[str] = set()
+    for message in (ann, *replies):
+        body = message.get("body")
+        if message.get("author_type") == "user":
+            pending = set(agent_products.mentions(body, seen)) or set(seen) or {"*"}
+            continue
+        product = agent_products.product_of(message)
+        if product is None:
+            pending = set()
+        else:
+            seen.add(product)
+            pending -= {product, "*"}
+        pending |= set(agent_products.mentions(body, seen)) - {product}
+    return sorted(pending)
+
+
+def _acting_product(author_type, given):
+    if author_type != "agent":
+        return None
+    return given or agent_products.current()
 
 
 BASIS_TRIGGER_SQL = """
@@ -1340,6 +1427,8 @@ class AnnotationStore:
         _migrate_v22_to_v23(store, record_event=False)
         _migrate_v23_to_v24(store, record_event=False)
         _migrate_v24_to_v25(store, record_event=False)
+        _migrate_v25_to_v26(store, record_event=False)
+        _migrate_v26_to_v27(store, record_event=False)
         return store
 
     @classmethod
@@ -1400,7 +1489,7 @@ class AnnotationStore:
             actor=actor,
         )
         try:
-            store.conn.execute("PRAGMA journal_mode=WAL")
+            _enable_wal(store.conn)
         except sqlite3.OperationalError as error:
             # A store this process may only read keeps the journal mode it has.
             if not _read_only(error):
@@ -1434,6 +1523,8 @@ class AnnotationStore:
             _migrate_v22_to_v23(store, record_event=False)
             _migrate_v23_to_v24(store, record_event=False)
             _migrate_v24_to_v25(store, record_event=False)
+            _migrate_v25_to_v26(store, record_event=False)
+            _migrate_v26_to_v27(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1589,6 +1680,8 @@ class AnnotationStore:
                     # step adds it with its default, so a stored legacy row
                     # needs none.
                     values.pop(column, None)
+        if "author_product" not in columns:
+            values.pop("author_product", None)
         if not set(values) <= columns:
             raise ValueError("unknown columns")
         return self.conn.execute(
@@ -2233,6 +2326,7 @@ class AnnotationStore:
         ask=False,
         intent=None,
         version_seq=None,
+        author_product=None,
     ):
         """One annotation on `doc_id`'s `expected_version`: a draft in the
         batch `batch_id`, or -- with no batch -- a published one at once
@@ -2281,13 +2375,16 @@ class AnnotationStore:
             ),
             kind=kind,
             visibility="published" if published else "draft",
-            status="open" if published else "draft",
+            # A record-only note owes nobody anything: it settles on save.
+            status="draft" if not published else "settled"
+            if category == "note" and author_type == "user" and not ask else "open",
             user_rev=self.next_user_rev() if published else 0,
             anchor_json=dump(anchor),
             body=body,
             author_type=author_type,
             author_id=author_id,
             author_model=author_model,
+            author_product=_acting_product(author_type, author_product),
             category=check_annotation_category(category),
             ask=1 if ask and not batch_id else 0,
             intent=None if category == "note" else check_annotation_intent(intent),
@@ -2400,19 +2497,27 @@ class AnnotationStore:
         if old["status"] != "draft":
             raise conflict("batch already published")
         at = now_iso()
-        draft_ids = [
-            r["id"]
-            for r in self.conn.execute(
-                "SELECT id FROM annotations WHERE batch_id=? ORDER BY number",
-                (batch_id,),
-            )
-        ]
-        for ann_id in draft_ids:
-            self.conn.execute(
-                "UPDATE annotations SET visibility='published',status='open',"
-                "user_rev=?,published_at=?,updated_at=?,version=version+1 WHERE id=?",
-                (self.next_user_rev(), at, at, ann_id),
-            )
+        rows = self.conn.execute(
+            "SELECT id, visibility FROM annotations WHERE batch_id=? ORDER BY number",
+            (batch_id,),
+        ).fetchall()
+        for ann_id, visibility in [(r["id"], r["visibility"]) for r in rows]:
+            if visibility == "draft":
+                self.conn.execute(
+                    "UPDATE annotations SET visibility='published',status='open',"
+                    "user_rev=?,published_at=?,updated_at=?,version=version+1 "
+                    "WHERE id=?",
+                    (self.next_user_rev(), at, at, ann_id),
+                )
+            else:
+                # A saved annotation handed over with its review: it asks the
+                # agent again, whatever was said in its thread meanwhile.
+                self.conn.execute(
+                    "UPDATE annotations SET status='open',status_by='user',"
+                    "status_basis=NULL,user_rev=?,updated_at=?,version=version+1 "
+                    "WHERE id=?",
+                    (self.next_user_rev(), at, ann_id),
+                )
         self.conn.execute(
             "UPDATE review_batches SET status='published',published_at=?,"
             "version=version+1 WHERE batch_id=?",
@@ -2425,6 +2530,14 @@ class AnnotationStore:
     def status(self, ann_id, *, expected_version, status, status_by="user", basis=None):
         old = self.get("annotations", ann_id)
         self._check(old, expected_version)
+        if status_by == "agent" and review_pending(old):
+            raise ResearchError(
+                "REVIEW_NOT_COMPLETE",
+                f"{ann_id} is part of a review the user has not completed; an "
+                "agent does not move its status",
+                exit_code=5,
+                remediation="reply in its thread and wait for Review complete",
+            )
         new_rev = self.next_user_rev() if status_by == "user" else old["user_rev"]
         self.conn.execute(
             "UPDATE annotations SET "
@@ -2450,6 +2563,7 @@ class AnnotationStore:
         reader=None,
         round_no=None,
         basis=None,
+        author_product=None,
     ):
         """Append a reply; `status` also sets the annotation's status, by the
         reply's author. An agent settling needs `basis` (the user-origin
@@ -2480,9 +2594,12 @@ class AnnotationStore:
             author_type=author_type,
             author_id=author_id,
             author_model=author_model,
+            author_product=_acting_product(author_type, author_product),
             target_version_sha256=expected_version,
             created_at=now_iso(),
         )
+        if author_type == "agent" and review_pending(ann):
+            status, basis = None, None  # discussion, never delivery
         cursor = self.insert("annotation_replies", row)
         self.event("reply", cursor.lastrowid, "reply", None, row)
         if author_type == "user" and ann["status"] == "answered":
@@ -2552,10 +2669,11 @@ class AnnotationStore:
             ):
                 items.append(
                     {
-                        **ann,
+                        **agent_products.with_author(ann),
                         "awaiting": awaiting,
+                        "awaitingAgents": awaiting_agents(ann, replies),
                         "anchor": json.loads(ann["anchor_json"]),
-                        "replies": replies,
+                        "replies": [agent_products.with_author(r) for r in replies],
                     }
                 )
         return items
@@ -2659,6 +2777,109 @@ class AnnotationStore:
         new = self.get("annotations", ann_id)
         self.event("annotation", ann_id, "edit-draft", old, new)
         return new
+
+    def _own_unsent(self, ann_id, expected_version):
+        """The published annotation the user may still change, or a refusal."""
+        old = self.get("annotations", ann_id)
+        self._check(old, expected_version)
+        replies = self.conn.execute(
+            "SELECT 1 FROM annotation_replies WHERE annotation_id=?", (old["id"],)
+        ).fetchone()
+        if old["visibility"] != "published" or not user_editable(self, old, replies):
+            raise ResearchError(
+                "ANNOTATION_LOCKED",
+                f"{ann_id} can no longer be changed: it has replies, was handed "
+                "over, or is not your own",
+                exit_code=5,
+                remediation="add a reply in its thread instead",
+            )
+        return old
+
+    def edit_own(
+        self, ann_id, *, expected_version, body, category=None, intent=None
+    ):
+        """The user rewrites a saved annotation nobody has answered. Only the
+        final text is kept (the event row is the audit trail). `category` and
+        `intent` apply to methodology annotations only; an ask keeps both."""
+        old = self._own_unsent(ann_id, expected_version)
+        if not isinstance(body, str) or not body.strip():
+            raise ResearchError(
+                "USAGE_EMPTY_TEXT", "nonempty body required", exit_code=2
+            )
+        old_category = old.get("category") or "read"
+        new_category = check_annotation_category(category or old_category)
+        new_intent = (
+            check_annotation_intent(intent) if intent is not None else old.get("intent")
+        )
+        if new_category == "note":
+            new_intent = None
+        if (new_category, new_intent) != (old_category, old.get("intent")) and (
+            not old.get("topic_id") or old.get("ask")
+        ):
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "only the text of this annotation can be edited",
+                exit_code=2,
+            )
+        self.conn.execute(
+            "UPDATE annotations SET body=?,category=?,intent=?,user_rev=?,"
+            "updated_at=?,version=version+1 WHERE id=?",
+            (
+                body,
+                new_category,
+                new_intent,
+                self.next_user_rev(),
+                now_iso(),
+                old["id"],
+            ),
+        )
+        if (new_category == "note") != (old_category == "note"):
+            if new_category == "note":
+                status = "settled"
+            elif old["status"] == "settled" and old.get("status_by") == "user":
+                status = "open"
+            else:
+                status = old["status"]
+            if status != old["status"]:
+                current = self.get("annotations", old["id"])
+                self.status(
+                    old["id"],
+                    expected_version=current["version"],
+                    status=status,
+                    status_by="user",
+                )
+        new = self.get("annotations", old["id"])
+        self.event("annotation", old["id"], "edit", old, new)
+        return new
+
+    def delete_own(self, ann_id, *, expected_version):
+        """The user removes a saved annotation nobody has answered or linked."""
+        old = self._own_unsent(ann_id, expected_version)
+        ident = old["id"]
+        if self.conn.execute(
+            "SELECT 1 FROM annotation_outcomes WHERE annotation_id=? "
+            "UNION ALL SELECT 1 FROM links WHERE src=? OR dst=? "
+            "UNION ALL SELECT 1 FROM annotations WHERE id!=? AND "
+            "(status_basis=? OR corrects=?) "
+            "UNION ALL SELECT 1 FROM review_marks WHERE rec_id=? OR source=? "
+            "UNION ALL SELECT 1 FROM user_words WHERE archive_ref=?",
+            (ident,) * 9,
+        ).fetchone():
+            raise ResearchError(
+                "ANNOTATION_LOCKED",
+                f"{ann_id} is referenced by other records and cannot be deleted",
+                exit_code=5,
+                remediation="edit its text, or dismiss it",
+            )
+        for table in ("reader_cursors", "annotation_reads"):
+            self.conn.execute(f"DELETE FROM {table} WHERE annotation_id=?", (ident,))
+        self.conn.execute("DELETE FROM annotations WHERE id=?", (ident,))
+        if old.get("batch_id"):
+            self.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (old["batch_id"],),
+            )
+        self.event("annotation", ident, "delete", old, None)
 
     def delete_draft(self, ann_id, *, expected_version):
         old = self.get("annotations", ann_id)
@@ -4264,6 +4485,24 @@ def _regular_file_bytes(path):
 # for a later open.
 OPEN_LOCK_SECONDS = 0.25
 _LOCK_REFUSED = ("SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_READONLY")
+
+
+def _enable_wal(conn):
+    """`PRAGMA journal_mode=WAL`, retried while another connection switches the
+    same file at the same moment: SQLite then answers "database is locked" at
+    once, without waiting for the busy timeout."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            busy = str(getattr(error, "sqlite_errorname", "")).startswith(
+                "SQLITE_BUSY"
+            )
+            if not busy or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def _read_only(error):
@@ -6228,6 +6467,118 @@ def _backfill_scopes_at_open(store):
         _write_if_free(store.conn, lambda: backfill_annotation_scopes(store))
 
 
+# The user's own unanswered, not-handed-over annotation (schema v26): the one
+# other hole in the published-annotation triggers. Its text, category and
+# intent may change, and it may be deleted, while the user wrote it on the
+# page, its thread is a single message and it has not been handed over (no
+# batch, or a draft one). Identity, anchor, author and `ask` never change.
+_OWN_UNSENT_SQL = """OLD.author_type = 'user' AND OLD.origin = 'ui'
+    AND OLD.kind = 'comment' AND OLD.target = 'doc'
+    AND OLD.confirmation != 'corrected' AND OLD.decision_number IS NULL
+    AND (OLD.batch_id IS NULL OR EXISTS (SELECT 1 FROM review_batches b
+        WHERE b.batch_id = OLD.batch_id AND b.status = 'draft'))
+    AND NOT EXISTS (SELECT 1 FROM annotation_replies r
+        WHERE r.annotation_id = OLD.id)"""
+
+_OWN_EDIT_SQL = f"""COALESCE(({_OWN_UNSENT_SQL}
+    AND NEW.id IS OLD.id AND NEW.doc_id IS OLD.doc_id
+    AND NEW.version_seq IS OLD.version_seq
+    AND NEW.version_sha256 IS OLD.version_sha256
+    AND NEW.scope_kind IS OLD.scope_kind AND NEW.scope_id IS OLD.scope_id
+    AND NEW.local_no IS OLD.local_no AND NEW.kind IS OLD.kind
+    AND NEW.anchor_json IS OLD.anchor_json
+    AND NEW.author_type IS OLD.author_type AND NEW.author_id IS OLD.author_id
+    AND NEW.author_model IS OLD.author_model AND NEW.ask IS OLD.ask
+    AND NEW.created_at IS OLD.created_at), 0)"""
+
+_OWN_DELETE_SQL = f"""COALESCE(({_OWN_UNSENT_SQL}
+    AND NOT EXISTS (SELECT 1 FROM annotation_outcomes o
+        WHERE o.annotation_id = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM links l
+        WHERE l.src = OLD.id OR l.dst = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.id != OLD.id
+        AND (a.status_basis = OLD.id OR a.corrects = OLD.id))
+    AND NOT EXISTS (SELECT 1 FROM review_marks rm
+        WHERE rm.rec_id = OLD.id OR rm.source = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM user_words w WHERE w.archive_ref = OLD.id)), 0)"""
+
+V26_PUBLISHED_IMMUTABLE_SQL = V20_PUBLISHED_IMMUTABLE_SQL.replace(
+    f"AND NOT {_RECALL_OK_SQL}\n",
+    f"AND NOT {_RECALL_OK_SQL}\n    AND NOT {_OWN_EDIT_SQL}\n",
+)
+
+V26_NO_DELETE_SQL = f"""CREATE TRIGGER annotations_no_delete_published
+BEFORE DELETE ON annotations
+WHEN OLD.visibility = 'published' AND NOT {_OWN_DELETE_SQL}
+BEGIN
+    SELECT RAISE(ABORT, 'published annotation cannot be deleted');
+END"""
+
+
+def _migrate_v25_to_v26(store, *, record_event=True):
+    """The user's edit/delete of an unanswered, not-handed-over annotation:
+    only the bodies of `annotations_published_immutable` and
+    `annotations_no_delete_published` change; no table, column or row does."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 26:
+            return False
+        for statement in (V26_PUBLISHED_IMMUTABLE_SQL, V26_NO_DELETE_SQL):
+            name = statement.split()[2]
+            conn.execute(f"DROP TRIGGER IF EXISTS {_quote_ident(name)}")
+            conn.execute(statement)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "26")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 25},
+                {"schema_version": 26},
+            )
+    return True
+
+
+# A published annotation's product is as fixed as its model (schema v27).
+V27_PUBLISHED_IMMUTABLE_SQL = V26_PUBLISHED_IMMUTABLE_SQL.replace(
+    "    author_model,\n    category,",
+    "    author_model,\n    author_product,\n    category,",
+).replace(
+    "NEW.author_model IS OLD.author_model AND NEW.ask IS OLD.ask",
+    "NEW.author_model IS OLD.author_model AND NEW.ask IS OLD.ask\n"
+    "    AND NEW.author_product IS OLD.author_product",
+)
+
+
+def _migrate_v26_to_v27(store, *, record_event=True):
+    """The agent product of an annotation and of a reply: a nullable
+    `author_product` column on both (no backfill; the product of an older row is
+    inferred when shown), fixed once published like `author_model`."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 27:
+            return False
+        for table in ("annotations", "annotation_replies"):
+            if "author_product" not in _columns(conn, table):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN author_product TEXT")
+        conn.execute("DROP TRIGGER IF EXISTS annotations_published_immutable")
+        conn.execute(V27_PUBLISHED_IMMUTABLE_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "27")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 26},
+                {"schema_version": 27},
+            )
+    return True
+
+
 MIGRATIONS = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
@@ -6253,4 +6604,6 @@ MIGRATIONS = {
     22: _migrate_v22_to_v23,
     23: _migrate_v23_to_v24,
     24: _migrate_v24_to_v25,
+    25: _migrate_v25_to_v26,
+    26: _migrate_v26_to_v27,
 }

@@ -64,11 +64,11 @@ methodology 的 Decision 在 methodology 页或它的记录页回答，绝不在
 进入。自上而下：
 
 ```{figure} /_static/img/ui-methodology.svg
-:alt: methodology 页的示意：三项待处理队列、RUL-0001 与 RUL-0002 已生效而 RUL-0003 等待批准或驳回的 Ruling、DSN-0002 待回答与 DSN-0001 待重看的 Decision、生成的 mind map，以及批注发布对话框。
+:alt: methodology 页的示意：三项待处理队列、RUL-0001 与 RUL-0002 已生效而 RUL-0003 等待批准或驳回的 Ruling、DSN-0002 待回答与 DSN-0001 待重看的 Decision、生成的 mind map，以及审阅完成对话框。
 :width: 100%
 
 示例项目 `ppo` 的 methodology 页：队列、有一条提案在等你的 Ruling、Decision 分组、
-现算生成的 mind map，以及发布对话框。
+现算生成的 mind map，以及审阅完成对话框。
 ```
 
 1. **Your queue（待你处理）** —— 计数加一行一条，每行链到那条记录：等待批准的
@@ -198,22 +198,29 @@ Carried-Forward feedback、*标为已处理*、轮次批准和 topic 评论表�
 版本选择器列出每个已存版本，diff 视图比较其中两个。批注留在它们被写下的那个版本上
 —— 那是历史，不会往前带。
 
-**发布批注会打开一个对话框。** 字段与交付规则见
-{doc}`../concepts/annotations`。页面收集你的草稿；“publish N annotations” 随后给出
-两个勾选框 —— **rewrite**（agent 给这篇文档一个新版本）和 **research**（agent 在
-这个 topic 里写一份新文档）—— 以及给 agent 的**备注（note）**，并发送
-`{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`：
+**保存批注即对 agent 可见；审阅完成才交给它处理。** 字段与交付规则见
+{doc}`../concepts/annotations`。**保存**（`POST …/docs/{id}/annotations`）发布一条
+不属于任何批次的批注：agent 可以读和回复，但不会为它修改文档，文档的新版本也会被
+拒绝（`DRAFTS_PENDING`）。在有回复或发送之前，可以编辑或删除它（`PATCH` /
+`DELETE …/annotations/{id}`）。**审阅完成（发送 N 条批注）**随后列出尚未发送的
+批注、两个勾选框 —— **rewrite**（agent 给这篇文档一个新版本）和 **research**
+（agent 在这个 topic 里写一份新文档）—— 以及给 agent 的**备注（note）**，并向
+`POST …/docs/{id}/review` 发送
+`{versionSeq, request: {rewrite, research, note}, counts: {send: 3, notes: 0},
+selection: [{id, expectedVersion, body?, intent?, category?}]}`。旧版本 expnote
+遗留的草稿以同样方式列出和发送：
 
-- 类别不是 `note` 的草稿（**send** 草稿）合成**一批**已发布的批次，用这个 request
+- 勾选且类别不是 `note` 的批注合成**一批**已发布的批次，用这个 request
   作指示。这一批接受任何交付方式，所以 agent 可以用 `doc publish --for-batch`
   （rewrite）、`doc new --for-batch`（research）、`batch deliver --records` 或
   `batch deliver --ack` 结掉它 —— 两个框都不勾就是“只读一下”；
-- `note` 草稿另成一批，作为**你的笔记**保存，发布时即关闭；
+- 勾选的旧 `note` 草稿另成一批，作为**你的笔记**保存并即时关闭（现在保存的
+  笔记保存时即落定，不再列出）；
 - 只有笔记时，只创建笔记那一批，对话框的 request 控件也会隐藏：没有东西可发给
   agent 时，勾 rewrite 或 research、或留下 note 都会被拒绝（`USAGE_BAD_OPTION`，
   `422`）。
 
-每条批注的**类别**表示这一条要求 agent 做什么（写在草稿上，发布之后不再变）：
+每条批注的**类别**表示这一条要求 agent 做什么（在有回复或发送之前可以修改）：
 
 | 类别 | 要求 | 归入 |
 | --- | --- | --- |
@@ -260,6 +267,8 @@ dismissed）时该批关闭。在 workflow-v2 批注上，满足要求的回复�
 set`，按用户的话），服务于旧的发布路径：选项可以改名、禁用，或设成必须填写文字。
 按类别功能出现之前发布的批次 `category` 为 `null`，页面因此显示那个选项当时保存的
 标签。
+
+每条批注是一段带头像的对话；在这一页还可以对已有批注的文字直接回复、在一处高亮的多条批注之间选择、编辑或删除自己尚无回复的批注。Overview 和 Runs 页面相同，只是没有批次。头像在**设置 → 头像**里设置。见 {doc}`../concepts/annotations`。
 
 ### 文档里的图表
 

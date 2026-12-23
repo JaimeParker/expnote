@@ -125,8 +125,9 @@ def test_draft_edit_delete_and_conflicts():
 
 def test_user_revision_and_agent_settle_basis():
     with seeded() as store:
+        # An ask owes the agent at once (a saved comment waits for Review complete).
         ann = store.add_annotation(
-            "DOC-0001", expected_version="abc", body="Question", anchor={}
+            "DOC-0001", expected_version="abc", body="Question", anchor={}, ask=True
         )
         store.ack("main", [ann["id"]])
         store.reply(

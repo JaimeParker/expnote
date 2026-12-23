@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import sqlite3
 
-from expnote.research import discussions, runs_docs
+from expnote.research import agent_products, discussions, runs_docs
+from expnote.research.annotation_outcomes import intent_of
 from expnote.research.annotation_store import (
     RUNS_DOC_KIND,
     annotation_awaiting,
+    awaiting_agents,
 )
 from expnote.research.doc_kinds import OVERVIEW_DOC_KINDS
 from expnote.research.errors import ResearchError
@@ -47,9 +49,10 @@ def _replies(store, ids):
     return grouped
 
 
-def awaiting_agent(store, kinds):
-    """`(annotation row, doc row)` pairs awaiting the agent on documents of
-    `kinds` that belong to no topic, oldest first."""
+def awaiting_agent(store, kinds, product=None):
+    """`(annotation row, doc row, awaiting agents)` awaiting the agent on
+    documents of `kinds` that belong to no topic, oldest first. With `product`,
+    the threads awaiting that product (or any agent) instead."""
     marks = ",".join("?" for _ in kinds)
     rows = [
         dict(r)
@@ -65,14 +68,20 @@ def awaiting_agent(store, kinds):
     ]
     replies = _replies(store, [r["id"] for r in rows])
     docs = {d["doc_id"]: d for d in store.rows("discussion_docs")}
-    return [
-        (row, docs[row["doc_id"]])
-        for row in rows
-        if annotation_awaiting(row, replies.get(row["id"], [])) == "agent"
-    ]
+    out = []
+    for row in rows:
+        thread = replies.get(row["id"], [])
+        agents = awaiting_agents(row, thread)
+        if (
+            agent_products.awaits(product, agents)
+            if product
+            else annotation_awaiting(row, thread) == "agent"
+        ):
+            out.append((row, docs[row["doc_id"]], agents))
+    return out
 
 
-def _item(row, doc, *, source, workspace=None, project=None):
+def _item(row, doc, agents, *, source, workspace=None, project=None):
     fields = discussions.annotation_address_fields(row)
     item = {
         "id": row["id"],
@@ -85,7 +94,11 @@ def _item(row, doc, *, source, workspace=None, project=None):
         "docRef": doc.get("note_uid") or doc["slug"],
         "versionSeq": row["version_seq"],
         "status": row["status"],
+        "intent": intent_of(row),
+        "ask": bool(row.get("ask")),
         "awaiting": "agent",
+        "awaitingAgents": agents,
+        "author": agent_products.author_object(row),
         "createdAt": row["created_at"],
         "preview": _one_line(row["body"]),
         "body": row["body"],
@@ -99,11 +112,11 @@ def _item(row, doc, *, source, workspace=None, project=None):
     return item
 
 
-def project_items(store, project=None):
+def project_items(store, project=None, product=None):
     """The project's Overview annotations awaiting the agent."""
     return [
-        _item(row, doc, source="project", project=project)
-        for row, doc in awaiting_agent(store, OVERVIEW_DOC_KINDS)
+        _item(row, doc, agents, source="project", project=project)
+        for row, doc, agents in awaiting_agent(store, OVERVIEW_DOC_KINDS, product)
     ]
 
 
@@ -125,7 +138,7 @@ def _live_doc_ids(root, state_dir):
         conn.close()
 
 
-def workspace_items(root, state_dir, name=None, *, warnings=None):
+def workspace_items(root, state_dir, name=None, *, warnings=None, product=None):
     """A workspace sidecar's Runs-document annotations awaiting the agent.
 
     Only annotations of a document that is still live in the workspace's
@@ -136,7 +149,7 @@ def workspace_items(root, state_dir, name=None, *, warnings=None):
     with runs_docs.open_readonly(state_dir) as store:
         if store is None:
             return []
-        found = awaiting_agent(store, (RUNS_DOC_KIND,))
+        found = awaiting_agent(store, (RUNS_DOC_KIND,), product)
     if not found:
         return []
     live = _live_doc_ids(root, state_dir)
@@ -152,13 +165,13 @@ def workspace_items(root, state_dir, name=None, *, warnings=None):
             )
         return []
     return [
-        _item(row, doc, source="workspace", workspace=name)
-        for row, doc in found
+        _item(row, doc, agents, source="workspace", workspace=name)
+        for row, doc, agents in found
         if str(doc.get("file_key", "")).removeprefix(runs_docs.file_key("")) in live
     ]
 
 
-def linked_workspace_items(project_id, *, warnings=None):
+def linked_workspace_items(project_id, *, warnings=None, product=None):
     """Items of every registered workspace the project links to (an unreachable
     or unregistered workspace is skipped, not an error: this is a read for the
     agent's turn)."""
@@ -180,15 +193,21 @@ def linked_workspace_items(project_id, *, warnings=None):
             continue
         items.extend(
             workspace_items(
-                context.root, context.workspace_dir, name, warnings=warnings
+                context.root,
+                context.workspace_dir,
+                name,
+                warnings=warnings,
+                product=product,
             )
         )
     return items
 
 
-def collect(store, project_id=None, *, warnings=None):
+def collect(store, project_id=None, *, warnings=None, product=None):
     """Project items first, then each linked workspace's."""
-    items = project_items(store, project_id)
+    items = project_items(store, project_id, product)
     if project_id:
-        items += linked_workspace_items(project_id, warnings=warnings)
+        items += linked_workspace_items(
+            project_id, warnings=warnings, product=product
+        )
     return items

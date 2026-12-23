@@ -42,6 +42,8 @@ Codes with their own status, regardless of exit code:
 | `USER_ONLY` | `403` |
 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | `403` |
 | `IMAGE_TOO_LARGE` | `413` |
+| `AVATAR_TOO_LARGE` | `413` |
+| `AVATAR_BAD_TYPE` | `415` |
 | `IMAGE_UNSUPPORTED_TYPE` | `415` |
 | `ADDRESS_NOT_FOUND`, `GATE_FAILED` | `422` |
 | `PAGE_STALE`, `BATCH_ACTIONS_CHANGED`, `MERGE_PENDING` | `409` |
@@ -113,6 +115,7 @@ Exit `5` unless noted.
 | `USAGE_BAD_OPTION` | exit `2` / `422`: the request names a key beyond `rewrite`, `research` and `note`, gives a flag that is not a boolean, or asks (`rewrite`, `research` or a note) with no `send` annotation to act on |
 | `ANNOTATION_CATEGORY_UNKNOWN` | exit `2`: a category that is not `read`, `dispatch`, `revise` or `note` |
 | `SETTLE_NEEDS_USER_BASIS` | exit `2`: a reply settles an annotation an agent wrote (an agent settles on the user's own annotation) |
+| `AGENT_THREAD_NO_OUTCOME` | exit `5`: a reply in a thread an agent opened names a delivery outcome (it is discussion) |
 
 ## Page acts
 
@@ -125,6 +128,7 @@ Exit `5` unless noted.
 | `USAGE_BAD_VALUE` | `aliasesText` is inconsistent with `aliases` | `2` / `422` |
 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | the request comes from another origin, or without the page token | `7` / `403` |
 | `IMAGE_TOO_LARGE`, `IMAGE_UNSUPPORTED_TYPE`, `IMAGE_NOT_FOUND` | image upload limits | `2` / `413`, `415`, `404` |
+| `AVATAR_TOO_LARGE`, `AVATAR_BAD_TYPE` | an uploaded avatar over 512 KB, or not PNG/JPEG/WebP | `2` / `413`, `415` |
 | `TIMEOUT` | the page's request helper gave up after 30 s | — |
 
 ## Adoption, loading and documents

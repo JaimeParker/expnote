@@ -60,5 +60,8 @@ def _isolated_expnote_home(tmp_path, monkeypatch):
     # homes come back when the test ends.
     monkeypatch.delenv("EXPNOTE_CONFIG_HOME", raising=False)
     monkeypatch.delenv("EXPNOTE_DATA_HOME", raising=False)
+    # The agent that runs the suite must not stamp its product on test rows.
+    for name in ("EXPNOTE_AGENT_PRODUCT", "CLAUDECODE", "GEMINI_CLI"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".xdg-config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / ".xdg-data"))

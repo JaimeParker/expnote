@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from legacy_drafts import legacy_draft
 from writekit import audit_records, invoke, registered_vault
 
 from expnote.research.annotation_store import (
@@ -86,19 +87,11 @@ class World:
         return response.json()["data"]
 
     def draft(self, body, doc=None, category=None, anchor=None):
+        """A legacy draft in the version's draft batch (see legacy_drafts)."""
         doc = doc or self.page()
-        response = self.client.post(
-            P + "/docs/" + doc["doc_id"] + "/drafts",
-            headers=self.headers,
-            json={
-                "expectedSha256": doc["sha256"],
-                "body": body,
-                "anchor": anchor or {"exact": "placeholder"},
-                **({} if category is None else {"category": category}),
-            },
+        return legacy_draft(
+            doc["doc_id"], doc["sha256"], body, anchor, category=category
         )
-        assert response.status_code == 200, response.text
-        return response.json()["data"]
 
     def shown(self):
         """The options the dialog shows now, as the page script sends them."""
@@ -971,12 +964,12 @@ def post_by_category(world, batch, counts):
     )
 
 
-def test_a_draft_takes_a_category_and_refuses_an_unknown_one(world):
+def test_an_annotation_takes_a_category_and_refuses_an_unknown_one(world):
     page = world.page()
     for category in (None, "read", "dispatch", "revise", "note"):
         choice = {} if category is None else {"category": category}
         response = world.client.post(
-            P + "/docs/" + page["doc_id"] + "/drafts",
+            P + "/docs/" + page["doc_id"] + "/annotations",
             headers=world.headers,
             json={
                 "expectedSha256": page["sha256"],
@@ -2054,17 +2047,9 @@ def second_batch(world):
     )  # fmt: skip
     assert made["data"]["document"]["doc_id"] == "DOC-0001"
     page = world.client.get(P2 + "/docs/DOC-0001").json()["data"]
-    draft = world.client.post(
-        P2 + "/docs/DOC-0001/drafts",
-        headers=world.headers,
-        json={
-            "expectedSha256": page["sha256"],
-            "body": "A placeholder comment.",
-            "anchor": {"exact": "placeholder"},
-        },
-    )
-    assert draft.status_code == 200, draft.text
-    batch = draft.json()["data"]["batch"]
+    batch = legacy_draft(
+        "DOC-0001", page["sha256"], "A placeholder comment.", project=SECOND
+    )["batch"]
     posted = world.client.post(
         P2 + "/batches/" + batch["batch_id"] + "/publish",
         headers=world.headers,

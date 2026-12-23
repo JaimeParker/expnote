@@ -111,6 +111,7 @@ function planEnv(over = {}) {
   // Overview annotations are published at once: no "Ask now" route here.
   assert.equal(page.askPath(), null, 'no Ask now on an Overview document');
   assert.equal(page.annotatorAdapter({}).askPath, null, 'adapter hides Ask now');
+  assert.equal(page.annotatorAdapter({}).sendsIntent, true, 'the composer sends the intent with the annotation');
   console.log('plan leaf: annotations fetch, bundle, unrecorded current, create + record-version passed');
 }
 // Historical version: ?v=1 fetch param, no record button, not readonly-selected current.

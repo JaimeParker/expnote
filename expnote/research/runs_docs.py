@@ -33,6 +33,7 @@ from expnote.db import (
     paths_for,
 )
 from expnote.research import (
+    agent_products,
     annotation_activity,
     annotation_address,
     discussions,
@@ -46,10 +47,12 @@ from expnote.research.annotation_store import (
     dump,
 )
 from expnote.research.document_model import (
+    OVERVIEW_INTENTS,
     _core_payload,
     _diff_texts,
     check_anchor,
     current_version_seq,
+    earlier_open_annotations,
     serialize_annotation,
     serialize_annotations,
 )
@@ -301,6 +304,11 @@ def annotation_payload(store, row, *, readonly=False, project_layer=None, versio
     )
     payload["anchorLayout"] = 2
     payload["runsDocId"] = row["id"]
+    payload["earlierOpen"] = (
+        []
+        if historical
+        else earlier_open_annotations(store, doc_id, matched, context_scope=scope)
+    )
     if annotations:
         annotation_activity.enrich_rows(store, payload["annotations"])
     payload["annotationActivity"] = (
@@ -365,11 +373,19 @@ def create_annotation(
     anchor,
     expected_sha256,
     kind="comment",
+    intent=None,
     caps,
+    author_type="user",
+    author_id="gui",
+    author_model=None,
 ):
+    """Publish one annotation on the live body: the user's from the page, or an
+    agent's thread (`author_type="agent"`), which waits for the user."""
     if not isinstance(body, str) or not body.strip():
         raise _bad("nonempty body required")
     anchor = check_anchor(anchor)
+    if intent is not None and intent not in OVERVIEW_INTENTS:
+        raise _bad(f"intent must be one of {OVERVIEW_INTENTS}")
     if kind not in ANNOTATION_KINDS:
         raise _bad(f"kind must be one of {ANNOTATION_KINDS}")
     if not caps["annotate"]:
@@ -399,15 +415,18 @@ def create_annotation(
         batch_id=None,
         round_no=None,
         kind=kind,
-        origin="ui",
+        origin="ui" if author_type == "user" else "agent",
         visibility="published",
         status="open",
         user_rev=store.next_user_rev(),
         anchor_json=dump(anchor_full),
         body=body,
-        author_type="user",
-        author_id="gui",
-        author_model=None,
+        author_type=author_type,
+        author_id=author_id,
+        author_model=author_model,
+        author_product=(
+            agent_products.current() if author_type == "agent" else None
+        ),
         decision_scope=None,
         decision_number=None,
         created_at=at,
@@ -415,6 +434,10 @@ def create_annotation(
         published_at=at,
         version=1,
     )
+    if intent is not None:
+        values["intent"] = intent
+        # An ask is the user's question; an agent's own note never is one.
+        values["ask"] = int(intent == "question" and author_type == "user")
     store.insert("annotations", values)
     store.event("annotation", values["id"], "create", None, values)
     created = store.get("annotations", values["id"])
@@ -435,6 +458,11 @@ def _owned(store, row, ident):
     if reg is None or ann.get("doc_id") != reg["doc_id"]:
         raise _not_found(f"no annotation {ident} on {row['id']}")
     return store.get("annotations", ann["id"])
+
+
+def _shown(store, ident):
+    row = store.get("annotations", ident)
+    return {"annotation": agent_products.with_author(row)}
 
 
 def _expected_version(body):
@@ -463,7 +491,23 @@ def reply(store, row, ident, body):
         author_id="user",
         status=body.get("status"),
     )
-    return {"annotation": store.get("annotations", ann["id"])}
+    return _shown(store, ann["id"])
+
+
+def edit_annotation(store, row, ident, body):
+    """The user rewrites their own unanswered annotation (text only)."""
+    ann = _owned(store, row, ident)
+    text = body.get("body")
+    if not isinstance(text, str) or not text.strip():
+        raise _bad("nonempty body required")
+    store.edit_own(ann["id"], expected_version=_expected_version(body), body=text)
+    return _shown(store, ann["id"])
+
+
+def delete_annotation(store, row, ident, body):
+    ann = _owned(store, row, ident)
+    store.delete_own(ann["id"], expected_version=_expected_version(body))
+    return {"deleted": ann["id"]}
 
 
 def set_status(store, row, ident, body):
@@ -477,7 +521,7 @@ def set_status(store, row, ident, body):
         )
     except sqlite3.IntegrityError as error:
         raise _bad(f"illegal annotation status: {body.get('status')!r}") from error
-    return {"annotation": store.get("annotations", ann["id"])}
+    return _shown(store, ann["id"])
 
 
 def mark_read(store, row, ident, body):
@@ -777,7 +821,7 @@ def agent_reply(store, ident, *, body, by, status=None):
         basis=ann["id"] if status == "dismissed" else None,
     )
     return {
-        "annotation": store.get("annotations", ann["id"]),
+        **_shown(store, ann["id"]),
         "author_type": "agent",
         "status": status,
     }
@@ -941,6 +985,7 @@ def register_routes(
                 anchor=body.get("anchor"),
                 expected_sha256=body.get("expectedSha256"),
                 kind=body.get("kind") or "comment",
+                intent=body.get("intent"),
                 caps=caps,
             )
 
@@ -968,6 +1013,22 @@ def register_routes(
             )
 
         return endpoint
+
+    def own_route(method, command, handler):
+        async def endpoint(ws: str, doc_id: str, ident: str, request: Request):
+            return await write(
+                request,
+                ws,
+                doc_id,
+                command,
+                lambda store, row, body, caps: handler(store, row, ident, body),
+                annotate=True,
+            )
+
+        router.add_api_route("/annotations/{ident}", endpoint, methods=[method])
+
+    own_route("PATCH", "document annotation edit", edit_annotation)
+    own_route("DELETE", "document annotation delete", delete_annotation)
 
     thread_route("reply", reply)
     thread_route("status", set_status)

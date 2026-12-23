@@ -36,7 +36,7 @@ The second topic's document has no published batch in a fresh demo. This is
 the one step that does not have a discussion-document CLI path: the CLI has no
 `doc annotate` command for a stored discussion document. The available
 `methodology doc annotate` command publishes an annotation on an Overview
-document's current body (publish-on-save, no draft, no batch), not on
+document's current body (no batch), not on
 `DOC-0003`.
 
 **You act in the Web UI:**
@@ -46,15 +46,16 @@ document's current body (publish-on-save, no draft, no batch), not on
 3. Add an annotation that asks to compare eps3 and klpen on mean return and
    mean KL. Keep the category **Read** and set the annotation intent to
    **Research**.
-4. Open the publish dialog and choose the **research** instruction.
+4. Click **Save**, then **Review complete**, tick **Do follow-up research** and
+   send.
 
-Publishing the batch creates the next batch ID. Because `BAT-0001` already
+Sending the review creates the next batch ID. Because `BAT-0001` already
 exists in the first topic, a fresh demo's next batch is `BAT-0002`, and the
 first annotation's address is `DOC-0003/ANN-1` (document-scoped; it can differ
-if you add more than one item). The publish also records a user word, so the
+if you add more than one item). Sending also records a user word, so the
 inbox cursor moves from `6` to `7`.
 
-The publish action is a user action. Do not create or infer the batch from a
+Sending the review is the user's action. Do not create or infer the batch from a
 terminal command.
 
 ## 2. The agent reads the inbox

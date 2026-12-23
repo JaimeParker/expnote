@@ -52,13 +52,23 @@
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | 分析文档；正文可用 `{{ chart:<id> }}` 引用 `doc-assets/<doc_id>/charts.*` 下的 Web 专用图表；`update --title` 会同时改写其他文档里的 `[[旧标题]]` 链接（结果里的 `link_updates`；`--no-update-links` 只统计不改写；见 {doc}`../guides/doc-links`） |
 | `expnote doc links DOC_ID [--workspace WS] [--json]` | 只读：一篇文档里写的 `[[...]]` 链接（带行号、目标和 `ok`、`title`、`ambiguous`、`missing` 四种解析结果；有歧义的列出候选；plan、decision 等研究记录在唯一链接的研究项目认识它时为 `ok`，与页面一致）以及链接到它的在用文档，取自 `expnote.sqlite`（schema 8 的 `doc_links`，见 {doc}`../guides/doc-links`） |
 | `expnote doc inbox [--workspace WS] [--project P] [--json]` | 只读：用户在本工作区 Runs 文档上尚未处理的批注（加 `--project` 时还包括该项目计划、证据、结果和分析文档上的批注），每条带地址、文档、版本、是否在等待 agent 以及正文；方法论轮次不在这里列出 |
-| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | 以 agent 身份回复本工作区 Runs 文档上的用户批注（`author_type` 为 agent）；默认只预览（退出码 4，不写入）；`--apply` 把回复写入该工作区的 `annotations.sqlite` 并记录到 `events.jsonl`；链接的工作区、已删除文档的批注、或已关闭 Runs 文档批注开关时会被拒绝 |
+| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--product SLUG] [--apply] [--json]` | 以 agent 身份回复本工作区 Runs 文档上的用户批注（`author_type` 为 agent）；默认只预览（退出码 4，不写入）；`--apply` 把回复写入该工作区的 `annotations.sqlite` 并记录到 `events.jsonl`；链接的工作区、已删除文档的批注、或已关闭 Runs 文档批注开关时会被拒绝 |
+| `expnote doc annotate DOC_ID --body TEXT --anchor-json J [--expected-sha S] [--kind comment\|agent_question] [--workspace WS] [--agent NAME] [--product SLUG] [--apply] [--json]` | 以 agent 身份在本工作区的 Runs 文档上开一条讨论串，它等待用户回应；默认只预览（退出码 4，打印 `sha256`）；`--apply` 写入该工作区的 `annotations.sqlite` 并记录审计 |
 | `expnote collection add` / `list` / `show` / `update` / `delete`，`collection topic add` / `list` | 合集记录及其主题 |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark 矩阵 |
 | `expnote benchmark task add` / `list` / `delete`，`benchmark algo add` / `list` / `delete` | benchmark 的两条轴 |
 | `expnote markdown sync`，`markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | 已有的 Markdown 投影；受管单元格只在 `##` 标题下 `expnote:collection-table` 标记内 |
 | `expnote sync markdown` / `all` / `wandb-status` | 旧投影刷新与 W&B 状态刷新 |
 | `expnote import rlgarden` | 通过 adapter 导入外部元数据 |
+
+## agent 程序与讨论串
+
+`--product <slug>`（默认 `$EXPNOTE_AGENT_PRODUCT`，否则自动识别：`CLAUDECODE=1` 为
+`claude-code`，`GEMINI_CLI=1` 为 `gemini-cli`）在 `methodology reply`、`respond`、
+`methodology doc annotate`、`doc annotate` 和 `doc reply` 上记录 agent 程序。在
+`methodology inbox` 和 `doc inbox` 上，它只列出等待该程序或任意 agent 的讨论串
+（`awaitingAgents`；消息里的 `@slug` 即点名）。`methodology doc annotate --as agent`
+也可用于方法论文档。`doc inbox` 与收件箱条目带 `awaitingAgents` 和 `author`。
 
 (zh-cli-layer-2)=
 
@@ -255,7 +265,8 @@ expnote methodology publish <tracked path> --from draft.md --apply --agent <mode
 保存：没有草稿，也没有批注批）；必须给出 `--body-file`，`--anchor-json` 是 JSON 对象
 （`exact`、`sectionPath`；帮助里也列出 `targetKind`），`--expected-sha` 是
 `doc show --annotations --json` 中的 `sha256`（过期值为 `CONFLICT`，退出码 `5`），
-`--kind` 为 `comment` 或 `agent_question`，`--as` 为 `user` 或 `agent`。两者都与方法论
+`--kind` 为 `comment` 或 `agent_question`，`--intent`（可省略）为 `question`（请回答）
+或 `revision`（请修改文档后回复），`--as` 为 `user` 或 `agent`。两者都与方法论
 条目分开，并且在已采用新模式的项目上仍可使用。`doc edit` 替换保存在 SQLite 中的
 Overview 文档（PLAN、exec-plan、result 或 Analysis）的正文，逐字节保留其前置信息，并把
 下一个版本记为 `source: edit`；`REF` 可为 `DOC-` 编号、`note_uid`、stem 或路径，解析

@@ -124,7 +124,7 @@ def test_respond_accepts_addresses_in_replies_basis_settle_and_ack(tmp_path):
         )
         target = store.add_annotation(
             doc["doc_id"], expected_version=doc["current_sha256"],
-            body="please answer", anchor={},
+            body="please answer", anchor={}, ask=True,
         )
     doc_address = f"{doc['doc_id']}/ANN-{target['local_no']}"
     out = respond_fixture(

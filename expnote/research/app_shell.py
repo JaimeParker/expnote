@@ -19,7 +19,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from expnote import user_store
 from expnote.research import themes
+from expnote.research.agent_products import PRODUCTS
 from expnote.research.errors import ResearchError
 from expnote.research.registry import load_registry
 
@@ -28,6 +30,16 @@ TOKEN_PLACEHOLDER = '<meta name="expnote-token" content="">'
 BOOTSTRAP_PLACEHOLDER = "<!--expnote-bootstrap-->"
 ENTRY_ROOT = "root"
 ENTRY_RESEARCH = "research"
+LOGO_DIR = Path(__file__).resolve().parent / "static" / "avatars"
+
+
+def bundled_logos() -> dict[str, str]:
+    """`{product: file name}` of the logos shipped under `static/avatars/`."""
+    return {
+        p.stem: p.name
+        for p in sorted(LOGO_DIR.glob("*"))
+        if p.suffix in (".svg", ".png") and p.stem in PRODUCTS
+    }
 
 
 def workspace_key(name: str) -> str:
@@ -100,6 +112,10 @@ def bootstrap_payload(
         "entryContext": entry,
         "defaultWorkspace": CURRENT if has_workspace else None,
         "linkedWorkspaces": workspaces,
+        # What the avatars need up front: names, shipped logos, user overrides.
+        "agentProducts": PRODUCTS,
+        "agentLogos": bundled_logos(),
+        "avatars": user_store.list_avatars(),
     }
 
 

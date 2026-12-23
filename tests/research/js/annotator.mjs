@@ -367,7 +367,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const stock = seed.map(r => ({key:r.action_key, label:r.label, delivers:r.delivers, needsText:Boolean(r.needs_text)}));
   const {publishDialog: pub2, batchActionLabel} = await import('/research/annotator.js');
   const rowsOf = d => d.byClass('batch-publish-summary-row');
-  const submitBtn = d => d.byTag('button').find(b => /Publish|发布/.test(b.textContent));
+  const submitBtn = d => d.byTag('button').find(b => /^(Send|发送)/.test(b.textContent));
   const settle2 = () => new Promise(r => setTimeout(r, 0));
 
   // The request dialog splits send/notes and offers rewrite/research/note;
@@ -422,16 +422,16 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   liveNote.dispatch('input');
   setLang('en');
   assert.equal(live.parent, document.body, 'dialog not closed by language switch');
-  assert.match(live.textContent, /Publish these annotations/);
+  assert.match(live.textContent, /Send these annotations to the agent/);
   assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);
-  assert.match(submitBtn(live).textContent, /Publish 3 annotations/);
+  assert.match(submitBtn(live).textContent, /Send 3 annotations/);
   assert.equal(checksOf(live)[0].checked, true, 'rewrite checked survives switch to en');
   assert.ok(!checksOf(live)[1].checked, 'research unchecked survives switch to en');
   assert.equal(liveNote.value, 'keep this note', 'note text survives switch to en');
   assert.equal(live.byClass('batch-publish-ack-hint')[0].hidden, true, 'hint stays hidden once a box is checked');
   setLang('zh');
-  assert.match(live.textContent, /发布这些批注/);
+  assert.match(live.textContent, /将这些批注发送给 agent/);
   assert.match(live.textContent, /改写当前文档/);
   assert.equal(checksOf(live)[0].checked, true, 'rewrite checked survives switch to zh');
   assert.equal(liveNote.value, 'keep this note', 'note text survives switch to zh');
@@ -469,12 +469,12 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(cInput.value, 'keep this draft text');
   assert.equal(cCategory.value, 'note', 'category survives language switch');
   assert.deepEqual(cCategory.byTag('option').map(o => o.textContent), ['Annotation', 'Note (record only)']);
-  assert.match(composer.textContent, /Add an annotation draft/);
+  assert.match(composer.textContent, /Add an annotation/);
   assert.equal(cInput.getAttribute('placeholder'), 'Enter the annotation…');
   setLang('mixed');
   assert.equal(cInput.value, 'keep this draft text');
   assert.equal(cCategory.value, 'note');
-  composer.byTag('button').find(b => b.textContent === '保存草稿').dispatch('click');
+  composer.byTag('button').find(b => b.textContent === '保存').dispatch('click');
   await settle2(); await settle2();
   assert.deepEqual(cWrites, [['annotations/ANN-9100', {body:'keep this draft text', anchor:{exact:'composer body'}, expectedSha256:'x', expectedVersion:2, category:'note', intent:null}, 'PATCH']]);
   console.log('category summary localization, byte-identical publish payloads, live composer/dialog switching passed');
@@ -541,7 +541,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
 {
   const {resolveAnnotatorAdapter} = await import('/research/annotator.js');
   const fallback = resolveAnnotatorAdapter({doc_id:'DOC-0009', sha256:'x'});
-  assert.equal(fallback.createPath, 'docs/DOC-0009/drafts');
+  assert.equal(fallback.createPath, 'docs/DOC-0009/annotations');
   assert.equal(fallback.annPath({id:'ANN-0009'}, 'status'), 'annotations/ANN-0009/status');
   assert.equal(fallback.annPath({id:'ANN-0009'}, ''), 'annotations/ANN-0009');
   assert.equal(fallback.labelFor({id:'ANN-0009'}), 'ANN-0009', 'label falls back to internal id');
@@ -669,11 +669,11 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(catComposerSel.value, 'read', 'composer defaults to read');
   catComposer.byTag('textarea')[0].value = 'brand new draft';
   catComposerSel.value = 'note';
-  catComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  catComposer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
   await settleC(); await settleC();
   // The intent rides with the category: plain feedback by default, and
   // none at all for a note (a note is record-only).
-  assert.deepEqual(catWrites, [['docs/DOC-C/drafts', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note', intent:null}, 'POST']]);
+  assert.deepEqual(catWrites, [['docs/DOC-C/annotations', {body:'brand new draft', anchor:null, expectedSha256:'x', category:'note', intent:null}, 'POST']]);
   catWrites.length = 0;
   // Changing a draft card's toggle PATCHes only expectedVersion + category.
   toggleBtns[1].dispatch('click');
@@ -1214,4 +1214,94 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(vCalls[3][1].status, 'answered', 'the write sent the status chosen at change time');
   assert.ok(vToasts.some(m => /Status updated to answered/.test(m)) && !vToasts.some(m => /Status updated to dismissed/.test(m)), 'toast names the written status: ' + vToasts.join(','));
   console.log('preserved follow-up: adopted version for successive reply + status, early status toast passed');
+}
+
+// ---- Overview composer: publish-on-save, so it sends an intent instead of saving a draft ----
+{
+  const {setLang} = await import('/research/i18n-research.js');
+  const sendDom = installDom();
+  const math = el('span', new Text_('x rendered')); math.setAttribute('class', 'math'); math.setAttribute('data-display', '0'); math.dataset = {tex:'x', mathIndex:'0', display:'0'};
+  const root = el('article', el('p', new Text_('overview body'), math));
+  root.isConnected = true;
+  const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0)); };
+  const mount = (adapter) => {
+    const writes = [], toasts = [];
+    const panel = annotate(root, {sha256:'sha-1', annotations:[]}, async (...a) => { writes.push(a); }, async () => {}, false,
+      new Element_('div'), m => toasts.push(m), adapter);
+    root.dispatch('dblclick', {target:math});
+    return {writes, toasts, panel, composer:sendDom.body.byClass('annotation-composer').at(-1)};
+  };
+  const overview = {createPath:'annotations', createKind:'comment', askPath:null, supportsBatches:false, sendsIntent:true};
+  const labels = box => box.byTag('button').filter(b => !b.hidden).map(b => b.textContent);
+
+  setLang('en');
+  const first = mount(overview);
+  assert.equal(first.composer.hidden, false, 'composer open');
+  assert.doesNotMatch(first.composer.textContent, /null|draft/i);
+  assert.deepEqual(labels(first.composer), ['Ask now', 'Request change', 'Cancel']);
+  assert.match(first.composer.textContent, /Enter for a new line · send with Ask now or Request change · Esc cancels/);
+  assert.match(first.panel.textContent, /Ask now.*Request change/);
+  assert.doesNotMatch(first.panel.textContent, /draft|Document annotations complete/i);
+  const input = first.composer.byTag('textarea')[0];
+  const press = label => first.composer.byTag('button').find(b => b.textContent === label).dispatch('click');
+  press('Ask now'); await flush();
+  assert.equal(first.writes.length, 0, 'an empty body sends nothing');
+  input.value = 'why this value?';
+  // Enter is a newline, never a send: neither prevented nor written.
+  let prevented = false;
+  input.dispatch('keydown', {key:'Enter', preventDefault(){ prevented = true; }});
+  input.dispatch('keydown', {key:'Enter', metaKey:true, preventDefault(){ prevented = true; }});
+  await flush();
+  assert.equal(prevented, false);
+  assert.equal(first.writes.length, 0);
+  press('Ask now'); press('Ask now'); await flush();
+  assert.equal(first.writes.length, 1, 'one send per click burst');
+  assert.equal(first.writes[0][0], 'annotations');
+  assert.equal(first.writes[0][2], 'POST');
+  assert.deepEqual([first.writes[0][1].intent, first.writes[0][1].body, first.writes[0][1].kind, first.writes[0][1].expectedSha256], ['question', 'why this value?', 'comment', 'sha-1']);
+  assert.equal(first.composer.hidden, true, 'composer closes after sending');
+  assert.match(first.toasts.join(' '), /Asked/);
+
+  root.dispatch('dblclick', {target:math});
+  input.value = 'use seconds';
+  press('Request change'); await flush();
+  assert.deepEqual([first.writes[1][1].intent, first.writes[1][1].body], ['revision', 'use seconds']);
+  assert.match(first.toasts.join(' '), /Change requested/);
+  root.dispatch('dblclick', {target:math});
+  input.dispatch('keydown', {key:'Escape', preventDefault(){}});
+  assert.equal(first.composer.hidden, true, 'Esc still cancels');
+
+  setLang('zh');
+  const zh = mount(overview);
+  assert.deepEqual(labels(zh.composer), ['立即提问', '要求修改', '取消']);
+  assert.doesNotMatch(zh.composer.textContent + zh.panel.textContent, /草稿|文档批注完成|null/);
+
+  // Without batches and without intent (Runs documents): no "null" text either.
+  setLang('en');
+  const plain = mount({createPath:'annotations', askPath:null, supportsBatches:false});
+  assert.doesNotMatch(plain.composer.textContent, /null/);
+  assert.deepEqual(labels(plain.composer), ['Save draft', 'Cancel']);
+
+  // The methodology composer saves at once; "Review complete" hands over.
+  const draft = mount({createPath:'docs/DOC-1/annotations'});
+  assert.deepEqual(labels(draft.composer), ['Save', 'Cancel']);
+  assert.match(draft.composer.textContent, /Add an annotation/);
+  assert.match(draft.composer.textContent, /Enter saves \(agents can see it\)/);
+  assert.match(draft.panel.textContent, /Review complete/);
+  setLang('mixed');
+  console.log('overview composer: intent buttons, no draft wording, no null text passed');
+}
+
+// ---- Overview cards: no draft filter where nothing is ever a draft --------------------
+{
+  const {setLang} = await import('/research/i18n-research.js');
+  setLang('en'); installDom();
+  const root = el('article', el('p', new Text_('overview body'))); root.isConnected = true;
+  const ann = {id:'ANN-1', kind:'comment', status:'open', visibility:'published', version:1, ask:true, intent:'question', body:'q', anchor:{exact:'overview'}, replies:[]};
+  const panel = annotate(root, {sha256:'s', annotations:[ann]}, async () => {}, async () => {}, false, new Element_('div'), null,
+    {createPath:'annotations', askPath:null, supportsBatches:false, sendsIntent:true});
+  assert.equal(panel.byClass('annotation-filters')[0].byTag('button').length, 3);
+  assert.doesNotMatch(panel.textContent, /draft|null/i);
+  setLang('mixed');
+  console.log('overview panel: no draft filter passed');
 }

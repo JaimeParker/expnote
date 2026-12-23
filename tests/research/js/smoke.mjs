@@ -618,9 +618,9 @@ const settings = dom.ids.settingsControls.byClass("settings-panel")[0];
 const settingsPane = (key) => settings.query((n) => n.getAttribute("id") === `settings-${key}`)[0];
 const settingsTab = (key) => settings.query((n) => n.getAttribute("id") === `tab-${key}`)[0];
 const general = settingsPane("general");
-check("Settings opens General first, with six categories in order",
+check("Settings opens General first, with seven categories in order",
   !settings.hasAttribute("hidden") && !general.hasAttribute("hidden") &&
-  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-documents,tab-templates");
+  settings.byClass("settings-tab").map((b) => b.getAttribute("id")).join(",") === "tab-general,tab-appearance,tab-typography,tab-theme,tab-documents,tab-avatars,tab-templates");
 settingsTab("general").dispatch("keydown", { key: "ArrowDown" });
 check("ArrowDown moves to the next category", !settingsPane("appearance").hasAttribute("hidden") && general.hasAttribute("hidden"));
 settingsTab("appearance").dispatch("click");

@@ -522,22 +522,31 @@ def test_bare_sql_rewrites_of_a_published_ask_still_fail():
     with seeded() as store:
         ask = make_ask(store)
         side = make_ask(store, "another ask")
+        # Once answered, the user's own words are frozen too (before that the
+        # user may edit or delete them: see test_annotation_review).
+        answered = make_ask(store, "an answered ask")
+        store.conn.execute(
+            "INSERT INTO annotation_replies"
+            "(annotation_id, body, author_type, author_id, created_at) "
+            "VALUES(?, 'A reply.', 'agent', 'model-x', ?)",
+            (answered["id"], AT),
+        )
         for statement, params in (
-            ("UPDATE annotations SET body='rewritten' WHERE id=?", (ask["id"],)),
+            ("UPDATE annotations SET body='rewritten' WHERE id=?", (answered["id"],)),
             (
                 "UPDATE annotations SET anchor_json='{}' WHERE id=?",
                 (ask["id"],),
             ),
             (
                 "UPDATE annotations SET intent='research' WHERE id=?",
-                (ask["id"],),
+                (answered["id"],),
             ),
             (
                 "UPDATE annotations SET ask=0 WHERE id=?",
                 (ask["id"],),
             ),
             (f"UPDATE annotations SET {RECALL_SHAPE} WHERE id=?", (ask["id"],)),
-            ("DELETE FROM annotations WHERE id=?", (ask["id"],)),
+            ("DELETE FROM annotations WHERE id=?", (answered["id"],)),
             # A draft-shaped hop in two steps is still a bare rewrite.
             (
                 "UPDATE annotations SET status='draft' WHERE id=?",
@@ -647,6 +656,11 @@ def test_the_v20_step_replaces_only_the_three_recall_triggers():
             )
         assert st._migrate_v19_to_v20(mem, record_event=False) is True
         assert mem.meta_get("schema_version") == "20"
+        # A fresh store also has v26's and v27's edits of the immutability trigger.
+        mem.meta_set("schema_version", "25")
+        assert st._migrate_v25_to_v26(mem, record_event=False) is True
+        assert st._migrate_v26_to_v27(mem, record_event=False) is True
+        mem.meta_set("schema_version", "20")
         for name in RECALL_TRIGGERS:
             assert _trigger_sql(mem.conn, name) == expected[name], name
         assert st._migrate_v19_to_v20(mem, record_event=False) is False

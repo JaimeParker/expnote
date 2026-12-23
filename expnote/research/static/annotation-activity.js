@@ -387,9 +387,12 @@ export function mountAnnotationActivity(ctx) {
   // only seq an automatic (visibility) read may ever post. `cursorSeq`
   // may move past it when the server reports a concurrent newer reply;
   // only the explicit button may then advance through that newer seq.
-  const seenSeq = lastAgentReplyId;
-  let cursorSeq = lastAgentReplyId;
-  const canMarkRead = signals.unread > 0 && lastAgentReplyId !== null && lastAgentReplyId !== undefined;
+  // A thread an agent opened and nobody answered has no reply to read
+  // through: its first message is the unread one, marked with seq 0.
+  const openingOnly = ann.author_type === 'agent' && (lastAgentReplyId === null || lastAgentReplyId === undefined);
+  const seenSeq = openingOnly ? 0 : lastAgentReplyId;
+  let cursorSeq = seenSeq;
+  const canMarkRead = signals.unread > 0 && seenSeq !== null && seenSeq !== undefined;
   if (!signals.unread && !signals.awaiting && !signals.review && !signals.researched && !outcomes.length) return null;
 
   const project = data?.project_id || data?.project || ctx?.project || null;
@@ -541,22 +544,25 @@ export function mountAnnotationActivity(ctx) {
   let observer = null;
   let intersecting = false;
   const checkVisibleRead = () => {
-    if (ctx.signal?.aborted || !threadIsOpen(card) || !pageVisible() || !cardConnected(card)) return;
+    // With no reply there is no fold to open: the message is on the card.
+    if (ctx.signal?.aborted || !(openingOnly || threadIsOpen(card)) || !pageVisible() || !cardConnected(card)) return;
     if (observer && !intersecting) return;
-    const target = latestReply || byClassAll(card, 'annotation-thread')[0];
+    const target = openingOnly ? card : latestReply || byClassAll(card, 'annotation-thread')[0];
     const rect = target?.getBoundingClientRect?.();
     if (rect && (rect.bottom <= 0 || rect.top >= (globalThis.innerHeight || 10000))) return;
     void markRead();
   };
-  if (canMarkRead && latestReply && typeof IntersectionObserver === 'function') {
+  const watched = openingOnly ? card : latestReply;
+  if (canMarkRead && watched && typeof IntersectionObserver === 'function') {
     observer = new IntersectionObserver(entries => {
       intersecting = entries.at(-1)?.isIntersecting === true;
       if (intersecting) checkVisibleRead();
     });
-    observer.observe(latestReply);
+    observer.observe(watched);
     ctx.signal?.addEventListener('abort', () => observer.disconnect(), {once:true});
   }
   markReadBtn?.addEventListener?.('click', () => { void markRead(true); });
+  if (canMarkRead && openingOnly) card.addEventListener?.('click', () => { void markRead(); });
   if (typeof card.addEventListener === 'function') {
     card.addEventListener('annotation-thread-open', (event) => {
       const detailAnn = event?.detail?.ann;
@@ -572,7 +578,7 @@ export function mountAnnotationActivity(ctx) {
   // A thread that was already expanded when the module loaded usually
   // arrives via the annotator's post-mount announcement above; this check
   // covers a missed announcement. It is deduped by seq inside markRead.
-  if (canMarkRead && threadIsOpen(card)) scheduleVisibilityCheck(checkVisibleRead);
+  if (canMarkRead && (openingOnly || threadIsOpen(card))) scheduleVisibilityCheck(checkVisibleRead);
 
   return node;
 }

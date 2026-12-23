@@ -303,7 +303,7 @@ def test_overview_followups_and_refusals(tmp_path):
     assert decide.json()["error"]["code"] == "CONFLICT"
 
     drafts = client.post(
-        f"{DISCUSSIONS}/docs/{doc_id}/drafts",
+        f"{DISCUSSIONS}/docs/{doc_id}/annotations",
         headers=headers,
         json={
             "body": "draft",

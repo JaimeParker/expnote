@@ -80,7 +80,8 @@ RESEARCH_GUIDE = {
         "Use discuss find, discuss rulings and discuss show for prior answers "
         "and version-bound source lines; discuss import is atomic and "
         "discuss export preserves file names for round trips.",
-        "Web UI draft → publish; drafts block writes rather than disappear. "
+        "Web UI save → agents see it (discuss by reply) → Review complete "
+        "hands it over; annotations not yet handed over block new versions. "
         "Open feedback carries forward across versions; read never acknowledges "
         "it. SQLite holds documents and feedback; the root's "
         "_expnote/FEEDBACK.md is the generated readable export (generated files "
@@ -100,9 +101,17 @@ RESEARCH_GUIDE = {
         "current body version is recorded when the annotation is created); "
         "`methodology doc record <ref> --apply` records the current body "
         "version explicitly; agents read Overview annotations with "
-        "`methodology doc show <ref> --annotations`. `decide` is refused "
+        "`methodology doc show <ref> --annotations`. Their `intent` says "
+        "what to do: question -> `reply`; revision -> `doc edit` (re-read "
+        "the sha first), then `reply` saying what changed. `decide` is refused "
         "on Overview annotations. `methodology promote --apply` remains "
         "the user's act.",
+        "Threads are shared by the user and several agents: name your program "
+        "with --product (default $EXPNOTE_AGENT_PRODUCT, else detected) on "
+        "reply, respond, annotate and inbox; `awaitingAgents` (@slug "
+        "mentions) says whose turn it is. Reviewers reply in the thread and "
+        "revise only when a batch or a revision request asks. Runs documents: "
+        "`expnote doc annotate` opens a thread, `doc reply` answers one.",
         "Writes preview with exit 4 until --apply.",
     ],
     "principles": [
@@ -136,7 +145,7 @@ RESEARCH_GUIDE = {
         "Methodology promotion is user-only (PROMOTE_USER_ONLY, exit 7) and a "
         "supersede whose successor is not shown is refused "
         "(SUPERSEDE_NOT_SHOWN, exit 7); see `expnote guide methodology --json`.",
-        "The GUI supports discussion draft annotations and batch publishing, "
+        "The GUI supports discussion annotations and Review complete, "
         "thread replies, Decision promotion and round approvals; "
         "also approve/reject a decision, close a plan, adopt a "
         "draft as a plan, save EV labels, add/tick/edit/drop a TODO, close a "

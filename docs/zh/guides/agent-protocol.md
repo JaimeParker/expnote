@@ -106,7 +106,8 @@ expnote methodology turn check --json     # 页面已是最新时退出 0
    在要求什么（`request` 或 `action`）、它的批注 `{addr, section, lines, quote,
    body}`，以及那条带 `--project`、`--agent` 和 `--apply` 的 `close` 命令；还有
    没有指示的批次、游标之后用户的回答，以及待重看的记录。`--full` 给出每个批次和
-   问题的全部字段。
+   问题的全部字段。`reviewInProgress` 是用户已保存但尚未发送的批注：可以回复讨论，
+   进入批次之前不要为它们修改文档。
 2. **按要求交付。** 批次文档的新版本用 `doc publish DOC --from FILE --for-batch BAT`，
    该 topic 的新文档用 `doc new … --for-batch BAT`，`free` 指示要求记录时用
    `batch deliver BAT --records DSN-0012 --note "…"`，只要求阅读的批次用

@@ -165,11 +165,11 @@ Ruling、Decision、Question 和 Risk 计算，从不存储。
 
 | 种类/状态 | 含义 | 由什么推动 |
 | --- | --- | --- |
-| 批次 `draft` | 由用户的草稿创建；还没发出 | 发布这些批注 |
+| 批次 `draft` | 旧版本的草稿遗留；还没发出 | 审阅完成时发送 |
 | 批次 `published` | 带着用户的指令或发布请求发布 | 对批次行来说是终态（永不回退） |
 | 指令 `open` | 等待 agent | `batch deliver`、`doc publish --for-batch`、`doc new --for-batch`，或 `batch instruct`（用户的话）；`note` 批次在发布时即关闭 |
 | 指令 `closed` | 已交付，或用户的笔记立即关闭了它 | 终态 |
-| 批注 `draft` → `open` | 可编辑的草稿，然后发布并等待 | 用户发布它 |
+| 批注 `open` | 已保存：agent 可读可回复；审阅完成后才修改文档 | 用户保存它（旧 `draft` 发送时变为 `open`） |
 | 批注 `needs_research` → `answered` | 需要调查，然后记录了 agent 的满足 | 回复或交付记录结果；在 workflow-v2 批注上，满足性的结果会让它保持 `answered` 等待确认 |
 | 批注 `settled` | 已交付并确认 | `confirm-delivered`（agent 依据）或用户；除非用户重开，否则是终态 |
 | 批注 `dismissed` | 带着 agent 或用户依据被搁置 | 除非用户重开，否则是终态 |

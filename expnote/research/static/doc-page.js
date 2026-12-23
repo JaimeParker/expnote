@@ -272,7 +272,7 @@ export function unsentHolder(root, docEl) {
     if (textarea) return {kind: 'composer', composer: preview, textarea};
   }
   for (const textarea of qsaAll(root, 'textarea')) {
-    const fold = textarea.closest?.('.annotation-reply-fold');
+    const fold = textarea.closest?.('.annotation-reply-fold, .annotation-inline-edit');
     if (fold && nonEmptyValue(textarea)) return { kind: 'reply', fold, textarea };
   }
   return null;
@@ -286,7 +286,7 @@ export function hasUnsentInput(root, docEl) {
   const composers = d ? qsaAll(d?.body || d, '.annotation-composer') : [];
   if (composers.filter(isShown).some(c => qsaAll(c, 'textarea, input').some(nonEmptyValue))) return true;
   const composer = composers[0] || null;
-  if (qsaAll(root, 'textarea').filter(t => t.closest?.('.annotation-reply-fold')).some(nonEmptyValue)) return true;
+  if (qsaAll(root, 'textarea').filter(t => t.closest?.('.annotation-reply-fold, .annotation-inline-edit')).some(nonEmptyValue)) return true;
   const active = d?.activeElement || null;
   if (active && active !== d?.body
     && ['TEXTAREA', 'INPUT'].includes(String(active.tagName || '').toUpperCase())
@@ -1345,7 +1345,7 @@ export class AnnotatableDocPage extends VersionedDocPage {
   followupWriteBase() { return `/projects/${enc(this.ctx.project)}/discussions`; }
   createPath(env) { // eslint-disable-line no-unused-vars
     const ann = this.annotationOf(env);
-    return `docs/${ann.docId || ann.doc_id}/drafts`;
+    return `docs/${ann.docId || ann.doc_id}/annotations`;
   }
   createBodyExtra(body, env) {
     const seq = this.annotationOf(env)?.versionSeq;
@@ -1393,6 +1393,7 @@ export class AnnotatableDocPage extends VersionedDocPage {
       labelFor: (ann) => this.labelFor(ann, env),
       domIdFor: (ann) => ann.id,
       hrefFor: (ref) => this.annotatorHrefFor(ref, env),
+      hrefForVersion: (seq) => this.hrefForVersion(seq, env),
       annPath: (ann, action) => this.annPath(ann, action, env),
       askPath: this.askPath(env),
       askWrite: this.askWrite(),
@@ -1433,7 +1434,7 @@ export class AnnotatableDocPage extends VersionedDocPage {
   }
   annotationRowsOf(env) {
     const ann = this.annotationOf(env);
-    return [...(ann.annotations || env?.annotations || []), ...(ann.carriedOpen || [])];
+    return [...(ann.annotations || env?.annotations || []), ...(ann.carriedOpen || []), ...(ann.earlierOpen || [])];
   }
   resolveAnnotation(ref, env) { return resolveAnnotationRow(this.annotationRowsOf(env), ref); }
   // Scroll to the card for `ref` (address or legacy internal id); the card's

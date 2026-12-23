@@ -72,12 +72,12 @@ link opens the **Blueprint** page (`#/p/<project>/methodology/blueprint`, see
 below); the generated **Link map** is reached from there. Top to bottom:
 
 ```{figure} ../_static/img/ui-methodology.svg
-:alt: Schematic of the methodology page: the queue of three items, rulings with RUL-0001 and RUL-0002 in force and RUL-0003 awaiting Approve or Reject, decisions with DSN-0002 waiting and DSN-0001 under review, the generated mind map, and the publish-annotations dialog.
+:alt: Schematic of the methodology page: the queue of three items, rulings with RUL-0001 and RUL-0002 in force and RUL-0003 awaiting Approve or Reject, decisions with DSN-0002 waiting and DSN-0001 under review, the generated mind map, and the Review complete dialog.
 :width: 100%
 
 The methodology page in the sample project `ppo`: the queue, the rulings with
 one proposal waiting for you, the decision groups, the generated mind map and
-the publish dialog.
+the Review complete dialog.
 ```
 
 1. **Your queue** — the count and one row per item, each row linking to the
@@ -240,27 +240,34 @@ The version selector lists every stored version; the diff view compares two of
 them. Annotations stay on the version they were written on — they are history,
 not carried forward.
 
-**Publishing annotations opens a dialog.** The fields and delivery rules are in
-{doc}`../concepts/annotations`. The page collects your drafts; "publish
-N annotations" then shows two checkboxes — **rewrite** (the agent gives this
-document a new version) and **research** (the agent writes a new document in the
-topic) — and a **note** for the agent, and sends
-`{expectedVersion, request: {rewrite, research, note}, counts: {send: 3, notes: 1}}`:
+**Saving an annotation shows it to agents at once; Review complete hands it
+over.** The fields and delivery rules are in {doc}`../concepts/annotations`.
+**Save** (`POST …/docs/{id}/annotations`) publishes the annotation with no batch:
+agents read it and may reply, but the document is not revised for it, and a new
+version is refused (`DRAFTS_PENDING`). You can edit or delete it (`PATCH` /
+`DELETE …/annotations/{id}`) until it has a reply or has been sent. **Review
+complete (send N annotations)** then shows the unsent annotations, ticked,
+two checkboxes — **rewrite** (the agent gives this document a new version) and
+**research** (the agent writes a new document in the topic) — and a **note** for
+the agent, and sends `POST …/docs/{id}/review` with
+`{versionSeq, request: {rewrite, research, note}, counts: {send: 3, notes: 0},
+selection: [{id, expectedVersion, body?, intent?, category?}]}`. Drafts left from
+earlier versions of expnote are listed and sent the same way:
 
-- every draft whose category is not `note` (the **send** drafts) becomes **one**
+- every ticked annotation whose category is not `note` goes into **one**
   published batch, instructed with the request. That batch accepts any delivery,
   so the agent closes it with `doc publish --for-batch` (rewrite), `doc new
   --for-batch` (research), `batch deliver --records`, or `batch deliver --ack`
   — ticking neither box means "just read these";
-- the `note` drafts become a separate batch, kept as **your notes** and closed at
-  once;
+- ticked legacy `note` drafts become a separate batch, kept as **your notes** and
+  closed at once (a note saved now is settled on save and is not listed);
 - with only notes, only the notes batch is created, and the dialog's request
   controls are hidden: asking the agent to rewrite or research, or leaving a
   note, with nothing to send is refused (`USAGE_BAD_OPTION`, `422`) since there
   is nothing for the agent to act on.
 
 Each annotation's **category** says what that one annotation asks of the agent
-(it is set on the draft and never changes after publishing):
+(you can change it until the annotation is answered or sent):
 
 | Category | What it asks for | Wrapped in |
 | --- | --- | --- |
@@ -277,17 +284,15 @@ option, never what a request or a category authorizes. An option keyed `read` or
 older payloads (`{action, shownActions}`, `{byCategory: true, counts}`) still
 publish the way they did.
 
-Each draft carries its category (`POST …/drafts` with `category`, and
-`PATCH …/annotations/{id}` with `{category, expectedVersion}` while it is still a
-draft; it never changes after publishing). Counts that no longer match the drafts
-are refused (`BATCH_DRAFTS_CHANGED`, `409`) and you reload the page and publish
-again. A change that leaves the counts alone (a body edit) is a version conflict
-instead. The publish response is `{batches: [...], settled: [...]}`, and the
-batch the request made carries it (`request: {rewrite, research, note}`;
-`category` stays `null`). The click is recorded as your words:
+Counts that no longer match the selection are refused
+(`BATCH_DRAFTS_CHANGED`, `409`); an annotation that changed or was sent meanwhile
+is refused (`BATCH_SELECTION_CHANGED`). Reload the page and send again. The
+response is `{batches: [...], settled: [...]}`, and the batch the request made
+carries it (`request: {rewrite, research, note}`; `category` stays `null`). The
+click is recorded as your words:
 `Publish 3 annotations: rewrite + research; note: …`.
 
-Cancel or Escape closes the dialog without publishing. Afterwards each batch
+Cancel or Escape closes the dialog without sending. Afterwards each batch
 shows `已交给 agent：read` or `已交给 agent：rewrite + research`, then
 `已交付：DOC-0004 v2` with a link to the version, or `你的笔记` for the notes batch
 (and once a `read` batch is acknowledged). A batch published before the dialog
@@ -317,6 +322,12 @@ fixed in code; the dialog's options are data (`methodology batch-actions set`,
 on the user's words) for the legacy publish path, where an option can be
 renamed, disabled, or made to require text. A batch published before categories
 existed has `category: null`, so the page shows the option's saved label.
+
+Each annotation is a chat-style thread with avatars, and the same page lets you
+reply over text that already has a thread, pick among several threads on one
+highlight, and edit or delete your own unanswered message; Overview and Runs
+pages do the same, without batches. Avatars are set in **Settings → Avatars**.
+See {doc}`../concepts/annotations`.
 
 ### Diagrams in documents
 

@@ -169,7 +169,7 @@ def test_a_second_open_is_a_no_op(v23):
     with AnnotationStore.open(PID) as store:
         assert not store.migrated
         assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
-    assert not path.with_name(f"{path.name}.v25.bak").exists()
+    assert not path.with_name(f"{path.name}.v27.bak").exists()
     assert path.stat().st_size == len(first)
     st.drain_migration_notices()
 

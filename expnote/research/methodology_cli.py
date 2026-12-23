@@ -48,20 +48,23 @@ from urllib.parse import quote
 
 import typer
 
-from expnote.research import annotation_address as aa
 from expnote.research import (
+    agent_products,
     annotation_outcomes,
     discuss_cli,
     doc_inbox,
     methodology_export,
     methodology_plan_cli,
 )
+from expnote.research import annotation_address as aa
 from expnote.research import methodology_blueprint as blueprint
 from expnote.research import methodology_store as ms
 from expnote.research.annotation_store import (
     TWO_STORE_BACKUP,
     TWO_STORE_MARKER,
     AnnotationStore,
+    annotation_awaiting,
+    awaiting_agents,
     migrated_copy,
     store_path,
 )
@@ -122,6 +125,14 @@ AgentOption = Annotated[
         "--agent",
         help="The acting agent: <model> or agent:<model> "
         "(default: $EXPNOTE_ACTOR when it is agent:<model>).",
+    ),
+]
+ProductOption = Annotated[
+    str | None,
+    typer.Option(
+        "--product",
+        help="The agent program (claude-code, codex, gemini-cli, ...): a "
+        "lowercase slug (default: $EXPNOTE_AGENT_PRODUCT, else detected).",
     ),
 ]
 ApplyOption = Annotated[
@@ -574,15 +585,16 @@ def _apply(project, by, action, audit, on_commit=None):
     )
 
 
-def _write_cmd(name, as_json, project, apply, agent, action):
+def _write_cmd(name, as_json, project, apply, agent, action, product=None):
     """A write: action(store, context, by) -> data."""
 
     def run():
         by = _agent(agent)
         bound = lambda s, c: action(s, c, by)  # noqa: E731
-        if not apply:
-            return _preview(project, bound)
-        return _apply(project, by, bound, f"discuss {name}")
+        with agent_products.acting(agent_products.resolve(product)):
+            if not apply:
+                return _preview(project, bound)
+            return _apply(project, by, bound, f"discuss {name}")
 
     run_command(f"discuss {name}", as_json, run)
 
@@ -1711,7 +1723,7 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
                         ann=fields.get("address"),
                     )
         data["replies"] = [
-            dict(r)
+            agent_products.with_author(dict(r))
             for r in store.conn.execute(
                 "SELECT * FROM annotation_replies WHERE annotation_id=? "
                 "ORDER BY created_at, reply_id",
@@ -3898,17 +3910,25 @@ def _record_overview(store, context, ref):
 
 def _create_overview_annotation(store, context, ref, *, body, anchor,
                                 expected_sha256, kind, author_type,
-                                author_id, author_model):  # fmt: skip
+                                author_id, author_model, intent=None):  # fmt: skip
     """Publish one annotation on the current body of `ref`
-    (publish-on-save) through document_model. A stale
-    `expected_sha256` is a CONFLICT."""
+    (publish-on-save): an Overview document through document_model, and, for
+    an agent only, a methodology document. A stale `expected_sha256` is a
+    CONFLICT."""
     row, candidates = _overview_candidates(store, ref)
     if row is not None and row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
-        raise ResearchError(
-            "CONFLICT",
-            "`doc annotate` publishes only on Overview documents; "
-            "annotate a methodology document in its discussion",
-            exit_code=5,
+        if author_type != "agent":
+            raise ResearchError(
+                "CONFLICT",
+                "`doc annotate` publishes a user annotation only on Overview "
+                "documents; annotate a methodology document in its discussion",
+                exit_code=5,
+                remediation="an agent opens a thread there with --as agent",
+            )
+        return _create_methodology_annotation(
+            store, context, row, body=body, anchor=anchor,
+            expected_sha256=expected_sha256, kind=kind, author_id=author_id,
+            author_model=author_model, intent=intent,
         )
     for doc_kind, ident in candidates:
         got = _model_document(context, doc_kind, ident, store=store)
@@ -3921,12 +3941,45 @@ def _create_overview_annotation(store, context, ref, *, body, anchor,
                     author_type=author_type, author_id=author_id,
                     author_model=author_model,
                     origin="agent" if author_type == "agent" else "ui",
+                    intent=intent,
                 )
             finally:
                 view.close()
             return dict(ann)
     aa.resolve_doc_ref(store, ref)  # raises ADDRESS_NOT_FOUND / AMBIGUOUS
     raise ResearchError("ADDRESS_NOT_FOUND", f"no document: {ref}", exit_code=3)
+
+
+def _create_methodology_annotation(store, context, row, *, body, anchor,
+                                   expected_sha256, kind, author_id,
+                                   author_model, intent=None):  # fmt: skip
+    """An agent's thread on the current version of a methodology document:
+    published at once and awaiting the user (never a "not sent" user item)."""
+    from expnote.research import discussions
+    from expnote.research.document_model import check_anchor
+
+    doc = store._doc(row["doc_id"], expected_sha256)
+    anchor = check_anchor(dict(anchor))
+    anchor["source"] = discussions.source_locate(
+        discussions.doc_text(store, expected_sha256, context.entry.id),
+        {
+            **anchor,
+            "path": doc["file_key"],
+            "versionSeq": doc["current_version_seq"],
+            "sha256": expected_sha256,
+        },
+    )
+    return store.add_annotation(
+        doc["doc_id"],
+        expected_version=expected_sha256,
+        body=body,
+        anchor=anchor,
+        kind=kind,
+        author_type="agent",
+        author_id=author_id,
+        author_model=author_model,
+        intent=intent,
+    )
 
 
 def _annotation_span(item):
@@ -4244,7 +4297,8 @@ def doc_record(
 def doc_annotate(
     doc: str = typer.Argument(
         ...,
-        help="Overview document: a DOC- id, a note_uid or a path.",
+        help="Overview or (with --as agent) methodology document: a DOC- id, "
+        "a note_uid or a path.",
     ),
     body_file: str = typer.Option(
         ...,
@@ -4274,6 +4328,13 @@ def doc_annotate(
     model: str | None = typer.Option(
         None, "--model", help="Author model name (with --as agent)."
     ),
+    intent: str | None = typer.Option(
+        None,
+        "--intent",
+        help="What the user wants: question (answer it) or revision (revise "
+        "the document, then reply).",
+    ),
+    product: ProductOption = None,
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(
@@ -4282,7 +4343,8 @@ def doc_annotate(
         help="Write; default is a dry run (exit 4).",
     ),
 ):
-    """Publish one annotation on an Overview document's current body
+    """Publish one annotation on a document's current body; with --as agent it
+    opens a thread that waits for the user, on a methodology document too
     (publish-on-save: no draft, no batch). The annotation gets the next
     doc-scoped local number (`DOC-0042/ANN-1`). Allowed on an adopted
     project: it stays apart from the methodology records."""
@@ -4304,24 +4366,30 @@ def doc_annotate(
         author_type = as_
         author_id = "agent" if as_ == "agent" else "user"
         author_model = model if as_ == "agent" else None
+        if product is not None and as_ != "agent":
+            raise _usage("--product goes with --as agent")
 
         def act(s, c):
             ann = _create_overview_annotation(
                 s, c, doc, body=body, anchor=anchor,
                 expected_sha256=expected_sha, kind=kind,
                 author_type=author_type, author_id=author_id,
-                author_model=author_model,
+                author_model=author_model, intent=intent,
             )
-            data = {"annotation": ann}
+            data = {"annotation": agent_products.with_author(ann)}
             if ann.get("doc_id"):
                 discuss_cli._with_address_fields(
-                    s, ann, aa.scope_for_doc(ann["doc_id"])
+                    s, data["annotation"], aa.scope_for_doc(ann["doc_id"])
                 )
             return data
 
-        return discuss_cli._write(
-            project, apply, act, audit="discuss doc annotate", projections=False
-        )
+        with agent_products.acting(
+            agent_products.resolve(product) if as_ == "agent" else None
+        ):
+            return discuss_cli._write(
+                project, apply, act, audit="discuss doc annotate",
+                projections=False,
+            )
 
     run_command("discuss doc annotate", as_json, run)
 
@@ -4728,13 +4796,18 @@ def _follow_up_entries(store, project=None, full=False):
                 item = _slim_annotation(ann, by_id[ann["id"]], with_intent=True)
                 item["status"] = ann["status"]
                 item["reply"] = _reply_command(item["addr"], project)
+                from expnote.research import methodology_views as mv
+
+                item["awaitingAgents"] = awaiting_agents(
+                    ann, mv._replies_of(store, ann["id"])
+                )
                 items.append(item)
             entry["annotations"] = items
         out.append(entry)
     return out
 
 
-def inbox_data(store, since=0, full=False, project=None):
+def inbox_data(store, since=0, full=False, project=None, product=None):
     """What waits for the agent at the start of a turn: the open instructions
     of published batches, the batches published without one after
     `meta.batch_instructions_since` (ask the user), the questions the user
@@ -4766,9 +4839,11 @@ def inbox_data(store, since=0, full=False, project=None):
                 waiting.append(entry(store, batch["batch_id"], project))
         elif row["status"] == "open":
             batches.append(entry(store, batch["batch_id"], project))
+    # An Overview question is listed once, under `documentAnnotations`.
     asks = [
         mv.ask_payload(row, replies, full=full, store=store)
-        for row, replies in mv.open_asks(store)
+        for row, replies in mv.open_asks(store, product=product)
+        if row.get("topic_id") is not None
     ]
     blueprint_comments = blueprint.blueprint_comments_since(store, since)
     blueprint_comment_words = set()
@@ -4820,6 +4895,7 @@ def inbox_data(store, since=0, full=False, project=None):
                 f"WHERE {column} IS NOT NULL"
             )
         )
+    in_review = _review_in_progress(store, project, product)
     answers = []
     for row in store.conn.execute(
         "SELECT * FROM user_words WHERE words_id>? AND kind<>'migrated' "
@@ -4843,11 +4919,14 @@ def inbox_data(store, since=0, full=False, project=None):
         acts.extend(blueprint_acts.get(row["words_id"], []))
         answers.append({**words_view(row), "acts": acts})
     notices = []
-    documents = doc_inbox.collect(store, project, warnings=notices)
+    documents = doc_inbox.collect(
+        store, project, warnings=notices, product=product
+    )
     return {
         **({"_warnings": notices} if notices else {}),
         "asks": asks,
         "batches": batches,
+        "reviewInProgress": in_review,
         "followUps": _follow_up_entries(store, project, full=full),
         "uninstructed": waiting,
         "instructionsSince": ms.instructions_since(store),
@@ -4862,6 +4941,47 @@ def inbox_data(store, since=0, full=False, project=None):
     }
 
 
+def _review_in_progress(store, project=None, product=None):
+    """The user's saved annotations not yet handed over with "Review
+    complete": the agent may read and reply to them, never revise for them."""
+    from expnote.research import methodology_views as mv
+    from expnote.research.annotation_store import review_pending
+
+    archived = {
+        r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")
+    }
+    rows = [
+        dict(r)
+        for r in store.conn.execute("SELECT * FROM annotations ORDER BY number")
+    ]
+    out = []
+    for row in rows:
+        if row["id"] in archived or not review_pending(row):
+            continue
+        replies = [
+            dict(r)
+            for r in store.conn.execute(
+                "SELECT * FROM annotation_replies WHERE annotation_id=? "
+                "ORDER BY reply_id",
+                (row["id"],),
+            )
+        ]
+        item = mv.ask_payload(row, replies)
+        if product and not agent_products.awaits(product, item["awaitingAgents"]):
+            continue
+        item.pop("outcomes", None)
+        item.update(
+            docRef=item.pop("doc"),
+            category=row.get("category") or "read",
+            intent=annotation_outcomes.intent_of(row),
+            anchor=json.loads(row.get("anchor_json") or "{}"),
+            awaiting=annotation_awaiting(row, replies),
+            reply=_reply_command(item["addr"], project),
+        )
+        out.append(item)
+    return out
+
+
 def _document_annotation_lines(items, project=None):
     flag = "" if not project else f" --project {project}"
     lines = ["document annotations (awaiting you; not a methodology round):"]
@@ -4869,7 +4989,7 @@ def _document_annotation_lines(items, project=None):
         where = item["workspace"] or "project"
         lines.append(
             f"  {item['address']} ({item['docKind']} {item['docRef']} "
-            f"v{item['versionSeq']}, {where}): {item['preview']}"
+            f"v{item['versionSeq']}, {where}) [{item['intent']}]: {item['preview']}"
         )
         if item.get("reply"):
             lines.append(f"    reply: {item['reply']}")
@@ -4901,6 +5021,19 @@ def _inbox_text(data, project=None):
                 f"    reply: expnote methodology reply {item['addr']}{flag} "
                 "--body-file <file> --agent <model> --apply"
             )
+    in_review = data.get("reviewInProgress") or []
+    if in_review:
+        lines.append(
+            "review in progress (discuss by replying; do not revise until it "
+            "arrives in a batch):"
+        )
+        for item in in_review:
+            lines.append(
+                f"  {item['addr']} ({item['docRef']} v{item['version']}, "
+                f"{item['category']}/{item['intent']}, "
+                f"{len(item['replies'])} replies): {_one_line(str(item['body']))}"
+            )
+            lines.append(f"    reply: {item['reply']}")
     for key, title in (("batches", "batches"), ("uninstructed", "uninstructed")):
         items = data.get(key) or []
         if not items:
@@ -5011,6 +5144,7 @@ def _inbox_text(data, project=None):
 
 @discuss_app.command("inbox")
 def inbox(
+    product: ProductOption = None,
     since: int = typer.Option(
         0, "--since", help="Words id from the last inbox's cursor (default: all)."
     ),
@@ -5029,12 +5163,21 @@ def inbox(
     (published without an instruction: ask the user, then `batch instruct`),
     the user's answers since --since, and the records under review. `--full`
     gives every field of each batch and ask, in the shape `inbox` printed
-    before asks and requests (the default text form stays slim)."""
+    before asks and requests (the default text form stays slim). With
+    --product (or $EXPNOTE_AGENT_PRODUCT), `asks`, `reviewInProgress` and
+    `documentAnnotations` list only threads awaiting that product or any
+    agent (`awaitingAgents`)."""
     read = {}
 
     def action(store, context):
         read["project"] = context.entry.id
-        return inbox_data(store, since, full=full, project=context.entry.id)
+        return inbox_data(
+            store,
+            since,
+            full=full,
+            project=context.entry.id,
+            product=agent_products.resolve(product),
+        )
 
     def render(data):
         return _inbox_text(data, read.get("project"))
@@ -5288,6 +5431,7 @@ def reply(
     as_json: JsonOption = False,
     apply: ApplyOption = False,
     agent: AgentOption = None,
+    product: ProductOption = None,
 ):
     """Reply to a published annotation with Markdown (and LaTeX); the reply is
     append-only. `--status settled` settles a legacy annotation (a `read`
@@ -5323,7 +5467,7 @@ def reply(
             target=target or None,
         )
 
-    _write_cmd("reply", as_json, project, apply, agent, action)
+    _write_cmd("reply", as_json, project, apply, agent, action, product)
 
 
 @discuss_app.command("confirm-delivered")

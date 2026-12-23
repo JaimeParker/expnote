@@ -13,6 +13,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from legacy_drafts import legacy_draft
 from writekit import invoke, registered_vault
 
 from expnote.research import methodology_store as ms
@@ -961,15 +962,9 @@ def test_batch_label_comes_from_what_was_shown(world):
     )
     (doc,) = rows("SELECT * FROM discussion_docs")
     page = world.client.get(f"{P}/docs/{doc['doc_id']}").json()["data"]
-    draft = world.client.post(
-        f"{P}/docs/{doc['doc_id']}/drafts",
-        headers=world.headers,
-        json={
-            "expectedSha256": page["sha256"],
-            "body": "A comment.",
-            "anchor": {"exact": "placeholder"},
-        },
-    ).json()["data"]
+    draft = legacy_draft(
+        doc["doc_id"], page["sha256"], "A comment.", {"exact": "placeholder"}
+    )
     shown = [
         {"key": a["key"], "label": a["label"], "needsText": a["needsText"]}
         for a in page["batchActions"]

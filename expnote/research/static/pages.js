@@ -767,9 +767,11 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
   }
   createPath() { return "annotations"; }
   createBodyExtra() { return { kind: "comment" }; }
-  // Annotations here are published at once (no draft batches), so "Ask now"
-  // would add nothing; the discussions asks route refuses Overview docs.
+  // Annotations here are published at once (no draft batches), so there is no
+  // separate "Ask now" route (the discussions asks route refuses Overview
+  // docs): the composer sends the intent with the annotation itself.
   askPath() { return null; }
+  annotatorAdapter(env) { return { ...super.annotatorAdapter(env), sendsIntent: true }; }
   hrefBase(env) { return "#"; } // eslint-disable-line no-unused-vars
   hrefForVersion(seq, env) {
     const baseHref = this.hrefBase(env);

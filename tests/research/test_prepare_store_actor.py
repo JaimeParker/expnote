@@ -18,9 +18,10 @@ from expnote.research.registry import open_project
 PID = "mockid"
 
 
-def _downgrade(path, version=24):
+def _downgrade(path, version=26):
     """Mark a current store as the schema before its last step; that step
-    (v24 -> v25) rebuilds `source_refs` and runs again on a current shape."""
+    (v26 -> v27) adds `author_product` only where it is missing and runs again
+    on a current shape."""
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute(
             "UPDATE meta SET value=? WHERE key='schema_version'", (str(version),)
@@ -105,7 +106,7 @@ def test_web_write_migrates_as_gui(tmp_path):
     assert _migrate_actors(path) == []
     _downgrade(path)
     response = client.post(
-        P + "/docs/" + doc["doc_id"] + "/drafts",
+        P + "/docs/" + doc["doc_id"] + "/annotations",
         headers=headers,
         json={
             "expectedSha256": doc["current_sha256"],

@@ -757,7 +757,7 @@ def token(world):
 def draft(world, body="A placeholder comment.", anchor=None):
     page = world.client.get(f"{P}/docs/{world.doc}").json()["data"]
     return world.client.post(
-        f"{P}/docs/{world.doc}/drafts",
+        f"{P}/docs/{world.doc}/annotations",
         headers=token(world),
         json={
             "expectedSha256": page["sha256"],

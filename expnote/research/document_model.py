@@ -42,6 +42,7 @@ from urllib.parse import quote
 
 from expnote.db import now_iso
 from expnote.research import (
+    agent_products,
     annotation_address,
     discussions,
     doc_capabilities,
@@ -50,8 +51,11 @@ from expnote.research import (
 )
 from expnote.research.annotation_store import (
     annotation_awaiting,
+    awaiting_agents,
     conflict,
     dump,
+    review_pending,
+    user_editable,
 )
 from expnote.research.carriers import VIRTUAL_DIR
 from expnote.research.carriers import _provenance as _provenance_of
@@ -70,6 +74,8 @@ from expnote.research.view import ProjectView, open_view
 
 ANALYSIS_TYPES = ("research-analysis", "research-guide")
 ANNOTATION_KINDS = ("comment", "edit_suggestion", "agent_question", "approval")
+# What an Overview annotation can ask of the agent (publish-on-save).
+OVERVIEW_INTENTS = ("question", "revision")
 
 
 def _bad_value(message):
@@ -166,11 +172,14 @@ def serialize_annotation(store, row, replies=None, *, context_scope=None):
     if replies is None:
         replies = _replies_by_annotation(store, [row["id"]]).get(row["id"], [])
     out = {
-        **row,
+        **agent_products.with_author(row),
         "ask": bool(row.get("ask")),
         "awaiting": annotation_awaiting(row, replies),
+        "awaitingAgents": awaiting_agents(row, replies),
         "anchor": json.loads(row["anchor_json"]) if row.get("anchor_json") else {},
-        "replies": replies,
+        "replies": [agent_products.with_author(r) for r in replies],
+        "notSent": review_pending(row),
+        "userEditable": user_editable(store, row, replies),
     }
     try:
         out.update(
@@ -195,6 +204,37 @@ def serialize_annotations(store, rows, *, context_scope=None):
         )
         for row in rows
     ]
+
+
+def earlier_open_annotations(store, doc_id, matched_seq, *, context_scope):
+    """The unresolved published annotations of `doc_id` written on a version
+    other than `matched_seq` (None: the current text is not recorded, so every
+    one), newest version first. For the current page of Overview and Runs
+    documents, which show them apart from the current ones."""
+    if doc_id is None:
+        return []
+    from expnote.research import annotation_activity, discuss_web
+
+    rows = [
+        dict(row)
+        for row in store.conn.execute(
+            "SELECT * FROM annotations WHERE doc_id=? "
+            "AND visibility='published' "
+            "AND status NOT IN ('settled','dismissed') "
+            "AND version_seq IS NOT NULL AND version_seq IS NOT ? "
+            "ORDER BY version_seq DESC, local_no, number",
+            (doc_id, matched_seq),
+        )
+    ]
+    archived = discuss_web.ArchiveIndex(store).ids
+    out = serialize_annotations(
+        store,
+        [row for row in rows if row["id"] not in archived],
+        context_scope=context_scope,
+    )
+    for item in out:
+        item["versionSeq"] = item["version_seq"]
+    return annotation_activity.enrich_rows(store, out)
 
 
 def _core_payload(
@@ -593,6 +633,7 @@ class AnnotatableDoc(VersionedDoc):
         author_id="gui",
         author_model=None,
         origin="ui",
+        intent=None,
     ):
         raise _bad_value(f"{self.kind} documents do not accept annotations here")
 
@@ -614,15 +655,17 @@ def load_document(view, kind, ident, *, store=None):
         row = store.doc_for_ref(ident, kind=kind)
         if row is None:
             raise _not_found(f"no {kind} document: {ident}")
-        note = next(
-            (
+        # A SQLite-carried note has a virtual path, which need not spell the
+        # row's file_key: only its doc_id names the row.
+        if row.get("carrier") == "sqlite":
+            hits = (n for n in view.snapshot.notes if n.doc_id == row["doc_id"])
+        else:
+            hits = (
                 n
                 for n in view.snapshot.notes
-                if row.get("file_key")
-                in (_note_file_keys(view, n))
-            ),
-            None,
-        )
+                if row.get("file_key") in _note_file_keys(view, n)
+            )
+        note = next(hits, None)
         if note is None:
             raise _not_found(f"no {kind} document: {ident}")
         return cls(view, ident, store=store, note=note, doc_row=row)
@@ -1160,7 +1203,7 @@ class OverviewDoc(AnnotatableDoc):
         )
         if serialized:
             annotation_activity.enrich_rows(store, serialized)
-        return _core_payload(
+        payload = _core_payload(
             kind=self.kind,
             doc_id=doc_id,
             registered=registered is not None,
@@ -1180,6 +1223,14 @@ class OverviewDoc(AnnotatableDoc):
             capabilities=caps,
             project_id=self.project_id,
         )
+        payload["earlierOpen"] = (
+            []
+            if readonly
+            else earlier_open_annotations(
+                store, doc_id, matched_seq, context_scope=context_scope
+            )
+        )
+        return payload
 
     def shown_text(self, store, version=None):
         """The text a page shows: the live body, or recorded v`version`.
@@ -1264,7 +1315,14 @@ class OverviewDoc(AnnotatableDoc):
         author_id="gui",
         author_model=None,
         origin="ui",
+        intent=None,
+        author_product=None,
     ):
+        """Publish one annotation at once. `intent` is what the user wants of
+        it: `question` (also an ask: the agent answers in the thread),
+        `revision` (the agent revises the document, then replies) or None."""
+        if intent is not None and intent not in OVERVIEW_INTENTS:
+            raise _bad_value(f"intent must be one of {OVERVIEW_INTENTS}")
         if not isinstance(body, str) or not body.strip():
             raise _bad_value("nonempty body required")
         anchor = check_anchor(anchor)
@@ -1317,6 +1375,11 @@ class OverviewDoc(AnnotatableDoc):
             author_type=author_type,
             author_id=author_id,
             author_model=author_model,
+            author_product=(
+                author_product or agent_products.current()
+                if author_type == "agent"
+                else None
+            ),
             decision_scope=None,
             decision_number=None,
             created_at=at,
@@ -1324,6 +1387,10 @@ class OverviewDoc(AnnotatableDoc):
             published_at=at,
             version=1,
         )
+        if intent is not None:
+            row["intent"] = intent
+            # An ask is the user's question; an agent's own note never is one.
+            row["ask"] = int(intent == "question" and author_type == "user")
         store.insert("annotations", row)
         store.event("annotation", row["id"], "create", None, row)
         return store.get("annotations", row["id"])
@@ -1355,7 +1422,15 @@ class PlanDoc(OverviewDoc):
         try:
             note = entities.find_plan(view, ident)
         except ResearchError as error:
-            raise _wrap_lookup(error, "PLAN_NOT_FOUND") from error
+            if error.code != "PLAN_NOT_FOUND":
+                raise _wrap_lookup(error, "PLAN_NOT_FOUND") from error
+            # Exec-plans are registered under the `plan` kind too.
+            try:
+                note = entities.find_by_id(view, "exec-plan", ident)
+            except ResearchError as exec_error:
+                if exec_error.code == "NOT_FOUND":
+                    raise _wrap_lookup(error, "PLAN_NOT_FOUND") from error
+                raise _wrap_lookup(exec_error, "NOT_FOUND") from exec_error
         return cls(view, note.get("id") or ident, store=store, note=note)
 
     def note_uid(self):

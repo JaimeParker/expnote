@@ -114,7 +114,9 @@ expnote methodology turn check --json     # exit 0 when the page is current
    annotations as `{addr, section, lines, quote, body}`, and the exact `close`
    command with `--project`, `--agent` and `--apply`, uninstructed batches, the
    user's answers since your cursor, and records under review. `--full` gives
-   every field of each batch and ask.
+   every field of each batch and ask. `reviewInProgress` holds annotations the
+   user saved but has not sent: reply to discuss them, do not revise for them
+   until they arrive in a batch.
 2. **Deliver what was asked.** `doc publish DOC --from FILE --for-batch BAT` for a
    new version of the batch's document, `doc new … --for-batch BAT` for a new
    document of its topic, `batch deliver BAT --records DSN-0012 --note "…"` for

@@ -1,4 +1,5 @@
 import { wireAppearance } from "/research/appearance.js";
+import { wireAvatarSettings } from "/research/avatar-settings.js";
 import { wireDocumentSettings } from "/research/documents-settings.js";
 import { LANGUAGES, bind, getLang, onLangChange, setLang, t } from "/research/i18n-research.js";
 import { wireTemplates } from "/research/templates.js";
@@ -11,6 +12,7 @@ const TAB_KEYS = {
   Typography: "common.settings.tab.typography",
   Theme: "common.settings.tab.theme",
   Documents: "common.settings.tab.documents",
+  Avatars: "common.settings.tab.avatars",
   Templates: "common.settings.tab.templates",
 };
 
@@ -83,6 +85,7 @@ export function wireSettings({ api, post, put, onApply, currentProject }) {
 
   const templates = wireTemplates({ panel: panes.Templates, api, post });
   const documents = wireDocumentSettings({ panel: panes.Documents, api, put });
+  const avatars = wireAvatarSettings({ panel: panes.Avatars });
   const appearance = wireAppearance({
     panes: { appearance: panes.Appearance, typography: panes.Typography }, alert: saveAlert, api, post, onApply,
     onDone() {
@@ -111,6 +114,7 @@ export function wireSettings({ api, post, put, onApply, currentProject }) {
     else if (name === "Documents") documents.open(project);
     else if (name === "Appearance" || name === "Typography") appearance.open();
     else if (name === "Theme") theme.open();
+    else if (name === "Avatars") avatars.open();
     tabs[name].focus();
   }
 

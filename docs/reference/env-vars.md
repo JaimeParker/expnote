@@ -31,6 +31,7 @@ a real home.
 | Variable | Effect |
 |---|---|
 | `EXPNOTE_ACTOR` | the actor written to the audit log, and the fallback agent name for a methodology write |
+| `EXPNOTE_AGENT_PRODUCT` | the agent program's slug (`codex`, `pi`, ...), the default of `--product`; without it `CLAUDECODE=1` and `GEMINI_CLI=1` are detected |
 
 For a methodology write the value must read `agent:<model>`; `--agent <model>` is
 the preferred form and wins over the variable. A malformed value, or a reserved

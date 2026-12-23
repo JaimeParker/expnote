@@ -118,6 +118,7 @@ from expnote.path_guard import (
     UnreadableFileError,
     open_regular_nofollow,
 )
+from expnote.research import agent_products
 from expnote.research import annotation_outcomes as _outcomes
 from expnote.research.annotation_store import (
     ANNOTATION_INTENTS,
@@ -4918,7 +4919,7 @@ def publish_request(  # fmt: skip
             items_by_id = {item["id"]: item for item in items}
             changed = [
                 ident for ident, item in items_by_id.items()
-                if ident not in by_id or by_id[ident]["visibility"] != "draft"
+                if ident not in by_id
                 or by_id[ident]["version"] != item["expectedVersion"]
             ]
             if changed:
@@ -4991,6 +4992,16 @@ def publish_request(  # fmt: skip
                     and new_category == annotation_category(row)
                 ):
                     continue
+                if row["visibility"] == "published" and store.conn.execute(
+                    "SELECT 1 FROM annotation_replies WHERE annotation_id=?",
+                    (item["id"],),
+                ).fetchone():
+                    raise ResearchError(
+                        "ANNOTATION_LOCKED",
+                        f"{item['id']} has replies and can no longer be changed",
+                        exit_code=5,
+                        remediation="reload the page; hand it over as it is",
+                    )
                 store.conn.execute(
                     "UPDATE annotations SET body=?,intent=?,category=?,"
                     "updated_at=?,version=version+1 WHERE id=?",
@@ -4999,7 +5010,7 @@ def publish_request(  # fmt: skip
                 store.event(
                     "annotation",
                     item["id"],
-                    "edit-draft",
+                    "edit-draft" if row["visibility"] == "draft" else "edit",
                     row,
                     store.get("annotations", item["id"]),
                 )
@@ -5097,6 +5108,82 @@ def publish_request(  # fmt: skip
             result["remaining"] = batch_view(store, batch_id)
             result["remaining"]["version"] = _batch(store, batch_id)["version"]
         return result
+
+
+def review_complete(
+    store, doc_id, *, version_seq, request, counts, selection
+):
+    """The user's "Review complete" on one document version: hand over the
+    selected saved annotations (and legacy drafts) as one publish request.
+
+    The selected rows move into a draft batch of the version (a legacy one is
+    reused; unselected legacy drafts stay in it) which `publish_request` then
+    publishes, so the batch, its instruction and its delivery are exactly those
+    of the publish dialog. Unselected saved annotations stay as they are.
+    Selected rows must be pending on this version (`BATCH_SELECTION_CHANGED`
+    otherwise); the whole write rolls back on any conflict."""
+    from expnote.research.annotation_store import review_pending
+
+    items = _check_selection(selection)
+    with write(store):
+        doc = store.get("discussion_docs", doc_id)
+        if not doc.get("topic_id"):
+            raise _conflict("review batches are not available for this document")
+        draft_batches = [
+            b["batch_id"]
+            for b in store.rows("review_batches")
+            if b["doc_id"] == doc_id
+            and b["version_seq"] == version_seq
+            and b["status"] == "draft"
+        ]
+        eligible = {
+            a["id"]: a
+            for a in store.rows("annotations")
+            if a["doc_id"] == doc_id
+            and a["version_seq"] == version_seq
+            and (
+                (review_pending(a) and not _archived(store, a["id"]))
+                or (a["visibility"] == "draft" and a["batch_id"] in draft_batches)
+            )
+        }
+        missing = [i["id"] for i in items if i["id"] not in eligible]
+        if missing:
+            raise ResearchError(
+                "BATCH_SELECTION_CHANGED",
+                f"no longer waiting to be sent: {', '.join(missing)}",
+                exit_code=5,
+                details={"changed": missing},
+                remediation="reload the page and review the changed annotations",
+            )
+        chosen = [eligible[i["id"]] for i in items]
+        holding = [a["batch_id"] for a in chosen if a["batch_id"]]
+        if holding or draft_batches:
+            target = (holding or draft_batches)[0]
+        else:
+            target = store.create_batch(
+                doc_id,
+                expected_version=chosen[0]["version_sha256"],
+                author_id="user",
+                version_seq=version_seq,
+            )["batch_id"]
+        moved = [a for a in chosen if a["batch_id"] != target]
+        for ann in moved:
+            store.conn.execute(
+                "UPDATE annotations SET batch_id=? WHERE id=?", (target, ann["id"])
+            )
+        for batch_id in {a["batch_id"] for a in moved if a["batch_id"]}:
+            store.conn.execute(
+                "UPDATE review_batches SET version=version+1 WHERE batch_id=?",
+                (batch_id,),
+            )
+        return publish_request(
+            store,
+            target,
+            expected_version=_batch(store, target)["version"],
+            request=request,
+            counts=counts,
+            selection=selection,
+        )
 
 
 def send_draft_now(
@@ -6380,7 +6467,10 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
     plain or answering reply, the fulfilling kind when it fulfils the
     intent (`outcome` overrides it, with `target` naming a version, record
     or plan; `needs_review` records why the annotation cannot be done and
-    settles nothing). A fulfilling reply to a revision/research annotation
+    settles nothing). Outcomes are delivery records, so only a handed-over
+    item gets one: a reply in a thread an agent opened, or on a saved
+    annotation before "Review complete", is discussion and records none
+    (`outcome` is refused there). A fulfilling reply to a revision/research annotation
     needs the fulfilling outcome with its target -- a `revised` target must
     be a newer version of the annotated document itself, and a bare
     `linked` never fulfils a question or research; merely answering or
@@ -6413,15 +6503,47 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
         )
     with write(store):
         ann = resolve_annotation(store, ref, published=True)
+        from expnote.research.annotation_store import review_pending
+
+        pending = review_pending(ann)
+        if pending and (status is not None or outcome is not None):
+            raise ResearchError(
+                "REVIEW_NOT_COMPLETE",
+                f"{ann['id']} is part of a review the user has not completed; a "
+                "reply discusses it and cannot settle or deliver it",
+                exit_code=5,
+                remediation="reply without --status and --outcome; deliver it "
+                "once the user's Review complete puts it in a batch",
+            )
+        # A thread an agent opened asks nothing of anyone to deliver.
+        agent_thread = ann.get("author_type") == "agent" and not ann.get("batch_id")
+        if agent_thread and (outcome is not None or target is not None):
+            raise ResearchError(
+                "AGENT_THREAD_NO_OUTCOME",
+                f"{ann['id']} is a thread an agent opened; a reply discusses it "
+                "and records no delivery outcome",
+                exit_code=5,
+                remediation="reply without --outcome",
+            )
+        discussion = pending or agent_thread
         per_item = _ann_per_item(store, ann)
-        if status is None and ann.get("ask"):
+        # An Overview change request: the reply reports the revision.
+        change_done = (
+            not agent_thread
+            and ann.get("topic_id") is None
+            and ann.get("intent") == "revision"
+            and outcome != "needs_review"
+        )
+        if status is None and (ann.get("ask") or change_done):
             # A question the user asked while reading gets its answer: the ask
             # leaves the agent's list until the user replies again.
             status = "answered"
         intent = _outcomes.intent_of(ann)
-        okind, otarget, status = _reply_outcome(
-            store, ann, intent, status, outcome, target, per_item=per_item
-        )
+        okind, otarget = None, None
+        if not discussion:
+            okind, otarget, status = _reply_outcome(
+                store, ann, intent, status, outcome, target, per_item=per_item
+            )
         if _archived(store, ann["id"]):
             raise ResearchError(
                 "ARCHIVED",
@@ -6466,7 +6588,7 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
                 ):
                     recorded = prior
                     break
-        if recorded is None:
+        if recorded is None and not discussion:
             recorded = _outcomes.record_outcome(
                 store,
                 ann["id"],
@@ -6481,8 +6603,10 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
             if batch_id is not None:
                 closed.append(batch_id)
         return {
-            "annotation": store.get("annotations", ann["id"]),
-            "reply": reply,
+            "annotation": agent_products.with_author(
+                store.get("annotations", ann["id"])
+            ),
+            "reply": agent_products.with_author(reply),
             "outcome": recorded,
             "pendingUserConfirmation": bool(
                 status == "answered"

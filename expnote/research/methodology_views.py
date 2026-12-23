@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from expnote.research import doc_kinds
+from expnote.research import agent_products, doc_kinds
+from expnote.research.annotation_store import awaiting_agents
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS  # noqa: F401
 from expnote.research.render import locate_anchor
 
@@ -674,9 +675,16 @@ def ask_payload(row, replies, *, full=False, store=None):
         "quote": anchor.get("exact"),
         "body": row.get("body"),
         "replies": [
-            {"by": r["author_type"], "at": r["created_at"], "body": r["body"]}
+            {
+                "by": r["author_type"],
+                "at": r["created_at"],
+                "body": r["body"],
+                "author": agent_products.author_object(r),
+            }
             for r in replies
         ],
+        "author": agent_products.author_object(row),
+        "awaitingAgents": awaiting_agents(row, replies),
     }
     from expnote.research import annotation_outcomes
 
@@ -697,7 +705,7 @@ def ask_payload(row, replies, *, full=False, store=None):
                 "intent": annotation_outcomes.intent_of(row),
                 "outcomes": outcomes,
                 "anchor": anchor,
-                "replies": replies,
+                "replies": [agent_products.with_author(r) for r in replies],
             }
         )
     elif explicit or outcomes:
@@ -715,7 +723,7 @@ def _archived_ids(store):
     return {r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")}
 
 
-def open_asks(store, *, doc_id=None):
+def open_asks(store, *, doc_id=None, product=None):
     """The asks that still wait for the agent, oldest first.
 
     An ask is the user's question published at once (`ask: 1`): it waits while
@@ -742,7 +750,10 @@ def open_asks(store, *, doc_id=None):
         if row["id"] in archived:
             continue
         replies = _replies_of(store, row["id"])
-        if annotation_awaiting(row, replies) != "agent":
+        if product:
+            if not agent_products.awaits(product, awaiting_agents(row, replies)):
+                continue
+        elif annotation_awaiting(row, replies) != "agent":
             continue
         out.append((row, replies))
     return out
@@ -854,7 +865,7 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
         else annotation_outcomes.intent_of(row),
         "outcomes": outcomes[row["id"]],
         "ask": bool(row.get("ask")),
-        "author": row.get("author_model") or row.get("author_id"),
+        "author": agent_products.author_object(row),
         "authorType": row.get("author_type"),
         "authorId": row.get("author_id"),
         "authorModel": row.get("author_model"),
@@ -862,7 +873,10 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
         "createdAt": row.get("created_at"),
         "updatedAt": row.get("updated_at"),
         "anchor": anchor,
-        "replies": _replies_of(store, row.get("id")),
+        "replies": [
+            agent_products.with_author(r) for r in _replies_of(store, row.get("id"))
+        ],
+        "awaitingAgents": awaiting_agents(row, _replies_of(store, row.get("id"))),
         **fields,
         "docKind": doc.get("doc_kind"),
         "pageTarget": doc_page_target(

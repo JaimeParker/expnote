@@ -121,6 +121,21 @@ def test_load_document_not_found_and_ambiguous_kinds(tmp_path):
             load_document(view, "bogus-kind", "x")
 
 
+def test_plan_kind_resolves_exec_plans(tmp_path):
+    root, proj = _world(tmp_path)
+    with open_view(context=make_context(root, proj)) as view:
+        note = entities.find_by_id(view, "exec-plan", "PLAN-900A-S1")
+        doc = load_document(view, "plan", "PLAN-900A-S1")
+        assert isinstance(doc, PlanDoc) and doc.note is note
+        assert doc.capabilities()["editLock"] == "carrier_not_sqlite"
+        # A plan id still names the plan, and an unknown id is a missing plan.
+        assert load_document(view, "plan", "PLAN-900A").note.type == "plan"
+        with pytest.raises(ResearchError) as missing:
+            load_document(view, "plan", "PLAN-NOPE-S1")
+        assert missing.value.code == "NOT_FOUND"
+        assert "no plan with id" in missing.value.message
+
+
 def test_overview_payload_unregistered_shape(tmp_path):
     root, proj = _world(tmp_path)
     with open_view(context=make_context(root, proj)) as view:

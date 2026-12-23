@@ -402,3 +402,32 @@ def test_doc_inbox_cli_lists_workspace_annotations(world):
         cli_app, ["doc", "inbox", "--workspace-dir", str(tmp_path / "none"), "--json"]
     )
     assert empty.exit_code != 0 or json.loads(empty.stdout)["documentAnnotations"] == []
+
+
+@pytest.mark.parametrize("intent,ask", [("question", True), ("revision", False)])
+def test_the_composer_intent_is_stored(world, intent, ask):
+    client, headers, _state, _tmp = world
+    made = client.post(
+        f"{BASE}/annotations",
+        headers=headers,
+        json={
+            "body": "why",
+            "intent": intent,
+            "anchor": {"exact": "Heading", "startOffset": 0, "endOffset": 7},
+            "expectedSha256": _sha("# Heading\n\ntext"),
+        },
+    )
+    assert made.status_code == 200, made.text
+    page = _annotations(client)["annotations"][0]
+    assert (page["intent"], page["ask"]) == (intent, ask)
+    bad = client.post(
+        f"{BASE}/annotations",
+        headers=headers,
+        json={
+            "body": "why",
+            "intent": "research",
+            "anchor": {"exact": "Heading", "startOffset": 0, "endOffset": 7},
+            "expectedSha256": _sha("# Heading\n\ntext"),
+        },
+    )
+    assert bad.status_code == 422

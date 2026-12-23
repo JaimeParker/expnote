@@ -23,7 +23,11 @@ import json
 import re
 
 from expnote.research import annotation_address
-from expnote.research.annotation_store import annotation_awaiting, dump
+from expnote.research.annotation_store import (
+    annotation_awaiting,
+    dump,
+    review_pending,
+)
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS
 from expnote.research.errors import ResearchError
 
@@ -103,6 +107,8 @@ def unreplied_user_items(store, topic, rounds=None):
     for ann in store.rows("annotations"):
         if ann["topic_id"] != topic or not is_user_item(ann):
             continue
+        if review_pending(ann):
+            continue  # discussed, but owed no reply until handed over
         if rounds is not None and ann["round_no"] not in rounds:
             continue
         own = replies.get(ann["id"], [])

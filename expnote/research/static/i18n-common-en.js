@@ -284,4 +284,17 @@ globalThis.ExpnoteI18n.register("common", "en", {
   "common.theme.safeBar": "Safe mode: the saved theme and custom CSS are switched off for this page.",
   "common.theme.safeReset": "Reset to cockpit",
   "common.theme.safeLeave": "Leave safe mode",
+  "common.settings.tab.avatars": "Avatars",
+  "common.avatars.note": "PNG, JPEG or WebP, up to 512 KB. Stored on this computer.",
+  "common.avatars.you": "Your avatar",
+  "common.avatars.agents": "Agent avatars",
+  "common.avatars.remove": "Remove",
+  "common.avatars.uploadFor": "Upload an image for {name}",
+  "common.avatars.tooLarge": "The image is larger than 512 KB.",
+  "error.ANNOTATION_LOCKED": "This annotation can no longer be changed: it has been answered or handed over.",
+  "error.ANNOTATION_LOCKED.remediation": "Reload the page, and reply in the thread instead.",
+  "error.AVATAR_TOO_LARGE": "The image is larger than 512 KB.",
+  "error.AVATAR_TOO_LARGE.remediation": "Choose a smaller image.",
+  "error.AVATAR_BAD_TYPE": "Only PNG, JPEG and WebP images are accepted.",
+  "error.AVATAR_BAD_TYPE.remediation": "Choose a PNG, JPEG or WebP file."
 });

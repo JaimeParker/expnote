@@ -79,7 +79,11 @@ def test_verbatim_export_restore_and_draft_exclusion(tmp_path):
     body = 'straight " curly “ $$x$$ |\n'
     with AnnotationStore.open("mockid") as store, store.transaction():
         store.add_annotation(
-            doc["doc_id"], expected_version=doc["current_sha256"], body=body, anchor={}
+            doc["doc_id"],
+            expected_version=doc["current_sha256"],
+            body=body,
+            anchor={},
+            ask=True,
         )
         batch = store.create_batch(
             doc["doc_id"], expected_version=doc["current_sha256"], author_id="user"

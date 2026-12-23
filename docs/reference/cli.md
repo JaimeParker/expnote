@@ -53,13 +53,25 @@ collections and benchmarks. All Layer 1 commands take `--workspace <name>` or
 | `expnote doc add` / `show` / `list` / `update` / `link` / `unlink` / `delete` | analysis documents; bodies may hold `{{ chart:<id> }}` for Web-only charts under `doc-assets/<doc_id>/charts.*`; `update --title` also rewrites the `[[Old title]]` links of the other documents (`link_updates` in the result; `--no-update-links` only counts them; see {doc}`../guides/doc-links`) |
 | `expnote doc links DOC_ID [--workspace WS] [--json]` | read-only: the `[[...]]` links written in one document (each with its line, target and resolution `ok`, `title`, `ambiguous` or `missing`; ambiguous ones list their candidates; a plan, decision or other research record is `ok` when the one linked research project knows it, as on the page) and the live documents that link to it, from `expnote.sqlite` (schema 8 `doc_links`, see {doc}`../guides/doc-links`) |
 | `expnote doc inbox [--workspace WS] [--project P] [--json]` | read-only: the user's open annotations on this workspace's Runs documents (and, with `--project`, on that project's plan, evidence, result and analysis documents), each with its address, document, version, whether it waits for the agent, and the text; methodology rounds are not listed here |
-| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--apply] [--json]` | answer a user annotation on a Runs document of this workspace as the agent (`author_type` agent); previews by default (exit 4, nothing written); `--apply` records the reply in the workspace's `annotations.sqlite` and audits it in `events.jsonl`; refused for a linked workspace, an annotation of a deleted document, or when annotations are switched off for Runs documents |
+| `expnote doc reply ANNOTATION_ID --body TEXT [--workspace WS] [--status answered\|open\|dismissed] [--agent NAME] [--product SLUG] [--apply] [--json]` | answer a user annotation on a Runs document of this workspace as the agent (`author_type` agent); previews by default (exit 4, nothing written); `--apply` records the reply in the workspace's `annotations.sqlite` and audits it in `events.jsonl`; refused for a linked workspace, an annotation of a deleted document, or when annotations are switched off for Runs documents |
+| `expnote doc annotate DOC_ID --body TEXT --anchor-json J [--expected-sha S] [--kind comment\|agent_question] [--workspace WS] [--agent NAME] [--product SLUG] [--apply] [--json]` | open a thread, as the agent, on a Runs document of this workspace; it waits for the user; previews by default (exit 4, prints `sha256`); `--apply` writes it to the workspace's `annotations.sqlite` and audits it |
 | `expnote collection add` / `list` / `show` / `update` / `delete`, `collection topic add` / `list` | collection records and their topics |
 | `expnote benchmark add` / `list` / `show` / `update` / `delete` / `link` / `unlink` / `matrix` | benchmark matrices |
 | `expnote benchmark task add` / `list` / `delete`, `benchmark algo add` / `list` / `delete` | a benchmark's axes |
 | `expnote markdown sync`, `markdown table add` / `remove` / `update` / `list` / `sections` / `add-topic` / `diff` / `sync` | existing Markdown projections; managed cells only inside `expnote:collection-table` markers under a `##` heading |
 | `expnote sync markdown` / `all` / `wandb-status` | legacy projection refresh and W&B status refresh |
 | `expnote import rlgarden` | import external metadata through an adapter |
+
+## Agent product and threads
+
+`--product <slug>` (default `$EXPNOTE_AGENT_PRODUCT`, else detected: `CLAUDECODE=1`
+is `claude-code`, `GEMINI_CLI=1` is `gemini-cli`) names the agent program on
+`methodology reply`, `respond`, `methodology doc annotate`, `doc annotate` and
+`doc reply`. On `methodology inbox` and `doc inbox` it lists only the threads
+awaiting that product or any agent (`awaitingAgents`; `@slug` in a message
+mentions a product). `methodology doc annotate --as agent` also works on a
+methodology document. `doc inbox` and the inbox items carry `awaitingAgents`
+and `author`.
 
 (en-cli-layer-2)=
 
@@ -274,8 +286,9 @@ current body (publish-on-save: no draft, no batch); `--body-file` is required,
 `--anchor-json` is a JSON object (`exact`, `sectionPath`; the help also names
 `targetKind`), `--expected-sha` is the
 body's `sha256` from `doc show --annotations --json` (a stale value is a
-`CONFLICT`, exit `5`), `--kind` is `comment` or `agent_question`, and `--as` is
-`user` or `agent`. Both stay apart from the methodology records and work on an
+`CONFLICT`, exit `5`), `--kind` is `comment` or `agent_question`, `--intent`
+(optional) is `question` (answer it) or `revision` (revise the document, then
+reply), and `--as` is `user` or `agent`. Both stay apart from the methodology records and work on an
 adopted project. `doc edit` replaces the body of a SQLite-carried Overview
 document (a PLAN, an exec-plan, a result or an Analysis), keeping its
 frontmatter byte for byte and writing the next version with `source: edit`;

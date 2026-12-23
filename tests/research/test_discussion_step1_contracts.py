@@ -6,6 +6,7 @@ import json
 import sqlite3
 
 from fastapi.testclient import TestClient
+from legacy_drafts import legacy_draft
 from test_discussions import command, publish_fixture, respond_fixture
 from writekit import registered_vault
 
@@ -52,8 +53,11 @@ def test_p0_1_ack_upto_does_not_swallow_unseen_user_reply(tmp_path):
         ann = store.add_annotation(
             doc["doc_id"],
             expected_version=doc["current_sha256"],
-            body="Initial user note",
+            body="Initial user question",
             anchor={},
+            # An ask owes the agent at once; a saved annotation would not
+            # until "Review complete".
+            ask=True,
         )
     first_read = command("read", "--topic", "20261207_round")["data"]
     cursor1 = first_read["cursor"]
@@ -134,15 +138,12 @@ def test_p0_2_draft_privacy_basis_boundary_and_stale_batch_publish(tmp_path):
     client, headers, doc, _ = _setup_web(tmp_path)
 
     # Create first draft via Web UI (tab 1).
-    d1 = client.post(
-        f"{P}/docs/{doc['doc_id']}/drafts",
-        headers=headers,
-        json={
-            "expectedSha256": doc["current_sha256"],
-            "body": "SECRET PRIVATE DRAFT TEXT",
-            "anchor": {"exact": "Alpha"},
-        },
-    ).json()["data"]
+    d1 = legacy_draft(
+        doc["doc_id"],
+        doc["current_sha256"],
+        "SECRET PRIVATE DRAFT TEXT",
+        {"exact": "Alpha"},
+    )
     batch_id = d1["batch"]["batch_id"]
     stale_batch_version = d1["batch"]["version"]
 
@@ -170,15 +171,12 @@ def test_p0_2_draft_privacy_basis_boundary_and_stale_batch_publish(tmp_path):
     assert bad["error"]["code"] == "USER_ONLY"
 
     # Tab 2 adds another draft, bumping batch version; stale version must fail.
-    d2 = client.post(
-        f"{P}/docs/{doc['doc_id']}/drafts",
-        headers=headers,
-        json={
-            "expectedSha256": doc["current_sha256"],
-            "body": "Second unseen draft",
-            "anchor": {"exact": "beta"},
-        },
-    ).json()["data"]
+    d2 = legacy_draft(
+        doc["doc_id"],
+        doc["current_sha256"],
+        "Second unseen draft",
+        {"exact": "beta"},
+    )
     assert d2["batch"]["version"] > stale_batch_version
 
     stale_pub = client.post(

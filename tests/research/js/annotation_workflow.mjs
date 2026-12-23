@@ -120,9 +120,9 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   intent.dispatch('change');
   assert.equal(ask.hidden, true);
   composer.byTag('textarea')[0].value = 'look this up';
-  composer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  composer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
   await settle();
-  assert.deepEqual(writes, [['docs/DOC-1/drafts', {
+  assert.deepEqual(writes, [['docs/DOC-1/annotations', {
     body: 'look this up', anchor: null, expectedSha256: 'sha',
     category: 'read', intent: 'research',
   }, 'POST']]);
@@ -130,9 +130,9 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   writes.length = 0;
   category.value = 'note'; category.dispatch('change');
   composer.byTag('textarea')[0].value = 'just for me';
-  composer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  composer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
   await settle();
-  assert.deepEqual(writes, [['docs/DOC-1/drafts', {
+  assert.deepEqual(writes, [['docs/DOC-1/annotations', {
     body: 'just for me', anchor: null, expectedSha256: 'sha',
     category: 'note', intent: null,
   }, 'POST']]);
@@ -734,7 +734,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(items[1].hidden, false, 'an unticked row stays visible');
   assert.equal(items[1].getAttribute('data-selected'), null, 'an unticked row is not selected');
   assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /2 annotations to send · 0 notes to archive/);
-  assert.match(dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).textContent, /Publish 2 annotations/,
+  assert.match(dialog.byTag('button').find(b => /^Send/.test(b.textContent)).textContent, /Send 2 annotations/,
     'the submit label counts the selection');
   const rewrite = dialog.byTag('input').find(i => i.getAttribute('type') === 'checkbox' && (i.getAttribute('class') || '').includes('batch-publish-request-check'));
   rewrite.checked = true; rewrite.dispatch('change');
@@ -751,7 +751,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   // Choosing the default intent on a row that stores none is not an edit.
   intentOfRow('ANN-B2').value = 'comment'; intentOfRow('ANN-B2').dispatch('change');
   assert.match(dialog.byClass('batch-publish-unselected-edits')[0].textContent, /^1 unticked/);
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], {
@@ -785,14 +785,14 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   // Said as soon as it happens, not only at submit: those edits will not be saved.
   assert.equal(dialog.byClass('batch-publish-unselected-edits')[0].textContent,
     '1 unticked annotation was edited here; only ticked annotations are saved.');
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent[0].selection, [{id: 'ANN-C1', expectedVersion: 3, body: 'alpha', intent: null, category: 'read'}]);
   // Ticking it again clears the warning and publishes it with the edit.
   checks[1].checked = true; checks[1].dispatch('change');
   assert.equal(dialog.byClass('batch-publish-unselected-edits')[0].textContent, '');
   sent.length = 0;
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent[0].selection.map(s => s.id), ['ANN-C1', 'ANN-C2']);
   assert.equal(sent[0].selection[1].body, 'beta, edited but unticked');
@@ -800,7 +800,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   // rather than posting (an empty selection is never widened to the batch).
   sent.length = 0;
   for (const check of checks) { check.checked = false; check.dispatch('change'); }
-  const submit = dialog.byTag('button').find(b => /^Publish/.test(b.textContent));
+  const submit = dialog.byTag('button').find(b => /^Send/.test(b.textContent));
   assert.ok(submit.hasAttribute('disabled'), 'nothing ticked cannot be published');
   assert.match(dialog.byClass('batch-publish-empty')[0].textContent, /Nothing is ticked/);
   submit.dispatch('click');
@@ -812,7 +812,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(checks[0].checked, false, 'the first row stays unticked');
   items[1].byClass('batch-publish-item-body')[0].value = '   ';
   items[1].byClass('batch-publish-item-body')[0].dispatch('input');
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent, [], 'a blank selected body posts nothing');
   assert.match(dialog.byClass('annotation-error')[0].textContent, /ANN-C2 is ticked but has no text/);
@@ -840,7 +840,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   const item = dialog.byClass('batch-publish-item')[0];
   // One revision alone: a partial submission of the batch, with the whole
   // request still sent (the request never overrides the per-row intent).
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent[0].selection, [{id: 'ANN-R1', expectedVersion: 3, body: 'a revision request', intent: 'revision', category: 'read'}]);
   assert.deepEqual(sent[0].counts, {send: 1, notes: 0});
@@ -854,7 +854,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /0 annotations to send · 1 note to archive/);
   assert.equal(dialog.byClass('batch-publish-request').length, 0, 'no request form when only notes are published');
   assert.match(dialog.byClass('batch-publish-notes-only')[0].textContent, /Notes only/);
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent[0], {
     request: {rewrite: false, research: false, note: ''},
@@ -875,7 +875,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.equal(dialog.byClass('batch-publish-review').length, 0, 'no review list without drafts');
   assert.equal(dialog.byClass('batch-publish-item').length, 0);
   assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /2 annotations to send · 1 note to archive/);
-  dialog.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  dialog.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle();
   assert.deepEqual(sent, [{request: {rewrite: false, research: false, note: ''}, counts: {send: 2, notes: 1}}],
     'the legacy payload carries no selection');
@@ -885,7 +885,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   dom.body.append(refused);
   refused.byClass('batch-publish-item-body')[0].value = 'kept through the refusal';
   refused.byClass('batch-publish-item-body')[0].dispatch('input');
-  refused.byTag('button').find(b => /^Publish/.test(b.textContent)).dispatch('click');
+  refused.byTag('button').find(b => /^Send/.test(b.textContent)).dispatch('click');
   await settle(); await settle();
   assert.match(refused.byClass('annotation-error')[0].textContent, /BATCH_DRAFTS_CHANGED: the drafts changed/);
   assert.equal(refused.byClass('batch-publish-item-body')[0].value, 'kept through the refusal', 'input kept after a refusal');
@@ -915,38 +915,40 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
       draft({id: 'ANN-P3', body: 'other batch', batch_id: 'BAT-OTHER'}),
     ],
   }, async (...args) => { writes.push(args); }, async () => {}, false, host, m => toasts.push(m));
-  const open = panel.byTag('button').find(b => /文档批注完成/.test(b.textContent));
-  assert.match(open.textContent, /发布 2 条批注/, 'the button counts the active batch only');
+  const open = panel.byTag('button').find(b => /审阅完成/.test(b.textContent));
+  assert.match(open.textContent, /发送 3 条批注/, 'the button counts every waiting annotation');
   open.dispatch('click');
   const dialog = dom.body.byClass('batch-publish-dialog').at(-1);
-  assert.equal(dialog.byClass('batch-publish-item').length, 2, 'only the active batch is reviewed');
-  assert.deepEqual(dialog.byClass('batch-publish-item').map(i => i.getAttribute('data-ann-id')), ['ANN-P1', 'ANN-P2']);
-  // The note is listed apart and left unticked, so publishing sends the one
-  // sendable draft and leaves the note in its draft batch: a partial publish.
-  assert.deepEqual(dialog.byClass('batch-publish-select').map(c => c.hasAttribute('checked')), [true, false]);
-  assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /1 条批注将发送 · 0 条笔记待归档/);
-  dialog.byTag('button').find(b => /^发布/.test(b.textContent)).dispatch('click');
+  assert.equal(dialog.byClass('batch-publish-item').length, 3, 'every waiting annotation is reviewed');
+  assert.deepEqual(dialog.byClass('batch-publish-item').map(i => i.getAttribute('data-ann-id')), ['ANN-P1', 'ANN-P3', 'ANN-P2']);
+  // The note is listed apart and left unticked, so sending hands over the two
+  // others and leaves the note in its draft batch.
+  assert.deepEqual(dialog.byClass('batch-publish-select').map(c => c.hasAttribute('checked')), [true, true, false]);
+  assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /2 条批注将发送 · 0 条笔记待归档/);
+  dialog.byTag('button').find(b => /^发送/.test(b.textContent)).dispatch('click');
   await settle();
-  assert.deepEqual(writes, [['batches/BAT-9/publish', {
-    expectedVersion: 5,
+  assert.deepEqual(writes, [['docs/DOC-9/review', {
+    versionSeq: 3,
     request: {rewrite: false, research: false, note: ''},
-    counts: {send: 1, notes: 0},
+    counts: {send: 2, notes: 0},
     selection: [
       {id: 'ANN-P1', expectedVersion: 3, body: 'first', intent: 'question', category: 'read'},
+      {id: 'ANN-P3', expectedVersion: 3, body: 'other batch', intent: null, category: 'read'},
     ],
   }]]);
-  assert.match(toasts.at(-1), /已发布 1 条批注/, 'the toast counts what was published');
+  assert.match(toasts.at(-1), /已发送 2 条批注/, 'the toast counts what was sent');
   // Ticking the note archives it with the same publish.
   writes.length = 0;
-  const noteCheck = dialog.byClass('batch-publish-select')[1];
+  const noteCheck = dialog.byClass('batch-publish-select')[2];
   noteCheck.checked = true; noteCheck.dispatch('change');
-  assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /1 条批注将发送 · 1 条笔记待归档/);
-  dialog.byTag('button').find(b => /^发布/.test(b.textContent)).dispatch('click');
+  assert.match(dialog.byClass('batch-publish-summary-line')[0].textContent, /2 条批注将发送 · 1 条笔记待归档/);
+  dialog.byTag('button').find(b => /^发送/.test(b.textContent)).dispatch('click');
   await settle();
-  assert.deepEqual(writes[0][1].counts, {send: 1, notes: 1});
+  assert.deepEqual(writes[0][1].counts, {send: 2, notes: 1});
   assert.deepEqual(writes[0][1].selection.map(s => [s.id, s.intent, s.category]), [
     ['ANN-P1', 'question', 'read'],
     ['ANN-P2', null, 'note'],
+    ['ANN-P3', null, 'read'],
   ]);
   void cardOf; void buttonOf; void toHtml;
   console.log('page publish button: review dialog for the active batch, partial publish passed');
@@ -960,7 +962,7 @@ console.log('ok');
   const {panel, writes} = mount([note]);
   const card = cardOf(panel, note.id);
   assert.equal(card.byClass('annotation-reply-box').length, 0);
-  buttonOf(card, 'Quote in new draft').dispatch('click');
+  buttonOf(card, 'Quote in new annotation').dispatch('click');
   const composer = dom.body.byClass('annotation-composer').at(-1);
   assert.equal(composer.byTag('textarea')[0].value, note.body);
   assert.equal(buttonOf(composer, 'Ask now').hidden, true);
@@ -968,10 +970,10 @@ console.log('ok');
   const category = composer.byClass('annotation-category-select')[0];
   category.value = 'read';
   category.dispatch('change');
-  buttonOf(composer, 'Save draft').dispatch('click');
+  buttonOf(composer, 'Save').dispatch('click');
   await settle();
   assert.equal(writes.length, 1);
-  assert.equal(writes[0][0], 'docs/DOC-1/drafts');
+  assert.equal(writes[0][0], 'docs/DOC-1/annotations');
   assert.equal(writes[0][1].body, note.body);
   assert.equal(writes[0][1].category, 'read');
 }
@@ -999,7 +1001,7 @@ for (const intent of ['revision','research']) {
   assert.equal(card.byClass('annotation-reply-open').length, 0, 'a record-only note has no reply bubble');
   const morePanel = card.byClass('annotation-card-more')[0];
   assert.ok(morePanel && morePanel.hidden, 'note More panel starts hidden');
-  const quoteBtn = buttonOf(card, 'Quote in new draft');
+  const quoteBtn = buttonOf(card, 'Quote in new annotation');
   assert.ok(quoteBtn, 'quote-in-new-draft still offered');
   assert.ok(morePanel.byClass('annotation-note-quote-group')[0], 'quote op grouped inside More');
   assert.ok(morePanel.byClass('annotation-note-quote-group')[0].byTag('button').includes(quoteBtn), 'quote op inside its group');

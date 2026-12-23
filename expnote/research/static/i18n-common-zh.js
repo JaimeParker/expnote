@@ -284,4 +284,17 @@ globalThis.ExpnoteI18n.register("common", "zh", {
   "common.theme.safeBar": "安全模式：本页已关闭已保存的主题与自定义 CSS。",
   "common.theme.safeReset": "重置为 cockpit",
   "common.theme.safeLeave": "退出安全模式",
+  "common.settings.tab.avatars": "头像",
+  "common.avatars.note": "PNG、JPEG 或 WebP，最大 512 KB。保存在本机。",
+  "common.avatars.you": "你的头像",
+  "common.avatars.agents": "Agent 头像",
+  "common.avatars.remove": "移除",
+  "common.avatars.uploadFor": "为 {name} 上传图片",
+  "common.avatars.tooLarge": "图片超过 512 KB。",
+  "error.ANNOTATION_LOCKED": "这条批注已不能修改：它已有回复或已交给 agent。",
+  "error.ANNOTATION_LOCKED.remediation": "请重新载入页面，改为在批注串中回复。",
+  "error.AVATAR_TOO_LARGE": "图片超过 512 KB。",
+  "error.AVATAR_TOO_LARGE.remediation": "请选择较小的图片。",
+  "error.AVATAR_BAD_TYPE": "只接受 PNG、JPEG 和 WebP 图片。",
+  "error.AVATAR_BAD_TYPE.remediation": "请选择 PNG、JPEG 或 WebP 文件。"
 });

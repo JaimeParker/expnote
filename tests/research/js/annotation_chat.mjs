@@ -1,0 +1,252 @@
+// Annotation conversations: chat rows and avatars, "Waiting for", the @mention
+// hint, replying to a thread over the same text, the highlight picker, the
+// user's own Edit / Delete, and reading an agent's unanswered thread.
+// usage: RESEARCH_STATIC=<static> node --import ./register.mjs annotation_chat.mjs
+import assert from 'node:assert/strict';
+import {Element_, Range_, Text_, installDom} from './dom_shim.mjs';
+installDom();
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Element_.prototype.matches = function (selector) { return selector.split(',').includes(this.tagName.toLowerCase()); };
+Element_.prototype.closest = function (selector) {
+  for (let n = this; n; n = n.parent) if (n.matches(selector)) return n;
+  return null;
+};
+Range_.prototype.isPointInRange = function (_node, offset) { return offset >= this.startOffset && offset <= this.endOffset; };
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
+globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', userSelect: 'auto'});
+globalThis.innerWidth = 1200;
+globalThis.innerHeight = 800;
+document.compatMode = 'CSS1Compat';
+
+const {resetAvatarState, avatarEl, avatarKind, setOverride} = await import('/research/avatars.js');
+const {awaitingLine, mentionHint, mentionToken, overlappingThreads} = await import('/research/thread-ui.js');
+const {annotate} = await import('/research/annotator.js');
+const {mountAnnotationActivity} = await import('/research/annotation-activity.js');
+const {setLang} = await import('/research/i18n-research.js');
+setLang('en');
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0)); };
+
+const products = {'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI'};
+const useState = (over = {}) => resetAvatarState({products, logos: {'claude-code': 'claude-code.svg', codex: 'codex.svg'}, overrides: {}, ...over});
+const agent = (product, extra = {}) => ({type: 'agent', product, productName: products[product] || product, productInferred: false, model: null, ...extra});
+
+// ---- avatars: override, logo, initial, generic agent; the user's own -------
+{
+  useState();
+  assert.equal(avatarKind({type: 'user'}), 'user');
+  assert.equal(avatarKind(agent('claude-code')), 'logo');
+  assert.equal(avatarKind(agent('codex')), 'mono', 'single-colour marks follow the theme');
+  assert.equal(avatarKind(agent('gemini-cli')), 'initial');
+  assert.equal(avatarEl(agent('gemini-cli')).textContent, 'G');
+  assert.equal(avatarKind(agent(null)), 'agent');
+  useState({overrides: {user: 'a'.repeat(64), 'agent:claude-code': 'b'.repeat(64)}});
+  assert.equal(avatarKind({type: 'user'}), 'override');
+  assert.equal(avatarEl(agent('claude-code')).byTag('img')[0].getAttribute('src'),
+    `/api/research/avatars/agent%3Aclaude-code?v=${'b'.repeat(12)}`);
+  assert.match(avatarEl(agent('codex', {productInferred: true})).getAttribute('title'), /inferred from the model/);
+  useState();
+  const node = avatarEl({type: 'user'});
+  document.body.append(node);
+  setOverride('user', 'c'.repeat(64));
+  assert.equal(node.getAttribute('data-avatar'), 'override', 'mounted avatars follow a new upload');
+  setOverride('user', null);
+  assert.equal(node.getAttribute('data-avatar'), 'user');
+  node.remove();
+}
+
+// ---- who is awaited ---------------------------------------------------------
+{
+  useState();
+  assert.equal(awaitingLine([]), null);
+  assert.equal(awaitingLine(undefined), null);
+  assert.match(awaitingLine(['*']).textContent, /Waiting for.*any agent/);
+  const line = awaitingLine(['codex', 'claude-code']);
+  assert.equal(line.byClass('avatar').length, 2);
+  assert.match(line.textContent, /Codex.*Claude Code/);
+}
+
+// ---- @mention hint ----------------------------------------------------------
+{
+  useState();
+  assert.equal(mentionToken('mail a@co', 9), null, 'an address is not a mention');
+  assert.equal(mentionToken('path/@co'), null);
+  assert.deepEqual(mentionToken('ask @co'), {query: 'co', start: 4, end: 7});
+  const area = new Element_('textarea');
+  const hint = mentionHint(area, () => ['gemini-cli']);
+  const type = value => { area.value = value; area.selectionStart = value.length; area.dispatch('input'); };
+  const key = k => hint.handleKey({key: k, preventDefault() {}, stopPropagation() {}});
+  const slugs = () => hint.node.byTag('li').map(li => li.getAttribute('data-slug'));
+  type('hi @');
+  assert.deepEqual(slugs(), ['gemini-cli', 'claude-code', 'codex'], 'the thread first, then the known products');
+  key('ArrowDown');
+  assert.equal(hint.node.byTag('li')[1].getAttribute('aria-selected'), 'true');
+  assert.equal(key('Enter'), true);
+  assert.equal(area.value, 'hi @claude-code ');
+  assert.equal(hint.node.hidden, true);
+  assert.equal(key('Enter'), false, 'a closed hint leaves Enter to the box');
+  type('@co');
+  assert.deepEqual(slugs(), ['codex']);
+  key('ArrowUp');
+  assert.equal(key('Escape'), true);
+  assert.equal(hint.node.hidden, true);
+  assert.equal(area.value, '@co', 'Escape keeps the text');
+  type('@cod');
+  hint.node.byTag('li')[0].dispatch('click');
+  assert.equal(area.value, '@codex ');
+}
+
+// ---- overlap ----------------------------------------------------------------
+{
+  const at = {a: {start: 0, end: 5}, b: {start: 3, end: 9}, c: {start: 9, end: 12}, d: null};
+  const rows = [
+    {id: 'a', created_at: '2026-01-01', replies: []},
+    {id: 'b', created_at: '2026-01-01', replies: [{created_at: '2026-02-01'}]},
+    {id: 'c', created_at: '2026-03-01', replies: []},
+    {id: 'd', created_at: '2026-03-01'},
+  ];
+  const found = overlappingThreads(rows, {startOffset: 4, endOffset: 9}, ann => at[ann.id]);
+  assert.deepEqual(found.map(a => a.id), ['b', 'a'], 'touching is not overlapping; most recently active first');
+}
+
+// ---- the panel --------------------------------------------------------------
+const thread = (over = {}) => ({
+  id: 'ANN-1', label: 'ANN-1', kind: 'comment', status: 'open', version: 2, visibility: 'published', origin: 'ui',
+  author_type: 'user', author: {type: 'user', product: null}, body: 'First question', created_at: '2026-04-01T10:00:00Z',
+  anchor: {startOffset: 0, endOffset: 5, exact: 'alpha'}, replies: [], awaitingAgents: ['*'], ...over,
+});
+const overview = {createPath: 'annotations', askPath: null, supportsBatches: false, sendsIntent: true};
+function mount(annotations, {adapter = overview, fail = null} = {}) {
+  const cell = new Element_('td'); cell.append(new Text_('alpha beta gamma'));
+  cell.dataset.tableIdx = '0'; cell.dataset.row = '0'; cell.dataset.col = '0';
+  const row = new Element_('tr'); row.append(cell);
+  const root = new Element_('article'); root.append(row);
+  const host = new Element_('div'); document.body.append(host, root);
+  const writes = [], followups = [];
+  const panel = annotate(root, {sha256: 's', versionSeq: 3, annotations},
+    async (...a) => { writes.push(a); }, async () => {}, false, host, null,
+    {...adapter, writeFor: () => async (...a) => { followups.push(a); if (fail) throw fail; }});
+  const composer = document.body.children.filter(n => n.getAttribute('class') === 'annotation-composer').at(-1);
+  return {panel, root, cell, composer, writes, followups};
+}
+const buttonNamed = (scope, name) => scope.byTag('button').find(b => b.textContent === name && !b.hidden);
+const shown = el => !el.hidden && !el.hasAttribute('hidden');
+
+// chat rows
+{
+  useState();
+  const {panel} = mount([thread({replies: [{
+    reply_id: 4, author_type: 'agent', author: agent('codex', {model: 'gpt-9'}), body: 'An answer', created_at: '2026-04-02T10:00:00Z',
+  }]})]);
+  const rows = panel.byClass('annotation-msg');
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(r => r.byClass('annotation-msg-name')[0].textContent), ['You', 'Codex']);
+  assert.deepEqual(rows.map(r => r.byClass('avatar')[0].getAttribute('data-avatar')), ['user', 'mono']);
+  assert.equal(rows[1].byClass('annotation-msg-model')[0].textContent, 'gpt-9');
+  assert.equal(rows[1].byTag('time').length, 1);
+  assert.equal(panel.byClass('annotation-awaiting-any').length, 1);
+}
+
+// replying over the same text
+{
+  useState();
+  const older = thread({id: 'ANN-2', label: 'ANN-2', created_at: '2026-03-01T00:00:00Z'});
+  const {cell, root, composer, writes, followups} = mount([older, thread()]);
+  root.dispatch('dblclick', {target: cell});
+  const heading = () => composer.byTag('h3').filter(shown).map(n => n.textContent);
+  assert.deepEqual(heading(), ['Reply in ANN-1'], 'the most recently active thread is the default');
+  const choice = composer.byClass('annotation-continue-choice')[0];
+  assert.equal(choice.byTag('option').length, 2);
+  assert.ok(!composer.byClass('annotation-request-change').some(shown));
+  choice.value = 'ANN-2';
+  choice.dispatch('change');
+  assert.deepEqual(heading(), ['Reply in ANN-2']);
+  const box = composer.byTag('textarea')[0];
+  box.value = 'and also';
+  composer.byClass('annotation-continue-send')[0].dispatch('click');
+  await settle();
+  assert.deepEqual(followups, [['annotations/ANN-2/reply', {expectedVersion: 2, body: 'and also'}, 'POST']]);
+  root.dispatch('dblclick', {target: cell});
+  const separate = composer.byClass('annotation-continue-separate')[0];
+  separate.checked = true;
+  separate.dispatch('change');
+  assert.ok(shown(composer.byClass('annotation-request-change')[0]));
+  assert.ok(!shown(composer.byClass('annotation-continue-send')[0]));
+  box.value = 'another';
+  composer.byClass('annotation-request-change')[0].dispatch('click');
+  await settle();
+  assert.equal(writes.at(-1)[0], 'annotations');
+  assert.equal(writes.at(-1)[1].intent, 'revision');
+  // text nobody annotated: an ordinary new annotation
+  const fresh = mount([thread({anchor: {startOffset: 100, endOffset: 104, exact: 'zzzz'}})]);
+  fresh.root.dispatch('dblclick', {target: fresh.cell});
+  assert.ok(!shown(fresh.composer.byClass('annotation-continue')[0]));
+}
+
+// the highlight picker
+{
+  useState();
+  document.caretRangeFromPoint = () => ({startContainer: null, startOffset: 2});
+  const pickers = () => document.body.children.filter(n => n.getAttribute('class') === 'annotation-picker');
+  const one = mount([thread()]);
+  let opened = 0;
+  one.panel.byClass('annotation-card')[0].scrollIntoView = () => { opened++; };
+  one.root.dispatch('click', {clientX: 10, clientY: 10});
+  assert.equal(pickers().length, 0, 'one thread opens directly');
+  assert.equal(opened, 1);
+  const two = mount([thread(), thread({id: 'ANN-2', label: 'ANN-2', body: 'Second\nmore', unreadCount: 1})]);
+  two.root.dispatch('click', {clientX: 10, clientY: 10});
+  const [picker] = pickers();
+  const items = picker.byClass('annotation-picker-item');
+  assert.equal(items.length, 2);
+  assert.match(items[1].textContent, /ANN-2.*Second.*1 unread/);
+  assert.equal(items[1].byClass('avatar').length, 1);
+  let chosen = 0;
+  two.panel.byClass('annotation-card')[1].scrollIntoView = () => { chosen++; };
+  items[1].dispatch('click');
+  assert.equal(pickers().length, 0);
+  assert.equal(chosen, 1);
+}
+
+// edit and delete the user's own message
+{
+  useState();
+  const locked = mount([thread({userEditable: false})]);
+  assert.equal(locked.panel.byClass('annotation-edit').length, 0);
+  assert.equal(locked.panel.byClass('annotation-delete').length, 0);
+  const {panel, followups} = mount([thread({userEditable: true})]);
+  panel.byClass('annotation-edit')[0].dispatch('click');
+  const editor = panel.byClass('annotation-inline-edit')[0];
+  assert.equal(editor.byTag('textarea')[0].value, 'First question');
+  editor.byTag('textarea')[0].value = 'Better question';
+  editor.byClass('annotation-inline-save')[0].dispatch('click');
+  await settle();
+  assert.deepEqual(followups.at(-1), ['annotations/ANN-1', {body: 'Better question', expectedVersion: 2, expectedSha256: 's'}, 'PATCH']);
+  panel.byClass('annotation-delete')[0].dispatch('click');
+  assert.equal(followups.length, 1, 'Delete asks first');
+  panel.byClass('annotation-delete-yes')[0].dispatch('click');
+  await settle();
+  assert.deepEqual(followups.at(-1), ['annotations/ANN-1', {expectedVersion: 2}, 'DELETE']);
+  const refused = Object.assign(new Error('raw'), {code: 'ANNOTATION_LOCKED'});
+  const late = mount([thread({userEditable: true})], {fail: refused});
+  late.panel.byClass('annotation-delete')[0].dispatch('click');
+  late.panel.byClass('annotation-delete-yes')[0].dispatch('click');
+  await settle();
+  assert.match(late.panel.byClass('annotation-own')[0].textContent, /can no longer be changed/);
+}
+
+// an agent's thread nobody answered is read with replySeq 0
+{
+  useState();
+  const writes = [];
+  const card = new Element_('section'); document.body.append(card);
+  const ann = thread({author_type: 'agent', author: agent('codex'), unreadCount: 1, awaitingAgents: []});
+  mountAnnotationActivity({
+    ann, card, data: {}, adapter: overview, documentOnly: true,
+    write: async (...a) => { writes.push(a); return {data: {replySeq: 0, unreadCount: 0}}; },
+  });
+  card.dispatch('click');
+  await settle();
+  assert.deepEqual(writes, [['annotations/ANN-1/read', {replySeq: 0}, 'POST']]);
+}
+console.log('annotation conversation UI passed');

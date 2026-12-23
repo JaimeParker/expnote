@@ -413,7 +413,7 @@ def test_a_v21_store_with_versions_and_a_proposal_migrates_intact(tmp_path):
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "25"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
         after = bp.build_blueprint_payload(store)
         assert after["proposal"]["steps"][0]["summary"] == "Invented waiting summary."
         for key in ("current", "versions", "shown", "generatedLine", "attention"):

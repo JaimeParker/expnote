@@ -56,6 +56,7 @@ artifacts = [
   "expnote/research/static/*.js",
   "expnote/research/static/*.css",
   "expnote/research/static/runs/**",
+  "expnote/research/static/avatars/**",
   "expnote/research/static/katex/**",
   "expnote/research/static/fonts/**",
   "expnote/research/static/mermaid/**",
