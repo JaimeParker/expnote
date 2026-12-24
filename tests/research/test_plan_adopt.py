@@ -379,19 +379,20 @@ def test_dry_run_writes_nothing_and_shows_the_whole_change(world):
     assert ops == ["adopt", "retarget-links", "rename"]
     assert "+id: \"PLAN-901\"" in body["data"]["changes"][0]["unifiedDiff"]
     assert body["data"]["missingSections"] == [
-        "1. Question", "2. Scope and non-goals", "3. What to test",
-        "4. How to read the results", "5. Alternatives and prior evidence",
+        "1. Question", "2. Scope", "3. What to test", "4. Read-out rules",
+        "4.1 Rules", "4.2 Figure labels", "5. Alternatives and prior evidence",
     ]  # fmt: skip
     assert snapshot_tree(root) == before and len(audit_records()) == events
 
 
 def test_missing_sections_ignore_numbering_and_case(world):
     root, proj = world
-    text = "# x\n\n## question\n\n### Scope and non-goals\n\n## 3. what to test\n"
+    text = "# x\n\n## question\n\n### Scope\n\n## 3. what to test\n"
     put(proj, DRAFT, text)
     missing = adopt(DRAFT, apply=False)["data"]["missingSections"]
     assert missing == [
-        "4. How to read the results", "5. Alternatives and prior evidence",
+        "4. Read-out rules", "4.1 Rules", "4.2 Figure labels",
+        "5. Alternatives and prior evidence",
     ]  # fmt: skip
 
 

@@ -135,7 +135,11 @@ def research_vault_overlapping(path: Path) -> str | None:
         projects = load_registry().projects.values()
         target = path.expanduser().resolve()
         for project in projects:
-            for vault in [project.vault_root, *project.vault_root_alternates]:
+            for vault in [
+                project.vault_root,
+                *project.vault_root_alternates,
+                *project.former_vault_roots,
+            ]:
                 for candidate in (vault, convert_drive_path(vault)):
                     if not candidate or not Path(candidate).is_absolute():
                         continue

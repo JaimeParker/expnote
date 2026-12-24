@@ -452,7 +452,7 @@ function elBy(tag, text, attrs = {}) {
   // (6) Consumed ctx.scrollRestore: the first AnnotatableDocPage mount
   // reapplies via the handle (after annotate(), panel present), consumes
   // the handle, and a later in-place reload never reapplies it.
-  Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+  Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
   function matchesPart(el, part) {
     if (part === '.math[data-display]') return (el.getAttribute('class') || '').split(/\s+/).includes('math') && el.hasAttribute('data-display');
     if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));

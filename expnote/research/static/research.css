@@ -296,6 +296,9 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 .lang-switch:hover { border-color: var(--muted); }
 .settings-page { max-width: 76rem; margin: 0 auto; min-width: 0; }
 .settings-page [hidden] { display: none; }
+.settings-title { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+.settings-title h1 { margin: 0; }
+.settings-close { flex: none; min-width: 32px; min-height: 32px; }
 .settings-page fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .settings-search { display: flex; gap: .6rem; flex-wrap: wrap; margin: .4rem 0 1rem; }
 .settings-search input, .settings-picker {
@@ -670,6 +673,8 @@ a:hover .lane-label { text-decoration: underline; }
 .plan-rows .plan-row, .plan-row.head { display: grid; grid-template-columns: minmax(0, 1fr) 9.4667rem 6.1333rem 2.6667rem 4.8rem; gap: 0 12px; align-items: baseline; }
 .plan-row { padding: var(--row-pad) 0; border-top: 1px solid var(--rule); }
 .plan-rows > .plan-row:first-child { border-top: 0; }
+.plan-rows > .plan-row[hidden] { display: none; }
+.plan-rows-foot { margin: 6px 0 0; }
 .plan-row.head { color: var(--muted); font-size: var(--font-small); font-weight: 600; padding: 2px 0 6px; border-top: 0; border-bottom: 1px solid var(--rule); }
 .plan-row .n { text-align: right; }
 .plan-name { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 12px; align-items: baseline; }
@@ -1075,6 +1080,16 @@ a.hit-title:hover { color: var(--accent); }
 
 /* ---- close plan dialog and decision history ---------------------------------------------------------------- */
 .plan-close .reason-label, .deviation-close .reason-label { display: grid; gap: 4px; margin-top: 10px; color: var(--muted); font-size: 0.9em; }
+/* The edit form of an Overview document (the Runs page styles its own). */
+.full-detail .edit-form, .plan-page .edit-form, .note-page .edit-form { display: grid; gap: 12px; margin-top: 16px; }
+.full-detail .edit-field, .plan-page .edit-field, .note-page .edit-field { display: grid; gap: 4px; }
+.full-detail .edit-field :is(input, textarea), .plan-page .edit-field :is(input, textarea), .note-page .edit-field :is(input, textarea) {
+  box-sizing: border-box; inline-size: 100%; padding: 8px 10px; border: 1px solid var(--rule);
+  border-radius: var(--r-md); background: var(--panel); color: var(--ink); font: inherit;
+}
+.full-detail .edit-field textarea, .plan-page .edit-field textarea, .note-page .edit-field textarea { font-family: var(--font-mono); font-size: 13px; }
+.full-detail .edit-form .record-actions, .plan-page .edit-form .record-actions, .note-page .edit-form .record-actions { display: flex; gap: 8px; align-items: center; }
+
 .plan-close .reason-input, .deviation-close .reason-input {
   width: 100%; font: inherit; color: var(--ink); background: var(--panel);
   border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 6px 8px; resize: vertical;
@@ -2355,8 +2370,10 @@ html.diagram-dialog-open { overflow: hidden; }
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; cursor: pointer;
   font-size: var(--font-small); color: var(--muted); list-style: revert;
 }
-.annotation-thread > summary::before { content: "▸"; }
-.annotation-thread[open] > summary::before { content: "▾"; }
+/* The browser's own disclosure triangle, the size of a native <summary> marker
+   (the flex summary has no ::marker of its own). */
+.annotation-thread > summary::before { content: counter(fold, disclosure-closed); }
+.annotation-thread[open] > summary::before { content: counter(fold, disclosure-open); }
 .annotation-ask-thread .annotation-thread[open] .annotation-thread-preview { display: none; }
 .annotation-thread-id { flex: 0 0 auto; color: var(--ink); font-weight: 600; }
 .annotation-thread-preview {

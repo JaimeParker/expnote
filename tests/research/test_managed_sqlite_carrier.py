@@ -184,7 +184,7 @@ def test_documents_exist_only_in_sqlite(world):
         ).fetchall()
     assert {r[2] for r in rows} == {"sqlite"}
     assert {r[0] for r in rows} == {"plan", "evidence", "result", "analysis"}
-    assert all(r[3].startswith("@docs/DOC-") for r in rows)
+    assert not [r[3] for r in rows if r[3].startswith("@docs/DOC-")]
     assert not _fails()
     assert _cmd("doctor")["_exit"] == 0
 
@@ -192,7 +192,7 @@ def test_documents_exist_only_in_sqlite(world):
     assert [p["id"] for p in plans["plans"]] == ["PLAN-1"]
     assert [e["stem"] for e in _ok("ev", "list")["ev"]] == ["EV--PLAN-1 Demo ev"]
     assert _ok("read", "PLAN-1")
-    assert _cmd("read", "DOC-0001")["_exit"] == 0
+    assert _cmd("read", "PLAN-1")["_exit"] == 0
     hits = _ok("search", "Guide paragraph")
     assert json.dumps(hits).count("Demo guide") >= 1
     assert _ok("links", "PLAN-1") is not None
@@ -248,8 +248,8 @@ def _candidate(tmp_path, text: bytes, name="generated.md"):
 def test_write_commands_use_the_carrier_with_cas_audit_and_reindex(world):
     stem = "EV--PLAN-1 Demo ev"
     with AnnotationStore.open(PID) as store:
-        before = store.get("discussion_docs", "DOC-0003")
-        old_text = SqliteCarrier(store).read("DOC-0003")
+        before = store.get("discussion_docs", "EV-PLAN-1-1")
+        old_text = SqliteCarrier(store).read("EV-PLAN-1-1")
     audits = len(_audit())
     candidate = _candidate(world, old_text + b"\nGenerated from saved runs.\n")
     cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
@@ -260,23 +260,23 @@ def test_write_commands_use_the_carrier_with_cas_audit_and_reindex(world):
     done = _cmd(*cmd, "--expected-sha256", before["current_sha256"])
     assert done["_exit"] == 0 and not done["data"]["pending"], done
     with AnnotationStore.open(PID) as store:
-        after = store.get("discussion_docs", "DOC-0003")
+        after = store.get("discussion_docs", "EV-PLAN-1-1")
         assert after["current_version_seq"] == before["current_version_seq"] + 1
         assert after["current_sha256"] != before["current_sha256"]
         assert SqliteCarrier(store).text_by_sha(before["current_sha256"]) == old_text
         source = store.conn.execute(
-            "SELECT source FROM doc_versions WHERE doc_id='DOC-0003' "
+            "SELECT source FROM doc_versions WHERE doc_id='EV-PLAN-1-1' "
             "ORDER BY version_seq DESC LIMIT 1"
         ).fetchone()[0]
         assert source == "publish"
     records = _audit()[audits:]
     assert any(
         r["payload"].get("carrier") == "sqlite"
-        and r["payload"].get("docId") == "DOC-0003"
+        and r["payload"].get("docId") == "EV-PLAN-1-1"
         for r in records
     ), records
     # The index follows the write: the next read sees the new text.
-    assert "Generated from saved runs." in json.dumps(_ok("read", "DOC-0003"))
+    assert "Generated from saved runs." in json.dumps(_ok("read", "EV-PLAN-1-1"))
     # A stale hash is refused (CAS_MISMATCH, exit 5) and nothing changes.
     again = _candidate(world, old_text + b"\nAnother output.\n", "again.md")
     stale = _cmd(
@@ -286,7 +286,7 @@ def test_write_commands_use_the_carrier_with_cas_audit_and_reindex(world):
     assert stale["_exit"] == 5, stale
     with AnnotationStore.open(PID) as store:
         assert (
-            store.get("discussion_docs", "DOC-0003")["current_sha256"]
+            store.get("discussion_docs", "EV-PLAN-1-1")["current_sha256"]
             == (after["current_sha256"])
         )
     assert [p.name for p in _md_files()] == ["profile.md"]
@@ -298,7 +298,7 @@ def test_publishing_a_new_document_reports_its_canonical_carried_path(world):
     import re
 
     with AnnotationStore.open(PID) as store:
-        text = SqliteCarrier(store).read("DOC-0003").decode()
+        text = SqliteCarrier(store).read("EV-PLAN-1-1").decode()
     text = re.sub(r"^(record_id|aliases):.*\n", "", text, flags=re.M)
     candidate = _candidate(world, text.encode(), "fresh.md")
     stem = "EV--PLAN-1 Fresh"
@@ -311,7 +311,7 @@ def test_publishing_a_new_document_reports_its_canonical_carried_path(world):
             for r in store.rows("discussion_docs")
             if r["topic_id"] is None and r["slug"] == stem
         ]
-    assert row["doc_id"] not in ("DOC-0001", "DOC-0002", "DOC-0003")
+    assert row["doc_id"] == "EV-PLAN-1-2"
     canonical = f"@docs/{row['doc_id']}.md"
     assert made["data"]["path"].endswith(canonical), made["data"]["path"]
     assert made["data"]["docId"] == row["doc_id"]
@@ -322,7 +322,7 @@ def test_publishing_a_new_document_reports_its_canonical_carried_path(world):
 
 def test_revision_reads_both_carriers(world):
     with AnnotationStore.open(PID) as store:
-        row = store.get("discussion_docs", "DOC-0001")
+        row = store.get("discussion_docs", "PLAN-1")
         sha = row["current_sha256"]
         text = SqliteCarrier(store).text_by_sha(sha)
     # `expnote revision <sha>` reads the stored text.
@@ -394,8 +394,8 @@ def test_a_failure_between_the_document_write_and_the_decision_commit_changes_ne
 
     stem = "EV--PLAN-1 Demo ev"
     with AnnotationStore.open(PID) as store:
-        before = dict(store.get("discussion_docs", "DOC-0003"))
-        old_text = SqliteCarrier(store).read("DOC-0003")
+        before = dict(store.get("discussion_docs", "EV-PLAN-1-1"))
+        old_text = SqliteCarrier(store).read("EV-PLAN-1-1")
     decisions_path = project_state_dir(PID) / "decisions.sqlite"
     candidate = _candidate(world, old_text + b"\nGenerated.\n")
     cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
@@ -420,10 +420,10 @@ def test_a_failure_between_the_document_write_and_the_decision_commit_changes_ne
     assert not (state_dir / annotations.TWO_STORE_MARKER).exists()
     assert not (state_dir / annotations.TWO_STORE_BACKUP).exists()
     with AnnotationStore.open(PID) as store:
-        row = store.get("discussion_docs", "DOC-0003")
+        row = store.get("discussion_docs", "EV-PLAN-1-1")
         assert row["current_sha256"] == before["current_sha256"]
         assert row["current_version_seq"] == before["current_version_seq"]
-        assert SqliteCarrier(store).read("DOC-0003") == old_text
+        assert SqliteCarrier(store).read("EV-PLAN-1-1") == old_text
     with closing(sqlite3.connect(decisions_path)) as conn:
         assert conn.execute("SELECT * FROM workflow ORDER BY 1").fetchall() == (
             state_staged
@@ -481,10 +481,10 @@ def test_an_overview_annotation_opens_on_the_page_of_its_carried_note(world):
                     anchor={"exact": word},
                     expected_sha256=doc.body_sha256(),
                 )
-        pages = {"plan": "plan/PLAN-1", "evidence": "ev/EV--PLAN-1 Demo ev"}
+        pages = {"plan": "plan/PLAN-1", "evidence": "ev/EV-PLAN-1-1"}
         for kind, page in pages.items():
             ann = made[kind]
-            assert ann["topic_id"] is None and ann["doc_id"].startswith("DOC-")
+            assert ann["topic_id"] is None and ann["doc_id"] == page.split("/")[1]
             address = render_address(
                 ann["scope_kind"], ann["scope_id"], ann["local_no"]
             )
@@ -498,7 +498,7 @@ def test_an_overview_annotation_opens_on_the_page_of_its_carried_note(world):
 
 
 def test_new_reports_the_canonical_carried_path(world):
-    """`created` and `applied` name the assigned `@docs/DOC-nnnn.md`; the path
+    """`created` and `applied` name the assigned `@docs/<doc id>.md`; the path
     the user asked for is kept as `requestedPath`."""
     made = _cmd("new", "exec", "--plan", "PLAN-1", "--stage", "s2", "--title", "Two",
                 "--apply")  # fmt: skip
@@ -565,7 +565,7 @@ def test_a_missing_revision_and_a_damaged_one_are_told_apart(world):
     from expnote.research.writeback import project_state_dir
 
     with AnnotationStore.open(PID) as store:
-        sha = store.get("discussion_docs", "DOC-0001")["current_sha256"]
+        sha = store.get("discussion_docs", "PLAN-1")["current_sha256"]
     # Remove any workflow revisions/ copy so `revision` exercises SQLite `doc_texts`.
     rev_file = project_state_dir(PID) / "revisions" / f"{sha}.md"
     rev_file.unlink(missing_ok=True)
@@ -591,7 +591,7 @@ def test_a_missing_revision_and_a_damaged_one_are_told_apart(world):
     assert found and found["status"] == "fail"
     assert any(sha[:12] in line for line in found["items"])
     # Reads of the document itself report `DOC_STORE_DAMAGED`.
-    read_damaged = _cmd("read", "DOC-0001")
+    read_damaged = _cmd("read", "PLAN-1")
     assert read_damaged["_exit"] == 6
     assert read_damaged["error"]["code"] == "DOC_STORE_DAMAGED"
 

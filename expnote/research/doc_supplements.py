@@ -2,9 +2,11 @@
 
 One version of a main document (parent_doc_id/parent_version_seq) owns a list
 of slots (S01, S02, ...); each slot pins one fixed version of a child
-document. The child may live in any topic and keeps its own document number
-and identity. A child created for the attachment carries owned=True; an
-existing document attached cross-topic carries owned=False.
+document. The child may live in any topic and keeps its own identity. A child
+created for the attachment is stored as `<parent>-S<nn>` (`DOC-0047-S01`, read
+`DOC-0047/S01`; an earlier version gave it a DOC number, which it keeps) and
+carries owned=True; an existing document attached cross-topic carries
+owned=False.
 
 Dependency direction: a document version exists on its own, supplements hang
 off it, and annotations never take part here. The rows live in the annotations
@@ -29,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import re
 
+from expnote.research import doc_ids
 from expnote.research.errors import ResearchError
 
 TABLE = "doc_supplements"
@@ -235,6 +238,20 @@ def owned_ids(store):
     }
 
 
+def owned_until(store):
+    """`{owned child: the highest version of it that a slot holds}`. Its versions up
+    to that one are the supplement's own history."""
+    conn = _conn(store)
+    if not _has_table(conn):
+        return {}
+    return dict(
+        conn.execute(
+            "SELECT child_doc_id, MAX(child_version_seq) FROM doc_supplements "
+            "WHERE owned=1 GROUP BY child_doc_id"
+        ).fetchall()
+    )
+
+
 def next_slot(store, parent_id):
     """The next free slot label for a parent, across all its versions.
 
@@ -261,10 +278,10 @@ def resolve(store, address, *, parent_version=None):
     if match is None or int(match.group(2)) < 1:
         raise _not_found(f"invalid supplement address: {address!r}")
     parent_id, slot_no = match.group(1), int(match.group(2))
-    if re.fullmatch(r"DOC-[0-9]{1,6}", parent_id, re.IGNORECASE):
-        parent_id = f"DOC-{int(parent_id[4:]):04d}"
+    parent_id = doc_ids.normalise(parent_id)
     if not _has_table(conn):
         raise _not_found(f"invalid supplement address: {address!r}")
+    parent_id = doc_ids.current_id(conn, parent_id) or parent_id
     if parent_version is None:
         row = conn.execute(
             "SELECT current_version_seq FROM discussion_docs WHERE doc_id=?",

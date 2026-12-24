@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from minivault import build_vault
+from minivault import PROFILE_FIXTURE, build_vault
 from readkit import register
 from test_gates import (
     CONFIRMED,
@@ -563,3 +563,19 @@ def test_unmarked_reopen_suppresses_other_plan_items_and_lists_undated(world):
     assert item["undated"] == ["e1", "exec"] and "--earlier <stem>" in item["message"]
     assert item["command"].startswith(f"expnote plan reopen {PLAN} --mark-existing")
     assert "--apply" not in item["command"]
+
+
+def test_results_named_by_their_id_do_not_collide_after_a_reopening(world):
+    root, proj = world
+    profile = proj / PROFILE_FIXTURE.name
+    text, old = profile.read_text(encoding="utf-8"), 'res: "RES--{pid} {title}"'
+    assert text.count(old) == 1
+    profile.write_text(text.replace(old, 'res: "{id}"'), encoding="utf-8")
+    add_decision(proj, 11, CONFIRMED, f"[[{PLAN_STEM}]]")
+    set_plan(proj, "running", **APPROVED)
+    first = new_res("Same title")["data"]["created"][0]["path"]
+    set_plan(proj, "closed", **APPROVED)
+    assert reopen()["_exit"] == 0
+    second = new_res("Same title")["data"]["created"][0]["path"]
+    names = [path.rsplit("/", 1)[-1] for path in (first, second)]
+    assert names == [f"RES-{PLAN}.md", f"RES-{PLAN}-cycle2.md"]

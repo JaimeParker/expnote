@@ -322,8 +322,9 @@ Plan、Evidence、Result、Analysis、笔记，不再只限于 Runs。卡片始�
   一个标签栏：*Decisions*、*Evidence*、*Results*、*Exec*、*Runs*、*Related*、
   *Issues*（未完成项、deviation、检查 finding）。标签栏里的 *Waiting on you*
   列出这个 plan 属于你的未完成项。
-- **Evidence**（`#/p/<p>/ev`）—— 每篇 evidence 页一行，带图缩略图、标签状态和
-  附录。点图打开查看器（缩放、拖动，`←`/`→` 换裁剪），在那里打标签。
+- **Evidence**（`#/p/<p>/ev`）—— 每篇 evidence 页一行，以计划命名（`EV-<plan id>-<n>`），带图缩略图、标签状态和
+  附录。点图打开查看器（缩放、拖动，`←`/`→` 换裁剪），在那里看图，
+  也可以自己填标签（通常由 agent 填写）。
 - **Results** —— 从 plan 的 *Results* 标签或笔记页进入：读，然后 *Pass review*
   或 *Return for revision*（退回必须写备注）。
 - **Decisions**（`#/p/<p>/decisions`）—— 所有 execution decision，可筛选；工程类

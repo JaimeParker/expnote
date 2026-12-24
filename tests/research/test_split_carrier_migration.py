@@ -131,7 +131,7 @@ def test_split_project_migrates_retires_and_restores_with_its_workflow(tmp_path)
     assert not [f for f in run("check")["data"]["findings"] if f["level"] == "FAIL"]
     # The lifecycle goes on against the carried plan.
     made = ok("new", "exec", "--plan", PLAN, "--stage", "S1", "--title", "S1")
-    assert "@docs/DOC-" in made["created"][0]["path"]
+    assert made["created"][0]["path"].endswith("@docs/PLAN-001-S1.md")
     with AnnotationStore.open(pid) as store:
         assert store.conn.execute(
             "SELECT COUNT(*) FROM discussion_docs WHERE carrier='sqlite'"

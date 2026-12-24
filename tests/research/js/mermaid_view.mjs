@@ -16,7 +16,7 @@ const dom = installDom();
 // The vendored panzoom needs a real layout engine; the panel is tested against a stand-in that
 // records what it is asked to do (the library itself is exercised in the browser).
 Element_.prototype.before = function(...nodes) {
-  const parent = this.parent;
+  const parent = this.parentNode;
   nodes.forEach(node => parent.insertBefore(node, this));
 };
 Element_.prototype.showModal = function() { this.open = true; };

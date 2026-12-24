@@ -10,7 +10,9 @@ from expnote.research import entities
 from expnote.research.errors import ResearchError
 from expnote.research.index import linked_workspaces
 from expnote.research.layout import atomic_bytes
+from expnote.research.plan_ids import page_id, replaced_paths
 from expnote.research.runs import join_runs
+from expnote.research.textkit import fold
 from expnote.research.workflow import (
     digest,
     identity,
@@ -201,11 +203,12 @@ def _carried(view) -> dict:
     The path the index lists a document at (`@docs/<doc_id>.md`) AND the
     physical path it was read from at migration (`view.source_path`): a receipt
     recorded before the migration names its evidence by that file key, and must
-    keep resolving to the stored text (never to a stale or retired file)."""
+    keep resolving to the stored text (never to a stale or retired file). Likewise
+    the listing path under an id that `project ids` replaced."""
     notes = view.cache.get("carried_notes")
     if notes is None:
         carried = [n for n in view.snapshot.notes if n.carrier == "sqlite"]
-        notes = {}
+        notes = replaced_paths(view)
         for note in carried:
             source = view.source_path(note)
             if source != note.path:
@@ -228,6 +231,7 @@ def _hash_file(path, view=None):
 
 
 def _receipt(view, page, note, exec_id, outputs, deliverables):
+    from expnote.research import attachments
     from expnote.research.storage_media import ImageCopies, is_image
     from expnote.research.storage_paths import file_key
     from expnote.research.textkit import iter_links
@@ -281,9 +285,12 @@ def _receipt(view, page, note, exec_id, outputs, deliverables):
         files[file_key(resolved, doc.path)] = sha
         revisions[identity(view.project_id, doc)] = sha
         text = raw.decode("utf-8-sig")
+        image_files.attached[source] = attachments.page_files(view, doc.doc_id)
         image_files.rewrite(text, source, resolved.entry.storage("ev"))
-        for image, asset_sha in image_files.referenced(source).items():
-            files[file_key(resolved, image)] = asset_sha
+        for key, (asset, asset_sha) in image_files.keyed(source).items():
+            if key.startswith(attachments.KEY_PREFIX) and not asset.is_file():
+                raise attachments.bytes_missing(key)
+            files[key] = asset_sha
         figures = doc.get("figures") or []
         targets = set(figures) if isinstance(figures, list) else set()
         targets.update(
@@ -291,6 +298,8 @@ def _receipt(view, page, note, exec_id, outputs, deliverables):
         )
         for target in sorted(targets):
             if is_image(target):
+                if image_files.attachment(target, source):
+                    continue  # recorded above, under its attachment key
                 if asset := image_files.find(target, source):
                     files[file_key(resolved, asset)] = _hash_file(asset)
                     continue
@@ -339,6 +348,76 @@ def _receipt(view, page, note, exec_id, outputs, deliverables):
     }
 
 
+def _same_receipt(view, prior, receipt) -> bool:
+    """Whether `receipt`, made now, says what the stored `prior` says. A stored one
+    may name a page by its listing path under an id that `project ids` replaced, or a
+    figure by the file it was before it became an attachment; it stays as it is,
+    because a review is recorded by its fingerprint."""
+    from expnote.research.attachments import KEY_PREFIX
+    from expnote.research.storage_paths import file_key
+
+    if prior is None:
+        return False
+    resolved = view.context.resolved
+    now = {
+        file_key(resolved, path): file_key(resolved, note.path)
+        for path, note in replaced_paths(view).items()
+    }
+    files = {now.get(name, name): sha for name, sha in prior["files"].items()}
+    current = receipt["files"]
+    if any(name.startswith(KEY_PREFIX) for name in current):
+        files, current = _by_image_name(files), _by_image_name(current)
+    return {**prior, "files": files} == {**receipt, "files": current}
+
+
+def _by_image_name(files) -> dict:
+    """`files` with each image known by its file name, wherever it is kept."""
+    from expnote.research.storage_media import is_image
+
+    return {
+        **{name: sha for name, sha in files.items() if not is_image(name)},
+        "images": {(fold(Path(name).name), sha) for name, sha in files.items()
+                   if is_image(name)},
+    }  # fmt: skip
+
+
+def _attached_figure(view, receipt, name, sha, documents):
+    """The path to compare with the recorded `sha` of the figure `name`: the stored
+    bytes of the page's attachment, also for a receipt that names the file it was
+    before. None when no page of the receipt (`documents`) attaches it.
+
+    Two pages can each have a figure of that file name, and a key can hold an id that
+    another document has now: of the attachments it can mean, the one with `sha`."""
+    from expnote.research import attachments
+    from expnote.research.storage_media import is_image
+
+    if name.startswith(attachments.KEY_PREFIX):
+        doc_id, _, figure = name.removeprefix(attachments.KEY_PREFIX).partition("/")
+        pages = attachments.page_ids(view, doc_id)
+        pages = [page for page in pages if page in documents] or pages
+        rows = [
+            row
+            for page in pages
+            if (row := attachments.page_files(view, page).get(fold(figure)))
+        ]
+        if not rows:  # removed since: a path that does not exist
+            return attachments.assets_dir(view.project_id) / "removed"
+    else:
+        outputs = {p for files in receipt["outputs"].values() for p in files.values()}
+        if not is_image(name) or name in outputs:
+            return None
+        rows = [
+            row
+            for page in documents
+            for row in attachments.page_files(view, page).values()
+            if attachments.basename(row["name"]) == attachments.basename(name)
+        ]
+        if not rows:
+            return None
+    row = next((r for r in rows if r["sha256"] == sha), rows[0])
+    return attachments.assets_dir(view.project_id) / row["sha256"]
+
+
 def _file_checks(view, receipt, *, draft=True):
     from expnote.research.storage import mapped_file, moved_files
 
@@ -350,10 +429,26 @@ def _file_checks(view, receipt, *, draft=True):
             entry = view.cache["workflow"].get(ident, {}).get("labelDraft", {})
             if entry.get("revision") == revision:
                 drafts[revision] = (entry["path"], entry["sha"])
-    return dict(
-        mapped_file(resolved, *drafts.get(sha, (name, sha)), equivalents)
-        for name, sha in receipt["files"].items()
-    )
+    carried = _carried(view)
+    documents = [
+        note.doc_id
+        for note in view.snapshot.notes
+        if note.doc_id
+        and note.type in {"evidence", "evidence-appendix"}
+        and identity(view.project_id, note) in receipt["revisions"]
+    ]
+    checks = {}
+    for name, sha in receipt["files"].items():
+        if figure := _attached_figure(view, receipt, name, sha, documents):
+            # Two figures can have the same bytes; one of them must not hide a
+            # difference of the other.
+            if checks.get(figure, sha) != sha:
+                figure = figure.with_name("changed")
+            checks[figure] = sha
+            continue
+        path, sha = mapped_file(resolved, *drafts.get(sha, (name, sha)), equivalents)
+        checks[carried[path].path if path in carried else path] = sha
+    return checks
 
 
 def _fresh(view, receipt):
@@ -414,6 +509,28 @@ def _save_evidence(view, note, receipt, old, *, reset, apply):
     return state
 
 
+def _running_stages(flow, members):
+    """The running stages that a new version must decide to finish or stop."""
+    return {
+        ident
+        for ident, state in members.items()
+        if state.get("fields", {}).get("status") == "running"
+        and (
+            not flow
+            or ident not in flow.get("running", {})
+            or ident in flow.get("carry", {})
+        )
+    }
+
+
+def _final_results(view, page):
+    return [
+        n
+        for n in view.snapshot.current_plan_members(str(page.get("id")))
+        if n.type == "result" and n.get("status") not in {"superseded", "withdrawn"}
+    ]
+
+
 def proposal(view, page, spec):
     """Validate the plan's requirements and explicit carry-forward choices."""
     deliverables = _contract(spec)
@@ -430,23 +547,9 @@ def proposal(view, page, spec):
     result = impact.get("result")
     if result not in (None, "reuse-body", "rewrite"):
         _bad("impact.result must be reuse-body or rewrite")
-    result_notes = [
-        n
-        for n in view.snapshot.current_plan_members(str(page.get("id")))
-        if n.type == "result" and n.get("status") not in {"superseded", "withdrawn"}
-    ]
-    if result_notes and not result:
+    if _final_results(view, page) and not result:
         _bad("record how to handle the existing RES in impact.result")
-    active = {
-        ident
-        for ident, state in base.items()
-        if state.get("fields", {}).get("status") == "running"
-        and (
-            not old
-            or ident not in old.get("running", {})
-            or ident in old.get("carry", {})
-        )
-    }
+    active = _running_stages(old, base)
     if running.keys() != active:
         _bad(
             f"decide finish or stop for each running stage: {', '.join(sorted(active))}"
@@ -508,12 +611,19 @@ def proposal(view, page, spec):
                 view, page, note, prior["exec"], prior["outputs"], deliverables
             )
         _member(view, page, "exec-plan", receipt["exec"])
-        if action == "reuse" and prior != receipt:
-            require(
-                False,
-                "EV_REVIEW",
-                f"Re-review {ident} because its evidence or criteria changed.",
-            )
+        if action == "reuse":
+            if not _same_receipt(view, prior, receipt):
+                message = (
+                    f"Re-review {_evidence_label(view, ident)} because its evidence, "
+                    "labels or criteria changed since it was registered."
+                )
+                raise gate_failed(
+                    message,
+                    [_gate("FLOW.EV_REVIEW", message)],
+                    remediation="list this page as `review` in the impact; after the "
+                    "approval commit its labels again with `expnote ev label commit`",
+                )
+            receipt = prior
         receipts[ident] = receipt
     return {
         "deliverables": deliverables,
@@ -534,6 +644,48 @@ def proposal(view, page, spec):
             for ident in running
         },
     }
+
+
+def stage_carry(view, page, ident) -> str:
+    """`reuse` when `proposal` lets a new version carry the frozen stage forward."""
+    try:
+        proposal(
+            view, page,
+            {
+                "deliverables": [
+                    {"id": key, **item}
+                    for key, item in flow_of(view, page)["deliverables"].items()
+                ],
+                "impact": {
+                    "exec": {ident: "reuse"},
+                    "running": dict.fromkeys(
+                        _running_stages(flow_of(view, page), inventory(view, page)),
+                        "finish",
+                    ),
+                    "result": "rewrite",
+                },
+            },
+        )  # fmt: skip
+    except ResearchError:
+        return "redo"
+    return "reuse"
+
+
+def evidence_carry(view, page, ident, deliverables=None) -> str:
+    """The most that `proposal` allows for a registered evidence page: `reuse` while it
+    is what was registered (labels filled later are a change), `review` while its
+    record can be made again, else `history`."""
+    flow = flow_of(view, page)
+    prior = flow["evidence"][ident]
+    try:
+        note = _member(view, page, "evidence", ident)
+        receipt = _receipt(
+            view, page, note, prior["exec"], prior["outputs"],
+            deliverables or flow["deliverables"],
+        )  # fmt: skip
+    except ResearchError:
+        return "history"
+    return "reuse" if _same_receipt(view, prior, receipt) else "review"
 
 
 def activate(view, page, proposed, number, revision, apply):
@@ -590,9 +742,33 @@ def activate(view, page, proposed, number, revision, apply):
         "carry": proposed["carry"],
         "evidence": proposed["evidence"],
         "running": {**old_flow.get("running", {}), **proposed["impact"]["running"]},
-        "checklist": {},
-        "conditions": {},
+        **_kept_progress(old_flow, proposed),
     }, changes
+
+
+def _kept_progress(old_flow, proposed):
+    """The checklist steps and condition outcomes that hold under the new version. Only
+    a `plan revise` proposal keeps any; `plan submit` starts from an empty checklist."""
+    if proposed.get("kind") != "contract":
+        return {"checklist": {}, "conditions": {}}
+    deliverables, carry = proposed["deliverables"], proposed["carry"]
+    steps = {
+        ident: {**step, **{key: carry[ident][key] for key in ("revision", "source")}}
+        for ident, step in old_flow.get("checklist", {}).items()
+        if ident in carry and set(step["deliverables"]) <= deliverables.keys()
+    }
+    while lost := [i for i, step in steps.items() if set(step["after"]) - steps.keys()]:
+        for ident in lost:
+            del steps[ident]
+    evidence = proposed["impact"]["evidence"]
+    conditions = {
+        name: row
+        for name, row in old_flow.get("conditions", {}).items()
+        if deliverables.get(name) == old_flow["deliverables"].get(name)
+        and name in deliverables
+        and all(evidence.get(ident) == "reuse" for ident in row["evidence"])
+    }
+    return {"checklist": steps, "conditions": conditions}
 
 
 def _plan_update(view, page, flow, **data):
@@ -744,7 +920,7 @@ def freeze_exec(view, note, plan):
     plan.workflow_reads.add(identity(view.project_id, page))
     plan.workflow_updates[ident] = {
         "execApproval": flow["approval"],
-        "planRevision": flow["revision"],
+        "planRevision": state_of(view, page).get("revision"),
     }
     return plan
 
@@ -842,7 +1018,8 @@ def change_exec(view, note, to, runs, plan):
             return plan
         if already_running:
             require(
-                start.get("approval") == flow["approval"],
+                start.get("approval") == flow["approval"]
+                or flow["carry"].get(ident, {}).get("continues"),
                 "EXEC_VERSION",
                 "Register new runs on a stage started under this PLAN version.",
             )
@@ -866,7 +1043,7 @@ def change_exec(view, note, to, runs, plan):
         plan.workflow_updates[ident] = {
             "start": {
                 "approval": flow["approval"],
-                "planRevision": flow["revision"],
+                "planRevision": state_of(view, page).get("revision"),
                 "execRevision": step["revision"],
                 "runs": pinned,
             }
@@ -913,6 +1090,7 @@ def change_exec(view, note, to, runs, plan):
 def register_evidence(view, ident, exec_id, outputs, apply):
     note = entities.find_by_id(view, "evidence", ident)
     ident = identity(view.project_id, note)
+    named = {"evidenceId": ident, "pageId": page_id(view, note)}
     page = view.snapshot.plan_page_of(note)
     flow = approved(view, page)
     require(
@@ -950,8 +1128,8 @@ def register_evidence(view, ident, exec_id, outputs, apply):
         )
         _runs(view, sorted(runs))
     current = flow["evidence"].get(ident)
-    if current == receipt:
-        return WritePlan([], {"id": ident, "evidence": receipt, "evidenceId": ident})
+    if _same_receipt(view, current, receipt):
+        return WritePlan([], {"id": ident, "evidence": current, **named})
     require(
         current is None or current["exec"] == exec_id,
         "EV_STAGE",
@@ -973,12 +1151,35 @@ def register_evidence(view, ident, exec_id, outputs, apply):
         if ident not in row["evidence"]
     }
     plan = _plan_update(view, page, updated, evidence=receipt)
-    plan.data["evidenceId"] = ident
+    plan.data.update(named)
+    # The plan text it was registered under, for the reader; not in the receipt,
+    # whose fingerprint an earlier review recorded.
+    state["planRevision"] = state_of(view, page).get("revision")
     plan.workflow_updates[ident] = state
     plan.workflow_reads.add(exec_id)
     plan.workflow_files = _file_checks(view, receipt)
     plan.workflow_files[exec_note.path] = step["source"]
     return plan
+
+
+def _evidence_record(view, ident):
+    """The record id a receipt is kept under, from any id the page answers to."""
+    try:
+        note = entities.find_by_id(view, "evidence", ident)
+    except ResearchError as error:
+        if error.code != "NOT_FOUND":
+            raise
+        return ident
+    return identity(view.project_id, note)
+
+
+def _evidence_label(view, ident):
+    """The plan-owned id of a registered evidence page, for messages."""
+    try:
+        note = entities.find_by_id(view, "evidence", ident)
+    except ResearchError:
+        return ident
+    return page_id(view, note) or ident
 
 
 def record_condition(view, plan_id, deliverable, reason, evidence, *, triggered):
@@ -998,7 +1199,11 @@ def record_condition(view, plan_id, deliverable, reason, evidence, *, triggered)
     reason = _text(reason, "condition outcome")
     checks = {}
     reads = set()
-    for ident in _names(evidence, "condition evidence"):
+    evidence = [
+        ident if ident in flow["evidence"] else _evidence_record(view, ident)
+        for ident in _names(evidence, "condition evidence")
+    ]
+    for ident in evidence:
         receipt = flow["evidence"].get(ident)
         require(
             receipt and deliverable not in receipt["outputs"] and _fresh(view, receipt),
@@ -1077,12 +1282,16 @@ def review_evidence(view, note, plan, *, commit):
     require(
         receipt and _fresh(view, receipt),
         "EVIDENCE_CHANGED",
-        f"Register the current evidence for {ident} before reviewing it.",
+        f"Register the current evidence for {_evidence_label(view, ident)} before "
+        "reviewing it.",
     )
     plan.workflow_reads.add(identity(view.project_id, page))
     plan.workflow_files.update(_file_checks(view, receipt))
     if commit:
-        plan.workflow_updates[ident] = {"reviewedEvidence": _fingerprint(receipt)}
+        plan.workflow_updates[ident] = {
+            "reviewedEvidence": _fingerprint(receipt),
+            "reviewedPlanRevision": state_of(view, page).get("revision"),
+        }
     return plan
 
 
@@ -1117,10 +1326,11 @@ def readout_issues(view, page, flow):
                 _gate("FLOW.STAGE_NO_EVIDENCE", f"Register evidence from {ident}.")
             )
     for ident, receipt in flow["evidence"].items():
+        name = _evidence_label(view, ident)
         if not _fresh(view, receipt):
             issues.append(
                 _gate(
-                    "FLOW.EVIDENCE_CHANGED", f"Register the current version of {ident}."
+                    "FLOW.EVIDENCE_CHANGED", f"Register the current version of {name}."
                 )
             )
         elif not evidence_ready(view, flow, ident, receipt):
@@ -1128,11 +1338,14 @@ def readout_issues(view, page, flow):
                 {
                     "code": "FLOW.EVIDENCE_REVIEW",
                     "ok": False,
-                    "message": f"Review {ident}.",
+                    "message": f"Review {name}.",
                     "remediation": (
-                        f"run `expnote ev label show {ident} --json`, have the user "
-                        "review the evidence, then commit the review so the "
-                        "deliverable clears FLOW.EVIDENCE_REVIEW"
+                        f"run `expnote ev label show {name} --json`, fill and "
+                        "commit the labels with `ev label commit` (or mark them not "
+                        "applicable with --not-applicable), citing the user's words "
+                        "or the confirmed decision that delegates labels; this "
+                        "clears FLOW.EVIDENCE_REVIEW, and the user confirms the "
+                        "labels when reviewing the result"
                     ),
                 }
             )
@@ -1190,7 +1403,7 @@ def _body_hash(view, note, raw=None):
     )
 
 
-def _package(view, page, note, flow, raw=None, *, pin_images=False):
+def _package(view, page, note, flow, raw=None, *, submitting=False):
     data = {
         "approval": flow["approval"],
         "planRevision": flow["revision"],
@@ -1200,13 +1413,28 @@ def _package(view, page, note, flow, raw=None, *, pin_images=False):
         "body": _body_hash(view, note, raw),
     }
     stored = state_of(view, note).get("resultSubmission") or {}
-    if pin_images or "images" in stored:
+    if submitting or "images" in stored:
         from expnote.research.results import image_plan
 
         raw = note_raw(view.project_id, note) if raw is None else raw
         source = view.source_path(note)
-        _, images = image_plan(view, source, raw.decode("utf-8-sig"), "res")
+        _, images = image_plan(view, source, raw.decode("utf-8-sig"), "res", page=note)
         data["images"] = sorted(set(images.referenced(source).values()))
+    if submitting or "labels" in stored:
+        # Passing the result confirms the labels it relies on: name the reviewed
+        # text of each evidence page that waits for the user. Labels committed on
+        # agent-reviewed evidence do not change what was submitted. An older
+        # submission has no such entry.
+        data["labels"] = {
+            ident: revision
+            for ident, receipt in sorted(flow["evidence"].items())
+            if _needs_user(flow, receipt)
+            and (
+                revision := view.cache["workflow"]
+                .get(ident, {})
+                .get("reviewedEvidenceRevision")
+            )
+        }
     return data
 
 
@@ -1237,7 +1465,7 @@ def result_submit(view, note, page, plan):
         "RESULT_COUNT",
         "The active PLAN must have one final result.",
     )
-    result = _package(view, page, note, flow, pin_images=True)
+    result = _package(view, page, note, flow, submitting=True)
     require(
         result["body"] != state_of(view, note).get("rewriteFrom"),
         "RESULT_REWRITE",
@@ -1248,6 +1476,7 @@ def result_submit(view, note, page, plan):
         "resultSubmission": result,
         "reviewedResult": None,
         "rewriteFrom": None,
+        "planRevision": state_of(view, page).get("revision"),
     }
     _pin(view, page, flow, plan)
     return plan

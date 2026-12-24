@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse,
@@ -43,8 +43,11 @@ from expnote.research import (
     adopt,
     app_shell,
     appearance,
+    attachments,
     doc_capabilities,
     entities,
+    plan_ids,
+    plan_revise,
     settings_info,
     templates,
     themes,
@@ -92,6 +95,8 @@ from expnote.research.render import (
     render_topic_markdown,
 )
 from expnote.research.search import SearchFilters, search_notes
+from expnote.research.storage_media import is_image
+from expnote.research.textkit import fold
 from expnote.research.todos import all_todos, filter_todos, manual_backend
 from expnote.research.view import ProjectView
 
@@ -225,6 +230,9 @@ def _file_stamp(path: Path) -> tuple[int, int, int, int] | None:
 
 
 def _sqlite_stamp(path: Path) -> tuple:
+    """Changes with the content of a store, not when it is only read: a reader leaves
+    an empty WAL behind, and SQLite run as root sets the owner of a WAL (its ctime)
+    each time it opens one."""
     db_stat = _file_stamp(path)
     db_change = b""
     if db_stat is not None and db_stat[1] >= 28:
@@ -237,6 +245,8 @@ def _sqlite_stamp(path: Path) -> tuple:
     wal = Path(f"{path}-wal")
     wal_stat = _file_stamp(wal)
     wal_head = b""
+    if wal_stat is not None:
+        wal_stat = wal_stat[:3] if wal_stat[1] else None
     if wal_stat is not None and wal_stat[1] >= 24:
         try:
             with wal.open("rb") as fh:
@@ -269,6 +279,7 @@ class _CachedProject:
     methodology_lock: threading.Lock = field(default_factory=threading.Lock)
     methodology_home_cache: dict | None = None
     discuss_health: list | None = None
+    attachments: dict | None = None  # see `attachments._project`
 
 
 def _cached_methodology_home(project_id: str, view: ProjectView) -> dict:
@@ -481,13 +492,20 @@ class ResearchService:
                 hit = self._snapshots.get(pid)
             if hit is not None and hit.stamp == stamp:
                 return hit
-            states = submissions = None
-            proposals: dict = {}
-            if context.entry.workflow:
-                from expnote.research.workflow import read_state
+            # The proposals and the decisions are two reads: a write between them
+            # would pair an old proposed text with the new decision version.
+            for _ in range(5):
+                states = submissions = None
+                proposals: dict = {}
+                if context.entry.workflow:
+                    from expnote.research.workflow import read_state
 
-                states, submissions = read_state(pid, proposals=proposals)
-            snapshot = snapshot_from_index(context, idx_conn, states)
+                    states, submissions = read_state(pid, proposals=proposals)
+                snapshot = snapshot_from_index(context, idx_conn, states)
+                again = self._state_stamp(context, idx_conn)
+                if again == stamp:
+                    break
+                stamp = again
             entry = _CachedProject(
                 stamp=stamp,
                 snapshot=snapshot,
@@ -650,10 +668,13 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
         (row["file_id"], BACKLINK_LIMIT),
     ).fetchall()
     target = resolver.note(row["stem"])
+    label = plan_ids.shown_name(view, effective) if effective else None
     data = {
         "note": {
+            "id": plan_ids.page_id(view, effective) if effective else None,
             "stem": row["stem"],
             "path": row["rel"],
+            **({"pathLabel": label} if label else {}),
             "type": row["type"],
             "entityId": row["entity_id"],
             "status": effective.get("status") if effective else row["status"],
@@ -677,6 +698,14 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
         "_state": state,
         "_revision": revision,
     }
+    if made := plan_revise.made_under(view, effective):
+        data["madeUnder"] = made
+    awaits = effective is not None and effective.get("status") == "first-read"
+    if awaits and row["type"] == "result":
+        # The user confirms the labels with the result: show where there are none.
+        data["note"]["labelsNotApplicable"] = entities.labels_not_applicable(
+            view, effective
+        )
     if revision is not None:
         if row["type"] == "result":
             from expnote.research.results import reviewed_source_changed
@@ -724,6 +753,11 @@ def _annotated_html_and_payload(
             store,
             run_app=run_app,
             source=source,
+            archived=plan_ids.registered_images(
+                view, doc.note, payload["sha256"] if version is not None else None
+            ),
+            attached=attachments.page_files(view, doc.note.doc_id, version=version),
+            archived_first=attachments.is_old_version(view, doc.note.doc_id, version),
             context_scope=scope,
         )
     return html, payload
@@ -1128,6 +1162,7 @@ def build_router(service: ResearchService) -> APIRouter:
     ) -> JSONResponse:
         with service.view(project_id, refresh) as view:
             page = entities.find_plan(view, plan_id)
+            attached = attachments.page_files(view, page.doc_id)
             if annotations:
                 html, block = _annotated_html_and_payload(
                     view,
@@ -1143,6 +1178,7 @@ def build_router(service: ResearchService) -> APIRouter:
                     view,
                     run_app=service.run_app,
                     source=view.source_path(page),
+                    attached=attached,
                 )
                 block = None
             data = {
@@ -1151,6 +1187,9 @@ def build_router(service: ResearchService) -> APIRouter:
                 "gates": entities.plan_gates(view, page),
                 "html": html,
                 "display": display_strings(view),
+                "attachments": attachments.listing(
+                    view, page.doc_id, version=version
+                ),
             }
             if block is not None:
                 data["annotation"] = block
@@ -1168,7 +1207,10 @@ def build_router(service: ResearchService) -> APIRouter:
                 if current_note:
                     if block is None:
                         data["html"] = render_markdown(
-                            current_note["body"], view, run_app=service.run_app
+                            current_note["body"],
+                            view,
+                            run_app=service.run_app,
+                            attached=attached,
                         )
                     data["sourceChanged"] = (
                         current_note["body"].strip() != page.body.strip()
@@ -1177,8 +1219,12 @@ def build_router(service: ResearchService) -> APIRouter:
                     {
                         "revision": revision,
                         "decision": entities.decision_id(view, decision),
+                        **_revision_item(view, number, decision),
                         "html": render_markdown(
-                            revision_text(project_id, revision), view
+                            revision_text(project_id, revision), view,
+                            attached=attachments.revision_files(
+                                view, page.doc_id, revision
+                            ),
                         ),
                     }
                     for number, (owner, revision) in view.cache["submissions"].items()
@@ -1187,7 +1233,22 @@ def build_router(service: ResearchService) -> APIRouter:
                     and decision.scope in (None, RESEARCH)
                     and decision.status == "proposed"
                 ]
+                data["versions"] = plan_revise.plan_versions(view, plan_id)
             return _ok("plan", data, view)
+
+    @router.get(f"{api}/projects/{{project_id}}/plans/{{plan_id}}/versions")
+    @_guarded("plan versions")
+    def plan_versions(
+        project_id: str,
+        plan_id: str,
+        old: str | None = Query(None, alias="from"),
+        new: str | None = Query(None, alias="to"),
+    ) -> JSONResponse:
+        """The approved versions, and with `from` and `to` how two of them differ."""
+        with service.view(project_id) as view:
+            pair = (old, new) if old and new else None
+            data = plan_revise.versions_data(view, plan_id, pair)
+            return _ok("plan versions", data, view)
 
     @router.get(f"{api}/projects/{{project_id}}/plans/{{plan_id}}/bundle")
     @_guarded("plan bundle")
@@ -1269,16 +1330,23 @@ def build_router(service: ResearchService) -> APIRouter:
                 from expnote.research.workflow import revision_text
 
                 plan_id, sha = submitted
+                of_plan = entities.find_plan(view, plan_id).doc_id
                 data["submission"] = {
                     "plan": plan_id,
                     "revision": sha,
-                    "html": render_markdown(revision_text(project_id, sha), view),
+                    "html": render_markdown(
+                        revision_text(project_id, sha), view,
+                        attached=attachments.revision_files(view, of_plan, sha),
+                    ),
                 }
                 if proposed := view.cache.get("proposals", {}).get(item["number"]):
                     page = entities.find_plan(view, plan_id)
                     base = proposed.get("baseRevision")
                     data["submission"]["workflow"] = proposed
-                    if base:
+                    facts = plan_revise.revision_facts(view, item["number"])
+                    if facts:
+                        data["submission"].update(revise=facts, diff=facts["diff"])
+                    elif base:
                         before = parse_note(
                             page.path, page.rel, revision_text(project_id, base)
                         )
@@ -1296,30 +1364,30 @@ def build_router(service: ResearchService) -> APIRouter:
                         )
             resolver = LinkResolver(view, service.run_app)
             body = item.get("body")
-            item["html"] = (
-                render_markdown(body, view, run_app=service.run_app) if body else ""
-            )
+            shown = {
+                "run_app": service.run_app,
+                "attached": attachments.decision_files(view, item["number"]),
+            }
+            item["html"] = render_markdown(body, view, **shown) if body else ""
             item["sectionsHtml"] = {
-                name: render_markdown(text, view, run_app=service.run_app)
+                name: render_markdown(text, view, **shown)
                 for name, text in (item.get("sections") or {}).items()
                 if text
             }
             for key in ("decisionText", "landsText"):
                 if item.get(key):
-                    item[key + "Html"] = render_markdown(
-                        item[key], view, run_app=service.run_app
-                    )
+                    item[key + "Html"] = render_markdown(item[key], view, **shown)
             if item.get("title"):
                 item["titleHtml"] = render_topic_inline(
                     item["title"], view, allow_links=False
                 )
             if item.get("authorization"):
                 item["authorizationHtml"] = render_topic_markdown(
-                    item["authorization"], view
+                    item["authorization"], view, attached=shown["attached"]
                 )
             if item.get("historicalSource"):
                 item["historicalSourceHtml"] = render_markdown(
-                    item["historicalSource"], view, run_app=service.run_app
+                    item["historicalSource"], view, **shown
                 )
             for ref in data["refsIn"]:
                 ref["href"] = resolver.note(ref["stem"]).href
@@ -1366,6 +1434,17 @@ def build_router(service: ResearchService) -> APIRouter:
                 and (not status or r["status"] == status)
                 and (not label_state or r["labelState"] == label_state)
             ]
+            for row in rows:
+                # The tile shows the first figure as it was when registered.
+                note = view.snapshot.note(fold(row["stem"]))
+                if not note or not row["figures"]:
+                    continue
+                kept = plan_ids.registered_images(view, note)
+                attached = attachments.page_files(view, note.doc_id)
+                if kept or attached:
+                    row["thumbnailUrl"] = note_image_url(
+                        view, row["figures"][0], view.source_path(note), kept, attached
+                    )
             return _ok(
                 "ev",
                 {"ev": rows, "display": display_strings(view)},
@@ -1385,6 +1464,8 @@ def build_router(service: ResearchService) -> APIRouter:
         with service.view(project_id, refresh) as view:
             data = entities.ev_detail(view, stem)
             note = entities.find_by_id(view, "evidence", stem)
+            figures = plan_ids.registered_images(view, note)
+            attached = attachments.page_files(view, note.doc_id)
             if annotations:
                 html, block = _annotated_html_and_payload(
                     view,
@@ -1402,11 +1483,16 @@ def build_router(service: ResearchService) -> APIRouter:
                     view,
                     run_app=service.run_app,
                     source=view.source_path(note),
+                    archived=figures,
+                    attached=attached,
                 )
             data["ev"]["figureUrls"] = [
-                note_image_url(view, name, view.source_path(note))
+                note_image_url(view, name, view.source_path(note), figures, attached)
                 for name in data["ev"]["figures"]
             ]
+            data["attachments"] = attachments.listing(
+                view, note.doc_id, version=version
+            )
             if view.context.entry.workflow:
                 from expnote.research.workflow import identity, recorded_evidence_labels
 
@@ -1418,6 +1504,8 @@ def build_router(service: ResearchService) -> APIRouter:
                         view,
                         run_app=service.run_app,
                         source=view.source_path(note),
+                        archived=figures,
+                        attached=attached,
                     )
                 appendix = entities._linked_note(view, note, "appendix")
                 if appendix:
@@ -1426,8 +1514,14 @@ def build_router(service: ResearchService) -> APIRouter:
                         view,
                         run_app=service.run_app,
                         source=view.source_path(appendix),
+                        archived=plan_ids.registered_images(view, appendix),
+                        attached=attachments.page_files(view, appendix.doc_id),
                     )
-            _add_cell_html(data["ev"], view, service.run_app)
+            _add_cell_html(
+                data["ev"], view, run_app=service.run_app,
+                source=view.source_path(note), archived=figures, attached=attached,
+            )  # fmt: skip
+            data["madeUnder"] = plan_revise.made_under(view, note)
             data["display"] = display_strings(view)
             data["write"] = {"remark": writes.remark_supported(view)}
             return _ok("ev show", data, view)
@@ -1525,6 +1619,10 @@ def build_router(service: ResearchService) -> APIRouter:
             result = view.checks(plan)
             codes = {c for c in (code or "").split(",") if c}
             data, _ = check_data(result, levels=levels, codes=codes)
+            labels = plan_ids.path_labels(view)
+            for finding in [*data["findings"], *data["newCodes"]]:
+                if label := labels.get(finding["where"]):
+                    finding["whereLabel"] = label
             return _ok("check", data, view)
 
     @router.get(f"{api}/projects/{{project_id}}/doctor")
@@ -1543,14 +1641,17 @@ def build_router(service: ResearchService) -> APIRouter:
     def revision(project_id: str, sha: str) -> JSONResponse:
         from expnote.research.model import parse_note
         from expnote.research.refs import refuse_pending_recovery
-        from expnote.research.workflow import revision_text
+        from expnote.research.workflow import identity, revision_text
 
         refuse_pending_recovery(project_id)
         with service.view(project_id) as view:
             known = {rev for _, rev in view.cache.get("submissions", {}).values()}
             files = {}
-            for state in view.cache.get("workflow", {}).values():
+            owner = None
+            for ident, state in view.cache.get("workflow", {}).items():
                 reviewed = state.get("reviewedEvidenceRevision")
+                if sha in (state.get("revision"), reviewed, *state.get("history", [])):
+                    owner = ident
                 known.update(
                     (state.get("revision"), state.get("planRevision"), reviewed)
                 )
@@ -1578,13 +1679,28 @@ def build_router(service: ResearchService) -> APIRouter:
                 else Path(sha + ".md")
             )
             parsed = parse_note(path, path.name, text)
+            page = next(
+                (n for n in view.snapshot.notes if identity(project_id, n) == owner),
+                None,
+            )
+            states = view.cache.get("workflow", {})
+            archived = plan_ids.own_figures(
+                view,
+                files or plan_ids.archived_figures(states, {}, sha),
+                page.doc_id if page else None,
+            )
             return _ok(
                 "revision",
                 {
                     "revision": sha,
                     "title": parsed.get("title") or "Research revision",
                     "html": render_markdown(
-                        parsed.body, view, run_app=service.run_app, archived=files
+                        parsed.body, view, run_app=service.run_app,
+                        archived=archived,
+                        attached=attachments.revision_files(
+                            view, page.doc_id if page else None, sha, archived
+                        ),
+                        archived_first=True,
                     ),
                     "files": files,
                 },
@@ -1663,9 +1779,10 @@ def build_router(service: ResearchService) -> APIRouter:
             note = candidates[0]
             kind = view.snapshot.entity_type(note)
             page = "ev" if kind == "evidence" else "plan" if kind == "plan" else "note"
+            arg = plan_ids.page_id(view, note) if page != "note" else None
             return _ok(
                 "record",
-                {"page": page, "arg": ident if page == "plan" else note.stem},
+                {"page": page, "arg": ident if page == "plan" else arg or note.stem},
                 view,
             )
 
@@ -1745,6 +1862,36 @@ def build_router(service: ResearchService) -> APIRouter:
                 etag=etag,
             )
 
+    @router.get(f"{api}/projects/{{project_id}}/attachments/{{page}}/{{name:path}}")
+    @_guarded("attachments")
+    def page_attachment(
+        project_id: str, page: str, name: str, request: Request,
+        sha256: str | None = None,
+    ):  # fmt: skip
+        """A file of a page: the live one, or with `sha256` the one it had under that
+        name. The name is looked up in the table and never becomes a path."""
+        # The hash in the address names the bytes, so they never change under it.
+        cache = "max-age=31536000, immutable" if sha256 else "max-age=60"
+        with service.view(project_id) as view:
+            row = attachments.stored_row(view, page, name, sha256)
+            path = row and attachments.blob(view.project_id, row["sha256"])
+            if not path:
+                raise _not_found(f"no attachment {name!r} of {page!r}")
+            filename = Path(row["name"]).name
+            if is_image(filename) and row["size"] <= MAX_IMAGE_BYTES:
+                return _serve_image(path, filename, row["sha256"], request, cache=cache)
+            return _conditional_file_response(
+                path,
+                request,
+                filename=filename,
+                media_type=row["media_type"],
+                headers={
+                    "Cache-Control": f"private, {cache}",
+                    "X-Content-Type-Options": "nosniff",
+                },
+                etag=f'"{row["sha256"]}"',
+            )
+
     @router.get(f"{api}/projects/{{project_id}}/note/{{stem}}")
     @_guarded("note")
     def note(
@@ -1757,6 +1904,8 @@ def build_router(service: ResearchService) -> APIRouter:
         with service.view(project_id, refresh) as view:
             page = note_page(view, service.run_app, project_id, stem)
             data = {k: v for k, v in page.items() if not k.startswith("_")}
+            shown = page["_effective"].doc_id if page["_effective"] else None
+            data["attachments"] = attachments.listing(view, shown, version=version)
             # Only result/analysis notes are annotatable; a plain note never
             # opens the annotation store, flag or not.
             note_type = page["note"].get("type")
@@ -1788,14 +1937,24 @@ def build_router(service: ResearchService) -> APIRouter:
                     source=view.source_path(page["_effective"])
                     if page["_effective"]
                     else None,
+                    archived=plan_ids.registered_images(view, page["_effective"])
+                    if page["_effective"]
+                    else None,
+                    attached=attachments.page_files(view, shown),
                 )
             if page["_revision"] is not None:
+                sha = page["_state"]["revision"]
+                archived = page["_revision"]["archived"] or (
+                    plan_ids.registered_images(view, page["_effective"], sha)
+                )
                 data["revisionHtml"] = render_markdown(
                     page["_revision"]["body"],
                     view,
                     run_app=service.run_app,
                     source=view.source_path(page["_effective"]),
-                    archived=page["_revision"]["archived"],
+                    archived=archived,
+                    attached=attachments.revision_files(view, shown, sha, archived),
+                    archived_first=True,
                 )
             return _ok("note", data, view)
 
@@ -1867,6 +2026,12 @@ def build_router(service: ResearchService) -> APIRouter:
             project_id,
             "plan withdraw",
             _plan_close_builder(plan_id, withdrawn=True),
+        )
+
+    @router.post(f"{api}/projects/{{project_id}}/plans/{{plan_id}}/revise")
+    async def revise_plan(project_id: str, plan_id: str, request: Request):
+        return await gui_write(
+            request, project_id, plan_revise.COMMAND, _plan_revise_builder(plan_id)
         )
 
     @router.post(f"{api}/projects/{{project_id}}/plans/adopt")
@@ -1989,6 +2154,7 @@ def _decision_builder(ident: str, status: str):
             status,
             authorization=_text(body, "note"),
             expected_version=_version(body),
+            expected_revision=_text(body, "submission"),
             by_user=True,
             apply=not body.get("dryRun", False),
         )
@@ -2014,6 +2180,58 @@ def _plan_close_builder(plan_id: str, *, withdrawn: bool = False):
         )
 
     return build
+
+
+def _plan_revise_builder(plan_id: str):
+    """The user's own edit of an approved plan: a proposal, approved with one click."""
+
+    def build(view: ProjectView, body: dict) -> writes.WritePlan:
+        from expnote.research.discuss_web import _preview_store
+        from expnote.research.document_model import load_document
+
+        with _preview_store(view.project_id) as store:
+            page = load_document(view, "plan", plan_id, store=store)
+            caps = page.capabilities(store)
+        if caps["editLock"] == "config_invalid":
+            raise doc_capabilities.deny_edit(caps, plan_id)
+        if caps.get("revise") is False:  # the user switched editing off
+            raise doc_capabilities.deny_edit({**caps, "editLock": None}, plan_id)
+        text = body.get("body")
+        if not isinstance(text, str):
+            raise _bad_value("body must be text")
+        replace = _text(body, "decision")
+        return plan_revise.propose(
+            view,
+            plan_id,
+            body=text,
+            expected_sha256=_expected_sha(body),
+            reason=_text(body, "reason", required=True) or "",
+            author="user",
+            unaffected=_text(body, "unaffected") or None,
+            decision=replace or None,
+            replace=bool(replace),
+            apply=not body.get("dryRun", False),
+            suggest=True,
+        )
+
+    return build
+
+
+def _revision_item(view: ProjectView, number: int, decision) -> dict:
+    """A pending `plan revise` proposal: what the approver has to judge, and what the
+    Approve and Reject buttons need. Empty for a `plan submit` version."""
+    facts = plan_revise.revision_facts(view, number)
+    if facts is None:
+        return {}
+    row = {
+        "id": entities.decision_id(view, decision),
+        "number": decision.number,
+        "status": decision.status,
+        "version": decision.version,
+        "source": decision.source,
+        "submission": facts["submission"],
+    }
+    return {"revise": facts, "decisionRow": row}
 
 
 def _plan_adopt_builder(view: ProjectView, body: dict) -> writes.WritePlan:
@@ -2157,7 +2375,7 @@ def _todo_drop_builder(todo_id: str):
     return build
 
 
-def _add_cell_html(ev: dict, view: ProjectView, run_app: bool) -> None:
+def _add_cell_html(ev: dict, view: ProjectView, **images) -> None:
     """Additive inline HTML beside the raw cell text.
 
     Adds `headerHtml` (both tables), `rowsHtml` (endpoint table) and `keyHtml` /
@@ -2166,17 +2384,17 @@ def _add_cell_html(ev: dict, view: ProjectView, run_app: bool) -> None:
     for table in (ev.get("endpointTable"), ev.get("labelTable")):
         if table:
             table["headerHtml"] = render_inline_cells(
-                table["header"], view, run_app=run_app
+                table["header"], view, **images
             )
     endpoints = ev.get("endpointTable")
     if endpoints:
         flat = [cell for row in endpoints["rows"] for cell in row]
-        html = iter(render_inline_cells(flat, view, run_app=run_app))
+        html = iter(render_inline_cells(flat, view, **images))
         endpoints["rowsHtml"] = [[next(html) for _ in row] for row in endpoints["rows"]]
     labels = ev.get("labelTable")
     if labels:
         flat = [c for row in labels["rows"] for c in (row["key"], *row["values"])]
-        html = iter(render_inline_cells(flat, view, run_app=run_app))
+        html = iter(render_inline_cells(flat, view, **images))
         for row in labels["rows"]:
             row["keyHtml"] = next(html)
             row["valuesHtml"] = [next(html) for _ in row["values"]]
@@ -2310,7 +2528,9 @@ def _image_response(view: ProjectView, name: str, request: Request) -> Response:
     )
 
 
-def _serve_image(path, filename, indexed_sha, request, *, indexed_stat=None):
+def _serve_image(
+    path, filename, indexed_sha, request, *, indexed_stat=None, cache="max-age=60"
+):
     extension = Path(filename).suffix.lower().lstrip(".")
     if extension not in IMAGE_EXTS:
         raise ResearchError(
@@ -2324,7 +2544,7 @@ def _serve_image(path, filename, indexed_sha, request, *, indexed_stat=None):
             "IMAGE_TOO_LARGE", f"{filename!r} is larger than 25 MB", exit_code=2
         )
     headers = {
-        "Cache-Control": "private, max-age=60",
+        "Cache-Control": f"private, {cache}",
         "Last-Modified": formatdate(stat_result.st_mtime, usegmt=True),
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox",

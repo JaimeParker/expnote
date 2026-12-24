@@ -188,6 +188,18 @@ expnote methodology plan request PLAN-002 --quote "try the epsilon sweep next" \
 - `plan request` 记录用户的请求；对用户请求的 plan，tests 和 prediction 可选，
   你给了就以你的名义记录。
 
+已批准的 plan 不能原地编辑。提出一个新版本，由用户批准；在此之前已批准的正文继续有效：
+
+```bash
+expnote plan revise PLAN-001 --from-file body.md --expected-sha256 <sha256> \
+  --reason "the seed count was wrong" --agent model-name --apply
+```
+
+如果工作开始后的改动被标记（规则、表格、数字、比较或规则章节），加上
+`--unaffected "<why>"` 或 `--impact <json>`（{ref}`zh-state-machines`）。把输出的 diff
+给用户看；用户同意后，用他们的原话运行输出的 `approveCommand`：它写明用户读过的正文，
+该正文被替换后命令会失败。
+
 结果分析被确认时（`expnote res review --verdict pass --apply`），expnote 在受测
 记录上写 review mark，并把已决定的 Decision 移到 *待重看*。如果进程在两步之间
 中断，会留下 `LOOP.REVIEW_MARK_MISSING`（两个 check 里都是 FAIL），这样修：

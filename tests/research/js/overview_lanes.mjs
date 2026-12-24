@@ -96,4 +96,40 @@ const state = { homeLayout: 'default', projects: [{ id: 'mockid', name: 'Proj' }
   dom.resize(holder);
   assert.equal(holder.byTag('svg').length, 1, 'observer draws once at real width');
 }
+// Closed plans: the latest closed (by the closing decision's date, then its number) come
+// first; only three show until the button opens the rest, and a status filter shows all.
+{
+  const row = (id, status, closedOn, closedDecision) => ({ ...plans[0], id, title: id, status, path: `p/${id}.md`, closedOn, closedDecision });
+  const many = [
+    row('PLAN-2', 'running', null, null),
+    row('PLAN-3', 'closed', '2026-03-01', 'DEC-0003'),
+    row('PLAN-4', 'closed', '2026-05-01', 'DEC-0009'),
+    row('PLAN-5', 'superseded', '2026-05-01', 'DEC-0010'),
+    row('PLAN-6', 'closed', '2026-04-01', 'DEC-0005'),
+    row('PLAN-7', 'closed', '2026-01-01', 'DEC-0001'),
+  ];
+  payloads['/projects/mockid/plans'] = { data: { plans: many } };
+  const ids = (rows) => rows.map((r) => r.byClass('plan-tag')[0]?.textContent || r.textContent.split(/\s/)[0]);
+  const { node } = await PAGES.plans({ project: 'mockid', params: new URLSearchParams(), api: fakeApi([]), state });
+  const finished = node.byTag('details').find((d) => d.getAttribute('id') === 'finished');
+  const rows = finished.byClass('plan-row');
+  assert.ok(ids(rows)[0].includes('PLAN-5') && ids(rows)[1].includes('PLAN-4') && ids(rows)[2].includes('PLAN-6'), ids(rows).join());
+  assert.deepEqual(rows.map((r) => !!r.hidden), [false, false, false, true, true]);
+  const more = finished.byClass('plan-rows-more')[0];
+  assert.equal(more.textContent, 'Show all 5');
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  more.dispatch('click');
+  assert.deepEqual(rows.map((r) => !!r.hidden), [false, false, false, false, false]);
+  assert.equal(more.textContent, 'Show only the latest 3');
+  more.dispatch('click');
+  assert.equal(rows[3].hidden, true);
+  const running = node.byClass('plans-panel')[0].byClass('plan-rows')[0].byClass('plan-row');
+  assert.equal(running.length, 1, 'every open plan shows');
+
+  const filtered = (await PAGES.plans({ project: 'mockid', params: new URLSearchParams('status=closed'), api: fakeApi([]), state })).node;
+  const all = filtered.byTag('details').find((d) => d.getAttribute('id') === 'finished');
+  assert.equal(all.byClass('plan-rows-more').length, 0, 'a status filter shows every plan');
+  assert.ok(all.byClass('plan-row').every((r) => !r.hidden));
+  payloads['/projects/mockid/plans'] = { data: { plans } };
+}
 console.log('ok');

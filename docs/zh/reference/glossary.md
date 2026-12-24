@@ -155,6 +155,7 @@
 **文档（Document，`DOC-`）**
 : 一份已保存的文档，带编号、不可变的版本。它的正文是 SQLite 里的一行；发布不会
   在磁盘上创建 Markdown 文档文件，只有明确运行 `doc export` 才会写出可读文件。
+  只有方法论文档使用 `DOC-` 编号，其它页面的 id 见 {ref}`zh-document-ids`。
 
 **轮次（Round）**
 : 方法论 topic 内一个编号的讨论工作包（`<topic>#<n>`），把两个用户检查点之间的
@@ -191,7 +192,8 @@
   `address`、`label`、`scope`、`localNo`、`legacyId`。
 
 **总览文档（Overview document）**
-: 计划、证据、结果或分析页面，在首次批注或记录时注册为文档（`DOC-…`）。它的
+: 计划、证据、结果或分析页面，在首次批注或记录时以自己的 id
+  （`PLAN-001`、`EV-PLAN-001-1`）注册为文档。它的
   版本只在写入时记录（`doc record`；创建批注时会记录当前正文；保存即发布，没有
   草稿或批次）。agent 用 `methodology doc annotate` 给它加批注，用
   `methodology doc show <ref> --annotations` 读取其批注；在其批注上拒绝 `decide`。

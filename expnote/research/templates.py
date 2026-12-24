@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from expnote.research import newnote
-from expnote.research.checks import rules_section
+from expnote.research.checks import ambiguous_headings, rules_section
 from expnote.research.edits import FileFormat, encode_note
 from expnote.research.errors import ResearchError
 from expnote.research.layout import atomic_bytes
@@ -295,16 +295,17 @@ def _sample(context: ProjectContext, kind: str, text: str, scope: str) -> str:
         },
         "appendix": {"plan": plan_link, "parent": f"[[{subs.get('ev')}]]"},
         "res": {"id": subs.get("id"), "plan": plan_link, "status": "draft"},
-        "analysis": {
-            "title": subs["title"],
-            "results": ["[[RES-EXAMPLE-9100A]]"],
-        },
+        # `new analysis` writes `results` itself, whatever the template holds.
+        "analysis": {"title": subs["title"]},
     }[kind]
     for key, value in required.items():
         if note.get(key) != value:
             raise _invalid(f"The example YAML field {key} must render as {value!r}.")
     if kind == "exec" and rules_section(note.body, profile) is None:
         raise _invalid(f"Include the rules section headed {profile.heading_rules!r}.")
+    heading = {"exec": profile.heading_rules, "ev": profile.heading_observation}
+    if kind in heading and (clash := ambiguous_headings(note.body, heading[kind])):
+        raise _invalid(f"{clash}.")
     if kind == "ev":
         section = section_text(
             note.body,

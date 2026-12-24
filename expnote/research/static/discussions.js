@@ -1,5 +1,5 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
+import {attachmentsSection,h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {batchList} from '/research/annotator.js';
@@ -504,6 +504,8 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     const ownSupplements = supplementsOf(d);
     const hasOutline = Boolean(content?.querySelectorAll?.('h2,h3')?.length);
     if (ownSupplements.length && !hasOutline) out.push(panel(locSpan('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
+    const files = attachmentsSection(d.attachments);
+    if (files) out.push(files);
     const archived = d.versionSeq < d.current_version_seq;
     if (archived) out.push(h('aside', {class: 'discussion-banner discussion-archived'},
       bindText(h('span', null), 'disc.doc.archivedBanner', {version: d.versionSeq}),
@@ -1010,7 +1012,7 @@ export async function discussionsPage(ctx) {
           if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
           e.preventDefault?.(); jumpTo(document.getElementById?.(x.id), 'center');
         }}, x.id), decisionLine(x), 'disc.now.decide')),
-        ...instructBatches.map(b => nowRow('warn', h('a', {class:'num', href:documentHref(ctx.project, {doc_id:b.docId})}, b.batchId || b.docId || ''), locSpan('disc.now.batchLine', {doc:b.docId || '', count:(b.annotations || []).length}), 'disc.now.instruct')),
+        ...instructBatches.map(b => nowRow('warn', h('a', {class:'num', href:documentHref(ctx.project, {doc_id:b.docId})}, b.batchId || docLabel(b.docId)), locSpan('disc.now.batchLine', {doc:docLabel(b.docId), count:(b.annotations || []).length}), 'disc.now.instruct')),
         agentQuestions ? nowRow('warn', locSpan('disc.now.questionsId'), locSpan('disc.brief.agentQuestions', {count:agentQuestions}), 'disc.now.answer') : null,
         unconfirmed ? nowRow('warn', locSpan('disc.now.unconfirmedId'), locSpan('disc.now.unconfirmed', {count:unconfirmed}), 'disc.now.confirm') : null,
       ].filter(Boolean);

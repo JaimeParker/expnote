@@ -2,7 +2,7 @@
 // across parts and phases, the ordered pipeline, approved-version changes, and every live
 // record under its group. States are never typed here: they come computed from the server
 // payload; this module only renders them and sends user acts with what the page showed.
-import {h, chip, clear, commandBlock, dayLabel, gauge, holdCard, icon, mutate, pageHead, pfd, pressedButton, route, store} from '/research/ui.js';
+import {h, chip, clear, commandBlock, dayLabel, docLabel, gauge, holdCard, icon, mutate, pageHead, pfd, pressedButton, route, store} from '/research/ui.js';
 import {mathNodes, mathSpan, renderMath, tokenizeMath} from '/research/math.js';
 import {t, bind, formatError} from '/research/i18n-research.js';
 import {toast} from '/research/actions.js';
@@ -1299,7 +1299,7 @@ export async function blueprintPage(ctx) {
           const href = route.methodologyDoc(project, docId, docVer !== null && docVer !== undefined ? {v: docVer} : undefined);
           detail.push(h('p', {class: 'bp-document small'},
             h('strong', null, lab('meth.blueprint.documentLabel')),
-            h('a', {href, 'data-doc-link': docId}, docId),
+            h('a', {href, 'data-doc-link': docId}, docLabel(docId)),
             docVer !== null && docVer !== undefined ? [' ', h('span', {class: 'muted'}, lab('meth.blueprint.docVersion', {version: docVer}))] : null,
             docSection ? [' · ', h('span', {class: 'muted'}, docSection)] : null,
           ));

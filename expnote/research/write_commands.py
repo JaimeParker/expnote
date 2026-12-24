@@ -54,6 +54,7 @@ from expnote.research.decision_store import (
 )
 from expnote.research.envelope import CommandResult, run_command
 from expnote.research.errors import ResearchError
+from expnote.research.plan_ids import path_labels
 from expnote.research.project_init import find_profile_notes, resolve_vault_root
 from expnote.research.view import ProjectView, open_view
 from expnote.research.writeback import WriteContext, apply_changes, plan_changes
@@ -90,7 +91,8 @@ new_app = typer.Typer(
     '--title "<TITLE>" --apply`.',
 )
 ev_label_app = typer.Typer(
-    help="User labels of an evidence page (user-only): show, set, commit."
+    help="Figure labels of an evidence page: show, set, commit. The agent fills "
+    "and commits them citing the user's words or a confirmed decision."
 )
 ev_app.add_typer(ev_label_app, name="label")
 
@@ -328,6 +330,17 @@ def decision_set(
         int | None,
         typer.Option("--expected-version", help="Refuse unless at this version."),
     ] = None,
+    expected_revision: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-revision",
+            help="Needed to confirm a `plan revise` proposal: the submission digest "
+            "that `plan revise` and `plan versions <PLAN>` print. It covers the "
+            "proposed text, kind, reason, flagged changes, --unaffected claim, "
+            "deliverables and impact list with its reasons; if any of them was "
+            "replaced since the user read it, the approval is refused.",
+        ),
+    ] = None,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
@@ -345,6 +358,7 @@ def decision_set(
             scope=scope,
             by=by,
             expected_version=expected_version,
+            expected_revision=expected_revision,
             apply=apply,
         ),
         project=project,
@@ -611,6 +625,120 @@ def plan_submit(
             apply,
             read_json(workflow) if workflow else None,
             replace=replace,
+        ),
+        project=project,
+        apply=apply,
+        no_quiet=False,
+        as_json=as_json,
+    )
+
+
+@plan_app.command("revise")
+def plan_revise(
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
+    expected_sha256: Annotated[
+        str,
+        typer.Option(
+            "--expected-sha256",
+            help="The page's current sha256 from `methodology doc show <PLAN> --json` "
+            "(field `sha256`); a stale value is refused (exit 5).",
+        ),
+    ],
+    reason: Annotated[
+        str, typer.Option("--reason", help="Why the approved plan changes.")
+    ],
+    source: Annotated[
+        str | None,
+        typer.Option(
+            "--from-file",
+            help="The new body, frontmatter excluded: a UTF-8 Markdown file (or - for "
+            "stdin). Omit it when only the deliverables or the impact change.",
+        ),
+    ] = None,
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent", help="Your model name (or set EXPNOTE_ACTOR=agent:<model>)."
+        ),
+    ] = None,
+    unaffected: Annotated[
+        str | None,
+        typer.Option(
+            "--unaffected",
+            help="Why nothing downstream changes although the change is flagged; "
+            "the user sees it next to the diff.",
+        ),
+    ] = None,
+    impact: Annotated[
+        Path | None,
+        typer.Option(
+            "--impact",
+            help='UTF-8 JSON: {"exec": {<EXEC_ID>: "reuse"|"redo"|"history"}, '
+            '"running": {<EXEC_ID>: "finish"|"stop"}, "evidence": {<EV record id>: '
+            '"reuse"|"review"|"history"}, "result": "reuse-body"|"rewrite", '
+            '"unaffected": {<id>: <why a reused page still holds>}}. Every stage and '
+            "registered evidence page must be named.",
+        ),
+    ] = None,
+    workflow: Annotated[
+        Path | None,
+        typer.Option(
+            "--workflow",
+            help='UTF-8 JSON {"deliverables": [...], "impact": {...}} when the '
+            "deliverables change too (as in `plan submit`).",
+        ),
+    ] = None,
+    decision: Annotated[
+        str | None,
+        typer.Option(
+            "--decision",
+            help="A proposed decision of this plan (default: a new one is created).",
+        ),
+    ] = None,
+    replace: Annotated[
+        bool,
+        typer.Option(
+            "--replace", help="Update the pending revision held by --decision."
+        ),
+    ] = False,
+    project: ProjectOption = None,
+    apply: ApplyOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Propose a new version of an approved PLAN's text; the user approves it.
+
+    The approved text stays in force until the user approves the decision (Web
+    Approve button, or `decision set <DEC> --status confirmed --expected-revision
+    <submission digest printed here> --authorization "<the user's words>"`). A change
+    that expnote does not flag (rule or question ids, tables, numbers, comparisons,
+    rule sections, deciding words) needs no option; any other needs --unaffected,
+    --impact or --workflow once stages, evidence or a result exist.
+    """
+    from expnote.research import discuss_cli
+    from expnote.research.lifecycle import read_json
+    from expnote.research.methodology_cli import _agent
+    from expnote.research.plan_revise import COMMAND, propose
+
+    run_write(
+        COMMAND,
+        lambda view: propose(
+            view,
+            plan_id,
+            body=discuss_cli._utf8(discuss_cli._bytes(source), source)
+            if source
+            else None,
+            expected_sha256=expected_sha256,
+            reason=reason,
+            author=_agent(agent),
+            unaffected=unaffected,
+            impact=read_json(impact) if impact else None,
+            workflow=read_json(workflow) if workflow else None,
+            decision=decision,
+            replace=replace,
+            apply=apply,
         ),
         project=project,
         apply=apply,
@@ -1045,7 +1173,7 @@ def ev_publish(
         str,
         typer.Argument(
             metavar="EV",
-            help="Evidence id/stem (from `ev list`) or its appendix id/stem.",
+            help="Evidence id (EV-<plan>-<n>) or stem, or its appendix's (…-A).",
         ),
     ],
     candidate: Annotated[
@@ -1218,7 +1346,7 @@ def res_review(
 @ev_app.command("register")
 def ev_register(
     ident: Annotated[
-        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+        str, typer.Argument(metavar="EV", help="Evidence id (EV-<plan>-<n>) or stem.")
     ],
     exec_id: Annotated[
         str,
@@ -1259,7 +1387,7 @@ def ev_register(
 @ev_label_app.command("show")
 def ev_label_show(
     ident: Annotated[
-        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+        str, typer.Argument(metavar="EV", help="Evidence id (EV-<plan>-<n>) or stem.")
     ],
     project: ProjectOption = None,
     no_refresh: NoRefreshOption = False,
@@ -1267,15 +1395,19 @@ def ev_label_show(
 ) -> None:
     """Show the label table (read-only) and the sha256 CAS base.
 
-    Read-only half of the label loop: `ev label show --json` > user
-    authorizes > `ev label set ... --expected-sha256 <sha256>` >
-    re-read with show (new sha256/publicationBaseSha256) > `ev label
-    commit --expected-sha256 <sha256>`.
+    Read-only half of the label loop: `ev label show --json` > `ev label
+    set ... --expected-sha256 <sha256>` > re-read with show (new
+    sha256/publicationBaseSha256) > `ev label commit --expected-sha256
+    <sha256>`. Labels published with the page need only the commit.
     """
 
     def action() -> CommandResult:
         with open_view(project, refresh=not no_refresh) as view:
-            return CommandResult(entities.ev_detail(view, ident), meta=view.meta())
+            return CommandResult(
+                entities.ev_detail(view, ident),
+                meta=view.meta(),
+                labels=path_labels(view),
+            )
 
     run_command("ev label show", as_json, action)
 
@@ -1283,7 +1415,7 @@ def ev_label_show(
 @ev_label_app.command("set")
 def ev_label_set(
     ident: Annotated[
-        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+        str, typer.Argument(metavar="EV", help="Evidence id (EV-<plan>-<n>) or stem.")
     ],
     row: Annotated[str, typer.Option("--row", help="Label row key (first cell).")],
     value: Annotated[
@@ -1293,7 +1425,7 @@ def ev_label_set(
     remark: Annotated[
         str | None,
         typer.Option(
-            "--remark", help="Remark text stored under the labels heading (user words)."
+            "--remark", help="Remark text stored under the labels heading."
         ),
     ] = None,
     authorization: AuthorizationOption = None,
@@ -1303,9 +1435,10 @@ def ev_label_set(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Fill label cells for the user (user-only: needs --authorization).
+    """Fill label cells (needs --authorization).
 
-    Loop: `ev label show --json` (read sha256) > user authorizes >
+    --authorization: the user's words, or the confirmed decision that
+    delegates labels. Loop: `ev label show --json` (read sha256) >
     `ev label set --expected-sha256 <sha256>` > re-read show > commit.
     """
     run_write(
@@ -1329,8 +1462,17 @@ def ev_label_set(
 @ev_label_app.command("commit")
 def ev_label_commit(
     ident: Annotated[
-        str, typer.Argument(metavar="EV", help="Evidence id/stem (from `ev list`).")
+        str, typer.Argument(metavar="EV", help="Evidence id (EV-<plan>-<n>) or stem.")
     ],
+    not_applicable: Annotated[
+        str | None,
+        typer.Option(
+            "--not-applicable",
+            metavar="REASON",
+            help="No label applies to this page: record REASON and set label-na "
+            "(refused while the label table holds labels).",
+        ),
+    ] = None,
     authorization: AuthorizationOption = None,
     expected_sha256: ExpectedOption = None,
     project: ProjectOption = None,
@@ -1338,15 +1480,21 @@ def ev_label_commit(
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Mark a fully filled label table labelled (user-only: needs --authorization).
+    """Commit a fully filled label table, or that no label applies.
 
-    Final step of show > set > re-read > commit; pass the sha256 from
-    the latest `ev label show` as --expected-sha256.
+    Needs --authorization: the user's words, or the confirmed decision
+    that delegates labels. The user confirms the labels when reviewing
+    the result. Final step of show > set > re-read > commit; pass the
+    sha256 from the latest `ev label show` as --expected-sha256.
     """
     run_write(
         "ev label commit",
         lambda view: writes.plan_ev_label_commit(
-            view, ident, authorization=authorization, expected_sha256=expected_sha256
+            view,
+            ident,
+            not_applicable=not_applicable,
+            authorization=authorization,
+            expected_sha256=expected_sha256,
         ),
         project=project,
         apply=apply,

@@ -54,6 +54,7 @@
   "common.settings.row.id": "项目 id Project id",
   "common.settings.row.name": "名称 Name",
   "common.settings.row.vaultRoot": "Vault 根目录 Vault root",
+  "common.settings.row.contentRoot": "项目文件（在 expnote 里）Project files",
   "common.settings.row.projectDir": "项目文件夹 Project folder",
   "common.settings.row.materialDir": "研究材料文件夹 Material folder",
   "common.settings.row.discussionsRoot": "讨论根目录 Discussions root",
@@ -89,5 +90,6 @@
   "common.settings.discardConfirm": "放弃未保存的更改？Discard unsaved changes?",
   "common.settings.inFile": "在 {file} 中 · in {file}",
   "common.theme.editColors": "编辑配色 Edit colors for:",
-  "common.appearance.fontOnly": "这里是唯一的字体设置。Theme default 使用主题自带的字体。"
+  "common.appearance.fontOnly": "这里是唯一的字体设置。Theme default 使用主题自带的字体。",
+  "common.settings.close": "关闭设置 Close settings"
 }

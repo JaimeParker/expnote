@@ -247,6 +247,8 @@ expnote methodology doc record DOC-0001 --apply
 expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
 expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
 expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
+expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 [--release-number] --agent <model>
+expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 --agent <model> --apply --expected-plan-hash HASH
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -280,10 +282,22 @@ Overview 文档（PLAN、exec-plan、result 或 Analysis）的正文，逐字节
 文档：对 Overview 文档（`topic_id` 为空）会以 `USAGE_BAD_VALUE`（退出码 `2`）干净拒绝，
 并指向 `methodology doc edit`（PLAN 或 Analysis）、`ev publish`（EV 或附录）或
 `res publish`（RES）。`doc supplement-add` 把补充材料追加到指定的父版本（必须给出
-`--version`）；`--supplement FILE`（可重复）把补充报告发布为独立的 report `DOC` 并绑定
-到下一个槽位，`--supplements-manifest YAML` 接受 `supplements: [{title, file} | {doc,
+`--version`）；`--supplement FILE`（可重复）把补充报告发布在父文档的编号之下
+（`DOC-0001/S01`，自己不占 `DOC` 编号）并绑定到下一个槽位，`--supplements-manifest YAML` 接受 `supplements: [{title, file} | {doc,
 version}, slot?]`，其中 `file` 路径相对清单文件。已有绑定绝不会被覆盖，至少需要一项
 补充材料，且不会隐式扫描。
+
+`doc supplement-move` 把一份已经单独发布的报告变成同一主题下另一份文档的补充材料：它绑定到
+父文档当前版本的下一个槽位，id 从 `DOC-0003` 变为 `DOC-0001/S<nn>`（存储为
+`DOC-0001-S<nn>`）。标题、版本、批注和附件不变，已存的引用随之更新，旧 id 仍然指向它。
+试运行（退出码 `4`）列出新 id、槽位、每一列要改的行数、之后仍有效的旧 id、`doc` 计数器、
+提到旧 id 的文本（这些文本不会改写）以及 `planHash`；`--apply` 必须同时给出
+`--expected-plan-hash`，先在存储旁边写一份备份（`annotations.sqlite.ids-<hash>.bak`），
+再在一个事务里完成修改，并给出恢复备份的步骤。默认不再使用这个编号，`project ids` 也不会
+再给出它。`--release-number` 把编号还给下一份报告（仅当它是最后
+给出的编号），此后旧 id 指向那份新报告。以下情况会拒绝（`DOC_SUPPLEMENT_INVALID`，退出码
+`2`）：不是报告；已经被某个槽位绑定；自己有补充材料；父文档就是它自己、本身是补充材料、或
+属于另一个主题。
 
 ### 主题、轮次与一轮工作的收尾
 
@@ -408,7 +422,7 @@ expnote methodology load file.yaml --apply --agent <model>
 | `expnote methodology plan` | `link <PLAN> --tests DSN-… --prediction "…"`（可重复 `--tests`；prediction 必填）记录计划检验什么；`request <PLAN> (--quote \| --choice) [--tests DSN-…] [--prediction "…"]` 记录用户的请求 |
 | `expnote decision` | `list`、`show`、`new`、`set`、`export`、`restore`、`migrate-scopes` |
 | `expnote exec` | `list`、`show`、`freeze`、`advance` |
-| `expnote ev` | `list`、`publish`、`register`、`split`、`label show` / `label set` / `label commit` |
+| `expnote ev` | `list`、`publish`、`register`、`split`、`label show` / `label set` / `label commit`（没有适用标签时用 `label commit --not-applicable "<原因>"`） |
 | `expnote res` | `list`、`publish`、`submit`、`review` |
 | `expnote deviation` | `list`、`show`、`add`、`close` |
 | `expnote todo` | `list`、`add`、`edit`、`done`、`drop`、`migrate`、`export`、`restore` |
@@ -419,6 +433,8 @@ expnote methodology plan link PLAN-1 --tests DSN-0001 --prediction "…" --apply
 expnote methodology plan request PLAN-2 --quote "<the user's words>" --apply --agent <model>
 expnote plan bundle PLAN-1 --json
 expnote plan advance PLAN-1 --to running --apply
+expnote plan revise PLAN-1 --from-file body.md --expected-sha256 <sha256> --reason "…" --agent <model> --apply
+expnote plan versions PLAN-1 --diff 1 2
 expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
 expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
@@ -429,7 +445,9 @@ expnote todo done T-0001 --apply
 
 `plan submit` 同时支持 split 与 standalone（managed）项目。`ev register --from-file`
 接受 `{"<deliverable_id>": {"<declared file>": "<output path>"}}`（把每个已声明文件映射
-到其输出路径）。`ev publish --expected-sha256` 对 EV 页面取自 `ev label show <EV> --json`
+到其输出路径）。`EV` 参数可以是计划名下的 id（`EV-<plan id>-<n>`，附录为 `…-A`）、
+record id 或 stem。在 SQLite 承载的项目里，`ev publish` 和 `res publish` 把图片登记为
+页面的附件（见{ref}`zh-attachments`），并复制到项目的 `images/`，从不写入 vault。`ev publish --expected-sha256` 对 EV 页面取自 `ev label show <EV> --json`
 的 `publicationBaseSha256`，对其附录取自 `methodology doc show <stem> --json` 的
 `sha256`；`res publish --expected-sha256` 取自 `methodology doc show <RES stem> --json`
 的 `sha256`。
@@ -441,6 +459,45 @@ expnote todo done T-0001 --apply
 Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO_FINDING`、
 `LOOP.FINDING_UNRESOLVED`）；`--force` 不能跳过这道关。在 v14 迁移时已存在的计划
 属于豁免计划（`PLAN_EXEMPT`）。
+
+`plan revise` 为已批准计划的正文提出一个新版本（状态为 `approved`、`running`、`read-out`
+或 `confirmed`；split 与 standalone 项目，页面保存在 SQLite 中）。`--from-file` 是不含前置
+信息的正文，`--expected-sha256` 取自 `methodology doc show <PLAN> --json` 的 `sha256`。
+在用户批准该提议的决策之前什么都不变：用户在计划页或决策页点**批准**，或者用
+`decision set <DEC> --status confirmed --expected-revision <digest> --authorization
+"<the user's words>"`。批准后页面上的正文才被替换。
+
+`--expected-revision` 是用户读过的提议的摘要（submission digest），涵盖提议的正文、类型、理由、
+被标记的改动、`--unaffected` 说明、交付物，以及影响清单及其理由。（它是 UTF-8 JSON
+`{"plan": …, "proposal": …, "text": …}` 的 sha256，键已排序、无空格。）`plan revise` 会输出它（字段
+`submission`，完整命令在 `approveCommand`），`plan versions` 也在 `pending` 下列出。不给出时
+批准会被拒绝（`REVISION_NOT_NAMED`，退出码 `2`）；提议其后被替换时为 `CONFLICT`（退出码
+`5`）：把新的提议给用户看，再问一次。只引用编号的授权（如 `per DEC-0001`）会被拒绝，单独的 `ok` 或
+`yes` 也一样：请连同问题一起引用。
+
+- expnote 会标记以下位置的任何改动：表格、代码行、提到规则或问题编号的段落，以及含有规则或表格的
+  章节（标题为“问题”的章节不算，其中只有问题本身和表格会被标记）。其他位置只在改动本身包含或紧邻
+  数字、比较或公式、判断用词（否定、数量、界限、判定）、注释或删除线，或改动了名称
+  （`task-medium-v2`、缩写、行内代码）时才标记。
+  未被标记的改动不需要任何选项；阶段、证据和结论保持不变。未被标记不等于措辞已经过判断。
+- 计划已有冻结的阶段、证据或结论时，被标记的改动会被拒绝（`REVISION_IMPACT_REQUIRED`），直到用
+  `--unaffected "<why>"` 说明为什么不影响下游，或用 `--impact <json>` 逐项写明每个阶段、
+  证据页和结论如何处理。拒绝信息附带一份可作起点的清单（`error.details.suggestedImpact`，不加
+  `--json` 时也会打印）：在其 `unaffected` 下为每个沿用的页面填写理由。证据页可用记录编号，
+  也可用页面显示的编号（`EV-…`）。
+  `--workflow <json>` 还可以同时修改交付物。
+- 带 `--impact` 的修订获批后，计划处于 `running`；沿用的阶段保留原清单，已确认的结论回到
+  `draft`，等待重新审阅。
+- `--replace --decision <DEC>` 更新待批准的提议；`check` 以 `FLOW.REVISION_PENDING` 报告它，
+  若其后计划又有变化则为 `FLOW.REVISION_STALE`。决策本身的文字不能改：它保留最初的理由，
+  提议则显示新的理由。
+- 计划页面的正文与已批准文本不一致时，`check` 以 `FLOW.PLAN_PAGE_DRIFT` 警告（没有
+  `plan revise` 的旧版 expnote 可能造成这种情况）。不带 `--from-file`（或给出已批准的正文）运行
+  `plan revise <PLAN>` 会恢复已批准的文本，不需要再次批准。页面的版本历史会记录由谁恢复以及原因。
+
+`plan versions` 列出已批准的各个版本及其提出者和批准者；`--diff FROM TO` 比较两个版本。
+阶段、证据和结论页面会标明自己是在哪个版本下完成的、其后各版本改了什么（例如“只改了措辞”），
+以及证据标签是在哪个版本下提交的。
 
 `plan advance` 在关卡未满足时以 `1` 退出并给出 `GATE_FAILED`，同时列出未满足项。
 `res review --verdict pass` 会写入作者为 `system` 的审阅标记，并把相关 Decision 从
@@ -752,11 +809,12 @@ Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
 
 快照是严格白名单：每个项目的 `annotations.sqlite`、`decisions.sqlite`、
 `todos.sqlite`（均为写锁下取得的一致 `Connection.backup()` 副本，已做完整性检查，
-回滚日志模式）、`events.jsonl`、`profile.md`、`revisions/*.md` 和 `image-index.json`；
+回滚日志模式）、`events.jsonl`、`profile.md`、`revisions/*.md`、`image-index.json` 和 `asset-index.json`；
 每个关联工作区的 `expnote.sqlite`、旁路 `annotations.sqlite`、`config.toml` 与
 `doc-assets/**`；以及可移植的 `projects-manifest.json`（不含主机路径）、
-`document-capabilities.toml` 和全局 `events.jsonl`。图（`images/`）按 SHA-256 只存一份
-`blobs/<xx>/<sha>`，所有修订共用；`--no-assets` 则不含图。绝不包含：派生索引、`*.bak`、
+`document-capabilities.toml` 和全局 `events.jsonl`。图（`images/`）和页面附件（`revisions/assets/`）按 SHA-256 只存一份
+`blobs/<xx>/<sha>`，所有修订共用；`--no-assets` 则不含它们，而 `pull` 会保留本机已有、
+快照里没有的附件。绝不包含：派生索引、`*.bak`、
 `*.pre-*.sqlite`、journal、`migration/`、`ops/`、`backups/`、`spill/`、`-wal`/`-shm`、
 锁、`web-servers.json`、缓存、`backup-state.json`、`backup.toml`、
 `external-roots.json`、`run-media.json` 与 `projects.toml`。
@@ -775,6 +833,8 @@ push 的改动（`SYNC_LOCAL_DIRTY`，可用 `--force`）、恢复目标本身�
 （`managed`）项目会自动登记到 `projects.toml`；挂载在 vault 的项目会还原到数据目录，
 并列在 `rebindRequired` 中，附上 `expnote project register ...`（若已登记则是
 `expnote project rebind ID --vault-root PATH`）命令，其图暂存在 `images-restored/`。
+已脱离 vault 的项目，其文件与图一起备份，并会自动登记（快照用 `--no-assets` 生成时给出
+`CONTENT_MISSING`）。
 数据目录里的 `backup-state.json` 记录最后同步的修订与指纹，从不进入备份。
 
 (zh-cli-layer-6)=
@@ -786,6 +846,9 @@ expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-roo
 expnote project init NAME [--id ID] --apply
 expnote project carrier [--project ID] --to sqlite [--kind plan,ev,res,analysis] [--retire-files] [--expected-plan-hash HASH] [--apply]
 expnote project carrier [--project ID] --restore [--backup PATH] --apply
+expnote project ids ID [--compact-from DOC-nnnn] [--expected-plan-hash HASH] [--apply]
+expnote project detach ID [--undo] [--allow-case-mismatch] [--expected-plan-hash HASH] [--apply]
+expnote project verify-vault ID --from FOLDER [--any-folder]
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -800,6 +863,147 @@ expnote workspace unpack ARCHIVE_PATH [--replace] [--no-obsidian]
 一次性的 vault 迁移：`backup`、`profile`、`plan`、`apply --step 1..10`、`verify`、
 `cleanup`。`workspace pack` / `unpack` 把运行登记的工作区目录搬到另一台设备，并改写
 本机路径配置。
+
+(zh-attachments)=
+
+### 附件
+
+```bash
+expnote attach add PAGE FILE... [--name NAME] [--role figure|script|data|other] [--agent MODEL] [--apply]
+expnote attach list PAGE [--all] [--json]
+expnote attach export PAGE [--name NAME] --to DIR
+expnote attach remove PAGE NAME [--agent MODEL] [--apply]
+expnote attach adopt ID [--expected-plan-hash HASH] [--apply]
+expnote attach verify ID [--json]
+```
+
+页面的文件由 expnote 自己保存：页面里的图片，以及你添加的脚本或数据文件。`PAGE` 是方法论
+文档或其 supplement，或者 expnote 保存的 plan、执行计划、evidence、result、analysis 页面
+（以文件保存的页面没有附件：`ATTACHMENT_PAGE`）。单个文件最大 50 MB。
+
+发布时自动登记图片：`ev publish`、`res publish`、`methodology doc new|publish`、supplement
+和 `methodology doc edit --from` 会登记正文嵌入的每一张能找到的图片，查找位置是正文文件
+旁边、项目的图片文件夹和索引。结果列在 `data.attachments`；找不到的图片会报告出来，但不
+阻止发布。脚本和数据文件用 `attach add` 添加。Web UI 的页面上有“附件”列表。
+
+发布时，只有放在正文文件旁边的文件，或用 `attach add` 指明的文件，才会替换页面已有的附件。
+只在图片文件夹或 vault 里找到的、内容不同的文件不会替换任何东西：警告 `ATTACHMENT_KEPT`
+会写出两个 SHA-256。同名且内容相同的文件算作一个文件；内容不同、正文又没有指明是哪一个时，
+登记最先找到的（路径最短的），警告 `ATTACHMENT_AMBIGUOUS` 列出每个路径及其 SHA-256；如果
+发布时必须在项目的图片之间选择，则停止（`IMAGE_AMBIGUOUS`）。页面的旧版本仍显示它发布时用的文件，`attach remove` 也保留这些字节。
+
+一处嵌入显示的是为它的路径登记的附件；`b/x.png` 不会显示为 `a/x.png` 登记的文件。一个页面
+有同名但内容不同的文件时，第二个以路径为名（`a/x.png`），结果列在 `data.nameCollisions`。
+
+`add` 和 `remove` 不带 `--apply` 时是试运行（退出码 4）。`export` 不会覆盖
+内容不同的文件（`TARGET_EXISTS`）。
+
+在 Web UI 和导出里，嵌入的图片按以下顺序查找：
+
+1. 所显示版本的页面附件；
+2. evidence 登记或 result 提交时留下的图片；
+3. 项目图片文件夹或 vault 里的文件。有内容不同的同名文件时显示第一个，图片的悬停
+   提示列出每个路径及其 SHA-256。
+
+已登记的修订，以及登记过的旧版本，先用登记时留下的图片，因为审阅的就是它。第 1、2 项存储的
+字节缺失或损坏时，页面显示“附件损坏”标记，不会换成别的文件。
+
+`attach adopt` 为在有附件功能之前发布的页面登记图片，以及页面链接到的本地文件。它按页面
+渲染器的方式读取每个页面的每个版本，也读取冻结和提交过的修订以及计划的决策（这些文件归到所属
+页面，带 `place`）。试运行（退出码 4）不写任何东西。执行前请先看 `data.summary` 的这些字段，
+再看对应的列表：
+
+| 字段 | 含义 |
+|---|---|
+| `unresolved`、`unresolvedInCurrentText` | **不会**保存的图片，带 `text`、`reason`（`no file`、`remote`、`ambiguous name`、`over the limit`、`removed`、`not a local file`）和 `versions`；`ambiguous name` 列出每个内容不同的文件的路径和 SHA-256 |
+| `outsidePages`、`outsidePagesNotFound` | 不属于任何已保存页面的文本里的图片（引用的来源、批注、记录、TODO、没有归属的修订）：只列出 `location`，不登记 |
+| `filePages` | 以文件保存、没有附件的页面 |
+| `unread` | 无法读取的文本（`unreadTexts`、`unreadVersions`） |
+| `maybeNotOriginal` | 旧版本用了今天的文件，或文件与记录的不同；`maybeNotOriginalVersions` 给出版本 |
+| `nameCollisions` | 同一页面上代表不同文件的文件名 |
+| `linkedFiles`、`linkedFilesNotFound` | 页面链接的本地文件（找到的登记为 `data`、`script` 或 `other`），以及只列出的远程文件 |
+| `attach`、`files`、`bytes`、`alreadyAttached` | 将登记的和已登记的 |
+
+`--apply --expected-plan-hash HASH` 先复制一份库（`annotations.sqlite.attach-<hash>.bak`）
+再执行。页面正文、收据和原文件都不变，再次运行没有可做的事。
+
+`attach verify` 重新计算附件（包括已替换或移除的）和已登记图片所需的每个存储文件的哈希，列出
+`missing` 和 `corrupt` 的文件及其使用者；只要有一个就以 1 退出。`expnote backup push` 对同样
+的文件给出警告（`ATTACHMENT_BYTES_MISSING`），因为快照里无法包含它们。
+
+(zh-document-ids)=
+
+(zh-cli-leave-vault)=
+
+### 脱离 vault
+
+`project detach ID` 把项目的文件从 Obsidian vault 移到 expnote 自己的存储
+（`<data home>/research/content/<id>/`）。它要求项目是 `split` 布局，且页面保存在 SQLite。
+vault 只被读取；id、键、收据和工作流状态都不变。
+
+1. 让每个页面保存自己的图：`expnote attach adopt ID`（建议，不是必需）。
+2. 停止 Web 服务并做一次备份。
+3. 运行 `expnote project detach ID`，阅读 `data.summary`：要复制的文件；页面或记录用到的、
+   位于项目文件夹之外的文件（`outsideFiles`，连同外部笔记嵌入的内容一起复制）；这些笔记里
+   不会复制的链接；本来就没有目标的引用（`unresolved`）；符号链接和特殊文件（`notCopied`）；
+   有多少 vault 笔记不再进入索引；登记项和存储里的绝对路径在前后的值；提到旧文件夹但保持
+   不变的其他位置；`notes`；`blockers`。`caseMismatch` 列出名称与磁盘写法不同的已存路径
+   （例如存的是 `Fig.png`，磁盘上是 `fig.png`）：副本里会找不到它们，所以应用被阻断；加上
+   `--allow-case-mismatch` 后，文件会以两个名称各复制一份。
+4. 用它给出的哈希执行 `--apply`。每个副本先通过 SHA-256 校验，项目才绑定过去。Web 服务运行时
+   拒绝应用。中断之后，下一次试运行会显示 `resuming`，它的 `--apply` 完成剩下的步骤。
+5. 运行 `expnote check`、`expnote doctor` 和 `expnote attach verify ID`，启动 Web 服务并打开几个页面。
+6. 运行 `expnote project verify-vault ID --from <旧的项目文件夹>`。它对那里的每个文件和
+   expnote 存储中同一路径的文件计算哈希，结果是 `held`、`differs` 或 `missing`；只有全部
+   `held` 时退出码才是 0。空文件夹不列出。没有文件的
+   文件夹、以及不在旧 vault 项目文件夹之内的文件夹会被拒绝；要比较别的文件夹（例如一份副本），
+   用 `--any-folder`。退出码为 0 之后才能删除，而且只删除验证过的那个
+   文件夹。
+
+旧文件夹还在时，`project detach ID --undo`（先试运行，再用它的哈希 `--apply`）让项目重新绑定
+旧文件夹。它不复制任何文件：`differentInVault` 列出旧文件夹缺少的文件（先把它们复制过去，
+否则被阻断）和内容不同的文件。在 `detach` 之前做的 carrier 迁移备份，只有 `--undo` 之后才能恢复。文件夹
+删除之后，需要先从你自己的副本恢复它，否则就保持脱离状态。以后写在 vault 里的笔记不属于这个
+项目；要引用它，用带 `vaultRoot` 的 `obsidian` 来源。
+
+从备份恢复的存储（`detach` 之前的备份，或另一台机器的备份）仍使用当时的路径；`backup pull` 会给出
+`DETACH_REPAIR_NEEDED`，再运行 `project detach ID` 即可查看并修复。备份里有已脱离的项目之后，
+旧版 expnote 会拒绝这个远端（`BACKUP_SCHEMA_TOO_NEW`）。
+
+### 文档 id
+
+| 页面 | id |
+|---|---|
+| 方法论报告、总结、topic 笔记 | `DOC-nnnn` |
+| 报告的补充材料 | `<报告>/S<nn>`（存储为 `<报告>-S<nn>`） |
+| 计划、执行、结果 | frontmatter 里的 id：`PLAN-001`、`PLAN-001-S1`、`RES-PLAN-001` |
+| evidence 页面及其附录 | `EV-<plan id>-<n>`、`EV-<plan id>-<n>-A`（之后是 `-A2`……） |
+| 没有计划的 evidence | `EV-nnnn` |
+| 分析及其它项目页面 | `AN-nnnn` |
+| 批注过的 Runs 文档 | `RDOC-nnnn` |
+
+旧版本给每个页面都分配 `DOC-` 编号。`project ids` 在一个项目里替换这些编号。试运行
+（退出码 4）不做任何改动。它先给出摘要（`data.summary`）：每类页面改名的数量、移动的
+方法论文档、每个现在或以后会被另一个文档占用的 id（原来指什么、之后指什么、哪些文本提到
+它），以及阻断项和问题的数量。应用之前先读这一段。随后列出每个旧 id 和新 id、冲突或不能
+直接使用的 id、计数器的前后值、提到旧 id 的文本以及 `planHash`。
+`--apply --expected-plan-hash HASH` 先复制存储（`annotations.sqlite.ids-<hash>.bak`），
+再在一个事务里完成替换；只要有引用会丢失就回滚。
+
+文本不会改写。查找范围是已注册文档的当前文本，以及批注、记录、决定和 TODO。没有查找的
+内容由试运行列出（`data.notScanned`）：页面的旧版本、历史记录、工作流状态和收据、未注册的
+Markdown 文件、运行记录和 Runs 文档。
+
+不给下限时，方法论文档的编号不变。`--compact-from DOC-0108`（或 `108`）把编号大于该下限
+的方法论文档依次前移，填入下限及其后的空闲编号。编号不大于下限的文档不移动，下限以下的
+空闲编号保持空缺。如果某个方法论文档正好占用下限编号，它保留该编号，从下一个编号开始填。
+无论是否给出下限，下一个新文档都使用最大方法论文档编号加一。`doc supplement-move` 保留的
+编号不会再给任何文档。
+
+只要没有别的文档占用同一个编号，旧 id 在命令、链接、批注地址和页面地址里仍然有效；占用
+该编号的文档始终优先。landmark 固定项会跟随它的文档。
+收据、工作流状态、事件和页面的旧版本保留写入时的 id。要撤销，先停止 Web 服务，再用
+这份副本替换 `annotations.sqlite`（并删除它的 `-wal` 和 `-shm` 文件）。
 
 文档开关。哪些文档可以在 Web UI 里批注、哪些可以编辑，由用户设置：对 `plan`、
 `evidence`、`result`、`analysis` 和 `runs_doc` 各有 `annotate` 与 `edit` 两个开关

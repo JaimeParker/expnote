@@ -5,11 +5,11 @@
 import assert from 'node:assert/strict';
 import {Element_, Range_, Text_, installDom} from './dom_shim.mjs';
 installDom();
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 Element_.prototype.matches = function (selector) { return selector.split(',').includes(this.tagName.toLowerCase()); };
 Element_.prototype.closest = function (selector) {
-  for (let n = this; n; n = n.parent) if (n.matches(selector)) return n;
+  for (let n = this; n; n = n.parentNode) if (n.matches(selector)) return n;
   return null;
 };
 Range_.prototype.isPointInRange = function (_node, offset) { return offset >= this.startOffset && offset <= this.endOffset; };

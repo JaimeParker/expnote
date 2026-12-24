@@ -127,6 +127,7 @@ Exit `5` unless noted.
 | `RETIRED_ENDPOINT` | the endpoint is retired on an adopted project (`details {retired, useInstead}`) | `2` / `422` |
 | `USAGE_BAD_VALUE` | `aliasesText` is inconsistent with `aliases` | `2` / `422` |
 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | the request comes from another origin, or without the page token | `7` / `403` |
+| `ATTACHMENT_TOO_LARGE`, `ATTACHMENT_PAGE`, `ATTACHMENT_BYTES_MISSING` | `attach`: a file over 50 MB; a page that expnote does not store; the bytes are missing or damaged on this machine (`expnote attach verify` lists such files; restore them with `expnote backup pull`). As a warning of `backup push`: the snapshot lacks them | `2`, `2`, `5` |
 | `IMAGE_TOO_LARGE`, `IMAGE_UNSUPPORTED_TYPE`, `IMAGE_NOT_FOUND` | image upload limits | `2` / `413`, `415`, `404` |
 | `AVATAR_TOO_LARGE`, `AVATAR_BAD_TYPE` | an uploaded avatar over 512 KB, or not PNG/JPEG/WebP | `2` / `413`, `415` |
 | `TIMEOUT` | the page's request helper gave up after 30 s | — |
@@ -264,6 +265,11 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `ENV_MISSING_DEPENDENCY` | the research extra (PyYAML) or charting extra is not installed | `6` |
 | `ENV_WRITE_LOCKED` | another expnote process holds the write lock | `6`, retryable |
 | `VAULT_UNAVAILABLE` | the profile note or the vault cannot be read | `6` |
+| `CONTENT_UNAVAILABLE` | the files of a detached project are missing from expnote's own storage (restore a backup) | `6` |
+| `PROJECT_DETACHED`, `PROJECT_HAS_NO_VAULT`, `DETACH_UNSUPPORTED` | a move between vault and research storage, or a rebind, of a detached project; `project detach` of a standalone project; of one that still keeps pages as files | `2` |
+| `DETACH_SERVER_RUNNING`, `DETACH_INTERRUPTED` | `project detach --apply` while a web server runs; an earlier `detach` or `--undo` was interrupted and must be finished first | `5` |
+| `VERIFY_OTHER_FOLDER`, `VERIFY_NO_FILES` | `verify-vault`: not the project folder of the old vault (`--any-folder` allows it); a folder without files | `2`, `3` |
+| `DETACH_BLOCKED`, `DETACH_COPY_FAILED`, `DETACH_VAULT_GONE`, `DETACH_NO_RECORD`, `PROJECT_NOT_DETACHED` | `project detach`: a blocker of the dry run; a file changed while it was copied; `--undo` without the old folder, or without its record; `verify-vault` before `detach` | `5` |
 | `REGISTRY_INVALID` | `projects.toml` cannot be read or parsed | `6` |
 | `CONFIG_INVALID` | `semantic.toml` or an `EXPNOTE_EMBEDDING_*` value is corrupt or unsafe, or the key file is group/other readable or not one line (never rewritten) | `6` |
 | `ANN_BUILD_FAILED` | (warning) the optional ANN file of the semantic index could not be written; searches use the exact path | `0` |

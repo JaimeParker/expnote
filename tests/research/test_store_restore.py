@@ -46,6 +46,7 @@ USERS_WORDS_OR_DECISIONS = {
     "plan_links",  # the user's request for a plan and its words
     "plan_exemptions",  # a plan the user left out of the map
     "doc_supplements",  # the documents attached to a version (a bundle restores them)
+    "doc_attachments",  # the files of a page (a bundle restores the rows)
     "records",
     "record_events",
     "record_aliases",

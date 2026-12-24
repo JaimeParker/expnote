@@ -68,10 +68,14 @@ def _project(entry) -> tuple[dict, object]:
     workspaces = [str(name) for name in entry.workspaces]
     move = f"expnote project storage {ident}"
     move += " --ev <vault|research> --res <vault|research>"
+    if entry.detached:
+        move = None
     rows = [
         _row("id", entry.id, file=registry),
         _row("name", entry.name, file=registry),
-        _row(
+        _row("contentRoot", entry.vault_root, file=registry)
+        if entry.detached
+        else _row(
             "vaultRoot",
             str(resolved.vault_root) if resolved else entry.vault_root,
             command=f"expnote project rebind {ident} --vault-root <path>",

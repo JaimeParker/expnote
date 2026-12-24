@@ -145,7 +145,7 @@ def test_sample_is_enrolled_in_the_strict_workflow(sample_clock):
     plans = {p["id"]: p for p in ok("plan", "list", "--project", "ppo")["plans"]}
     assert {key: (row["status"], row["path"]) for key, row in plans.items()} == {
         "PLAN-001": ("closed", "@docs/DOC-0004.md"),
-        "PLAN-002": ("draft", "@docs/DOC-0009.md"),
+        "PLAN-002": ("draft", "@docs/PLAN-002.md"),
     }
     shown = ok("plan", "show", "PLAN-001", "--project", "ppo")
     assert shown["plan"]["strictWorkflow"] is True
@@ -258,8 +258,8 @@ def test_sample_decisions_and_dates_match_the_timeline():
     with AnnotationStore.open("ppo") as store:
         carrier = SqliteCarrier(store)
         plan_text = carrier.read("DOC-0004").decode("utf-8")
-        evidence_text = carrier.read("DOC-0006").decode("utf-8")
-        result_text = carrier.read("DOC-0008").decode("utf-8")
+        evidence_text = carrier.read("EV-PLAN-001-1").decode("utf-8")
+        result_text = carrier.read("RES-PLAN-001").decode("utf-8")
     assert 'created: "2026-12-01"' in plan_text
     assert 'created: "2026-12-03"' in evidence_text
     assert 'created: "2026-12-03"' in result_text
@@ -278,7 +278,7 @@ def test_sample_supports_new_analysis():
         "ppo",
         "--apply",
     )
-    assert made["created"][0]["path"] == "@docs/DOC-0010.md"
+    assert made["created"][0]["path"] == "@docs/AN-0001.md"
     assert made["results"] == ["RES-PLAN-001"]
 
 
@@ -506,10 +506,20 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
         assert counters == {
             "ann:doc:DOC-0001": 3,
             "ann:doc:DOC-0004": 3,
-            "doc": 10,
+            "doc": 5,
+            "ev:PLAN-001": 2,
+            "ev:EV-PLAN-001-1": 2,
         }
         docs = {row["doc_id"]: row for row in store.rows("discussion_docs")}
-        assert set(docs) == {f"DOC-{n:04d}" for n in range(1, 10)}
+        assert set(docs) == {
+            # The bundled plan page keeps the DOC number it was exported with.
+            *(f"DOC-{n:04d}" for n in range(1, 5)),
+            "PLAN-001-S1",
+            "EV-PLAN-001-1",
+            "EV-PLAN-001-1-A",
+            "RES-PLAN-001",
+            "PLAN-002",
+        }
         assert docs["DOC-0004"]["doc_kind"] == "plan"
         assert docs["DOC-0004"]["topic_id"] is None
         assert docs["DOC-0004"]["carrier"] == "sqlite"
@@ -519,13 +529,12 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
         assert rows["ANN-0003"]["version_sha256"] == docs["DOC-0004"][
             "current_sha256"
         ]
-        assert docs["DOC-0006"]["carrier"] == "sqlite"
-        assert docs["DOC-0008"]["carrier"] == "sqlite"
+        assert docs["EV-PLAN-001-1"]["carrier"] == "sqlite"
+        assert docs["RES-PLAN-001"]["carrier"] == "sqlite"
         assert all(
             row["topic_id"] is not None
             for doc_id, row in docs.items()
-            if doc_id not in {"DOC-0004", "DOC-0005", "DOC-0006", "DOC-0007",
-                              "DOC-0008", "DOC-0009"}
+            if doc_id in {"DOC-0001", "DOC-0002", "DOC-0003"}
         )
 
     manifest = json.loads(
@@ -553,6 +562,8 @@ def test_demo_store_is_schema_v15_with_scoped_annotation_addresses():
         "ann:doc:DOC-0001",
         "ann:doc:DOC-0004",
         "doc",
+        "ev:PLAN-001",
+        "ev:EV-PLAN-001-1",
     }
 
 
@@ -785,8 +796,8 @@ def test_the_vault_and_the_bundle_carry_synthetic_labelling():
     assert "Synthetic data: TRPO vs PPO-clip" in figure
     with AnnotationStore.open("ppo") as store:
         carrier = SqliteCarrier(store)
-        result = carrier.read("DOC-0008").decode("utf-8")
-        evidence = carrier.read("DOC-0006").decode("utf-8")
+        result = carrier.read("RES-PLAN-001").decode("utf-8")
+        evidence = carrier.read("EV-PLAN-001-1").decode("utf-8")
     assert "not training output" in result
     assert "synthetic" in evidence.lower()
     returns = (

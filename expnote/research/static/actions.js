@@ -3,7 +3,7 @@
 // Text from the vault or the user only ever goes through text nodes here.
 import { bind, formatError, formatUiText, parts, t as tt } from "/research/i18n-research.js";
 import { nav } from "/research/nav.js";
-import { append, clear, copyButton, h, icon, readingTable, skeleton } from "/research/ui.js";
+import { append, clear, copyButton, h, icon, readingTable, shownPath, skeleton } from "/research/ui.js";
 
 const enc = encodeURIComponent;
 const projectPath = (p) => `/projects/${enc(p)}`;
@@ -114,18 +114,25 @@ function countdown(box, button, ms) {
 
 // ---- the diff -----------------------------------------------------------------------------------
 
+// A unified diff, coloured by line.
+export function diffPre(diff, label) {
+  const lines = String(diff || "").split("\n");
+  // The file header stands before the first hunk; below it `--- ` is a removed `-- `.
+  const hunk = lines.findIndex((line) => line.startsWith("@@"));
+  const shown = lines.filter((line, i) => i >= hunk || !(line.startsWith("--- ") || line.startsWith("+++ ")));
+  return h(
+    "pre",
+    { class: "diff", tabindex: "0", "aria-label": label },
+    shown.map((line) => h("span", { class: line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx" }, `${line}\n`)),
+  );
+}
+
 function diffBlock(change) {
   if (change.op === "rename") {
     return h("div", { class: "diff-file" }, h("p", { class: "small" }, ...parts("core.actions.movesTo", { from: h("code", null, String(change.address || "").replace(/^from:/, "")), to: h("code", { class: "diff-path" }, change.path) })));
   }
-  const lines = String(change.unifiedDiff || "").split("\n");
-  const shown = lines.filter((line) => !line.startsWith("--- ") && !line.startsWith("+++ "));
-  const pre = h(
-    "pre",
-    { class: "diff", tabindex: "0", "aria-label": tt("core.actions.diffAria", { path: change.path }) },
-    shown.map((line) => h("span", { class: line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx" }, `${line}\n`)),
-  );
-  return h("div", { class: "diff-file" }, h("code", { class: "diff-path" }, change.path), pre, change.diffTruncated ? h("p", { class: "muted small" }, tt("core.actions.diffTruncated")) : null);
+  const pre = diffPre(change.unifiedDiff, tt("core.actions.diffAria", { path: shownPath(change) }));
+  return h("div", { class: "diff-file" }, h("code", { class: "diff-path" }, shownPath(change)), pre, change.diffTruncated ? h("p", { class: "muted small" }, tt("core.actions.diffTruncated")) : null);
 }
 
 // ---- confirm panel: dry-run diff, then Apply / Cancel ----------------------------------------------
@@ -180,7 +187,7 @@ export function openConfirm(slot, { title, send, success, details = null, onAppl
     try {
       const envelope = await send(false);
       const first = (envelope.data.changes || [])[0];
-      const journal = first ? first.journal || first.path : null;
+      const journal = first ? first.journal || shownPath(first) : null;
       close();
       toast(success(envelope.data), { journal });
       await onApplied(envelope);
@@ -228,7 +235,7 @@ export function decisionActions(ctx, d) {
     const { label, pastKey } = VERBS[verb];
     openConfirm(confirmSlot, {
       title: tt("core.actions.decisionTitle", { verb: label(), number: d.number }),
-      send: (dryRun) => ctx.post(`${projectPath(P)}/decisions/${enc(d.id)}/${verb}`, { version: d.version, note: text || undefined, dryRun }),
+      send: (dryRun) => ctx.post(`${projectPath(P)}/decisions/${enc(d.id)}/${verb}`, { version: d.version, submission: d.submission, note: text || undefined, dryRun }),
       success: () => tt(pastKey, { number: d.number }),
     });
   };
@@ -306,6 +313,7 @@ function openPlanClose(slot, ctx, plan, url, withdraw = false) {
       const envelope = await ctx.post(url, payload(true));
       clear(body).append(h("p", { class: "ok-line" }, icon("check"), withdraw ? ` ${tt("core.actions.recordWithdrawDecision")}` : ` ${tt("core.actions.everyGatePasses")}`));
       append(body, (envelope.data.changes || []).map(diffBlock));
+      append(body, (envelope.warnings || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, w.message))));
       applyButton.textContent = tt(withdraw ? "core.actions.withdrawPlan" : "core.actions.closePlan");
       canApply = true;
     } catch (error) {
@@ -491,11 +499,13 @@ export function resReviewPanel(ctx, n) {
     });
   }
 
+  const unlabelled = n.labelsNotApplicable || [];
   return h(
     "section",
     { class: "res-review", "aria-label": tt("core.actions.reviewThisResult") },
     h("h2", null, tt("core.actions.reviewThisResult")),
     h("p", { class: "muted small" }, tt("core.actions.reviewInstructions")),
+    unlabelled.length ? h("div", { class: "review-labels-na" }, h("p", { class: "small" }, tt("core.actions.reviewLabelsNa")), h("ul", { class: "small" }, unlabelled.map((e) => h("li", null, h("a", { href: `#/p/${enc(P)}/ev/${enc(e.id)}` }, e.id), e.reason ? ` — ${e.reason}` : "")))) : null,
     h("label", { class: "reason-label" }, tt("core.actions.deviationImpactLabel"), select),
     h("label", { class: "reason-label" }, tt("core.actions.remarksLabel"), remarks),
     h("div", { class: "act-bar" }, h("button", { type: "button", class: "btn primary", onclick: () => review("pass") }, icon("check"), tt("core.actions.passReview")), h("button", { type: "button", class: "btn", onclick: () => review("return") }, tt("core.actions.returnForRevision"))),
@@ -558,7 +568,7 @@ export function todoAddForm(ctx, manual) {
       const first = (envelope.data.changes || [])[0];
       toggle(false);
       text.value = "";
-      toast(tt("core.actions.todoAdded", { id: envelope.data.id || "" }).replace("  ", " "), { journal: first ? first.journal || first.path : null });
+      toast(tt("core.actions.todoAdded", { id: envelope.data.id || "" }).replace("  ", " "), { journal: first ? first.journal || shownPath(first) : null });
       await refresh();
     } catch (error) {
       clear(feedback).append(errorPanel(error, { retry: () => add(event) }));
@@ -573,7 +583,7 @@ export function todoAddForm(ctx, manual) {
 async function setTodoDone(ctx, t, done) {
   const envelope = await ctx.post(`${projectPath(ctx.project)}/todos/${enc(t.id)}/done`, { done, expectedVersion: t.version });
   const first = (envelope.data.changes || [])[0];
-  toast(done ? tt("core.actions.todoTicked") : tt("core.actions.todoReopened"), { journal: first ? first.journal || first.path : null });
+  toast(done ? tt("core.actions.todoTicked") : tt("core.actions.todoReopened"), { journal: first ? first.journal || shownPath(first) : null });
   await refresh();
 }
 

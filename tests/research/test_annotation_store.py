@@ -320,8 +320,8 @@ def test_allocate_doc_id_never_reuses():
             doc = store.ensure_doc(
                 "plan", file_key="plans/p.md", title="P", slug="p", note_uid="PLAN-1"
             )
-            assert doc["doc_id"] == "DOC-0004"
-            assert store.allocate_doc_id() == "DOC-0005"
+            assert doc["doc_id"] == "PLAN-1"  # a plan page takes no DOC number
+            assert store.allocate_doc_id() == "DOC-0004"
 
 
 def test_ensure_doc_and_version_idempotence_and_relink():

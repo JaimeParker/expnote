@@ -76,7 +76,7 @@ from expnote.research.commands import JsonOption, ProjectOption
 from expnote.research.discuss_cli import discuss_app, run_command
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
-from expnote.research.registry import _candidate_roots, open_project
+from expnote.research.registry import open_project, user_vault_roots
 from expnote.research.writeback import WriteContext, _append_audit, write_lock
 from expnote.workspace import config_home, data_home
 
@@ -159,6 +159,7 @@ RESTORE_ORDER = (
     # After the legacy rows: a supplement names two document versions the
     # archive restore has just loaded (v19; also in `_record_tables()`).
     "doc_supplements",
+    "doc_attachments",
 )
 # Schema version is in the manifest. Local export signatures are tied to
 # files on the exporting machine. Every other meta key travels with the rows.
@@ -276,7 +277,7 @@ def _outside(context, directory) -> Path:
         )
     real = Path(os.path.realpath(path))
     resolved = context.resolved
-    forbidden = [Path(r) for r in _candidate_roots(resolved.entry)] + [
+    forbidden = [Path(r) for r in user_vault_roots(resolved.entry)] + [
         resolved.project_dir,
         data_home(),
         config_home(),

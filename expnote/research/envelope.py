@@ -9,6 +9,7 @@ from collections.abc import Callable
 import typer
 
 from expnote.research.errors import ResearchError
+from expnote.research.plan_ids import relabel
 
 SCHEMA_VERSION = 1
 
@@ -19,6 +20,9 @@ class CommandResult:
     warnings: list[dict] = dataclasses.field(default_factory=list)
     meta: dict = dataclasses.field(default_factory=dict)
     exit_code: int = 0
+    # Paths of plan-family pages -> the name shown for them in human output
+    # (`plan_ids.path_labels`); the JSON envelope never carries it.
+    labels: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 def success_envelope(command: str, result: CommandResult) -> dict:
@@ -84,16 +88,18 @@ def run_command(
             typer.echo(f"{error.code}: {error.message}", err=True)
             if error.remediation:
                 typer.echo(f"  try: {error.remediation}", err=True)
+            for line in error.lines:
+                typer.echo(line, err=True)
         raise typer.Exit(error.exit_code) from None
     if as_json:
         typer.echo(dump_json(success_envelope(command, result)))
     else:
         text = render(result.data) if render else None
-        typer.echo(
-            text
-            if text is not None
-            else json.dumps(result.data, ensure_ascii=False, indent=2, sort_keys=True)
-        )
+        if text is None:
+            text = json.dumps(
+                result.data, ensure_ascii=False, indent=2, sort_keys=True
+            )
+        typer.echo(relabel(text, result.labels))
         for warning in result.warnings:
             typer.echo(f"warning: {warning['code']}: {warning['message']}", err=True)
     if result.exit_code:

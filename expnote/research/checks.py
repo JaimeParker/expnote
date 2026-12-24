@@ -14,11 +14,14 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
+from expnote.research import attachments
 from expnote.research.decision_store import ENGINEERING
 from expnote.research.decisions import parse_decision_ref
 from expnote.research.frontmatter import has_nested_map, scalar_is_quoted
 from expnote.research.model import Decision, Finding, FindingSink, Note
+from expnote.research.plan_ids import note_of_id
 from expnote.research.profile import Profile
 from expnote.research.schemas import (
     DEV_STATUS,
@@ -44,8 +47,11 @@ from expnote.research.textkit import (
     nfc,
     reserved_name_chars,
     section_text,
+    section_titles,
     split_table_row,
     strip_code,
+    strip_tables,
+    titled_section,
 )
 
 # Codes vault.py never had; `--compat vault-py` suppresses them.
@@ -53,6 +59,8 @@ NEW_CODES = frozenset(
     {
         "GEN.STATUS_TAIL_PRESENT",
         "PROSE.RAW_NUMBERS",
+        "EXEC.RULES_AMBIGUOUS",
+        "EV.OBSERVATION_AMBIGUOUS",
         "SCHEMA.OLD",
         "DEC.AUTH_WEAK",
         "LIFE.PLAN_FORCED_CLOSE",
@@ -74,6 +82,9 @@ NEW_CODES = frozenset(
         "METHOD.ORPHAN",
         "METHOD.RULING_SOFT_LIMIT",
         "METHOD.PLAN_DANGLING",
+        "FLOW.REVISION_PENDING",
+        "FLOW.REVISION_STALE",
+        "FLOW.PLAN_PAGE_DRIFT",
     }
 )
 
@@ -150,14 +161,26 @@ def label_state(body: str, profile: Profile) -> str:
 
 
 def observation_nonempty(body: str, profile: Profile) -> bool:
-    section = section_text(body, lambda t: t.startswith(profile.heading_observation))
+    section = titled_section(body, profile.heading_observation)
     if section is None:
         return False
     return bool(HTML_COMMENT_RE.sub("", section).strip())
 
 
+def ambiguous_headings(body: str, heading: str) -> str | None:
+    """What to say when several headings can be the section `heading`."""
+    titles = section_titles(body, heading)
+    if len(titles) < 2:
+        return None
+    names = ", ".join(repr(title) for title in titles)
+    return (
+        f"{len(titles)} headings match {heading!r}: {names}; {titles[0]!r} is read, "
+        "rename the others"
+    )
+
+
 def rules_section(body: str, profile: Profile) -> str | None:
-    return section_text(body, lambda t: t.strip().startswith(profile.heading_rules))
+    return titled_section(body, profile.heading_rules)
 
 
 def rules_sha256(body: str, profile: Profile) -> str | None:
@@ -216,6 +239,8 @@ def validate_fields(
         return
     where = note.rel
     relaxed = LEGACY_RELAXED.get(entity, set()) if note.is_true("legacy") else set()
+    if entity == "evidence" and note.get("status") == "label-na":
+        relaxed = relaxed | {"figures"}  # an audit, for example, has none
     for key, spec in table.items():
         value = note.fm.get(key)
         node = note.fm_nodes.get(key)
@@ -537,8 +562,11 @@ def _check_exec_plan(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None
             "FAIL",
             "EXEC.NO_RULES_SECTION",
             where,
-            f"missing the rules section (heading starting {profile.heading_rules!r})",
+            f"missing the rules section (heading starting {profile.heading_rules!r}, "
+            "after an optional section number)",
         )
+    if not legacy and (text := ambiguous_headings(note.body, profile.heading_rules)):
+        sink.add("WARN", "EXEC.RULES_AMBIGUOUS", where, text)
     if status in ("frozen", "running", "done") and not legacy:
         rules_row = _decision_ok(
             snap,
@@ -698,6 +726,8 @@ def _check_evidence(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
             )
     if legacy:
         return
+    if text := ambiguous_headings(body, profile.heading_observation):
+        sink.add("WARN", "EV.OBSERVATION_AMBIGUOUS", where, text)
     label_block = find_section(
         body, lambda t: any(k in t for k in profile.heading_labels)
     )
@@ -730,12 +760,12 @@ def _check_evidence(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
     embeds = {link_stem(t).casefold() for embed, t in iter_links(body) if embed}
     figures = note.get("figures")
     for figure in figures if isinstance(figures, list) else []:
-        if not snap.resolve(figure):
+        if not snap.resolve(figure) and not _attached(snap, note, figure):
             sink.add(
                 "FAIL",
                 "EV.FIGURE_UNRESOLVED",
                 where,
-                f"figure {figure} not found in the vault",
+                f"figure {figure} not found in {snap.storage}",
             )
         if link_stem(figure).casefold() not in embeds:
             sink.add(
@@ -744,6 +774,26 @@ def _check_evidence(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
                 where,
                 f"figure {figure} is not embedded in the body",
             )
+
+
+def _attached(snap: VaultSnapshot, note: Note, name: str) -> bool:
+    """Whether the stored page `note` has the image `name` as an attachment."""
+    if note.carrier != "sqlite":
+        return False
+    view = SimpleNamespace(project_id=snap.profile.project_id, cache=snap.cache)
+    return bool(attachments.lookup(attachments.page_files(view, note.doc_id), name))
+
+
+def page_named(snap: VaultSnapshot, target: str) -> Note | None:
+    """The stored page a link names by an id: a carried page also has the name its
+    plan gives it and the ids it had before."""
+    if not any(n.carrier == "sqlite" for n in snap.notes):
+        return None
+    # What `plan_ids.note_of_id` reads of a view.
+    pages = SimpleNamespace(
+        snapshot=snap, project_id=snap.profile.project_id, cache=snap.cache
+    )
+    return note_of_id(pages, link_stem(target))
 
 
 def _check_appendix(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
@@ -834,7 +884,7 @@ def _check_result(snap: VaultSnapshot, note: Note, sink: FindingSink) -> None:
     for item in evidence if isinstance(evidence, list) else []:
         if isinstance(item, str):
             for _, target in iter_links(item):
-                if not snap.resolve(target):
+                if not snap.resolve(target) and not page_named(snap, target):
                     sink.add(
                         "FAIL",
                         "RES.EVIDENCE_UNRESOLVED",
@@ -948,7 +998,8 @@ _RESEARCH_LINK_RE = re.compile(
 
 
 def raw_number_hits(text: str, profile: Profile) -> list[str]:
-    cleaned = strip_code(text, comments=True)
+    """Measured-looking numbers in the prose; tables hold numbers by design."""
+    cleaned = strip_tables(strip_code(text, comments=True))
     cleaned = WIKILINK_RE.sub(" ", cleaned)
     cleaned = _RESEARCH_LINK_RE.sub(" ", cleaned)
     cleaned = _URL_RE.sub(" ", cleaned)
@@ -1171,9 +1222,13 @@ def _check_links(
             continue  # its split.* words hold [[{appendix}]]-style format strings
         for embed, target in iter_links(note.text):
             hits = snap.resolve(target)
+            if not hits and (page := page_named(snap, target)):
+                hits = [page.rel]
+            image = embed and is_attachment_name(target, exts)
+            if not hits and image and _attached(snap, note, target):
+                continue
             if not hits:
                 unresolved += 1
-                image = embed and is_attachment_name(target, exts)
                 sink.add(
                     "FAIL" if image else "WARN",
                     "LINK.IMAGE_UNRESOLVED" if image else "LINK.UNRESOLVED",
@@ -1484,9 +1539,14 @@ def run_checks(
     plan_id: str | None = None,
     *,
     health_findings=None,
+    revisions=(),
 ) -> CheckResult:
+    """`revisions`: findings on the approved text and pending revisions of plans, which
+    the snapshot does not hold (`plan_revise.revision_findings`)."""
     profile = snap.profile
     sink = FindingSink()
+    for item in revisions:
+        sink.add(*item)
     stats: dict = {}
     from expnote.research.annotation_store import store_path
 

@@ -14,6 +14,7 @@ from expnote.research.decision_store import (
 from expnote.research.entities import paginate, truncate
 from expnote.research.errors import ResearchError
 from expnote.research.index import IMAGE_EXTS, rel_prefix
+from expnote.research.plan_ids import page_id, shown_name
 from expnote.research.textkit import fold, link_stem, link_target
 from expnote.research.view import ProjectView
 
@@ -206,6 +207,7 @@ def search_notes(
                 if effective.get(row["rel"], row["status"]) == filters.status
             ]
     decision_hits = _decision_hits(view, terms, filters, scope)
+    notes = {view.vault_rel(note): note for note in view.snapshot.notes}
     page, next_cursor = paginate([*rows, *decision_hits], limit, cursor)
     hits = []
     for row in page:
@@ -230,6 +232,7 @@ def search_notes(
                 "status": effective.get(row["rel"], row["status"]),
                 "line": line,
                 "snippet": f"{row['rel']}:{line}: {truncate(text, SNIPPET_LIMIT)}",
+                **_plan_page(notes.get(row["rel"]), view),
             }
         )
     return {
@@ -238,6 +241,12 @@ def search_notes(
         "hits": hits,
         "_nextCursor": next_cursor,
     }
+
+
+def _plan_page(note, view: ProjectView) -> dict:
+    """`{id, pathLabel}` of a stored plan-family page: what stands for its path."""
+    label = shown_name(view, note) if note is not None else None
+    return {"id": page_id(view, note), "pathLabel": label} if label else {}
 
 
 def _search_images(

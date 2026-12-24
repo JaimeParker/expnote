@@ -13,8 +13,8 @@ globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 Element_.prototype.matches = function () { return false; };
 Element_.prototype.closest = function () { return null; };
 Element_.prototype.scrollIntoView = function () {};
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 
 const rejections = [];
 process.on('unhandledRejection', e => rejections.push(e));

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import {Element_, Text_, installDom} from './dom_shim.mjs';
 
 installDom();
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 function matchesPart(el, part) {
   if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));
   if (part.startsWith('#')) return el.getAttribute('id') === part.slice(1);

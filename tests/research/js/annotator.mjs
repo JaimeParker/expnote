@@ -4,13 +4,13 @@ import {readDocumentText,captureSelection,composerKey} from '/research/annotator
 // The shim's isConnected is getter-only; give this test's nodes a settable override
 // (same parent walk, with an explicit value winning when assigned).
 const connectedOverride=new WeakMap();
-Object.defineProperty(Node_.prototype,'isConnected',{configurable:true,get(){if(connectedOverride.has(this))return connectedOverride.get(this);const doc=globalThis.document;if(!doc)return true;let cur=this;while(cur){if(cur===doc.documentElement||cur===doc.body)return true;cur=cur.parent;}return false;},set(v){connectedOverride.set(this,Boolean(v));}});
+Object.defineProperty(Node_.prototype,'isConnected',{configurable:true,get(){if(connectedOverride.has(this))return connectedOverride.get(this);const doc=globalThis.document;if(!doc)return true;let cur=this;while(cur){if(cur===doc.documentElement||cur===doc.body)return true;cur=cur.parentNode;}return false;},set(v){connectedOverride.set(this,Boolean(v));}});
 const el=(tag,...children)=>{const n=new Element_(tag);n.append(...children);return n;};
 const a=new Text_('甲 '), b=new Text_('bold'), c=new Text_(' 尾');
 const math=el('span',new Text_('duplicated KaTeX output'));math.setAttribute('class','math');math.setAttribute('data-display','0');math.setAttribute('data-tex','x^2');
 math.dataset={tex:'x^2'};
-Object.defineProperty(Element_.prototype,'parentElement',{get(){return this.parent;}});
-Object.defineProperty(Text_.prototype,'parentElement',{get(){return this.parent;}});
+Object.defineProperty(Element_.prototype,'parentElement',{get(){return this.parentNode;}});
+Object.defineProperty(Text_.prototype,'parentElement',{get(){return this.parentNode;}});
 Element_.prototype.closest=function(){return null;};
 const root=el('article',el('p',a,el('strong',b),math,c),el('table',el('tr',el('td',new Text_('A')),el('td',new Text_('B')))));
 // The production browser supplies matches; this narrow shim covers stream selectors.
@@ -421,7 +421,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   liveNote.value = 'keep this note';
   liveNote.dispatch('input');
   setLang('en');
-  assert.equal(live.parent, document.body, 'dialog not closed by language switch');
+  assert.equal(live.parentNode, document.body, 'dialog not closed by language switch');
   assert.match(live.textContent, /Send these annotations to the agent/);
   assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);
@@ -640,7 +640,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
     assert.deepEqual(tools.children.map(b=>b.getAttribute('title')), ['Locate','Edit','Delete','More']);
     assert.ok(tools.children.every(b=>b.byClass('icon').length===1&&!['Locate','Edit','Delete','More'].includes(b.textContent)), 'icon-only tool buttons');
     assert.ok(!draftCard.byClass('chip').some(ch=>ch.textContent==='comment'), 'no redundant comment kind chip on an editable draft');
-    assert.equal(draftCard.byClass('annotation-locate')[0].parent, tools, 'locate lives in tools, not draft actions');
+    assert.equal(draftCard.byClass('annotation-locate')[0].parentNode, tools, 'locate lives in tools, not draft actions');
     const morePanel=draftCard.byClass('annotation-card-more')[0];
     assert.ok(morePanel && morePanel.hidden, 'draft More starts hidden');
     assert.equal(tools.byClass('annotation-delete').length, 1, 'delete draft is a plain head tool');
@@ -653,7 +653,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.ok(draftToggle, 'draft category toggle');
   assert.equal(draftToggle.getAttribute('role'), 'group');
   assert.equal(draftToggle.getAttribute('aria-label'), 'Annotation category');
-  assert.equal(draftToggle.parent, catCards[0].byClass('annotation-draft-routing')[0], 'type toggle grouped inside More routing group');
+  assert.equal(draftToggle.parentNode, catCards[0].byClass('annotation-draft-routing')[0], 'type toggle grouped inside More routing group');
   assert.ok(catCards[0].byClass('annotation-card-more')[0].byClass('annotation-category-toggle').includes(draftToggle), 'type toggle inside the More panel');
   const toggleBtns = draftToggle.byTag('button');
   assert.deepEqual(toggleBtns.map(b=>b.getAttribute('data-category')), ['read','note']);
@@ -883,7 +883,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   walk(formulaEl, n => formulaNodesBefore.push(n));
   const formulaTextsBefore = formulaNodesBefore.filter(n => n.nodeType === 3).map(n => n.data);
   const exactK = '得到 \\tilde a，然后';
-  const insideFormula = node => { for (let n = node; n; n = n.parent) if (n === formulaEl) return true; return false; };
+  const insideFormula = node => { for (let n = node; n; n = n.parentNode) if (n === formulaEl) return true; return false; };
   // Boundary-order model of kRoot: every (container, offset) boundary gets a
   // monotonically increasing index, so `rangeIntersectsNode` below is a true
   // interval-overlap check (endpoints outside a formula while the range

@@ -108,8 +108,10 @@ def test_ev_unlabelled_and_ev_unmapped(vault):
     )
     write(proj / "evidence/EV--旧卡.md", "---\ntype: evidence\n---\n# 旧卡\n")
     found = kinds()
-    assert found[("ev-unlabelled", "EV--PLAN-900A 演示")]["owner"] == "user"
-    assert found[("ev-unlabelled", "EV--PLAN-900A 演示")]["plan"] == "PLAN-900A"
+    item = found[("ev-unlabelled", "EV--PLAN-900A 演示")]
+    assert item["owner"] == "agent" and item["plan"] == "PLAN-900A"
+    assert "not committed" in item["message"] and "decision" in item["action"]
+    assert item["command"].startswith("expnote ev label show 'EV--PLAN-900A 演示'")
     unmapped = found[("ev-unmapped", "EV--旧卡")]
     assert unmapped["owner"] == "agent" and unmapped["severity"] == "info"
 

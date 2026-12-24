@@ -65,8 +65,8 @@ expnote 为“一个人和一个 agent 一起干活”而设计，而且这个�
 
 | 谁 | 做什么 |
 | --- | --- |
-| **用户（你）** | 拍板那些带有你判断的动作：回答 Decision、批准或驳回 Ruling 文本或 Blueprint 修订、同意或废止术语与协作约定、放弃 Question、给 Evidence 打标签、审阅/确认 Result、结束轮次或计划，以及把一轮提升进研究文件夹。 |
-| **Agent** | 读状态（`methodology inbox`、`expnote next`）、记录发现、起草文档、计划、证据和结果、提议 Ruling/术语/风险/问题，并把计划链接到它检验的东西上。 |
+| **用户（你）** | 拍板那些带有你判断的动作：回答 Decision、批准或驳回 Ruling 文本或 Blueprint 修订、同意或废止术语与协作约定、放弃 Question、审阅/确认 Result（同时确认它的 Evidence 标签）、结束轮次或计划，以及把一轮提升进研究文件夹。 |
+| **Agent** | 读状态（`methodology inbox`、`expnote next`）、记录发现、起草文档、计划、证据（包括标签）和结果、提议 Ruling/术语/风险/问题，并把计划链接到它检验的东西上。 |
 
 Agent 在每次写入时署上自己的名字（`--agent <model>`）。用户动作原样带上你自己的
 话（方法论动作带 `--quote` 或 `--choice`；工作流动作如 `decision set`、`res
@@ -91,7 +91,7 @@ review` 和 `plan close` 带 `--authorization`；或者在 Web UI 上点一下�
 Run 登记库、方法记录和决策库都是 SQLite 数据库。手写的科研循环文档（`PLAN`、
 `exec`、`EV`、`RES`、Analysis）要么作为 Markdown 文件保存在项目的本地研究文件夹
 里（`vault` 或 `split` 布局），要么在独立的 `managed` 项目里作为行存在
-`annotations.sqlite` 中，路径显示为 `@docs/DOC-000N.md`。
+`annotations.sqlite` 中，以各自的 id（`PLAN-001`、`EV-PLAN-001-1`）显示。
 
 内置示例项目 `ppo` 是独立的（`layout: managed`、`carrier: sqlite`）：它的状态在
 `$EXPNOTE_DATA_HOME/expnote/research/projects/ppo`（`profile.md`、

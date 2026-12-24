@@ -2,10 +2,30 @@
 
 from __future__ import annotations
 
-import pytest
-from minivault import SCENARIOS, make_context, scenario_vault
+import dataclasses
 
-from expnote.research.checks import NEW_CODES, run_checks, split_new_codes
+import pytest
+from minivault import (
+    APPENDIX_PATH,
+    EV_PATH,
+    EXEC_BODY,
+    EXEC_PATH,
+    IMAGES_REL,
+    PLAN_PATH,
+    PROFILE_FIXTURE,
+    RES_PATH,
+    SCENARIOS,
+    make_context,
+    scenario_vault,
+)
+
+from expnote.research.checks import (
+    NEW_CODES,
+    rules_sha256,
+    run_checks,
+    split_new_codes,
+)
+from expnote.research.profile import read_profile_note
 from expnote.research.snapshot import scan_vault
 
 
@@ -198,3 +218,102 @@ def test_raw_numbers_not_flagged_in_evidence_or_legacy_plan(tmp_path):
     )
     result = run_checks(scan_vault(make_context(root, proj)))
     assert "PROSE.RAW_NUMBERS" not in codes(result)
+
+
+# ---- numbered headings, tables, pages without figures ----------------------------
+
+
+def swap(proj, rel, *pairs):
+    path = proj / rel
+    text = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        assert old in text, old
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_old_style_pages_keep_their_findings_and_rules_hash(tmp_path):
+    """Recorded before numbered headings were read: the rules heading with its
+    suffix, an unnumbered observation heading, the old label columns."""
+    result = run(tmp_path, "base")
+    assert [(f.level, f.code, f.where) for f in result.findings] == [
+        ("INFO", "LINK.ORPHAN_IMAGES", IMAGES_REL),
+        ("INFO", "SCHEMA.LEGACY_FORMAT", "plans/PLAN-900B--other.md"),
+        ("INFO", "SCHEMA.OLD", EV_PATH),
+        ("INFO", "SCHEMA.OLD", EXEC_PATH),
+        ("INFO", "SCHEMA.OLD", APPENDIX_PATH),
+        ("INFO", "SCHEMA.OLD", PLAN_PATH),
+        ("INFO", "SCHEMA.OLD", RES_PATH),
+    ]
+    profile = read_profile_note(PROFILE_FIXTURE).profile
+    old = "2a7cd79ca311ca67a26a5fd580a4589880ce1329cc574e154b3f10ad4a936cba"
+    assert rules_sha256(EXEC_BODY, profile) == old
+    # A shorter heading in the profile, and a number, find the same text.
+    shorter = dataclasses.replace(profile, heading_rules="规则摘要")
+    assert rules_sha256(EXEC_BODY, shorter) == old
+    numbered = EXEC_BODY.replace("## 规则摘要（须确认）", "## 3. 规则摘要")
+    assert rules_sha256(numbered, shorter) == old
+    assert rules_sha256(numbered, profile) is None  # the profile's words still count
+
+
+def test_numbered_rules_and_observation_headings_are_read(tmp_path):
+    root, proj = scenario_vault(tmp_path, "base")
+    swap(proj, EXEC_PATH, ("## 规则摘要", "## 3. 规则摘要"))
+    swap(
+        proj,
+        EV_PATH,
+        ("## 观察", "## 4. 观察"),
+        ("status: labelled", "status: rendered"),
+    )
+    found = codes(run_checks(scan_vault(make_context(root, proj))), "FAIL")
+    assert found == {"EV.OBSERVATION_BEFORE_LABEL", "LIFE.PLAN_EV_UNLABELLED"}
+
+
+def test_numbers_in_tables_are_not_raw_numbers(tmp_path):
+    root, proj = scenario_vault(tmp_path, "base")
+    path = proj / RES_PATH
+    table = "\n| Rule | Condition |\n|---|---|\n| R1 | difference ≥ 2.5, 3 seeds |\n"
+    path.write_text(path.read_text(encoding="utf-8") + table, encoding="utf-8")
+    context = make_context(root, proj)
+    assert "PROSE.RAW_NUMBERS" not in codes(run_checks(scan_vault(context)))
+    prose = "\nIt rose by 2.6 points.\n"
+    path.write_text(path.read_text(encoding="utf-8") + prose, encoding="utf-8")
+    (hit,) = [
+        f
+        for f in run_checks(scan_vault(context)).findings
+        if f.code == "PROSE.RAW_NUMBERS"
+    ]
+    assert hit.data["samples"] == ["2.6"]
+
+
+def test_only_a_label_na_page_may_have_no_figures(tmp_path):
+    root, proj = scenario_vault(tmp_path, "base")
+    swap(proj, EV_PATH, ('figures: ["demo_plot.png"]', "figures: []"))
+    context = make_context(root, proj)
+
+    def missing():
+        findings = run_checks(scan_vault(context)).findings
+        return [f.data["field"] for f in findings if f.code == "SCHEMA.MISSING_FIELD"]
+
+    assert missing() == ["figures"]
+    swap(proj, EV_PATH, ("status: labelled", "status: label-na"))
+    assert missing() == []
+    swap(proj, EV_PATH, ("appendix: ", "other: "))
+    assert missing() == ["appendix"]
+
+
+def test_two_headings_for_one_section_are_reported(tmp_path):
+    root, proj = scenario_vault(tmp_path, "base")
+    for rel, extra in (
+        (EXEC_PATH, "\n## 9. 规则摘要（须确认）\n\nsecond\n"),
+        (EV_PATH, "\n## 9. 观察\n\nsecond\n"),
+    ):
+        path = proj / rel
+        path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+    result = run_checks(scan_vault(make_context(root, proj)))
+    regular, new = split_new_codes(result.findings)
+    found = {f.code: f for f in new if f.code.endswith("_AMBIGUOUS")}
+    assert set(found) == {"EXEC.RULES_AMBIGUOUS", "EV.OBSERVATION_AMBIGUOUS"}
+    assert "9. 观察" in found["EV.OBSERVATION_AMBIGUOUS"].message
+    # The section read before, and the headline counts, stay as they were.
+    assert not [f for f in regular if f.level != "INFO"]

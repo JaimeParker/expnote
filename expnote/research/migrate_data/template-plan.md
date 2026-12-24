@@ -24,6 +24,8 @@ result: ""
 > - `confirmed`：`result` 指向该 RES，且 RES 为 confirmed
 > - `closed`：`closed_decision` 指向一条 confirmed 决策
 >
+> **批准后要改正文**：不直接编辑本页，用 `expnote plan revise <ID>`（或计划页的“以修订方式编辑”）提出新版本，用户批准后才生效。规则和问题用固定编号（`R1`、`Q1`），阈值写在表格里，这样能看出一处改动影响哪些证据。
+>
 > 已结项的旧计划加 `legacy: true`，免执行方案与看图页门槛。字段表见设计文档 4.3；公共字段 `project`、`created`、`related`、`tags`、`aliases` 照常可用。
 <!-- vault:template-doc:end -->
 # {{id}}：{{title}}

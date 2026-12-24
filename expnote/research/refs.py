@@ -21,8 +21,10 @@ import re
 import sqlite3
 from urllib.parse import quote
 
+from expnote.research import doc_ids
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import AGREEMENT_PREFIX, KINDS
+from expnote.research.plan_ids import evidence_name, note_of_id
 from expnote.research.textkit import fold, link_stem, parse_link
 
 # Namespaces whose ids repeat across workspaces: their refs carry `ws:`.
@@ -59,7 +61,7 @@ _PREFIX_KIND |= {"BAT-": "batch"}
 _METHOD_ID = re.compile(
     "(?:" + "|".join(re.escape(p) for p in sorted(_PREFIX_KIND)) + r")\d+", re.I
 )
-_DOC_ID = re.compile(r"DOC-(\d{1,6})(?:/S(\d{1,6}))?", re.I)
+_DOC_ID = re.compile(r"(DOC-\d{1,6}(?:-S\d{1,6})*)(?:/S(\d{1,6}))?", re.I)
 _SCOPED_METHODOLOGY = re.compile(r"(?:DOC-\d+(?:/S\d+)?|[^/]+/ANN-\d+|ANN-\d+)", re.I)
 _ID_SHAPE = re.compile(r"[\w.~:-]{1,80}")
 
@@ -314,6 +316,7 @@ class RefResolver:
             self._legacy_decision,
             self._todo,
             self._vault_id,
+            self._plan_page,
             self._workspace,
             self._vault_name,
             self._workspace_title,
@@ -404,7 +407,9 @@ class RefResolver:
         return self.note_ref(row, "", "ok").href
 
     def _document(self, token, match, store) -> ResolvedRef:
-        doc_id = f"DOC-{int(match.group(1)):04d}"
+        asked = doc_ids.normalise(match.group(1))
+        doc_id = doc_ids.current_id(store.conn, asked)
+        via = "ok" if doc_id == asked else "alias"
         row = store.conn.execute(
             "SELECT * FROM discussion_docs WHERE doc_id=?", (doc_id,)
         ).fetchone()
@@ -419,7 +424,7 @@ class RefResolver:
                 # appendix has no plan/ev page of its own), not its coarse kind.
                 href = self._carried_href(doc_id) or href
             return ResolvedRef(
-                token, "doc", doc_id, "ok", kind=row["doc_kind"], title=row["title"],
+                token, "doc", doc_id, via, kind=row["doc_kind"], title=row["title"],
                 status=None, href=href, source=row["file_key"],
             )  # fmt: skip
         from expnote.research import doc_supplements
@@ -434,7 +439,7 @@ class RefResolver:
             "SELECT * FROM discussion_docs WHERE doc_id=?", (child_id,)
         ).fetchone()
         return ResolvedRef(
-            token, "doc", ref, "ok", kind="supplement",
+            token, "doc", ref, via, kind="supplement",
             title=child["title"] if child else None, status=None,
             href=page(pid, "methodology", "doc", child_id) + f"?v={version}",
             source=child["file_key"] if child else None,
@@ -559,6 +564,16 @@ class RefResolver:
 
     def _vault_id(self, token: str, target: str) -> ResolvedRef | None:
         rows = self._note_rows("lower(n.entity_id) = ?", target.casefold())
+        if len(rows) > 1 and (stored := self._plan_page(token, target)):
+            return stored  # an archived draft may repeat the id; one page owns it
+        return self._from_rows(token, target, rows, "ok") if rows else None
+
+    def _plan_page(self, token: str, target: str) -> ResolvedRef | None:
+        """A stored page by its plan-owned id or a replaced id."""
+        note = note_of_id(self.view, target)
+        if note is None:
+            return None
+        rows = self._note_rows("f.rel = ?", self.view.vault_rel(note))
         return self._from_rows(token, target, rows, "ok") if rows else None
 
     def _vault_name(self, token: str, target: str) -> ResolvedRef | None:
@@ -602,7 +617,8 @@ class RefResolver:
         elif kind == "result" and entity:
             ns, ref, href = "result", entity, page(pid, "note", row["stem"])
         elif kind == "evidence":
-            ns, ref, href = "evidence", row["stem"], page(pid, "ev", row["stem"])
+            name = evidence_name(view, row["rel"], row["stem"])
+            ns, ref, href = "evidence", row["stem"], page(pid, "ev", name)
         else:
             ns, ref, href = "note", row["stem"], page(pid, "note", row["stem"])
         return ResolvedRef(
@@ -765,7 +781,12 @@ class RefResolver:
             return None
         if text is None:
             return None
-        return EmbedSource(found.title or found.ref or target, found.href, text)
+        note = self.effective_note(found.source) if found.source else None
+        page = note.doc_id if note else doc_ids.normalise(
+            (found.ref or "").replace("/S", "-S")
+        )
+        title = found.title or found.ref or target
+        return EmbedSource(title, found.href, text, page=page)
 
 
 def shared_resolver(view) -> RefResolver:

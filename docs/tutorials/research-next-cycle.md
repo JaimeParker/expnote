@@ -248,8 +248,8 @@ PLAN-002	approved		Clip epsilon ablation
 
 Confirming the decision activates the submission and makes `PLAN-002`
 `approved`; no separate `plan advance --to approved` is needed. The `sweep`
-deliverable has `review: "user"`, so its evidence will need your labels before
-the stage can finish.
+deliverable has `review: "user"`, so the labels of its evidence must be committed
+before the Result can be submitted; you confirm them when you review it.
 
 ## Step 4 — EXEC: freeze the rules and bind the Runs
 
@@ -390,13 +390,15 @@ Step 5; `exec advance --to done` refuses a stage with unregistered evidence.
 
 ## Step 5 — EV + RES: publish and label Evidence, then review the Result
 
-**Why:** `Evidence` is the observation for one stage; you label its meaning
-before the full readout, making the reading explicit. The `Result` is one
+**Why:** `Evidence` is the observation for one stage; its labels record how the
+figures read before the full readout. The `Result` is one
 Plan's verdict; you review and confirm or return it. See
 {doc}`/concepts/evidence-result-analysis`.
 
 **Who acts:** the EV and RES bodies are written by the agent (or you);
-**Your act** is to label the EV rows, commit the labels, and review the RES.
+**Your act** is to review the RES, which also confirms the labels. The agent fills
+and commits the labels, citing your words (as here) or a confirmed decision that
+delegates them; you may also fill them yourself.
 **Web UI:** the evidence is
 `#/p/ppo/ev/EV--PLAN-002%20Epsilon%20sweep%20readout`, the result is
 `#/p/ppo/note/RES--PLAN-002%20Epsilon%20sweep%20readout`, and the exec plan is
@@ -437,7 +439,7 @@ expnote ev register "$EV" --exec PLAN-002-S1 \
 ```console
 $ expnote ev publish "$EV" --from-file "$T/ev.md" --expected-sha256 "$(sha "$EV")" ... --apply
 Publish document
-replace  @docs/DOC-0011.md  [published-body]
+replace  EV-PLAN-002-1  [published-body]
 figures: ["images/eps3-kl.svg"]
 runs: ["t2p-eps3-s1", "t2p-eps3-s2"]
 applied 2 change(s)
@@ -446,7 +448,7 @@ ev register: PLAN-002, record-a295e027d7a05cde811c2002e6a09f42
 applied 1 change(s)
 ```
 
-Read the label table, fill each row as the user, and commit:
+Read the label table, fill each row, and commit:
 
 ```bash
 expnote ev label set "$EV" --row "eps3 seed 1" \
@@ -464,7 +466,7 @@ expnote ev label commit "$EV" \
 
 ```console
 $ expnote ev label set "$EV" --row "eps3 seed 1" ... --apply
-edit-row  @docs/DOC-0011.md  [label-row:eps3 seed 1]
+edit-row  EV-PLAN-002-1  [label-row:eps3 seed 1]
 -| eps3 seed 1 |  |
 +| eps3 seed 1 | mean KL 0.009, below target |
 applied 2 change(s)
@@ -644,13 +646,13 @@ $ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --projec
 | --- | --- | --- | --- |
 | Scope | One EXEC stage | One Plan cycle | Across several confirmed Results |
 | Who writes | The agent renders and registers it | The agent writes and submits it | The agent drafts only when the user decides |
-| Required user act | **Label outputs before reading** | **Review and confirm or return** | **Decide whether to write one at all** |
+| Required user act | None of its own: its labels are confirmed with the Result | **Review and confirm or return** | **Decide whether to write one at all** |
 | State | `rendered` → `labelled` or `label-na` | `draft` → `first-read` → `confirmed` | Overview document state |
 | Command | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B --apply` |
 | Feeds | Labelled observations for a stage | The Plan's verdict and tested Decisions | Methodology change and the next round |
 
-`EV--PLAN-002 Epsilon sweep readout` is the stage-level observation you
-labelled. `RES-PLAN-002` is one Plan's verdict against its pre-registered
+`EV--PLAN-002 Epsilon sweep readout` is the labelled stage-level
+observation. `RES-PLAN-002` is one Plan's verdict against its pre-registered
 prediction, which you reviewed and confirmed. The Analysis is the user-decided
 synthesis across `RES-PLAN-001` and `RES-PLAN-002`. See
 {doc}`/concepts/evidence-result-analysis`.

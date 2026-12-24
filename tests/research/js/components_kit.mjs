@@ -6,7 +6,7 @@ import {Element_, Text_, installDom} from './dom_shim.mjs';
 export const dom = installDom();
 globalThis.MutationObserver = class { observe() {} disconnect() {} };
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
-Object.defineProperty(Element_.prototype, 'isConnected', {configurable: true, get() { for (let n = this; n; n = n.parent) if (n === document.body) return true; return false; }});
+Object.defineProperty(Element_.prototype, 'isConnected', {configurable: true, get() { for (let n = this; n; n = n.parentNode) if (n === document.body) return true; return false; }});
 Element_.prototype.dispatchEvent = function (event) { this.dispatch(event.type, event); };
 const {h, esc} = {...(await import('/research/ui.js')), ...(await import('/research/runs/api.js'))};
 export {h, esc};

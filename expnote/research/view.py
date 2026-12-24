@@ -98,6 +98,7 @@ class ProjectView:
     def checks(self, plan_id: str | None = None):
         """`run_checks` result, computed once per view and scope."""
         from expnote.research.checks import run_checks
+        from expnote.research.plan_revise import revision_findings
 
         key = ("checks", plan_id)
         if key in self.cache:
@@ -119,8 +120,9 @@ class ProjectView:
                             cached_project, "discuss_health", None
                         )
                     result = run_checks(
-                        self.snapshot, plan_id, health_findings=health_findings
-                    )
+                        self.snapshot, plan_id, health_findings=health_findings,
+                        revisions=revision_findings(self, plan_id),
+                    )  # fmt: skip
                     shared[plan_id] = result
                     if plan_id is None and result.discuss_health is not None:
                         if cached_project is not None:
@@ -145,8 +147,9 @@ class ProjectView:
             self.cache[key] = result
             return result
         result = run_checks(
-            self.snapshot, plan_id, health_findings=health_findings
-        )
+            self.snapshot, plan_id, health_findings=health_findings,
+            revisions=revision_findings(self, plan_id),
+        )  # fmt: skip
         if result.discuss_health is not None:
             self.cache["discuss_health"] = result.discuss_health
             if plan_id is None and cached_project is not None:

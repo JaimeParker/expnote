@@ -14,6 +14,7 @@ from expnote.research.envelope import CommandResult, run_command, select_fields
 from expnote.research.errors import ResearchError
 from expnote.research.index import read_index_stats
 from expnote.research.migrate_cli import migrate_app  # noqa: F401
+from expnote.research.plan_ids import path_labels
 from expnote.research.profile import read_profile_note
 from expnote.research.project_init import project_init
 from expnote.research.registry import (
@@ -31,7 +32,7 @@ from expnote.research.registry import (
 project_app = typer.Typer(
     help="Research projects: init, register, list, show, use, brief, rebind, "
     "migrate-layout, restore-layout, storage, restore-storage, results-in-vault, "
-    "carrier, doc-caps, mount.",
+    "detach, verify-vault, carrier, ids, doc-caps, mount.",
     epilog="First step for a local research project: `expnote project init "
     "--project-dir PATH --images-dir PATH` (dry-run; add --apply), then "
     "`expnote check`.",
@@ -254,6 +255,163 @@ def project_carrier_command(
         )
 
     run_command("project carrier", as_json, action)
+
+
+@project_app.command("ids")
+def project_ids_command(
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    compact_from: Annotated[
+        str | None,
+        typer.Option(
+            "--compact-from",
+            metavar="DOC-nnnn",
+            help="Also move the methodology documents numbered above this floor "
+                "down, in order, into the free numbers at or above it. A document at "
+                "or below the floor never moves: one that has the floor number keeps "
+                "it, and the numbers after it are filled. Without this option no "
+                "methodology document moves.",
+        ),
+    ] = None,
+    expected_plan_hash: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-plan-hash",
+            help="data.planHash from the dry run; required with --apply, refused "
+                "(exit 5) on mismatch.",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Do it (default: dry run, exit 4)."),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Give plan pages, evidence, results and other project pages their own ids.
+
+    Only methodology documents keep a DOC number. The dry run starts with a summary:
+    the pages renamed, the methodology documents moved, the ids that another document
+    takes (with each text that names them), blockers and problems. Then it prints
+    every old and new id, the pages whose own id cannot be used as it is, the
+    counters, and each text that still names a replaced id (such text is not changed;
+    a replaced id keeps leading to its page until another document has the number),
+    and what was not searched for such text. --apply
+    changes the store in one transaction and writes a backup beside it first; run it
+    with the web server stopped.
+    """
+    from expnote.research.project_ids import render, run_ids
+
+    run_command(
+        "project ids",
+        as_json,
+        lambda: run_ids(
+            project_id,
+            compact_from=compact_from,
+            expected_plan_hash=expected_plan_hash,
+            apply=apply,
+        ),
+        render,
+    )
+
+
+@project_app.command("detach")
+def project_detach_command(
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    undo: Annotated[
+        bool,
+        typer.Option(
+            "--undo",
+            help="Bind the project to the vault it left again, while that folder "
+                "still exists.",
+        ),
+    ] = False,
+    allow_case_mismatch: Annotated[
+        bool,
+        typer.Option(
+            "--allow-case-mismatch",
+            help="Also copy a file under the name a stored path writes, when the disk "
+                "spells it otherwise (summary.caseMismatch).",
+        ),
+    ] = False,
+    expected_plan_hash: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-plan-hash",
+            help="data.planHash from the dry run; required with --apply, refused "
+                "(exit 5) on mismatch.",
+        ),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Do it (default: dry run, exit 4)."),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Move a project's files out of its Obsidian vault into expnote's own storage.
+
+    For a split project whose pages are in SQLite. Every file of the project folder,
+    and every file elsewhere in the vault that a page or a record refers to, is copied
+    (checked by SHA-256) to the same relative path below expnote's data home; then the
+    project is bound to that copy. No id, key, receipt or workflow state changes and
+    the vault is only read. The dry run starts with a summary: the files, what is
+    outside the project folder, references without a file, the registry and stored
+    paths before and after, blockers. Run --apply with the web server stopped; check
+    the result with `expnote project verify-vault` before you delete a folder.
+    """
+    from expnote.research.detach import render, run_detach
+
+    run_command(
+        "project detach",
+        as_json,
+        lambda: run_detach(
+            project_id,
+            undo=undo,
+            allow_case_mismatch=allow_case_mismatch,
+            expected_plan_hash=expected_plan_hash,
+            apply=apply,
+        ),
+        render,
+    )
+
+
+@project_app.command("verify-vault")
+def project_verify_vault_command(
+    project_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="Project id (from `expnote project list`)."),
+    ],
+    folder: Annotated[
+        Path, typer.Option("--from", help="The folder you want to delete.")
+    ],
+    any_folder: Annotated[
+        bool,
+        typer.Option(
+            "--any-folder",
+            help="Compare a folder that is not (in) the project folder of the vault "
+                "the project left, such as a copy of it.",
+        ),
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Prove that expnote holds every file of a folder (read-only).
+
+    Each file is hashed and compared with the file at the same relative path in the
+    detached project's storage: held, differs or missing. Exit 0 only when every file
+    is held, 1 otherwise; a folder without files is an error.
+    """
+    from expnote.research.verify_vault import render, verify
+
+    run_command(
+        "project verify-vault",
+        as_json,
+        lambda: verify(project_id, folder, any_folder=any_folder),
+        render,
+    )
 
 
 @project_app.command("migrate-layout")
@@ -516,6 +674,7 @@ def project_list(as_json: JsonOption = False) -> None:
                     "name": entry.name,
                     "active": registry.active_project == project_id,
                     "vaultOk": reachable,
+                    **({"detached": True} if entry.detached else {}),
                 }
             )
         return CommandResult(
@@ -525,7 +684,13 @@ def project_list(as_json: JsonOption = False) -> None:
     def render(data: dict) -> str:
         return "\n".join(
             f"{'*' if p['active'] else ' '} {p['id']}  {p['name']}"
-            f"{'' if p['vaultOk'] else '  (vault unavailable)'}"
+            + (
+                ""
+                if p["vaultOk"]
+                else "  (files missing)"
+                if p.get("detached")
+                else "  (vault unavailable)"
+            )
             for p in data["projects"]
         )
 
@@ -643,6 +808,13 @@ def project_rebind(
     def action() -> CommandResult:
         registry = load_registry()
         entry = select_entry(registry, project_id)
+        if entry.detached:
+            raise ResearchError(
+                "PROJECT_DETACHED",
+                f"{project_id} has left its vault; its files are in {entry.vault_root}",
+                exit_code=2,
+                remediation=f"expnote project detach {project_id} --undo",
+            )
         new_root = str(vault_root.expanduser().absolute())
         rebound = dataclasses.replace(
             entry,
@@ -776,6 +948,7 @@ def check_command(
 
     def action() -> CommandResult:
         from expnote.research.checks import run_checks
+        from expnote.research.plan_revise import revision_findings
         from expnote.research.view import open_view
 
         if compat not in (None, "vault-py"):
@@ -784,12 +957,17 @@ def check_command(
             )
         levels = _parse_levels(level)
         with open_view(project, refresh=not no_refresh) as view:
-            result = run_checks(view.snapshot, plan)
+            result = run_checks(
+                view.snapshot, plan, revisions=revision_findings(view, plan)
+            )
             meta = view.meta()
+            labels = path_labels(view)
         data, failed = check_data(
             result, levels=levels, codes=set(code or []), compat=compat, fields=fields
         )
-        return CommandResult(data, meta=meta, exit_code=1 if failed else 0)
+        return CommandResult(
+            data, meta=meta, exit_code=1 if failed else 0, labels=labels
+        )
 
     def render(data: dict) -> str:
         lines = [

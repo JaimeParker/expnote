@@ -10,8 +10,10 @@ What a bundle holds (and nothing else):
 
 - per project: `annotations.sqlite`, `decisions.sqlite`, `todos.sqlite` (each a
   consistent `Connection.backup()` copy, rollback journal, integrity-checked),
-  `events.jsonl`, `profile.md`, `revisions/*.md`, and `image-index.json` (the
-  figures live as deduplicated blobs on the remote, keyed by SHA-256);
+  `events.jsonl`, `profile.md`, `revisions/*.md`, `image-index.json` (the figures)
+  and `asset-index.json` (`revisions/assets`: attachments of pages and registered
+  figures); of a detached project also `content-index.json` (its content root); the
+  files live as deduplicated blobs on the remote, keyed by SHA-256;
 - per linked workspace: `expnote.sqlite`, the sidecar `annotations.sqlite`,
   `config.toml`, `doc-assets/**`;
 - `projects-manifest.json` (portable fields only, no host path),
@@ -41,7 +43,7 @@ import tarfile
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -53,7 +55,7 @@ from expnote.path_guard import (
     open_regular_fd,
     resolve_within,
 )
-from expnote.research import webdav
+from expnote.research import backup_content, webdav
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.registry import (
@@ -77,6 +79,9 @@ from expnote.workspace import config_home, data_home
 KIND = "expnote-webdav-backup"
 STATE_KIND = "expnote-backup-state"
 SCHEMA = 1
+# The manifests' schema once a snapshot has a content root: an expnote that does not
+# know `content-index.json` would prune those files, so it must refuse the remote.
+CONTENT_SCHEMA = 2
 STATE_FILE = "backup-state.json"
 MANIFEST = "manifest.json"
 GLOBAL_FILES = {
@@ -97,7 +102,8 @@ _ALLOWED = re.compile(
     r"|config/document-capabilities\.toml"
     r"|research/events\.jsonl"
     rf"|projects/{_ID}/(?:annotations\.sqlite|decisions\.sqlite|todos\.sqlite"
-    r"|events\.jsonl|profile\.md|image-index\.json|revisions/[^/]+\.md)"
+    r"|events\.jsonl|profile\.md|(?:image|asset|content)-index\.json"
+    r"|revisions/[^/]+\.md)"
     rf"|workspaces/{_ID}/(?:expnote\.sqlite|annotations\.sqlite|config\.toml"
     r"|doc-assets/[^/]+(?:/[^/]+)*)"
 )
@@ -766,6 +772,10 @@ class Collected:
     assets: bool
     members: dict[str, Member] = dataclasses.field(default_factory=dict)
     images: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    # project -> the hashes in `revisions/assets`: attachments, registered figures
+    assets_held: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    # detached project -> path below its content root -> hash
+    contents: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
     blob_sources: dict[str, Path] = dataclasses.field(default_factory=dict)
     blob_sizes: dict[str, int] = dataclasses.field(default_factory=dict)
     projects: list[dict] = dataclasses.field(default_factory=list)
@@ -792,11 +802,23 @@ class Collected:
             f"{m.arc}\0{m.digest}"
             for m in self.members.values()
             if m.arc not in ("research/events.jsonl", "projects-manifest.json")
-            and not m.arc.endswith("/image-index.json")
+            and not m.arc.endswith(
+                ("/image-index.json", "/asset-index.json", f"/{backup_content.INDEX}")
+            )
+        ]
+        lines += [
+            f"projects/{pid}/revisions/assets/{sha}"
+            for pid, hashes in self.assets_held.items()
+            for sha in hashes
         ]
         lines += [
             f"projects/{pid}/images/{rel}\0{sha}"
             for pid, files in self.images.items()
+            for rel, sha in files.items()
+        ]
+        lines += [
+            f"projects/{pid}/content/{rel}\0{sha}"
+            for pid, files in self.contents.items()
             for rel, sha in files.items()
         ]
         manifest = self.members.get("projects-manifest.json")
@@ -901,11 +923,14 @@ def _project_item(item: object) -> dict | None:
         "layout": layout,
         "carrier": carrier,
         "workspaces": list(workspaces),
+        **backup_content.clean({**item, "layout": layout}),
     }
 
 
 def _unresolved_entry(item: dict) -> ProjectEntry:
     """A registry-shaped stand-in for a vault project that is not bound here."""
+    if "content" in item:  # restored without its files
+        return backup_content.entry_of(item)
     state = _project_dir(item["id"])
     return ProjectEntry(
         id=item["id"],
@@ -957,8 +982,11 @@ def _collect_project(
             "layout": entry.layout,
             "carrier": entry.carrier,
             "workspaces": list(entry.workspaces),
+            **backup_content.binding(entry),
         }
     )
+    if entry.detached:
+        backup_content.collect(out, entry)
     if not state.is_dir():
         out.warn("PROJECT_STATE_MISSING", f"{pid}: no local state directory")
         return
@@ -990,12 +1018,15 @@ def _collect_project(
         _add_member(out, f"{prefix}/events.jsonl", state / "events.jsonl", root=root)
         _add_member(out, f"{prefix}/profile.md", state / "profile.md", root=root)
         revisions = state / "revisions"
+        if not os.path.lexists(revisions):
+            _warn_lost_assets(out, pid, set())
         if revisions.is_dir() and not revisions.is_symlink():
             for name in sorted(os.listdir(revisions)):
                 if name.endswith(".md"):
                     _add_member(
                         out, f"{prefix}/revisions/{name}", revisions / name, root=root
                     )
+            _collect_assets(out, pid, revisions / "assets", root)
     images_dir = _project_images_dir(entry, out)
     files: dict[str, str] = {}
     if images_dir is not None:
@@ -1024,6 +1055,61 @@ def _collect_project(
             out,
             f"{prefix}/image-index.json",
             (json.dumps(files, sort_keys=True, indent=1) + "\n").encode(),
+        )
+
+
+def _fields(item: dict, *names: str) -> dict:
+    """These fields of a project, and `content` when it is detached."""
+    return {k: item[k] for k in (*names, "content") if k != "content" or k in item}
+
+
+def _held_assets(directory: Path) -> Iterator[tuple[str, int]]:
+    """`(sha256, size)` of the files of `revisions/assets`, each named by its hash."""
+    if not directory.is_dir() or directory.is_symlink():
+        return
+    for name in sorted(os.listdir(directory)):
+        if SHA256.fullmatch(name):
+            hashed = _hash_regular(directory / name)
+            if hashed is not None and hashed[0] == name:
+                yield hashed
+
+
+def _warn_lost_assets(out: Collected, pid: str, held: set[str]) -> None:
+    """Name the attachments and registered figures whose bytes are not in the backup."""
+    from expnote.research import attachments
+    from expnote.research.carriers import readonly_conn
+
+    with readonly_conn(pid) as conn:
+        needed = attachments.referenced(conn, pid)
+    lost = sorted(needed.keys() - held)
+    if lost:
+        uses = "; ".join(f"{needed[sha][0]} ({sha[:12]})" for sha in lost[:5])
+        out.warn(
+            "ATTACHMENT_BYTES_MISSING",
+            f"{pid}: {len(lost)} stored file(s) are missing or damaged and are not in "
+            f"the snapshot: {uses}. `expnote attach verify {pid}` lists them all",
+        )
+
+
+def _collect_assets(out: Collected, pid: str, directory: Path, root: Path) -> None:
+    """The attachments of the pages and the figures of registered evidence travel
+    like the images: one blob per content, listed in `asset-index.json`."""
+    if not os.path.lexists(directory):
+        _warn_lost_assets(out, pid, set())
+        return
+    _check_plain(root, directory, f"{pid} attachments")
+    held = []
+    for sha, size in _held_assets(directory):
+        held.append(sha)
+        out.blob_sources.setdefault(sha, directory / sha)
+        out.blob_sizes[sha] = size
+    out.assets_held[pid] = held
+    _warn_lost_assets(out, pid, set(held))
+    if out.assets and held:
+        _add_bytes(
+            out,
+            f"projects/{pid}/asset-index.json",
+            (json.dumps({sha: sha for sha in held}, indent=1) + "\n").encode(),
         )
 
 
@@ -1118,7 +1204,7 @@ def collect(
                     "included (register it, then push again)",
                 )
     manifest = {
-        "schemaVersion": SCHEMA,
+        "schemaVersion": CONTENT_SCHEMA if out.contents else SCHEMA,
         "activeProject": (
             registry.active_project
             if registry.active_project in registry.projects
@@ -1126,7 +1212,7 @@ def collect(
         ),  # fmt: skip
         "projects": sorted(
             (
-                {k: p[k] for k in ("id", "name", "layout", "carrier", "workspaces")}
+                _fields(p, "id", "name", "layout", "carrier", "workspaces")
                 for p in out.projects
             ),
             key=lambda p: p["id"],
@@ -1379,9 +1465,9 @@ def _parse_manifest(raw: bytes) -> dict:
     version = data.get("schemaVersion")
     if type(version) is not int:
         raise _corrupt("the remote manifest.json is malformed")
-    if version > SCHEMA:
+    if version > CONTENT_SCHEMA:
         raise _too_new("the remote backup uses a newer manifest schema")
-    if version != SCHEMA:
+    if version < SCHEMA:
         raise _corrupt("the remote manifest.json is malformed")
     _validate_snapshot(data, "head")
     if not isinstance(data.get("deviceId"), str):
@@ -1724,9 +1810,7 @@ def push(
             "snapshotId": snapshot_id,
             "deviceId": config.device_id,
             "assetsIncluded": not no_assets,
-            "projects": [
-                {k: p[k] for k in ("id", "layout", "carrier")} for p in col.projects
-            ],
+            "projects": [_fields(p, "id", "layout", "carrier") for p in col.projects],
             "workspaces": col.workspaces,
             "files": len(col.members),
             "stagedBytes": sum(m.size for m in col.members.values()),
@@ -1774,7 +1858,10 @@ def push(
         from expnote.research import annotation_store
 
         manifest = {
-            "schemaVersion": SCHEMA,
+            "schemaVersion": max(
+                CONTENT_SCHEMA if col.contents else SCHEMA,
+                remote["schemaVersion"] if remote else SCHEMA,
+            ),
             "kind": KIND,
             "revision": new_rev,
             "snapshotId": snapshot_id,
@@ -1793,9 +1880,7 @@ def push(
                 "annotationsMax": annotation_store.SCHEMA_VERSION,
                 "expnoteMax": db.SCHEMA_VERSION,
             },
-            "projects": [
-                {k: p[k] for k in ("id", "layout", "carrier")} for p in col.projects
-            ],
+            "projects": [_fields(p, "id", "layout", "carrier") for p in col.projects],
             "workspaces": col.workspaces,
             "history": [*(_all_snapshots(remote) if remote else [])],
         }
@@ -2278,6 +2363,8 @@ def _plan_projects(entries: list[dict], registry: Registry) -> list[dict]:
         local = registry.projects.get(pid)
         if layout == "managed":
             action = "update" if local is not None else "register"
+        elif "content" in item and (local is None or not _reachable(local)):
+            action = "register" if local is None else "update"
         else:
             reachable = False
             if local is not None:
@@ -2414,7 +2501,7 @@ def _read_projects_manifest(path: Path) -> tuple[list[dict], str | None]:
     if (
         not isinstance(meta, dict)
         or type(meta.get("schemaVersion")) is not int
-        or meta["schemaVersion"] != SCHEMA
+        or not SCHEMA <= meta["schemaVersion"] <= CONTENT_SCHEMA
         or not isinstance(meta.get("projects"), list)
     ):
         raise _corrupt("the bundle's projects-manifest.json is malformed")
@@ -2458,7 +2545,35 @@ def _plan_figures(
     return needed
 
 
-def _download_blobs(client: WebDavClient, needed: dict, blob_dir: Path) -> None:
+def _missing_assets(held: dict[str, dict[str, str]]) -> set[str]:
+    """The contents of `asset-index.json` files that this machine lacks."""
+    missing: set[str] = set()
+    for pid, files in held.items():
+        if any(name != sha for name, sha in files.items()):
+            raise _corrupt("an asset-index.json names a file by another hash")
+        here = {
+            sha for sha, _ in _held_assets(_project_dir(pid) / "revisions" / "assets")
+        }
+        missing |= files.keys() - here
+    return missing
+
+
+def _stage_assets(
+    root: Path, pids: list[str], held: dict[str, dict[str, str]], blob_dir: Path
+) -> None:
+    """Complete each staged `revisions` folder, which replaces the local one as a
+    whole, with its `assets`: those the snapshot lists, or, when it lists none (an
+    older one, or one made with --no-assets), those this machine has."""
+    for pid in pids:
+        local = _project_dir(pid) / "revisions" / "assets"
+        here = {sha for sha, _ in _held_assets(local)}
+        staged = root / "projects" / pid / "revisions" / "assets"
+        for sha in held.get(pid) or sorted(here):
+            staged.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile((local if sha in here else blob_dir) / sha, staged / sha)
+
+
+def _download_blobs(client: WebDavClient, needed: Iterable, blob_dir: Path) -> None:
     for blob in sorted(needed):
         path = blob_dir / blob
         if path.is_file():
@@ -2512,17 +2627,25 @@ def _pull_apply(
     ):
         raise _corrupt("the bundle names an unsafe project or workspace folder")
     indexes: dict[str, dict[str, str]] = {}
+    asset_indexes: dict[str, dict[str, str]] = {}
+    contents: dict[str, dict[str, str]] = {}
     for arc in sizes:
-        match = re.fullmatch(r"projects/([^/]+)/image-index\.json", arc)
+        if arc.endswith(f"/{backup_content.INDEX}"):
+            contents[arc.split("/")[1]] = backup_content.read_index(root / arc)
+        match = re.fullmatch(r"projects/([^/]+)/(image|asset)-index\.json", arc)
         if match:
-            indexes[match.group(1)] = read_image_index(root / arc)
+            kept = indexes if match.group(2) == "image" else asset_indexes
+            kept[match.group(1)] = read_image_index(root / arc)
     layouts = {p["id"]: p["layout"] for p in manifest_projects}
     assets = bool(target.get("assetsIncluded"))
     blob_dir = stage / "blobs"
     # download figures before taking the locks (the network may be slow); the
     # plan is made again under the locks and only fetches what is still missing
     registry = load_registry()
-    _download_blobs(client, _plan_figures(indexes, layouts, registry), blob_dir)
+    needed = _plan_figures(indexes, layouts, registry)
+    backup_content.plan(contents, needed)
+    _download_blobs(client, needed, blob_dir)
+    _download_blobs(client, _missing_assets(asset_indexes), blob_dir)
     swapper = Swapper()
     fingerprint = None
     with hold_no_writers(
@@ -2543,12 +2666,15 @@ def _pull_apply(
         if not force and _is_dirty(held, state):
             raise _dirty_error(state)  # edited while the bundle was downloading
         needed = _plan_figures(indexes, layouts, registry)
+        content_files = backup_content.plan(contents, needed)
         _download_blobs(client, needed, blob_dir)
+        _download_blobs(client, _missing_assets(asset_indexes), blob_dir)
+        _stage_assets(root, bundle_pids, asset_indexes, blob_dir)
         try:
             _swap_in(
                 swapper, root, sizes, indexes, needed, blob_dir,
                 projects=manifest_projects, layouts=layouts, registry=registry,
-                assets=assets, workspaces=workspace_names,
+                assets=assets, workspaces=workspace_names, contents=contents,
             )  # fmt: skip
             outcome = _register_projects(
                 swapper, manifest_projects, active, registry, warnings
@@ -2570,6 +2696,7 @@ def _pull_apply(
         finally:
             swapper.cleanup()
         warnings += _refresh_derived(set(bundle_pids))
+        warnings += backup_content.repairs(bundle_pids)
         try:
             after = collect(
                 stage / "after",
@@ -2612,7 +2739,8 @@ def _pull_apply(
         "updated": outcome["updated"],
         "rebindRequired": outcome["rebindRequired"],
         "preBackup": str(swapper.root) if swapper.root else None,
-        "figuresRestored": sum(len(v) for v in needed.values()),
+        "figuresRestored": sum(len(v) for v in needed.values()) - content_files,
+        **({"contentFilesRestored": content_files} if contents else {}),
         "warnings": warnings,
     }
 
@@ -2630,6 +2758,7 @@ def _swap_in(
     registry: Registry,
     assets: bool,
     workspaces: list[str],
+    contents: dict[str, dict[str, str]],
 ) -> None:
     plan: list[tuple[Path, Path, Path]] = []  # (staged, destination, guard root)
     dirs: dict[Path, tuple[Path, Path]] = {}  # destination dir -> (staged, root)
@@ -2651,7 +2780,7 @@ def _swap_in(
             base = _project_dir(parts[1])
             groot = _state_root(base, base)
             rel = "/".join(parts[2:])
-            if rel == "image-index.json":
+            if rel in ("image-index.json", "asset-index.json", backup_content.INDEX):
                 continue
             if parts[2] == "revisions":
                 dirs[base / "revisions"] = (
@@ -2704,7 +2833,10 @@ def _swap_in(
             if f"projects/{pid}/{leaf}" not in have:
                 stale.append((base / leaf, groot))
                 sqlite_extras(base / leaf, groot, None)
-        if not any(a.startswith(f"projects/{pid}/revisions/") for a in have):
+        staged = root / "projects" / pid / "revisions"
+        if staged.is_dir():  # it may hold nothing but `assets`, which are no members
+            dirs[base / "revisions"] = (staged, groot)
+        else:
             stale.append((base / "revisions", groot))
         if assets:
             images = _images_target(pid, layouts.get(pid, "vault"), registry)
@@ -2725,6 +2857,7 @@ def _swap_in(
         if not any(a.startswith(f"workspaces/{name}/doc-assets/") for a in have):
             stale.append((base / "doc-assets", groot))
 
+    stale += backup_content.stale(contents)
     for dst, groot in stale:
         _check_target(groot, dst)
     prepared = [
@@ -2859,6 +2992,15 @@ def _register_projects(
                 continue
             registry.projects[pid] = entry
             changed = True
+        elif "content" in item:
+            entry = backup_content.register(item, existing, warnings)
+            if entry is None:
+                if existing is None:
+                    unresolved[pid] = item
+            elif entry != existing:
+                (updated if existing else registered).append(pid)
+                registry.projects[pid] = entry
+                changed = True
         elif existing is None or not _reachable(existing):
             rebind.append(_rebind_entry(pid, layout, carrier, existing is not None))
             if existing is None:
@@ -2975,9 +3117,9 @@ def _referenced_blobs(
     client: WebDavClient, retained: list[dict], head: dict, stage: Path
 ) -> set[str]:
     """Every figure any retained snapshot references: the head manifest's
-    `blobs` plus the `image-index.json` of every retained bundle. A snapshot
-    that is malformed, missing or does not verify refuses the prune: skipping
-    it would delete figures it still needs."""
+    `blobs` plus the image, asset and content index of every retained bundle. A
+    snapshot that is malformed, missing or does not verify refuses the prune:
+    skipping it would delete figures it still needs."""
     referenced: set[str] = set(head.get("blobs") or {})
     for index, entry in enumerate(retained):
         _validate_snapshot(entry, "retained snapshot")
@@ -3000,7 +3142,8 @@ def _referenced_blobs(
             with tarfile.open(local, "r:gz") as tar:
                 for member in tar:
                     if not re.fullmatch(
-                        r"projects/[^/]+/image-index\.json", member.name
+                        r"projects/[^/]+/(?:image|asset|content)-index\.json",
+                        member.name,
                     ):
                         continue
                     handle = tar.extractfile(member)

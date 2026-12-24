@@ -1,0 +1,45 @@
+{
+  "about": "Words that `plan revise` looks for; `plan_diff.py` and `writes.py` read them. decisive: a change that holds or touches one of them is flagged for the approver (negations, quantifiers, limits, conditions, verdicts, statistics, number words). rule_heading: a section whose heading has one of them is a rule section, so any change in it is flagged. question_heading: a section whose heading has one of them and none of rule_heading is a question section: its questions are flagged on any change, its prose like any other text. rule_label: the word before a rule or question number. not_words: what does not count when an authorization must quote the user (labels and words that only introduce a citation). approval: the words that approve or reject; one of them is enough of a quote unless it only belongs to a citation (`approved in DEC-0001`). English entries match whole words, in any case; Chinese entries match anywhere. citation: patterns that cite a decision without its id.",
+  "decisive": {
+    "en": [
+      "no", "not", "never", "none", "nothing", "neither", "nor", "without", "cannot", "except", "exclude", "excluded", "excluding", "ignore", "ignored", "include", "included", "including",
+      "all", "any", "every", "each", "either", "both", "only", "most", "least", "majority", "always", "sometimes", "half", "twice", "same", "different",
+      "more", "less", "fewer", "greater", "larger", "smaller", "higher", "lower", "above", "below", "exceed", "exceeds", "exceeding", "within", "beyond", "maximum", "minimum", "max", "min", "equal", "equals", "increase", "increases", "decrease", "decreases", "up to",
+      "must", "shall", "required", "optional", "mandatory", "if", "unless", "until", "before", "after", "otherwise", "threshold", "criterion", "criteria", "rule", "rules",
+      "pass", "passes", "passed", "fail", "fails", "failed", "failure", "succeed", "succeeds", "success", "successful", "support", "supports", "supported", "reject", "rejects", "rejected", "accept", "accepts", "accepted", "confirm", "confirms", "confirmed", "refute", "refutes", "refuted", "falsified", "inconclusive", "conclusive", "verdict", "valid", "invalid", "significant", "insignificant", "win", "wins", "lose", "loses", "tie", "better", "worse", "beat", "beats", "stop", "stops", "stopped", "abort", "aborted", "drop", "dropped", "discard", "discarded", "keep", "kept", "true", "false",
+      "mean", "median", "average", "best", "last", "first", "final",
+      "zero", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twenty", "fifty", "hundred", "thousand", "million"
+    ],
+    "zh": [
+      "不", "没", "無", "无", "非", "未", "否", "勿", "除外", "除了", "排除", "忽略", "包括", "包含",
+      "全部", "所有", "全都", "任一", "任意", "任何", "每", "各", "均", "仅", "只", "都", "多数", "半数", "一半", "至少", "至多", "最多", "最少", "最大", "最小", "相同",
+      "超过", "低于", "高于", "大于", "小于", "等于", "多于", "少于", "优于", "劣于", "以上", "以下", "以内", "之内", "上限", "下限", "增加", "减少", "提高", "降低",
+      "必须", "应当", "可选", "如果", "若", "除非", "直到", "之前", "之后", "否则", "阈值", "规则", "判据", "准则",
+      "通过", "失败", "成功", "成立", "支持", "拒绝", "驳回", "接受", "证实", "证伪", "推翻", "确认", "判定", "结论", "定论", "有效", "无效", "显著", "停止", "终止", "中止", "放弃", "丢弃", "保留", "更好", "更差", "胜", "负", "平局",
+      "平均", "中位", "最佳", "最后"
+    ],
+    "zh_number": "[零〇一二两三四五六七八九十百千万半]+(?:个|次|种|组|轮|倍|步|条|项|成|分|张|份|天|周|小时)"
+  },
+  "rule_heading": {
+    "en": ["rule", "rules", "judging", "judgement", "judgment", "label", "labels", "criterion", "criteria", "threshold", "thresholds", "verdict", "verdicts", "decision", "decisions", "acceptance", "pass", "fail", "stop", "stopping", "success", "failure", "hypothesis", "hypotheses", "prediction", "predictions", "gate", "gates", "deliverable", "deliverables", "evaluation", "evaluations", "metric", "metrics", "protocol", "protocols", "endpoint", "endpoints"],
+    "zh": ["规则", "标签", "判据", "准则", "阈值", "判定", "裁决", "决策", "验收", "通过", "失败", "停止", "终止", "成功", "假设", "预测", "交付", "检验", "读法", "评价", "指标", "标准", "口径", "协议"]
+  },
+  "question_heading": {
+    "en": ["question", "questions"],
+    "zh": ["问题", "疑问"]
+  },
+  "rule_label": ["rule", "question", "criterion", "hypothesis", "gate", "规则", "问题", "判据", "准则", "假设"],
+  "approval": {
+    "en": ["approve", "approves", "approved", "agree", "agrees", "agreed", "confirm", "confirms", "confirmed", "accept", "accepts", "accepted", "reject", "rejects", "rejected", "decline", "declines", "declined"],
+    "zh": ["批准", "同意", "确认", "接受", "驳回", "拒绝", "退回"]
+  },
+  "citation": {
+    "en": "\\b(?:per|under|following|according to)\\b[^,.;:\\0]{0,20}\\b(?:decision|ruling)\\b",
+    "zh": "(?:依据|根据|依照|按照?)[^,。;:，；：\\0]{0,12}?(?:决策|裁定|决定)",
+    "zh_link": "已经?|的|中|里"
+  },
+  "not_words": {
+    "en": ["per", "see", "authorized", "authorised", "authorization", "authorisation", "granted", "pursuant", "revision", "revisions", "in", "by", "as", "of", "on", "to", "at", "the", "a", "an", "and", "or", "for", "from", "with", "under", "via", "cf", "ref", "refs", "id", "decision", "decisions", "ruling", "plan", "user", "said", "says", "agent", "quote", "according", "following", "same", "above", "earlier", "previous"],
+    "zh": ["参见", "依据", "根据", "依照", "按照", "见", "按", "依", "由", "在", "中", "的", "已", "用户", "说", "决策", "决定", "裁定", "授权", "执行", "遵照", "修订", "之前", "同上", "于", "和", "与"]
+  }
+}

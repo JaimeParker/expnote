@@ -114,6 +114,10 @@ expnote methodology doc supplement-add DOC-0042 --version 2 \
 
 Use `--supplements-manifest` for several declared supplements. No scan is
 implicit, and a parent version is bound without overwriting earlier bindings.
+A supplement published this way takes no `DOC-` number: it is `DOC-0042/S01`.
+A report that already has a number of its own becomes a supplement with
+`expnote methodology doc supplement-move DOC-0044 --parent DOC-0042`; the old
+number keeps leading to it.
 
 ## Overview documents
 

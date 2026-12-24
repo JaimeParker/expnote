@@ -73,8 +73,8 @@ expnote is built for a person working with an agent, and the split is enforced:
 
 | Who | Does |
 | --- | --- |
-| **The user (you)** | Settles the acts that carry your judgment: answering a Decision, approving or rejecting a Ruling text or Blueprint revision, agreeing or retiring a term or working agreement, dropping a Question, labelling Evidence, reviewing/confirming a Result, closing a round or plan, and promoting a round into the research folder. |
-| **The agent** | Reads the state (`methodology inbox`, `expnote next`), records what it found, drafts documents, plans, evidence and results, proposes Rulings/terms/risks/questions, and links plans to what they test. |
+| **The user (you)** | Settles the acts that carry your judgment: answering a Decision, approving or rejecting a Ruling text or Blueprint revision, agreeing or retiring a term or working agreement, dropping a Question, reviewing/confirming a Result (which confirms its Evidence labels), closing a round or plan, and promoting a round into the research folder. |
+| **The agent** | Reads the state (`methodology inbox`, `expnote next`), records what it found, drafts documents, plans, evidence (labels included) and results, proposes Rulings/terms/risks/questions, and links plans to what they test. |
 
 The agent names itself on every write (`--agent <model>`). A user act carries
 your own words verbatim (`--quote` or `--choice` for methodology acts;
@@ -101,7 +101,7 @@ The Run Registry, the methodology records and the decision store are SQLite
 databases. The authored research-loop documents (`PLAN`, `exec`, `EV`, `RES`,
 Analysis) live either as Markdown files in a project's local research folder
 (`vault` or `split` layout) or, in a standalone `managed` project, as rows in
-`annotations.sqlite` with `@docs/DOC-000N.md` paths.
+`annotations.sqlite`, shown by their own ids (`PLAN-001`, `EV-PLAN-001-1`).
 
 The built-in sample project `ppo` is standalone (`layout: managed`,
 `carrier: sqlite`): its state is under

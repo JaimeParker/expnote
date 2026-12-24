@@ -25,7 +25,7 @@
 4 EXEC 冻结 -> 已登记的 Runs
    |
    v
-5 EV 打标签 -> RES 审阅并确认
+5 EV 标签（agent）-> RES 审阅并确认
    |
    v
 6 Finding -> 可选的 Analysis

@@ -7,7 +7,7 @@ Evidence，为一个 Plan 循环写一份 Result，只有当多个已确认的 R
 解释时才考虑 Analysis。
 
 通常由 agent 渲染或起草这些对象，但其中任何一种你也可以自己写。必须由你这一侧
-通过的闸门是：你给 Evidence 打标签、审阅 Result，以及决定是否需要一份 Analysis。
+通过的闸门是：你审阅 Result（同时确认它所依据的 Evidence 标签），以及决定是否需要一份 Analysis。
 
 下面的比较区分每种产物的范围、作者以及必须由用户完成的动作。
 
@@ -15,7 +15,7 @@ Evidence，为一个 Plan 循环写一份 Result，只有当多个已确认的 R
 | --- | --- | --- | --- |
 | 范围 | 一个 EXEC 阶段 | 一个 Plan 循环 | 跨多个已确认的 Result |
 | 谁来写 | agent 渲染并注册它 | agent 写并提交它 | 只有用户决定后 agent 才起草 |
-| 必须的用户动作 | **在阅读前给输出打标签** | **审阅并确认或退回** | **决定要不要写一份** |
+| 必须的用户动作 | 没有单独的动作：随 Result 一起确认标签（也可以自己填） | **审阅并确认或退回** | **决定要不要写一份** |
 | 状态 | `rendered` → `labelled` 或 `label-na` | `draft` → `first-read` → `confirmed` | 总览文档状态 |
 | 创建它的命令 | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B [--apply]` |
 | 它喂给什么 | 给一个阶段提供打过标签的观察 | Plan 的判定和被检验的 Decision | 方法论改动和下一轮 |
@@ -23,12 +23,23 @@ Evidence，为一个 Plan 循环写一份 Result，只有当多个已确认的 R
 ## Evidence
 
 EV 是观察：由一个 EXEC 阶段绑定的 Run 渲染出的图表、表格和其它输出。Evidence
-不是判定。只有在用户给它打标签之后，它才变成可读的、打过标签的观察。
+不是判定。标签由 agent 填写并提交，引用你的原话或委托打标签的已确认 decision；没有适用
+标签的页面标为 `label-na` 并写明原因。
 
-示例里，`EV--PLAN-001 Two-arm comparison` 是已注册的总览文档 `DOC-0006`
-（`@docs/DOC-0006.md`），附录为 `DOC-0007`。它包含四次绑定 run
+evidence 页面属于它的 Plan，并以 Plan 命名：`EV-<plan id>-<n>`，按页面入库的顺序
+从 1 编号；附录是 `EV-<plan id>-<n>-A`。命令和页面都显示这个 id，所有 EV 参数除了
+record id 和 stem 之外也接受它。它也是这一页的文档 id
+（`docId`）和批注地址的开头，例如 `EV-PLAN-001-1/ANN-2`。旧版本写入的项目在这些地方
+仍是 `DOC-` 编号，直到用 `expnote project ids` 替换。以文件保存的 evidence 没有这个 id，仍用 stem。
+
+页面的图片是它的附件，由 expnote 和页面一起保存；生成图片的脚本或数据用
+`expnote attach add` 添加。登记时按附件和 SHA-256 记录每张图片，所以移动或删除原图片文件
+不影响登记，而附件变化会让登记过期。
+
+示例里，`EV--PLAN-001 Two-arm comparison` 是 `EV-PLAN-001-1`，附录为
+`EV-PLAN-001-1-A`。它包含四次绑定 run
 （`t2p-trpo-s1`、`t2p-trpo-s2`、`t2p-ppo-s1`、`t2p-ppo-s2`）和
-`trpo-vs-ppo.svg`。用户给它打了标签（`labelledBy: agent-for-user`；
+`trpo-vs-ppo.svg`。agent 替用户给它打了标签（`labelledBy: agent-for-user`；
 `recordId: record-a1091d879286502fa9e2c6bfbb08e27d`）：TRPO 是对照组，PPO-clip
 在 seed 波动范围内不逊于它。
 
@@ -38,7 +49,7 @@ RES 是 Plan 针对其预测的判定。它记录 Plan 量了什么、预注册�
 局限以及由此产生的状态。每个 Plan 循环只有一份 Result；重开的循环会得到
 `-cycleN` 形式的 id。在 Plan 可以结题之前，用户要审阅并确认它。
 
-示例的 `RES-PLAN-001`（`DOC-0008`，`@docs/DOC-0008.md`）判定：PPO-clip 的最终
+示例的 `RES-PLAN-001` 判定：PPO-clip 的最终
 平均 return 在 seed 波动范围内与 TRPO 相当，同时平均 KL 低于信赖域目标。用户在
 Result 页面审阅并确认了它（`reviewed_by: agent-for-user`、`reviewed_on: 2026-12-09`、
 `review_authorization: "Pass the two-arm readout; the pre-registered verdicts hold."`）；

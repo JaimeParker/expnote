@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {Element_, Text_, installDom} from './dom_shim.mjs';
 
 installDom();
-Element_.prototype.before = function(...nodes) { nodes.forEach(node => this.parent.insertBefore(node, this)); };
-Object.defineProperty(Element_.prototype, 'parentElement', {get() { return this.parent; }});
+Element_.prototype.before = function(...nodes) { nodes.forEach(node => this.parentNode.insertBefore(node, this)); };
+Object.defineProperty(Element_.prototype, 'parentElement', {get() { return this.parentNode; }});
 // The browser supplies `matches`; this narrow version covers the selectors the stream walk uses.
 Element_.prototype.matches = function(selector) {
   return selector.split(',').some(part => {

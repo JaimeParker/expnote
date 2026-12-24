@@ -23,6 +23,7 @@ class ResearchError(Exception):
         self.remediation = remediation
         self.retryable = retryable
         self.details = details or {}
+        self.lines: list[str] = []  # what a reader without --json sees of `details`
 
 
 class MissingDependency(ResearchError):

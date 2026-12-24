@@ -486,6 +486,51 @@ def test_evidence_rendered_to_labelled(world):
     assert commit()["data"]["changes"] == []
 
 
+def test_evidence_without_labels_is_marked_not_applicable(world):
+    root, proj = world
+    path = put(proj, "evidence/e1.md", ev_text("rendered"))
+
+    def mark(auth="9", reason="The page has no figure to read."):
+        args = ["ev", "label", "commit", "e1", "--not-applicable", reason]
+        return run(*args, *(["--authorization", auth] if auth else []), "--apply")
+
+    assert mark(None)["_exit"] == 7
+    assert mark(reason="  ")["_exit"] == 2
+    assert gate_codes(mark("10")) == ["DEC.NOT_CONFIRMED"]
+    for row in ("| a | up |", "| a | up |\n| b |  |"):  # filled, partly filled
+        path.write_text(ev_text("rendered").replace("| a |  |", row), encoding="utf-8")
+        assert gate_codes(mark()) == ["EV.LABELS_PRESENT"]
+    # A value outside the first value column is a label too.
+    wide = ev_text("rendered").replace("| 跌落 |\n|---|", "| 跌落 | x |\n|---|---|")
+    path.write_text(wide.replace("| a |  |", "| a |  | no |"), encoding="utf-8")
+    assert gate_codes(mark()) == ["EV.LABELS_PRESENT"]
+
+    # So is a value in a second table of the section; prose there is not.
+    second = "| a |  |\n\n| b | x |\n|---|---|\n| c | no |"
+    path.write_text(ev_text("rendered").replace("| a |  |", second), encoding="utf-8")
+    assert gate_codes(mark()) == ["EV.LABELS_PRESENT"]
+
+    prose = "| a |  |\n\nNo label applies to this page."
+    path.write_text(ev_text("rendered").replace("| a |  |", prose), encoding="utf-8")
+    assert mark()["_exit"] == 0
+    text = read(path)
+    assert "status: label-na" in text and "labelled_by" not in text
+    assert 'label_na_reason: "The page has no figure to read."' in text
+    assert 'label_authorization: "9"' in text and "labelled_on: " in text
+    assert "SCHEMA.UNKNOWN_KEYS" not in finding_codes()
+    assert mark()["data"]["changes"] == []
+    for again in (mark(reason="Another reason."), commit("9")):
+        assert gate_codes(again) == ["EV.NOT_RENDERED"]
+        assert "register it again" in again["error"]["remediation"]
+
+    # Labels committed later leave no reason behind.
+    text = text.replace("status: label-na", "status: rendered")
+    path.write_text(text.replace("| a |  |", "| a | up |"), encoding="utf-8")
+    assert commit("9")["_exit"] == 0
+    text = read(path)
+    assert "status: labelled" in text and "label_na_reason" not in text
+
+
 # ---- result: draft -> first-read -> confirmed, or back to draft ---------------
 
 USER_WORDS = "用户原话：判读成立"

@@ -117,6 +117,8 @@ export function storageControl(ctx) {
       const { data } = await ctx.api(path);
       if (data.interrupted) {
         status.textContent = t("core.storage.interrupted", { command: `expnote project restore-storage ${ctx.project} --apply` });
+      } else if (data.detached) {
+        status.textContent = t("core.storage.detached", { path: data.absContentRoot });
       } else if (data.layout === "split") {
         status.textContent = "";
         fields(data);

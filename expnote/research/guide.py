@@ -289,16 +289,37 @@ RESEARCH_GUIDE = {
         ),
         _step(
             "expnote ev label show <EV> --json",
+            "<EV>: EV-<plan id>-<n> (appendix ...-A), the record id or the stem; "
             "read-only label loop start (sha256 + publicationBaseSha256 CAS bases): "
-            "user authorizes > `ev label set --expected-sha256 <sha256>` > re-read "
-            "show > `ev label commit --expected-sha256 <sha256>` (user-only)",
+            "`ev label set --expected-sha256 <sha256>` > re-read "
+            "show > `ev label commit --expected-sha256 <sha256>`; you fill and commit "
+            "the labels, each write with --authorization (the user's words, or the "
+            "confirmed decision that delegates labels), and the user confirms them "
+            "when reviewing the result; the user may also fill them in the GUI. "
+            "Labels and observation may be published with the page: `ev publish` > "
+            "`ev register` > `ev label commit` (after a returned result again, then "
+            "`res submit`). No label applies: `ev label commit <EV> "
+            "--not-applicable <REASON> --authorization <DECISION_ID>` (label-na)",
         ),
         _step(
             "expnote ev publish <EV> --from-file <UTF-8 Markdown> --apply",
-            "split-layout publish of type evidence/evidence-appendix (res publish: "
-            "type result); pass --expected-sha256 <publicationBaseSha256>; a "
-            "concurrent edit returns pending: true + nextAction (note show, merge, "
-            "re-read currentSha256, re-publish) -- never overwrites",
+            "images become attachments of the page (data.attachments; "
+            "data.unresolvedImages lists those not found; an attached figure is "
+            "replaced only by a file next to the text, else warning ATTACHMENT_KEPT), "
+            "never vault files, when "
+            "documents live in SQLite; split-layout publish of type "
+            "evidence/evidence-appendix (res publish: type result); pass "
+            "--expected-sha256 <publicationBaseSha256>; a concurrent edit "
+            "returns pending: true + nextAction (note show, merge, re-read "
+            "currentSha256, re-publish) -- never overwrites",
+        ),
+        _step(
+            "expnote attach add <PAGE> <FILE>... --agent <MODEL> --apply",
+            "keep the script or data behind a figure with its page (any stored page: "
+            "a document, plan, exec, EV, result or analysis; 50 MB per file); the "
+            "same name replaces, older page versions keep the old file; "
+            "`attach list|export|remove`; `attach verify <PROJECT>` checks the stored "
+            "files",
         ),
         _step(
             "expnote decision migrate-scopes --from-file <JSON> --apply",
@@ -337,13 +358,13 @@ RESEARCH_GUIDE = {
             "completed stages and evidence reviews (an unreviewed "
                 "user-review deliverable blocks with "
                 "FLOW.EVIDENCE_REVIEW; remediate via `ev label show` + "
-                    "user review), confirmed needs a first-read "
+                    "`ev label commit`), confirmed needs a first-read "
             "RES, close needs a confirmed RES plus a resolved "
                 "Finding (a refused applied close reports "
                 "error.details.reviewMarksWritten). Strict split "
                     "sequence: plan submit (with --workflow) > user "
                 "approves > plan checklist > plan running > exec "
-                    "freeze/run > ev register (+ ev label review) > "
+                    "freeze/run > ev register (+ ev label commit) > "
                     "exec done > res submit > user review "
                         "(pass|return) > plan confirmed > plan close.",
     },
@@ -484,6 +505,24 @@ RESEARCH_GUIDE = {
             ),
             _step("expnote web", "the localhost GUI"),
         ],
+        "leave the Obsidian vault (split project, pages in SQLite)": [
+            _step(
+                "expnote project detach <ID>",
+                "dry-run: files to copy into expnote's storage, files outside the "
+                "project folder that pages use, references without a file, registry "
+                "and stored paths before and after, blockers; report it to the user, "
+                "who decides on --apply --expected-plan-hash (web server stopped)",
+            ),
+            _step(
+                "expnote project verify-vault <ID> --from <FOLDER>",
+                "read-only: exit 0 only when expnote holds every file of the folder; "
+                "only then may the user delete it",
+            ),
+            _step(
+                "expnote project detach <ID> --undo",
+                "dry-run: bind the project to the old folder again while it exists",
+            ),
+        ],
         "versioned split plan": [
             _step(
                 "expnote plan submit <PLAN> --decision <DECISION> "
@@ -491,7 +530,10 @@ RESEARCH_GUIDE = {
                 "submit with the PLAN; --workflow JSON: {deliverables: [{id, question, "
                 "files: [...], criteria, review: user|agent, "
                     "condition?}], impact?, reopen?} "
-                "(at least one unconditional deliverable)",
+                "(at least one unconditional deliverable); review: user = the "
+                "labels (or label-na) must be committed before the result is "
+                "submitted, and the user confirms them with the result; review: "
+                "agent = no label check at all",
             ),
             _step(
                 "expnote plan checklist <PLAN> --from-file <JSON> --apply",
@@ -521,6 +563,16 @@ RESEARCH_GUIDE = {
             _step(
                 "expnote res submit <RES> --deviation-impact <IMPACT> --apply",
                 "after execution and EV reviews, submit RES and advance to read-out",
+            ),
+            _step(
+                "expnote plan revise <PLAN> --from-file <FILE> --expected-sha256 "
+                '<SHA256> --reason "<WHY>" --agent <MODEL> --apply',
+                "change the text of an approved PLAN at any point before it is "
+                "closed; in force only when the user approves the decision it "
+                "creates (`approveCommand` in the output names the text they read). A "
+                'flagged change (rule, table, number, ...) needs --unaffected "<WHY>" '
+                "or --impact <JSON> once stages, evidence or a result exist; "
+                "`expnote plan versions <PLAN>` lists the approved versions",
             ),
         ],
         "start a plan": [
@@ -644,14 +696,16 @@ RESEARCH_GUIDE = {
                 "--deviation-impact <none|weak|moderate|affects> --apply",
                 "draft -> first-read with your proposed deviation impact; a running "
                 "plan moves to read-out in the same write when its gates pass (one "
-                "active result, every evidence page labelled), otherwise the unmet "
+                "active result, every evidence page labelled or label-na), "
+                "otherwise the unmet "
                 "gates come back as warnings and `plan advance <PLAN_ID> --to "
                 "read-out` is yours to run once they pass",
                 available=True,
             ),
             _step(
                 "the user reviews the result in the GUI",
-                "pass (confirmed) or return with remarks (back to draft: revise per "
+                "pass (confirmed; also confirms the evidence labels it relies on) "
+                "or return with remarks (back to draft: revise per "
                 "the Review remarks section, then `res submit` again); CLI path "
                 "`res review --verdict pass|return --authorization <USER_WORDS>` is "
                 "the same verdicts, user-only -- never confirm via a decision",

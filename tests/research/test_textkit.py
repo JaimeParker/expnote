@@ -93,3 +93,47 @@ def test_attachment_name_uses_given_extensions():
 )
 def test_glob_to_regex(pattern, path, expected):
     assert bool(T.glob_to_regex(pattern).match(path)) is expected
+
+
+@pytest.mark.parametrize(
+    "title", ["3. Rules", "3 Rules", "3.1 Rules summary", "3) Rules", "Rules"]
+)
+def test_titled_section_ignores_a_section_number(title):
+    body = f"# T\n\n## {title}\n\ntext\n\n## 4. Next\n"
+    assert T.titled_section(body, "Rules").strip() == "text"
+
+
+def test_titled_section_prefers_the_title_as_written():
+    body = "## 2. Rules\n\nnumbered\n\n## Rules\n\nplain\n"
+    assert T.titled_section(body, "Rules").strip() == "plain"
+    assert T.titled_section(body, "2. Rules").strip() == "numbered"
+    assert T.titled_section("## 2026Rules\n\nx\n", "Rules") is None
+
+
+def test_strip_tables_keeps_the_prose():
+    text = "a 1.5\n| x | y |\n|---|---|\n| 2.5 | 3 |\nb\n| no table |\nend"
+    assert T.strip_tables(text) == "a 1.5\n\nb\n| no table |\nend"
+    assert T.strip_tables("| x |\n|---|\n| 1.5 |") == ""
+
+
+@pytest.mark.parametrize(
+    ("body", "heading", "text"),
+    [
+        ("## 3. Rules\n\nreal\n\n### Rules of thumb\n\nmisc\n", "Rules", "real"),
+        ("### 1.1 Rules overview\n\nx\n\n## 3. Rules\n\nreal\n", "Rules", "real"),
+        ("### 观察窗口\n\n## 4. 观察\n\nreal\n", "观察", "real"),
+        ("## 3. 规则摘要：计算细节\n\nreal\n", "规则摘要", "real"),
+        ("## 规则摘要（须确认）\n\nreal\n", "规则摘要（须确认）", "real"),
+        ("## 规则摘要（须确认）\n\nreal\n", "规则摘要", "real"),
+        ("## Rules of thumb\n\nold page\n", "Rules", "old page"),
+    ],
+)
+def test_the_heading_that_only_has_the_words_of_the_section_wins(body, heading, text):
+    assert len(T.section_titles(body, heading)) == 1
+    assert T.titled_section(body, heading).strip().startswith(text)
+
+
+def test_several_headings_for_one_section_are_all_named():
+    body = "## 3. Rules\n\na\n\n## Rules (old)\n\nb\n\n## Rules of thumb\n"
+    assert T.section_titles(body, "Rules") == ["Rules (old)", "3. Rules"]
+    assert T.section_titles("## 4. 观察窗口\n", "观察") == []

@@ -21,8 +21,9 @@ import xml.etree.ElementTree as etree
 from bisect import bisect_left
 from collections import OrderedDict
 from html.parser import HTMLParser
-from pathlib import PurePosixPath
-from urllib.parse import quote, unquote
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from urllib.parse import quote, unquote, urlsplit
 
 import markdown
 from markdown.blockprocessors import BlockProcessor
@@ -33,7 +34,8 @@ from markdown.inlinepatterns import InlineProcessor
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 
-from expnote.research import ref_text
+from expnote.research import attachments, ref_text
+from expnote.research.doc_ids import is_slot_address
 from expnote.research.errors import ResearchError
 from expnote.research.extract import (
     BARE_ID_RE,
@@ -42,8 +44,10 @@ from expnote.research.extract import (
 )
 from expnote.research.frontmatter import split_frontmatter
 from expnote.research.index import IMAGE_EXTS, rel_prefix
+from expnote.research.model import parse_note
+from expnote.research.plan_ids import evidence_name, note_of_id
 from expnote.research.refs import bare_record, shared_resolver
-from expnote.research.storage_media import local_target
+from expnote.research.storage_media import is_image, local_target
 from expnote.research.textkit import (
     HTML_COMMENT_RE,
     ParsedLink,
@@ -111,18 +115,13 @@ def page_url(project_id: str, *parts: str) -> str:
 # ---- link resolution (index backed) ----------------------------------------------
 
 
-def find_attachment(
-    view: ProjectView, name: str, source=None
-) -> tuple[str, str | None] | None:
-    """(vault-relative path, sha256) of the attachment called `name`, or None.
-
-    Matches the file name or a path suffix (NFC, case-folded); a hit inside the
-    images directory wins, then the shortest path. Absolute and `..` names never match.
-    """
+def attachment_hits(view: ProjectView, name: str, source=None) -> list[tuple]:
+    """`(rank, vault-relative path, sha256)` of the files called `name`, the best
+    first. Two hits of one rank differ only in how deep they lie."""
     raw = nfc(name.strip().replace("\\", "/"))
     wanted = fold(raw)
     if not wanted or raw.startswith("/"):
-        return None
+        return []
     resolved = view.context.resolved
     relative = ""
     if source is not None:
@@ -132,65 +131,167 @@ def find_attachment(
         ):
             relative = fold(resolved.logical_path(path))
     if ".." in raw.split("/") and not relative:
-        return None
+        return []
     rows = view.conn.execute(
         "SELECT rel, nrel, sha256 FROM files WHERE kind = 'attachment' "
         "AND is_conflict = 0 AND nrel LIKE ? ESCAPE '\\'",
         ("%" + _like_escape(raw.rsplit("/", 1)[-1]),),
     ).fetchall()
+    images = view.snapshot.images_rel + "/"
+    prefer_vault = source is not None and source.is_relative_to(resolved.vault_root)
     hits = [
-        r
+        (
+            (
+                fold(r["nrel"]) != relative,
+                fold(r["nrel"]) != wanted,
+                r["rel"].startswith(images) == prefer_vault,
+            ),
+            r["rel"],
+            r["sha256"],
+        )
         for r in rows
         if fold(r["nrel"]) in {wanted, relative}
         or fold(r["nrel"]).endswith("/" + wanted)
     ]
+    return sorted(hits, key=lambda hit: (hit[0], len(hit[1]), hit[1]))
+
+
+def find_attachment(
+    view: ProjectView, name: str, source=None
+) -> tuple[str, str | None] | None:
+    """(vault-relative path, sha256) of the attachment called `name`, or None.
+
+    Matches the file name or a path suffix (NFC, case-folded); a hit inside the
+    images directory wins, then the shortest path. Absolute and `..` names never match.
+    """
+    hits = attachment_hits(view, name, source)
+    return hits[0][1:] if hits else None
+
+
+def differing(view, name: str, hits: list[tuple]) -> list[tuple[str, str | None]]:
+    """`(path, sha256)` of the best of `hits` (`attachment_hits`) when the name does not
+    tell which of them it means and their content differs, else []. The index has no
+    hash of these files, so they are read here, once while they stay the same."""
     if not hits:
-        return None
-    images = view.snapshot.images_rel + "/"
-    prefer_vault = source is not None and source.is_relative_to(resolved.vault_root)
-    hits.sort(
-        key=lambda r: (
-            fold(r["nrel"]) != relative,
-            fold(r["nrel"]) != wanted,
-            r["rel"].startswith(images) == prefer_vault,
-            len(r["rel"]),
-            r["rel"],
-        )
-    )
-    return hits[0]["rel"], hits[0]["sha256"]
+        return []
+    # A path from the source, or a name at the top of the images folder, is that file.
+    top = f"{view.snapshot.images_rel}/{attachments.embed_path(name)}"
+    if not hits[0][0][0] or fold(hits[0][1]) == fold(top):
+        return []
+    best = [rel for rank, rel, _ in hits if rank == hits[0][0]]
+    if len(best) < 2:
+        return []
+    files = []
+    for rel in best:
+        try:
+            sha = attachments.file_sha(view.context.resolved.physical_path(rel))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            sha = None
+        files.append((rel, sha))
+    same = len({sha or rel for rel, sha in files}) < 2
+    return [] if same else files
 
 
-def note_image_url(view, name, source=None, archived=None):
-    if archived:
-        wire = fold(name)
-        basename = fold(PurePosixPath(name).name)
-        exact = {
-            (key, sha)
-            for key, sha in archived.items()
-            if fold(key.removeprefix("@vault/")) == wire
-            or wire.endswith("/" + fold(key.removeprefix("@vault/")))
-        }
-        hits = exact or {
-            (key, sha)
-            for key, sha in archived.items()
-            if fold(PurePosixPath(key).name) == basename
-        }
-        if hits and len({sha for _, sha in hits}) == 1:
-            key, sha = min(hits)
-            filename = quote(PurePosixPath(key).name, safe="")
-            return f"{api_base(view.project_id)}/revision-image/{sha}/{filename}"
-    if found := find_attachment(view, name, source):
-        rel = found[0]
+def archived_image(archived, name, attached=None) -> tuple[str, str] | None:
+    """`(file key, sha256)` of the image `name` in `archived`, the files recorded for
+    a registered page and its appendix: by its path, else by its file name when that
+    names one content and the record has no other path for it.
+
+    `attached` are attachments of the page: a key `@attach/<document>/<name>` of one
+    of them is the image only when the page embeds that one as `name`
+    (`plan_ids.own_figures` leaves the keys of one document)."""
+    row = attachments.lookup(attached, name)
+    wire = fold(attachments.embed_path(name))
+    while wire.startswith("../"):
+        wire = wire[3:]
+    stored, paths, loose = [], [], []
+    for key, sha in (archived or {}).items():
+        if not is_image(key):
+            continue
+        if of_page := key.startswith(attachments.KEY_PREFIX):
+            path = fold(key.removeprefix(attachments.KEY_PREFIX).partition("/")[2])
+            if path in (attached or {}):
+                if row and fold(row["name"]) == path:
+                    stored.append((key, sha))
+                continue
+        else:
+            path = fold(key.removeprefix("@vault/"))
+        inside = "/" in path and "/" in wire and not of_page
+        if path == wire or (
+            inside and (wire.endswith("/" + path) or path.endswith("/" + wire))
+        ):
+            paths.append((key, sha))
+        elif attachments.basename(path) == attachments.basename(wire) and not (
+            "/" in wire and "/" in path
+        ):
+            loose.append((key, sha))
+    for hits in (stored, paths, loose):
+        if hits:
+            return min(hits) if len({sha for _, sha in hits}) == 1 else None
+    return None
+
+
+def find_image(
+    view, name, source=None, archived=None, attached=None, archived_first=False
+) -> tuple[str | None, Path] | None:
+    """`(address, file)` of the image `name` of a page, or None: the one lookup of
+    the Web UI, the readers and the exports. In order: the page's attachment
+    (`attached`, see `attachments.page_files`), the figure as it was when the page was
+    registered (`archived`, a file key -> sha256 map), then the indexed file. With
+    `archived_first` (a registered revision, not the current text) the registered
+    figure comes before the attachment.
+
+    The address is None when the attachment or the registered figure is known but its
+    stored bytes are missing or damaged: no other file stands in for it."""
+    row = attachments.lookup(attached, name)
+    if row and not is_image(row["name"]):
+        row = None
+    found = []
+    if row:
+        path = attachments.assets_dir(view.project_id) / row["sha256"]
+        found.append((attachments.url(view.project_id, row), path))
+    if hit := archived_image(archived, name, attached):
+        key, sha = hit
+        filename = quote(PurePosixPath(key).name, safe="")
+        path = attachments.assets_dir(view.project_id) / sha
+        url = f"{api_base(view.project_id)}/revision-image/{sha}/{filename}"
+        found.insert(0 if archived_first else len(found), (url, path))
+    if found:
+        url, path = found[0]
+        return (url if attachments.blob_state(path) == "ok" else None), path
+    if hits := attachment_hits(view, name, source):
+        rel = hits[0][1]
         if rel.rsplit(".", 1)[-1].lower() in IMAGE_EXTS:
+            warning = (
+                f"warning: {name} names different files: "
+                f"{attachments.candidates(files)}; {rel} is shown"
+                if (files := differing(view, name, hits))
+                else None
+            )
             name = (
                 rel if view.context.resolved.research_dir else PurePosixPath(rel).name
             )
-            return image_url(view.project_id, name)
+            path = view.context.resolved.physical_path(rel)
+            url = image_url(view.project_id, name)
+            if warning:
+                view.cache.setdefault("same_name_images", {})[url] = warning
+            return url, path
     return None
+
+
+def note_image_url(view, name, source=None, archived=None, attached=None):
+    found = find_image(view, name, source, archived, attached)
+    return found[0] if found else None
 
 
 def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+BROKEN = ""  # the address of an image whose stored bytes are missing or damaged
+BROKEN_TITLE = "the stored file of this image is missing or damaged"
 
 
 @dataclasses.dataclass
@@ -206,11 +307,22 @@ class LinkTarget:
 class LinkResolver:
     """Wikilink target -> GUI route, resolved through the index (cached)."""
 
-    def __init__(self, view: ProjectView, run_app: bool, *, source=None, archived=None):
+    def __init__(
+        self,
+        view: ProjectView,
+        run_app: bool,
+        *,
+        source=None,
+        archived=None,
+        attached=None,
+        archived_first=False,
+    ):
         self.view = view
         self.run_app = run_app
         self.source = source
         self.archived = archived
+        self.attached = attached
+        self.archived_first = archived_first
         # False inside an embedded body: an embed is one level deep.
         self.embeds = True
 
@@ -219,8 +331,28 @@ class LinkResolver:
         pattern = view.profile.run_id_regex
         self._run_shape = re.compile(pattern) if pattern else None
 
+    def image(self, name: str, literal: str) -> str | None:
+        """The address of the image an embed names: None without a file, `BROKEN`
+        when its stored bytes are missing or damaged."""
+        found = find_image(
+            self.view, name, self.source, self.archived, self.attached,
+            self.archived_first,
+        )  # fmt: skip
+        return (found[0] or BROKEN) if found else None
+
+    def warn(self, el) -> None:
+        """Say on the shown image that another file has its name (`find_image`)."""
+        if warning := self.view.cache.get("same_name_images", {}).get(el.get("src")):
+            el.set("title", warning)
+
+    def file(self, name: str, literal: str) -> None:
+        """Called for an embed or a link of a file that is not shown as an image."""
+
+    def outside(self, target: str, literal: str, *, image: bool) -> None:
+        """Called for an image or a link whose target is not a local path."""
+
     def row(self, name: str):
-        """The note called `name` (stem or alias; project first), or None."""
+        """The note called `name` (stem, alias or plan-owned id; project first)."""
         key = fold(link_stem(link_target(name)))
         conn, prefix = self.view.conn, rel_prefix(self.view.context)
         columns = (
@@ -236,6 +368,10 @@ class LinkResolver:
                 columns + "JOIN aliases a ON a.file_id = n.file_id "
                 "WHERE a.alias_cstem = ? AND f.is_conflict = 0",
                 (key,),
+            ).fetchall()
+        if not rows and (owned := note_of_id(self.view, link_stem(link_target(name)))):
+            rows = conn.execute(
+                columns + "WHERE f.rel = ?", (self.view.vault_rel(owned),)
             ).fetchall()
         rows = sorted(rows, key=lambda r: (not r["rel"].startswith(prefix), r["rel"]))
         return rows[0] if rows else None
@@ -263,7 +399,7 @@ class LinkResolver:
             from expnote.research.refs import RefResolver
 
             if (
-                re.fullmatch(r"DOC-\d+/S\d+", whole, re.I)
+                is_slot_address(whole)
                 or re.fullmatch(r"[^/]+/ANN-\d+", whole, re.I)
                 or RefResolver._annotation_shaped(whole)
             ):
@@ -285,7 +421,10 @@ class LinkResolver:
                 ident = row["entity_id"] or row["stem"]
                 return LinkTarget(page_url(pid, "decision", ident), "decision")
             if kind == "evidence":
-                return LinkTarget(page_url(pid, "ev", row["stem"]), "evidence")
+                return LinkTarget(
+                    page_url(pid, "ev", evidence_name(view, row["rel"], row["stem"])),
+                    "evidence",
+                )
             return LinkTarget(page_url(pid, "note", row["stem"]), "note")
         decision = self._stored_decision(stem)
         if decision is not None:
@@ -426,25 +565,30 @@ class EmbedPattern(InlineProcessor):
         self.resolver = resolver
 
     def handleMatch(self, m, data):  # noqa: N802
-        view = self.resolver.view
         raw, size = _split_alias(m.group(1))
         name = raw.split("#", 1)[0].strip()
         extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if extension in IMAGE_EXTS:
-            url = note_image_url(
-                view, name, self.resolver.source, self.resolver.archived
-            )
-            if url is None:
-                return _chip(name, "missing", "image not found"), m.start(0), m.end(0)
+            url = self.resolver.image(name, m.group(0))
+            if not url:
+                broken = url == BROKEN
+                chip = _chip(
+                    f"⚠ {name}" if broken else name,
+                    "missing broken-attachment" if broken else "missing",
+                    BROKEN_TITLE if broken else "image not found",
+                )
+                return chip, m.start(0), m.end(0)
             el = etree.Element("img")
             el.set("src", url)
             el.set("alt", name)
             el.set("loading", "lazy")
             el.set("class", "embed")
+            self.resolver.warn(el)
             if size and EMBED_WIDTH.fullmatch(size):
                 el.set("width", size)
             return el, m.start(0), m.end(0)
         if extension:
+            self.resolver.file(name, m.group(0))
             return _chip(name, "file", "attachment"), m.start(0), m.end(0)
         link = _link(name, self.resolver.note(name), "embedded note (shown as a link)")
         return link, m.start(0), m.end(0)
@@ -483,6 +627,7 @@ class EmbedSource:
     href: str | None
     text: str
     doc_id: str | None = None  # a workspace doc: its images are served for this id
+    page: str | None = None  # a stored document: its attachments are shown
 
 
 def _embed_text(text: str, section: str) -> tuple[str, bool] | None:
@@ -557,7 +702,9 @@ def _render_embedded(resolver: LinkResolver, text: str, source: EmbedSource) -> 
         resolver.view,
         resolver.run_app,
         source=resolver.source,
-        archived=resolver.archived,
+        # The registered figures are those of the outer page.
+        archived=None if source.page else resolver.archived,
+        attached=attachments.page_files(resolver.view, source.page),
     )
     inner.embeds = False
     return _make_engine(resolver.view, resolver.run_app, resolver=inner).convert(text)
@@ -825,11 +972,22 @@ class SanitizeLinks(Treeprocessor):
                 self._image(el)
             if el.tag == "a":
                 if self.allow_links:
+                    self._note_link(el)
                     self._anchor(el)
                 else:
                     el.tag = "span"
                     el.attrib.clear()
         return root
+
+    def _note_link(self, el) -> None:
+        href = (el.get("href") or "").strip()
+        if self.resolver is None or "class" in el.attrib or href.startswith("#"):
+            return
+        literal = f"[{''.join(el.itertext())}]({href})"
+        if name := local_target(href):
+            self.resolver.file(name, literal)
+        else:
+            self.resolver.outside(href, literal, image=False)
 
     @staticmethod
     def _anchor(el) -> None:
@@ -855,14 +1013,18 @@ class SanitizeLinks(Treeprocessor):
         src = (el.get("src") or "").strip()
         alt = el.get("alt") or src
         name = local_target(src)
-        if name:
-            url = note_image_url(
-                self.resolver.view, name, self.resolver.source, self.resolver.archived
-            )
+        literal = f"![{el.get('alt') or ''}]({src})"
+        broken = False
+        if not name:
+            self.resolver.outside(src, literal, image=True)
+        else:
+            url = self.resolver.image(name, literal)
+            broken = url == BROKEN
             if url:
                 el.set("src", url)
                 el.set("class", "embed")
                 el.set("loading", "lazy")
+                self.resolver.warn(el)
                 return
         el.attrib.clear()
         el.text = alt
@@ -871,6 +1033,11 @@ class SanitizeLinks(Treeprocessor):
             el.set("href", src)
             el.set("target", "_blank")
             el.set("rel", "noopener noreferrer")
+        elif broken:
+            el.text = f"⚠ {alt}"
+            el.tag = "span"
+            el.set("class", "wl missing broken-attachment")
+            el.set("title", BROKEN_TITLE)
         else:
             el.tag = "span"
             el.set("class", "wl missing")
@@ -946,6 +1113,8 @@ def _make_engine(
     *,
     source=None,
     archived=None,
+    attached=None,
+    archived_first=False,
     inline: bool = False,
     allow_links: bool = True,
     resolver: LinkResolver | None = None,
@@ -956,7 +1125,10 @@ def _make_engine(
     the block extensions; a caller may pass a shared `resolver` so a
     renderer's engines reuse one link cache, as `TopicRenderer` does."""
     if resolver is None:
-        resolver = LinkResolver(view, run_app, source=source, archived=archived)
+        resolver = LinkResolver(
+            view, run_app, source=source, archived=archived, attached=attached,
+            archived_first=archived_first,
+        )  # fmt: skip
     if inline:
         engine = markdown.Markdown(
             extensions=[
@@ -985,25 +1157,110 @@ def _make_engine(
 
 
 def _engine(
-    view: ProjectView, run_app: bool, cells: bool = False, *, source=None, archived=None
+    view: ProjectView, run_app: bool, cells: bool = False, **images
 ) -> markdown.Markdown:
-    return _make_engine(view, run_app, cells, source=source, archived=archived)
+    return _make_engine(view, run_app, cells, **images)
+
+
+# ---- what a text shows --------------------------------------------------------------
+
+_FILE_EXT = re.compile(r"\.(?:7z|[a-z][a-z0-9]{0,7})", re.I)
+_WEB_PAGE_EXTS = {".html", ".htm", ".php", ".asp", ".aspx", ".jsp"}
+
+
+def _is_file_name(name: str) -> bool:
+    return bool(_FILE_EXT.fullmatch(PurePosixPath(name).suffix))
+
+
+class EmbeddedFiles(LinkResolver):
+    """The images and files that rendering a text asks for, as `{name: the text that
+    names it}`. It takes the place of the resolver, so it sees what a page shows:
+    nothing inside code, and every way Markdown has to write an image. The text of an
+    embedded page is left out: its files belong to that page."""
+
+    def __init__(self):
+        self.view = SimpleNamespace(
+            profile=SimpleNamespace(legacy_decision_table=None), project_id=""
+        )
+        self.embeds = False
+        self.images: dict[str, str] = {}
+        self.files: dict[str, str] = {}
+        self.notes: dict[str, str] = {}
+        self.remote_images: dict[str, str] = {}
+        self.remote_files: dict[str, str] = {}
+
+    def image(self, name, literal):
+        if is_image(name) or not _is_file_name(name):
+            self.images.setdefault(name, literal)
+        else:
+            self.files.setdefault(name, literal)
+
+    def file(self, name, literal):
+        if _is_file_name(name):
+            self.files.setdefault(name, literal)
+
+    def outside(self, target, literal, *, image):
+        if image:
+            self.remote_images.setdefault(target, literal)
+        elif target.lower().startswith(("http://", "https://")):
+            suffix = PurePosixPath(unquote(urlsplit(target).path)).suffix.lower()
+            if _FILE_EXT.fullmatch(suffix) and suffix not in _WEB_PAGE_EXTS:
+                self.remote_files.setdefault(target, literal)
+
+    def note(self, target):
+        self.notes.setdefault(target, f"[[{target}]]")
+        self.file(target, f"[[{target}]]")
+        return LinkTarget("#", "note")
+
+    def record(self, token):
+        return None
+
+
+def embedded_files(text: str) -> EmbeddedFiles:
+    """The images and files that the page of `text` shows or links to: those of both
+    ways a page is rendered (with and without list boundaries), and the frontmatter's
+    `figures`."""
+    found = EmbeddedFiles()
+    body = strip_frontmatter(text)
+    for lists in (False, True) if "[" in body or "<http" in body else ():
+        engine = _make_engine(None, resolver=found)
+        if lists:
+            engine.preprocessors.register(
+                NormalizeTopicLists(engine), "topic_lists", 24
+            )
+        engine.convert(body)
+    figures = parse_note(Path("page.md"), "page.md", text).get("figures")
+    for item in figures if isinstance(figures, list) else []:
+        if isinstance(item, str) and item.strip():
+            found.image(item, f"figures: {item}")
+    for target in found.remote_images:  # an image renders as a link to it
+        found.remote_files.pop(target, None)
+    return found
 
 
 def render_markdown(
-    text: str, view: ProjectView, *, run_app: bool = False, source=None, archived=None
+    text: str,
+    view: ProjectView,
+    *,
+    run_app: bool = False,
+    source=None,
+    archived=None,
+    attached=None,
+    archived_first=False,
 ) -> str:
     """HTML for a note body (frontmatter removed if still present)."""
-    return _engine(view, run_app, source=source, archived=archived).convert(
-        strip_frontmatter(text)
-    )
+    engine = _engine(
+        view, run_app, source=source, archived=archived, attached=attached,
+        archived_first=archived_first,
+    )  # fmt: skip
+    return engine.convert(strip_frontmatter(text))
 
 
 def render_topic_markdown(
-    text: str, view: ProjectView, *, frontmatter: bool = False
+    text: str, view: ProjectView, *, frontmatter: bool = False, attached=None
 ) -> str:
     """Render Topic prose with list boundaries independent of document anchors."""
-    engine = _engine(view, False)
+    engine = _engine(view, False, attached=attached)
     # Math and fenced code have already been stashed at this point.
     engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     return engine.convert(strip_frontmatter(text) if frontmatter else text)
@@ -1055,14 +1312,14 @@ ONE_PARAGRAPH = re.compile(r"^<p>(.*)</p>$", re.S)
 
 
 def render_inline_cells(
-    cells: list[str], view: ProjectView, *, run_app: bool = False
+    cells: list[str], view: ProjectView, *, run_app: bool = False, **images
 ) -> list[str]:
     """Inline HTML for table cells: links, code, bold; a literal `<br>` is a line break.
 
     Goes through the same sanitising engine as note bodies, so raw tags stay escaped;
     the only tag added here is the `<br>` that separates rendered segments.
     """
-    engine = _engine(view, run_app, cells=True)
+    engine = _engine(view, run_app, cells=True, **images)
     rendered = []
     for cell in cells:
         segments = []
@@ -1792,16 +2049,21 @@ def render_discussion(
     run_app=False,
     source=None,
     archived=None,
+    attached=None,
+    archived_first=False,
     context_scope=None,
     supplements=None,
     doc_id=None,
     version_seq=None,
 ):
     """Render a version body with annotation anchors and `[[...]]`
-    references. `run_app`/`source`/`archived` keep the plain-render
+    references. `run_app`/`source`/`archived`/`attached` keep the plain-render
     semantics of `render_markdown` for Overview bodies, whose caller
     renders the leaf body once with annotate markup instead of twice."""
-    engine = _engine(view, run_app, source=source, archived=archived)
+    engine = _engine(
+        view, run_app, source=source, archived=archived, attached=attached,
+        archived_first=archived_first,
+    )  # fmt: skip
     if normalize_lists:
         engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     engine.treeprocessors.register(AnnotateMetadata(engine), "annotation_metadata", 1)

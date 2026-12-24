@@ -37,6 +37,16 @@ Gates on the way:
   (`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`), and `--force` does not skip
   that gate.
 
+The text of a plan past `draft` changes only through a revision that the user
+approves (`plan revise`, or **Edit as a revision** on the plan page):
+
+| Revision | When | Effect on approval |
+| --- | --- | --- |
+| text | nothing downstream changes | the page shows the new text; every state stays |
+| contract | an impact list says what happens to finished work | the plan is `running`; reused stages keep their checklist; a confirmed result returns to `draft` |
+
+A `closed` plan is reopened first. One revision waits at a time.
+
 ## Execution stages
 
 `PLAN-001-S1` is one stage of a plan.
@@ -58,12 +68,14 @@ deviation, which is how a rules change stays visible.
 
 | State | Means | Moved on by |
 | --- | --- | --- |
-| `rendered` | the page exists and needs labels | `ev label set`, `ev label commit` (user acts) |
-| `labelled` | the user labelled the figures and the endpoint table | terminal |
-| `label-na` | labelling does not apply, recorded as such | terminal |
+| `rendered` | the page exists and needs labels | `ev label set`, `ev label commit` (the agent, with an authorization) |
+| `labelled` | the figure labels are filled and committed | terminal; a changed page is registered and committed again |
+| `label-na` | no label applies; `label_na_reason` says why (`ev label commit --not-applicable`) | terminal; as above |
 
-The label steps need the user's authorization; `ev label show` prints the table
-and the sha256 to pass as the compare-and-swap base.
+The label steps need an authorization: the user's words, or the confirmed decision
+that delegates labels to the agent. The user confirms the labels when passing the
+result, and may also fill them in the Web UI. `ev label show` prints the table and
+the sha256 to pass as the compare-and-swap base.
 
 ## Results
 

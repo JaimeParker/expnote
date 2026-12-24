@@ -18,7 +18,14 @@ from expnote.research.checks import (
 from expnote.research.decision_store import RESEARCH, read_store, validate_scope
 from expnote.research.decisions import parse_decision_ref
 from expnote.research.errors import ResearchError
+from expnote.research.extract import first_h1
 from expnote.research.model import Decision, DeviationRow, FindingSink, Note
+from expnote.research.plan_ids import (
+    EVIDENCE_KINDS,
+    note_of_id,
+    page_id,
+    shown_name,
+)
 from expnote.research.schemas import SUPPORTED_SCHEMAS
 from expnote.research.snapshot import earlier_cycle_links
 from expnote.research.summary import ONE_LINE_LIMIT, first_sentence, truncate
@@ -147,22 +154,43 @@ def find_plan(view: ProjectView, plan_id: str) -> Note:
     if live or candidates:
         return (live or candidates)[0]
     known = [str(n.get("id")) for n in plan_pages(view)]
+    owner = _plan_of_member(view, plan_id)
     raise ResearchError(
         "PLAN_NOT_FOUND",
-        f"no plan with id {plan_id!r}",
+        f"{plan_id!r} is not a plan id; the plan it belongs to is {owner}"
+        if owner
+        else f"no plan with id {plan_id!r}",
         exit_code=3,
-        remediation="expnote plan list",
+        remediation=f"use {owner}" if owner else "expnote plan list",
         details={"known": known},
     )
 
 
+def _plan_of_member(view: ProjectView, ident: str) -> str | None:
+    """The plan of the stage, evidence page or result that `ident` names."""
+    note = note_of_id(view, ident) or next(
+        (
+            n
+            for n in view.snapshot.notes
+            if n.type in ("exec-plan", *EVIDENCE_KINDS, "result")
+            and ident in (n.get("id"), n.get("record_id"), n.stem)
+        ),
+        None,
+    )
+    page = view.snapshot.plan_page_of(note) if note is not None else None
+    return str(page.get("id")) if page is not None and page is not note else None
+
+
 def find_by_id(view: ProjectView, entity: str, ident: str) -> Note:
-    """Find an entity by business ID, stable record ID or file stem."""
+    """Find an entity by business ID, stable record ID, file stem or (evidence and
+    appendices) plan-owned ID."""
+    owned = note_of_id(view, ident) if entity in EVIDENCE_KINDS else None
     hits = [
         n
         for n in notes_of(view, entity)
         if ident in (n.get("id"), n.get("record_id"), n.stem)
         or n.cstem == ident.casefold()
+        or n is owned
     ]
     if not hits:
         raise ResearchError(
@@ -571,6 +599,7 @@ def ev_item(view: ProjectView, note: Note) -> dict:
     appendix = _linked_note(view, note, "appendix")
     exec_note = _linked_note(view, note, "exec_plan")
     return {
+        "id": page_id(view, note),
         "stem": note.stem,
         "recordId": identity(view.project_id, note),
         "status": _str(note.get("status")),
@@ -581,7 +610,11 @@ def ev_item(view: ProjectView, note: Note) -> dict:
         "execPlan": exec_note.stem if exec_note else None,
         "figures": _strs(note.get("figures")),
         "appendix": (
-            {"stem": appendix.stem, "path": view.vault_rel(appendix)}
+            {
+                "id": page_id(view, appendix),
+                "stem": appendix.stem,
+                "path": view.vault_rel(appendix),
+            }
             if appendix
             else None
         ),
@@ -600,6 +633,34 @@ def _table_cells(
     align = [alignments.get((m.startswith(":"), m.endswith(":"))) for m in markers]
     rows = [split_table_row(line) or [] for line in table_lines[2:]]
     return header, [r for r in rows if not is_separator_row(r)], align
+
+
+def ev_has_labels(view: ProjectView, note: Note) -> bool:
+    """Whether any table of the label section holds a value beside its row keys."""
+    section = section_text(
+        note.body, lambda title: any(k in title for k in view.profile.heading_labels)
+    )
+    return any(
+        cell.strip()
+        for table in markdown_tables(HTML_COMMENT_RE.sub("", section or ""))
+        for row in _table_cells(table)[1]
+        for cell in row[1:]
+    )
+
+
+def labels_not_applicable(view: ProjectView, result: Note) -> list[dict]:
+    """The evidence pages of the result's plan on which no label applies, and why."""
+    page = view.snapshot.plan_page_of(result)
+    if page is None:
+        return []
+    return [
+        {
+            "id": page_id(view, note) or note.stem,
+            "reason": _str(note.get("label_na_reason")) or "",
+        }
+        for note in view.snapshot.current_plan_members(str(page.get("id")))
+        if note.type == "evidence" and note.get("status") == "label-na"
+    ]
 
 
 def ev_tables(view: ProjectView, note: Note) -> dict:
@@ -672,6 +733,8 @@ def ev_detail(view: ProjectView, ident: str) -> dict:
     note = find_by_id(view, "evidence", ident)
     item = ev_item(view, note)
     item.update(
+        title=_str(note.get("title")) or first_h1(note.body) or note.stem,
+        labelNaReason=_str(note.get("label_na_reason")),
         sha256=view.write_token(note.rel),
         publicationBaseSha256=_publication_base_sha256(view, note),
         frontmatter=note.fm,
@@ -874,6 +937,11 @@ def plan_item(view: ProjectView, plan: Note, open_items: int | None = None) -> d
         if normalized_result_status(view, r) not in ("superseded", "withdrawn")
     ]
     res_status = normalized_result_status(view, active[0]) if active else None
+    # The closing decision's date is when the plan closed (or was replaced).
+    closed = decision_ref_id(view, plan.get("closed_decision"))
+    number = parse_decision_ref(closed, view.profile, lenient=True) if closed else None
+    decision = snap.decisions.get(number) if number is not None else None
+    closed_on = (decision.date or decision.confirmed_on or None) if decision else None
     return {
         "id": plan_id,
         "title": _str(plan.get("title")) or plan.stem,
@@ -885,6 +953,8 @@ def plan_item(view: ProjectView, plan: Note, open_items: int | None = None) -> d
         "decisionCount": len(snap.decisions_for_plan(plan_id, scope=RESEARCH)),
         "evCount": sum(1 for m in members if snap.entity_type(m) == "evidence"),
         "resStatus": res_status,
+        "closedDecision": closed,
+        "closedOn": closed_on,
     }
 
 
@@ -892,12 +962,14 @@ def plan_core(view: ProjectView, plan: Note, include_body: bool) -> dict:
     from expnote.research import lifecycle
 
     result = _linked_note(view, plan, "result")
+    label = shown_name(view, plan)
     return {
         "id": _str(plan.get("id")),
         "title": _str(plan.get("title")) or plan.stem,
         "status": _str(plan.get("status")),
         "legacy": is_legacy(view, plan),
         "path": view.vault_rel(plan),
+        **({"pathLabel": label} if label else {}),
         "absPath": str(view.abs_path(plan)),
         "sha256": view.write_token(plan.rel),
         "owner": _str(plan.get("owner")),

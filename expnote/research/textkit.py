@@ -14,6 +14,11 @@ WIKILINK_RE = re.compile(r"(!?)\[\[([^\[\]\n]+?)\]\]")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 PIPE_SPLIT_RE = re.compile(r"(?<!\\)\|")
 RESERVED_NAME_CHARS_RE = re.compile(r"[#^\[\]|]")
+# The leading section number of a heading: "3. ", "3.1 ", "3) ".
+SECTION_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*[.)]?\s+")
+# What may follow the words of a section heading: nothing, or punctuation.
+EXACT_REST_RE = re.compile(r"\s*(?:[^\w\s]|$)")
+WORD_START_RE = re.compile(r"\w")
 
 
 def nfc(text: str) -> str:
@@ -205,6 +210,45 @@ def section_text(body: str, predicate) -> str | None:
     return "\n".join(lines[section[0] + 1 : section[1]])
 
 
+def strip_section_number(title: str) -> str:
+    """A heading's words: `3. Observation` -> `Observation`."""
+    return SECTION_NUMBER_RE.sub("", title.strip())
+
+
+def section_titles(body: str, heading: str) -> list[str]:
+    """The headings that can be the section `heading`, the one that is read first.
+
+    A leading section number does not count. The words of `heading` may be followed
+    by a bracket, a colon or other punctuation (`3. Rules (frozen)`); only when no
+    heading is written so does one that goes on with other words match (`Rules of
+    thumb`). Among equals a heading without a number comes first, so a page that was
+    read before numbered headings were allowed keeps its section (and its hash).
+    More than one title means that the page is ambiguous.
+    """
+    exact, loose = [], []
+    for _, _, raw in headings(body):
+        title = raw.strip()
+        numbered = not title.startswith(heading)
+        words = strip_section_number(title) if numbered else title
+        if not words.startswith(heading):
+            continue
+        rest = words[len(heading) :]
+        if EXACT_REST_RE.match(rest):
+            exact.append((numbered, title))
+        elif not numbered or not WORD_START_RE.match(rest):
+            loose.append((numbered, title))
+    found = exact or loose
+    return [title for _, title in sorted(found, key=lambda item: item[0])]
+
+
+def titled_section(body: str, heading: str) -> str | None:
+    """Text of the section `heading` (see `section_titles`), or None."""
+    titles = section_titles(body, heading)
+    if not titles:
+        return None
+    return section_text(body, lambda title: title.strip() == titles[0])
+
+
 # ---- tables -------------------------------------------------------------------
 
 
@@ -243,6 +287,21 @@ def markdown_tables(text: str) -> list[list[str]]:
     if _is_table_start(current):
         tables.append(current)
     return tables
+
+
+def strip_tables(text: str) -> str:
+    """`text` without its Markdown tables (the ones `markdown_tables` finds)."""
+    out: list[str] = []
+    current: list[str] = []
+    for line in [*text.split("\n"), None]:
+        if line is not None and line.strip().startswith("|"):
+            current.append(line)
+            continue
+        out += [""] if _is_table_start(current) else current
+        current = []
+        if line is not None:
+            out.append(line)
+    return "\n".join(out)
 
 
 @dataclass(frozen=True)

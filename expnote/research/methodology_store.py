@@ -118,7 +118,7 @@ from expnote.path_guard import (
     UnreadableFileError,
     open_regular_nofollow,
 )
-from expnote.research import agent_products
+from expnote.research import agent_products, doc_ids
 from expnote.research import annotation_outcomes as _outcomes
 from expnote.research.annotation_store import (
     ANNOTATION_INTENTS,
@@ -1124,9 +1124,32 @@ def _kind(store, rec_id):
         "SELECT kind FROM records WHERE rec_id=?", (rec_id,)
     ).fetchone()
     if row is None:
+        if _plan_page_title(store, rec_id) is not None:
+            return "plan"
         raise _not_found(f"no record {rec_id}")
     _require_published_record(store, rec_id, row[0])
     return row[0]
+
+
+def _plan_page_title(store, rec_id):
+    """The title of the plan page stored under `rec_id`, else None. The plan gets
+    its record when something first refers to it (`_ensure_plan_record`)."""
+    row = store.conn.execute(
+        "SELECT title FROM discussion_docs WHERE doc_id=? AND doc_kind='plan'",
+        (rec_id,),
+    ).fetchone()
+    return row and row[0]
+
+
+def _ensure_plan_record(store, rec_id):
+    title = _plan_page_title(store, rec_id)
+    if title is not None:
+        store.conn.execute(
+            "INSERT INTO records(rec_id, kind, title, created_at, created_by) "
+            "SELECT ?, 'plan', ?, ?, 'system' "
+            "WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=?)",
+            (rec_id, title, now_iso(), rec_id),
+        )
 
 
 def _row(store, table, rec_id, kind):
@@ -1200,6 +1223,8 @@ def _check_link(store, src, rel, dst):
             exit_code=2,
             details={"allowed": allowed},
         )
+    for end in (src, dst):
+        _ensure_plan_record(store, end)
     return src_kind, dst_kind
 
 
@@ -1630,6 +1655,17 @@ def markdown_title(raw, fallback):
     return fallback
 
 
+def kept_location(ref):
+    """Where expnote keeps the file a source names since `project detach`, or None:
+    the target of a source never changes, its location does."""
+    from expnote.workspace import data_home
+
+    location = ref.get("location") or ""
+    kept = os.path.realpath(data_home() / "research" / "content")
+    inside = os.path.isabs(location) and Path(location).is_relative_to(kept)
+    return location if inside else None
+
+
 def _markdown_path(target):
     path = Path(str(target)).expanduser()
     if not path.is_absolute():
@@ -1687,7 +1723,7 @@ def _snapshot(store, ref, *, vault_root=None, resolve_plan_material=None):
     when it does not exist. Zotero targets are never read."""
     kind, target = ref["kind"], ref["target"]
     if kind == "markdown":
-        path = _markdown_path(target)
+        path = _markdown_path(kept_location(ref) or target)
         raw = _read(path)
         if raw is None:
             return None
@@ -1765,6 +1801,8 @@ def unrooted(ref):
     external root (advisory: it is still read as before)."""
     from expnote.research import external_roots
 
+    if kept_location(ref):
+        return False
     return ref.get("kind") == "markdown" and not external_roots.is_rooted(
         ref.get("location") or ref["target"]
     )
@@ -2165,7 +2203,10 @@ def _proposed_in(store, ident, *, required=False):
             )
         return None
     _refuse_overview_annotation(store, ident, "proposing a Ruling in it")
-    if _kind(store, ident) not in ("topic", "document"):
+    kind = _kind(store, ident)
+    if kind == "plan" and _plan_page_title(store, ident) is not None:
+        _ensure_plan_record(store, ident)  # the plan's page is a document too
+    elif kind not in ("topic", "document"):
         raise _usage("a ruling is proposed in a topic or a document")
     return ident
 
@@ -5127,6 +5168,7 @@ def review_complete(
     items = _check_selection(selection)
     with write(store):
         doc = store.get("discussion_docs", doc_id)
+        doc_id = doc["doc_id"]
         if not doc.get("topic_id"):
             raise _conflict("review batches are not available for this document")
         draft_batches = [
@@ -7038,6 +7080,16 @@ def resolve_id(store, ident):
             (ident,),
         ).fetchone()
         via = "alias"
+    if row is None and (replaced := doc_ids.current_id(store.conn, ident)):
+        row = store.conn.execute(
+            "SELECT rec_id, kind, title FROM records WHERE rec_id=?", (replaced,)
+        ).fetchone()
+        # A plan page under its plan's id has no record of its own.
+        row = row or store.conn.execute(
+            "SELECT doc_id AS rec_id, 'document' AS kind, title "
+            "FROM discussion_docs WHERE doc_id=?",
+            (replaced,),
+        ).fetchone()
     if row is None:
         legacy = _archived_id(store, ident)
         if legacy is not None:

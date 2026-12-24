@@ -47,6 +47,11 @@ def location_data(resolved, profile) -> dict:
         "absEvidenceAppendixDir": str(document_dir(resolved, profile, "appendix")),
         "absResultsDir": str(document_dir(resolved, profile, "res")),
         "absVaultImagesDir": str(vault_assets_dir(resolved)),
+        **(
+            {"detached": True, "absContentRoot": str(resolved.vault_root)}
+            if resolved.entry.detached
+            else {}
+        ),
     }
 
 

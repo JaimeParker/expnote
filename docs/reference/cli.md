@@ -265,6 +265,8 @@ expnote methodology doc record DOC-0001 --apply
 expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
 expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
 expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
+expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 [--release-number] --agent <model>
+expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 --agent <model> --apply --expected-plan-hash HASH
 expnote methodology doc export DOC-0001 --dest /abs/path/out.md --apply --agent <model>
 expnote methodology doc import-comments DOC-0001 --from commented.md --apply --agent <model>
 expnote methodology doc write-revisions --apply --agent <model>
@@ -308,11 +310,29 @@ points to `methodology doc edit` for a PLAN or Analysis, `ev publish` for an EV
 or appendix, and `res publish` for a RES. `doc supplement-add` appends
 supplements to one named parent
 version (`--version` is required); `--supplement FILE` (repeatable) publishes a
-supplement report as its own report `DOC` and binds it to the next slot, and
+supplement report under its parent's number (`DOC-0001/S01`, no `DOC` number of its
+own) and binds it to the next slot, and
 `--supplements-manifest YAML` takes `supplements: [{title, file} | {doc,
 version}, slot?]` with `file` paths relative to the manifest. Existing bindings
 are never overwritten, at least one supplement is required, and nothing is
 scanned implicitly.
+
+`doc supplement-move` makes a report that was published on its own a supplement of
+another document of its topic. It is bound to the next slot of the parent's current
+version, and its id changes from `DOC-0003` to `DOC-0001/S<nn>` (stored as
+`DOC-0001-S<nn>`). Title, versions, annotations and attachments stay, stored
+references follow, and the old id keeps leading to it. The dry run (exit `4`) prints
+the new id, the slot, the rows that change per column, the old ids that work
+afterwards, the `doc` counter, each text that names the old id (such text is not
+changed) and a `planHash`. `--apply` needs `--expected-plan-hash`; it writes a
+backup beside the store first (`annotations.sqlite.ids-<hash>.bak`) and makes the
+change in one transaction, and says how to put the backup back. By default the
+number is not used again, also not by `project ids`.
+`--release-number` gives the number back to the next report (only when it is the
+last number given out); from then on the old id names that report. Refused
+(`DOC_SUPPLEMENT_INVALID`, exit `2`): a document that is not a report, that a slot
+already holds or that has supplements, and a parent that is the same document, is
+itself a supplement or is in another topic.
 
 ### Topics, rounds and turn hygiene
 
@@ -457,7 +477,7 @@ the `--apply` / exit `4` contract.
 | `expnote methodology plan` | `link <PLAN> --tests DSN-… --prediction "…"` (repeat `--tests`; prediction required) records what the plan tests; `request <PLAN> (--quote \| --choice) [--tests DSN-…] [--prediction "…"]` records the user's request for it |
 | `expnote decision` | `list`, `show`, `new`, `set`, `export`, `restore`, `migrate-scopes` |
 | `expnote exec` | `list`, `show`, `freeze`, `advance` |
-| `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` |
+| `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` (`label commit --not-applicable "<why>"` when no label applies) |
 | `expnote res` | `list`, `publish`, `submit`, `review` |
 | `expnote deviation` | `list`, `show`, `add`, `close` |
 | `expnote todo` | `list`, `add`, `edit`, `done`, `drop`, `migrate`, `export`, `restore` |
@@ -468,6 +488,8 @@ expnote methodology plan link PLAN-1 --tests DSN-0001 --prediction "…" --apply
 expnote methodology plan request PLAN-2 --quote "<the user's words>" --apply --agent <model>
 expnote plan bundle PLAN-1 --json
 expnote plan advance PLAN-1 --to running --apply
+expnote plan revise PLAN-1 --from-file body.md --expected-sha256 <sha256> --reason "…" --agent <model> --apply
+expnote plan versions PLAN-1 --diff 1 2
 expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
 expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
@@ -478,7 +500,11 @@ expnote todo done T-0001 --apply
 
 `plan submit` works on split and standalone (managed) projects. `ev register
 --from-file` takes `{"<deliverable_id>": {"<declared file>": "<output path>"}}`
-(each declared file mapped to its output path). `ev publish --expected-sha256`
+(each declared file mapped to its output path). An `EV` argument is the plan-owned
+id (`EV-<plan id>-<n>`, appendix `…-A`), the record id or the stem. In a
+SQLite-carried project `ev publish` and `res publish` attach the page's images
+to it ({ref}`en-attachments`) and copy them into the
+project's `images/`, never into the vault. `ev publish --expected-sha256`
 takes `publicationBaseSha256` from `ev label show <EV> --json` for an EV page,
 or the `sha256` from `methodology doc show <stem> --json` for its appendix;
 `res publish --expected-sha256` takes the `sha256` from `methodology doc show
@@ -492,6 +518,56 @@ request). `plan close` and `plan advance --to closed` refuse while a produced
 Finding is unresolved (`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`); `--force`
 does not skip that gate. A plan that existed at the v14 migration is exempt
 (`PLAN_EXEMPT`).
+
+`plan revise` proposes a new version of the text of an approved plan (`approved`,
+`running`, `read-out` or `confirmed`; split and standalone projects, page stored
+in SQLite). `--from-file` is the body without frontmatter, `--expected-sha256`
+the `sha256` of `methodology doc show <PLAN> --json`. Nothing changes until the
+user approves the proposal's decision: with **Approve** on the plan or decision
+page, or with `decision set <DEC> --status confirmed --expected-revision <digest>
+--authorization "<the user's words>"`. The approved text is then replaced on the page.
+
+`--expected-revision` is the submission digest of what the user read: it covers the
+proposed text, the kind, the reason, the flagged changes, the `--unaffected` claim, the
+deliverables and the impact list with its reasons. (It is the sha256 of the UTF-8 JSON
+`{"plan": …, "proposal": …, "text": …}` with sorted keys and no spaces.) `plan
+revise` prints it (field `submission`, and the whole command in `approveCommand`), and
+`plan versions` lists it under `pending`. Without it the approval is refused
+(`REVISION_NOT_NAMED`, exit `2`); if the proposal was replaced since, it is a
+`CONFLICT` (exit `5`): show the user the new submission and ask again. An authorization
+that only cites ids (`per DEC-0001`) is refused, and so is a bare `ok` or `yes`: quote
+the question too.
+
+- expnote flags any change to a table, a code line, a paragraph that names a rule or
+  question id, and a section that holds rules or a table (a section headed "Questions"
+  is not one: only its questions and tables count). Elsewhere it flags a change that
+  holds or touches a number, a comparison or formula, a deciding word (negations,
+  quantifiers, limits, verdicts), or a comment or strike-through, and a changed name
+  (`task-medium-v2`, an acronym, inline code). A change that is not flagged needs no option. Stages, evidence and results
+  stay as they are. That nothing was flagged is no judgement of the wording.
+- A flagged change to a plan that has frozen stages, evidence or a result is
+  refused (`REVISION_IMPACT_REQUIRED`) until you either state with
+  `--unaffected "<why>"` that nothing downstream changes, or say with
+  `--impact <json>` what happens to each stage, evidence page and result. The
+  refusal carries a list to start from (`error.details.suggestedImpact`, also printed
+  without `--json`): fill in the reason for each page under its `unaffected`. An evidence
+  page may be named by its record id or by the id it shows (`EV-…`).
+  `--workflow <json>` also changes the deliverables.
+- After an approved `--impact` revision the plan is `running`; reused stages keep
+  their checklist, and a confirmed result goes back to `draft` for a new review.
+- `--replace --decision <DEC>` updates the pending proposal; `check` reports it as
+  `FLOW.REVISION_PENDING`, or `FLOW.REVISION_STALE` when the plan moved since. The
+  decision's own text cannot change: it keeps the first reason, the proposal shows the
+  new one.
+- `check` warns `FLOW.PLAN_PAGE_DRIFT` when a plan page does not hold its approved text
+  (an expnote from before `plan revise` can leave that). `plan revise <PLAN>` without
+  `--from-file`, or with the approved body, puts the approved text back; that needs no
+  new approval. The page's version history records who restored it and why.
+
+`plan versions` lists the approved versions with who proposed and who approved
+them; `--diff FROM TO` compares two. Stage, evidence and result pages name the
+version they were made under, what each later version changed (for example "wording
+only"), and the version under which evidence labels were committed.
 
 `plan advance` exits `1` with `GATE_FAILED` and lists what is unmet.
 `res review --verdict pass` writes review marks with author `system` and moves
@@ -868,12 +944,13 @@ interactive terminal with the word (`push`, `pull`, `prune`) typed back, else
 A snapshot is a strict whitelist: per project `annotations.sqlite`,
 `decisions.sqlite`, `todos.sqlite` (each a consistent `Connection.backup()` copy
 taken under the write locks, integrity-checked, rollback journal), `events.jsonl`,
-`profile.md`, `revisions/*.md` and an `image-index.json`; per linked workspace
+`profile.md`, `revisions/*.md`, an `image-index.json` and an `asset-index.json`; per linked workspace
 `expnote.sqlite`, the sidecar `annotations.sqlite`, `config.toml` and
 `doc-assets/**`; and a portable `projects-manifest.json` (no host path),
 `document-capabilities.toml` and the research-wide `events.jsonl`. Figures
-(`images/`) are stored once per SHA-256 as `blobs/<xx>/<sha>` and shared by every
-revision; `--no-assets` leaves them out. Never included: derived indexes,
+(`images/`) and page attachments (`revisions/assets/`) are stored once per SHA-256 as
+`blobs/<xx>/<sha>` and shared by every revision; `--no-assets` leaves them out, and a
+`pull` keeps the attachments this machine has when the snapshot lacks them. Never included: derived indexes,
 `*.bak`, `*.pre-*.sqlite`, journals, `migration/`, `ops/`, `backups/`, `spill/`,
 `-wal`/`-shm`, locks, `web-servers.json`, caches, `backup-state.json`,
 `backup.toml`, `external-roots.json`, `run-media.json` and `projects.toml`.
@@ -897,7 +974,9 @@ project is registered in `projects.toml` automatically; a vault-mounted project
 is restored in the data home, listed under `rebindRequired` with the
 `expnote project register ...` (or `expnote project rebind ID --vault-root PATH`
 when it is already registered) command, and its figures wait under
-`images-restored/`. `backup-state.json` in the data home records the last synced
+`images-restored/`. A detached project's files travel with the figures, and it is
+registered automatically (`CONTENT_MISSING` when the snapshot was made with
+`--no-assets`). `backup-state.json` in the data home records the last synced
 revision and fingerprint; it is never part of a backup.
 
 (en-cli-layer-6)=
@@ -909,6 +988,9 @@ expnote project init --project-dir PATH --images-dir PATH [--id ID] [--vault-roo
 expnote project init NAME [--id ID] --apply
 expnote project carrier [--project ID] --to sqlite [--kind plan,ev,res,analysis] [--retire-files] [--expected-plan-hash HASH] [--apply]
 expnote project carrier [--project ID] --restore [--backup PATH] --apply
+expnote project ids ID [--compact-from DOC-nnnn] [--expected-plan-hash HASH] [--apply]
+expnote project detach ID [--undo] [--allow-case-mismatch] [--expected-plan-hash HASH] [--apply]
+expnote project verify-vault ID --from FOLDER [--any-folder]
 expnote project register|list|show|use|rebind
 expnote project migrate-layout|restore-layout|results-in-vault|storage|restore-storage
 expnote migrate backup|profile|plan|apply --step N|verify|cleanup
@@ -940,6 +1022,177 @@ the store no longer carries (for example after an earlier backup was restored).
 A project converted with `project migrate-layout` can be migrated (its finished
 layout backup does not block it); one whose layout or storage migration was
 interrupted cannot, until it is restored.
+
+(en-attachments)=
+
+### Attachments
+
+```bash
+expnote attach add PAGE FILE... [--name NAME] [--role figure|script|data|other] [--agent MODEL] [--apply]
+expnote attach list PAGE [--all] [--json]
+expnote attach export PAGE [--name NAME] --to DIR
+expnote attach remove PAGE NAME [--agent MODEL] [--apply]
+expnote attach adopt ID [--expected-plan-hash HASH] [--apply]
+expnote attach verify ID [--json]
+```
+
+expnote keeps the files of a page itself: its pictures, and any script or data file
+you add. `PAGE` is a methodology document or supplement, or a plan, execution plan,
+evidence, result or analysis page that expnote stores (a page kept as a file has none:
+`ATTACHMENT_PAGE`). A file is at most 50 MB.
+
+Publishing attaches pictures: `ev publish`, `res publish`, `methodology doc new|publish`,
+supplements and `methodology doc edit --from` attach every image the text embeds that is
+found next to the text file, in the project's images folder or in the index. The result
+lists them in `data.attachments`; an image that was not found is reported and does not
+stop the publication. Add a script or a data file with `attach add`. In the Web UI,
+"Attachments" on the page lists the files.
+
+A published file replaces the page's attachment only when it lies next to the text
+file, or when you name it with `attach add`. A file with other content that is found
+only in the images folder or the vault replaces nothing: the warning `ATTACHMENT_KEPT`
+names both SHA-256 values. Files of one name with the same content count as one file.
+When they differ and the text does not say which one it means, the first one found (the
+shortest path) is attached and the warning `ATTACHMENT_AMBIGUOUS` lists each path with its
+SHA-256; a publication that has to pick among the project's figures stops instead
+(`IMAGE_AMBIGUOUS`). An earlier version of the page keeps the file it was
+published with, and `attach remove` keeps the bytes for it.
+
+An embed shows the attachment recorded for its path; `b/x.png` does not show the file
+attached for `a/x.png`. When a page has different files of one file name, the second
+keeps its path as its name (`a/x.png`) and the result lists them in
+`data.nameCollisions`.
+
+`add` and `remove` are dry runs (exit 4) without `--apply`. `export` never overwrites a
+different file (`TARGET_EXISTS`).
+
+An embedded image is looked up in this order, in the Web UI and in exports:
+
+1. the attachment of the page, for the version shown;
+2. the figure kept when the evidence was registered or the result submitted;
+3. the file in the project's images folder or the vault. When different files have the
+   name, the first one is shown and the image's tooltip lists each path with its SHA-256.
+
+For a registered revision, and for an earlier version that was registered, the figure
+kept at registration comes first: it is what was reviewed. When the stored bytes of 1 or
+2 are missing or damaged, the page shows a broken-attachment mark, never another file.
+
+`attach adopt` attaches the images of pages that were published before pages had
+attachments, and the local files these pages link to. It reads every version of every
+page as its renderer does, and also the frozen and submitted revisions and the
+decisions of a plan (their files go to the page they belong to, with a `place`). The dry
+run (exit 4) writes nothing. Read these fields before you apply it, first in
+`data.summary`, then in the lists:
+
+| Field | Meaning |
+|---|---|
+| `unresolved`, `unresolvedInCurrentText` | images that will **not** be held, with `text`, `reason` (`no file`, `remote`, `ambiguous name`, `over the limit`, `removed`, `not a local file`) and `versions`; `ambiguous name` lists the path and the SHA-256 of each file, which differ in content |
+| `outsidePages`, `outsidePagesNotFound` | images in texts that belong to no stored page (cited sources, annotations, records, TODOs, revisions without an owner): listed with their `location`, not attached |
+| `filePages` | pages kept as files, which have no attachments |
+| `unread` | texts that could not be read (`unreadTexts`, `unreadVersions`) |
+| `maybeNotOriginal` | attachments taken from today's file for an old version, or whose file differs from the one recorded; `maybeNotOriginalVersions` names the versions |
+| `nameCollisions` | file names that stand for different files on one page |
+| `linkedFiles`, `linkedFilesNotFound` | local files the pages link to (found ones are attached as `data`, `script` or `other`), and remote ones, which are only listed |
+| `attach`, `files`, `bytes`, `alreadyAttached` | what is attached, and what is already there |
+
+`--apply --expected-plan-hash HASH` applies the plan after a copy of the store
+(`annotations.sqlite.attach-<hash>.bak`). Page texts, receipts and the original files
+stay as they are, and a second run has nothing to do.
+
+`attach verify` hashes every stored file again that an attachment (also a replaced or
+removed one) or a registered figure needs. It lists the `missing` and `corrupt` ones
+with what uses them, and exits 1 when there is any. `expnote backup push` warns about
+the same files (`ATTACHMENT_BYTES_MISSING`), because a snapshot cannot hold them.
+
+(en-document-ids)=
+
+(en-cli-leave-vault)=
+
+### Leaving the vault
+
+`project detach ID` moves a project's files out of its Obsidian vault into expnote's own
+storage (`<data home>/research/content/<id>/`). It needs a `split` project whose pages
+are in SQLite. The vault is only read, and no id, key, receipt or workflow state changes.
+
+1. Give every page its own pictures: `expnote attach adopt ID` (recommended, not required).
+2. Stop the web server and make a backup.
+3. Run `expnote project detach ID` and read `data.summary`: the files to copy; the files
+   outside the project folder that a page or record uses (`outsideFiles`, copied too, with
+   what an outside note embeds); the links of those notes that are not copied;
+   references that already lead nowhere (`unresolved`); links and special files
+   (`notCopied`); how many vault notes leave the index; the registry entry and stored
+   absolute paths before and after; other places that name the old folder and stay as
+   they are; `notes`; `blockers`. `caseMismatch` lists stored paths whose name the disk
+   spells otherwise (`Fig.png` for `fig.png`): the copy would not find them, so the apply
+   is blocked until you pass `--allow-case-mismatch`, which copies the file under both
+   names.
+4. Apply with the hash it prints. Each copy is checked by SHA-256 before the project is
+   bound to it. The apply refuses while a web server runs. After an interruption the
+   next dry run says `resuming`, and its `--apply` finishes the job.
+5. Run `expnote check`, `expnote doctor` and `expnote attach verify ID`, start the web server and open some pages.
+6. Run `expnote project verify-vault ID --from <the old project folder>`. It hashes every
+   file there and the file at the same path in expnote's storage. Each is `held`,
+   `differs` or `missing`; the exit code is 0 only when every file is held. Empty folders
+   are not listed. A folder without files, or one that is not in the project folder of
+   the old vault, is refused; `--any-folder` compares another one, such as a copy.
+   Delete the folder only after exit 0, and only the folder you verified.
+
+`project detach ID --undo` (dry run, then `--apply` with its hash) binds the project to
+the old folder again while that exists. It copies nothing: `differentInVault` lists files
+that the old folder lacks, which block it until you copy them there, or has otherwise.
+Backups of a carrier migration made before `detach` can be restored only after `--undo`. After the folder is deleted, restore it from
+your own copy first, or stay detached. Notes you write in the vault later are not part of
+the project; cite one as an `obsidian` source with `vaultRoot`.
+
+A store restored from a backup (one made before `detach`, or on another machine) names
+files by the paths of that time; `backup pull` then warns `DETACH_REPAIR_NEEDED`, and
+`project detach ID` shows and repairs them. Once a backup holds a detached project, an
+older expnote refuses that remote (`BACKUP_SCHEMA_TOO_NEW`).
+
+### Document ids
+
+| Page | Id |
+|---|---|
+| methodology report, summary or topic note | `DOC-nnnn` |
+| supplement of a report | `<report>/S<nn>` (stored as `<report>-S<nn>`) |
+| plan, execution, result | the id in its frontmatter: `PLAN-001`, `PLAN-001-S1`, `RES-PLAN-001` |
+| evidence page, its appendix | `EV-<plan id>-<n>`, `EV-<plan id>-<n>-A` (then `-A2`, …) |
+| evidence without a plan | `EV-nnnn` |
+| analysis or other project page | `AN-nnnn` |
+| annotated Runs document | `RDOC-nnnn` |
+
+Earlier versions gave every page a `DOC-` number. `project ids` replaces those
+numbers in one project. The dry run (exit 4) changes nothing. It starts with a
+summary (`data.summary`): the pages renamed per kind, the methodology documents
+moved, every id that another document takes now or a later one will take (what it
+named, what it names afterwards, and each text that mentions it), and the number of
+blockers and problems. Read that before you apply. Then come every old and new id,
+ids that collide or cannot be used as they are, the counters before and after, the
+mentions of replaced ids, and the `planHash`. `--apply --expected-plan-hash HASH`
+makes the change in one transaction after a copy of the store
+(`annotations.sqlite.ids-<hash>.bak`), and rolls back if any reference would be lost.
+
+Texts are not rewritten. Mentions are searched in the current text of registered
+documents and in the annotations, records, decisions and TODOs. The dry run names
+what it did not search (`data.notScanned`): earlier page versions, histories,
+workflow states and receipts, unregistered Markdown files, run records and Runs
+documents.
+
+Methodology documents keep their numbers unless you give a floor:
+`--compact-from DOC-0108` (or `108`) moves the methodology documents numbered above
+the floor down, in order, into the free numbers at or above it. A document at or
+below the floor never moves, and free numbers below it stay unused. When a
+methodology document has the floor number, it keeps it and the numbers after it are
+filled. With or without a floor, the next new document takes the number after the
+highest methodology document. A number that `doc supplement-move` kept back is given
+to no document.
+
+A replaced id keeps working in commands, links, annotation addresses and page
+addresses as long as no other document has the same number; a document that has the
+number always wins. Pinned landmarks follow their document. Receipts, workflow
+states, events and earlier page versions keep the ids they were written with.
+To undo it, stop the web server and put the copy back in place of
+`annotations.sqlite` (remove its `-wal` and `-shm` files).
 The plan is recomputed under the write lock when you apply, so `--expected-plan-hash`
 must still match: any edited note, new version of a registered document, pending
 journal, conflict copy or failing `check` since the dry run refuses the apply.

@@ -5,11 +5,14 @@ topic:<topic_id>/ANN-3 (topic-scoped). A bare ANN-0171 is the legacy
 internal id and still resolves. A bare ANN-1 is a local number and
 resolves only inside a context scope. <note_uid>/ANN-n is an alias for
 the doc-scoped address when the note_uid names exactly one doc.
-DOC-0042/S01/ANN-1 is an input-only supplement alias: S01 is a slot
-bound on the parent DOC, and the address resolves to the bound child
-DOC's local ANN-1 (see `_resolve_supplement_scope`). Canonical rendering
-stays the child DOC's own DOC-xxxx/ANN-n; the alias is never stored
-as a scope.
+A page of a plan has its plan-owned id: EV-<plan>-1/ANN-2. A document
+id that `project ids` replaced still resolves (`doc_ids.current_id`)
+while no live document has it.
+DOC-0042/S01/ANN-1 addresses a supplement: the annotation of the
+document stored as DOC-0042-S01, or, for a supplement that has a DOC
+number of its own, of the child bound in slot S01 (see
+`_resolve_supplement_scope`), whose canonical address stays that
+number's DOC-xxxx/ANN-n.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import re
 from collections import namedtuple
 from pathlib import Path
 
+from expnote.research import doc_ids
 from expnote.research.errors import ResearchError
 
 Scope = namedtuple("Scope", "kind id")
@@ -36,15 +40,16 @@ _GRAMMAR = (
     "ANN-0171, or a bare ANN-1 with a document/topic context"
 )
 _DOC_RE = re.compile(r"DOC-(\d+)", re.IGNORECASE)
+_PARENT_PATTERN = r"(DOC-\d{1,6}(?:-S\d+)*)"
 _SLOT_PATTERN = r"S([0-9]{2}|[1-9][0-9]{2,17})"
 _SLOT_RE = re.compile(_SLOT_PATTERN, re.IGNORECASE)
-_SUPPLEMENT_REF_RE = re.compile(r"DOC-(\d{1,6})/" + _SLOT_PATTERN, re.IGNORECASE)
+_SUPPLEMENT_REF_RE = re.compile(_PARENT_PATTERN + "/" + _SLOT_PATTERN, re.IGNORECASE)
 _EXPLICIT_DOC_RE = re.compile(r"DOC-(\d{1,6})/ANN-(\d+)", re.IGNORECASE)
 _EXPLICIT_SUPPLEMENT_RE = re.compile(
     _SUPPLEMENT_REF_RE.pattern + r"/ANN-(\d+)", re.IGNORECASE
 )
 _EXPLICIT_TOPIC_RE = re.compile(r"topic:([^\s/]+)/ANN-(\d+)", re.IGNORECASE)
-_ALIAS_RE = re.compile(r"([^\s/]*[A-Za-z0-9])/ANN-(\d+)", re.IGNORECASE)
+_ALIAS_RE = re.compile(r"([^\s/]+)/ANN-(\d+)", re.IGNORECASE)
 _BARE_RE = re.compile(r"ANN-(\d+)", re.IGNORECASE)
 
 
@@ -55,10 +60,7 @@ def _bad_option(message):
 
 
 def _normalise_doc_id(value):
-    match = _DOC_RE.fullmatch(str(value).strip())
-    if match:
-        return f"DOC-{int(match.group(1)):04d}"
-    return str(value)
+    return doc_ids.normalise(value)
 
 
 def _normalise_slot(value):
@@ -74,9 +76,13 @@ def _supplement_parts(value):
     if value is None:
         return None
     match = _SUPPLEMENT_REF_RE.fullmatch(str(value).strip())
-    if match and int(match.group(1)) >= 1 and int(match.group(2)) >= 1:
-        return f"DOC-{int(match.group(1)):04d}", f"S{int(match.group(2)):02d}"
+    if match and _doc_number(match.group(1)) >= 1 and int(match.group(2)) >= 1:
+        return _normalise_doc_id(match.group(1)), f"S{int(match.group(2)):02d}"
     return None
+
+
+def _doc_number(doc_id):
+    return int(re.search(r"\d+", doc_id).group())
 
 
 def _normalise_doc_ref(value):
@@ -98,13 +104,13 @@ def parse_address(text):
     raw = str(text).strip()
     match = _EXPLICIT_SUPPLEMENT_RE.fullmatch(raw)
     if match:
-        doc_no = int(match.group(1))
+        doc_no = _doc_number(match.group(1))
         slot_no, local = int(match.group(2)), int(match.group(3))
         if doc_no < 1 or slot_no < 1 or local < 1:
             raise _bad_option(f"not an annotation address: {raw!r}")
         return Parsed(
             "doc",
-            f"DOC-{doc_no:04d}",
+            _normalise_doc_id(match.group(1)),
             local,
             None,
             raw,
@@ -170,6 +176,8 @@ def render_address(scope_kind, scope_id=None, local_no=None, *, supplement_slot=
             parent, slot = parts
         else:
             parent = _normalise_doc_id(scope_id)
+            if slot is None:
+                parent = doc_ids.display(parent)
         if slot:
             return f"{parent}/{slot}/ANN-{int(local_no)}"
         return f"{parent}/ANN-{int(local_no)}"
@@ -355,8 +363,18 @@ def _resolve_supplement_scope(store, parent_id, slot, *, parent_version, ref):
 def _supplement_row(
     store, parent_id, slot, local_no, *, parent_version, ref, published
 ):
-    """The child DOC's annotation row for a supplement alias. The row's
+    """The child DOC's annotation row for a supplement address. Without
+    `parent_version`, a child stored under the slot's own id
+    (`DOC-0042-S01`) is addressed by its document alone. Otherwise the row's
     document and version must both match the pinned target."""
+    if parent_version is None:
+        child = doc_ids.current_id(store.conn, f"{parent_id}/{slot}")
+        if child is not None and doc_ids.supplement_parts(child):
+            scope = Scope("doc", child)
+            row = _by_scope(store, scope, local_no)
+            if row is None:
+                raise _not_found(store, ref, scope, local_no)
+            return _check_published(row, published, ref)
     scope, child_seq = _resolve_supplement_scope(
         store, parent_id, slot, parent_version=parent_version, ref=ref
     )
@@ -397,9 +415,10 @@ def _not_found(store, ref, scope, local_no):
 
 
 def _find_doc(store, ref, kind=None):
-    """(row, ambiguous) for a doc reference. Lookup order: note_uid,
-    DOC id, file_key, file_key suffix, slug/file stem. A step yielding
-    several candidates is ambiguous and stops the search."""
+    """(row, ambiguous) for a doc reference. Lookup order: document id,
+    note_uid, file_key, file_key suffix, slug/file stem, and last a
+    supplement slot or replaced id. A step yielding several candidates is
+    ambiguous and stops the search."""
     wanted = str(ref).strip()
     rows = [
         dict(r)
@@ -411,9 +430,9 @@ def _find_doc(store, ref, kind=None):
         rows = [r for r in rows if r.get("doc_kind") == kind]
     normalised = _normalise_doc_id(wanted)
     steps = [
-        lambda r: r.get("note_uid") is not None and r.get("note_uid") == wanted,
         lambda r: r.get("doc_id") == wanted
         or _normalise_doc_id(r.get("doc_id", "")) == normalised,
+        lambda r: r.get("note_uid") is not None and r.get("note_uid") == wanted,
         lambda r: r.get("file_key") == wanted,
         lambda r: str(r.get("file_key", "")).endswith("/" + wanted),
         lambda r: r.get("slug") == wanted
@@ -426,7 +445,8 @@ def _find_doc(store, ref, kind=None):
             return hits[0], []
         if len(hits) > 1:
             return None, hits
-    return None, []
+    current = doc_ids.current_id(store.conn, wanted)
+    return next((r for r in rows if r["doc_id"] == current), None), []
 
 
 def resolve_doc_ref(store, ref, *, kind=None):
@@ -488,9 +508,9 @@ def resolve_annotation(
         row = _by_scope(store, explicit, parsed.local_no)
         if row is not None:
             return _check_published(row, published, ref)
-        if parsed.scope_kind == "doc" and not _DOC_RE.fullmatch(parsed.scope_id):
-            # <note_uid>/ANN-n alias: accepted only when the note_uid
-            # resolves to exactly one registered doc.
+        if parsed.scope_kind == "doc":
+            # A replaced document id, or a <note_uid>/ANN-n alias: accepted
+            # only when it resolves to exactly one registered doc.
             try:
                 doc = resolve_doc_ref(store, parsed.scope_id)
             except ResearchError as error:
@@ -531,6 +551,10 @@ def resolve_annotation(
                 published=published,
             )
         row = _by_scope(store, context, local_no)
+        if row is None and context.kind == "doc":
+            current = doc_ids.current_id(store.conn, context.id)
+            if current is not None:
+                row = _by_scope(store, Scope("doc", current), local_no)
         if row is not None:
             return _check_published(row, published, ref)
         raise _not_found(store, ref, context, local_no)

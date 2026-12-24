@@ -231,7 +231,7 @@ def note_item(view, note, section: str, ns: str, title_fallback: str) -> Item:
         text=parsed.text,
         status=status,
         names=(note.stem, ident),
-        finder=note_asset_finder(view),
+        finder=note_asset_finder(view, note=note),
         extra_fm=_clean_fm(parsed.fm),
     )
 
@@ -279,9 +279,15 @@ def _read_regular(path: Path) -> bytes | None:
         return None
 
 
-def note_asset_finder(view):
-    """name -> (bytes, filename) from the project's figures folders."""
-    from expnote.research.render import find_attachment
+def note_asset_finder(view, *, note=None, doc_id=None):
+    """name -> (bytes, filename): what the page (`note`, or the document `doc_id`)
+    shows, from its attachments, its registered figures or the project's folders."""
+    from expnote.research import attachments, plan_ids
+    from expnote.research.render import find_image
+
+    attached = attachments.page_files(view, note.doc_id if note else doc_id)
+    archived = plan_ids.registered_images(view, note) if note else None
+    stored = attachments.assets_dir(view.project_id)
 
     resolved = view.context.resolved
     allowed_roots = [
@@ -303,11 +309,16 @@ def note_asset_finder(view):
         name = unquote(name).strip().replace("\\", "/")
         if not _asset_name_ok(name):
             return None
-        found = find_attachment(view, name, None)
+        found = find_image(view, name, None, archived, attached)
         candidates = []
+        if found and found[0] is None:  # its stored bytes are lost: no other file
+            return None
+        if found and found[1].parent == stored:
+            return found[1].read_bytes(), PurePosixPath(name).name
         if found:
-            candidates.append(resolved.physical_path(found[0]))
-        candidates.append(resolved.images_dir / PurePosixPath(name).name)
+            candidates.append(found[1])
+        if not attached or "/" not in name:
+            candidates.append(resolved.images_dir / PurePosixPath(name).name)
         for path in candidates:
             safe = _safe_candidate(path)
             if safe is None:
@@ -659,7 +670,7 @@ def pin_items(view, resolver, pins: list[str]) -> tuple[list[Item], list[dict]]:
             ref = f"{found.workspace}:{found.ref}"
             names = (ref, found.ref, token, found.title or "")
         else:
-            finder = note_asset_finder(view)
+            finder = note_asset_finder(view, doc_id=found.ref)
             ref = found.ref
             names = (ref, token, found.title or "")
         parsed = parse_note(Path("x.md"), "x.md", text)

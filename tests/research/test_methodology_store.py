@@ -329,10 +329,12 @@ def test_link_rules_and_bad_ids_are_typed_errors(store, note):
     assert tally(store) == before
 
 
-def test_raised_in_pointing_at_a_plan_is_refused(store, note):
+def test_raised_in_points_at_a_plan_page_but_not_at_a_question(store, note):
     plan = plan_record(store)
     qst = ms.new_question(store, text="Q?", by=AGENT)
-    refused("LINK_RULE_VIOLATED", ms.add_link, store, qst, "raised-in", plan, by=AGENT)
+    # A plan page is stored under its plan's id, so the plan is a place to raise in.
+    ms.add_link(store, qst, "raised-in", plan, by=AGENT)
+    refused("LINK_RULE_VIOLATED", ms.add_link, store, qst, "raised-in", qst, by=AGENT)
     before = tally(store)
     refused(
         "LINK_RULE_VIOLATED",
@@ -340,7 +342,7 @@ def test_raised_in_pointing_at_a_plan_is_refused(store, note):
         store,
         text="Q2?",
         by=AGENT,
-        raised_in=[plan],
+        raised_in=[qst],
     )
     assert tally(store) == before
     fnd = finding(store, note)
@@ -348,7 +350,12 @@ def test_raised_in_pointing_at_a_plan_is_refused(store, note):
     ms.add_link(store, qst, "raised-in", fnd, by=AGENT)
     ms.add_link(store, qst, "raised-in", TOPIC, by=AGENT)
     ms.add_link(store, qst, "raised-in", "DOC-0001", by=AGENT)
-    assert {x["dst"] for x in ms.links(store, qst)["out"]} == {fnd, TOPIC, "DOC-0001"}
+    assert {x["dst"] for x in ms.links(store, qst)["out"]} == {
+        plan,
+        fnd,
+        TOPIC,
+        "DOC-0001",
+    }
 
 
 # ---- Rulings (4.1) -------------------------------------------------------------------

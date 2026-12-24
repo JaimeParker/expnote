@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {Element_, Text_, installDom, toHtml} from './dom_shim.mjs';
 const dom = installDom();
 const settle = async (n = 3) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 function matchesPart(el, part) {
   if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));
   if (part.startsWith('#')) return el.getAttribute('id') === part.slice(1);

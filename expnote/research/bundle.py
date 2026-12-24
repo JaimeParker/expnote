@@ -342,6 +342,8 @@ def build_bundle(
                     "command",
                 )
             }
+            # What the page of an evidence item is addressed by.
+            | ({"pageId": item["pageId"]} if item.get("pageId") else {})
             # A manual item also carries what a write against it needs.
             | (
                 {"state": item["state"], "version": item["version"]}

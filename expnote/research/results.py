@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from expnote.research import attachments
 from expnote.research.edits import (
     NEW_FILE_FORMAT,
     decode_note,
@@ -14,6 +15,7 @@ from expnote.research.edits import (
 from expnote.research.errors import ResearchError
 from expnote.research.model import parse_note
 from expnote.research.newnote import check_name
+from expnote.research.plan_ids import page_id
 from expnote.research.storage import equivalent_digest
 from expnote.research.storage_media import ImageCopies
 from expnote.research.storage_paths import document_dir
@@ -22,9 +24,20 @@ from expnote.research.writeback import FileEdit, _create_no_clobber, cas_mismatc
 DOCUMENT_KINDS = {"result": "res", "evidence": "ev", "evidence-appendix": "appendix"}
 
 
-def image_plan(view, path, text, kind):
+def image_plan(
+    view, path, text, kind, *, adopt=False, beside=None, page=None, keep=()
+):
+    """The text with its image links resolved, and the copies it needs (`adopt`,
+    `beside` and `keep`: a publication of a SQLite-carried project, see
+    `ImageCopies`). `page`: the note whose text this is; its attachments come before
+    any file."""
     resolved = view.context.resolved
-    images = ImageCopies(resolved, view.snapshot.attachment_paths.values())
+    images = ImageCopies(
+        resolved, view.snapshot.attachment_paths.values(), adopt=adopt, beside=beside,
+        keep=keep,
+    )  # fmt: skip
+    if page is not None:
+        images.attached[path] = attachments.page_files(view, page.doc_id)
     rewritten = images.rewrite(text, path, resolved.entry.storage(kind))
     return rewritten, images
 
@@ -143,7 +156,14 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     if current and "aliases" in current.fm:
         keys.append(("aliases", json.dumps(current.get("aliases"), ensure_ascii=False)))
     text = edit_frontmatter(text, keys, remove=FIELDS)
-    text, images = image_plan(view, look_from, text, kind)
+    stored = in_store and (note is None or carried_note)
+    folder = candidate.resolve().parent if stored else None
+    held = attachments.page_files(view, note.doc_id) if stored and note else {}
+    shown = attachments.image_names(original) if held else []
+    text, images = image_plan(
+        view, look_from, text, kind, adopt=True, beside=folder,
+        keep=[name for name in shown if attachments.lookup(held, name)],
+    )  # fmt: skip
     generated = digest(encode_note(text, fmt))
     old = view.cache["workflow"].get(ident, {})
     publication = old.get("publication", {})
@@ -154,12 +174,14 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
         and sha != generated
         and not (prior and equivalent_digest(resolved, source, sha, prior))
     )
+    warnings: list[dict] = []
     data = {
         "id": ident,
         "path": str(source),
         "currentSha256": sha,
         "candidateSha256": generated,
         "pending": pending,
+        **({"pageId": page_id(view, note)} if note else {}),
     }
     if pending:
         path = project_state_dir(view.project_id) / "proposals" / f"{generated}.md"
@@ -177,6 +199,26 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
         update = {**publication, "pending": generated, "base": sha}
     else:
         data["images"] = apply_image_copies(images, apply=False)
+        attached = None
+        if stored:
+            files, unresolved = attachments.find_images(
+                view, attachments.image_names(text), base=folder, source=look_from,
+                known=images.embeds,
+            )  # fmt: skip
+            missing = [n for n in unresolved if not attachments.lookup(held, n)]
+            if missing:
+                data["unresolvedImages"] = missing
+            doc_id = note.doc_id if note else None
+            planned = attachments.pending(view, doc_id, files)
+            warnings = attachments.file_warnings(doc_id, planned)
+            # Without a new text there is a write only when a file changes.
+            lost = [
+                row
+                for _, row in planned.restored
+                if attachments.blob(view.project_id, row["sha256"]) is None
+            ]
+            written = planned.changes or lost or sha != generated
+            attached = files if written else None
         edits = [
             view.edit(
                 note,
@@ -184,6 +226,7 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
                 "published-body",
                 transform=lambda _: text,
                 expected_sha256=sha,
+                attachments=attached,
             )
             if note
             else FileEdit(
@@ -192,6 +235,7 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
                 "published-body",
                 new_text=text,
                 carrier="sqlite" if in_store else "file",
+                attachments=attached,
             )
         ]
         update = {"sha": generated}
@@ -233,23 +277,23 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
             "Stage proposal" if pending else "Publish document",
             transact,
         ),
+        warnings=warnings,
     )
 
 
 def snapshot_images(view, images, source, *, apply):
     from expnote.research.layout import atomic_bytes
     from expnote.research.storage_media import sha_file
-    from expnote.research.storage_paths import file_key
     from expnote.research.workflow import digest
-
-    resolved = view.context.resolved
     from expnote.research.writeback import project_state_dir
 
     directory = project_state_dir(view.project_id) / "revisions" / "assets"
     manifest = {}
-    for path, sha in images.referenced(source).items():
-        manifest[file_key(resolved, path)] = sha
+    for key, (path, sha) in images.keyed(source).items():
+        manifest[key] = sha
         if apply:
+            if not path.is_file():
+                raise attachments.bytes_missing(key)
             raw = path.read_bytes()
             if digest(raw) != sha:
                 raise cas_mismatch(path, sha, digest(raw))
@@ -283,7 +327,8 @@ def reviewed_source_changed(view, note, state, *, evidence=False):
     archived = state.get("revisionImages", {}).get(revision)
     if archived:
         _, selected = image_plan(
-            view, source, raw.decode("utf-8-sig"), "ev" if evidence else "res"
-        )
+            view, source, raw.decode("utf-8-sig"), "ev" if evidence else "res",
+            page=note,
+        )  # fmt: skip
         return set(archived.values()) != set(selected.referenced(source).values())
     return False

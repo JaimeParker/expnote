@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, annunciator, asSection, chip, clear, documentHref, emptyState, gauge, holdCard, jumpTo, led, mutate, pageHead, panel, pfd, pressedButton, prose, route, sectionShell, table} from '/research/ui.js';
+import {h, annunciator, asSection, chip, clear, docLabel, documentHref, emptyState, gauge, holdCard, jumpTo, led, mutate, pageHead, panel, pfd, pressedButton, prose, route, sectionShell, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -741,7 +741,7 @@ export function annotationView(project, row, replies) {
   return h('div', {class: 'm-annotation', 'data-annotation': row.id || ''},
     h('div', {class: 'chips'}, chip(row.status || '—', row.status === 'settled' ? 'ok' : 'info'), row.kind ? chip(row.kind) : null,
       row.author_type ? chip(row.author_type === 'agent' ? (row.author_model ? tx('meth.annotation.agentWithModel', {model: row.author_model}) : tx('meth.annotation.agent')) : (row.origin === 'relayed' ? tx('meth.annotation.relayed') : row.author_type), 'muted') : null),
-    at ? h('p', {class: 'small'}, h('a', {href: at}, `${row.doc_id} v${row.version_seq}`), row.published_at || row.created_at ? h('span', {class: 'muted'}, ` · ${dateTime(row.published_at || row.created_at)}`) : null) : null,
+    at ? h('p', {class: 'small'}, h('a', {href: at}, `${docLabel(row.doc_id)} v${row.version_seq}`), row.published_at || row.created_at ? h('span', {class: 'muted'}, ` · ${dateTime(row.published_at || row.created_at)}`) : null) : null,
     anchor.exact ? h('blockquote', {class: 'm-anchor-quote'}, words(anchor.exact)) : null,
     row.body ? para(row.body, 'm-annotation-body') : null,
     (replies || []).length

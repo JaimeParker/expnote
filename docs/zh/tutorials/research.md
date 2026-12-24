@@ -174,19 +174,19 @@ $ expnote run show t2p-ppo-s1 --workspace ppo-runs --json
 
 ```console
 $ expnote ev list --project ppo --json
-{"command": "ev list", "ok": true, "data": {"ev": [{"stem": "EV--PLAN-001 Two-arm comparison", "recordId": "record-a1091d879286502fa9e2c6bfbb08e27d", "status": "labelled", "labelState": "filled", "labelledBy": "agent-for-user", "labelAuthorization": "These are my labels for the two arms; commit them.", "plan": "PLAN-001", "execPlan": "exec--PLAN-001 Two-arm comparison", "figures": ["trpo-vs-ppo.svg"], "runs": ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"], "path": "@docs/DOC-0006.md", "appendix": {"stem": "appendix--EV--PLAN-001 Two-arm comparison", "path": "@docs/DOC-0007.md"}, …}], …}, …}
+{"command": "ev list", "ok": true, "data": {"ev": [{"id": "EV-PLAN-001-1", "stem": "EV--PLAN-001 Two-arm comparison", "recordId": "record-a1091d879286502fa9e2c6bfbb08e27d", "status": "labelled", "labelState": "filled", "labelledBy": "agent-for-user", "labelAuthorization": "These are my labels for the two arms; commit them.", "plan": "PLAN-001", "execPlan": "exec--PLAN-001 Two-arm comparison", "figures": ["trpo-vs-ppo.svg"], "runs": ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"], "path": "@docs/DOC-0006.md", "appendix": {"stem": "appendix--EV--PLAN-001 Two-arm comparison", "path": "@docs/DOC-0007.md"}, …}], …}, …}
 $ expnote methodology doc show "EV--PLAN-001 Two-arm comparison" --project ppo --json
 {"command": "methodology doc show", "ok": true, "data": {"doc_id": "DOC-0006", "file_key": "@docs/DOC-0006.md", "sha256": "36e4185aff4c39f80c1de5413efa3d1b73445f0e75a5a829be2cad1f5beef166", "text": "1: ---\n2: schema: 3\n…", "versionSeq": 2}, …}
 ```
 
 Evidence 页面包含端点表和 `trpo-vs-ppo.svg`。`EV--PLAN-001` 引用了四条绑定的
-Run，并且在观察记录写下之前就已渲染。它的 Overview 文档是 `DOC-0006`
-（`@docs/DOC-0006.md`），附录是 `DOC-0007`（`@docs/DOC-0007.md`），逐行镜像
-端点表。它是从 `comparison` 交付物文件 `evidence/curve.json` 登记出来的，用户
-给它做了标注（`labelledBy: agent-for-user`）：TRPO 是参考臂，PPO-clip 在 seed
+Run，并且在观察记录写下之前就已渲染。它的 id 是 `EV-PLAN-001-1`，
+附录是 `EV-PLAN-001-1-A`，逐行镜像
+端点表。它是从 `comparison` 交付物文件 `evidence/curve.json` 登记出来的，agent
+替用户给它做了标注（`labelledBy: agent-for-user`）：TRPO 是参考臂，PPO-clip 在 seed
 波动范围内不差于它。
 
-Evidence 还不是 Result：它的任务是呈现观察，并让用户标注这些观察的含义。
+Evidence 还不是 Result：它的任务是呈现带标签的观察；用户在审阅 Result 时确认这些标签。
 
 见 {doc}`../concepts/evidence-result-analysis`。
 

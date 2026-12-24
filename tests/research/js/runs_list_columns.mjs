@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import {Element_, Text_, installDom} from './dom_shim.mjs';
 
 installDom();
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 function matchesPart(el, part) {
   if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));
   if (part.startsWith('#')) return el.getAttribute('id') === part.slice(1);
@@ -236,7 +236,7 @@ const row = (id, extra = {}) => ({id, status: 'finished', purpose: 'P', purpose_
   const corner = page.node.byClass('bm-corner')[0];
   assert.equal(text(corner.byClass('bm-corner-col')[0]), 'Controller / policy');
   assert.equal(text(corner.byClass('bm-corner-row')[0]), 'Task');
-  assert.equal(corner.parent.byClass('col-resizer').length, 1, 'the resize handle stays in the corner cell');
+  assert.equal(corner.parentNode.byClass('col-resizer').length, 1, 'the resize handle stays in the corner cell');
   assert.equal(page.node.byTag('th').filter((th) => th.getAttribute('title') === 'algo-a').length, 1, 'algo headers unchanged');
   page.destroy();
   i18n.setLang('zh');

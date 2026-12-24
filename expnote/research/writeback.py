@@ -95,6 +95,9 @@ class FileEdit:
     # `annotations.sqlite` (`doc_id` set for an existing one, None to create).
     carrier: str = "file"
     doc_id: str | None = None
+    # A publication: the files (`attachments.File`) that the page attaches.
+    attachments: list | None = None
+    change_note: str | None = None  # of a store-held version
 
 
 @dataclasses.dataclass
@@ -114,6 +117,9 @@ class Change:
     doc_id: str | None = None
     # The path a store-held create asked for, before its doc id was assigned.
     requested_rel: str | None = None
+    attachments: list | None = None  # `attachments.File`s registered with the write
+    attach_keep: bool = False  # they add to the page's attachments, never replace one
+    change_note: str | None = None  # of the version; default: the command
 
     @property
     def create(self) -> bool:
@@ -428,7 +434,7 @@ def _plan_sqlite(ctx: WriteContext, edit: FileEdit, rel: str) -> Change | None:
         diff, cut = _diff(rel, "", edit.new_text)
         return Change(
             edit.path, rel, edit.op, edit.address, None, sha256_bytes(after),
-            None, after, diff, cut, carrier="sqlite",
+            None, after, diff, cut, carrier="sqlite", attachments=edit.attachments,
         )  # fmt: skip
     if row is None or before is None:
         raise ResearchError("NOT_FOUND", f"{rel} does not exist", exit_code=3)
@@ -438,19 +444,22 @@ def _plan_sqlite(ctx: WriteContext, edit: FileEdit, rel: str) -> Change | None:
     text, fmt = decode_note(before)
     new_text = edit.transform(text)
     after = encode_note(new_text, fmt)
-    if after == before:
+    if after == before and not edit.attachments:
         return None
     diff, cut = _diff(rel, text, new_text)
     return Change(
         edit.path, rel, edit.op, edit.address, before_sha, sha256_bytes(after),
         before, after, diff, cut, carrier="sqlite", doc_id=row["doc_id"],
+        attachments=edit.attachments, change_note=edit.change_note,
     )  # fmt: skip
 
 
 def _write_sqlite_change(ctx: WriteContext, store, change: Change, *, command: str):
     """Write one store-held document inside the caller's `store` transaction:
     CAS on the current sha, a new version, the pre-image kept in `doc_texts`
-    (so no journal file). Returns the version facts, or None for a no-op."""
+    (so no journal file), and its attachments. Returns the version facts, or None
+    for a no-op."""
+    from expnote.research import attachments
     from expnote.research.carriers import SqliteCarrier, kind_for_type
     from expnote.research.extract import first_h1
     from expnote.research.model import parse_note
@@ -473,16 +482,25 @@ def _write_sqlite_change(ctx: WriteContext, store, change: Change, *, command: s
             note_uid=uid if isinstance(uid, str) and uid else None,
             change_note=command,
         )
+        if change.attachments:
+            attachments.register(
+                store, ctx.project_id, done["docId"], change.attachments,
+                actor=ctx.actor, new_version=True,
+            )  # fmt: skip
         return done
     done = carrier.write(
         change.doc_id,
         change.after,
         expected_sha256=change.before_sha256,
         source="publish",
-        change_note=command,
+        change_note=change.change_note or command,
         cas_code="CAS_MISMATCH",
     )
-    return done if done["created"] else None
+    attached = change.attachments and attachments.register(
+        store, ctx.project_id, change.doc_id, change.attachments, actor=ctx.actor,
+        new_version=done["created"], keep=change.attach_keep,
+    )  # fmt: skip
+    return done if done["created"] or attached else None
 
 
 def _sqlite_audit(

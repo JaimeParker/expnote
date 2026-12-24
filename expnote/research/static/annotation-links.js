@@ -18,7 +18,7 @@
 // click or a timeout retry creates nothing twice (the server dedupes by
 // it). Strings are local to this module (en / zh / mixed) so no shared
 // catalog has to change for D3.
-import { h } from '/research/ui.js';
+import { docLabel, h } from '/research/ui.js';
 import { formatError, getLang, onLangChange } from '/research/i18n-research.js';
 
 const STRINGS = {
@@ -208,11 +208,12 @@ export function sourcePreviewText(ann, data = null) {
   const lines = [];
   const quote = oneLine(anchor.exact || anchor.text || '');
   if (quote) lines.push(`${L('quote')}: ${quote}`);
-  const docId = ann?.doc_id || data?.doc_id || '';
+  // A page of a plan is named by its own id, never by its stored DOC number.
+  const docId = data?.pageLabel || docLabel(ann?.doc_id || data?.doc_id);
   const version = ann?.version_seq ?? ann?.versionSeq ?? data?.versionSeq ?? null;
   if (docId) lines.push(`${L('document')}: ${docId}${version !== null && version !== undefined ? ` v${version}` : ''}`);
   if (section) lines.push(`${L('section')}: ${section}`);
-  lines.push(`${L('thread')}: ${ann?.address || ann?.label || ann?.id || ''} — ${oneLine(ann?.body || '')}`);
+  lines.push(`${L('thread')}: ${(data?.pageLabel ? null : ann?.address) || ann?.label || ann?.id || ''} — ${oneLine(ann?.body || '')}`);
   return lines.join('\n');
 }
 export function defaultRequestText(ann, data = null, intent = 'revision') {

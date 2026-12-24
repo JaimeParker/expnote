@@ -27,8 +27,9 @@ def confirm_command() -> str:
         value = ctx.params.get(name)
         kind = getattr(param, "param_type_name", "")
         if kind == "argument":
-            if value is not None:
-                parts.append(shlex.quote(str(value)))
+            for item in value if isinstance(value, (list, tuple)) else [value]:
+                if item is not None:
+                    parts.append(shlex.quote(str(item)))
             continue
         if kind != "option" or value is None:
             continue
@@ -52,6 +53,18 @@ def render_write(data: dict) -> str:
         lines.append(f"{change['op']}  {change['path']}  [{change['address']}]")
         if change.get("unifiedDiff"):
             lines.append(change["unifiedDiff"])
+    if changed := data.get("changed"):  # plan revise
+        from expnote.research.plan_diff import changed_lines
+
+        lines.append(f"revision kind: {data['kind']}  decision: {data['decision']}")
+        lines += changed_lines(changed)
+        if data["detected"]:
+            lines.append(data["detected"])
+        lines += [
+            f"proposed text: {data['revision']}",
+            f"submission digest (text, kind, claim, impact): {data['submission']}",
+            f"after the user's approval: {data['approveCommand']}",
+        ]
     if data.get("missingSections"):
         lines.append(
             "sections the template has and the draft lacks (not added): "

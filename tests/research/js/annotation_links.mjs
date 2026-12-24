@@ -55,6 +55,8 @@ const click = (el) => el.dispatch('click');
   assert.ok(sourcePreviewText(ann()).includes('the quoted bound'), 'preview carries the quote');
   assert.ok(sourcePreviewText(ann()).includes('DOC-1 v2'), 'preview carries document and version');
   assert.ok(sourcePreviewText(ann()).includes('Results › §2'), 'preview carries the section source');
+  const owned = sourcePreviewText(ann(), {pageLabel: 'EV-PLAN-9A-1'});
+  assert.ok(owned.includes('EV-PLAN-9A-1 v2') && !owned.includes('DOC-'), 'a page of a plan is named by its own id');
   assert.deepEqual(linkedTargets(ann({outcomes: [
     {kind: 'linked', target: {recordId: 'DSN-0001'}},
     {kind: 'answered', target: {recordId: 'DSN-0009'}},
@@ -209,7 +211,7 @@ const click = (el) => el.dispatch('click');
     adapter, write: async () => ({data: {}}), reload: async () => {}, onToast: () => {},
   });
   assert.ok(node);
-  assert.equal(node.parent, slot, 'link actions live in the More panel slot, not the folded thread');
+  assert.equal(node.parentNode, slot, 'link actions live in the More panel slot, not the folded thread');
   assert.equal(threadBody.byClass('annotation-links').length, 0);
   click(button(node, 'annotation-links-create-plan'));
   assert.equal(button(node, 'annotation-links-preview').hidden, false, 'the preview opens inside More');

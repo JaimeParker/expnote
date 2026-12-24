@@ -924,6 +924,21 @@ def test_an_analysis_source_links_to_the_workspace_document_page():
     assert source_url(other, "mockid") == "#/p/mockid/note/RES-1"
 
 
+def test_an_evidence_source_links_to_the_id_of_a_stored_page():
+    from expnote.research.methodology_cli import source_url
+
+    ref = {
+        "kind": "plan-material",
+        "plan_part": "evidence",
+        "target": "EV-PLAN-001-1",
+        "ref_id": 3,
+        "location": "EV--PLAN-001 Demo page.md",
+    }
+    assert source_url(ref, "mockid") == "#/p/mockid/ev/EV-PLAN-001-1"
+    held = {**ref, "location": "/vault/Study/EV--PLAN-001 Demo page.md"}
+    assert source_url(held, "mockid") == "#/p/mockid/ev/EV--PLAN-001%20Demo%20page"
+
+
 def test_one_web_server_serves_the_research_pages_and_the_workspace_page(
     project, tmp_path
 ):

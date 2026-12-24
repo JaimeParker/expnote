@@ -5,13 +5,15 @@ export class Node_ {
   constructor(type) {
     this.nodeType = type;
     this.childNodes = [];
-    this.parent = null;
+    this.parentNode = null;
   }
-  // Real DOM nodes expose parentNode; `parent` above is the shim's own
-  // storage. Tests asserting production code must use parentNode (or
-  // isConnected) so a `.parent` regression -- undefined on a real node --
-  // is what the test mirrors.
-  get parentNode() { return this.parent; }
+  // As on a real node there is no `parent`: code that reads it gets undefined
+  // here too, so a page that only works with it fails its test.
+  get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+  get nextSibling() {
+    const siblings = this.parentNode?.childNodes || [];
+    return siblings[siblings.indexOf(this) + 1] || null;
+  }
   get firstChild() { return this.childNodes[0] || null; }
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
   get isConnected() {
@@ -22,11 +24,11 @@ export class Node_ {
     let cur = this;
     while (cur) {
       if (cur === root || cur === body) return true;
-      cur = cur.parent;
+      cur = cur.parentNode;
     }
     return false;
   }
-  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+  contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
   appendChild(child) { return this._add(child); }
   insertBefore(child, ref) {
     if (ref == null) return this._add(child);
@@ -36,31 +38,31 @@ export class Node_ {
       throw err;
     }
     if (child === ref) return child;
-    if (child.parent) child.parent.removeChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
     const i = this.childNodes.indexOf(ref);
-    child.parent = this;
+    child.parentNode = this;
     this.childNodes.splice(i, 0, child);
     return child;
   }
   _add(child) {
-    if (child.parent) child.parent.removeChild(child);
-    child.parent = this;
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
     this.childNodes.push(child);
     return child;
   }
   removeChild(child) {
     const i = this.childNodes.indexOf(child);
     if (i >= 0) this.childNodes.splice(i, 1);
-    child.parent = null;
+    child.parentNode = null;
     return child;
   }
   replaceWith(...nodes) {
-    const parent = this.parent;
+    const parent = this.parentNode;
     if (!parent) return;
     const i = parent.childNodes.indexOf(this);
-    this.parent = null;
+    this.parentNode = null;
     parent.childNodes.splice(i, 1, ...nodes);
-    nodes.forEach((n) => { n.parent = parent; });
+    nodes.forEach((n) => { n.parentNode = parent; });
   }
   querySelectorAll(selector) {
     const matches = (element) => {
@@ -159,7 +161,7 @@ export class Element_ extends Node_ {
   getAttributeNames() { return Object.keys(this.attrs); }
   removeAttribute(k) { delete this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }
-  remove() { this.parent?.removeChild(this); }
+  remove() { this.parentNode?.removeChild(this); }
   attachShadow() {
     this.shadowRoot = new Element_('shadowroot');
     this.shadowRoot.adoptedStyleSheets = [];
@@ -168,7 +170,7 @@ export class Element_ extends Node_ {
   // Like the browser: anything that is not a Node (an array, null) is appended as its string form.
   append(...nodes) { nodes.forEach((n) => this._add(n instanceof Node_ ? n : new Text_(String(n)))); }
   replaceChildren(...nodes) {
-    this.childNodes.forEach((c) => { c.parent = null; });
+    this.childNodes.forEach((c) => { c.parentNode = null; });
     this.childNodes = [];
     this.raw = null;
     this.append(...nodes);

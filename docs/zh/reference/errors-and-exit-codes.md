@@ -125,6 +125,7 @@
 | `RETIRED_ENDPOINT` | 在已采用新模式的项目上该端点已退役（`details {retired, useInstead}`） | `2` / `422` |
 | `USAGE_BAD_VALUE` | `aliasesText` 与 `aliases` 不一致 | `2` / `422` |
 | `FORBIDDEN_ORIGIN`、`FORBIDDEN_TOKEN` | 请求来自其他来源，或缺少页面 token | `7` / `403` |
+| `ATTACHMENT_TOO_LARGE`、`ATTACHMENT_PAGE`、`ATTACHMENT_BYTES_MISSING` | `attach`：文件超过 50 MB；页面不由 expnote 保存；本机的字节缺失或损坏（`expnote attach verify` 列出这些文件；用 `expnote backup pull` 恢复）。作为 `backup push` 的警告：快照里没有它们 | `2`, `2`, `5` |
 | `IMAGE_TOO_LARGE`、`IMAGE_UNSUPPORTED_TYPE`、`IMAGE_NOT_FOUND` | 图片上传限制 | `2` / `413`、`415`、`404` |
 | `AVATAR_TOO_LARGE`, `AVATAR_BAD_TYPE` | 上传的头像超过 512 KB，或不是 PNG/JPEG/WebP | `2` / `413`, `415` |
 | `TIMEOUT` | 页面的请求助手在 30 秒后放弃 | — |
@@ -260,6 +261,11 @@
 | `ENV_MISSING_DEPENDENCY` | 未安装研究扩展（PyYAML）或绘图扩展 | `6` |
 | `ENV_WRITE_LOCKED` | 另一个 expnote 进程持有写锁 | `6`，可重试 |
 | `VAULT_UNAVAILABLE` | profile 笔记或 vault 读不了 | `6` |
+| `CONTENT_UNAVAILABLE` | 已脱离 vault 的项目，其文件不在 expnote 自己的存储里（从备份恢复） | `6` |
+| `PROJECT_DETACHED`、`PROJECT_HAS_NO_VAULT`、`DETACH_UNSUPPORTED` | 对已脱离的项目移动存储位置或 rebind；对独立项目运行 `project detach`；项目仍以文件保存页面 | `2` |
+| `DETACH_SERVER_RUNNING`、`DETACH_INTERRUPTED` | Web 服务运行时执行 `project detach --apply`；之前的 `detach` 或 `--undo` 被中断，需要先完成 | `5` |
+| `VERIFY_OTHER_FOLDER`、`VERIFY_NO_FILES` | `verify-vault`：不是旧 vault 的项目文件夹（`--any-folder` 可放行）；文件夹里没有文件 | `2`、`3` |
+| `DETACH_BLOCKED`、`DETACH_COPY_FAILED`、`DETACH_VAULT_GONE`、`DETACH_NO_RECORD`、`PROJECT_NOT_DETACHED` | `project detach`：试运行列出的阻断项；文件在复制时变化；`--undo` 时旧文件夹或其记录不存在；在 `detach` 之前运行 `verify-vault` | `5` |
 | `REGISTRY_INVALID` | `projects.toml` 读不了或解析失败 | `6` |
 | `CONFIG_INVALID` | `semantic.toml` 或某个 `EXPNOTE_EMBEDDING_*` 值损坏或不安全，或密钥文件组/其他用户可读、不是单行（绝不会被改写） | `6` |
 | `ANN_BUILD_FAILED` | （警告）语义索引的可选 ANN 文件没能写出；搜索改用精确路径 | `0` |

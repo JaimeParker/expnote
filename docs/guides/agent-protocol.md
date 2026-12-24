@@ -206,6 +206,20 @@ expnote methodology plan request PLAN-002 --quote "try the epsilon sweep next" \
 - `plan request` records the user's request; tests and prediction are optional for
   a user-requested plan and are recorded under your name when you give them.
 
+An approved plan is never edited in place. Propose a new version and let the user
+approve it; until then the approved text stays in force:
+
+```bash
+expnote plan revise PLAN-001 --from-file body.md --expected-sha256 <sha256> \
+  --reason "the seed count was wrong" --agent model-name --apply
+```
+
+If expnote flags the change (a rule, table, number, comparison, name or rule section) after
+work has started, add `--unaffected "<why>"` or `--impact <json>`
+({ref}`en-state-machines`). Show the user the printed diff. When they agree, run the
+printed `approveCommand` with their words: it names the text they read, and fails if
+that text was replaced.
+
 When the result analysis is confirmed (`expnote res review --verdict pass
 --apply`), expnote writes review marks on the tested records and moves decided
 Decisions to *under review*. A crash between the two steps leaves

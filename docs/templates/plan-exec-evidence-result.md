@@ -1,23 +1,29 @@
 # Plan, exec plan, evidence, result
 
 The four research notes a plan moves through, as schema-3 templates you can copy
-into your project's `templates/` folder. Numbers belong to evidence; the plan
-carries the question and how it will be read.
+into your project's `templates/` folder. Measured numbers belong to evidence; the
+plan carries the questions (`Q1`, …) and the read-out rules (`R1`, …), and the
+other pages refer to those ids.
 
 | Note | Type | Lives in (profile `folders`) | Written by |
 | --- | --- | --- | --- |
 | Plan | `plan` | `plans/` | the user, with the agent |
 | Exec plan | `exec-plan` | `ops/` | the agent |
-| Evidence + appendix | `evidence`, `evidence-appendix` | `evidence/`, `ops/` | the agent, labelled by the user |
-| Result | `result` | `results/` | the agent, reviewed by the user |
+| Evidence + appendix | `evidence`, `evidence-appendix` | `evidence/`, `ops/` | the agent, labels included |
+| Result | `result` | `results/` | the agent, reviewed by the user (who thereby confirms the labels) |
 
 `expnote new plan|exec|ev|res` fills these from the project profile
 (`templates.files.<kind>`), falling back to the built-in skeleton. Text between
 the profile's `templates.doc_markers` lines is removed from the generated note, so
-a template can explain itself. Placeholders: `{{id}}`, `{{title}}`, `{{date}}`,
+a template can explain itself. `aliases` and `record_id` of a template are not
+copied. Placeholders: `{{id}}`, `{{title}}`, `{{date}}`,
 `{{plan}}`, `{{plan_id}}`, `{{stage}}`, `{{ev}}`, `{{appendix}}`, plus
 `{{rules_heading}}`, `{{label_heading}}` and `{{observation_heading}}` from the
-profile headings.
+profile headings. A section number before a profile heading is ignored:
+`## 3. {{rules_heading}}` is still the rules section. When a page has both, a
+heading without a number is taken first; `check` reports such a page, `exec freeze`
+refuses it and so does a template. After the heading's words only punctuation should
+follow (`## 3. {{rules_heading}}: details`).
 
 ## Plan
 
@@ -37,19 +43,30 @@ owner: ""
 
 One sentence: what do we want to learn?
 
-## 2. Scope and non-goals
+## 2. Scope
 
-What is in scope, and what this plan deliberately does not try to settle.
+What is run: tasks, data, budget.
 
 ## 3. What to test
 
-The arms, seeds, budgets, thresholds — but no measured numbers, those belong to
-the evidence page.
+- **Q1**: is the score of method A above the baseline?
 
-## 4. How to read the results
+## 4. Read-out rules
 
-The pre-registered verdicts: what counts as better, worse, or inconclusive.
-Write this before any data exists.
+Written before any data exists. The thresholds and the wording of every verdict
+stand here and nowhere else.
+
+### 4.1 Rules
+
+| Rule | Question | Quantity and where it is read | Condition | Verdict wording |
+|---|---|---|---|---|
+| R1 | Q1 | final score, endpoint table | difference ≥ 2.0 | above / not above / inconclusive |
+
+### 4.2 Figure labels
+
+| Label column | Figure | Values | Used for |
+|---|---|---|---|
+| Trend | 1 | rising, flat, falling | Q1 |
 
 ## 5. Alternatives and prior evidence
 
@@ -62,9 +79,9 @@ in `approved_decision`, closing records `closed_decision` and `result`.
 ## Exec plan
 
 One exec plan per stage (`PLAN-001-S1`). It holds the commands, the servers and the
-**rules summary**; once the rules are confirmed in a decision, `exec freeze`
-stores a hash of that section in `rules_sha256`, and editing it afterwards needs a
-registered deviation.
+**rules summary**: how each rule of the plan is computed, with no threshold of its
+own. `exec freeze` stores a hash of that section in `rules_sha256`, and editing it
+afterwards needs a registered deviation.
 
 ```markdown
 ---
@@ -79,7 +96,7 @@ servers: []
 expnote_topic: ""
 rules_decision: ""
 approved_by: ""
-new_rules: true
+new_rules: false
 rules_sha256: ""
 frozen_on: ""
 ---
@@ -87,9 +104,9 @@ frozen_on: ""
 
 Plan: [[{{plan}}]].
 
-## 1. Stages
+## 1. Setup
 
-What one stage runs, in one paragraph.
+What this stage runs: each run, its settings and seeds.
 
 ## 2. Materials and commands
 
@@ -97,11 +114,12 @@ The script, the environment, the flags, the output paths.
 
 ## Rules summary (needs confirmation)
 
-- **Arms**: what each arm changes, and what stays fixed.
-- **Seeds**: the seed set, identical across arms.
-- **Budget**: the update or step budget both arms get.
-- **Verdict**: the threshold that decides better / not worse / inconclusive.
-- **Deviation impact**: what a broken run is reported as, and when.
+The rules, thresholds and verdicts are those of the plan, section 4; this section
+fixes only how each one is computed.
+
+| Rule | Data source | Window and aggregation | Script |
+|---|---|---|---|
+| R1 | eval/score | mean of the last 5 evaluations, then over seeds | endpoint.py |
 
 ## 3. Risks and resources
 
@@ -109,13 +127,14 @@ What could invalidate the stage, and the fallback for each risk.
 ```
 
 `approved_by` records who approved the rules (`user`, or the agent when no new
-judgement rule was added); `new_rules: true` means the stage introduced rules that
-needed a decision.
+judgement rule was added: `exec freeze --self-approve --no-new-rules`);
+`new_rules: true` means the stage introduced rules that needed a decision.
 
 ## Evidence page
 
-Six sections, in this order. The endpoint table and the label table are different
-things: the table holds numbers, the labels hold the user's reading of them.
+Four sections, in this order. The endpoint table and the label table are different
+things: the first holds numbers, the second how the figures read. The label columns
+are the ones the plan declared (section 4.2).
 
 ```markdown
 ---
@@ -124,7 +143,7 @@ type: evidence
 created: "{{date}}"
 plan: "[[{{plan}}]]"
 exec_plan: "[[exec--{{plan_id}} {{title}}]]"
-question: "One sentence: what this page answers?"
+question: "Q1"
 status: rendered
 figures: ["figure-name.svg"]
 runs: ["run0001"]
@@ -135,6 +154,8 @@ label_authorization: ""
 ---
 # {{ev}}
 
+Answers: Q1 (rule R1) of the plan [[{{plan}}]].
+
 Numbers, run identity and provenance: see the appendix [[{{appendix}}]].
 
 ## Figures
@@ -143,14 +164,14 @@ Numbers, run identity and provenance: see the appendix [[{{appendix}}]].
 
 ## Endpoint table
 
-| Arm | Final metric | Secondary metric |
+| Run | Final metric | Secondary metric |
 |---|---|---|
 | A |  |  |
 | B |  |  |
 
 ## Figure labels
 
-| Arm | Verdict |
+| Run | Trend |
 |---|---|
 | A |  |
 | B |  |
@@ -158,11 +179,27 @@ Numbers, run identity and provenance: see the appendix [[{{appendix}}]].
 ## Observation
 ```
 
-`status` moves `rendered` → `labelled` (or `label-na` when a page needs no
-labels). Labelling is the user's act: on the page they fill the label table, or
-from the CLI the act needs their words. `label_authorization` keeps the sentence
-they used. The **Observation** is written after labelling and says what the labels
-mean, never what the numbers are.
+`status` moves `rendered` → `labelled`, or `label-na` when no label applies. The
+agent fills the labels and the **Observation** (what is seen, not the verdict) and
+commits them; `label_authorization` keeps the user's words or the confirmed decision
+that delegates labels. The user confirms the labels when reviewing the result, and
+may also fill them on the page. The shortest sequence publishes both with the page:
+
+```bash
+expnote ev publish <EV> --from-file page.md --expected-sha256 <SHA> --apply
+expnote ev register <EV> --exec <EXEC> --from-file outputs.json --apply
+expnote ev label commit <EV> --authorization <DECISION_ID> --apply
+```
+
+Until the commit, `check` reports `EV.OBSERVATION_BEFORE_LABEL`. After a returned
+result, run the same three commands for a changed page, then `res submit`.
+
+When no label applies (an audit, for example), leave the label table empty or remove
+it, and record why; such a page may also have no `figures`:
+
+```bash
+expnote ev label commit <EV> --not-applicable "<why>" --authorization <DECISION_ID> --apply
+```
 
 ## Evidence appendix
 
@@ -186,7 +223,7 @@ Evidence page: [[{{ev}}]].
 
 ## Run identity
 
-| Run | Arm | Seed | Notes |
+| Run | Method | Seed | Notes |
 |---|---|---|---|
 | run0001 | A | 1 |  |
 
@@ -196,21 +233,22 @@ The full tables, every row and column the figures came from.
 
 ## Checks
 
-What was verified: the arms share the task and the seed set, the figures are
+What was verified: the runs share the task and the seed set, the figures are
 copied into the images directory under the profile prefix, nothing was rerun
 silently.
 ```
 
 ## Result
 
-One final result per plan (per cycle). It cites its evidence, restates the
-pre-registered verdicts and names any deviation that affects them.
+One final result per plan (per cycle). It cites its evidence, names any deviation,
+gives the verdict of each rule and then interprets it. It states findings, not next
+steps.
 
 ```markdown
 ---
 schema: 3
 type: result
-id: "RES-{{plan_id}}"
+id: "{{id}}"
 plan: "[[{{plan}}]]"
 status: draft
 evidence: ["[[{{ev}}]]"]
@@ -224,32 +262,44 @@ review_authorization: ""
 ---
 # RES-{{plan_id}} {{title}}
 
-## 1. Question and summary
+## 1. Summary
 
-The question from the plan, and the answer in two sentences.
+- **Q1**: the answer in one or two sentences (R1).
 
-## 2. Pre-registered verdicts
+## 2. Execution and deviations
 
-Each verdict rule from the plan, and whether it held. Quote the rule; do not
-restate it more loosely.
+Every deviation from the frozen rules, and whether it affects a verdict.
 
-## 3. Exploratory analysis
+## 3. Verdicts by rule
+
+| Rule | Condition | Observed | Verdict | Evidence |
+|---|---|---|---|---|
+| R1 | difference ≥ 2.0 |  |  |  |
+
+Quote the condition and use the plan's verdict wording; do not restate it loosely.
+
+## 4. Interpretation
+
+What the verdicts mean for each question. Mark your own inference as such.
+
+## 5. Exploratory analysis
 
 What was noticed but was not pre-registered. Say plainly that it is exploratory.
 
-## 4. Scope and limits
+## 6. Scope and limits
 
 What the result does not cover: tasks, seeds, budgets, wall-clock cost.
-
-## 5. Deviations
-
-Every deviation from the frozen rules, and whether it affects the verdict.
 ```
 
 `deviation_impact` is `none | weak | moderate | affects`. The agent submits
 (`res submit`, which records it and moves the plan to `read-out` when the gates
 pass); the user reads it and passes it (`confirmed`) or returns it with remarks.
-A return appends a `## Review remarks` section and puts the note back to `draft`.
+Passing it also confirms the evidence labels it relies on; the submission records the
+reviewed version of each evidence page. A return appends a `## Review remarks`
+section and puts the note back to `draft`.
+
+A profile `names.res` pattern may use `{id}` (`RES-PLAN-001`, then
+`RES-PLAN-001-cycle2` after `plan reopen`), so the pages of two cycles never collide.
 
 ## How the four notes link
 
@@ -265,10 +315,11 @@ result produced, and the review marks a confirmed result writes — is described
 
 ## Checklist before you submit
 
-- The question is one sentence and the verdict rules were written before the data.
+- Each question is one sentence and the rules were written before the data.
 - Every number in the evidence page is in the appendix too, row for row.
-- The labels are the user's words, with the sentence they used.
-- The result quotes the pre-registered rules, and every deviation is listed with
+- The labels are committed, citing the user's words or the decision that delegates
+  them, or the page is marked not applicable with a reason.
+- The result gives a verdict for every rule id, and every deviation is listed with
   its impact.
 - `expnote check` reports no `FAIL` on these notes.
 

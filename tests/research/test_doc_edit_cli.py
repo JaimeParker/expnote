@@ -62,12 +62,12 @@ def split_frontmatter(raw):
 
 def test_doc_edit_replaces_body_and_keeps_frontmatter_on_draft_plan(tmp_path):
     ok("demo", "init")
-    before = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
-    raw = shown("DOC-0009")["markdown"]
+    before = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
+    raw = shown("PLAN-002")["markdown"]
     head, body = split_frontmatter(raw)
     new_body = body + "\nAdded by doc edit.\n"
     done = ok(
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(tmp_path, new_body),
         "--expected-sha256", before["sha256"],
         "--note", "tighten the question",
@@ -76,18 +76,18 @@ def test_doc_edit_replaces_body_and_keeps_frontmatter_on_draft_plan(tmp_path):
         "--apply",
     )
     assert done["applied"] is True
-    assert done["kind"] == "plan" and done["docId"] == "DOC-0009"
+    assert done["kind"] == "plan" and done["docId"] == "PLAN-002"
     assert done["beforeSha256"] == before["sha256"]
     assert done["versionSeq"] == 3
     assert done["sha256"] == hashlib.sha256((head + new_body).encode()).hexdigest()
-    after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    after = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     assert after["versionSeq"] == 3
     assert after["sha256"] == done["sha256"]
-    assert shown("DOC-0009")["markdown"] == head + new_body
+    assert shown("PLAN-002")["markdown"] == head + new_body
     with AnnotationStore.open(PID) as store:
         versions = store.conn.execute(
             "SELECT version_seq, source, change_note, author_type, author_model "
-            "FROM doc_versions WHERE doc_id='DOC-0009' ORDER BY version_seq"
+            "FROM doc_versions WHERE doc_id='PLAN-002' ORDER BY version_seq"
         ).fetchall()
     assert [tuple(row) for row in versions][-1][:3] == (
         3,
@@ -102,7 +102,7 @@ def test_doc_edit_replaces_body_and_keeps_frontmatter_on_draft_plan(tmp_path):
         for p in payloads
     )
     edits = [p for p in payloads if p.get("op") == "doc.edit"]
-    assert edits and edits[-1]["docId"] == "DOC-0009"
+    assert edits and edits[-1]["docId"] == "PLAN-002"
     assert edits[-1]["kind"] == "plan"
     assert edits[-1]["beforeSha256"] == before["sha256"]
     assert edits[-1]["afterSha256"] == done["sha256"]
@@ -110,10 +110,10 @@ def test_doc_edit_replaces_body_and_keeps_frontmatter_on_draft_plan(tmp_path):
 
 def test_doc_edit_dry_run_writes_nothing(tmp_path):
     ok("demo", "init")
-    before = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    before = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     edits_before = len([e for e in events() if e["payload"].get("op") == "doc.edit"])
     result = run(
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(
             tmp_path, "# PLAN-002: Clip epsilon ablation\n\nDry run.\n"
         ),
@@ -124,7 +124,7 @@ def test_doc_edit_dry_run_writes_nothing(tmp_path):
     assert result["_exit"] == 4, result
     assert result["data"]["applied"] is False
     assert result["data"]["versionSeq"] == 3
-    after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    after = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     assert after["versionSeq"] == 2 and after["sha256"] == before["sha256"]
     assert len([e for e in events() if e["payload"].get("op") == "doc.edit"]) == (
         edits_before
@@ -133,9 +133,9 @@ def test_doc_edit_dry_run_writes_nothing(tmp_path):
 
 def test_doc_edit_refuses_a_stale_sha(tmp_path):
     ok("demo", "init")
-    before = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    before = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     result = run(
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(tmp_path, "# PLAN-002\n\nStale.\n"),
         "--expected-sha256", "0" * 64,
         "--project", PID,
@@ -144,14 +144,14 @@ def test_doc_edit_refuses_a_stale_sha(tmp_path):
     )
     assert result["_exit"] == 5, result
     assert result["error"]["code"] == "CONFLICT"
-    after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    after = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     assert after["sha256"] == before["sha256"] and after["versionSeq"] == 2
 
 
 def test_doc_edit_refuses_when_edit_is_switched_off(tmp_path, monkeypatch):
     monkeypatch.setattr(discuss_cli, "_interactive", lambda: True)
     ok("demo", "init")
-    before = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    before = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     switched = CliRunner().invoke(
         app,
         [
@@ -162,7 +162,7 @@ def test_doc_edit_refuses_when_edit_is_switched_off(tmp_path, monkeypatch):
     )
     assert switched.exit_code == 0, switched.output
     result = run(
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(tmp_path, "# PLAN-002\n\nSwitched off.\n"),
         "--expected-sha256", before["sha256"],
         "--project", PID,
@@ -172,7 +172,7 @@ def test_doc_edit_refuses_when_edit_is_switched_off(tmp_path, monkeypatch):
     assert result["_exit"] == 7, result
     assert result["error"]["code"] == "EDIT_DISABLED"
     assert "Settings > Project > Documents" in result["error"]["remediation"]
-    after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    after = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     assert after["sha256"] == before["sha256"]
 
 
@@ -314,9 +314,9 @@ def test_exec_freeze_hashes_the_edited_rules_and_locks_the_page(
 def test_doc_edit_requires_an_agent(tmp_path, monkeypatch):
     ok("demo", "init")
     monkeypatch.delenv("EXPNOTE_ACTOR", raising=False)
-    before = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    before = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     args = (
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(tmp_path, "# PLAN-002\n\nNo agent.\n"),
         "--expected-sha256", before["sha256"],
         "--project", PID,
@@ -328,7 +328,7 @@ def test_doc_edit_requires_an_agent(tmp_path, monkeypatch):
     reserved = run(*args, "--agent", "user")
     assert reserved["_exit"] == 2, reserved
     assert reserved["error"]["code"] == "USAGE_BAD_ACTOR"
-    after = ok("methodology", "doc", "show", "DOC-0009", "--project", PID)
+    after = ok("methodology", "doc", "show", "PLAN-002", "--project", PID)
     assert after["sha256"] == before["sha256"]
 
 
@@ -336,9 +336,9 @@ def test_doc_publish_refuses_overview_documents_cleanly(tmp_path):
     ok("demo", "init")
     body = body_file(tmp_path, "# PLAN-002\n\nWrong command.\n")
     cases = {
-        "DOC-0009": "methodology doc edit",
-        "DOC-0006": "ev publish",
-        "DOC-0008": "res publish",
+        "PLAN-002": "methodology doc edit",
+        "EV-PLAN-001-1": "ev publish",
+        "RES-PLAN-001": "res publish",
     }
     for doc, command in cases.items():
         before = ok("methodology", "doc", "show", doc, "--project", PID)
@@ -359,8 +359,8 @@ def test_doc_publish_refuses_overview_documents_cleanly(tmp_path):
 
 def test_ev_publish_figure_paths_do_not_warn_unembedded(tmp_path):
     ok("demo", "init")
-    base = ok("methodology", "doc", "show", "DOC-0006", "--project", PID)["sha256"]
-    raw = shown("DOC-0006")["markdown"]
+    base = ok("methodology", "doc", "show", "EV-PLAN-001-1", "--project", PID)["sha256"]
+    raw = shown("EV-PLAN-001-1")["markdown"]
     candidate = tmp_path / "ev.md"
     candidate.write_text(raw + "\nPublished through ev publish.\n", encoding="utf-8")
     published = ok(
@@ -371,7 +371,7 @@ def test_ev_publish_figure_paths_do_not_warn_unembedded(tmp_path):
         "--apply", "--no-quiet",
     )
     assert not published["pending"]
-    rewritten = shown("DOC-0006")["markdown"]
+    rewritten = shown("EV-PLAN-001-1")["markdown"]
     assert "images/trpo-vs-ppo.svg" in rewritten
     findings = ok("check", "--project", PID)["findings"]
     assert not [
@@ -381,7 +381,7 @@ def test_ev_publish_figure_paths_do_not_warn_unembedded(tmp_path):
     unembedded = rewritten.replace("![[images/trpo-vs-ppo.svg]]", "")
     assert unembedded != rewritten
     candidate.write_text(unembedded, encoding="utf-8")
-    base = ok("methodology", "doc", "show", "DOC-0006", "--project", PID)["sha256"]
+    base = ok("methodology", "doc", "show", "EV-PLAN-001-1", "--project", PID)["sha256"]
     ok(
         "ev", "publish", EV_STEM,
         "--from-file", str(candidate),

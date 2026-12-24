@@ -52,6 +52,7 @@ from expnote.research import (
     agent_products,
     annotation_outcomes,
     discuss_cli,
+    doc_ids,
     doc_inbox,
     methodology_export,
     methodology_plan_cli,
@@ -81,7 +82,7 @@ from expnote.research.discuss_cli import (
 from expnote.research.envelope import CommandResult, select_fields
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import BY_KIND
-from expnote.research.registry import open_project
+from expnote.research.registry import load_registry, open_project
 
 methodology_app = discuss_app
 
@@ -754,6 +755,10 @@ def source_url(ref, project):
         location = Path(ref.get("location") or "")
         parts = location.parts
         vault = parts[-len(rel.parts) - 1] if len(parts) > len(rel.parts) else ""
+        if ms.kept_location(ref):  # Obsidian knows the note in the vault it came from
+            entry = load_registry().projects.get(project)
+            if entry and entry.former_vault_roots:
+                vault = Path(entry.former_vault_roots[0]).name
         return f"obsidian://open?vault={_q(vault)}&file={_q(rel.with_suffix(''))}"
     part = ref["plan_part"]
     if part == "analysis":
@@ -766,7 +771,10 @@ def source_url(ref, project):
     if part == "plan":
         return f"#/p/{p}/plan/{_q(target)}"
     if part == "evidence":
-        return f"#/p/{p}/ev/{_q(stem)}"
+        # A stored page has no file: its location is only a name, and the target
+        # is what the citer named it by (its id, as a rule).
+        stored = ref.get("location") == f"{stem}.md"
+        return f"#/p/{p}/ev/{_q(target if stored else stem)}"
     return f"#/p/{p}/note/{_q(stem)}"
 
 
@@ -1642,7 +1650,9 @@ def show_record(store, context, ident):
             "supersededBy": [],
         }
     meta = store.conn.execute(
-        "SELECT created_at, created_by FROM records WHERE rec_id=?", (rec_id,)
+        "SELECT created_at, created_by FROM records WHERE rec_id=? UNION ALL "
+        "SELECT created_at, 'system' FROM discussion_docs WHERE doc_id=?",
+        (rec_id, rec_id),
     ).fetchone()
     record.update(createdAt=meta[0], createdBy=meta[1])
     record = {**_record_fields(store, kind, rec_id, project), **record}
@@ -3421,8 +3431,8 @@ def doc_new(
     supplement: ManyOption = typer.Option(  # noqa: B008
         None,
         "--supplement",
-        help="A supplement report: a UTF-8 Markdown file published as its own "
-        "report DOC and bound to the next slot (S01=FILE names the slot). "
+        help="A supplement report: a UTF-8 Markdown file published as "
+        "<parent>/S<nn> in the next slot (S01=FILE names the slot). "
         "Repeatable; only declared files are read.",
     ),
     supplements_manifest: ManyOption = typer.Option(  # noqa: B008
@@ -3656,7 +3666,8 @@ def doc_edit(
             )
 
         def change(store, context):
-            text = discuss_cli._utf8(_doc_input(source), source)
+            raw = _doc_input(source)
+            text = discuss_cli._utf8(raw, source)
             model, view = _overview_document(store, context, doc)
             try:
                 kind = model.kind
@@ -3666,10 +3677,16 @@ def doc_edit(
                     expected_sha256=expected_sha256,
                     actor=by,
                     change_note=note,
+                    folder=getattr(raw, "folder", None),
                 )
             finally:
                 view.close()
             return {
+                **{
+                    k: edit[k]
+                    for k in ("attachments", "nameCollisions", "_warnings")
+                    if k in edit
+                },
                 "kind": kind,
                 "docId": edit["docId"],
                 "versionSeq": edit["versionSeq"],
@@ -3731,8 +3748,8 @@ def doc_supplement_add(
     supplement: ManyOption = typer.Option(  # noqa: B008
         None,
         "--supplement",
-        help="A supplement report file, published as its own report DOC "
-        "and bound to the next slot. Repeatable.",
+        help="A supplement report file, published as <parent>/S<nn> in the "
+        "next slot. Repeatable.",
     ),
     supplements_manifest: ManyOption = typer.Option(  # noqa: B008
         None,
@@ -3747,9 +3764,12 @@ def doc_supplement_add(
 ):
     """Append supplements to one named version of an existing document
     (an old version included), without overwriting its existing bindings.
-    A declared file becomes a new report DOC; a declared DOC is pinned at
-    its declared version. `--version` is required and at least one
-    supplement must be declared; nothing is scanned for implicitly."""
+    A declared file becomes a report named after its slot, `<parent>/S<nn>`
+    (stored as `<parent>-S<nn>`), and takes no DOC number; a declared DOC is
+    pinned at its declared version and keeps its number (`doc
+    supplement-move` makes it a real supplement). `--version` is required and
+    at least one supplement must be declared; nothing is scanned for
+    implicitly."""
     from expnote.research import doc_supplement_publish as dsp
 
     def action(store, context, by):
@@ -3774,6 +3794,64 @@ def doc_supplement_add(
         )
 
     _write_cmd("doc supplement-add", as_json, project, apply, agent, action)
+
+
+@doc_app.command("supplement-move")
+def doc_supplement_move(
+    doc: str = typer.Argument(..., help="The published report to move (DOC-...)."),
+    parent: str = typer.Option(
+        ...,
+        "--parent",
+        help="The document of the same topic it becomes a supplement of (DOC-...).",
+    ),
+    release_number: bool = typer.Option(
+        False,
+        "--release-number",
+        help="Give the DOC number back, so the next report takes it (only the last "
+        "number given out). The old id then leads to that report. Default: the "
+        "number is never used again and keeps leading to the moved document.",
+    ),
+    expected_plan_hash: str | None = typer.Option(
+        None,
+        "--expected-plan-hash",
+        help="data.planHash from the dry run; required with --apply, refused "
+        "(exit 5) on mismatch.",
+    ),
+    project: ProjectOption = None,
+    as_json: JsonOption = False,
+    apply: ApplyOption = False,
+    agent: AgentOption = None,
+):
+    """Make a published report a supplement of another document of its topic.
+
+    The report is bound to the next slot of the parent's current version and its
+    id changes from `DOC-nnnn` to `<parent>/S<nn>` (stored as `<parent>-S<nn>`),
+    as if it had been published with `--supplement`. Its versions, annotations
+    and attachments stay, every stored reference follows, and the old id keeps
+    leading to it. Text that names the old id is listed, not changed.
+
+    The dry run (exit 4) prints the new id, the rows that change, the old ids
+    that still work, the counter, the mentions and a planHash. --apply needs
+    that hash; it changes the store in one transaction, writes a backup beside
+    it first and prints how to put that back. Refused for a document that
+    already is or has a supplement, or that is not a report of the parent's
+    topic."""
+    from expnote.research.doc_supplement_move import render, run_move
+
+    run_command(
+        "discuss doc supplement-move",
+        as_json,
+        lambda: run_move(
+            project,
+            doc,
+            parent,
+            actor=_agent(agent),
+            release_number=release_number,
+            apply=apply,
+            expected_plan_hash=expected_plan_hash,
+        ),
+        render,
+    )
 
 
 def _model_document(context, kind, ident, *, store=None):
@@ -4115,7 +4193,7 @@ def doc_show(
                 remediation="pass --annotations --all-versions, or drop "
                 "--all-versions",
             )
-        if re.fullmatch(r"DOC-\d+/[Ss]\d+", doc):
+        if doc_ids.is_slot_address(doc):
             # A supplement alias (`DOC-0047/S01`): --version, when given,
             # is the parent version pinning the slot; the payload is the
             # pinned child's, at its pinned version.

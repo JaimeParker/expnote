@@ -295,7 +295,7 @@ console.log('batch publish dialog passed');
   noteOf(live).value = '保留这句备注';
   noteOf(live).dispatch('input');
   setLang('en');
-  assert.equal(live.parent, document.body);
+  assert.equal(live.parentNode, document.body);
   assert.match(live.textContent, /Send these annotations to the agent/);
   assert.match(live.textContent, /2 annotations to send · 1 note to archive/);
   assert.match(live.textContent, /Rewrite the current document/);

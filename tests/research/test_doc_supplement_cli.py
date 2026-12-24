@@ -121,8 +121,10 @@ def test_doc_new_repeatable_supplement_creates_independent_reports(project, tmp_
     assert all(s["owned"] is True and s["versionSeq"] == 1 for s in supplements)
     assert supplements[0]["title"] == "Alpha evidence"
     child_a, child_b = supplements[0]["docId"], supplements[1]["docId"]
-    assert len({parent, child_a, child_b}) == 3
-    # Each supplement is an ordinary report DOC of the topic (normal numbering).
+    # Each supplement is a report of the topic, stored under its parent's number.
+    assert [child_a, child_b] == [f"{parent}-S01", f"{parent}-S02"]
+    later = new_doc(tmp_path, "later", "Later.")["document"]["doc_id"]
+    assert int(later[4:]) == int(parent[4:]) + 1  # they took no number
     assert doc_row(child_a)["doc_kind"] == "report"
     assert doc_row(child_a)["topic_id"] == doc_row(parent)["topic_id"]
     # Default: not flattened into the parent text.
@@ -460,8 +462,9 @@ def test_doc_show_annotations_slot_alias_parents_and_human_list(project, tmp_pat
     assert "Shown unique body." in alias_payload["markdown"]
     assert alias_payload["supplementParents"][0]["docId"] == parent
 
-    # Plain show through the alias reads the child's numbered text.
-    assert "Shown unique body." in show(f"{parent}/S01")["text"]
+    # Plain show through the alias, or the stored id, reads the child's text.
+    for name in (f"{parent}/S01", f"{parent.lower()}/s1", child, child.lower()):
+        assert "Shown unique body." in show(name)["text"]
 
     # Human (non-JSON) --annotations output lists the supplements.
     result = invoke("methodology", "doc", "show", parent, "--annotations")

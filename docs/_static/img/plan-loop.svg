@@ -71,8 +71,8 @@
   <text x="722" y="279" font-size="15" font-weight="700" fill="#16202a">Runs &amp; EV</text>
   <line x1="682" y1="294" x2="872" y2="294" stroke="#e6ebf0"/>
   <text x="698" y="316" font-size="12.5" fill="#5b6b7a">The runs are registered</text>
-  <text x="698" y="334" font-size="12.5" fill="#5b6b7a">and the user labels the</text>
-  <text x="698" y="352" font-size="12.5" fill="#5b6b7a">figures before reading.</text>
+  <text x="698" y="334" font-size="12.5" fill="#5b6b7a">and the agent labels the</text>
+  <text x="698" y="352" font-size="12.5" fill="#5b6b7a">figures for the user.</text>
 
   <!-- ============ 5 result ============ -->
   <rect x="464" y="250" width="190" height="120" rx="12" fill="#ffffff" stroke="#d7dfe6"/>

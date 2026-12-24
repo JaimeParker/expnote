@@ -28,8 +28,8 @@ globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 Element_.prototype.matches = function () { return false; };
 Element_.prototype.closest = function () { return null; };
 Element_.prototype.scrollIntoView = function () { this.scrolledIntoView = true; };
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 const activityCalls = [];
 globalThis.__activityCalls = activityCalls;
 
@@ -527,7 +527,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   setLang('en');
   dom.localStorage.clear();
   const inside = (root, cls) => {
-    for (let n = root; n; n = n.parent) if ((n.getAttribute?.('class') || '').split(/\s+/).includes(cls)) return true;
+    for (let n = root; n; n = n.parentNode) if ((n.getAttribute?.('class') || '').split(/\s+/).includes(cls)) return true;
     return false;
   };
   const zero = published({id: 'ANN-Z1', body: 'ordinary body in full, never folded', intent: 'revision', replies: []});
@@ -545,7 +545,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   assert.deepEqual(zeroCard.byClass('annotation-card-head')[0].byClass('chip').map(c => [c.textContent, c.getAttribute('data-intent')]), [['Revision', 'revision']], 'colored intent chip in the head');
   // The reply box exists outside any fold; the bubble opens it directly.
   const zeroFold = zeroCard.byClass('annotation-reply-fold')[0];
-  assert.ok(zeroFold && !inside(zeroFold.parent, 'annotation-thread'), 'reply box sits outside the (absent) thread fold');
+  assert.ok(zeroFold && !inside(zeroFold.parentNode, 'annotation-thread'), 'reply box sits outside the (absent) thread fold');
   assert.equal(zeroFold.hasAttribute('open'), false);
   zeroCard.byClass('annotation-reply-open')[0].dispatch('click');
   assert.equal(zeroFold.open, true, 'reply bubble opens the reply input directly');

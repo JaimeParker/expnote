@@ -625,19 +625,22 @@ def round_items_for_handling(store, topic, round_no, handled):
 
 
 def _docs_published_since(store, topic, since_seq):
+    # The event's own entity follows a document whose id changed; what is in
+    # its payload is the id of that time.
     docs = {
         d["doc_id"]: d
         for d in store.rows("discussion_docs")
         if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     }
     out = {}
-    for seq, after in store.conn.execute(
-        "SELECT seq, after FROM annotation_events WHERE entity_type='version' "
+    for seq, ident, after in store.conn.execute(
+        "SELECT seq, entity_id, after FROM annotation_events WHERE "
+        "entity_type='version' "
         "AND action='create' AND seq>? ORDER BY seq",
         (since_seq,),
     ):
         data = json.loads(after) if after else {}
-        doc = docs.get(data.get("doc_id"))
+        doc = docs.get(ident)
         if doc is None or data.get("source") != "publish":
             continue
         out[doc["doc_id"]] = dict(
@@ -867,8 +870,9 @@ def user_activity_since(store, topic, since_seq):
         before = json.loads(before) if before else None
         after = json.loads(after) if after else None
         if entity == "version" and action == "create":
-            if (after or {}).get("doc_id") in docs and after.get("source") == "publish":
-                found.append(dict(seq=seq, what=f"published {after['doc_id']}"))
+            # `ident`, not the payload: it follows a document whose id changed.
+            if ident in docs and (after or {}).get("source") == "publish":
+                found.append(dict(seq=seq, what=f"published {ident}"))
             continue
         if entity == "annotation" and action == "ingest":
             if (after or {}).get("topic_id") == topic:

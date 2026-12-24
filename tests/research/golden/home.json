@@ -84,6 +84,8 @@
     "plans": [
      {
       "archived": false,
+      "closedDecision": "TOY-DEC-0005",
+      "closedOn": "2026-10-05",
       "decisionCount": 5,
       "evCount": 1,
       "id": "PLAN-900A",
@@ -101,6 +103,8 @@
     "plans": [
      {
       "archived": false,
+      "closedDecision": null,
+      "closedOn": null,
       "decisionCount": 2,
       "evCount": 0,
       "id": "PLAN-900B",

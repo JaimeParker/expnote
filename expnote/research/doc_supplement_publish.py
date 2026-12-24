@@ -3,8 +3,9 @@
 A supplement is an explicitly declared UTF-8 Markdown file (or an existing
 DOC at a pinned version) bound to one slot (``S01``, ``S02``, ...) of one
 version of a parent document. File supplements become ordinary ``report``
-DOCs of the parent's topic -- allocated through `discussions.doc_new`, so
-their number, full version history and annotations are their own -- and are
+documents of the parent's topic, created through `discussions.doc_new` under
+their parent's id (``DOC-0047-S01``, read ``DOC-0047/S01``), so their full
+version history and annotations are their own, and are
 never flattened into the parent's text. The binding itself is owned by
 `expnote.research.doc_supplements` (`list_for`, `parents_for`, `resolve`,
 `next_slot`, `bind`); this module owns the publishing flow around it:
@@ -17,6 +18,8 @@ never flattened into the parent's text. The binding itself is owned by
   ``doc:/version:`` switches the pin. Unslotted declarations append.
 - `doc supplement-add DOC --version N`: append-only backfill of one
   (possibly old) parent version; existing bindings are never overwritten.
+- `doc supplement-move` (`doc_supplement_move`): a published report becomes
+  a supplement.
 
 Every declared file is read and every pinned DOC/version is checked before
 anything is created, and the caller runs the whole action in one store
@@ -37,7 +40,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from expnote.research import discuss_cli, discussions, doc_supplements
+from expnote.research import discuss_cli, discussions, doc_ids, doc_supplements
 from expnote.research.errors import ResearchError
 
 SLOT_RE = re.compile(r"^[Ss](\d+)$")
@@ -153,7 +156,9 @@ def load_manifest(path):
             if (
                 "title" in item
                 or not isinstance(item["doc"], str)
-                or not re.fullmatch(r"DOC-[0-9]+", item["doc"])
+                or not re.fullmatch(
+                    r"DOC-[0-9]+((/|-)S[0-9]+)*", item["doc"], re.IGNORECASE
+                )
             ):
                 raise _usage(f"{where}: use doc: DOC-xxxx and optionally version")
             version = item.get("version")
@@ -221,7 +226,7 @@ def _doc_version(store, spec):
     row = store.get("discussion_docs", spec["doc"])
     version = spec.get("version") or row.get("current_version_seq")
     if not version or version not in {
-        v["version_seq"] for v in discussions.versions(store, spec["doc"])
+        v["version_seq"] for v in discussions.versions(store, row["doc_id"])
     }:
         raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
     return row, int(version)
@@ -238,12 +243,12 @@ def prepare_specs(store, specs):
         if spec["kind"] == "file":
             _read_file(spec)
         else:
-            _row, version = _doc_version(store, spec)
-            spec["version"] = version
+            row, version = _doc_version(store, spec)
+            spec.update(doc=row["doc_id"], version=version)
     return prepared
 
 
-def _create_report(store, context, topic, spec, note=""):
+def _create_report(store, context, topic, spec, parent, slot, note=""):
     result = discussions.doc_new(
         store,
         context,
@@ -253,8 +258,32 @@ def _create_report(store, context, topic, spec, note=""):
         title=spec["title"],
         raw=spec["_raw"],
         note=note,
+        doc_id=doc_ids.supplement_id(parent, slot),
     )
+    return _keep_report(spec, result)
+
+
+def _keep_report(spec, result):
+    """The document of `result`; what was attached to it waits on its `spec`."""
+    spec["_attachments"] = result.get("attachments", [])
+    spec["_unresolved"] = [
+        w for w in result["_warnings"] if w["code"] == "IMAGE_UNRESOLVED"
+    ]
     return result["document"]
+
+
+def _reports(prepared, result=None):
+    """The attachments and warnings of a parent's `result` and of its supplements."""
+    result = result or {}
+    attached = list(result.get("attachments", []))
+    warnings = list(result.get("_warnings", []))
+    for spec in prepared:
+        attached += spec.get("_attachments", [])
+        warnings += spec.get("_unresolved", [])
+    return {
+        **({"attachments": attached} if attached else {}),
+        "_warnings": warnings,
+    }
 
 
 def _sorted_entries(entries):
@@ -284,7 +313,9 @@ def publish_new_with_supplements(
     for spec in prepared:
         slot = spec["slot"] or _allocate(taken, hint)
         if spec["kind"] == "file":
-            child = _create_report(store, context, topic, spec, note=note)
+            child = _create_report(
+                store, context, topic, spec, parent, slot, note=note
+            )
             built.append(
                 {
                     "slot": slot,
@@ -308,7 +339,7 @@ def publish_new_with_supplements(
     return {
         "document": result["document"],
         "supplements": doc_supplements.list_for(store, parent, parent_version),
-        "_warnings": result.get("_warnings", []),
+        **_reports(prepared, result),
     }
 
 
@@ -324,6 +355,7 @@ def publish_version_with_supplements(
     specs=(),
 ):
     doc_before = store.get("discussion_docs", doc_id)
+    doc_id = doc_before["doc_id"]
     prev_version = doc_before["current_version_seq"]
     inherited = (
         doc_supplements.list_for(store, doc_id, prev_version) if prev_version else []
@@ -374,14 +406,17 @@ def publish_version_with_supplements(
                 slot = spec["slot"]
                 child_id = by_slot[slot]["docId"]
                 child_note = note or f"Supplement {slot} revised with {doc_id}"
-                child = discussions.doc_publish(
-                    store,
-                    context,
-                    child_id,
-                    spec["_raw"],
-                    note=child_note,
-                    force_unread=force_unread,
-                )["document"]
+                child = _keep_report(
+                    spec,
+                    discussions.doc_publish(
+                        store,
+                        context,
+                        child_id,
+                        spec["_raw"],
+                        note=child_note,
+                        force_unread=force_unread,
+                    ),
+                )
                 entries[slot] = {
                     "slot": slot,
                     "docId": child_id,
@@ -391,7 +426,8 @@ def publish_version_with_supplements(
             else:
                 slot = _allocate(taken, hint)
                 child = _create_report(
-                    store, context, doc_before["topic_id"], spec, note=note
+                    store, context, doc_before["topic_id"], spec, doc_id, slot,
+                    note=note,
                 )
                 entries[slot] = {
                     "slot": slot,
@@ -423,7 +459,7 @@ def publish_version_with_supplements(
     return {
         "document": result["document"],
         "supplements": doc_supplements.list_for(store, doc_id, new_version),
-        "_warnings": result.get("_warnings", []),
+        **_reports(prepared, result),
     }
 
 
@@ -434,6 +470,7 @@ def add_supplements(store, context, doc_id, *, parent_version, specs=()):
             "name the version of the document to append the supplement to",
         )
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     known = {v["version_seq"] for v in discussions.versions(store, doc_id)}
     if parent_version not in known:
         raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
@@ -471,7 +508,9 @@ def add_supplements(store, context, doc_id, *, parent_version, specs=()):
             slot = _allocate(taken, hint)
             taken.add(slot)
         if spec["kind"] == "file":
-            child = _create_report(store, context, doc["topic_id"], spec)
+            child = _create_report(
+                store, context, doc["topic_id"], spec, doc_id, slot
+            )
             built.append(
                 {
                     "slot": slot,
@@ -497,4 +536,5 @@ def add_supplements(store, context, doc_id, *, parent_version, specs=()):
         "versionSeq": parent_version,
         "added": [i for i in full if i["slot"] in added_slots],
         "supplements": full,
+        **_reports(prepared),
     }

@@ -1,4 +1,4 @@
-import { h, chip, emptyState, icon, led, mdBlock, store, withStyle } from '/research/ui.js';
+import { h, chip, docLabel, emptyState, icon, led, mdBlock, store, withStyle } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
 import { authorOf, awaitingLine, mentionHint, messageRow, overlappingThreads, replyAuthors, threadPicker, threadProducts } from '/research/thread-ui.js';
 import { avatarEl } from '/research/avatars.js';
@@ -805,7 +805,7 @@ function batchChip(batch){
 // "DOC-0102 v1 · 3 annotations": where the batch was published and how many it holds.
 function batchSource(batch){
   const parts=[];
-  if(batch.docId)parts.push(batch.versionSeq!==null&&batch.versionSeq!==undefined?`${batch.docId} v${batch.versionSeq}`:batch.docId);
+  if(batch.docId)parts.push(batch.versionSeq!==null&&batch.versionSeq!==undefined?`${docLabel(batch.docId)} v${batch.versionSeq}`:docLabel(batch.docId));
   const count=Array.isArray(batch.annotations)?batch.annotations.length:0;
   if(count)parts.push(t('ann.batchSource.annotations',{count}));
   return parts.join(' · ');

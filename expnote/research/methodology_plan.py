@@ -55,7 +55,7 @@ ORPHAN_NODES = f"""
     UNION SELECT r.rec_id FROM records r WHERE r.kind='plan'
     AND r.rec_id NOT IN (SELECT note_id FROM plan_exemptions)
     AND EXISTS (SELECT 1 FROM links l WHERE (l.src=r.rec_id OR l.dst=r.rec_id)
-                AND l.removed_at IS NULL)
+                AND l.removed_at IS NULL AND l.rel!='raised-in')
 """
 ORPHAN_QUERY = f"""WITH nodes(rec_id) AS ({ORPHAN_NODES})
     SELECT n.rec_id FROM nodes n WHERE NOT EXISTS (

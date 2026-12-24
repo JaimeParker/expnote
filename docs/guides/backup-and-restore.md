@@ -249,6 +249,7 @@ instead, `--vault-root` can be omitted.)
 | A run workspace was lost | `workspace unpack <archive> --workspace <name> --replace` |
 | A bad `adopt` run | restore `backups/adopt-<UTC>/`, see {doc}`upgrade-and-rollback` |
 | The vault itself | your sync client or Git; expnote does not write the vault for you |
+| The files of a project that left its vault (`project detach`) | `backup pull`; `backup push` carries them unless you pass `--no-assets` |
 
 ## See also
 

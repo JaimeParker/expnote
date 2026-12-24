@@ -22,7 +22,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from expnote.db import now_iso
-from expnote.research import agent_products
+from expnote.research import agent_products, attachments, doc_ids
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import KIND_NAMES
 from expnote.research.writeback import project_state_dir
@@ -248,7 +248,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 29
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -720,6 +720,7 @@ TABLES = (
     "counters",
     "annotation_outcomes",
     "annotation_reads",
+    "doc_id_aliases",
 )
 KEYS = dict(
     zip(
@@ -756,6 +757,7 @@ KEYS = dict(
             "name",
             "seq",
             "annotation_id",
+            "old_id",
         ),
         strict=True,
     )
@@ -1442,6 +1444,8 @@ class AnnotationStore:
         _migrate_v24_to_v25(store, record_event=False)
         _migrate_v25_to_v26(store, record_event=False)
         _migrate_v26_to_v27(store, record_event=False)
+        _migrate_v27_to_v28(store, record_event=False)
+        _migrate_v28_to_v29(store, record_event=False)
         return store
 
     @classmethod
@@ -1538,6 +1542,8 @@ class AnnotationStore:
             _migrate_v24_to_v25(store, record_event=False)
             _migrate_v25_to_v26(store, record_event=False)
             _migrate_v26_to_v27(store, record_event=False)
+            _migrate_v27_to_v28(store, record_event=False)
+            _migrate_v28_to_v29(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1675,6 +1681,11 @@ class AnnotationStore:
         row = self.conn.execute(
             f"SELECT * FROM {table} WHERE {KEYS[table]}=?", (ident,)
         ).fetchone()
+        if row is None and table == "discussion_docs":
+            # A replaced id or a supplement's `<parent>/S<nn>` form.
+            current = doc_ids.current_id(self.conn, ident)
+            if current is not None:
+                return self.get(table, current)
         if row is None:
             raise ResearchError(
                 "ADDRESS_NOT_FOUND", f"no {table}: {ident}", exit_code=3
@@ -2038,6 +2049,15 @@ class AnnotationStore:
                 seed = max(seed, int(suffix) + 1)
         return f"DOC-{self._take_counter('doc', seed):04d}"
 
+    def allocate_page_id(self, facts):
+        """The id of a new page that is not a methodology document, by the rules of
+        `plan_ids.name_page`. Caller holds a transaction."""
+        from expnote.research import plan_ids
+
+        return plan_ids.name_page(
+            facts, taken=plan_ids.taken_ids(self, facts), take=self._take_counter
+        )
+
     def doc_for_ref(self, ref, *, kind=None):
         """Read-only lookup of a registered doc by note_uid, DOC id,
         file_key or slug/stem. None when absent or ambiguous."""
@@ -2049,12 +2069,23 @@ class AnnotationStore:
         return row
 
     def ensure_doc(
-        self, kind, *, file_key, title, slug, note_uid=None, disk_sha256=""
+        self,
+        kind,
+        *,
+        file_key,
+        title,
+        slug,
+        note_uid=None,
+        disk_sha256="",
+        facts=None,
     ):
         """Register (or relink) an Overview doc. In the caller's write
         transaction. Relinking happens only by a note_uid that names
         exactly one live doc of this kind, or by an exact file_key;
-        an ambiguous note_uid or stem is refused, never guessed."""
+        an ambiguous note_uid or stem is refused, never guessed.
+
+        `facts` (`plan_ids.PageFacts`) names a new document; without them the
+        kind and `note_uid` do."""
         if kind not in OVERVIEW_KINDS and kind != RUNS_DOC_KIND:
             raise ResearchError(
                 "USAGE_BAD_OPTION",
@@ -2103,9 +2134,11 @@ class AnnotationStore:
                     remediation="pass the full file path",
                     details={"candidates": [d["doc_id"] for d in stem_hits]},
                 )
+            from expnote.research.plan_ids import PageFacts
+
             at = now_iso()
             row = dict(
-                doc_id=self.allocate_doc_id(),
+                doc_id=self.allocate_page_id(facts or PageFacts(kind, note_uid)),
                 topic_id=None,
                 doc_kind=kind,
                 slug=slug,
@@ -4388,7 +4421,7 @@ LINK_RULES = tuple(
     + [
         ("raised-in", src, dst)
         for src in (*_REVIEWED, "finding")
-        for dst in ("topic", "document", "annotation", "finding")
+        for dst in ("topic", "document", "annotation", "finding", "plan")
     ]
 )
 
@@ -4934,7 +4967,7 @@ def methodology_rows(store):
     found = []
     for table in (
         *V13_TABLES, "plan_links", "blueprint_versions",
-        "blueprint_comments", "blueprint_step_hints",
+        "blueprint_comments", "blueprint_step_hints", "doc_attachments",
     ):
         if table not in tables or table in V13_SEEDED_TABLES:
             continue
@@ -6592,6 +6625,68 @@ def _migrate_v26_to_v27(store, *, record_event=True):
     return True
 
 
+V28_DOCS_TO_RECORDS_SQL = """CREATE TRIGGER docs_to_records
+AFTER INSERT ON discussion_docs WHEN NEW.doc_kind != 'plan'
+BEGIN INSERT INTO records(rec_id, kind, title, created_at, created_by)
+    SELECT NEW.doc_id, 'document', NEW.title, NEW.created_at, 'system'
+    WHERE NOT EXISTS (SELECT 1 FROM records WHERE rec_id=NEW.doc_id); END"""
+
+
+def _migrate_v27_to_v28(store, *, record_event=True):
+    """Ids that `project ids` replaced (`doc_id_aliases`), and a plan page that has
+    its plan's id: such a page is the plan's own record (kind `plan`), so it is not
+    projected into `records` as a document, and a record may be raised in a plan.
+    No id changes here."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 28:
+            return False
+        conn.execute(doc_ids.ALIAS_TABLE_SQL)
+        conn.execute("DROP TRIGGER IF EXISTS docs_to_records")
+        conn.execute(V28_DOCS_TO_RECORDS_SQL)
+        conn.executemany(
+            "INSERT INTO link_rules(rel, src_kind, dst_kind) SELECT ?,?,? WHERE NOT "
+            "EXISTS (SELECT 1 FROM link_rules WHERE rel=? AND src_kind=? "
+            "AND dst_kind=?)",
+            [rule + rule for rule in LINK_RULES if rule[0] == "raised-in"],
+        )
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "28")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 27},
+                {"schema_version": 28},
+            )
+    return True
+
+
+def _migrate_v28_to_v29(store, *, record_event=True):
+    """The attachments of a page (`doc_attachments`, see `attachments`). A new, empty
+    table: no existing row changes."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 29:
+            return False
+        for statement in attachments.TABLE_SQL:
+            conn.execute(statement)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "29")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 28},
+                {"schema_version": 29},
+            )
+    return True
+
+
 MIGRATIONS = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
@@ -6619,4 +6714,6 @@ MIGRATIONS = {
     24: _migrate_v24_to_v25,
     25: _migrate_v25_to_v26,
     26: _migrate_v26_to_v27,
+    27: _migrate_v27_to_v28,
+    28: _migrate_v28_to_v29,
 }

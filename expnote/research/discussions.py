@@ -16,7 +16,12 @@ from expnote.path_guard import (
     open_regular_nofollow,
     resolve_within,
 )
-from expnote.research import annotation_address, annotation_export
+from expnote.research import (
+    annotation_address,
+    annotation_export,
+    attachments,
+    doc_ids,
+)
 from expnote.research.annotation_store import (
     AnnotationStore,
     conflict,
@@ -1201,6 +1206,7 @@ def publish(
             )
             if doc_id:
                 old = store.get("discussion_docs", doc_id)
+                doc_id = old["doc_id"]
                 if old["topic_id"] != round_id or old["doc_kind"] != kind:
                     raise conflict("document round or kind does not match")
                 if expected_version != old["current_sha256"]:
@@ -1253,6 +1259,10 @@ def publish(
                     disk_sha256="",
                     **provenance,
                 )
+            attached = attachments.attach_text(
+                store, context, doc_id, raw, actor=store.actor
+            )
+            warnings += attached.pop("_warnings", [])
         # Export is deliberately after commit. Nested flock acquisition is avoided
         # by releasing the project lock before sync_export below.
     with AnnotationStore.open(project) as store:
@@ -1270,7 +1280,8 @@ def publish(
                     "message": f"SQLite committed; export needs repair: {error}",
                 }
             )
-    return CommandResult({"document": doc, "annotationIndex": index}, warnings=warnings)
+    data = {"document": doc, "annotationIndex": index, **attached}
+    return CommandResult(data, warnings=warnings)
 
 
 def versions_map(store, doc_ids):
@@ -1302,7 +1313,7 @@ def versions_map(store, doc_ids):
 
 
 def versions(store, doc_id):
-    store.get("discussion_docs", doc_id)
+    doc_id = store.get("discussion_docs", doc_id)["doc_id"]
     return versions_map(store, [doc_id])[doc_id]
 
 
@@ -1357,6 +1368,30 @@ def translate_integrity(error: sqlite3.IntegrityError):
     raise conflict(str(error)) from None
 
 
+def refuse_vault(context, dest, promote: str) -> None:
+    """With an external root, discussion text reaches the vault only by the user's
+    promotion; the vault that a detached project left takes no export at all."""
+    import os
+
+    from expnote.research.registry import user_vault_roots
+
+    resolved = context.resolved
+    roots = resolved.entry.former_vault_roots and user_vault_roots(resolved.entry)
+    roots = [r for r in roots if r != str(resolved.vault_root)]
+    if getattr(resolved, "discussions_dir", None):
+        roots.append(str(resolved.vault_root))
+    real = dest.resolve()
+    if any(real.is_relative_to(os.path.realpath(r)) for r in roots):
+        raise ResearchError(
+            "USAGE_PATH_INSIDE_VAULT",
+            f"{dest} is inside the vault; this project keeps its discussions "
+            "outside it",
+            exit_code=2,
+            remediation="export to a folder outside the vault; a closed round "
+            f"reaches the vault only through `{promote}` (the user)",
+        )
+
+
 def export_round(
     context,
     *,
@@ -1375,20 +1410,7 @@ def export_round(
 
     dest = dest.absolute()
     project = context.entry.id
-    vault = context.resolved.vault_root.resolve()
-    if getattr(context.resolved, "discussions_dir", None) and (
-        dest.resolve() == vault or dest.resolve().is_relative_to(vault)
-    ):
-        # With an external root, discussion text reaches the vault only by
-        # the user's `discuss promote`.
-        raise ResearchError(
-            "USAGE_PATH_INSIDE_VAULT",
-            f"{dest} is inside the vault; this project keeps its discussions "
-            "outside it",
-            exit_code=2,
-            remediation="export to a folder outside the vault; a closed round "
-            "reaches the vault only through `expnote discuss promote` (the user)",
-        )
+    refuse_vault(context, dest, "expnote discuss promote")
     # External export paths use an independent root but the same vault lock.
     ctx = dataclasses.replace(
         WriteContext.for_project(context), vault_root=dest, resolved=None, reindex=None
@@ -2070,7 +2092,7 @@ def _source_result(lines, anchor, start, end, match):
 
 
 def show_document(store, context, doc_id, *, version=None, lines=None):
-    if re.fullmatch(r"DOC-\d+/[Ss]\d+", str(doc_id)):
+    if doc_ids.is_slot_address(doc_id):
         # A supplement alias (`DOC-0047/S01`): the slot's pinned child --
         # `version`, when given, is the parent version that pins it.
         from expnote.research import doc_supplements
@@ -2079,6 +2101,7 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
             store, doc_id, parent_version=version
         )
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     seq = version or doc["current_version_seq"]
     selected = next(
         (v for v in versions(store, doc_id) if v["version_seq"] == seq), None
@@ -3558,6 +3581,7 @@ def publish_paths(
     new_only=False,
     inherit_supplements=True,
     unread_exempt=(),
+    doc_id=None,
 ):
     """Publish documents of `topic`, each named by its path in the topic folder.
 
@@ -3576,7 +3600,8 @@ def publish_paths(
     puts a new document in that round of the topic instead of the open one,
     and `new_only` refuses a tracked path or a path with a file at it.
     `unread_exempt` lists feedback items that do not hold up a new version
-    as unread (`_rewrite_guard`).
+    as unread (`_rewrite_guard`). `doc_id` is the id of the one new document
+    (default: the next DOC number).
     """
     from pathlib import Path
 
@@ -3702,12 +3727,15 @@ def publish_paths(
                     "<file> --apply (--allow-summary-append overrides this rule)",
                 )
             current_text = doc_text(store, old["current_sha256"], context.entry.id)
-            raw = (
-                current_text.rstrip("\n")
-                + "\n\n"
-                + append_bytes.decode("utf-8").strip("\n")
-                + "\n"
-            ).encode("utf-8")
+            raw = attachments.FileBytes.of(
+                (
+                    current_text.rstrip("\n")
+                    + "\n\n"
+                    + append_bytes.decode("utf-8").strip("\n")
+                    + "\n"
+                ).encode("utf-8"),
+                getattr(append_bytes, "folder", None),
+            )
         elif source_bytes is not None:
             raw = source_bytes
         else:
@@ -3726,7 +3754,7 @@ def publish_paths(
                     f"publish file missing: {value}",
                     exit_code=3,
                 )
-            raw = disk_bytes
+            raw = attachments.FileBytes.of(disk_bytes, path.parent)
         meta = parse_author_block(raw.decode("utf-8"), path)
         if title:
             meta["title"] = title
@@ -3810,6 +3838,8 @@ def publish_paths(
 
     # Phase 2: write the store, inside the caller's transaction.
     results = []
+    attached: list[dict] = []
+    collisions: list[dict] = []
     for item in planned:
         path, raw, meta = item["path"], item["raw"], item["meta"]
         old, provenance = item["old"], item["provenance"]
@@ -3824,7 +3854,7 @@ def publish_paths(
             )
         else:
             doc = dict(
-                doc_id=store.allocate_doc_id(),
+                doc_id=doc_id or store.allocate_doc_id(),
                 topic_id=topic,
                 doc_kind=item["kind"],
                 slug=meta["slug"],
@@ -3844,9 +3874,20 @@ def publish_paths(
             store._version(doc, sha, None, **provenance)
         store.event("doc", doc["doc_id"], "publish", old, doc)
         results.append(doc)
+        done = attachments.attach_text(
+            store, context, doc["doc_id"], raw, actor=store.actor,
+            new_version=not old or old["current_version_seq"] != doc[
+                "current_version_seq"
+            ],
+        )
+        attached += done.get("attachments", [])
+        collisions += done.get("nameCollisions", [])
+        summary_warnings += done.get("_warnings", [])
 
     return {
         "documents": results,
+        **({"attachments": attached} if attached else {}),
+        **({"nameCollisions": collisions} if collisions else {}),
         "_warnings": (
             [
                 {
@@ -3864,10 +3905,20 @@ def publish_paths(
 DOC_KINDS = DISCUSSION_DOC_KINDS
 
 
+def _one_document(result):
+    out = {"document": result["documents"][0], "_warnings": result["_warnings"]}
+    for key in ("attachments", "nameCollisions"):
+        if key in result:
+            out[key] = result[key]
+    return out
+
+
 def doc_new(
-    store, context, topic, *, kind, slug, title, raw, round_no=None, note=""
+    store, context, topic, *, kind, slug, title, raw, round_no=None, note="",
+    doc_id=None,
 ):
-    """A new document of `topic` from `raw` (`methodology doc new`).
+    """A new document of `topic` from `raw` (`methodology doc new`), stored under
+    the next DOC number, or under `doc_id` (a supplement's, made from its parent's).
 
     Its number is the topic's next free one; its path (`file_key`, where
     `doc export` writes it) follows the naming rule: `reports/NN_slug.md`
@@ -3903,8 +3954,9 @@ def doc_new(
         title=title.strip(),
         round_no=round_no,
         new_only=True,
+        doc_id=doc_id,
     )
-    return {"document": result["documents"][0], "_warnings": result["_warnings"]}
+    return _one_document(result)
 
 
 def refuse_overview_publish(doc):
@@ -3929,6 +3981,12 @@ def refuse_overview_publish(doc):
             f"{doc['doc_id']} --from FILE --expected-sha256 <sha256> --apply "
             "--agent <model>`"
         )
+        if kind == "plan":
+            remediation += (
+                " while it is a draft; an approved plan is revised with `expnote plan "
+                "revise <PLAN> --from-file FILE --expected-sha256 <sha256> --reason "
+                '"<why>" --agent <model>` and the user\'s approval'
+            )
     raise ResearchError(
         "USAGE_BAD_VALUE",
         f"{doc['doc_id']} is an Overview document ({kind}); `doc publish` "
@@ -3946,6 +4004,7 @@ def doc_publish(
     publish`); the same flow as `publish <tracked path> --from <file>`.
     `unread_exempt`: feedback items that are not unread for this version."""
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     refuse_overview_publish(doc)
     result = publish_paths(
         store,
@@ -3958,7 +4017,7 @@ def doc_publish(
         unread_exempt=unread_exempt,
         inherit_supplements=inherit_supplements,
     )
-    return {"document": result["documents"][0], "_warnings": result["_warnings"]}
+    return _one_document(result)
 
 
 def import_comments(store, context, doc_id, raw, source_name):
@@ -3974,6 +4033,7 @@ def import_comments(store, context, doc_id, raw, source_name):
     (the same text after the same block) is not added again.
     """
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     base_sha, base_seq = doc["current_sha256"], doc["current_version_seq"]
     old_lines = doc_text(store, base_sha, context.entry.id).splitlines()
     new_lines = raw.decode("utf-8-sig").splitlines()
@@ -4132,6 +4192,7 @@ def plan_doc_export(store, context, doc_id, *, version=None, dest=None, force=Fa
     from pathlib import Path
 
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     # An Overview doc is the vault file itself: writing its recorded text
     # back over it (also to its own path, through a symlink, or forced)
     # would clobber the user's note. Refused before any destination check.
@@ -4216,20 +4277,7 @@ def apply_doc_export(
         )
         target = plan["target"]
         if not plan["tracked"]:
-            vault = context.resolved.vault_root.resolve()
-            real = target.resolve()
-            if getattr(context.resolved, "discussions_dir", None) and (
-                real == vault or real.is_relative_to(vault)
-            ):
-                raise ResearchError(
-                    "USAGE_PATH_INSIDE_VAULT",
-                    f"{target} is inside the vault; this project keeps its "
-                    "discussions outside it",
-                    exit_code=2,
-                    remediation="export to a folder outside the vault; a closed "
-                    "round reaches the vault only through `expnote methodology "
-                    "promote` (the user)",
-                )
+            refuse_vault(context, target, "expnote methodology promote")
             ctx = dataclasses.replace(
                 ctx, vault_root=target.parent, resolved=None, reindex=None
             )
@@ -6113,7 +6161,7 @@ def discussions_root_plan(context, store, new_root):
     import os
     from pathlib import Path
 
-    from expnote.research.registry import _candidate_roots
+    from expnote.research.registry import user_vault_roots
     from expnote.workspace import config_home, data_home
 
     resolved = context.resolved
@@ -6135,7 +6183,7 @@ def discussions_root_plan(context, store, new_root):
                 remediation="create the directory first (it may be a git working tree)",
             )
         real = target.resolve()
-        forbidden = [Path(r) for r in _candidate_roots(resolved.entry)] + [
+        forbidden = [Path(r) for r in user_vault_roots(resolved.entry)] + [
             resolved.project_dir,
             data_home(),
             config_home(),

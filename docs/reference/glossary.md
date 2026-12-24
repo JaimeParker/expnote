@@ -174,7 +174,8 @@ ids on an adopted project.
 **Document (`DOC-`)**
 : A stored document with numbered, immutable versions. Its text is a row in
   SQLite; publishing creates no Markdown document file on disk, and only an
-  explicit `doc export` writes a readable file out.
+  explicit `doc export` writes a readable file out. Only methodology documents
+  have a `DOC-` number; see {ref}`en-document-ids` for the others.
 
 **Round**
 : A numbered discussion packet (`<topic>#<n>`) inside a Methodology topic,
@@ -218,7 +219,7 @@ ids on an adopted project.
 
 **Overview document**
 : A plan, evidence, result or analysis page, registered as a document
-  (`DOC-…`) when first annotated or recorded. Its versions are recorded only
+  under its own id (`PLAN-001`, `EV-PLAN-001-1`) when first annotated or recorded. Its versions are recorded only
   on write (`doc record`, or creating an annotation records the current body;
   publish-on-save, no drafts or batches). Agents annotate it with
   `methodology doc annotate` and read its annotations with

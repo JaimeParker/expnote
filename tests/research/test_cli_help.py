@@ -209,6 +209,9 @@ def test_semantic_contracts_appear_in_help_or_guides():
     ):
         assert needle in corpus, needle
     assert "ev label show" in corpus  # FLOW.EVIDENCE_REVIEW remediation
+    # Who labels: the agent, citing a decision; the user confirms with the result.
+    assert "--not-applicable" in corpus and "delegates labels" in corpus
+    assert "user's labels" not in corpus and "Labels are the user's" not in corpus
 
 
 def test_the_methodology_guide_ask_reply_runs_as_printed():

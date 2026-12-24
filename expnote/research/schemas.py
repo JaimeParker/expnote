@@ -106,6 +106,7 @@ _V2: dict[str, dict[str, Field]] = {
         "labelled_by": Field("enum", False, "user", LABELLED_BY),
         "labelled_on": Field("date", False, "user"),
         "label_authorization": Field("str", False, "coordinator"),
+        "label_na_reason": Field("str", False, "coordinator"),
         "legacy": Field("bool", False, "coordinator"),
     },
     "evidence-appendix": {
@@ -180,6 +181,9 @@ PROFILE_KEYS: dict[str, tuple[bool, str]] = {
     "decisions.close_title": (False, "str"),
     "decisions.close_decided": (False, "str"),
     "decisions.close_forced_decided": (False, "str"),
+    "decisions.revise_title": (False, "str"),
+    "decisions.revise_decided": (False, "str"),
+    "decisions.revise_options": (False, "str"),
     "paths.deviation_register": (True, "str"),
     "paths.todo_file": (False, "str"),
     "paths.decision_export": (False, "str"),

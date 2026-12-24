@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {installDom} from './dom_shim.mjs';
 
-installDom();
+const dom = installDom();
 window.matchMedia = () => ({matches: false, addEventListener() {}});
 const {GROUPS, settingsRoute, wireSettings} = await import('/research/settings.js');
 const {resetViewState, rowsNode, shortPath} = await import('/research/settings-info.js');
@@ -40,6 +40,17 @@ assert.equal(view.navigate({parts: ['settings', 'advanced', 'about'], project: n
 assert.equal(nav.byTag('a').filter(a => a.getAttribute('aria-current') === 'page')[0].getAttribute('data-section'), 'about');
 assert.equal(view.isDirty(), false);
 assert.equal(view.canLeave(), true);
+// The close button: home when Settings was opened directly, else the page it was opened from.
+const close = page.query(n => n.getAttribute('id') === 'settingsClose')[0];
+assert.ok(close.getAttribute('aria-label').includes('Close settings'));
+window.location.hash = '#/settings/advanced/about';
+close.dispatch('click');
+assert.equal(window.location.hash, '#/');
+window.location.hash = '#/settings/advanced/about';
+dom.fireWindow('hashchange', {oldURL: 'http://127.0.0.1/research/#/p/mockid/plans', newURL: 'http://127.0.0.1/research/#/settings/advanced/about'});
+dom.fireWindow('hashchange', {oldURL: 'http://127.0.0.1/research/#/settings/advanced/about', newURL: 'http://127.0.0.1/research/#/settings/personal/general'});
+close.dispatch('click');
+assert.equal(window.location.hash, '#/p/mockid/plans');
 
 const stored = new Map([['expnote.lang', 'zh'], ['expnote.research.planTab', '1'], ['expnote:benchmarkColWidths:x', '[]']]);
 const storage = {key: i => [...stored.keys()][i] ?? null, get length() { return stored.size; }, removeItem: k => stored.delete(k)};

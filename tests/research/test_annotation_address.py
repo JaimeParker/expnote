@@ -157,12 +157,14 @@ def test_resolve_published_refuses_a_draft():
         assert aa.resolve_annotation(store, draft["id"])["id"] == draft["id"]
 
 
-def _overview(store, *, note_uid="PLAN-002C", file_key="plans/PLAN-002C--x.md"):
+def _overview(
+    store, *, note_uid="PLAN-002C", file_key="plans/PLAN-002C--x.md", kind="plan"
+):
     text = "Plan body\n"
     sha = hashlib.sha256(text.encode()).hexdigest()
     with store.transaction():
         doc = store.ensure_doc(
-            "plan",
+            kind,
             file_key=file_key,
             title="Plan",
             slug="plan-x",
@@ -212,12 +214,13 @@ def test_note_uid_alias_and_doc_ref_resolution():
 
 def test_note_uid_alias_is_ambiguous_when_shared():
     with seeded() as store:
-        _overview(store)
+        # No document is stored under the note_uid itself (a plan page would be).
+        _overview(store, kind="analysis")
         # A second live doc carrying the same note_uid (an archived copy):
         # registration cannot tell it from a rename, so build it directly.
         with store.transaction():
             other = store.ensure_doc(
-                "plan",
+                "analysis",
                 file_key="plans/other/PLAN-002C--y.md",
                 title="Plan copy",
                 slug="plan-y",

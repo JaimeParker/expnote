@@ -61,6 +61,7 @@ from expnote.path_guard import (
 from expnote.research import cli as research_cli
 from expnote.research import commands as research_commands
 from expnote.research import write_commands as research_write_commands
+from expnote.research.attach_cli import attach_app
 from expnote.research.demo import sample_app
 from expnote.research.methodology_cli import methodology_app
 from expnote.wandb_live import (
@@ -216,6 +217,7 @@ app.add_typer(
     name="note",
     rich_help_panel="Research layer (vault)",
 )
+app.add_typer(attach_app, name="attach", rich_help_panel="Research layer (vault)")
 app.add_typer(
     research_cli.export_app,
     name="export",

@@ -1336,6 +1336,7 @@ def snapshot_from_index(
             ident for ident, state in (workflow or {}).items() if state.get("lifecycle")
         ),
         managed_images_dir=images_dir if resolved.research_dir else None,
+        storage="the project's storage" if context.entry.detached else "the vault",
         attachment_paths=attachment_paths,
         rel_noext=rel_noext,
         rel_attach=rel_attach,

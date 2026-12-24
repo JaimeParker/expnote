@@ -757,8 +757,8 @@ def _resolved_links(name: str) -> list[tuple[str, str | None]]:
 def test_a_doc_id_resolves_inside_its_own_project_of_a_shared_vault(
     tmp_path, monkeypatch
 ):
-    """Two projects of one vault each have a `DOC-0001`: the index lists both
-    (`<project>/@docs/DOC-0001.md`), and a project's `DOC-0001` is its own."""
+    """Two projects of one vault each store a `PLAN-900A`: the index lists both
+    (`<project>/@docs/PLAN-900A.md`), and a project's `PLAN-900A` is its own."""
     from minivault import IMAGES_REL, PLAN, PROFILE_FIXTURE
     from readkit import register
     from writekit import age_tree
@@ -781,21 +781,20 @@ def test_a_doc_id_resolves_inside_its_own_project_of_a_shared_vault(
     assert IMAGES_REL  # both projects share the vault's images folder
     age_tree(root)
     assert not _fails()
-    assert _apply(monkeypatch=monkeypatch)["_exit"] == 0  # mockid's DOC-0001 is carried
-    with open_view("second") as view:  # `second`'s own DOC-0001, born in its store
+    assert _apply(monkeypatch=monkeypatch)["_exit"] == 0  # mockid's is carried
+    with open_view("second") as view:  # `second`'s own, born in its store
         assert view.context.entry.vault_id == load_registry().projects[PID].vault_id
         with AnnotationStore.open("second") as store, store.transaction():
             SqliteCarrier(store, actor="cli").create(
-                kind="plan", slug="PLAN-902--born", title="Born in second",
-                data=b"---\ntype: plan\nid: PLAN-902\n---\n# Born\n",
-                note_uid="PLAN-902",
+                kind="plan", slug="PLAN-900A--born", title="Born in second",
+                data=b"---\ntype: plan\nid: PLAN-900A\n---\n# Born\n",
+                note_uid="PLAN-900A",
             )  # fmt: skip
     with open_view("second") as view:
-        theirs = resolve_ref(view, "DOC-0001").href
-        assert theirs.startswith("#/p/second/"), theirs
-        assert "PLAN-900A" not in theirs and "PLAN-902" in theirs
+        theirs = resolve_ref(view, "PLAN-900A").href
+        assert theirs == "#/p/second/plan/PLAN-900A"
     with open_view(PID) as view:
-        ours = resolve_ref(view, "DOC-0001").href
+        ours = resolve_ref(view, "PLAN-900A").href
         assert ours == f"#/p/{PID}/plan/PLAN-900A"
 
 
@@ -901,8 +900,8 @@ def test_a_physical_docs_file_beside_a_virtual_document_is_a_collision(
         "SELECT doc_id FROM discussion_docs WHERE carrier='sqlite' "
         "AND topic_id IS NULL ORDER BY doc_id"
     )
-    assert carried[0] == ("DOC-0001",)
-    clash = proj / "@docs" / "DOC-0001.md"
+    assert carried[0] == ("EV-PLAN-900A-1",)
+    clash = proj / "@docs" / "EV-PLAN-900A-1.md"
     clash.parent.mkdir()
     clash.write_text("# a file where the store lists a document\n", encoding="utf-8")
     os.utime(clash, (1, 1))
@@ -1076,10 +1075,10 @@ def test_retire_rejects_reused_doc_id_and_damaged_stored_text(tmp_path, monkeypa
         "--restore", "--backup", backup_a.name, "--apply", input_text=f"{PID}\n"
     )
     assert restored["_exit"] == 0, restored
-    # 3. Migrate plan + result (result reuses DOC-0002 previously assigned to evidence).
+    # 3. Migrate plan + result (the evidence page is not carried this time).
     res_c = _apply(monkeypatch=monkeypatch, kinds=("plan", "res"))
     assert res_c["_exit"] == 0, res_c
-    # 4. Retiring B MUST be rejected because DOC-0002 now belongs to the result!
+    # 4. Retiring B MUST be rejected because no carried document is its evidence page.
     _interactive(monkeypatch)
     refused = _carrier(
         "--retire-files", "--backup", backup_b.name, "--apply",

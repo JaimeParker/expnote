@@ -12,6 +12,7 @@ from expnote.research.edits import edit_frontmatter
 from expnote.research.errors import ResearchError
 from expnote.research.layout import atomic_bytes, record_id
 from expnote.research.model import parse_note, reparse
+from expnote.research.schemas import EV_LABELLED_STATUSES
 from expnote.research.textkit import find_section
 from expnote.research.writeback import cas_mismatch, project_state_dir
 
@@ -33,6 +34,7 @@ FIELDS = {
     "labelled_by",
     "labelled_on",
     "label_authorization",
+    "label_na_reason",
     "confirmed_decision",
     "deviation_impact",
     "reviewed_by",
@@ -116,6 +118,16 @@ def read_state(project: str, *, proposals: dict | None = None) -> tuple[dict, di
                 )
             )
     return states, submissions
+
+
+def snapshot_files(state):
+    """`(revision, file key, sha256)` of the files of a workflow state that are kept
+    in `revisions/assets`: figures and outputs; a text is kept as a revision."""
+    for kind in ("archivedEvidence", "revisionImages"):
+        for revision, files in (state.get(kind) or {}).items():
+            for key, sha in (files or {}).items():
+                if not key.casefold().endswith(".md"):
+                    yield revision or "", key, sha
 
 
 def put(conn, ident, state, action, actor, at) -> None:
@@ -438,7 +450,9 @@ def prepare_write(view, plan, command, apply):
                     from expnote.research.results import image_plan, snapshot_images
 
                     source = view.source_path(note)
-                    _, images = image_plan(view, source, raw.decode("utf-8-sig"), "res")
+                    _, images = image_plan(
+                        view, source, raw.decode("utf-8-sig"), "res", page=note
+                    )
                     result_assets.append(images)
                     revision_images = snapshot_images(
                         view, images, source, apply=apply
@@ -460,7 +474,7 @@ def prepare_write(view, plan, command, apply):
                 state["history"] = [*state.get("history", []), returned]
         if (
             evidence_edit
-            and updated.get("status") == "labelled"
+            and updated.get("status") in EV_LABELLED_STATUSES
             and (command.endswith("commit") or plan.data.get("committed"))
         ):
             from expnote.research.results import image_plan, snapshot_images
@@ -477,7 +491,7 @@ def prepare_write(view, plan, command, apply):
             state["reviewedEvidenceRevision"] = revision
             state["reviewedSourceSha"] = evidence_sha
             source = view.source_path(note)
-            _, images = image_plan(view, source, updated.text, "ev")
+            _, images = image_plan(view, source, updated.text, "ev", page=note)
             result_assets.append(images)
             revision_images = snapshot_images(view, images, source, apply=apply)
             if revision_images:
@@ -561,11 +575,86 @@ def prepare_write(view, plan, command, apply):
     )
 
 
+def revision_kind(proposal) -> str | None:
+    """`text` or `contract` for a `plan revise` proposal; None for `plan submit`."""
+    return (proposal or {}).get("kind")
+
+
+def submission_digest(plan_id, revision, proposal) -> str:
+    """What an approval of a submitted version covers: the sha256 of the UTF-8 JSON
+    `{"plan", "proposal", "text"}` (sorted keys, no spaces, no \\u escapes). `text` is
+    the sha256 of the proposed page, `proposal` the whole stored record: kind, reason,
+    author, claim, flagged changes, deliverables, impact with its reasons, and the
+    state of the plan that it was made against."""
+    payload = {"plan": plan_id, "proposal": proposal, "text": revision}
+    raw = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return digest(raw.encode("utf-8"))
+
+
+# An expnote from before `plan revise` would approve such a proposal without writing
+# the page. It compares `baseApproval` with the approval in force: this never matches.
+NEEDS_REVISE = "needs an expnote with plan revise"
+
+
+def base_approval(proposal):
+    """The approval that a contract proposal was made against."""
+    key = "revisedApproval" if revision_kind(proposal) else "baseApproval"
+    return proposal[key]
+
+
+def pending_submissions(view, plan_id) -> list[int]:
+    """The decisions with a submitted version of the plan that wait for the user."""
+    from expnote.research.decision_store import RESEARCH
+
+    decisions = view.snapshot.decisions
+    return [
+        number
+        for number, (owner, _) in sorted(view.cache.get("submissions", {}).items())
+        if owner == plan_id
+        and (decision := decisions.get(number))
+        and decision.scope in (None, RESEARCH)
+        and decision.status == "proposed"
+    ]
+
+
+def _refuse_beside_revision(view, plan_id, number) -> None:
+    """`plan submit` takes the page's own text: not over or beside a pending
+    `plan revise` proposal, whose text is not on the page."""
+    for pending in pending_submissions(view, plan_id):
+        if revision_kind(view.cache["proposals"].get(pending)):
+            raise _beside_revision(plan_id, pending, number)
+
+
+def _beside_revision(plan_id, pending, number) -> ResearchError:
+    return ResearchError(
+        "REVISION_PENDING",
+        f"decision #{pending} holds a proposed revision of {plan_id}",
+        exit_code=1,
+        remediation="update it with `expnote plan revise --replace`"
+        if pending == number
+        else "have the user approve or reject that revision first",
+    )
+
+
+def _pending_revision(conn, plan_id) -> int | None:
+    """The decision of a `plan revise` proposal that waits, as the store is now."""
+    rows = conn.execute(
+        "SELECT s.decision, p.spec FROM plan_submissions s "
+        "JOIN decisions d ON d.number=s.decision "
+        "JOIN workflow_proposals p ON p.decision=s.decision "
+        "WHERE s.plan=? AND d.status='proposed'",
+        (plan_id,),
+    )
+    return next((n for n, spec in rows if revision_kind(json.loads(spec))), None)
+
+
 def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=False):
     from expnote.research import entities, lifecycle
     from expnote.research.decision_store import RESEARCH
     from expnote.research.methodology_plan import require_approval_link
-    from expnote.research.writes import StoreOp, WritePlan, _decision
+    from expnote.research.writes import _decision
 
     if not view.context.entry.workflow:
         raise ResearchError(
@@ -607,23 +696,42 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
         raise ResearchError(
             "PLAN_NOT_CLOSED", "reopen applies to a closed PLAN", exit_code=1
         )
+    _refuse_beside_revision(view, plan_id, number)
     proposal = lifecycle.proposal(view, page, spec) if spec is not None else None
     require_approval_link(view.project_id, plan_id)
+    raw = note_raw(view.project_id, page)
+    return submission_write(
+        view, page, plan_id, number, decision.version, raw, digest(raw), proposal,
+        apply=apply, replace=replace, decision_id=decision_id,
+    )  # fmt: skip
+
+
+def submission_write(
+    view, page, plan_id, number, version, raw, head, proposal, *,
+    apply, replace, decision_id, record=None, action="plan-submit",
+):  # fmt: skip
+    """Bind the plan text `raw` to the proposed decision `number`: the page's own text
+    (`plan submit`), or a proposed one that is not on the page (`plan revise`). `head`
+    is the sha of the page now, `record` a decision to create in the transaction."""
+    from expnote.research import lifecycle
+    from expnote.research.writes import StoreOp, WritePlan
+
     project = view.project_id
-    raw = note_raw(project, page)
     sha = persist_revision(project, raw) if apply else digest(raw)
+    kind = revision_kind(proposal)
 
     def transact(store, actor, at):
         schema(store.conn)
+        if record is not None:
+            store.insert(record, actor=actor, at=at)
         row = store.get(number)
-        if (
-            row is None
-            or row["status"] != "proposed"
-            or row["version"] != decision.version
-        ):
+        if row is None or row["status"] != "proposed" or row["version"] != version:
             raise ResearchError(
                 "CONFLICT", "decision changed, reload and retry", exit_code=5
             )
+        # Again inside the transaction: one may have been proposed since the view.
+        if not kind and (pending := _pending_revision(store.conn, plan_id)):
+            raise _beside_revision(plan_id, pending, number)
         old = store.conn.execute(
             "SELECT plan, revision FROM plan_submissions WHERE decision=?", (number,)
         ).fetchone()
@@ -643,9 +751,23 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
                     exit_code=5,
                     remediation="use --replace to update this pending submission",
                 )
+        if kind:
+            other = store.conn.execute(
+                "SELECT s.decision FROM plan_submissions s JOIN decisions d "
+                "ON d.number=s.decision WHERE s.plan=? AND s.decision<>? "
+                "AND d.status='proposed'",
+                (plan_id, number),
+            ).fetchone()
+            if other:
+                raise ResearchError(
+                    "CONFLICT",
+                    f"decision #{other[0]} already holds a version of {plan_id} that "
+                    "waits for the user",
+                    exit_code=5,
+                )
         current = digest(note_raw(project, page))
-        if current != sha:
-            raise cas_mismatch(page.path, sha, current)
+        if current != head:
+            raise cas_mismatch(page.path, head, current)
         base = view.cache["workflow"].get(plan_id, {}).get("revision")
         check_states(store.conn, {plan_id: lifecycle.state_of(view, page)})
         store.conn.execute(
@@ -653,19 +775,21 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
             (number, plan_id, sha, base),
         )
         if proposal is not None:
-            check_states(store.conn, lifecycle.inventory(view, page))
+            if kind != "text":
+                check_states(store.conn, lifecycle.inventory(view, page))
             store.conn.execute(
                 "INSERT OR REPLACE INTO workflow_proposals VALUES (?,?)",
                 (number, json.dumps(proposal)),
             )
-        store.conn.execute(
-            "UPDATE decisions SET version=version+1 WHERE number=?", (number,)
-        )
+        if record is None:  # an open approval of the previous proposal is stale
+            store.conn.execute(
+                "UPDATE decisions SET version=version+1 WHERE number=?", (number,)
+            )
         store.conn.execute(
             "INSERT INTO workflow_events(id,action,state,actor,at) VALUES (?,?,?,?,?)",
             (
                 plan_id,
-                "plan-submit",
+                action,
                 json.dumps({"revision": sha, "decision": number}),
                 actor,
                 at,
@@ -679,7 +803,63 @@ def plan_submission(view, plan_id, decision_id, apply, spec=None, *, replace=Fal
     )
 
 
-def confirm_submission(view, store, number, actor, at, *, apply):
+def revision_edits(view, number) -> list:
+    """The page write of an approved `plan revise` proposal: the user approved this
+    text, so the page shows it from the same commit on."""
+    from expnote.research import entities
+    from expnote.research.edits import decode_note, encode_note
+
+    proposal = view.cache.get("proposals", {}).get(number)
+    submitted = view.cache.get("submissions", {}).get(number)
+    if not revision_kind(proposal) or not submitted:
+        return []
+    ident, sha = submitted
+    page = entities.find_plan(view, ident)
+    head = note_raw(view.project_id, page)
+    if digest(head) != proposal["headSha"]:
+        raise ResearchError(
+            "CONFLICT",
+            f"the page of {ident} changed since this revision was proposed",
+            exit_code=5,
+            remediation="refresh the proposal with `expnote plan revise --replace`",
+        )
+    _, fmt = decode_note(head)
+    # `revision_text` drops a BOM; the page's own format puts it back.
+    text, _ = decode_note(revision_text(view.project_id, sha).encode("utf-8"))
+    if digest(encode_note(text, fmt)) != sha:
+        raise ResearchError(
+            "REVISION_INVALID",
+            f"the proposed text of {ident} does not hash to revision {sha}",
+            exit_code=6,
+        )
+    return [
+        view.edit(
+            page,
+            "replace",
+            "plan-revision",
+            transform=lambda _text: text,
+            expected_sha256=proposal["headSha"],
+        )
+    ]
+
+
+def revision_changed(name, expected, current) -> ResearchError:
+    return ResearchError(
+        "CONFLICT",
+        f"the revision proposed in {name} changed since it was read (expected "
+        f"{expected}, now {current}): the approval does not cover the new "
+        "text, impact list or claim",
+        exit_code=5,
+        remediation="read the proposal again, show the user what it changes now, and "
+        "ask again",
+        details={"expectedRevision": expected, "currentRevision": current},
+    )
+
+
+def confirm_submission(
+    view, store, number, actor, at, *, apply, expected_revision=None
+):
+    """`expected_revision`: the `submission_digest` of what the user read."""
     if not view.context.entry.workflow:
         return
     schema(store.conn)
@@ -690,6 +870,13 @@ def confirm_submission(view, store, number, actor, at, *, apply):
     if submitted is None:
         return
     ident, revision, base = submitted
+    row = store.conn.execute(
+        "SELECT spec FROM workflow_proposals WHERE decision=?", (number,)
+    ).fetchone()
+    proposed = json.loads(row[0]) if row else None
+    submission = submission_digest(ident, revision, proposed)
+    if expected_revision and expected_revision != submission:
+        raise revision_changed(f"decision #{number}", expected_revision, submission)
     displayed = view.cache["submissions"].get(number)
     if displayed != (ident, revision):
         raise ResearchError(
@@ -714,31 +901,37 @@ def confirm_submission(view, store, number, actor, at, *, apply):
         )
     page = entities.find_plan(view, ident)
     status = page.get("status")
-    row = store.conn.execute(
-        "SELECT spec FROM workflow_proposals WHERE decision=?", (number,)
-    ).fetchone()
-    proposed = json.loads(row[0]) if row else None
     if proposed != view.cache.get("proposals", {}).get(number):
         raise ResearchError(
             "CONFLICT", "impact changed, refresh the decision", exit_code=5
         )
     if status in entities.PLAN_TERMINAL or (
-        status == "closed" and not (proposed and proposed["reopen"])
+        status == "closed" and not (proposed and proposed.get("reopen"))
     ):
         raise ResearchError(
-            "PLAN_CLOSED", "reopen the plan before approving a revision", exit_code=1
+            "PLAN_CLOSED",
+            f"{ident} is {status}: a revision of it can no longer be approved",
+            exit_code=1,
+            remediation="reject the proposal"
+            if status in entities.PLAN_TERMINAL
+            else "reopen the plan before approving a revision, or reject the proposal",
         )
-    require_approval_link(view.project_id, ident)
+    kind = revision_kind(proposed)
+    # A text revision leaves the contract as it is: `lifecycle.revision` and
+    # `lifecycle.approval` keep naming the version that set it.
+    contract = None if kind == "text" else proposed
+    if kind != "text":
+        require_approval_link(view.project_id, ident)
     if base and base != revision:
         state["history"] = list(dict.fromkeys([*state.get("history", []), base]))
-    state.update(revision=revision, origin="submitted")
+    state.update(revision=revision, origin="submitted", submission=submission)
     state["fields"] = dict(
         state.get("fields", {}),
         approved_decision=decision_ref_text(view, page, number),
-        status="approved" if proposed or status == "draft" else status,
+        status="approved" if contract or status == "draft" else status,
     )
-    if proposed:
-        if (state.get("lifecycle") or {}).get("approval") != proposed["baseApproval"]:
+    if contract:
+        if (state.get("lifecycle") or {}).get("approval") != base_approval(proposed):
             raise ResearchError(
                 "CONFLICT", "approved PLAN version changed", exit_code=5
             )
@@ -759,6 +952,11 @@ def confirm_submission(view, store, number, actor, at, *, apply):
             state["fields"].pop(field, None)
         for key, update in changes.items():
             put(store.conn, key, update, "plan-revision", actor, at)
+        if kind and flow["checklist"] and status != "approved":
+            state["fields"]["status"] = "running"
+    if kind and state.get("sections"):  # the old ones must not cover the new text
+        approved = reparse(page, revision_text(view.project_id, revision))
+        state["sections"] = _sections(approved, view.profile)
     candidate = virtual_note(view.context, page, {ident: state})
     snap = _snapshot_with_record(view, store.get(number))
     sink = FindingSink()

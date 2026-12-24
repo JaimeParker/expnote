@@ -55,6 +55,8 @@ from expnote.research.carriers import (
     kind_for_type,
     sha256_bytes,
 )
+from expnote.research.doc_ids import current_id
+from expnote.research.entities import plan_id_of
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 
@@ -308,6 +310,9 @@ def _move_verified(source: Path, target: Path, sha: str) -> None:
 # ---- the plan --------------------------------------------------------------------
 
 
+_CREATE_ORDER = {"plan": 0, "exec-plan": 1, "evidence": 2, "evidence-appendix": 3}
+
+
 @dataclasses.dataclass
 class Item:
     rel: str  # vault-relative path of the source note
@@ -323,6 +328,8 @@ class Item:
     doc_id: str | None
     head: dict | None = None  # registered row: docId, versionSeq, sha256, carrier
     raw: bytes = b""
+    plan: str | None = None  # the id of its plan, for the id it is stored under
+    rank: int = 0  # pages that others are named after are stored first
 
     def as_dict(self) -> dict:
         return {
@@ -365,7 +372,7 @@ def _check_layout(context) -> None:
         )
 
 
-_DOCS_COLLISION = re.compile(r"(^|/)@docs/DOC-\d+\.md$")
+_DOCS_COLLISION = re.compile(r"(^|/)@docs/(DOC|EV|AN)-[^/]+\.md$")
 
 
 def _layout_migration_pending(project_id: str) -> bool:
@@ -447,7 +454,7 @@ def _preflight(context, view) -> dict:
             remediation="expnote check --level warn",
         )
     # The files on DISK, before the index hides any entry that sits at a
-    # virtual path: a physical `@docs/DOC-n.md` collides with the store's listing.
+    # virtual path: a physical `@docs/<doc id>.md` collides with the store's listing.
     from expnote.research.index import walk_physical
 
     on_disk, _ = walk_physical(context)
@@ -685,6 +692,8 @@ def build_plan(context, view, kinds: list[str], retire_files: bool = False) -> P
                         else None
                     ),
                     raw=raw,
+                    plan=plan_id_of(view, note),
+                    rank=_CREATE_ORDER.get(note.type or "", 4),
                 )
             )
     seen: dict[str, str] = {}
@@ -1158,7 +1167,7 @@ def _migrate(context, plan: Plan) -> dict:
         try:
             with store.transaction():
                 carrier = SqliteCarrier(store, actor=ctx.actor)
-                for item in items:
+                for item in sorted(items, key=lambda i: i.rank):
                     if item.action == "relink":
                         done = carrier.adopt(
                             item.doc_id,
@@ -1181,6 +1190,7 @@ def _migrate(context, plan: Plan) -> dict:
                             source_rel=item.rel,
                             source="migration",
                             change_note="migrated to the SQLite carrier",
+                            plan=item.plan,
                         )
                     results.append((item, done))
                 imported = _import_revisions(store, plan.revisions)
@@ -1368,16 +1378,18 @@ def _active_backup(context, verified: Verified, *, for_retire: bool) -> None:
     rows_by_id: dict[str, tuple] = {}
     with readonly_conn(context.entry.id) as conn:
         if conn is not None:
-            marks = ",".join("?" for _ in ids)
+            # `project ids` may have replaced an id the backup recorded.
+            now = {current_id(conn, i) or i: i for i in ids}
+            marks = ",".join("?" for _ in now)
             for row in conn.execute(
                 "SELECT d.doc_id, d.fmt_json, d.current_sha256, t.body "
                 "FROM discussion_docs d "
                 "LEFT JOIN doc_texts t ON t.sha256 = d.current_sha256 "
                 f"WHERE d.carrier='sqlite' AND d.topic_id IS NULL "
                 f"AND d.doc_id IN ({marks})",
-                ids,
+                list(now),
             ):
-                rows_by_id[row[0]] = row
+                rows_by_id[now[row[0]]] = row
     problems: list[str] = []
     for f in verified.files:
         doc_id = f["entry"]["docId"]

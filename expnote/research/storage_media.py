@@ -10,11 +10,12 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlsplit
 
+from expnote.research import attachments
 from expnote.research.edits import _code_and_comment_mask, edit_frontmatter
 from expnote.research.errors import ResearchError
 from expnote.research.index import IMAGE_EXTS
 from expnote.research.model import parse_note
-from expnote.research.storage_paths import vault_assets_dir
+from expnote.research.storage_paths import file_key, vault_assets_dir
 from expnote.research.textkit import INLINE_CODE_RE, fold
 
 WIKI = re.compile(r"(?P<embed>!)?\[\[(?P<target>[^\[\]\n]+)\]\]")
@@ -81,8 +82,22 @@ def rewrite_links(text, rewrite, *, frontmatter=False):
 
 
 class ImageCopies:
-    def __init__(self, resolved, files):
+    """The images of a document and where each belongs.
+
+    A SQLite-carried project never copies an image into the vault: an image stays
+    where it is. With `adopt` (a publication) an image that only the vault holds is
+    copied into the project's images dir, and a bare name prefers that dir.
+
+    An image that becomes, or is, an attachment of the page is not looked for here:
+    with `beside` (the folder of the text to publish) one that lies there keeps its
+    name, `keep` holds the names under which the page already shows an attachment, and
+    `attached` the attachments of the page read from each source.
+    """
+
+    def __init__(self, resolved, files, *, adopt=False, beside=None, keep=()):
         self.resolved = resolved
+        self.in_store = resolved.entry.carrier == "sqlite"
+        self.adopt = adopt and self.in_store
         self.files = defaultdict(list)
         for path in files:
             if is_image(path.name):
@@ -91,6 +106,12 @@ class ImageCopies:
         self.reads: dict[Path, str] = {}
         self.missing: set[str] = set()
         self.references: dict[Path, dict[Path, Path]] = defaultdict(dict)
+        self.beside = beside if self.in_store else None
+        self.keep = set(keep)
+        # name in the rewritten text -> (file, name in the text before)
+        self.embeds: dict[str, tuple[Path, str]] = {}
+        self.attached: dict[Path, dict[str, dict]] = {}
+        self.attached_files: dict[Path, dict[str, tuple[Path, str]]] = defaultdict(dict)
 
     def _hash(self, path: Path) -> str:
         if path not in self.reads:
@@ -105,7 +126,7 @@ class ImageCopies:
         candidates = self.files.get(fold(PurePosixPath(name).name), [])
         root = (
             resolved.material_dir
-            if source.is_relative_to(resolved.material_dir)
+            if self.adopt or source.is_relative_to(resolved.material_dir)
             else resolved.vault_root
         )
         if "/" in name:
@@ -135,13 +156,22 @@ class ImageCopies:
             ),
         )
         if len(paths) > 1 and len({self._hash(path) for path in paths}) > 1:
-            raise ResearchError("IMAGE_AMBIGUOUS", f"{source}: {name}", exit_code=5)
+            files = ((resolved.logical_path(p), self._hash(p)) for p in paths)
+            raise ResearchError(
+                "IMAGE_AMBIGUOUS",
+                f"{source}: {name} names different files: "
+                f"{attachments.candidates(files)}",
+                exit_code=5,
+            )
         return paths[0]
 
     def destination(self, source: Path, location: str) -> Path:
         resolved = self.resolved
         sha = self._hash(source)
-        location = "vault" if location == "sqlite" else location  # same folders
+        if self.in_store and not self.adopt:
+            return source
+        if self.in_store:
+            location = "research"  # the images dir, never the vault
         root = resolved.vault_root if location == "vault" else resolved.material_dir
         if source.is_relative_to(root):
             return source
@@ -172,14 +202,34 @@ class ImageCopies:
             self.reads[target] = sha
         return target
 
+    def attachment(self, name: str, source: Path) -> Path | None:
+        """Where the bytes of the page's attachment `name` are stored, and note its
+        use. They may be missing or damaged; no other file stands in for them."""
+        row = attachments.lookup(self.attached.get(source), name)
+        if not row:
+            return None
+        path = attachments.assets_dir(self.resolved.entry.id) / row["sha256"]
+        key = attachments.receipt_key(row)
+        self.attached_files[source][key] = (path, row["sha256"])
+        return path
+
     def rewrite(self, text: str, source: Path, location: str, document=None) -> str:
         def relocate(name):
+            if name in self.keep:
+                return None
+            if self.beside and attachments.beside(self.resolved, self.beside, name):
+                return None
+            if self.attachment(name, source):
+                return None
             image = self.find(name, source)
             if image is None:
                 return None
             target = self.destination(image, location)
             self.references[source][image] = target
             return target
+
+        def origin(where):
+            return self.copies[where][0] if where in self.copies else where
 
         def embed(match):
             if match["embed"]:
@@ -188,6 +238,7 @@ class ImageCopies:
                 if is_image(bare) and (where := relocate(bare)):
                     suffix = f"#{anchor}" if anchor else ""
                     link = self.resolved.logical_path(where)
+                    self.embeds[link] = origin(where), bare
                     return f"![[{link}{suffix}{sep}{label}]]"
             if match["md_embed"]:
                 raw = match["md_target"]
@@ -196,6 +247,7 @@ class ImageCopies:
                     dest = quote(
                         os.path.relpath(where, (document or source).parent), safe="/._-"
                     )
+                    self.embeds[unquote(dest)] = origin(where), name
                     return f"![{match['md_label']}]({dest}{match['md_title'] or ''})"
             return match[0]
 
@@ -211,15 +263,35 @@ class ImageCopies:
                 else item
                 for item in figures
             ]
+            self.embeds.update(
+                (new, (origin(self.references_to(source)[new]), old))
+                for new, old in zip(replaced, figures, strict=True)
+                if isinstance(new, str) and new in self.references_to(source)
+            )
             if replaced != figures:
                 output = edit_frontmatter(
                     output, [("figures", json.dumps(replaced, ensure_ascii=False))]
                 )
         return output
 
-    def referenced(self, source: Path) -> dict[Path, str]:
+    def references_to(self, source: Path) -> dict[str, Path]:
+        """`{logical path: file}` of the images that `source` names."""
         return {
-            path: self.reads[path]
-            for path in self.references.get(source, {})
-            if path not in self.copies
+            self.resolved.logical_path(where): where
+            for where in self.references.get(source, {}).values()
+        }
+
+    def referenced(self, source: Path) -> dict[Path, str]:
+        return dict(self.keyed(source).values())
+
+    def keyed(self, source: Path) -> dict[str, tuple[Path, str]]:
+        """`{file key: (path, sha256)}`: what a receipt or a snapshot records of the
+        images of `source`, an attachment under its own key."""
+        return {
+            **{
+                file_key(self.resolved, path): (path, self.reads[path])
+                for path in self.references.get(source, {})
+                if path not in self.copies
+            },
+            **self.attached_files.get(source, {}),
         }

@@ -295,3 +295,32 @@ def test_invalid_global_variable_is_rejected_if_cli_cannot_fill_it(world):
     )
     assert response.status_code == 422
     assert "{{stage}}" in response.json()["error"]["message"]
+
+
+def test_a_numbered_rules_heading_is_a_rules_section(world):
+    text = BUILTIN_TEMPLATES["exec"].replace(
+        "## {{rules_heading}}", "## 3. {{rules_heading}}"
+    )
+    for scope in ("project", "global"):
+        shown = change(world, "preview", "exec", scope, text=text)
+        assert shown.status_code == 200, shown.text
+    refused = change(
+        world, "preview", "exec", "project",
+        text=text.replace("{{rules_heading}}", "Other"),
+    )  # fmt: skip
+    assert refused.status_code == 422
+
+
+@pytest.mark.parametrize("kind", sorted(BUILTIN_TEMPLATES))
+def test_every_packaged_template_is_valid(world, kind):
+    shown = change(world, "preview", kind, "global", text=BUILTIN_TEMPLATES[kind])
+    assert shown.status_code == 200, shown.text
+
+
+@pytest.mark.parametrize(
+    ("kind", "variable"), [("exec", "rules_heading"), ("ev", "observation_heading")]
+)
+def test_a_template_with_two_headings_for_one_section_is_refused(world, kind, variable):
+    text = BUILTIN_TEMPLATES[kind] + "\n## 9. {{" + variable + "}}\n"
+    refused = change(world, "preview", kind, "project", text=text)
+    assert refused.status_code == 422 and "headings match" in refused.text

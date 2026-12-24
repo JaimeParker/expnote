@@ -58,11 +58,24 @@ owner: ""
 
 ## 1. Question
 
-## 2. Scope and non-goals
+## 2. Scope
 
 ## 3. What to test
 
-## 4. How to read the results
+- **Q1**:
+
+## 4. Read-out rules
+
+### 4.1 Rules
+
+| Rule | Question | Quantity and where it is read | Condition | Verdict wording |
+|---|---|---|---|---|
+| R1 | Q1 |  |  |  |
+
+### 4.2 Figure labels
+
+| Label column | Figure | Values | Used for |
+|---|---|---|---|
 
 ## 5. Alternatives and prior evidence
 """,
@@ -81,11 +94,18 @@ expnote_topic: ""
 
 Plan: [[{{plan}}]].
 
-## 1. Stages
+## 1. Setup
 
 ## 2. Materials and commands
 
 ## {{rules_heading}}
+
+The rules, thresholds and verdicts are those of the plan, section 4; this section
+fixes only how each one is computed.
+
+| Rule | Data source | Window and aggregation | Script |
+|---|---|---|---|
+| R1 |  |  |  |
 
 ## 3. Risks and resources
 """,
@@ -103,6 +123,8 @@ appendix: "[[{{appendix}}]]"
 ---
 # {{ev}}
 
+Answers (question and rule ids of the plan [[{{plan}}]]):
+
 Numbers, run identity and provenance: see the appendix [[{{appendix}}]].
 
 ## Figures
@@ -111,7 +133,7 @@ Numbers, run identity and provenance: see the appendix [[{{appendix}}]].
 
 ## {{label_heading}}
 
-| Arm | Value |
+| Run | Value |
 |---|---|
 | ... |  |
 
@@ -140,7 +162,7 @@ Evidence page: [[{{ev}}]].
     "res": """---
 schema: 3
 type: result
-id: "RES-{{plan_id}}"
+id: "{{id}}"
 plan: "[[{{plan}}]]"
 status: draft
 evidence: []
@@ -150,15 +172,21 @@ created: "{{date}}"
 ---
 # RES--{{plan_id}} {{title}}
 
-## 1. Question and summary
+## 1. Summary
 
-## 2. Pre-registered verdicts
+## 2. Execution and deviations
 
-## 3. Exploratory analysis
+## 3. Verdicts by rule
 
-## 4. Scope and limits
+| Rule | Condition | Observed | Verdict | Evidence |
+|---|---|---|---|---|
+| R1 |  |  |  |  |
 
-## 5. Deviations
+## 4. Interpretation
+
+## 5. Exploratory analysis
+
+## 6. Scope and limits
 """,
     "analysis": """---
 schema: 3
@@ -292,7 +320,10 @@ def render_template_text(
     if kind in initial and (kind == "res" or not fields.get("status")):
         items.append(("status", initial[kind]))
     # The migrated templates may have stable IDs of their own in Research.
-    remove = {"record_id", "id"} if kind in {"ev", "appendix"} else {"record_id"}
+    # Aliases name the template itself; an evidence page gets its own when stored.
+    remove = {"record_id", "aliases"}
+    if kind in {"ev", "appendix"}:
+        remove.add("id")
     text = edit_frontmatter(text, items, remove=remove)
     left = sorted(set(PLACEHOLDER_RE.findall(text)))
     return text.rstrip("\n") + "\n", left
@@ -506,14 +537,15 @@ def plan_new_res(view: ProjectView, *, plan_id: str, title: str) -> WritePlan:
         raise ResearchError(
             "ID_EXISTS", f"a result with id {res_id!r} already exists", exit_code=5
         )
-    stem = check_name(format_name(names_for(profile)["res"], pid=plan_id, title=title))
+    pattern = names_for(profile)["res"]
+    stem = check_name(format_name(pattern, pid=plan_id, title=title, id=res_id))
     _unique_stem(view, stem)
     text, left = render_template(
         view,
         "res",
         _default_subs(view, id=res_id, title=title, plan=page.stem, plan_id=plan_id),
     )
-    # the built-in and legacy templates spell the id RES-<plan>
+    # a template may spell the id RES-<plan> instead of {{id}}
     if res_id != f"RES-{plan_id}":
         text = edit_frontmatter(text, [("id", yaml_quote(res_id))])
     path = _note_path(view, "res", stem)

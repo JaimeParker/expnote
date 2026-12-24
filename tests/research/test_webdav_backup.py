@@ -807,7 +807,7 @@ def test_machine_switch_round_trip(dav, tmp_path, monkeypatch, user_gate):
 
     listing = ok("project", "list")
     assert [p["id"] for p in listing["projects"]] == [MANAGED]
-    assert run("read", "DOC-0001", "--project", MANAGED)["_exit"] == 0
+    assert run("read", "AN-0001", "--project", MANAGED)["_exit"] == 0
     links = json.loads(cli("doc", "links", "b", "--workspace", "ws1", "--json").output)
     assert links["doc_id"] == "b" and len(links["backlinks"]) == 1
     figure = project_state_dir(MANAGED) / "images"
@@ -1081,6 +1081,85 @@ def test_old_schema_limit_comes_from_the_running_expnote(
 
 
 # ---- 7. status, list, prune ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("fault", ["missing", "corrupt"])
+def test_push_names_attachments_without_good_bytes(
+    dav, tmp_path, monkeypatch, user_gate, fault
+):
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    state, _ = build_managed()
+    script = tmp_path / "make_fig.py"
+    script.write_bytes(b"pass")
+    add = ("attach", "add", "AN-0001", str(script), "--project", MANAGED, "--apply")
+    assert run(*add)["_exit"] == 0
+    sha = hashlib.sha256(b"pass").hexdigest()
+    blob = state / "revisions" / "assets" / sha
+    blob.unlink()
+    if fault == "corrupt":
+        blob.write_bytes(b"pasS")
+    pushed = apply_cmd("push")
+    assert pushed["_exit"] == 0
+    (warning,) = [
+        w for w in pushed["warnings"] if w["code"] == "ATTACHMENT_BYTES_MISSING"
+    ]
+    assert "AN-0001/make_fig.py" in warning["message"]
+    assert sha[:12] in warning["message"]
+
+
+def test_attachments_and_registered_figures_travel_with_a_snapshot(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    """The files of `revisions/assets` (attachments, figures kept at registration)
+    are blobs of a snapshot. `revisions` is replaced as a whole by a pull, so what a
+    snapshot without them does not bring must stay."""
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    state, _ = build_managed()
+    assert apply_cmd("push")["data"]["revision"] == 1  # before pages had attachments
+    script = tmp_path / "make_fig.py"
+    script.write_bytes(b"print('fig')\n")
+    registered = PNG + b"registered"
+    kept = state / "revisions" / "assets" / hashlib.sha256(registered).hexdigest()
+    kept.parent.mkdir()
+    kept.write_bytes(registered)
+    (kept.parent / "not-a-hash").write_text("ignored")
+    add = ("attach", "add", "AN-0001", str(script), "--project", MANAGED)
+    assert run(*add, "--apply")["_exit"] == 0
+    assert ok("backup", "status")["state"] == "ahead"
+    assert apply_cmd("push")["data"]["revision"] == 2
+    index = json.loads(bundle_members(dav)[f"projects/{MANAGED}/asset-index.json"])
+    script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+    assert set(index) == {kept.name, script_sha}
+    assert apply_cmd("push", "--no-assets")["data"]["revision"] == 3
+
+    def restored():
+        out = tmp_path / "out"
+        done = run("attach", "export", "AN-0001", "--to", str(out),
+                   "--project", MANAGED)  # fmt: skip
+        assert done["_exit"] == 0, done
+        assert (out / "make_fig.py").read_bytes() == script.read_bytes()
+        shutil.rmtree(out)
+        folder = project_state_dir(MANAGED) / "revisions"
+        assert (folder / "assets" / kept.name).read_bytes() == registered
+        assert (folder / "REV-1.md").is_file()
+
+    machine(tmp_path, monkeypatch, "B")
+    remote_set(dav)
+    assert apply_cmd("pull", "--rev", "2", "--force")["_exit"] == 0
+    restored()
+    # A snapshot without the files keeps those of this machine.
+    assert apply_cmd("pull", "--force")["_exit"] == 0
+    restored()
+    # Pruning keeps the files of the snapshots that stay.
+    assert apply_cmd("push")["data"]["revision"] == 4
+    assert apply_cmd("prune", "--keep", "1")["_exit"] == 0
+    machine(tmp_path, monkeypatch, "C")
+    remote_set(dav)
+    assert apply_cmd("pull")["_exit"] == 0
+    restored()
+    assert ok("backup", "status")["state"] == "in-sync"
 
 
 def test_status_list_and_prune(dav, tmp_path, monkeypatch, user_gate):
@@ -1767,7 +1846,7 @@ def test_manifests_are_validated_fail_closed(dav, tmp_path, monkeypatch, user_ga
         assert body["error"]["code"] == "BACKUP_CORRUPT", body
     dav.files.clear()
     dav.files.update(pristine)
-    set_manifest(dav, lambda m: m.update(schemaVersion=2))
+    set_manifest(dav, lambda m: m.update(schemaVersion=3))
     assert run("backup", "status")["error"]["code"] == "BACKUP_SCHEMA_TOO_NEW"
     dav.files.clear()
     dav.files.update(pristine)
@@ -1786,7 +1865,7 @@ def test_manifests_are_validated_fail_closed(dav, tmp_path, monkeypatch, user_ga
     assert project["id"] == MANAGED
     for mutate in (
         lambda m, p: m.update(schemaVersion="1"),
-        lambda m, p: m.update(schemaVersion=2),
+        lambda m, p: m.update(schemaVersion=3),
         lambda m, p: m.update(projects="nope"),
         lambda m, p: p.update(id="../evil"),
         lambda m, p: p.update(id="a/b"),

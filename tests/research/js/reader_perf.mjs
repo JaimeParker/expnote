@@ -26,10 +26,10 @@ Object.defineProperty(Element_.prototype, 'className', {
   set(value) { this.setAttribute('class', value); },
 });
 Object.defineProperty(Element_.prototype, 'parentElement', {
-  configurable: true, get() { return this.parent; },
+  configurable: true, get() { return this.parentNode; },
 });
 Object.defineProperty(Text_.prototype, 'parentElement', {
-  configurable: true, get() { return this.parent; },
+  configurable: true, get() { return this.parentNode; },
 });
 Element_.prototype.matches = function (selector) {
   return selector.split(',').some(raw => {

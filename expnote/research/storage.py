@@ -739,6 +739,15 @@ def migrate_storage(
         raise ResearchError(
             "STORAGE_LOCATION", "Choose vault or research.", exit_code=2
         )
+    if requested and context.entry.detached:
+        raise ResearchError(
+            "PROJECT_DETACHED",
+            f"{context.entry.id} has left its vault: its evidence and results are "
+            f"kept in expnote's own storage ({context.resolved.vault_root}) and "
+            "there is no other place to move them to",
+            exit_code=2,
+            remediation=f"expnote project show {context.entry.id}",
+        )
     if requested and context.resolved.research_dir is None:
         raise ResearchError(
             "SPLIT_REQUIRED",

@@ -357,7 +357,7 @@ def test_kind_rules(v13):
     with pytest.raises(sqlite3.IntegrityError, match="link kind rule violated"):
         conn.execute(
             "INSERT INTO links(src, rel, dst, created_by, created_at) "
-            "VALUES('QST-0001', 'raised-in', 'PLAN-0001', 'agent:test', ?)",
+            "VALUES('QST-0001', 'raised-in', 'RUL-0001', 'agent:test', ?)",
             (AT,),
         )
     conn.execute(
@@ -2579,14 +2579,14 @@ def test_the_v19_step_adds_doc_supplements_only():
 def test_open_migrates_a_v18_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "29"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute("DROP TABLE doc_supplements")
         conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "29"
         assert "doc_supplements" in tables(store.conn)
         assert (
             store.conn.execute("SELECT count(*) FROM doc_supplements").fetchone()[0]
@@ -2705,7 +2705,7 @@ def test_blueprint_immutability_triggers():
 def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     path = store_path("mockid")
     with AnnotationStore.open("mockid") as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "27"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "29"
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             conn.execute(f"DROP TABLE {table}")
@@ -2713,7 +2713,7 @@ def test_open_migrates_a_v20_store_once_and_keeps_its_backup():
     st.drain_migration_notices()
     with AnnotationStore.open("mockid") as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == "27"
+        assert store.meta_get("schema_version") == "29"
         present = tables(store.conn)
         for table in BLUEPRINT_TABLES_DROP_ORDER:
             assert table in present

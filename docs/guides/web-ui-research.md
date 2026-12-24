@@ -390,9 +390,11 @@ Press `?` to show the list. Keys do nothing while you type in a field.
   unmet gates, and a tab rail: *Decisions*, *Evidence*, *Results*, *Exec*,
   *Runs*, *Related*, *Issues* (open items, deviations, check findings).
   *Waiting on you* in the rail lists the plan's open items that are yours.
-- **Evidence** (`#/p/<p>/ev`) — one row per evidence page with a figure
+- **Evidence** (`#/p/<p>/ev`) — one row per evidence page, named by its plan
+  (`EV-<plan id>-<n>`), with a figure
   thumbnail, its label state and its appendix. Clicking a figure opens the viewer
-  (zoom, drag, `←`/`→` to change the crop) where you label it.
+  (zoom, drag, `←`/`→` to change the crop) where you read it and,
+  if you wish, fill its labels yourself (normally the agent does).
 - **Results** — reached from a plan's *Results* tab or the note page: read, then
   *Pass review* or *Return for revision* (a return needs remarks).
 - **Decisions** (`#/p/<p>/decisions`) — every execution decision, filterable;

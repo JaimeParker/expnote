@@ -13,7 +13,7 @@ from pathlib import Path
 from expnote.path_guard import is_under
 from expnote.research.errors import ResearchError
 from expnote.research.profile import Profile, ProfileNote, read_profile_note
-from expnote.workspace import config_home
+from expnote.workspace import config_home, data_home
 
 REGISTRY_FILE = "projects.toml"
 
@@ -25,6 +25,13 @@ DISCUSS_PREFIX = Path("@discuss")
 
 def registry_path() -> Path:
     return config_home() / REGISTRY_FILE
+
+
+def content_root(project_id: str) -> Path:
+    """The root of a detached project (`expnote project detach`), which takes the
+    place of its vault. Outside the state directory on purpose: `file_key` gives a
+    path below the state directory a key without `@vault/`."""
+    return data_home() / "research" / "content" / project_id.replace("/", "_")
 
 
 @dataclasses.dataclass
@@ -52,6 +59,15 @@ class ProjectEntry:
     # Absolute directory holding the discussion topic folders, outside the
     # vault; empty = `<material dir>/<discuss folder>` (the default).
     discussions_dir: str = ""
+    # The vault a detached project left: no run projection writes there.
+    former_vault_roots: list[str] = dataclasses.field(default_factory=list)
+
+    @property
+    def detached(self) -> bool:
+        """Whether the project's files live in expnote's own content root."""
+        return self.layout == "split" and _slashes(self.vault_root) == _slashes(
+            str(content_root(self.id))
+        )
 
     def storage(self, kind: str) -> str:
         """Where a kind's documents live: `sqlite` (managed projects, whose
@@ -166,6 +182,9 @@ def load_registry(path: Path | None = None) -> Registry:
             alternates = _list_field(path, project_id, raw, "vault_root_alternates")
             for item in alternates:
                 _absolute_field(path, project_id, "vault_root_alternates", item)
+            former = _list_field(path, project_id, raw, "former_vault_roots")
+            for item in former:
+                _absolute_field(path, project_id, "former_vault_roots", item)
             registry.projects[project_id] = ProjectEntry(
                 id=project_id,
                 name=raw.get("name", project_id),
@@ -182,6 +201,7 @@ def load_registry(path: Path | None = None) -> Registry:
                 results_in_vault=raw.get("results_in_vault", False),
                 evidence_in_vault=raw.get("evidence_in_vault", False),
                 discussions_dir=raw.get("discussions_dir", ""),
+                former_vault_roots=former,
             )
         except KeyError as error:
             raise ResearchError(
@@ -231,6 +251,8 @@ def dump_registry(registry: Registry) -> str:
             lines.append("results_in_vault = true")
         if entry.discussions_dir:
             lines.append(f"discussions_dir = {_toml_string(entry.discussions_dir)}")
+        if entry.former_vault_roots:
+            lines.append(f"former_vault_roots = {_toml_list(entry.former_vault_roots)}")
         lines.append(f"quiet_window_seconds = {int(entry.quiet_window_seconds)}")
         lines.append("")
     return "\n".join(lines)
@@ -396,6 +418,18 @@ def _candidate_roots(entry: ProjectEntry) -> list[str]:
     return roots
 
 
+def user_vault_roots(entry: ProjectEntry) -> list[str]:
+    """Every root that expnote must not be told to export into: the project's own and
+    the vault it left, which is still the user's."""
+    former = [
+        path
+        for root in entry.former_vault_roots
+        for path in (root, convert_drive_path(root))
+        if path
+    ]
+    return list(dict.fromkeys([*_candidate_roots(entry), *former]))
+
+
 def revalidate(entry: ProjectEntry) -> ResolvedProject:
     """Find a vault root that exists and holds the project; first hit wins."""
     tried = []
@@ -428,6 +462,15 @@ def revalidate(entry: ProjectEntry) -> ResolvedProject:
                 profile_note,
                 note,
             )
+    if entry.detached:
+        raise ResearchError(
+            "CONTENT_UNAVAILABLE",
+            f"the files of project {entry.id!r} are missing from expnote's own "
+            f"storage ({entry.vault_root})",
+            exit_code=6,
+            remediation="restore them from a backup (`expnote backup pull`)",
+            details={"tried": tried},
+        )
     raise ResearchError(
         "VAULT_UNAVAILABLE",
         f"vault for project {entry.id!r} is not reachable (tried {', '.join(tried)})",

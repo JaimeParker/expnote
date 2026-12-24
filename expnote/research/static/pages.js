@@ -8,6 +8,7 @@ import { methodologyPage, queueCounts, recordPage as methodologyRecordPage, sour
 // Promise<{node, title, keepScroll?, select?, keys?}>. Content from the vault is shown as-is.
 // Master-detail list pages (decisions, evidence, TODOs, search) live in lists.js.
 import {
+  authorName,
   base,
   crumbsTo,
   decisionDetail,
@@ -17,12 +18,14 @@ import {
   evDetailParts,
   kindPhrase,
   labels,
+  madeUnderPlan,
   projectName,
+  revisionSummary,
   runRef,
   todoRow,
 } from "/research/detail.js";
-import { openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
-import { AnnotatableDocPage, DocumentReaderPage, topicDocHref } from "/research/doc-page.js";
+import { decisionActions, diffPre, openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
+import { AnnotatableDocPage, DocumentReaderPage, makeWrite, topicDocHref } from "/research/doc-page.js";
 import { withEditing } from "/research/editable-doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
@@ -30,12 +33,14 @@ import { LISTS } from "/research/lists.js";
 import { overviewPage } from "/research/overview.js";
 import { storageControl } from "/research/storage.js";
 import {
+  attachmentsSection,
   append,
   chip,
   clear,
   commandBlock,
   documentHref,
   emptyState,
+  evRef,
   h,
   icon,
   led,
@@ -54,6 +59,7 @@ import {
   route,
   section,
   short,
+  shownPath,
   statusChip,
   statusWord,
   store,
@@ -192,6 +198,31 @@ function planRow(ctx, p) {
   );
 }
 
+// Closed and replaced plans, the latest closed first (the closing decision's date, then
+// its number). Only the latest CLOSED_SHOWN show until the button opens the rest; every
+// visit starts folded.
+const CLOSED_SHOWN = 3;
+function finishedRows(ctx, finished, fold) {
+  const key = (p) => [String(p.closedOn || ""), String(p.closedDecision || ""), String(p.id)];
+  const newest = [...finished].sort((a, b) => {
+    const [x, y] = [key(a), key(b)];
+    return y[0].localeCompare(x[0]) || y[1].localeCompare(x[1], undefined, { numeric: true }) || y[2].localeCompare(x[2]);
+  });
+  const rows = newest.map((p) => planRow(ctx, p));
+  const list = h("ul", { class: "plan-rows" }, rows);
+  if (!fold || rows.length <= CLOSED_SHOWN) return list;
+  const extra = rows.slice(CLOSED_SHOWN);
+  const button = h("button", { type: "button", class: "btn small plan-rows-more", "aria-expanded": "false" });
+  const draw = (open) => {
+    for (const row of extra) row.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    button.textContent = open ? tt("core.pages.showLatestClosed", { count: CLOSED_SHOWN }) : tt("core.pages.showAllClosed", { count: rows.length });
+  };
+  button.addEventListener("click", () => draw(button.getAttribute("aria-expanded") !== "true"));
+  draw(false);
+  return [list, h("p", { class: "plan-rows-foot" }, button)];
+}
+
 function plansPanel(ctx, plans, wanted) {
   const P = ctx.project;
   const active = ACTIVE_ORDER.flatMap((status) => plans.filter((p) => p.status === status));
@@ -204,7 +235,7 @@ function plansPanel(ctx, plans, wanted) {
       note,
       head,
       active.length ? h("ul", { class: "plan-rows" }, active.map((p) => planRow(ctx, p))) : plans.length ? h("p", { class: "muted small pad" }, tt("core.pages.noPlanRunning")) : emptyState(tt("core.pages.noPlanMatches")),
-      finished.length ? section(tt("core.pages.closedOrReplaced"), h("ul", { class: "plan-rows" }, finished.map((p) => planRow(ctx, p))), { count: finished.length, open: finished.length <= 8, foldKey: "home.finished", id: "finished" }) : null,
+      finished.length ? section(tt("core.pages.closedOrReplaced"), finishedRows(ctx, finished, !wanted), { count: finished.length, id: "finished" }) : null,
     ],
     { count: plans.length, className: "plans-panel" },
   );
@@ -528,7 +559,7 @@ function railTabs(ctx, shown, b) {
       "li",
       { class: e.earlierCycle ? "ev-row earlier-cycle" : "ev-row" },
       figureThumb(P, e.figures[0]),
-      h("div", { class: "ev-main" }, link(route.ev(P, e.stem), e.stem), h("div", { class: "d-meta" }, statusChip("ev", e.status), e.labelState !== "na" ? statusChip("label", e.labelState, names) : null, e.figures.length ? h("span", { class: "muted" }, tt("core.pages.figuresCount", { count: e.figures.length })) : null, e.appendix ? link(route.note(P, e.appendix.stem), tt("core.pages.appendix")) : null, cycleTag(e))),
+      h("div", { class: "ev-main" }, link(route.ev(P, evRef(e)), e.id ? h("code", null, e.id) : null, e.id ? " " : null, e.stem), h("div", { class: "d-meta" }, statusChip("ev", e.status), e.labelState !== "na" ? statusChip("label", e.labelState, names) : null, e.figures.length ? h("span", { class: "muted" }, tt("core.pages.figuresCount", { count: e.figures.length })) : null, e.appendix ? link(route.note(P, evRef(e.appendix)), tt("core.pages.appendix")) : null, cycleTag(e))),
     ),
   );
   return [
@@ -720,13 +751,10 @@ function annotationParams(ctx) {
 // shortcut). reviewReader moves the reader into the wrapper, so capture
 // the reader's slot first and insert the wrapper there.
 function wrapInReviewReader(reader, shortcut) {
-  const parent = reader.parent;
-  if (!parent) return reviewReader(reader, shortcut);
-  const index = parent.childNodes.indexOf(reader);
+  const parent = reader.parentNode;
+  const next = reader.nextSibling;
   const wrapped = reviewReader(reader, shortcut);
-  const ref = parent.childNodes[index] || null;
-  if (ref) parent.insertBefore(wrapped, ref);
-  else parent.append(wrapped);
+  if (parent) parent.insertBefore(wrapped, next);
   return wrapped;
 }
 
@@ -748,6 +776,7 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
   // The response is not a page payload: leave the form, then fetch the page again.
   finishSave() { return this._leaveEdit(this.env, { reload: true }); }
   errorText(error) { return error?.remediation ? `${error.message} ${error.remediation}` : String(error?.message || error); }
+  editLabelKey() { return "core.doc.edit"; }
   // The Edit button rides in the version toolbar, next to "Record this version"; when the
   // document cannot be edited the toolbar says why (a switch, a status, an old version).
   toolbarExtra(env) {
@@ -755,14 +784,16 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
     const caps = this.capabilitiesOf(env);
     let edit = null;
     if (this.canEdit(env)) {
-      edit = h("button", { type: "button", class: "btn small doc-edit", onclick: () => this.beginEdit() }, tt("core.doc.edit"));
-      bind(edit, "text", (api) => api.t("core.doc.edit"));
+      edit = h("button", { type: "button", class: "btn small doc-edit", onclick: () => this.beginEdit() }, tt(this.editLabelKey(env)));
+      bind(edit, "text", (api) => api.t(this.editLabelKey(env)));
     } else if (caps.edit === false) {
-      const key = `core.doc.editOff.${caps.editLock || "switch"}`;
+      // An approved plan whose switch is off could be edited (as a revision) but for the switch.
+      const lock = caps.revise === false ? null : caps.editLock;
+      const key = `core.doc.editOff.${lock || "switch"}`;
       // A switch can be changed, so the notice links to where; a lock cannot.
-      const attrs = caps.editLock ? { class: "doc-edit-off small muted" }
+      const attrs = lock ? { class: "doc-edit-off small muted" }
         : { class: "doc-edit-off small muted", href: `#/settings/project/documents?project=${enc(this.ctx.project)}` };
-      edit = h(caps.editLock ? "span" : "a", attrs, tt(key));
+      edit = h(lock ? "span" : "a", attrs, tt(key));
       bind(edit, "text", (api) => api.t(key));
     }
     if (!edit) return record;
@@ -809,6 +840,35 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
   }
 }
 
+// The approved versions of a plan, newest first; each names what it changed on request.
+function planVersions(ctx, plan, versions) {
+  if (!versions || versions.length < 2) return null;
+  const P = ctx.project;
+  const row = (item, i) => {
+    const slot = h("div", { class: "version-diff" });
+    const compare = async () => {
+      if (slot.childNodes.length) { slot.replaceChildren(); return; }
+      try {
+        const res = await ctx.api(`${base(P)}/plans/${enc(plan)}/versions`, { from: String(versions[i - 1].version), to: String(item.version) });
+        slot.replaceChildren(diffPre((res?.data ?? res).diff.text, tt("core.revise.compare")));
+      } catch (error) {
+        toast(String(error?.message || error));
+      }
+    };
+    return h("li", { "data-version": String(item.version) },
+      link(`#/p/${enc(P)}/revision/${enc(item.revision)}`, tt("core.revise.version", { version: item.version })),
+      item.current ? h("strong", null, " ", tt("core.revise.current")) : null,
+      " · ", h("span", { class: "date" }, String(item.confirmedOn || item.at || "").slice(0, 10)),
+      item.decision ? [" · ", link(route.decision(P, item.decision), item.decision)] : null,
+      item.author ? [" · ", tt("core.revise.proposedBy", { author: authorName(item.author) })] : null,
+      item.kind && item.reason ? [" ", item.reason] : null,
+      i ? [" ", h("button", { type: "button", class: "btn small version-compare", onclick: compare }, tt("core.revise.compare"))] : null,
+      slot,
+    );
+  };
+  return section(tt("core.revise.versions"), h("ul", { class: "related plan-versions" }, versions.map(row).reverse()), { count: versions.length, open: false, id: "plan-versions" });
+}
+
 export class PlanDocPage extends OverviewDocPage {
   static docKind = "plan";
   constructor(ctx, opts = {}) {
@@ -844,6 +904,53 @@ export class PlanDocPage extends OverviewDocPage {
     }
     return shown;
   }
+  // ---- an approved plan is edited as a revision: a proposal the user approves here ----
+  revises(env) { return this.capabilitiesOf(env).revise === true && (env.submissions || []).every((item) => item.revise); }
+  canEdit(env) { return super.canEdit(env) || this.revises(env); }
+  editLabelKey(env) { return this.revises(env) ? "core.revise.edit" : super.editLabelKey(env); }
+  editFields(env) {
+    if (!this.revises(env)) return super.editFields(env);
+    return [
+      ...super.editFields(env),
+      { name: "reason", labelKey: "core.revise.reason", kind: "input" },
+      { name: "unaffected", labelKey: "core.revise.unaffected", kind: "input" },
+    ];
+  }
+  // A pending revision is edited further; one that no longer fits the plan is not a start.
+  async loadEditSource(env) {
+    const source = await super.loadEditSource(env);
+    const pending = this.revises(env) ? env.submissions?.[0] : null;
+    if (!pending) return source;
+    const facts = pending.revise;
+    const text = facts.stale.length ? {} : { body: facts.body };
+    // The claim was made for the pending text: it goes with it, and only while it stands.
+    const claim = facts.stale.length ? "" : facts.unaffected || "";
+    return { ...source, ...text, reason: facts.reason, unaffected: claim, decision: pending.decision };
+  }
+  async _renderEdit(env, token) {
+    await super._renderEdit(env, token);
+    const { body, unaffected } = this._fields;
+    if (!body || !unaffected) return;
+    const claim = unaffected.value;
+    body.addEventListener("input", () => {
+      if (claim && unaffected.value === claim && body.value !== this._baseline.body) unaffected.value = "";
+    });
+  }
+  savePayload(source, fields) {
+    if (!("reason" in fields)) return super.savePayload(source, fields);
+    const payload = { ...super.savePayload(source, fields), reason: fields.reason };
+    if (fields.unaffected.trim()) payload.unaffected = fields.unaffected;
+    if (source.decision) payload.decision = source.decision;
+    return payload;
+  }
+  async save(payload) {
+    if (!("reason" in payload)) return super.save(payload);
+    const saved = await makeWrite(this.ctx, `${base(this.ctx.project)}/plans/${enc(this.identOf())}`)("revise", payload);
+    this.notify(tt("core.revise.proposed"));
+    return saved;
+  }
+  // Nothing to decide or to compare above the form: that would leave the draft.
+  editHeader(env) { return this.header(env)[0]; }
   header(env) {
     const P = this.ctx.project;
     const info = env.plan;
@@ -861,7 +968,7 @@ export class PlanDocPage extends OverviewDocPage {
           h("span", { class: "pair" }, statusChip("plan", info.status)),
           info.owner ? pair(tt("core.pages.ownerPair"), info.owner) : null,
           info.reopenedOn ? h("span", { class: "pair reopened" }, tt("core.pages.reopenedOn", { date: info.reopenedOn })) : null,
-          h("span", { class: "muted", title: info.path }, tt("core.common.checksum", { sha: short(info.sha256) })),
+          h("span", { class: "muted", title: shownPath(info) }, tt("core.common.checksum", { sha: short(info.sha256) })),
           info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
         ),
         annotationSourceLinks(P, env.annotation?.annotationSources),
@@ -874,17 +981,23 @@ export class PlanDocPage extends OverviewDocPage {
           env.revisionOrigin === "imported-baseline" ? tt("core.pages.importedBaseline") : tt("core.pages.approvedRevision")),
         env.sourceChanged ? tt("core.pages.obsidianChanges") : null,
       ) : null,
-      (env.submissions || []).map((item) => section(
+      (env.submissions || []).map((item) => item.revise ? section(
+        tt("core.revise.pending"),
+        h("div", { class: "pending-revision" }, link(route.decision(P, item.decision), item.decision),
+          revisionSummary(item.revise), decisionActions(this.ctx, item.decisionRow)),
+        { id: "pending-revision" },
+      ) : section(
         tt("core.pages.submittedRevision", { rev: short(item.revision) }),
         h("div", null, link(route.decision(P, item.decision), item.decision), prose(item.html)),
         { open: false },
       )),
+      planVersions(this.ctx, info.id, env.versions),
       executionChecklist(P, info.workflow),
-    ];
+    ].flat(); // the reader takes nodes, not lists of nodes
   }
-  extraPanels(env, { reader }) {
+  extraPanels(env, { reader, main }) {
     const bundle = this._bundleOf();
-    if (!bundle) return null;
+    if (!bundle) return attachmentsSection(env.attachments);
     // Build into locals: contextRail rewires keyState.step onto its own
     // rail, and a superseded render must never point the live page's
     // keyboard tab switching at a detached rail. The staged fields commit
@@ -895,6 +1008,8 @@ export class PlanDocPage extends OverviewDocPage {
     this._stagedKeyState = keyState;
     this._stagedBundle = bundle;
     this._stagedBundleWarnings = this._bundleWarningsOf();
+    const files = attachmentsSection(env.attachments);
+    if (files) main.append(files);
     reader.append(rail);
     return null;
   }
@@ -908,7 +1023,7 @@ async function planPage(ctx) {
 
 export class EvidenceDocPage extends OverviewDocPage {
   static docKind = "evidence";
-  hrefBase(env) { return route.ev(this.ctx.project, env?.ev?.stem || this.ctx.arg); }
+  hrefBase(env) { return route.ev(this.ctx.project, evRef(env?.ev) || this.ctx.arg); }
   htmlOf(env) { return env?.ev?.html || ""; }
   titleOf(env) { return env?.ev?.stem || this.ctx.arg; }
   pageClass() { return "full-detail ev-page"; }
@@ -926,7 +1041,7 @@ export class EvidenceDocPage extends OverviewDocPage {
   header(env) {
     const P = this.ctx.project;
     return [
-      h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: env.ev.stem }), tt("core.pages.tabEvidence"))),
+      h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: evRef(env.ev) }), tt("core.pages.tabEvidence"))),
       this.partsOf(env).head,
     ];
   }
@@ -1012,7 +1127,7 @@ function noteHeader(page, env, { review = false } = {}) {
       crumbs: crumbsTo(page.ctx),
       title: n.title || n.stem,
       chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
-      meta: [h("span", { class: "muted" }, n.path), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
+      meta: [h("span", { class: "muted" }, shownPath(n)), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
     }),
     env.revisionHtml ? h("div", { class: "meta-line" },
       review ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),
@@ -1032,8 +1147,10 @@ function noteAside(page, env) {
     reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
     env.history?.length ? section(tt("core.pages.previousRevisions"), env.history.map((revision) =>
       h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
-    n.planRevision ? section(tt("core.pages.approvedPlanFreeze"),
+    env.madeUnder ? section(tt("core.revise.planVersion"), madeUnderPlan(P, env.madeUnder)) : null,
+    n.planRevision && n.type === "exec-plan" ? section(tt("core.pages.approvedPlanFreeze"),
       link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
+    attachmentsSection(env.attachments),
     section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
     section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
   );
@@ -1180,7 +1297,7 @@ async function healthPage(ctx) {
   const level = params.get("level") || "FAIL,WARN";
   const [check, doctor] = await Promise.all([api(`${base(P)}/check`, { level }), api(`${base(P)}/doctor`)]);
   const c = check.data;
-  const rows = [...c.findings, ...c.newCodes].map((f) => [statusChip("level", f.level), h("code", null, f.code), h("span", { class: "clip" }, f.where), formatUiText(f, "message")]);
+  const rows = [...c.findings, ...c.newCodes].map((f) => [statusChip("level", f.level), h("code", null, f.code), h("span", { class: "clip" }, f.whereLabel || f.where), formatUiText(f, "message")]);
   const node = h(
     "div",
     { class: "page health-page" },

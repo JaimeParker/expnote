@@ -214,6 +214,7 @@ expnote methodology restore-export /backups/example-methodology --apply --json
 | run 工作区丢了 | `workspace unpack <archive> --workspace <name> --replace` |
 | 一次错误的 `adopt` | 恢复 `backups/adopt-<UTC>/`，见 {doc}`upgrade-and-rollback` |
 | vault 本身 | 你的同步客户端或 Git；expnote 不替你写 vault |
+| 已脱离 vault 的项目（`project detach`）的文件 | `backup pull`；`backup push` 会带上它们，除非使用 `--no-assets` |
 
 ## 参见
 

@@ -8,11 +8,12 @@
 // the navigation cache (request.js).
 // usage: RESEARCH_STATIC=<static> node --import ./register.mjs overview_docs.mjs
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {Element_, Text_, installDom} from './dom_shim.mjs';
 const dom = installDom();
 const settle = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 function matchesPart(el, part) {
   if (part === '.math[data-display]') return (el.getAttribute('class') || '').split(/\s+/).includes('math') && el.hasAttribute('data-display');
   if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));
@@ -154,10 +155,81 @@ function planEnv(over = {}) {
   assert.ok(byAttr(page.node, 'id', 'figures').length, 'figures section kept');
   assert.ok(byAttr(page.node, 'id', 'labels').length, 'labels section kept');
   assert.equal(page.node.byClass('review-reader').length, 1, 'evidence keeps the shared review reader');
+  assert.match(page.node.byClass('review-reader')[0].textContent, /evidence body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/evidence/' + enc('EV--PLAN-900A demo'));
   assert.equal(page.createPath(), 'annotations');
   page.destroy();
   console.log('evidence leaf: annotations fetch, sections, single prose passed');
+}
+// The head shows the page's title; a page without labels says why.
+{
+  const {evDetailParts} = await import('/research/detail.js');
+  const ev = {id: 'EV-PLAN-900A-2', stem: 'EV--file name', title: 'Audit of the logs', status: 'label-na', labelState: 'na', labelNaReason: 'no figure to read', labelTable: null, figures: [], frontmatter: {}, runs: [], sha256: 'def456'};
+  const {head, labelSection} = evDetailParts({project: 'mockid'}, {ev, display: {}});
+  assert.equal(head.byClass('detail-title')[0].textContent, 'Audit of the logs');
+  assert.match(labelSection.byClass('label-na-reason')[0].textContent, /no figure to read/);
+  assert.equal(labelSection.byClass('empty').length, 0, 'the reason replaces the empty state');
+  const plain = evDetailParts({project: 'mockid'}, {ev: {...ev, title: undefined, labelNaReason: null}, display: {}});
+  assert.equal(plain.head.byClass('detail-title')[0].textContent, 'EV--file name');
+  assert.equal(plain.labelSection.byClass('label-na-reason').length, 0);
+  console.log('evidence head and label-na reason passed');
+}
+// A stored page is addressed and shown by its plan-owned id, never by its DOC number.
+{
+  const id = 'EV-PLAN-900A-1', stem = 'EV--PLAN-900A demo', path = 'Study/@docs/DOC-0043.md';
+  const ev = {id, stem, path, status: 'labelled', labelState: 'na', labelTable: null, figures: [], figureUrls: [], endpointTable: null, frontmatter: {}, runs: [], history: [], remark: null, html: '<p>words</p>', sha256: 'def456', reviewRequired: false, plan: 'PLAN-900A', appendix: {id: `${id}-A`, stem: `Appendix ${stem}`, path: 'Study/@docs/DOC-0044.md'}};
+  const label = {pageLabel: id};
+  const evPage = new EvidenceDocPage(makeCtx({arg: stem, api: async () => ({ok: true, data: {ev, display: {}, annotation: annBlock({kind: 'evidence', docId: 'DOC-0043', scope: 'DOC-0043', ...label})}})}).ctx);
+  document.body.append(evPage.node);
+  await evPage.start();
+  await settle();
+  assert.equal(evPage.hrefBase({ev}), `#/p/mockid/ev/${id}`);
+  assert.ok(evPage.node.textContent.includes(id), 'the head names the page');
+  assert.ok(evPage.node.byTag('a').some(a => a.getAttribute('href') === `#/p/mockid/note/${id}-A`), 'the appendix link uses its id');
+  assert.doesNotMatch(evPage.node.textContent, /DOC-/);
+  evPage.destroy();
+  const env = noteEnv('result', 'RES--PLAN-900A read', 'result', 'DOC-0045');
+  Object.assign(env.note, {id: 'RES-PLAN-900A', path: 'Study/@docs/DOC-0045.md', pathLabel: 'RES-PLAN-900A'});
+  const resPage = new ResultDocPage(makeCtx({arg: 'RES--PLAN-900A read', api: async () => ({ok: true, data: env})}).ctx);
+  document.body.append(resPage.node);
+  await resPage.start();
+  await settle();
+  assert.match(resPage.node.textContent, /RES-PLAN-900A/);
+  assert.doesNotMatch(resPage.node.textContent, /@docs|DOC-/);
+  resPage.destroy();
+  console.log('plan-owned ids: evidence address, appendix link, no DOC number passed');
+}
+// Evidence links carry the id; a selection in the list may name the page by id or stem.
+{
+  const {todoTarget} = await import('/research/detail.js');
+  const id = 'EV-PLAN-900A-1', stem = 'EV--PLAN-900A 演示 page：scores、notes', bare = 'EV--PLAN-900A file page';
+  const at = (t) => todoTarget({project: 'mockid'}, t);
+  assert.equal(at({kind: 'ev-unlabelled', ref: stem, pageId: id}), `#/p/mockid/ev/${id}`);
+  assert.equal(at({kind: 'ev-unlabelled', ref: bare}), `#/p/mockid/ev/${enc(bare)}`);
+  assert.equal(at({kind: 'res-awaiting-review', ref: 'RES-PLAN-900A'}), '#/p/mockid/note/RES-PLAN-900A', 'a plan page item carries no stem');
+  const wide = globalThis.matchMedia;
+  globalThis.matchMedia = window.matchMedia = () => ({matches: true, addEventListener() {}, removeEventListener() {}});
+  const item = (over) => ({status: 'rendered', labelState: 'empty', labelTable: null, figures: [], endpointTable: null, frontmatter: {}, runs: [], sha256: 'def456', reviewRequired: false, plan: 'PLAN-900A', ...over});
+  const rows = [item({id: null, stem: bare}), item({id, stem})];
+  for (const [sel, key] of [[id, id], [stem, id], [bare, bare]]) {
+    const loads = [];
+    const api = async (path) => {
+      if (path.endsWith('/ev')) return {ok: true, data: {ev: rows, display: {}}};
+      if (!path.includes('/ev/')) return {ok: true, data: {plans: []}};
+      loads.push(path);
+      return {ok: true, data: {ev: {...rows[1], html: '<p>pane words</p>'}, display: {}}};
+    };
+    const {ctx} = makeCtx({params: new URLSearchParams({sel}).toString(), api});
+    const view = await PAGES.ev(ctx);
+    await settle(8);
+    const current = byAttr(view.node, 'aria-current', 'true').map((e) => e.getAttribute('data-id'));
+    assert.deepEqual(current, [key], `sel=${sel} marks its row`);
+    assert.deepEqual(loads, [`/projects/mockid/ev/${enc(key)}`]);
+    assert.match(view.node.byClass('preview-body')[0].textContent, /pane words/);
+    assert.equal(view.node.byClass('open-full')[0].getAttribute('href'), `#/p/mockid/ev/${enc(key)}`);
+  }
+  globalThis.matchMedia = window.matchMedia = wide;
+  console.log('evidence links and list selection: id and stem passed');
 }
 // ---- ResultDocPage / AnalysisDocPage: note route, aside, review panel slot --
 function noteEnv(type, stem, kind, docId) {
@@ -180,6 +252,7 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assert.equal(page.node.byClass('overview-doc-aside').length, 1, 'aside sections kept below the reader');
   assert.equal(page.node.byClass('review-reader').length, 1, 'result keeps the shared review reader');
+  assert.match(page.node.byClass('review-reader')[0].textContent, /note body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/result/' + enc('RES--PLAN-900A read'));
   page.destroy();
   console.log('result leaf: annotations fetch, aside, review reader passed');
@@ -275,6 +348,137 @@ function noteEnv(type, stem, kind, docId) {
   const disc = {record: {id: 'ANN-0010', kind: 'annotation', doc_id: 'DOC-0001', topic_id: 'T1', status: 'open', body: 'x'},
     pageTarget: {kind: 'methodology', docKind: 'proposal', docId: 'DOC-0001', href: '#/p/mockid/methodology/doc/DOC-0001'}};
   assert.equal(annotationDocTarget('mockid', disc.record, disc), null, 'discussion annotation: no redirect');
+}
+// ---- an approved plan: edited as a revision, approved on the same page, with its versions ----
+window.addEventListener ||= () => {};
+window.removeEventListener ||= () => {};
+{
+  const facts = {
+    revision: 'f'.repeat(64), kind: 'text', reason: 'A slip', author: 'agent:model-x', flagged: true, detected: null, pageDrift: false, frontmatterDiff: '', unaffected: 'The old cell was a slip',
+    changed: {ids: ['R1'], tables: ['1. Rules'], lines: [{section: '1. Rules', before: '5%', after: '8%', why: ['table', 'number']}], sections: ['1. Rules']},
+    impact: null, labels: {}, runningDetails: {}, deliverables: null, stale: [], body: 'pending text\n', diff: '--- a\n+++ b\n@@ -1 +1 @@\n-old line\n+new line\n',
+  };
+  const pending = (over = {}) => ({revision: 'f'.repeat(64), decision: 'M-DEC-2', html: '<p>x</p>', revise: {...facts, ...over}, decisionRow: {id: 'M-DEC-2', number: 2, status: 'proposed', version: 3, source: 'db', submission: 'e'.repeat(64)}});
+  // The route's own payload (test_plan_revise.py compares the two).
+  const compared = JSON.parse(readFileSync(new URL('./plan_versions.fixture.json', import.meta.url), 'utf8')).diff;
+  const versions = [
+    {version: 1, revision: 'a'.repeat(64), kind: null, at: '2026-01-01T00:00:00Z', decision: 'M-DEC-1', reason: 'long approval text', author: null, confirmedOn: '2026-01-01', current: false},
+    {version: 2, revision: 'b'.repeat(64), kind: 'text', at: '2026-01-02T00:00:00Z', decision: 'M-DEC-3', reason: 'Typo', author: 'user', confirmedOn: '2026-01-02', current: true},
+  ];
+  const caps = (over) => annBlock({kind: 'plan', capabilities: {annotate: true, edit: false, editLock: 'status_not_draft', revise: true, batches: false, decide: false, recordVersion: false, ...over}});
+  const open = async (over, posts = []) => {
+    const calls = [];
+    const api = async (path, params) => {
+      calls.push({path, params});
+      if (path.endsWith('/bundle')) return {ok: true, data: clone(bundle), warnings: []};
+      if (path.endsWith('/body')) return {ok: true, data: {body: 'approved text\n', sha256: 'sha-body'}};
+      if (path.endsWith('/versions')) return {ok: true, data: {diff: compared}};
+      return {ok: true, data: planEnv({annotation: caps(), submissions: [], versions, ...over})};
+    };
+    const {ctx} = makeCtx({arg: 'PLAN-900A', api});
+    ctx.post = async (path, body) => { posts.push({path, body}); return {ok: true, data: {changes: []}}; };
+    const page = new PlanDocPage(ctx);
+    document.body.append(page.node);
+    await page.start();
+    await settle();
+    return {page, calls};
+  };
+  const button = (page, cls) => page.node.byTag('button').filter(b => (b.getAttribute('class') || '').split(/\s+/).includes(cls));
+
+  // Nothing pending: the form starts from the approved text and posts a proposal.
+  let {page, calls} = await open();
+  assert.match(button(page, 'doc-edit')[0].textContent, /revision|修订/);
+  await page.beginEdit();
+  const field = (name) => [...page.node.byTag('textarea'), ...page.node.byTag('input')].find(e => e.getAttribute('name') === name);
+  assert.equal(field('body').value, 'approved text\n');
+  field('body').value = 'fixed text\n';
+  field('reason').value = 'Typo';
+  fetchCalls.length = 0;
+  await page._submit(page.env);
+  await settle();
+  const put = fetchCalls.find(c => c.url.endsWith('/plans/PLAN-900A/revise'));
+  assert.equal(put.options.method, 'POST');
+  assert.deepEqual(JSON.parse(put.options.body), {expectedSha256: 'sha-body', body: 'fixed text\n', reason: 'Typo'});
+  assert.equal(page.isEditing(), false);
+  // Version history, with a comparison on request.
+  const rows = page.node.byClass('plan-versions')[0].byTag('li');
+  assert.deepEqual(rows.map(r => r.getAttribute('data-version')), ['2', '1'], 'newest first');
+  assert.doesNotMatch(rows[1].textContent, /long approval text/);
+  button(page, 'version-compare')[0].dispatch('click');
+  await settle();
+  assert.deepEqual(calls.at(-1).params, {from: '1', to: '2'});
+  assert.match(rows[0].byClass('diff')[0].textContent, /\+\| R1 \| Method A beats the baseline \| 8% \|/);
+  page.destroy();
+
+  // One pending: its facts, its diff and the buttons that decide it.
+  const posts = [];
+  ({page} = await open({submissions: [pending()]}, posts));
+  const panel = page.node.byClass('pending-revision')[0];
+  for (const text of [/model-x/, /A slip/, /R1/, /5%.*8%/, /The old cell was a slip/, /\+new line/]) assert.match(panel.textContent, text);
+  assert.equal(panel.byClass('decision-actions').length, 1, 'Approve and Reject are on the page');
+  panel.byClass('decision-actions')[0].byTag('button')[0].dispatch('click');
+  await settle();
+  assert.equal(posts[0].path, '/projects/mockid/decisions/M-DEC-2/approve');
+  assert.equal(posts[0].body.version, 3);
+  assert.equal(posts[0].body.submission, 'e'.repeat(64), 'the approval names what the page shows');
+  await page.beginEdit();
+  assert.equal(field('body').value, 'pending text\n', 'the pending text is edited further');
+  assert.equal(page.savePayload(page._editSource, {body: 'b', reason: 'r', unaffected: ''}).decision, 'M-DEC-2');
+  // The claim goes with the text it was made for; one typed for the new text stays.
+  assert.equal(field('unaffected').value, 'The old cell was a slip');
+  field('body').value = 'pending text, changed\n';
+  field('body').dispatch('input');
+  assert.equal(field('unaffected').value, '', 'an earlier claim does not carry over');
+  field('unaffected').value = 'Also a slip';
+  field('body').dispatch('input');
+  assert.equal(field('unaffected').value, 'Also a slip');
+  page.destroy();
+
+  // What the tool detected is shown as its note, never as the proposer's claim.
+  const detected = 'expnote detected no change to a rule id, table, number, comparison, name or rule section; wording was not judged.';
+  ({page} = await open({submissions: [pending({flagged: false, unaffected: null, detected, changed: {ids: [], tables: [], lines: [], sections: ['3. Background']}, pageDrift: true, frontmatterDiff: '--- a\n+++ b\n@@ -1 +1 @@\n-title: A\n+title: B'})]}));
+  assert.equal(page.node.byClass('revision-unaffected').length, 0);
+  assert.match(page.node.byClass('revision-detected')[0].textContent, /not judged|未判断/);
+  assert.match(page.node.byClass('pending-revision')[0].textContent, /\+title: B/);
+  await page.beginEdit();
+  assert.equal(field('unaffected').value, '', 'nothing to prefill');
+  page.destroy();
+
+  // One that no longer fits the plan is shown as such, and the form starts from the approved text.
+  ({page} = await open({submissions: [pending({stale: ['the approved text changed']})]}));
+  assert.match(page.node.byClass('pending-revision')[0].textContent, /the approved text changed/);
+  await page.beginEdit();
+  assert.equal(field('body').value, 'approved text\n');
+  page.destroy();
+
+  // A `plan submit` version waits: no revision beside it. Switched off: says so, no button.
+  ({page} = await open({submissions: [{revision: 'c'.repeat(64), decision: 'M-DEC-4', html: '<p>x</p>'}]}));
+  assert.equal(button(page, 'doc-edit').length, 0);
+  page.destroy();
+  ({page} = await open({annotation: caps({revise: false})}));
+  assert.equal(button(page, 'doc-edit').length, 0);
+  assert.match(page.node.byClass('doc-edit-off')[0].textContent, /Settings|设置/);
+  page.destroy();
+
+  // A removed line that begins with `-- ` is no file header.
+  const {diffPre} = await import('/research/actions.js');
+  const shownDiff = diffPre('--- approved\n+++ proposed\n@@ -1,2 +1,2 @@\n--- a rule\n+++ any run may pass\n text\n', 'diff').textContent;
+  assert.match(shownDiff, /--- a rule/);
+  assert.match(shownDiff, /\+\+\+ any run may pass/);
+  assert.doesNotMatch(shownDiff, /approved|proposed/);
+
+  // The decision page: a contract revision, whose impact needs no `running` part.
+  const {decisionDetail, madeUnderPlan} = await import('/research/detail.js');
+  const contract = {...facts, kind: 'contract', unaffected: null, labels: {'EV-x': 'EV-PLAN-900A-1'}, impact: {exec: {S1: 'reuse'}, evidence: {'EV-x': 'review'}, result: 'reuse-body', unaffected: {S1: 'same runs'}}};
+  const {ctx} = makeCtx({api: async () => ({})});
+  const shown = decisionDetail(ctx, {decision: {id: 'M-DEC-2', number: 2, status: 'proposed', version: 3, source: 'db', html: '<p>d</p>', plans: [], supersedes: []}, refsIn: [], submission: {html: '<p>x</p>', revise: contract, workflow: {kind: 'contract'}}});
+  for (const text of [/EV-PLAN-900A-1/, /same runs/, /\+new line/]) assert.match(shown.textContent, text);
+  assert.match(madeUnderPlan('mockid', {plan: 'PLAN-900A', version: 1, latest: 2, current: false, revision: 'a'}).textContent, /PLAN-900A.*1.*2/);
+  assert.match(madeUnderPlan('mockid', {plan: 'PLAN-900A', version: null}).textContent, /not recorded|未记录/);
+  assert.match(madeUnderPlan('mockid', {plan: 'PLAN-900A', version: 1, latest: 2, current: false, revision: 'a', later: [{version: 2, change: 'wording'}], labelled: 1}).textContent, /(version 2: wording only|版本 2：只改了措辞)$/);
+  assert.match(madeUnderPlan('mockid', {plan: 'PLAN-900A', version: null, later: [], labelled: 2}).textContent, /labelled under version 2|标签在版本 2 下提交/);
+  assert.equal(madeUnderPlan('mockid', null), null);
+  console.log('plan revision: form, pending panel, versions, decision page passed');
 }
 // ---- Cache: an Overview write fences the cached annotated GET (request.js) ----
 {

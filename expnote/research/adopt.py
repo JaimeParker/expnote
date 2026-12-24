@@ -21,13 +21,12 @@ from expnote.research.frontmatter import load_frontmatter, split_frontmatter
 from expnote.research.migrate_texts import retarget_links, set_schema_first
 from expnote.research.model import Note, parse_note
 from expnote.research.schemas import PLAN_STATUS_V3
-from expnote.research.textkit import fold, headings, nfc
+from expnote.research.textkit import fold, headings, nfc, strip_section_number
 from expnote.research.view import ProjectView
 from expnote.research.writeback import FileEdit
 from expnote.research.writes import WritePlan
 
 ID_NUMBER_RE = re.compile(r"^(\D*?)(\d+)")
-NUMBERING_RE = re.compile(r"^\d+(?:\.\d+)*[.)]?\s+")
 # A leading "<id>:" or "<id> - " in a heading; the id is dropped from a derived title.
 TITLE_ID_PREFIX_RE = re.compile(r"^(\S+?)(?:\s*[:\uff1a]|\s+[-\u2013\u2014])\s*(.*)$")
 NEXT_ID_RULE = (
@@ -249,7 +248,7 @@ def _frontmatter_changes(before: dict, after: dict) -> list[dict]:
 
 
 def _section_key(title: str) -> str:
-    return fold(" ".join(NUMBERING_RE.sub("", title.strip()).split()))
+    return fold(" ".join(strip_section_number(title).split()))
 
 
 def missing_sections(template_body: str, draft_body: str) -> list[str]:

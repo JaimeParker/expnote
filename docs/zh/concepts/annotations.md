@@ -96,7 +96,10 @@ expnote methodology doc supplement-add DOC-0042 --version 2 \
 ```
 
 需要声明多份补充材料时用 `--supplements-manifest`。不会隐式扫描，父版本在绑定
-时也不会覆盖先前的绑定。
+时也不会覆盖先前的绑定。这样发布的补充材料不占用 `DOC-` 编号，它的 id 是
+`DOC-0042/S01`。已经有自己编号的报告用
+`expnote methodology doc supplement-move DOC-0044 --parent DOC-0042` 变成补充材料，
+旧编号仍然指向它。
 
 ## 总览文档
 

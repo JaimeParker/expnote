@@ -24,6 +24,7 @@ from expnote.research.entities import (
 )
 from expnote.research.index import linked_workspaces, rel_prefix
 from expnote.research.model import Decision, Note
+from expnote.research.plan_ids import page_id
 from expnote.research.runs import stale_running_runs
 from expnote.research.schemas import EV_LABELLED_STATUSES, SUPPORTED_SCHEMAS
 from expnote.research.textkit import fold, iter_links, link_stem
@@ -153,16 +154,23 @@ class _Derive:
             if evidence_review_required(self.view, note) is False:
                 continue
             if note.get("status") not in EV_LABELLED_STATUSES:
+                name = page_id(self.view, note)
+                shown = shlex.quote(name or note.stem)
                 items.append(
                     _item(
                         "ev-unlabelled",
-                        "user",
+                        "agent",
                         "action",
                         note.stem,
-                        f"evidence page {note.stem} is not labelled yet and needs "
-                        "the user's labels",
-                        "open the evidence page and fill the label table",
+                        f"the labels of evidence page {note.stem} are not "
+                        "committed yet",
+                        "fill and commit them citing the user's words or the "
+                        "confirmed decision that delegates labels, or ask the user "
+                        "to fill them on the evidence page; the user confirms them "
+                        "when reviewing the result",
                         plan=plan_id_of(self.view, note),
+                        command=f"expnote ev label show {shown}{self.flag}",
+                        **({"pageId": name} if name else {}),
                     )
                 )
             if note.link_field("plan") is None and is_legacy(self.view, note):

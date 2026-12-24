@@ -2,11 +2,13 @@
 import { formatUiText, getLang, t as tt, tEnum } from "/research/i18n-research.js";
 import { renderMath } from "/research/math.js";
 import { reviewReader } from "/research/image-viewer.js";
-import { decisionActions, describeError, deviationCloseAction, evLabelEditor, planAdoptAction, refresh, toast, todoDoneButton, todoDropAction, todoTick } from "/research/actions.js";
+import { decisionActions, describeError, diffPre, deviationCloseAction, evLabelEditor, planAdoptAction, refresh, toast, todoDoneButton, todoDropAction, todoTick } from "/research/actions.js";
 import {
+  attachmentsSection,
   chip,
   commandBlock,
   emptyState,
+  evRef,
   h,
   icon,
   imageUrl,
@@ -22,6 +24,7 @@ import {
   route,
   section,
   short,
+  shownPath,
   statusChip,
   statusWord,
   toneOf,
@@ -138,12 +141,62 @@ export function deliverablesList(deliverables) {
   ));
 }
 
+// Which plan version a page was made under ("not recorded" on a page from before), what
+// each later version changed, and the version under which its labels were committed.
+export function madeUnderPlan(P, made) {
+  if (!made) return null;
+  const text = made.version === null ? tt("core.revise.madeUnderUnknown", { plan: made.plan })
+    : made.current ? tt("core.revise.madeUnder", { plan: made.plan, version: made.version })
+      : tt("core.revise.madeUnderOld", { plan: made.plan, version: made.version, latest: made.latest });
+  const notes = [
+    ...(made.later || []).map((v) => tt(`core.revise.later.${v.change}`, { version: v.version })),
+    made.labelled && made.labelled !== made.version ? tt("core.revise.labelledUnder", { version: made.labelled }) : null,
+  ].filter(Boolean);
+  return h("span", { class: "made-under muted" }, made.revision ? link(`#/p/${enc(P)}/revision/${enc(made.revision)}`, text) : text, notes.map((note) => ` · ${note}`));
+}
+
+export const authorName = (author) => (author === "user" ? tt("core.revise.you") : String(author || "").replace(/^agent:/, ""));
+
+// What the approver of a `plan revise` proposal has to judge: who proposes it and why, what
+// it changes, what happens to finished work, and the difference to the approved text.
+export function revisionSummary(facts) {
+  const changed = facts.changed || {};
+  const list = (key, items) => (items?.length ? h("li", null, tt(key), items.map((item, i) => [i ? ", " : "", h("code", null, item)])) : null);
+  const lines = (changed.lines || []).map((n) => h("li", null, n.section ? `${n.section}: ` : "", h("code", null, n.before || "–"), " → ", h("code", null, n.after || "–"),
+    h("span", { class: "muted small" }, " · ", n.why.map((why, i) => [i ? ", " : "", tt(`core.revise.why.${why}`)]))));
+  const names = facts.labels || {};
+  const named = (ident) => names[ident] || ident;
+  const impact = facts.impact && {
+    ...facts.impact,
+    exec: Object.fromEntries(Object.entries(facts.impact.exec || {}).map(([id, v]) => [named(id), v])),
+    evidence: Object.fromEntries(Object.entries(facts.impact.evidence || {}).map(([id, v]) => [named(id), v])),
+  };
+  const kept = Object.entries(facts.impact?.unaffected || {});
+  return h("div", { class: "revision-summary", "data-kind": facts.kind },
+    facts.stale?.length ? h("div", { class: "notice warn" }, icon("alert"), h("div", null, tt("core.revise.stale"), h("ul", null, facts.stale.map((why) => h("li", null, why))))) : null,
+    h("p", null, tt(facts.kind === "contract" ? "core.revise.kindContract" : "core.revise.kindText")),
+    h("p", null, tt("core.revise.proposedBy", { author: authorName(facts.author) }), " ", facts.reason),
+    facts.impactReplaced ? h("div", { class: "notice warn" }, icon("alert"), h("div", null, tt("core.revise.impactReplaced"))) : null,
+    facts.pageDrift ? h("div", { class: "notice warn" }, icon("alert"), h("div", null, tt("core.revise.pageDrift"))) : null,
+    facts.frontmatterDiff ? h("div", { class: "notice warn" }, icon("alert"), h("div", null, tt("core.revise.frontmatterDrift"), diffPre(facts.frontmatterDiff, tt("core.revise.frontmatterDrift")))) : null,
+    facts.flagged ? h("div", { class: "notice warn" }, icon("alert"), h("div", null, tt("core.revise.flagged"),
+      h("ul", null, list("core.revise.changedIds", changed.ids), list("core.revise.changedTables", changed.tables), lines))) : null,
+    !facts.flagged && changed.sections?.length ? h("ul", null, list("core.revise.changedSections", changed.sections)) : null,
+    facts.detected ? h("p", { class: "revision-detected muted" }, tt("core.revise.detectedNone")) : null,
+    facts.unaffected ? h("p", { class: "revision-unaffected" }, tt("core.revise.unaffectedSaid"), " ", facts.unaffected) : null,
+    impact ? revisionImpact({ impact, runningDetails: facts.runningDetails || {} }) : null,
+    kept.length ? h("ul", { class: "related" }, kept.map(([id, why]) => h("li", null, h("code", null, named(id)), " · ", why))) : null,
+    facts.deliverables ? section(tt("core.detail.deliverables"), deliverablesList(facts.deliverables), { open: false }) : null,
+    section(tt("core.detail.changesFromPlan"), diffPre(facts.diff, tt("core.detail.changesFromPlan"))),
+  );
+}
+
 function revisionImpact(workflow) {
   const impact = workflow.impact;
   const outcomes = { reuse: "core.detail.outcome.reuse", redo: "core.detail.outcome.redo", history: "core.detail.outcome.history", review: "core.detail.outcome.review", finish: "core.detail.outcome.finish", stop: "core.detail.outcome.stop", "reuse-body": "core.detail.outcome.reuse-body", rewrite: "core.detail.outcome.rewrite" };
   const items = [
     ...Object.entries(impact.exec).map(([id, action]) => [id, action]),
-    ...Object.entries(impact.running).map(([id, action]) => [`${id} · ${(workflow.runningDetails[id] || []).join(", ") || tt("core.detail.activeStage")}`, action]),
+    ...Object.entries(impact.running || {}).map(([id, action]) => [`${id} · ${(workflow.runningDetails[id] || []).join(", ") || tt("core.detail.activeStage")}`, action]),
     ...Object.entries(impact.evidence).map(([id, instruction]) => [id, instruction.action || instruction]),
     ...(impact.result ? [["RES", impact.result]] : []),
   ];
@@ -221,7 +274,12 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
     : d.decisionTextHtml
       ? [h("div", { class: "block" }, prose(d.decisionTextHtml)), d.landsTextHtml ? h("div", { class: "block" }, h("h3", null, tt("core.detail.sectionLands")), prose(d.landsTextHtml)) : null]
       : [d.html ? h("div", { class: "block" }, prose(d.html)) : emptyState(tt("core.detail.noDecisionText"))];
-  if (data.submission) {
+  if (data.submission?.revise) {
+    textBlocks.unshift(
+      revisionSummary(data.submission.revise),
+      section(tt("core.detail.submittedPlan"), prose(data.submission.html), { id: "submitted-plan", open: false }),
+    );
+  } else if (data.submission) {
     textBlocks.unshift(section(tt("core.detail.submittedPlan"), prose(data.submission.html), { id: "submitted-plan" }));
     if (data.submission.workflow) {
       textBlocks.unshift(section(tt("core.detail.deliverables"), deliverablesList(data.submission.workflow.deliverables)), revisionImpact(data.submission.workflow));
@@ -266,7 +324,7 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
           [tt("core.detail.kvRecordedVia"), d.source === "db" ? d.recordedVia : d.path],
           [tt("core.detail.kvVersion"), d.source === "db" ? String(d.version) : null],
         ]),
-        h("div", { class: "row-actions", "data-slot": "decision-actions" }, d.methodology && d.methodology.archive ? null : decisionActions(ctx, d)),
+        h("div", { class: "row-actions", "data-slot": "decision-actions" }, d.methodology && d.methodology.archive ? null : decisionActions(ctx, { ...d, submission: data.submission?.revise?.submission })),
         h("h3", null, tt("core.detail.citedBy"), " ", h("span", { class: "count" }, String(refs.length))),
         cited,
       ),
@@ -322,26 +380,28 @@ export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
         { header: label.header, rows: label.rows.map((r) => [r.key, ...r.values]), align: label.align },
         { filledColumn: label.filledColumn ?? label.valueColumns[0] ?? 1, htmlRows: label.rows.map((r) => [r.keyHtml, ...(r.valuesHtml || [])]), htmlHeader: label.headerHtml, title: tt("core.detail.evidenceLabelsTitle") },
       ) : null,
-      label ? null : emptyState(e.labelState === "missing" ? tt("core.detail.noLabelSection") : tt("core.detail.labelTableEmpty")),
+      e.labelNaReason ? h("p", { class: "label-na-reason" }, tt("core.detail.labelsNaReason", { reason: e.labelNaReason })) : null,
+      label || e.labelNaReason ? null : emptyState(e.labelState === "missing" ? tt("core.detail.noLabelSection") : tt("core.detail.labelTableEmpty")),
       e.remark ? h("div", { class: "remark" }, h("h4", null, tt("core.detail.remarkTitle")), h("pre", null, e.remark)) : null,
       h("div", { class: "row-actions", "data-slot": "ev-label-actions" }, editor),
-      editor || e.reviewRequired === false ? null : h("p", { class: "muted small" }, tt("core.detail.labelsEditableHint")),
+      editor || e.labelNaReason || e.reviewRequired === false ? null : h("p", { class: "muted small" }, tt("core.detail.labelsEditableHint")),
     ],
     { id: "labels", tone: toneOf("label", e.labelState), count: names(getLang())[e.labelState] || e.labelState },
   );
   const head = h(
       "header",
       { class: "detail-head" },
-      h("div", { class: "detail-ident" }, statusChip("ev", e.status), statusChip("label", e.labelState, names), fm.date ? h("span", { class: "date" }, fm.date) : null, e.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null),
-      h(heading, { class: "detail-title" }, e.stem),
+      h("div", { class: "detail-ident" }, e.id ? h("code", null, e.id) : null, statusChip("ev", e.status), statusChip("label", e.labelState, names), fm.date ? h("span", { class: "date" }, fm.date) : null, e.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null),
+      h(heading, { class: "detail-title" }, e.title || e.stem),
       h(
         "div",
         { class: "meta-line" },
         e.plan ? pair(tt("core.detail.planPairLower"), planTag(P, e.plan)) : null,
         e.execPlan ? pair(tt("core.detail.execPairLower"), link(route.note(P, e.execPlan), e.execPlan)) : null,
-        e.appendix ? h("span", null, link(route.note(P, e.appendix.stem), icon("doc"), tt("core.detail.appendixLink"))) : null,
+        e.appendix ? h("span", null, link(route.note(P, evRef(e.appendix)), icon("doc"), tt("core.detail.appendixLink"))) : null,
         e.labelledBy ? pair(tt("core.detail.labelledByPair"), e.labelledBy) : null,
         h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(e.sha256) })),
+        madeUnderPlan(P, data.madeUnder),
       ),
   );
   const sections = [
@@ -351,6 +411,7 @@ export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
     e.recordedLabelsHtml ? section(tt("core.detail.previouslyConfirmed"), prose(e.recordedLabelsHtml), { open: false, id: "recorded-labels" }) : null,
     e.runs.length ? section(tt("core.detail.runsSection"), h("p", null, e.runs.map((r) => [runRef(ctx, r), " "])), { count: e.runs.length, open: false }) : null,
     e.appendixHtml ? section(tt("core.detail.appendixSection"), prose(e.appendixHtml), { open: false, id: "appendix" }) : null,
+    attachmentsSection(data.attachments),
     e.sourceChanged ? h("p", { class: "muted small" }, tt("core.detail.sourceDiffers")) : null,
     e.history?.length || e.reviewRevision ? section(tt("core.detail.reviewVersions"), h("ul", { class: "related" },
       [...new Set([e.reviewRevision, ...(e.history || [])].filter(Boolean))].map((sha) =>
@@ -382,13 +443,13 @@ export function todoTarget(ctx, t) {
       return route.decision(P, t.ref);
     case "ev-unlabelled":
     case "ev-unmapped":
-      return route.ev(P, t.ref);
+      return route.ev(P, t.pageId || t.ref);
     case "plan-awaiting-approval":
     case "plan-gate-blocked":
     case "legacy-no-final-res":
       return route.plan(P, t.ref);
     case "res-awaiting-review":
-      return route.note(P, t.stem);
+      return route.note(P, t.stem || t.ref);
     default:
       return t.plan ? route.plan(P, t.plan) : t.stem ? route.note(P, t.stem) : null;
   }
@@ -485,7 +546,8 @@ function decisionBlock(ctx, data) {
     { class: "block todo-decision" },
     h("h3", null, link(route.decision(ctx.project, d.id), `#${d.number} ${d.title || d.id}`), " ", d.status !== "confirmed" ? statusChip("decision", d.status) : null),
     text ? prose(text) : null,
-    h("div", { class: "row-actions", "data-slot": "decision-actions" }, decisionActions(ctx, d)),
+    data.submission?.revise ? revisionSummary(data.submission.revise) : null,
+    h("div", { class: "row-actions", "data-slot": "decision-actions" }, decisionActions(ctx, { ...d, submission: data.submission?.revise?.submission })),
   );
 }
 
@@ -518,7 +580,7 @@ function aboutPairs(ctx, t, skipReference) {
     [tt("core.pages.colPlan"), t.plan ? planTag(P, t.plan) : null],
     [tt("core.detail.aboutDecision"), decisions.length ? decisions.map((id, i) => [i ? ", " : "", link(route.decision(P, id), id)]) : null],
     [tt("core.detail.aboutExecPlans"), t.execPlans && t.execPlans.length ? t.execPlans.map((e, i) => [i ? ", " : "", link(route.note(P, e.stem), e.id, icon("chevron"))]) : null],
-    [tt("core.detail.aboutEvidence"), t.kind.startsWith("ev-") ? link(route.ev(P, t.ref), t.ref, icon("chevron")) : null],
+    [tt("core.detail.aboutEvidence"), t.kind.startsWith("ev-") ? link(route.ev(P, t.pageId || t.ref), t.pageId || t.ref, icon("chevron")) : null],
     [tt("core.detail.aboutNote"), t.stem ? link(route.note(P, t.stem), t.stem, icon("chevron")) : null],
     [tt("core.detail.aboutRuns"), t.runs && t.runs.length ? t.runs.map((id) => [runRef(ctx, id), " "]) : null],
     [tt("core.detail.aboutReference"), skipReference ? null : h("code", null, t.ref)],
@@ -530,7 +592,7 @@ export function todoDetail(ctx, t, { extras = {}, heading = "h1" } = {}) {
   const { deviation = null, decisions = [] } = extras;
   const title = deviation ? tt("core.detail.deviationTitle", { id: deviation.id, status: deviation.status }) : formatUiText(t, "message");
   const actions = [deviation ? deviationCloseAction(ctx, deviation) : null, planAdoptAction(ctx, t), todoDoneButton(ctx, t), todoDropAction(ctx, t)].filter(Boolean);
-  const evLink = t.kind === "ev-unlabelled" ? h("a", { class: "btn primary", href: route.ev(ctx.project, t.ref) }, tt("core.detail.openLabelEditor"), icon("chevron")) : null;
+  const evLink = t.kind === "ev-unlabelled" ? h("a", { class: "btn primary", href: route.ev(ctx.project, t.pageId || t.ref) }, tt("core.detail.openLabelEditor"), icon("chevron")) : null;
   const reviewLink = t.kind === "res-awaiting-review" ? h("a", { class: "btn primary", href: route.note(ctx.project, t.stem) }, tt("core.detail.openResultReview"), icon("chevron")) : null;
   return h(
     "article",
@@ -564,7 +626,7 @@ export function notePreview(ctx, n, { href } = {}) {
   return h(
     "article",
     { class: "detail" },
-    h("header", { class: "detail-head" }, h("div", { class: "detail-ident" }, n.type ? h("span", null, n.type) : null, n.status ? statusWord("muted", n.status) : null), h("h2", { class: "detail-title" }, n.title || n.stem), h("div", { class: "meta-line" }, h("span", { class: "muted" }, n.path))),
+    h("header", { class: "detail-head" }, h("div", { class: "detail-ident" }, n.type ? h("span", null, n.type) : null, n.status ? statusWord("muted", n.status) : null), h("h2", { class: "detail-title" }, n.title || n.stem), h("div", { class: "meta-line" }, h("span", { class: "muted" }, shownPath(n)))),
     h("div", { class: "block" }, prose(n.html)),
     href ? h("p", null, link(href, tt("core.detail.openFullPage"), icon("chevron"))) : null,
   );

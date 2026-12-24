@@ -83,6 +83,7 @@ expnote 在研究文件夹之外保留两个根目录：一个**配置 home** �
   events.jsonl                   只追加的审计日志
   journal/                       回写用的前像日志
   revisions/<sha256>.md          文档资源，按内容寻址
+  revisions/assets/<sha256>      页面附件和登记时的图片，按内容寻址
   backups/adopt-<UTC>/           `methodology adopt` 提交前写下的备份
   profile.md                     （managed 项目）profile 笔记
   images/                        （managed 项目）插图
@@ -94,13 +95,20 @@ expnote 在研究文件夹之外保留两个根目录：一个**配置 home** �
 项目编号是唯一的键；目录名把 `/` 换成 `_`。`annotations.sqlite` 是以下内容的
 事实来源：Ruling、Decision、Question、Finding、Risk、来源、链接、协作约定、
 术语、计划链接、批次、文档、文档正文和用户原话。`decisions.sqlite` 保存计划循环
-和严格工作流的决策。在独立的 `managed` 项目里，命令显示的文档路径形如
-`@docs/DOC-0004.md`，状态目录里只有 profile、插图、证据文件、备份、两个 SQLite
+和严格工作流的决策。存在 SQLite 里的文档在 JSON 输出中的路径形如
+`@docs/<文档 id>.md`，例如 `@docs/EV-PLAN-001-1.md`；页面和人读输出只显示 id。
+在独立的 `managed` 项目里，状态目录里只有 profile、插图、证据文件、备份、两个 SQLite
 库以及它们的 WAL/锁文件；没有 vault 文件夹。
 
 文档正文是一行记录，不是一个文件。`revisions/<sha256>.md` 是按哈希命名的副本，
 由 `doc write-revisions` 为旧代码路径写出；它是派生数据，而 `doc export` 才是
 在人类要求的位置写出文档的命令。
+
+SQLite 承载的项目把插图放在状态目录的 `images/` 里。`ev publish` 和 `res publish`
+会把只存在于 vault 的图片复制进来，从不写 vault。页面自己的文件是附件：表 `doc_attachments`
+保存名字、SHA-256、角色和使用该文件的页面版本，字节存为 `revisions/assets/<sha256>`，
+多个页面共用时也只存一份（用 `expnote attach verify` 检查）。已登记的 evidence 页面在登记时的图片也存在那里。所以图片文件
+移动或消失后页面仍然完整。命令和查找顺序见{ref}`zh-attachments`。
 
 ## 导出包
 
@@ -173,6 +181,11 @@ expnote 跟随项目 profile（{doc}`../start/faq`）：
 根目录下的笔记以 `@discuss/<path>` 引用。`expnote project migrate-layout`、
 `results-in-vault`、`storage` 和 `restore-storage` 在布局之间迁移，并保留一份
 经过校验的备份。
+
+执行 `expnote project detach` 之后，`split` 项目的研究文件夹是
+`<data home>/research/content/<id>/`，其下的路径与 vault 中相同，所以每个 `@vault/<path>`
+键仍然有效。`projects.toml` 的 `former_vault_roots` 记录它离开的 vault，项目状态目录中的
+`detach.json` 保存 `--undo` 需要的内容。见 {ref}`脱离 vault <zh-cli-leave-vault>`。
 
 ## `_expnote/` —— 有效文件与冻结文件
 

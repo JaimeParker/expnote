@@ -37,17 +37,19 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import re
 from urllib.parse import quote
 
 from expnote.db import now_iso
 from expnote.research import (
     agent_products,
     annotation_address,
+    attachments,
     discussions,
     doc_capabilities,
+    doc_ids,
     doc_kinds,
     entities,
+    plan_ids,
 )
 from expnote.research.annotation_store import (
     annotation_awaiting,
@@ -437,7 +439,9 @@ class BaseDoc:
     def render(self, text, store=None):
         from expnote.research.render import render_markdown
 
-        return render_markdown(text, self.view)
+        note = getattr(self, "note", None)
+        attached = attachments.page_files(self.view, note.doc_id if note else None)
+        return render_markdown(text, self.view, attached=attached)
 
     def outline(self, text=None):
         return []
@@ -650,11 +654,8 @@ def load_document(view, kind, ident, *, store=None):
     if (
         store is not None
         and kind != "methodology"
-        and re.fullmatch(r"DOC-\d+", str(ident).strip(), re.IGNORECASE)
+        and (row := _registered_row(store, kind, ident)) is not None
     ):
-        row = store.doc_for_ref(ident, kind=kind)
-        if row is None:
-            raise _not_found(f"no {kind} document: {ident}")
         # A SQLite-carried note has a virtual path, which need not spell the
         # row's file_key: only its doc_id names the row.
         if row.get("carrier") == "sqlite":
@@ -666,10 +667,23 @@ def load_document(view, kind, ident, *, store=None):
                 if row.get("file_key") in _note_file_keys(view, n)
             )
         note = next(hits, None)
-        if note is None:
+        if note is not None:
+            return cls(view, ident, store=store, note=note, doc_row=row)
+        if doc_ids.is_doc_number(str(ident).strip()):
             raise _not_found(f"no {kind} document: {ident}")
-        return cls(view, ident, store=store, note=note, doc_row=row)
     return cls.resolve(view, ident, store=store)
+
+
+def _registered_row(store, kind, ident):
+    """The row of the registered `kind` document that a document id names, else
+    None. A DOC number names nothing else, so an unknown one is refused."""
+    named = doc_ids.current_id(store.conn, ident)
+    row = store.get("discussion_docs", named) if named else None
+    if row is not None and row["doc_kind"] == kind:
+        return row
+    if doc_ids.is_doc_number(str(ident).strip()):
+        raise _not_found(f"no {kind} document: {ident}")
+    return None
 
 
 def _note_file_keys(view, note):
@@ -707,6 +721,7 @@ class MethodologyDoc(AnnotatableDoc):
         doc = cls(view, ident, store=store)
         if store is not None:
             doc._doc_row_cache = store.get("discussion_docs", doc.doc_id)
+            doc.doc_id = doc._doc_row_cache["doc_id"]
         return doc
 
     def _row(self, store):
@@ -899,6 +914,7 @@ class MethodologyDoc(AnnotatableDoc):
             "supplements": supplements,
             "doc_id": self.doc_id,
             "version_seq": seq,
+            "attached": attachments.page_files(self.view, self.doc_id, version=seq),
         }
         rendered = render_discussion(text, self.view, store, **render_options)
         linked = [
@@ -959,6 +975,7 @@ class MethodologyDoc(AnnotatableDoc):
             "round_id": doc.get("topic_id"),
             "html": rendered,
             "supplements": supplements,
+            "attachments": attachments.listing(self.view, self.doc_id, version=seq),
             "supplementParents": doc_supplements.parents_for(store, self.doc_id, seq),
             "anchorLayout": 2,
             "topic_docs": core["topic_docs"],
@@ -1068,6 +1085,21 @@ class OverviewDoc(AnnotatableDoc):
             slug=self.slug(),
             note_uid=self.note_uid(),
             disk_sha256=self._disk_sha256(),
+            facts=self._id_facts(),
+        )
+
+    def _id_facts(self):
+        """What the id of this document is made from, on its first registration."""
+        note, view = self.note, self.view
+        if note is None:
+            return plan_ids.PageFacts(self.kind, self.note_uid())
+        parent = view.snapshot.note(note.link_field("parent") or "")
+        own = note.get("id")
+        return plan_ids.PageFacts(
+            view.snapshot.entity_type(note) or self.kind,
+            own if isinstance(own, str) else None,
+            entities.plan_id_of(view, note),
+            plan_ids.page_id(view, parent) if parent is not None else None,
         )
 
     def _disk_sha256(self):
@@ -1223,6 +1255,10 @@ class OverviewDoc(AnnotatableDoc):
             capabilities=caps,
             project_id=self.project_id,
         )
+        # What the page calls the document where a DOC number would stand.
+        payload["pageLabel"] = (
+            plan_ids.shown_name(self.view, self.note) if self.is_carried() else None
+        )
         payload["earlierOpen"] = (
             []
             if readonly
@@ -1245,7 +1281,8 @@ class OverviewDoc(AnnotatableDoc):
 
     # -- writes (caller holds the transaction) --------------------------------
     def edit_body(
-        self, store, *, body, expected_sha256, actor="gui", change_note=""
+        self, store, *, body, expected_sha256, actor="gui", change_note="",
+        folder=None,
     ):
         """Replace the body of a SQLite-carried document, keeping its
         frontmatter byte for byte (the Web editor never sees or rewrites it).
@@ -1254,7 +1291,8 @@ class OverviewDoc(AnnotatableDoc):
         a per-document lock forbids it; `CONFLICT` when `expected_sha256` is
         not the stored text's. The pre-image stays in `doc_texts` and the new
         version records `source='edit'`, so an annotation made before the edit
-        stays on the version it was written on.
+        stays on the version it was written on. `folder`: the body was read from a
+        file there (a publication of the page, `attachments.attach_text`).
         """
         if not isinstance(body, str):
             raise _bad_value("body must be text")
@@ -1285,7 +1323,17 @@ class OverviewDoc(AnnotatableDoc):
             source="edit",
             change_note=change_note,
         )
-        return {**done, "beforeSha256": live["current_sha256"]}
+        attached = attachments.attach_text(
+            store,
+            self.view.context,
+            done["docId"],
+            attachments.FileBytes.of(raw, folder),
+            actor=actor,
+            new_version=done["sha256"] != live["current_sha256"],
+            before=None if folder else stored,
+            view=self.view,
+        )
+        return {**done, "beforeSha256": live["current_sha256"], **attached}
 
     def record_version(self, store, *, expected_sha256):
         text = self.body()
@@ -1452,6 +1500,23 @@ class PlanDoc(OverviewDoc):
                 return row["body"]
         return self.note.body
 
+    def capabilities(self, store=None, *, historical=False):
+        """An approved plan is not edited but revised: `revise` says so (true when
+        the edit switch lets the Web editor propose a revision). Exec-plans, which
+        share this class, never have it."""
+        caps = super().capabilities(store, historical=historical)
+        from expnote.research.plan_revise import REVISABLE
+
+        if (
+            caps["editLock"] == "status_not_draft"
+            and self.note.type == "plan"
+            and self.note.get("status") in REVISABLE
+        ):
+            facts = {**self.doc_facts(historical=historical), "status": "draft"}
+            switch = doc_capabilities.resolve(self.kind, store=store, facts=facts)
+            caps["revise"] = switch["edit"]
+        return caps
+
     def page_href(self, version=None, ann=None):
         ident = self.note_uid() or self.ident
         return self._href("plan", ident, version=version, ann=ann)
@@ -1475,8 +1540,10 @@ class EvidenceDoc(OverviewDoc):
         return self.carried_text() if self.is_carried() else self.note.body
 
     def page_href(self, version=None, ann=None):
-        stem = self.note.stem if self.note else self.ident
-        return self._href("ev", stem, version=version, ann=ann)
+        name = self.ident
+        if self.note:
+            name = plan_ids.page_id(self.view, self.note) or self.note.stem
+        return self._href("ev", name, version=version, ann=ann)
 
 
 class _IndexedNoteDoc(OverviewDoc):

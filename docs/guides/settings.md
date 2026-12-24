@@ -14,6 +14,10 @@ The search box finds a section by its name or by the name of a setting in it, in
 English or Chinese. The Project group needs a project: without one, its sections
 say so.
 
+The **×** beside the title closes Settings and goes back to the page you opened it
+from (or to the project, or home, when you came by a link). Unsaved changes in an
+editor are asked about first.
+
 ## Who a setting applies to
 
 Each section names its scope and the files that hold it.
@@ -74,6 +78,9 @@ from:
 | Personal | from Personal Defaults |
 | This project | set for this project |
 | Locked | cannot be switched (methodology documents) |
+
+The edit switch for plans also covers an approved plan: its page then offers
+**Edit as a revision**, which takes effect when you approve it on the same page.
 
 **Reset to inherited** removes the value set at that level; it is the same as
 choosing *Inherit*. The same resolution applies on the command line:

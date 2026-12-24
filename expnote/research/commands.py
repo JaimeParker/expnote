@@ -34,6 +34,7 @@ from expnote.research.errors import ResearchError
 from expnote.research.guide import RESEARCH_GUIDE, render_research_guide
 from expnote.research.home import plan_rows
 from expnote.research.index import refresh_index
+from expnote.research.plan_ids import path_labels
 from expnote.research.registry import open_project
 from expnote.research.search import SearchFilters, search_notes
 from expnote.research.todos import (
@@ -82,8 +83,8 @@ semantic_app = typer.Typer(
 index_app.add_typer(semantic_app, name="semantic")
 
 plan_app = typer.Typer(
-    help="Plans: list, show, bundle, submit, checklist, condition, advance, close, "
-    "withdraw, reopen, adopt, next-id.",
+    help="Plans: list, show, versions, bundle, submit, revise, checklist, condition, "
+    "advance, close, withdraw, reopen, adopt, next-id.",
     epilog="Examples: `expnote plan bundle <PLAN_ID> --json` (all context of a plan); "
     "`expnote plan advance <PLAN_ID> --to running --apply`; "
     "`expnote plan reopen <PLAN_ID> --decision <DECISION_ID> --apply`. "
@@ -104,7 +105,9 @@ exec_app = typer.Typer(
 )
 ev_app = typer.Typer(
     help="Evidence pages: list, split, register, publish, label (show, set, commit).",
-    epilog="Labels are the user's: `expnote ev label show <EV> --json`.",
+    epilog="The agent fills and commits labels, citing the user's words or a "
+    "confirmed decision; the user confirms them with the result: "
+    "`expnote ev label show <EV> --json`.",
 )
 res_app = typer.Typer(
     help="Results: list, publish, submit, review (draft > first-read > confirmed).",
@@ -181,6 +184,7 @@ def _list_command(
                 {key: select_fields(page, fields)},
                 warnings=warnings_of(view) if warnings_of else [],
                 meta=view.meta(total=len(items), limit=limit, nextCursor=next_cursor),
+                labels=path_labels(view),
             )
 
     run_command(command, as_json, action, lambda data: _table(data[key], columns))
@@ -196,7 +200,9 @@ def _show_command(
 ) -> None:
     def action() -> CommandResult:
         with open_view(project, refresh=not no_refresh) as view:
-            return CommandResult(build(view), meta=view.meta())
+            return CommandResult(
+                build(view), meta=view.meta(), labels=path_labels(view)
+            )
 
     run_command(command, as_json, action)
 
@@ -547,6 +553,7 @@ def search_command(
                 found,
                 warnings=quiet_warnings,
                 meta=view.meta(total=total, limit=limit, nextCursor=next_cursor),
+                labels=path_labels(view),
             )
 
     run_command(
@@ -616,6 +623,7 @@ def _unified_search(
                 total=len(found["hits"]), limit=limit, nextCursor=next_cursor,
                 **found["_meta"],
             ),
+            labels=path_labels(view),
         )  # fmt: skip
 
 
@@ -678,7 +686,12 @@ def read_command(
         with open_view(project, refresh=not no_refresh) as view:
             found = read_many(view, ids, options, workspace=workspace)
             warnings = found.pop("_warnings", [])
-            result = CommandResult(found, warnings=warnings, meta=view.meta())
+            result = CommandResult(
+                found,
+                warnings=warnings,
+                meta=view.meta(),
+                labels=path_labels(view),
+            )
         if found["failed"] == len(found["items"]):
             first = found["items"][0]["error"]
             result.exit_code = 3
@@ -772,7 +785,12 @@ def links_command(
                 "count": len(rows),
                 "links": rows,
             }
-            return CommandResult(data, _stale_warnings(state), meta=view.meta())
+            return CommandResult(
+                data,
+                _stale_warnings(state),
+                meta=view.meta(),
+                labels=path_labels(view),
+            )
 
     def render(data: dict) -> str:
         return "\n".join(
@@ -824,7 +842,12 @@ def backlinks_command(
             finally:
                 conn.close()
             data = {"ref": found.to_dict(), "count": len(rows), "backlinks": rows}
-            return CommandResult(data, _stale_warnings(state), meta=view.meta())
+            return CommandResult(
+                data,
+                _stale_warnings(state),
+                meta=view.meta(),
+                labels=path_labels(view),
+            )
 
     def render(data: dict) -> str:
         return "\n".join(
@@ -896,7 +919,9 @@ def plan_next_id(
 
     def action() -> CommandResult:
         with open_view(project, refresh=not no_refresh) as view:
-            return CommandResult(build(view), meta=view.meta())
+            return CommandResult(
+                build(view), meta=view.meta(), labels=path_labels(view)
+            )
 
     def render(data: dict) -> str:
         return data["id"] or (
@@ -938,6 +963,50 @@ def plan_show(
     _show_command(
         "plan show", build, project=project, as_json=as_json, no_refresh=no_refresh
     )
+
+
+@plan_app.command("versions")
+def plan_versions(
+    plan_id: Annotated[
+        str,
+        typer.Argument(metavar="ID", help="PLAN frontmatter id (from `plan list`)."),
+    ],
+    diff: Annotated[
+        tuple[str, str] | None,
+        typer.Option("--diff", metavar="FROM TO", help="Compare two versions."),
+    ] = None,
+    project: ProjectOption = None,
+    no_refresh: NoRefreshOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """List the approved versions of a plan: date, approver, decision and reason."""
+    from expnote.research.plan_revise import versions_data
+
+    def render(data: dict) -> str:
+        lines = [
+            f"v{v['version']}{' *' if v['current'] else ''}  {v['at'][:10]}  "
+            f"{v['decision'] or v['action']}  {v['confirmedBy'] or v['actor']}  "
+            f"{v['revision'][:12]}  {v['reason'] or ''}".rstrip()
+            for v in data["versions"]
+        ] or ["no approved version yet"]
+        lines += [
+            f"pending: {p['decision']}  submission {p['submission']}  "
+            f"{p['kind'] or 'plan submit'}  {p['reason'] or ''}".rstrip()
+            for p in data["pending"]
+        ]
+        if "diff" in data:
+            lines += ["", data["diff"]["text"] or "(same text)"]
+        return "\n".join(lines)
+
+    def action() -> CommandResult:
+        with open_view(project, refresh=not no_refresh) as view:
+            return CommandResult(
+                versions_data(view, plan_id, diff),
+                meta=view.meta(),
+                labels=path_labels(view),
+            )
+
+    run_command("plan versions", as_json, action, render)
 
 
 @plan_app.command("bundle")
@@ -1058,7 +1127,7 @@ def plan_bundle(
                 "nextCursor": next_section,
                 "sections": list(shown),
             }
-            return CommandResult(shown, warnings, meta)
+            return CommandResult(shown, warnings, meta, labels=path_labels(view))
 
     run_command("plan bundle", as_json, action)
 
@@ -1253,7 +1322,7 @@ def ev_list(
     _list_command(
         "ev list",
         "ev",
-        ["stem", "plan", "status", "labelState"],
+        ["id", "stem", "plan", "status", "labelState"],
         build,
         project=project,
         as_json=as_json,
@@ -1453,7 +1522,9 @@ def next_command(
         _one_of("--owner", owner, ("user", "agent"))
         with open_view(project, refresh=not no_refresh) as view:
             data, warnings = next_steps(view, owner)
-            return CommandResult(data, warnings, view.meta())
+            return CommandResult(
+                data, warnings, view.meta(), labels=path_labels(view)
+            )
 
     def render(data: dict) -> str:
         lines = [
@@ -1691,6 +1762,7 @@ def note_show(
         with open_view(project, refresh=not no_refresh) as view:
             page = note_page(view, False, view.project_id, stem)
             meta = view.meta()
+            labels = path_labels(view)
         note = page["note"]
         data = {
             "note": note,
@@ -1702,7 +1774,7 @@ def note_show(
         }
         if include_body:
             data["body"] = page["_current"]
-        return CommandResult(data, meta=meta)
+        return CommandResult(data, meta=meta, labels=labels)
 
     def render(data: dict) -> str:
         note = data["note"]

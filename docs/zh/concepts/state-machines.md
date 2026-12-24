@@ -34,6 +34,16 @@ expnote 里每种记录的状态空间都很小：有一条命令把它推到下
 - **结题**在这份计划产出的任何 Finding 还没落实时会被拒绝（`LOOP.NO_FINDING`、
   `LOOP.FINDING_UNRESOLVED`），`--force` 不跳过这个闸门。
 
+过了 `draft` 的计划，正文只能通过用户批准的修订来改（`plan revise`，或计划页上的
+**以修订方式编辑**）：
+
+| 修订 | 何时 | 批准后的效果 |
+| --- | --- | --- |
+| 正文 | 下游什么都不变 | 页面显示新正文；所有状态不变 |
+| 约定 | 影响清单写明已完成的工作如何处理 | 计划处于 `running`；沿用的阶段保留清单；已确认的结论回到 `draft` |
+
+`closed` 的计划要先重新打开。同一时间只能有一个待批准的修订。
+
 ## 执行阶段
 
 `PLAN-001-S1` 是一份计划的一个阶段。
@@ -54,12 +64,13 @@ expnote 里每种记录的状态空间都很小：有一条命令把它推到下
 
 | 状态 | 含义 | 由什么推动 |
 | --- | --- | --- |
-| `rendered` | 页面已生成，等待打标签 | `ev label set`、`ev label commit`（用户动作） |
-| `labelled` | 用户给图和端点表打过标签 | 终态 |
-| `label-na` | 不适用打标签，并已说明 | 终态 |
+| `rendered` | 页面已生成，等待打标签 | `ev label set`、`ev label commit`（agent 执行，需要授权） |
+| `labelled` | 看图标签已填写并提交 | 终态；页面改动后要重新登记并提交 |
+| `label-na` | 没有适用的标签；原因在 `label_na_reason`（`ev label commit --not-applicable`） | 终态；同上 |
 
-打标签的步骤需要用户授权；`ev label show` 会打印标签表和作为 compare-and-swap
-基准的 sha256。
+打标签的步骤需要授权：用户的原话，或把打标签交给 agent 的已确认 decision。用户在通过
+结论时确认标签，也可以自己在 Web UI 里填。`ev label show` 会打印标签表和作为
+compare-and-swap 基准的 sha256。
 
 ## 结论
 

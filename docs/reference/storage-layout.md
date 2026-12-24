@@ -86,6 +86,7 @@ rewrite the local paths in `config.toml`.
   events.jsonl                   append-only audit log
   journal/                       pre-image journal for writeback
   revisions/<sha256>.md          a document resource, content addressed
+  revisions/assets/<sha256>      page attachments and registered figures, content addressed
   backups/adopt-<UTC>/           the backup `methodology adopt` takes before it commits
   profile.md                     (managed projects) the profile note
   images/                        (managed projects) figures
@@ -98,14 +99,24 @@ The project id is the only key; the directory name replaces `/` with `_`.
 `annotations.sqlite` is the source of truth for Rulings, Decisions, Questions,
 Findings, Risks, sources, links, agreements, glossary terms, plan links, batches,
 documents, document texts and the user's words. `decisions.sqlite` holds the
-plan-loop and strict-workflow decisions. In a standalone `managed` project the
-document paths shown by commands look like `@docs/DOC-0004.md`, and the state
-directory holds only the profile, figures, evidence files, backups and the two
+plan-loop and strict-workflow decisions. A document kept in SQLite has the path
+`@docs/<document id>.md` in JSON output, such as `@docs/EV-PLAN-001-1.md`; pages and
+human output show the id alone. In a standalone `managed` project the
+state directory holds only the profile, figures, evidence files, backups and the two
 SQLite stores plus their WAL/lock files; there is no vault folder.
 
 A document's text is a row, not a file. `revisions/<sha256>.md` is a hash-named
 copy that `doc write-revisions` writes for older code paths; it is derived, and
 `doc export` is the command that writes a document where a human asked for it.
+
+The figures of a SQLite-carried project live in the state directory's `images/`.
+`ev publish` and `res publish` copy an image that only the vault holds into it and
+never write to the vault. The page itself keeps its files as attachments: the table
+`doc_attachments` holds the name, SHA-256, role and the page versions that use the
+file, and the bytes are `revisions/assets/<sha256>`, stored once however many pages
+use them (`expnote attach verify` checks them). A registered evidence page also keeps
+the figures of its registration there. Pages therefore stay complete when image files
+move or disappear. See {ref}`en-attachments` for the commands and the lookup order.
 
 ## The export bundle
 
@@ -183,6 +194,12 @@ prefix for the research folder), and a note under an
 external discussions root as `@discuss/<path>`. `expnote project migrate-layout`,
 `results-in-vault`, `storage` and `restore-storage` move between the layouts and
 keep a verified backup.
+
+After `expnote project detach` the research folder of a `split` project is
+`<data home>/research/content/<id>/`, with the same paths below it as in the vault, so
+every `@vault/<path>` key stays valid. `former_vault_roots` in `projects.toml` names the
+vault it left, and `detach.json` in the project's state directory holds what `--undo`
+needs. See {ref}`Leaving the vault <en-cli-leave-vault>`.
 
 ## `_expnote/` — live and frozen files
 

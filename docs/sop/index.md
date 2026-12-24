@@ -26,7 +26,7 @@ SOP records the study's reasoning around those executions.
 4 EXEC freeze -> registered Runs
    |
    v
-5 EV label -> RES review and confirmation
+5 EV labels (agent) -> RES review and confirmation
    |
    v
 6 Findings -> optional Analysis

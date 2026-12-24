@@ -10,17 +10,19 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import unicodedata
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC
 from functools import partial
 from pathlib import Path
 
-from expnote.research import entities
+from expnote.research import attachments, entities, plan_ids
 from expnote.research.checks import (
     _check_exec_plan,
     _check_plan,
     _check_result,
+    ambiguous_headings,
     finding_ui,
     label_state,
     rules_sha256,
@@ -48,7 +50,7 @@ from expnote.research.edits import (
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.model import FindingSink, Note
-from expnote.research.schemas import DEVIATION_IMPACT
+from expnote.research.schemas import DEVIATION_IMPACT, EV_LABELLED_STATUSES
 from expnote.research.snapshot import earlier_cycle_links
 from expnote.research.textkit import find_section, fold, link_stem, split_table_row
 from expnote.research.view import ProjectView
@@ -151,7 +153,37 @@ class WritePlan:
     closing_plan: str | None = None  # Recheck the Finding gate at commit.
 
 
-def execute_plan(
+def execute_plan(view: ProjectView, plan: WritePlan, **options) -> CommandResult:
+    """Dry-run (exit 4) unless `apply`; no changes at all is a plain success.
+
+    The options are those of `_execute_plan`. Changed plan-family pages held in the
+    store also carry the name a reader sees (`pathLabel`, `pageId`)."""
+    result = _execute_plan(view, plan, **options)
+    data = result.data
+    created = [c for c in data.get("changes", []) if c.get("requestedPath")]
+    if created and view.context.entry.carrier == "sqlite":
+        from expnote.research.view import open_view
+
+        # A new page is named only once it is stored.
+        with open_view(context=view.context) as fresh:
+            result.labels = plan_ids.path_labels(fresh)
+            names = {
+                n.doc_id: plan_ids.page_id(fresh, n)
+                for n in fresh.snapshot.notes
+                if n.doc_id
+            }
+        for item in [data, *(data.get("created") or [])]:
+            if names.get(item.get("docId")):
+                item["pageId"] = names[item["docId"]]
+    else:
+        result.labels = plan_ids.path_labels(view)
+    for change in data.get("changes", []):
+        if label := result.labels.get(change["path"]):
+            change["pathLabel"] = label
+    return result
+
+
+def _execute_plan(
     view: ProjectView,
     plan: WritePlan,
     *,
@@ -161,7 +193,6 @@ def execute_plan(
     confirm_command: str | None = None,
     actor: str | None = None,
 ) -> CommandResult:
-    """Dry-run (exit 4) unless `apply`; no changes at all is a plain success."""
     if view.context.entry.workflow:
         from expnote.research.storage import require_storage_ready
         from expnote.research.workflow import prepare_write
@@ -171,6 +202,9 @@ def execute_plan(
     context = WriteContext.for_project(view.context, actor)
     changes = plan_changes(context, plan.edits)
     data = dict(plan.data)
+    attached = attachments.attach_to_changes(view, changes)
+    plan.warnings.extend(attached.pop("warnings"))
+    data.update({key: found for key, found in attached.items() if found})
     if plan.finalize is not None:
         plan.finalize(data)
     meta = view.meta()
@@ -211,6 +245,7 @@ def execute_plan(
         )
     applied = list(result.applied)
     warnings.extend(result.warnings)
+    warnings.extend(_sync_plan_text(view, context, plan, command))
     for source, target in plan.renames:
         try:
             moved = rename_path(context, source, target, command=command)
@@ -368,6 +403,7 @@ def _execute_store_plan(
             )  # fmt: skip
             applied += applied_docs.applied
             warnings += applied_docs.warnings
+            warnings += _sync_plan_text(view, context, plan, command)
         else:
             with write_lock(context), store.transaction():
                 _recheck_close(view, plan, warnings)
@@ -411,6 +447,14 @@ def _execute_store_plan(
     return CommandResult(data, warnings, meta)
 
 
+def _sync_plan_text(view, context, plan, command) -> list[dict]:
+    """The export of the stored pages, after `plan revise` text went onto the page
+    (as `doc edit` does); a failure is a warning, the change is committed."""
+    if not any(edit.address == "plan-revision" for edit in plan.edits):
+        return []
+    return attachments.sync_export(view.context, context, command, "the plan page is")
+
+
 def _two_store_apply(
     view, context, plan, changes, store, backend, op, stamp, warnings, *,
     command, no_quiet,
@@ -452,15 +496,24 @@ def written_date(view: ProjectView) -> str:
     return view.clock().astimezone().date().isoformat()
 
 
-def require_authorization(authorization: str | None, what: str) -> str:
+def require_authorization(
+    authorization: str | None, what: str, *, own_words: bool = False
+) -> str:
+    """`own_words`: an earlier decision would not do, so do not suggest one."""
     text = (authorization or "").strip()
     if not text:
         raise ResearchError(
             "USER_ONLY",
-            f"{what} is the user's decision and cannot be made by an agent alone",
+            f"{what} needs the user's words; an agent cannot do it on its own"
+            if own_words
+            else f"{what} needs the user's words or a confirmed decision; an agent "
+            "cannot do it on its own",
             exit_code=7,
             remediation=(
-                "pass --authorization with the user's own words (or the id of an "
+                "pass --authorization with what the user said about this revision, or "
+                "let the user click Approve in the GUI"
+                if own_words
+                else "pass --authorization with the user's own words (or the id of an "
                 "earlier confirmed decision), or let the user click in the GUI"
             ),
         )
@@ -502,13 +555,14 @@ def _fm_edit(
     note: Note,
     items: list[tuple[str, str]],
     expected_sha256: str | None,
+    remove: frozenset[str] = frozenset(),
 ) -> FileEdit:
     keys = ",".join(key for key, _ in items)
     return view.edit(
         note,
         "set-key",
         f"frontmatter:{keys}",
-        transform=lambda text: edit_frontmatter(text, items),
+        transform=lambda text: edit_frontmatter(text, items, remove),
         # The gates were checked against the indexed text: swap only if it is current.
         expected_sha256=expected_sha256 or view.file_sha256(note.rel),
     )
@@ -693,20 +747,27 @@ def plan_decision_set(
     authorization: str | None = None,
     by: str | None = None,
     expected_version: int | None = None,
+    expected_revision: str | None = None,
     by_user: bool = False,
     apply: bool = True,
     scope: str | None = None,
 ) -> WritePlan:
     """`by_user` is the GUI path: the user clicked, so no authorization is required.
 
-    `authorization` then carries the user's optional note.
+    `authorization` then carries the user's optional note. `expected_revision` is the
+    digest of the submission that the user read (`workflow.submission_digest`: text,
+    kind, impact, claim); confirming a `plan revise` proposal needs it, so that an
+    approval never covers one that replaced it.
     """
+    expected_revision = (expected_revision or "").strip().lower() or None
     if status in ("confirmed", "rejected"):
         if by_user:
             authorization = (authorization or "").strip() or None
         else:
             authorization = require_authorization(
-                authorization, f"marking a decision {status}"
+                authorization,
+                f"marking a decision {status}",
+                own_words=_names_revision(view, ident),
             )
     elif status != "superseded":
         raise ResearchError(
@@ -762,6 +823,19 @@ def plan_decision_set(
         )
     version = decision.version if expected_version is None else expected_version
     warnings: list[dict] = []
+    edits: list[FileEdit] = []
+    revises = status != "superseded" and scope == RESEARCH and _revises_plan(
+        view, number
+    )
+    if revises:
+        if not by_user:
+            _require_own_words(authorization, f"{status} for this revision")
+        _require_revision_read(view, ident, number, status, expected_revision, by_user)
+        if status == "confirmed":
+            from expnote.research.workflow import revision_edits
+
+            edits = revision_edits(view, number)
+            warnings += _labels_again(view, number)
     successor: int | None = None
     if status == "superseded":
         successor, warnings = _check_successor(view, ident, number, by, scope=scope)
@@ -788,7 +862,10 @@ def plan_decision_set(
         ):
             from expnote.research.workflow import confirm_submission
 
-            confirm_submission(view, store, number, actor, at, apply=apply)
+            confirm_submission(
+                view, store, number, actor, at,
+                apply=apply, expected_revision=expected_revision,
+            )  # fmt: skip
 
     summary = [f"-status: {current}", f"+status: {status}"]
     if status == "superseded":
@@ -797,6 +874,8 @@ def plan_decision_set(
         summary.append(f"+confirmed_by: {confirmed_by}")
         if authorization:
             summary.append(f"+authorization: {authorization}")
+        if revises and expected_revision:
+            summary.append(f"+submission: {expected_revision}")
     op = StoreOp(
         "decision-set",
         f"decision:{ident}",
@@ -805,8 +884,128 @@ def plan_decision_set(
         backend=decision_backend(scope),
     )
     return WritePlan(
-        [], base, authorization=authorization, warnings=warnings, store_op=op
+        edits, base, authorization=authorization, warnings=warnings, store_op=op
     )
+
+
+def _labels_again(view: ProjectView, number: int) -> list[dict]:
+    """An approved revision sends evidence to review: say what is to be done."""
+    impact = view.cache["proposals"][number].get("impact") or {}
+    pages = []
+    for ident, action in (impact.get("evidence") or {}).items():
+        if action != "reuse" and action != "history":
+            note = entities.find_by_id(view, "evidence", ident)
+            pages.append(plan_ids.page_id(view, note) or note.stem)
+    if not pages:
+        return []
+    return [
+        {
+            "code": "EVIDENCE_LABELS_AGAIN",
+            "message": f"commit the labels of {', '.join(pages)} again (`expnote "
+            "ev label commit`): this revision sends the evidence to review; until then "
+            "`check` may report its labels or observation",
+        }
+    ]
+
+
+def _revises_plan(view: ProjectView, number: int) -> bool:
+    """Whether the decision holds a `plan revise` proposal."""
+    from expnote.research.workflow import revision_kind
+
+    return bool(revision_kind(view.cache.get("proposals", {}).get(number)))
+
+
+def _names_revision(view: ProjectView, ident: str) -> bool:
+    try:
+        return _revises_plan(view, _decision(view, ident)[0])
+    except ResearchError:
+        return False  # reported where the decision is looked up
+
+
+def _require_revision_read(view, ident, number, status, expected, by_user) -> None:
+    """Confirming needs the digest of the submission that the user read."""
+    from expnote.research.workflow import revision_changed, submission_digest
+
+    plan_id, text = view.cache["submissions"][number]
+    current = submission_digest(plan_id, text, view.cache["proposals"].get(number))
+    if expected and expected != current:
+        raise revision_changed(ident, expected, current)
+    if status == "confirmed" and not expected:
+        raise ResearchError(
+            "REVISION_NOT_NAMED",
+            f"{ident} holds a proposed revision of {plan_id}; an approval must name "
+            "the submission that the user read",
+            exit_code=2,
+            remediation="open the plan page and approve the revision shown there"
+            if by_user
+            else f"`expnote plan versions {plan_id}` lists the pending revision; show "
+            "the user what it changes and what happens to finished work, then pass "
+            "--expected-revision <its submission digest>",
+        )
+
+
+_CITED = "\0"  # stands for a citation
+# `DEC-0001` with a stage or not, a hash; `DEC 0001` with its capital words
+# (`DEMO DEC 0001`).
+_ID_RE = re.compile(r"[A-Z][A-Z0-9-]*-\d+[A-Z0-9-]*|\b(?=\w*\d)[0-9a-f]{7,64}\b", re.I)
+_SPACED_ID_RE = re.compile(r"((?:\b[A-Z][A-Z0-9]*[ _]+)*)\b[A-Z][A-Z0-9]*[ _]?\d+\b")
+_CJK = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+
+
+def _quotes_user(text: str) -> bool:
+    """Whether an authorization says anything once its citations, and the words that
+    only introduce them (`plan_words.json`), are gone. One short Latin word (`ok`,
+    `yes`) does not: nobody can tell what it answers."""
+    from expnote.research.plan_diff import WORDS
+
+    skip, approval, cites = WORDS["not_words"], WORDS["approval"], WORDS["citation"]
+
+    def spaced(match):  # `APPROVE DEC 0001`: the first word is no part of the id
+        words = match[1].split()
+        return " ".join(w for w in words if w.lower() in approval["en"]) + _CITED
+
+    rest = _ID_RE.sub(_CITED, unicodedata.normalize("NFKC", text))
+    rest = _SPACED_ID_RE.sub(spaced, rest)
+    # `per the earlier decision` cites one without its id.
+    rest = re.sub(
+        rf"{cites['en']}|{cites['zh']}", _CITED, rest, flags=re.I
+    )
+    # The approval of the cited record: `approved in <id>`, or the verb after the id.
+    latin, signs = "|".join(approval["en"]), "|".join(approval["zh"])
+    link = "|".join(skip["en"])
+    rest = re.sub(
+        rf"\b(?:{latin})\s+(?:(?:{link})\s+)+{_CITED}"
+        rf"|{_CITED}\s*(?:(?:is|was|{cites['zh_link']})\s*)*(?:(?:{latin})\b|{signs})",
+        _CITED, rest, flags=re.I,
+    )  # fmt: skip
+    cited = _CITED in rest
+    words = [
+        word
+        for word in re.findall(rf"[^\W\d_{_CJK}]+(?:['\u2019][a-z]+)?", rest)
+        if word.lower() not in skip["en"]
+        # A record type next to a citation: `DEC-0001 revision DEC`.
+        and not (cited and len(word) > 1 and word.isupper()
+                 and word.lower() not in approval["en"])
+    ]  # fmt: skip
+    left = re.sub("|".join(sorted(skip["zh"], key=len, reverse=True)), " ", rest)
+    if re.search(f"[{_CJK}]", left):
+        return True
+    return len(words) > 1 or any(len(word) > 3 for word in words)
+
+
+def _require_own_words(authorization: str, what: str) -> None:
+    """Refuse an authorization that only cites records: an earlier one does not say
+    anything about the text the user has to judge now."""
+    if not _quotes_user(authorization):
+        from expnote.research import lifecycle
+
+        lifecycle.require(
+            False,
+            "REVISION_AUTHORIZATION",
+            f"Quote what the user said ({what}): ids of earlier decisions or plans do "
+            "not approve or reject a plan revision. After a one-word answer, quote "
+            "the question too.",
+        )
 
 
 def decision_id_of(view: ProjectView, number: int | None) -> str:
@@ -960,7 +1159,7 @@ def plan_ev_label_set(
     authorization: str | None,
     expected_sha256: str | None = None,
 ) -> WritePlan:
-    authorization = require_authorization(authorization, "filling the user's labels")
+    authorization = require_authorization(authorization, "filling the evidence labels")
     note = entities.find_by_id(view, "evidence", ident)
     if note.get("status") != "rendered" and not _can_review_evidence_changes(
         view, note
@@ -969,6 +1168,7 @@ def plan_ev_label_set(
             f"{note.stem} is {note.get('status')!r}; labels are edited while it is "
             "rendered",
             [{"code": "EV.NOT_RENDERED", "ok": False, "message": note.stem}],
+            remediation=_relabel_hint(note),
         )
     if not values and remark is None:
         raise ResearchError(
@@ -986,8 +1186,13 @@ def plan_ev_label_set(
     )
     from expnote.research.lifecycle import review_evidence
 
-    plan = WritePlan([edit], {"ev": note.stem, "row": row}, authorization=authorization)
+    data = {**_ev_name(view, note), "row": row}
+    plan = WritePlan([edit], data, authorization=authorization)
     return review_evidence(view, note, plan, commit=False)
+
+
+def _ev_name(view: ProjectView, note) -> dict:
+    return {"ev": note.stem, "pageId": plan_ids.page_id(view, note)}
 
 
 def plan_ev_label_commit(
@@ -995,20 +1200,29 @@ def plan_ev_label_commit(
     ident: str,
     *,
     authorization: str | None,
+    not_applicable: str | None = None,
     expected_sha256: str | None = None,
 ) -> WritePlan:
-    authorization = require_authorization(authorization, "committing the user's labels")
+    """Commit the filled labels, or (`not_applicable`: the reason) that none apply."""
+    authorization = require_authorization(
+        authorization, "committing the evidence labels"
+    )
     note = entities.find_by_id(view, "evidence", ident)
+    if not_applicable is not None:
+        return _label_na_commit(
+            view, note, not_applicable, authorization, expected_sha256
+        )
     if note.get("status") == "labelled" and not _can_review_evidence_changes(
         view, note
     ):
-        return WritePlan([], {"ev": note.stem, "to": "labelled"})
+        return WritePlan([], {**_ev_name(view, note), "to": "labelled"})
     if note.get("status") != "rendered" and not _can_review_evidence_changes(
         view, note
     ):
         raise gate_failed(
             f"{note.stem} is {note.get('status')!r}; only rendered pages are labelled",
             [{"code": "EV.NOT_RENDERED", "ok": False, "message": note.stem}],
+            remediation=_relabel_hint(note),
         )
     state = label_state(note.body, view.profile)
     if state != "filled":
@@ -1026,8 +1240,70 @@ def plan_ev_label_commit(
     from expnote.research.lifecycle import review_evidence
 
     plan = WritePlan(
-        [_fm_edit(view, note, items, expected_sha256)],
-        {"ev": note.stem, "from": "rendered", "to": "labelled"},
+        [_fm_edit(view, note, items, expected_sha256, frozenset({"label_na_reason"}))],
+        {**_ev_name(view, note), "from": "rendered", "to": "labelled"},
+        authorization=authorization,
+    )
+    return review_evidence(view, note, plan, commit=True)
+
+
+def _relabel_hint(note: Note) -> str | None:
+    """How to undo or change a committed label status."""
+    if note.get("status") not in EV_LABELLED_STATUSES:
+        return None
+    return (
+        "to change it, change the page (`ev publish`), register it again "
+        "(`ev register`), then commit the labels, or --not-applicable with the reason"
+    )
+
+
+def _label_na_commit(
+    view: ProjectView,
+    note: Note,
+    reason: str,
+    authorization: str,
+    expected_sha256: str | None,
+) -> WritePlan:
+    """Record that no label applies to the page: the same review as a commit."""
+    from expnote.research.lifecycle import review_evidence
+
+    reason = " ".join(reason.split())
+    if not reason:
+        raise ResearchError(
+            "USAGE_MISSING_OPTION",
+            "--not-applicable needs the reason why no label applies",
+            exit_code=2,
+        )
+    status = note.get("status")
+    changed = _can_review_evidence_changes(view, note)
+    if (
+        status == "label-na"
+        and note.get("label_na_reason") == reason
+        and not changed
+    ):
+        return WritePlan([], {**_ev_name(view, note), "to": "label-na"})
+    if status != "rendered" and not changed:
+        raise gate_failed(
+            f"{note.stem} is {status!r}; only rendered pages are marked not applicable",
+            [{"code": "EV.NOT_RENDERED", "ok": False, "message": note.stem}],
+            remediation=_relabel_hint(note),
+        )
+    if entities.ev_has_labels(view, note):
+        raise gate_failed(
+            f"the label table of {note.stem} holds labels; commit them, or remove "
+            "them from the page before marking it not applicable",
+            [{"code": "EV.LABELS_PRESENT", "ok": False, "message": note.stem}],
+        )
+    _require_cited_decision_confirmed(view, authorization)
+    items = [
+        ("status", "label-na"),
+        ("label_na_reason", yaml_quote(reason)),
+        ("labelled_on", written_date(view)),
+        ("label_authorization", yaml_quote(authorization)),
+    ]
+    plan = WritePlan(
+        [_fm_edit(view, note, items, expected_sha256, frozenset({"labelled_by"}))],
+        {**_ev_name(view, note), "from": status, "to": "label-na", "reason": reason},
         authorization=authorization,
     )
     return review_evidence(view, note, plan, commit=True)
@@ -1052,7 +1328,11 @@ def plan_ev_labels_by_user(
     status flip, so the file is read, hashed and replaced once.
     """
     note = entities.find_by_id(view, "evidence", ident)
-    base = {"ev": note.stem, "rows": [key for key, _ in rows], "committed": commit}
+    base = {
+        **_ev_name(view, note),
+        "rows": [key for key, _ in rows],
+        "committed": commit,
+    }
     if (
         note.get("status") == "labelled"
         and commit
@@ -1068,6 +1348,7 @@ def plan_ev_labels_by_user(
             f"{note.stem} is {note.get('status')!r}; labels are edited while it is "
             "rendered",
             [{"code": "EV.NOT_RENDERED", "ok": False, "message": note.stem}],
+            remediation=_relabel_hint(note),
         )
     if not rows and remark is None and not commit:
         raise ResearchError(
@@ -1085,7 +1366,7 @@ def plan_ev_labels_by_user(
             if column.strip() not in value_columns:
                 raise ResearchError(
                     "ADDRESS_NOT_FOUND",
-                    f"{column!r} is not a column the user fills",
+                    f"{column!r} is not a label column",
                     exit_code=3,
                     details={"columns": sorted(value_columns)},
                 )
@@ -1112,6 +1393,7 @@ def plan_ev_labels_by_user(
                     ("labelled_by", "user"),
                     ("labelled_on", today),
                 ],
+                {"label_na_reason"},
             )
         return text
 
@@ -1182,6 +1464,7 @@ def plan_plan_advance(
         from expnote.research.methodology_plan import preflight_close
 
         warnings = preflight_close(view, plan_id, apply=apply, command="plan advance")
+        warnings += _pending_revision_warnings(view, plan_id)
     updates: dict[str, str] = {"status": to}
     literals: dict[str, str] = {"status": to}
     if to in ("approved", "closed", "superseded", "withdrawn"):
@@ -1489,6 +1772,7 @@ def plan_plan_close(
         from expnote.research.methodology_plan import preflight_close
 
         warnings = preflight_close(view, plan_id, apply=apply, command="plan close")
+    warnings += _pending_revision_warnings(view, plan_id)
     number = snap.last_decision_number + 1
     ident = decision_id(profile.decision_id_prefix, number)
     today = written_date(view)
@@ -1569,6 +1853,23 @@ def plan_plan_close(
         closing_plan=plan_id if not withdrawn else None,
     )
     return lifecycle.conclusion(view, page, plan, force=force, withdrawn=withdrawn)
+
+
+def _pending_revision_warnings(view: ProjectView, plan_id: str) -> list[dict]:
+    from expnote.research.workflow import pending_submissions
+
+    if not view.context.entry.workflow:
+        return []
+    return [
+        {
+            "code": "REVISION_PENDING",
+            "message": f"{decision_id_of(view, number)} holds a proposed revision of "
+            f"{plan_id} that waits for the user; it cannot be approved once the plan "
+            "is closed or withdrawn: reject it, or decide on it first",
+        }
+        for number in pending_submissions(view, plan_id)
+        if _revises_plan(view, number)
+    ]
 
 
 def _snapshot_with_record(view: ProjectView, record: dict):
@@ -1693,6 +1994,12 @@ def plan_exec_freeze(
     if stored != digest:
         updates["rules_sha256"] = literals["rules_sha256"] = digest
     if not matches_previous:
+        if text := ambiguous_headings(note.body, profile.heading_rules):
+            raise gate_failed(
+                f"the rules section of {exec_id} is ambiguous: {text}",
+                [_gate("EXEC.RULES_AMBIGUOUS", exec_id)],
+                remediation="keep one heading for the rules section, then freeze",
+            )
         updates["frozen_on"] = literals["frozen_on"] = written_date(view)
     if amend:
         previous = note.get("rules_amended_by")

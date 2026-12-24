@@ -237,8 +237,8 @@ PLAN-002	approved		Clip epsilon ablation
 ```
 
 确认 decision 会激活提交并让 `PLAN-002` 变为 `approved`；不需要再单独跑
-`plan advance --to approved`。`sweep` 交付物带 `review: "user"`，所以它的证据需要
-你的标注，之后阶段才能完成。
+`plan advance --to approved`。`sweep` 交付物带 `review: "user"`，所以提交
+Result 之前必须先提交它的证据标签；你在审阅 Result 时确认这些标签。
 
 ## 第 4 步 —— EXEC：冻结规则并绑定 Run
 
@@ -376,12 +376,13 @@ $ expnote run update t2p-eps3-s2 --workspace ppo-runs --status finished ...
 
 ## 第 5 步 —— EV + RES：发布并标注 Evidence，然后审阅 Result
 
-**为什么：** `Evidence` 是一个阶段的观察；你在写完整读数之前先标注它的含义，让
+**为什么：** `Evidence` 是一个阶段的观察；标签在完整读解之前记下图看起来怎样，让
 解读显式化。`Result` 是单个 Plan 的判定；你审阅并确认它或退回它。见
 {doc}`../concepts/evidence-result-analysis`。
 
-**谁操作：** EV 和 RES 正文由 agent（或你）写；**你的操作**是标注 EV 各行、
-提交标签并审阅 RES。**Web UI：** evidence 在
+**谁操作：** EV 和 RES 正文由 agent（或你）写；**你的操作**是审阅
+RES，同时也就确认了标签。标签由 agent 填写并提交，引用你的原话（如本例）或委托打标签的
+已确认 decision；你也可以自己填。**Web UI：** evidence 在
 `#/p/ppo/ev/EV--PLAN-002%20Epsilon%20sweep%20readout`，result 在
 `#/p/ppo/note/RES--PLAN-002%20Epsilon%20sweep%20readout`，exec plan 在
 `PLAN-002` 页面上。
@@ -418,7 +419,7 @@ expnote ev register "$EV" --exec PLAN-002-S1 \
 ```console
 $ expnote ev publish "$EV" --from-file "$T/ev.md" --expected-sha256 "$(sha "$EV")" ... --apply
 Publish document
-replace  @docs/DOC-0011.md  [published-body]
+replace  EV-PLAN-002-1  [published-body]
 figures: ["images/eps3-kl.svg"]
 runs: ["t2p-eps3-s1", "t2p-eps3-s2"]
 applied 2 change(s)
@@ -427,7 +428,7 @@ ev register: PLAN-002, record-a295e027d7a05cde811c2002e6a09f42
 applied 1 change(s)
 ```
 
-阅读标签表，作为用户填写每一行，然后提交：
+阅读标签表，填写每一行，然后提交：
 
 ```bash
 expnote ev label set "$EV" --row "eps3 seed 1" \
@@ -445,7 +446,7 @@ expnote ev label commit "$EV" \
 
 ```console
 $ expnote ev label set "$EV" --row "eps3 seed 1" ... --apply
-edit-row  @docs/DOC-0011.md  [label-row:eps3 seed 1]
+edit-row  EV-PLAN-002-1  [label-row:eps3 seed 1]
 -| eps3 seed 1 |  |
 +| eps3 seed 1 | mean KL 0.009, below target |
 applied 2 change(s)
@@ -618,12 +619,12 @@ $ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --projec
 | --- | --- | --- | --- |
 | 范围 | 一个 EXEC 阶段 | 一个 Plan 循环 | 跨多个已确认 Result |
 | 谁来写 | agent 渲染并登记 | agent 编写并提交 | 只有用户决定时 agent 才起草 |
-| 必需的用户操作 | **读之前标注输出** | **审阅并确认或退回** | **决定是否真的写一份** |
+| 必需的用户操作 | 没有单独的动作：随 Result 一起确认标签 | **审阅并确认或退回** | **决定是否真的写一份** |
 | 状态 | `rendered` → `labelled` 或 `label-na` | `draft` → `first-read` → `confirmed` | Overview 文档状态 |
 | 命令 | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B --apply` |
 | 供给 | 给一个阶段的已标注观察 | Plan 的判定和被检验的 Decision | 方法论变更与下一轮 |
 
-`EV--PLAN-002 Epsilon sweep readout` 是你在阶段层面标注的观察。
+`EV--PLAN-002 Epsilon sweep readout` 是阶段层面带标签的观察。
 `RES-PLAN-002` 是一个 Plan 对照其预注册预测的判定，由你审阅并确认。Analysis 是
 由用户决定、跨 `RES-PLAN-001` 和 `RES-PLAN-002` 的综合。见
 {doc}`../concepts/evidence-result-analysis`。

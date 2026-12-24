@@ -158,6 +158,12 @@ export const route = {
   health: (p) => `#/p/${enc(p)}/health`,
 };
 
+// What names an evidence page in its address and its links: the plan-owned id, or
+// the file stem of a page that has none (a page kept as a file).
+export const evRef = (e) => e?.id || e?.stem;
+// What stands for a page's location: a stored plan page is shown by its id.
+export const shownPath = (item) => item?.pathLabel || item?.path;
+
 export function qs(query) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query || {})) {
@@ -196,6 +202,9 @@ export function documentHref(project, doc, { version, ann } = {}) {
   if (kind === "result" || kind === "analysis") return route.note(project, target?.ident || slug || docId) + qs(query);
   return route.methodologyDoc(project, docId, query);
 }
+
+// The id a reader sees: a supplement stored as DOC-0057-S17 reads DOC-0057/S17.
+export const docLabel = (id) => String(id ?? "").replace(/^DOC-\d+(?:-S\d+)+$/, (s) => s.replaceAll("-S", "/S"));
 
 export function imageUrl(projectId, name) {
   return `/api/research/projects/${enc(projectId)}/image/${enc(name)}`;
@@ -536,6 +545,24 @@ export function section(title, body, options = {}) {
 }
 
 // A titled block that does not fold.
+// The files kept with a page (`attachments.listing`): name, role, size, link.
+// Null when the page has none.
+export function attachmentsSection(items) {
+  if (!items?.length) return null;
+  const text = (key) => {
+    const span = h("span", null, t(key));
+    bind(span, "text", (api) => api.t(key));
+    return span;
+  };
+  const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+  return section(text("core.attachments.title"), h("ul", { class: "related attachments" }, items.map((item) =>
+    h("li", null,
+      item.available ? h("a", { href: item.href, target: "_blank", rel: "noopener" }, item.name) : item.name,
+      h("span", { class: "muted small" }, " ", text(`core.attachments.role.${item.role}`), ` · ${size(item.size)}`),
+      item.available ? null : h("span", { class: "muted small" }, " · ", text("core.attachments.missing"))))),
+    { count: items.length, open: false, id: "attachments" });
+}
+
 export function panel(title, body, { count, tone, className = "", aside } = {}) {
   return h(
     "section",

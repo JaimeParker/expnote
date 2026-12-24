@@ -24,6 +24,7 @@ import {
   append,
   clear,
   emptyState,
+  evRef,
   h,
   highlight,
   icon,
@@ -35,6 +36,7 @@ import {
   planTag,
   plural,
   route,
+  shownPath,
   statusChip,
   statusWord,
   store,
@@ -166,13 +168,15 @@ async function evListPage(ctx) {
   const filters = { label_state: params.get("label_state") || "", plan: params.get("plan") || "", q: params.get("q") || "" };
   let view = params.get("view") || store.get("evView", "list");
   const hashFor = (id) => route.evList(P, { ...filters, view: view === "list" ? "" : view, sel: id });
+  // A selection is keyed like the page's address; `sel` may name a page by its stem too.
+  const selKey = (sel) => (sel && evRef(all.find((e) => e.id === sel || e.stem === sel))) || sel;
   const md = masterDetail({
     hashFor,
     fullHref: (id) => route.ev(P, id),
     load: async (id) => ({ kind: tt("core.lists.kindEvidence"), kindKey: "core.lists.kindEvidence", node: evDetail(ctx, (await api(`${base(P)}/ev/${enc(id)}`)).data, { heading: "h2" }) }),
     hint: [h("p", null, tt("core.lists.selectEvHint")), h("p", { class: "muted small" }, tt("core.lists.kbdHint"))],
   });
-  const matches = (e, f) => (!f.label_state || e.labelState === f.label_state) && (!f.plan || (f.plan === "none" ? !e.plan : e.plan === f.plan)) && (!f.q || e.stem.toLowerCase().includes(f.q.toLowerCase()));
+  const matches = (e, f) => (!f.label_state || e.labelState === f.label_state) && (!f.plan || (f.plan === "none" ? !e.plan : e.plan === f.plan)) && (!f.q || `${e.id || ""} ${e.stem}`.toLowerCase().includes(f.q.toLowerCase()));
   const shownRows = () => all.filter((e) => matches(e, filters));
   const planCounts = (f) => countBy(all.filter((e) => matches(e, { ...f, plan: "" })), (e) => e.plan || "none");
   const heading = h("div", { class: "md-title" });
@@ -210,12 +214,12 @@ async function evListPage(ctx) {
     const row = h(
       "li",
       { class: "ev-li" },
-      h("a", { class: "row-link ev-stem", href: route.ev(P, e.stem) }, e.stem),
+      h("a", { class: "row-link ev-stem", href: route.ev(P, evRef(e)) }, e.id ? [h("code", null, e.id), " "] : null, e.stem),
       cols.status ? h("span", { class: "cell" }, statusChip("ev", e.status)) : null,
       cols.label ? h("span", { class: "cell" }, statusChip("label", e.labelState, names)) : null,
       cols.figures ? h("span", { class: "cell n" }, e.figures.length ? tt("core.lists.figCount", { count: e.figures.length }) : "") : null,
     );
-    md.bind(e.stem, row);
+    md.bind(evRef(e), row);
     return row;
   }
   function tile(e) {
@@ -223,9 +227,9 @@ async function evListPage(ctx) {
     const row = h(
       "li",
       { class: "tile" },
-      h("a", { class: "row-link", href: route.ev(P, e.stem) }, first ? h("img", { src: imageUrl(P, first), alt: "", loading: "lazy" }) : h("span", { class: "thumb empty", "aria-hidden": "true" }, icon("image")), h("span", { class: "cap" }, e.stem)),
+      h("a", { class: "row-link", href: route.ev(P, evRef(e)) }, first ? h("img", { src: e.thumbnailUrl || imageUrl(P, first), alt: "", loading: "lazy" }) : h("span", { class: "thumb empty", "aria-hidden": "true" }, icon("image")), h("span", { class: "cap" }, e.stem)),
     );
-    md.bind(e.stem, row);
+    md.bind(evRef(e), row);
     return row;
   }
   function drawList() {
@@ -233,7 +237,7 @@ async function evListPage(ctx) {
     md.reset();
     const grouped = groups(rows);
     const figuresFirst = (items) => (view === "figures" ? [...items.filter((e) => e.figures.length), ...items.filter((e) => !e.figures.length)] : items);
-    md.setOrder(grouped.flatMap(([, g]) => figuresFirst(g).map((e) => e.stem)));
+    md.setOrder(grouped.flatMap(([, g]) => figuresFirst(g).map(evRef)));
     clear(list);
     if (!rows.length) {
       list.append(emptyState(tt("core.lists.noEvidenceMatches"), tt("core.lists.clearFilterLeft")));
@@ -288,8 +292,8 @@ async function evListPage(ctx) {
   draw();
   const node = h("div", { class: "page md-page", "data-view": "evidence", "data-mode": view }, h("div", { class: "md-grid" }, h("div", { class: "md-side" }, heading, filterBox), list, md.node));
   pageNode = node;
-  md.start(params.get("sel"));
-  return { node, title: tt("core.pages.tabEvidence"), titleFn: () => tt("core.pages.tabEvidence"), select: (id) => md.select(id, { write: false }), keys: md.keys };
+  md.start(selKey(params.get("sel")));
+  return { node, title: tt("core.pages.tabEvidence"), titleFn: () => tt("core.pages.tabEvidence"), select: (id) => md.select(selKey(id), { write: false }), keys: md.keys };
 }
 
 // ---- TODOS --------------------------------------------------------------------------------------
@@ -469,7 +473,7 @@ async function searchPage(ctx) {
         { class: "hit" },
         h("div", { class: "hit-head" }, hit.href ? h("a", { href: hit.href, class: "row-link hit-title" }, hit.stem) : h("span", { class: "row-link hit-title" }, hit.stem), hit.type ? h("span", { class: "muted small" }, hit.type) : null, hit.status ? statusWord("muted", hit.status) : null, hit.entityId ? h("code", null, hit.entityId) : null),
         hit.text ? h("p", { class: "snippet" }, highlight(hit.text, terms)) : null,
-        h("div", { class: "muted small path" }, `${hit.path}${hit.line ? ":" + hit.line : ""}`),
+        h("div", { class: "muted small path" }, `${shownPath(hit)}${hit.line ? ":" + hit.line : ""}`),
       );
       md.bind(id, row);
       results.append(row);

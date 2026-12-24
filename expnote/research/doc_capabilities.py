@@ -413,12 +413,22 @@ def deny_edit(caps, ident=""):
             "or with `expnote project doc-caps set`",
             details={"editSource": caps.get("editSource")},
         )
+    if "revise" in caps:
+        remediation = (
+            f"propose a new version with `expnote plan revise {ident} --from-file "
+            'FILE --expected-sha256 <sha256> --reason "<why>" --agent <model>`; it '
+            "takes effect when the user approves it"
+        )
+    else:
+        remediation = (
+            "a locked document is changed where it lives, or "
+            "revised through its own workflow"
+        )
     return ResearchError(
         "DOC_LOCKED",
         f"{ident or 'this document'} cannot be edited here ({lock})",
         exit_code=7,
-        remediation="a locked document is changed where it lives, or "
-        "revised through its own workflow",
+        remediation=remediation,
         details={"editLock": lock},
     )
 

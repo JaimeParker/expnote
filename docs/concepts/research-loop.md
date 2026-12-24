@@ -126,9 +126,9 @@ binds an existing Run record; it does not create or launch training.
 
 ## 5. Render Evidence and write the Result
 
-**Why this step exists:** humans can be pulled toward a desired answer once
-they see a result. Evidence labelling asks you to identify the meaning of
-observations before the full readout, making blind-ish reading explicit.
+**Why this step exists:** a reader can be pulled toward a desired answer once
+they see a result. Evidence labels record how the figures read before the full
+readout, in columns the Plan declared before any data existed.
 
 **The close gate:** a Result alone is not enough to close a Plan. You review
 and confirm the verdict, and every Finding produced by the Plan must be resolved
@@ -138,12 +138,12 @@ Evidence and Result use separate actors and gates:
 
 | Produce | Acts | CLI | Web UI |
 | --- | --- | --- | --- |
-| EV--PLAN-001 Two-arm comparison, rendered then labelled | agent renders; **you label before reading** | `expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Two-arm comparison" --apply`; `expnote ev label ...` | `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison` |
+| EV--PLAN-001 Two-arm comparison, rendered then labelled | agent renders and labels, citing your words or a confirmed decision | `expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Two-arm comparison" --apply`; `expnote ev label ...` | `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison` |
 | RES-PLAN-001, confirmed | agent submits; **you review and confirm or return** | `expnote new res --plan PLAN-001 --title "..." --apply`; `expnote res submit`; `expnote res review --verdict pass --authorization "..." --apply` | `#/p/ppo/note/RES--PLAN-001 Two-arm readout` |
 
 EV is per EXEC stage and may cite only Runs bound to that stage. RES is one
-per Plan cycle and states the verdict against the prediction. Labelling and
-confirmation are user acts. See {doc}`/concepts/evidence-result-analysis`.
+per Plan cycle and states the verdict against the prediction. Confirming the
+Result is the user's act, and it confirms the labels too. See {doc}`/concepts/evidence-result-analysis`.
 
 ## 6. Record Findings and decide on Analysis
 
@@ -186,7 +186,7 @@ cannot bypass unresolved Findings with `--force`.
 ## The loop in the sample
 
 The built-in `ppo` project is standalone (`layout: managed`, `carrier: sqlite`);
-its documents are SQLite-carried and show `@docs/DOC-000N.md` paths. It begins
+its documents are SQLite-carried, each shown by its own id (`PLAN-001`). It begins
 at Methodology topic `20260105_trpo-to-ppo`. Round 1 is a documents round and
 contains `DOC-0001` ("Update rule"), whose first version was reviewed and
 rewritten as v2, and `DOC-0002`, the round summary.
@@ -219,7 +219,7 @@ workspace `ppo-runs`, topic "Two-arm baseline": `t2p-trpo-s1`, `t2p-trpo-s2`,
 
 Evidence note `EV--PLAN-001 Two-arm comparison` (`DOC-0006`, appendix
 `DOC-0007`) is registered from `evidence/curve.json` and presents the endpoint
-table and `trpo-vs-ppo.svg`; the user labelled it (`labelledBy: agent-for-user`): TRPO is the reference arm and PPO-clip is not worse within the
+table and `trpo-vs-ppo.svg`; the agent labelled it for the user (`labelledBy: agent-for-user`): TRPO is the reference arm and PPO-clip is not worse within the
 seed spread.
 
 `RES-PLAN-001` (`DOC-0008`) confirms the pre-registered verdict for the

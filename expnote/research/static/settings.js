@@ -9,7 +9,7 @@ import { LANGUAGES, bind, getLang, onLangChange, setLang, t } from "/research/i1
 import { ROW_IDS, SECTION_DATA, rowsNode, shortPath, viewStateControl } from "/research/settings-info.js";
 import { wireTemplates } from "/research/templates.js";
 import { wireThemeEditor } from "/research/theme-editor.js";
-import { h } from "/research/ui.js";
+import { h, icon, route } from "/research/ui.js";
 
 export const GROUPS = [
   { id: "personal", sections: ["general", "appearance", "typography", "avatars", "defaults"] },
@@ -71,6 +71,7 @@ export function wireSettings({ api, post, put, onApply }) {
   let info = null; // the read-only payload of `current.project`
   let infoError = null;
   let infoRequest = 0;
+  let returnTo = null; // the last page outside Settings
 
   // ---- page shell ------------------------------------------------------------------------
 
@@ -107,8 +108,17 @@ export function wireSettings({ api, post, put, onApply }) {
     }
   }
   const title = bound("h1", { id: "settingsTitle" }, "common.settings.label");
+  // The close button goes back to the page Settings was opened from (else the
+  // current project, else home); leaving still asks about unsaved changes.
+  const closeButton = h("button", { type: "button", class: "btn ghost settings-close", id: "settingsClose", onclick: () => {
+    window.location.hash = returnTo || (current?.project ? route.project(current.project) : route.home());
+  } }, icon("close"));
+  bind(closeButton, "aria-label", (api) => api.t("common.settings.close"));
+  bind(closeButton, "title", (api) => api.t("common.settings.close"));
+  closeButton.setAttribute("aria-label", t("common.settings.close"));
+  closeButton.setAttribute("title", t("common.settings.close"));
   const page = h("div", { class: "settings-page", id: "settingsPage" },
-    title,
+    h("div", { class: "settings-title" }, title, closeButton),
     h("div", { class: "settings-search" },
       bound("label", { for: "settingsSearch", class: "sr-only" }, "common.settings.search"), search,
       bound("label", { for: "settingsPicker", class: "sr-only" }, "common.settings.picker"), picker),
@@ -373,6 +383,12 @@ export function wireSettings({ api, post, put, onApply }) {
     search.setAttribute("placeholder", t("common.settings.search"));
     drawNav();
     drawInfo();
+  });
+
+  window.addEventListener("hashchange", (event) => {
+    if (!event?.oldURL) return;
+    const before = new URL(event.oldURL).hash;
+    if (!before.startsWith("#/settings") && window.location.hash.startsWith("#/settings")) returnTo = before || route.home();
   });
 
   toggle.addEventListener("click", () => {

@@ -53,7 +53,7 @@ async function open(payload,params=''){
   };
   const view=await PAGES.methodology(ctx);
   for(const old of dom.body.childNodes.filter((n)=>n.getAttribute&&n.getAttribute('data-test-page')))dom.body.removeChild(old);
-  for(const old of inBody.splice(0))if(old.parent)old.parent.removeChild(old);
+  for(const old of inBody.splice(0))if(old.parentNode)old.parentNode.removeChild(old);
   view.node.setAttribute('data-test-page','1');
   dom.body.append(view.node);
   await landed();

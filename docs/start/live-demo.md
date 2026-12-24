@@ -59,7 +59,7 @@ short message instead of changing anything.
    `PPO-DEC-0002` (`expnote exec show PLAN-001-S1` lists the four bound runs);
    the plan's runs are the four toy runs in workspace `ppo-runs`. Open
    **Evidence & Results** and click the evidence item (`DOC-0006`, appendix
-   `DOC-0007`) to see the user's labelled endpoint table, the `trpo-vs-ppo.svg`
+   `DOC-0007`) to see the endpoint table and its labels, the `trpo-vs-ppo.svg`
    figure and its appendix, then follow the user-reviewed, confirmed result
    readout (`RES-PLAN-001`, `DOC-0008`) it feeds.
 3. **Six runs and Plotly curves.** **Runs & Plotly Charts** opens the

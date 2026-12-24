@@ -268,6 +268,7 @@ def test_only_the_listed_endpoints_can_write(world):
         ("POST", f"{prefix}/decisions/{{ident}}/approve"),
         ("POST", f"{prefix}/decisions/{{ident}}/reject"),
         ("POST", f"{prefix}/plans/{{plan_id}}/close"),
+        ("POST", f"{prefix}/plans/{{plan_id}}/revise"),
         ("POST", f"{prefix}/plans/{{plan_id}}/withdraw"),
         ("POST", f"{prefix}/plans/adopt"),
         ("POST", f"{prefix}/deviations/{{ident}}/close"),
@@ -708,14 +709,14 @@ def test_ev_detail_tells_the_page_whether_a_remark_can_be_saved(world):
     shown = world.client.get(f"{P}/ev/{quote(EV_STEM)}").json()["data"]
     assert shown["write"] == {"remark": True}
     table = shown["ev"]["labelTable"]
-    assert table["header"] == ["Arm", "Value"]
+    assert table["header"] == ["Run", "Value"]
     assert table["valueColumns"] == [1] and table["filledColumn"] == 1
 
 
 def test_every_non_key_label_column_is_editable_whatever_the_profile_lists(world):
     text = read(world.ev)
     world.ev.write_text(
-        text.replace("| Arm | Value |\n|---|---|\n| ... |  |", WIDE_TABLE),
+        text.replace("| Run | Value |\n|---|---|\n| ... |  |", WIDE_TABLE),
         encoding="utf-8",
     )
     table = world.client.get(f"{P}/ev/{quote(EV_STEM)}").json()["data"]["ev"][

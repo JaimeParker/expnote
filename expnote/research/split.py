@@ -32,6 +32,7 @@ from expnote.research.textkit import (
     link_stem,
     markdown_tables,
     split_table_row,
+    strip_section_number,
 )
 from expnote.research.view import ProjectView
 from expnote.research.writeback import FileEdit
@@ -46,17 +47,17 @@ DEFAULT_WORDS = {
     "page_note": (
         "> Numbers, run identity, provenance and checks: see the appendix "
         "[[{appendix}]]. This page holds figures, the endpoint table and the "
-        "user's labels; no observation before the labels are confirmed."
+        "figure labels; no observation before the labels are filled."
     ),
     "appendix_note": (
         "Evidence page: [[{page}]]. Everything of the original card except the "
-        "figures and the user's labels, kept verbatim."
+        "figures and the figure labels, kept verbatim."
     ),
     "endpoint_heading": "Endpoint table (row-by-row copy of appendix {endpoint})",
     "observation_heading": (
-        "Observation (coordinator; written after the user's labels are confirmed)"
+        "Observation (written by the agent once the labels are filled)"
     ),
-    "observation_comment": "leave empty until the labels are confirmed",
+    "observation_comment": "leave empty until the labels are filled",
 }
 DEFAULT_REMARK_PREFIX = "Remark"
 
@@ -140,7 +141,7 @@ def split_ev(
     for sec in sections:
         if any(k in sec[0] for k in profile.heading_labels) and label_sec is None:
             label_sec = sec
-        elif sec[0].startswith(words["figure_prefix"]):
+        elif strip_section_number(sec[0]).startswith(words["figure_prefix"]):
             figure_secs.append(sec)
         elif endpoint_re.search(sec[0]) and endpoint_sec is None:
             endpoint_sec = sec

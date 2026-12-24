@@ -5,7 +5,7 @@ import { t } from "/research/i18n-research.js";
 import { h } from "/research/ui.js";
 
 export const ROW_IDS = {
-  overview: ["id", "name", "vaultRoot", "projectDir", "materialDir", "discussionsRoot", "layout", "carrier", "evidenceStorage", "resultStorage", "profileNote", "workspaces", "quietWindowSeconds"],
+  overview: ["id", "name", "vaultRoot", "contentRoot", "projectDir", "materialDir", "discussionsRoot", "layout", "carrier", "evidenceStorage", "resultStorage", "profileNote", "workspaces", "quietWindowSeconds"],
   agents: ["signatures"],
   sources: ["discussionsRoot", "exportDir", "externalRoots", "mediaRoots"],
   "semantic-search": ["enabled", "provider", "model", "keyPresent", "indexBuilt", "indexChunks", "indexBuiltAt", "indexCompatible"],

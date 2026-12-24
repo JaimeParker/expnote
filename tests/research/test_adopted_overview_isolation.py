@@ -560,9 +560,13 @@ def test_export_filters_dependent_references_to_excluded_overview_docs(adopted_w
             by=f"agent:{AGENT}",
         )
         with store.transaction():
+            # A plan page has no document record of its own; an analysis has one.
+            page_id = store.ensure_doc(
+                "analysis", file_key="notes/a.md", title="Analysis", slug="a"
+            )["doc_id"]
             store.conn.execute(
-                "INSERT OR IGNORE INTO record_aliases(alias, rec_id) VALUES (?, ?)",
-                ("overview-alias-99", doc_id),
+                "INSERT INTO record_aliases(alias, rec_id) VALUES (?, ?)",
+                ("overview-alias-99", page_id),
             )
         files, counts = methodology_export.bundle(store, context)
     rows = [
@@ -573,7 +577,7 @@ def test_export_filters_dependent_references_to_excluded_overview_docs(adopted_w
     assert not [
         r
         for r in rows
-        if r.get("table") == "record_aliases" and r.get("rec_id") == doc_id
+        if r.get("table") == "record_aliases" and r.get("rec_id") == page_id
     ]
     assert not [
         r

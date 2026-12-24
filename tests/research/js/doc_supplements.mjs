@@ -18,11 +18,11 @@ function matchesPart(el, part) {
   return el.tagName.toLowerCase() === part.toLowerCase();
 }
 Element_.prototype.matches = function (s) { return s.split(',').some(p => matchesPart(this, p.trim())); };
-Element_.prototype.closest = function (s) { for (let n = this; n; n = n.parent) if (n.nodeType === 1 && n.matches?.(s)) return n; return null; };
+Element_.prototype.closest = function (s) { for (let n = this; n; n = n.parentNode) if (n.nodeType === 1 && n.matches?.(s)) return n; return null; };
 Element_.prototype.querySelectorAll = function (s) { return this.query(el => s.split(',').some(p => matchesPart(el, p.trim()))); };
 Element_.prototype.scrollIntoView = function () { this.scrolledIntoView = true; };
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 Object.defineProperty(Element_.prototype, 'innerHTML', {configurable: true, set(html) { this.replaceChildren(); const stack = [this]; for (const part of html.match(/<[^>]+>|[^<]+/g) || []) { const parent = stack.at(-1); if (part.startsWith('</')) stack.pop(); else if (part.startsWith('<')) { const [, tag] = part.match(/^<(\w+)/); const el = document.createElement(tag); for (const [, name, value] of part.matchAll(/([\w-]+)="([^"]*)"/g)) el.setAttribute(name, value); parent.append(el); if (!/\/>$/.test(part)) stack.push(el); } else parent.append(document.createTextNode(part)); } }, get() { return this.raw ?? ''; }});
 globalThis.IntersectionObserver = class { constructor() { this.targets = new Set(); } observe(t) { this.targets.add(t); } disconnect() { this.targets.clear(); } };
 globalThis.MutationObserver = class { observe() {} disconnect() {} };

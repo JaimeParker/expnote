@@ -212,7 +212,24 @@ def run_doctor(
         for code, where, message in health_findings
     ]
     checks += _decision_store_checks(context)
-    return checks, meta
+    return _own_storage(checks) if entry.detached else checks, meta
+
+
+def _own_storage(checks: list[Check]) -> list[Check]:
+    """The same checks of a detached project: its files are in expnote's own
+    storage, so no text speaks of a vault (`ui` texts do; `message` is shown)."""
+    for check in checks:
+        texts = check.message, check.remediation
+        check.message, check.remediation = (
+            text
+            and text.replace("vault root", "project storage").replace(
+                "the vault", "the project's storage"
+            )
+            for text in texts
+        )
+        if (check.message, check.remediation) != texts:
+            check.ui = None
+    return checks
 
 
 def _profile_checks(

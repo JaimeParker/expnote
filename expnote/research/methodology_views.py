@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from expnote.research import agent_products, doc_kinds
 from expnote.research.annotation_store import awaiting_agents
+from expnote.research.doc_ids import is_doc_number
 from expnote.research.doc_kinds import (  # noqa: F401
     DISCUSSION_DOC_KINDS,
     OVERVIEW_DOC_KINDS,
@@ -46,6 +47,12 @@ def doc_page_target(doc, *, project_id=None, version=None, ann=None):
             ident = doc.get("note_uid") or doc.get("slug") or stem
         else:
             ident = doc.get("slug") or stem
+            if (
+                kind == "evidence"
+                and doc.get("carrier") == "sqlite"
+                and not is_doc_number(doc_id)
+            ):
+                ident = doc_id  # stored under its plan-owned id
         path = f"{prefix}/{quote(str(ident), safe='')}"
     query = []
     if version is not None:
@@ -908,6 +915,7 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         store, context, doc_id, version=version, lines=lines
     )
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     seq = base["versionSeq"]
     project = context.entry.id
     raw_text = discussions.doc_text(store, base["sha256"], project)

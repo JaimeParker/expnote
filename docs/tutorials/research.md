@@ -185,22 +185,22 @@ does not create or launch it.
 
 ```console
 $ expnote ev list --project ppo --json
-{"command": "ev list", "ok": true, "data": {"ev": [{"stem": "EV--PLAN-001 Two-arm comparison", "recordId": "record-a1091d879286502fa9e2c6bfbb08e27d", "status": "labelled", "labelState": "filled", "labelledBy": "agent-for-user", "labelAuthorization": "These are my labels for the two arms; commit them.", "plan": "PLAN-001", "execPlan": "exec--PLAN-001 Two-arm comparison", "figures": ["trpo-vs-ppo.svg"], "runs": ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"], "path": "@docs/DOC-0006.md", "appendix": {"stem": "appendix--EV--PLAN-001 Two-arm comparison", "path": "@docs/DOC-0007.md"}, …}], …}, …}
+{"command": "ev list", "ok": true, "data": {"ev": [{"id": "EV-PLAN-001-1", "stem": "EV--PLAN-001 Two-arm comparison", "recordId": "record-a1091d879286502fa9e2c6bfbb08e27d", "status": "labelled", "labelState": "filled", "labelledBy": "agent-for-user", "labelAuthorization": "These are my labels for the two arms; commit them.", "plan": "PLAN-001", "execPlan": "exec--PLAN-001 Two-arm comparison", "figures": ["trpo-vs-ppo.svg"], "runs": ["t2p-trpo-s1", "t2p-trpo-s2", "t2p-ppo-s1", "t2p-ppo-s2"], "path": "@docs/DOC-0006.md", "appendix": {"stem": "appendix--EV--PLAN-001 Two-arm comparison", "path": "@docs/DOC-0007.md"}, …}], …}, …}
 $ expnote methodology doc show "EV--PLAN-001 Two-arm comparison" --project ppo --json
 {"command": "methodology doc show", "ok": true, "data": {"doc_id": "DOC-0006", "file_key": "@docs/DOC-0006.md", "sha256": "36e4185aff4c39f80c1de5413efa3d1b73445f0e75a5a829be2cad1f5beef166", "text": "1: ---\n2: schema: 3\n…", "versionSeq": 2}, …}
 ```
 
 The Evidence page contains the endpoint table and `trpo-vs-ppo.svg`.
 `EV--PLAN-001` cites the four bound Runs and was rendered before the
-observation was written. Its Overview document is `DOC-0006`
-(`@docs/DOC-0006.md`) and its appendix is `DOC-0007` (`@docs/DOC-0007.md`),
+observation was written. Its id is `EV-PLAN-001-1`
+and its appendix is `EV-PLAN-001-1-A`,
 mirroring the endpoint table row for row. It was registered from the
-`comparison` deliverable file `evidence/curve.json`, and the user labelled it
+`comparison` deliverable file `evidence/curve.json`, and the agent labelled it for the user
 (`labelledBy: agent-for-user`): TRPO is the reference arm and PPO-clip is not
 worse within the seed spread.
 
-Evidence is not yet a Result: its job is to present observations and let the
-user label their meaning.
+Evidence is not yet a Result: its job is to present labelled observations;
+the user confirms the labels when reviewing the Result.
 
 See {doc}`/concepts/evidence-result-analysis`.
 

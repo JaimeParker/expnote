@@ -288,6 +288,8 @@ if (reviewable) {
 {
   const noPanel = (fm) => actions.resReviewPanel({ project, post: async () => ({}) }, { type: "result", stem: "s", sha256: "x", frontmatter: fm });
   check("no review panel unless the result is first-read", ["draft", "confirmed", "superseded", "withdrawn"].every((status) => noPanel({ status }) === null) && noPanel({ status: "first-read" }) !== null);
+  const withNa = actions.resReviewPanel({ project, post: async () => ({}) }, { type: "result", stem: "s", sha256: "x", frontmatter: { status: "first-read" }, labelsNotApplicable: [{ id: "EV-PLAN-001-2", reason: "no figure to read" }] });
+  check("the review panel names evidence without labels and why", withNa.byClass("review-labels-na")[0].textContent.includes("EV-PLAN-001-2 — no figure to read") && noPanel({ status: "first-read" }).byClass("review-labels-na").length === 0);
 }
 
 // the optional second user column never gates "mark labelled"; the first one does

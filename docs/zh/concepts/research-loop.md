@@ -112,8 +112,8 @@ EXEC 冻结会在 run 开始前固定规则哈希。改规则需要有偏差记�
 
 ## 5. 呈现 Evidence 并写 Result
 
-**这一步为什么存在：** 人一旦看到结果，就容易偏向想要的答案。Evidence 打标签
-要求你在完整读解之前先指出观察结果的含义，让这层略带盲读的解读成为显式的。
+**这一步为什么存在：** 读者一旦看到结果，就容易偏向想要的答案。Evidence 标签在完整
+读解之前记下图看起来怎样，用的是 Plan 在有数据之前就声明的列。
 
 **结题闸门：** 光有 Result 还不够给 Plan 结题。你要审阅并确认判定，而且该 Plan
 产出的每个 Finding 都必须落实，或给出明确的无后果理由。
@@ -122,11 +122,11 @@ Evidence 和 Result 各有自己的 actor 与闸门：
 
 | 产出 | 动作 | CLI | Web UI |
 | --- | --- | --- | --- |
-| EV--PLAN-001 Two-arm comparison，先渲染再打标签 | agent 渲染；**你在阅读前打标签** | `expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Two-arm comparison" --apply`；`expnote ev label ...` | `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison` |
+| EV--PLAN-001 Two-arm comparison，先渲染再打标签 | agent 渲染并打标签，引用你的原话或已确认的 decision | `expnote new ev --plan PLAN-001 --exec PLAN-001-S1 --title "Two-arm comparison" --apply`；`expnote ev label ...` | `#/p/ppo/ev/EV--PLAN-001 Two-arm comparison` |
 | RES-PLAN-001，已确认 | agent 提交；**你审阅并确认或退回** | `expnote new res --plan PLAN-001 --title "..." --apply`；`expnote res submit`；`expnote res review --verdict pass --authorization "..." --apply` | `#/p/ppo/note/RES--PLAN-001 Two-arm readout` |
 
 EV 按 EXEC 阶段划分，只能引用绑定到该阶段的 Run。RES 每个 Plan 循环一份，说明
-针对预测的判定。打标签和确认都是用户动作。见
+针对预测的判定。确认 Result 是用户动作，同时也确认了标签。见
 {doc}`evidence-result-analysis`。
 
 ## 6. 记录 Finding 并决定要不要 Analysis
@@ -167,7 +167,7 @@ Result 把 Decision 推到 review，Finding 可以创建或回答方法记录，
 ## 示例里的这个闭环
 
 内置的 `ppo` 项目是独立的（`layout: managed`、`carrier: sqlite`）；它的文档存在
-SQLite 里，路径显示为 `@docs/DOC-000N.md`。它从方法论 topic
+SQLite 里，各自以自己的 id（如 `PLAN-001`）显示。它从方法论 topic
 `20260105_trpo-to-ppo` 开始。第 1 轮是一个 documents 模式的轮次，包含 `DOC-0001`
 （“Update rule”），其第一版被审阅并重写为 v2，以及轮次总结 `DOC-0002`。
 
@@ -195,7 +195,7 @@ stage; freeze it.”）。它存储的与计算出的规则哈希一致，并绑
 `metadata.synthetic: true` 标签。
 
 证据笔记 `EV--PLAN-001 Two-arm comparison`（`DOC-0006`，附录 `DOC-0007`）从
-`evidence/curve.json` 注册，展示端点表和 `trpo-vs-ppo.svg`；用户给它打了标签
+`evidence/curve.json` 注册，展示端点表和 `trpo-vs-ppo.svg`；agent 替用户给它打了标签
 （`labelledBy: agent-for-user`）：TRPO 是对照组，PPO-clip 在 seed 波动范围内
 不逊于它。
 

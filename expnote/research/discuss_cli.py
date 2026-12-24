@@ -15,6 +15,7 @@ from expnote.path_guard import PathGuardError, resolve_within
 from expnote.research import agent_products, annotation_export, discussions
 from expnote.research import annotation_address as aa
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
+from expnote.research.attachments import FileBytes
 from expnote.research.commands import JsonOption, ProjectOption
 from expnote.research.doc_kinds import OVERVIEW_DOC_KINDS
 from expnote.research.envelope import CommandResult
@@ -376,6 +377,7 @@ def _doc_annotations_payload(store, context, doc_id, *, version=None,
     (whose topic is NULL). Address fields are appended to every
     annotation object, labelled in this doc's scope."""
     doc = store.get("discussion_docs", doc_id)
+    doc_id = doc["doc_id"]
     if doc.get("doc_kind") in OVERVIEW_DOC_KINDS:
         data = _overview_annotations_payload(
             store, context, doc, version=version, lines=lines,
@@ -521,6 +523,49 @@ def _read(project, action, *, topic=None, prepare=True):
         return CommandResult(data, warnings=_notices() + extra, exit_code=exit_code)
 
 
+def sync_exports(context, ctx, command, *, actor, projections=True):
+    """Bring the exports up to date after a committed write. The write stands
+    whatever happens here, so all that fails is returned as warnings."""
+    warnings = []
+
+    @contextlib.contextmanager
+    def attempt(what):
+        try:
+            yield
+        except (ResearchError, OSError, sqlite3.Error) as error:
+            warnings.append(
+                {
+                    "code": "EXPORT_FAILED",
+                    "message": f"SQLite committed; {what} needs repair: {error}",
+                }
+            )
+
+    with (
+        attempt("export"),
+        AnnotationStore.open(context.entry.id, actor=actor) as store,
+    ):
+        with attempt("export"):
+            annotation_export.sync_export(
+                store,
+                ctx,
+                discussions.annotations_export_path(context),
+                command=command,
+            )
+        # Topic projections (FEEDBACK/records exports) are skipped for
+        # Overview-only writes (`projections=False`): they concern
+        # discussion topics and must not be rebuilt -- or recreated --
+        # by a write that touches no topic. The annotations JSONL
+        # backup, the audit line above and cache invalidation (web)
+        # still run.
+        if projections:
+            with attempt("feedback export"):
+                if store.rows("discussion_topics"):
+                    discussions.sync_feedback_export(context, store)
+            with attempt("records export"):
+                warnings.extend(discussions.sync_records_export(context, store))
+    return warnings
+
+
 def _write(
     project,
     apply,
@@ -630,41 +675,9 @@ def _write(
                     "message": f"SQLite committed; audit write failed: {error}",
                 }
             )
-    with AnnotationStore.open(context.entry.id, actor=actor) as store:
-        try:
-            annotation_export.sync_export(
-                store,
-                ctx,
-                discussions.annotations_export_path(context),
-                command=audit,
-            )
-        except (ResearchError, OSError) as error:
-            warnings.append(
-                {
-                    "code": "EXPORT_FAILED",
-                    "message": f"SQLite committed; export needs repair: {error}",
-                }
-            )
-        # Topic projections (FEEDBACK/records exports) are skipped for
-        # Overview-only writes (`projections=False`): they concern
-        # discussion topics and must not be rebuilt -- or recreated --
-        # by a write that touches no topic. The annotations JSONL
-        # backup, the audit line above and cache invalidation (web)
-        # still run.
-        if projections and store.rows("discussion_topics"):
-            try:
-                discussions.sync_feedback_export(context, store)
-            except (ResearchError, OSError) as error:
-                warnings.append(
-                    {
-                        "code": "EXPORT_FAILED",
-                        "message": (
-                            f"SQLite committed; feedback export needs repair: {error}"
-                        ),
-                    }
-                )
-        if projections:
-            warnings.extend(discussions.sync_records_export(context, store))
+    warnings.extend(
+        sync_exports(context, ctx, audit, actor=actor, projections=projections)
+    )
     if deferred_error is not None:
         raise deferred_error
     return CommandResult(data or {}, warnings=warnings)
@@ -969,7 +982,7 @@ def _bytes(path):
             # The path may have been swapped between stat and open.
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise _not_a_file(path)
-            return handle.read()
+            return FileBytes.of(handle.read(), Path(path).absolute().parent)
     except OSError as error:
         raise ResearchError(
             "ADDRESS_NOT_FOUND",

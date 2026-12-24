@@ -38,10 +38,10 @@ def _earlier(client, ids):
 
 
 def _edit(tmp_path, extra):
-    sha = ok("methodology", "doc", "show", "DOC-0009", "--project", "ppo")["sha256"]
-    _head, body = split_frontmatter(shown("DOC-0009")["markdown"])
+    sha = ok("methodology", "doc", "show", "PLAN-002", "--project", "ppo")["sha256"]
+    _head, body = split_frontmatter(shown("PLAN-002")["markdown"])
     ok(
-        "methodology", "doc", "edit", "DOC-0009",
+        "methodology", "doc", "edit", "PLAN-002",
         "--from", body_file(tmp_path, body + extra),
         "--expected-sha256", sha,
         "--project", "ppo", "--agent", "test-model", "--apply",

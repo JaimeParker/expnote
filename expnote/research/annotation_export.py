@@ -74,6 +74,7 @@ SORT_KEYS = {
     "counters": ("name",),
     "annotation_outcomes": ("seq",),
     "annotation_reads": ("annotation_id",),
+    "doc_id_aliases": ("old_id", "new_id"),
 }
 
 RESTORE_PARTIAL = {
@@ -84,11 +85,12 @@ RESTORE_PARTIAL = {
         "findings, working agreements, links, source references, record "
         "events), the user's words (`user_words`), batch instructions, plan "
         "links and exemptions, document texts, document supplements (which "
-        "documents are attached to which version), or the columns "
+        "documents are attached to which version), page attachments, or the columns "
         "`discussion_rounds.close_words` and `glossary_terms.words_id`; none "
         "of them is restored. A published batch left without an instruction "
         "stays history and asks for nothing. The export bundle carries all of "
-        "them: restore it into an empty store with `expnote methodology "
+        "them (of an attachment its row; the file is in `expnote backup`): restore "
+        "it into an empty store with `expnote methodology "
         "restore-export DIR --apply`."
     ),
     "remediation": "expnote methodology restore-export DIR --apply",
@@ -140,7 +142,14 @@ class OverviewScope:
             for r in conn.execute("SELECT sha256, doc_id FROM doc_versions")
             if r[1] in self.docs and r[0] not in used
         }
-        self.records = self.anns | self.docs
+        # A plan page is stored under its plan's id, and that record is the plan's.
+        plans = set()
+        if "records" in _present_tables(store):
+            plans = {
+                r[0]
+                for r in conn.execute("SELECT rec_id FROM records WHERE kind='plan'")
+            }
+        self.records = self.anns | (self.docs - plans)
         self.batches = {
             r[0]
             for r in conn.execute("SELECT batch_id, doc_id FROM review_batches")
@@ -158,7 +167,12 @@ class OverviewScope:
 
     def owns(self, table, row) -> bool:
         """Whether `row` of `table` (a mapping) belongs to an Overview doc."""
-        if table in ("discussion_docs", "doc_versions", "review_batches"):
+        if table in (
+            "discussion_docs",
+            "doc_versions",
+            "review_batches",
+            "doc_attachments",
+        ):
             return row.get("doc_id") in self.docs
         if table == "batch_instructions":
             return (
@@ -204,7 +218,11 @@ class OverviewScope:
             )
         if table == "counters":
             name = str(row.get("name") or "")
+            if name in ("an", "ev", "rdoc") or name.startswith("ev:"):
+                return True
             return any(name.endswith(f":{d}") for d in self.docs)
+        if table == "doc_id_aliases":
+            return row.get("new_id") in self.docs
         if table == "annotation_events":
             kind, ident = row.get("entity_type"), str(row.get("entity_id"))
             if kind == "annotation" or kind in ("cursor", "read"):
@@ -967,8 +985,51 @@ def _basis_is_valid(row, basis):
     return row.get("doc_id") is not None and basis.get("doc_id") == row.get("doc_id")
 
 
+def _apply_replaced_ids(store, records):
+    """The rows of an export written before `project ids` replaced ids that `store`
+    replaced since: brought up to the ids of now, so a restore neither brings an old
+    id back nor raises the `doc` counter again. The store's aliases are kept.
+
+    Two documents can have had one number; the exported row says which one it is by
+    the time it was created."""
+    from expnote.research.project_ids import Rename, rename_records
+
+    if "doc_id_aliases" not in _present_tables(store):
+        return records
+    known = store.rows("doc_id_aliases")
+    exported = records.get("doc_id_aliases", [])
+    have = {(r["old_id"], r["new_id"]) for r in exported}
+    pending: dict[str, list[str]] = {}
+    for row in known:
+        if (row["old_id"], row["new_id"]) not in have:
+            pending.setdefault(row["old_id"], []).append(row["new_id"])
+    if not pending:
+        return records
+    live = {r["doc_id"]: r for r in store.rows("discussion_docs")}
+    rename = Rename({}, {})
+    for row in records.get("discussion_docs", []):
+        targets = [t for t in pending.get(row["doc_id"], ()) if t in live]
+        same = [t for t in targets if live[t]["created_at"] == row.get("created_at")]
+        new = next(iter(same or targets), None)
+        if new is not None:
+            page = row.get("topic_id") is None
+            (rename.pages if page else rename.reports)[row["doc_id"]] = new
+    records = rename_records(records, rename)
+    records["counters"] = [
+        r for r in records.get("counters", []) if r["name"] != "doc"
+    ]
+    # An exported alias can have become one of `known` by the renaming above.
+    records["doc_id_aliases"] = list(
+        {
+            (r["old_id"], r["new_id"]): r
+            for r in [*records.get("doc_id_aliases", []), *known]
+        }.values()
+    )
+    return records
+
+
 def restore_rows(store, records, *, replace=False, checked=False):
-    records = _upgrade_records(records)
+    records = _apply_replaced_ids(store, _upgrade_records(records))
     if "discussion_docs" in records:
         doc_columns = {
             r[1] for r in store.conn.execute("PRAGMA table_info(discussion_docs)")

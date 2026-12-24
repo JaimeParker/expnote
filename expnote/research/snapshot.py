@@ -55,7 +55,10 @@ class VaultSnapshot:
     previously_confirmed_results: frozenset[str] = frozenset()
     strict_plans: frozenset[str] = frozenset()
     managed_images_dir: Path | None = None
+    storage: str = "the vault"  # what a finding calls the place of the files
     attachment_paths: dict[str, Path] = dataclasses.field(default_factory=dict)
+    # What `attachments.page_files` and `plan_ids.note_of_id` read of the store here.
+    cache: dict = dataclasses.field(default_factory=dict)
     _by_cstem: dict[str, Note] = dataclasses.field(default_factory=dict)
     _rel_by_last: dict[str, list[str]] = dataclasses.field(
         default_factory=dict, init=False

@@ -21,7 +21,6 @@ import contextlib
 import dataclasses
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Protocol
 
@@ -31,7 +30,6 @@ from expnote.research.errors import ResearchError
 
 VIRTUAL_DIR = "@docs"
 CARRIERS = ("file", "sqlite")
-DOC_ID_RE = re.compile(r"DOC-\d+")
 # Frontmatter `type` -> the Overview kind its document registers as.
 KIND_OF_TYPE = {
     "plan": "plan",
@@ -242,8 +240,12 @@ class SqliteCarrier:
         source: str = "initial",
         change_note: str = "",
         actor: str | None = None,
+        plan: str | None = None,
     ) -> dict:
         """Register a new SQLite-carried Overview doc with `data` as version 1.
+
+        Its id is made from its note type, own id and plan (`plan_ids.name_page`);
+        `plan` gives the plan's id when the store does not hold that plan.
 
         `file_key` is the key of the file this text came from (a migrated
         note) and `source_rel` its vault-relative path; the default key is the
@@ -262,7 +264,15 @@ class SqliteCarrier:
                 details={"docId": clash["doc_id"]},
             )
         store = self.store
-        doc_id = store.allocate_doc_id()
+        from expnote.research import plan_ids
+        from expnote.research.edits import decode_note
+        from expnote.research.model import parse_note
+
+        note = parse_note(Path(slug + ".md"), slug + ".md", decode_note(data)[0])
+        facts = plan_ids.note_facts(store, note, plan=plan)
+        if note.type not in KIND_OF_TYPE:
+            facts = facts._replace(type=kind)
+        doc_id = store.allocate_page_id(facts)
         key = file_key or f"{VIRTUAL_DIR}/{doc_id}.md"
         if store.conn.execute(
             "SELECT 1 FROM discussion_docs WHERE file_key=?", (key,)

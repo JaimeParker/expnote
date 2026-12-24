@@ -9,8 +9,8 @@ import {Element_, Text_, installDom} from './dom_shim.mjs';
 
 installDom();
 // A mini selector engine and an HTML parser for `innerHTML`, enough for the Runs frame.
-Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
-Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parent; }});
+Object.defineProperty(Element_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
+Object.defineProperty(Text_.prototype, 'parentElement', {configurable: true, get() { return this.parentNode; }});
 function matchesPart(el, part) {
   if (part.startsWith('.')) return (el.getAttribute('class') || '').split(/\s+/).includes(part.slice(1));
   if (part.startsWith('#')) return el.getAttribute('id') === part.slice(1);
@@ -245,7 +245,7 @@ const open = async (run = RUN, extra = {}) => {
   assert.deepEqual(sectionIds(node), ['purpose', 'result', 'kv', 'mystery', 'boom', 'live', 'metadata', 'analysis', 'docs']);
   const body = node.byClass('run-sections')[0];
   assert.deepEqual(body.children.map((e) => e.byClass('section-body')[0].getAttribute('data-section')), ['purpose', 'result', 'kv', 'mystery', 'boom', 'live', 'metadata', 'analysis'], 'region main is inside .run-sections');
-  assert.equal(body.parent.byClass('run-sections').length, 1);
+  assert.equal(body.parentNode.byClass('run-sections').length, 1);
   // a main section: <section class="markdown"> + <h2> + <div class="section-body">
   const purpose = body.children[0];
   assert.equal(purpose.tagName, 'SECTION');
@@ -257,10 +257,10 @@ const open = async (run = RUN, extra = {}) => {
   assert.match(text(purpose.children[1]), /Does X help\?/, 'the text component drew the run field');
   // `title: null` -> no heading; a `@key` title is a data-i18n heading
   assert.equal(body.children[1].children.length, 1);
-  const analysisH2 = bySection(node, 'analysis').parent.children[0];
+  const analysisH2 = bySection(node, 'analysis').parentNode.children[0];
   assert.equal(analysisH2.getAttribute('data-i18n'), 'runs.run.analysis');
   // dom_id, inline label, the kv component with a typed value
-  const kv = bySection(node, 'kv').parent;
+  const kv = bySection(node, 'kv').parentNode;
   assert.equal(kv.getAttribute('id'), 'lab-panel');
   assert.equal(text(kv.children[0]), 'Lab data');
   assert.match(text(kv), /ann/);
@@ -276,8 +276,8 @@ const open = async (run = RUN, extra = {}) => {
   assert.ok(bySection(node, 'live'));
   // region after: heading + body directly after .run-sections, not inside a <section>
   const docs = bySection(node, 'docs');
-  assert.equal(docs.parent, body.parent);
-  const after = body.parent.children;
+  assert.equal(docs.parentNode, body.parentNode);
+  const after = body.parentNode.children;
   const at = after.indexOf(docs);
   assert.equal(after[at - 1].tagName, 'H2');
   assert.equal(after[at - 1].getAttribute('data-i18n'), 'runs.run.relatedDocs');

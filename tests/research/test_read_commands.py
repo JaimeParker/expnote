@@ -452,9 +452,9 @@ ITEM_KEYS = {
         "approvedBy", "newRules", "frozenOn",
     },
     "evidence": {
-        "stem", "recordId", "status", "labelState", "labelledBy", "labelAuthorization",
-        "plan", "execPlan", "figures", "appendix", "runs", "legacy", "path",
-        "earlierCycle",
+        "id", "stem", "recordId", "status", "labelState", "labelledBy",
+        "labelAuthorization", "plan", "execPlan", "figures", "appendix", "runs",
+        "legacy", "path", "earlierCycle",
     },
     "results": {
         "id", "stem", "plan", "status", "statusRaw", "confirmedDecision",

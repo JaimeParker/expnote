@@ -13,6 +13,7 @@ from expnote.db import now_iso
 from expnote.research import (
     agent_products,
     annotation_activity,
+    attachments,
     discussions,
     doc_capabilities,
 )
@@ -723,7 +724,10 @@ def round_docs(store, round_row, docs, round_versions):
     bound as a supplement (owned or not) of a main-document version that takes
     part in the same round. The filter is per (doc_id, version_seq), never by
     document id: a document that supports at one version still shows for any
-    other version. Every document stays in the topic's `docs` list."""
+    other version. An owned supplement's versions before the one a slot holds
+    are its history and count as bound, in every round: a report that became a
+    supplement (`doc supplement-move`) had them as a document of its own. Every
+    document stays in the topic's `docs` list."""
     from expnote.research import doc_supplements
 
     seqs = {}
@@ -738,11 +742,16 @@ def round_docs(store, round_row, docs, round_versions):
         for seq in versions
         for e in doc_supplements.list_for(store, doc_id, seq)
     }
+    until = doc_supplements.owned_until(store)
     shown = []
     for d in docs:
         if d["doc_id"] not in seqs:
             continue
-        pairs = {(d["doc_id"], seq) for seq in seqs[d["doc_id"]]}
+        pairs = {
+            (d["doc_id"], seq)
+            for seq in seqs[d["doc_id"]]
+            if seq > until.get(d["doc_id"], 0)
+        }
         if pairs <= supporting:
             continue
         shown.append(d)
@@ -2685,7 +2694,7 @@ def markdown_source(store, ref_id):
     if not (
         path.is_absolute()
         and path.suffix.lower() == ".md"
-        and str(path) == row["target"]
+        and str(path) in (row["target"], ms.kept_location(row))
         and os.path.realpath(path) == str(path)
     ):
         raise _source_not_served(ref_id, "the registered path does not lead to it")
@@ -3190,14 +3199,24 @@ def methodology_router(service):
                 text = raw.decode("utf-8")
                 if rel.lower().endswith((".md", ".markdown")):
                     with service.view(project_id) as view:
-                        html = render_discussion(text, view, store)
+                        html = render_discussion(
+                        text, view, store,
+                        attached=attachments.text_files(
+                            view, hashlib.sha256(raw).hexdigest()
+                        ),
+                    )  # fmt: skip
                 else:
                     html = f'<pre class="m-source-text">{escape(text)}</pre>'
             else:
                 row, path, raw = markdown_source(store, ref_id)
                 with service.view(project_id) as view:
                     text = raw.decode("utf-8", errors="replace")
-                    html = render_discussion(text, view, store)
+                    html = render_discussion(
+                        text, view, store,
+                        attached=attachments.text_files(
+                            view, hashlib.sha256(raw).hexdigest()
+                        ),
+                    )  # fmt: skip
             sha = hashlib.sha256(raw).hexdigest()
         return _ok(
             "methodology source view",
@@ -3438,6 +3457,9 @@ def _make_mutate(service):
             discussions.prepare_store(open_project(project_id), actor="gui")
 
         def change(store, context, decisions=None):
+            nonlocal ident
+            if action in {"annotate", "asks", "review"}:
+                ident = store.get("discussion_docs", ident)["doc_id"]
             if action in {"map-comment", "map-rule"}:
                 topic, node_id = ident
                 nodes = discussions.map_read(store, context, topic)["nodes"]
@@ -4628,7 +4650,7 @@ def router_for(service):
                     for row in payload.get(group) or []:
                         if row.get("ask") and row["status"] == "open":
                             if recallable is None:
-                                recallable = ms.recallable_ask_ids(store, doc_id)
+                                recallable = ms.recallable_ask_ids(store, doc.doc_id)
                             row["canRecall"] = row["id"] in recallable
                 payload["annotationActivity"] = annotation_activity.activity(
                     store, doc_id=payload.get("docId") or doc_id

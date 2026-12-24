@@ -1,10 +1,12 @@
 import json
+import sqlite3
 from pathlib import Path
 
 from test_write_commands import confirm
 from writekit import run
 
 from expnote.research import lifecycle
+from expnote.research.decision_store import store_path
 from expnote.research.runs import RunRow, RunsJoin
 from expnote.research.view import open_view
 
@@ -340,3 +342,42 @@ def test_withdraw_records_user_decision_without_final_result(tmp_path):
         state = view.cache["workflow"][plan]
         assert state["fields"]["status"] == "withdrawn"
         assert state["conclusion"]["decision"] == event["decision"]
+
+
+def test_a_submission_stored_without_labels_can_still_be_passed(tmp_path):
+    _init_split(tmp_path)
+    plan = "PLAN-001"
+    _ok("new", "plan", "--id", plan, "--title", "Comparison")
+    decision = _approve(tmp_path, plan, _contract(review="user"))
+    stage = _execution(tmp_path, plan, decision)
+    _ok("plan", "advance", plan, "--to", "running")
+    _ok("exec", "advance", stage, "--to", "running")
+    ev, _, _ = _evidence(tmp_path, plan, stage)
+    label = ("--authorization", "Use this label", "--no-quiet")
+    _ok("ev", "label", "set", ev, "--row", "...", "--value", "Value=flat", *label)
+    _ok("ev", "label", "commit", ev, *label)
+    _ok("exec", "advance", stage, "--to", "done")
+    res = _ok("new", "res", "--plan", plan, "--title", "Result")["id"]
+    _ok("res", "submit", res, "--deviation-impact", "none")
+    with open_view() as view:
+        project = view.project_id
+        states = view.cache["workflow"]
+        reviewed = states[ev]["reviewedEvidenceRevision"]
+        assert states[res]["resultSubmission"]["labels"] == {ev: reviewed}
+
+    # As an earlier version stored it.
+    with sqlite3.connect(store_path(project)) as conn:
+        (text,) = conn.execute(
+            "SELECT state FROM workflow WHERE id=?", (res,)
+        ).fetchone()
+        state = json.loads(text)
+        del state["resultSubmission"]["labels"]
+        conn.execute(
+            "UPDATE workflow SET state=? WHERE id=?", (json.dumps(state), res)
+        )
+    again = run("res", "submit", res, "--deviation-impact", "none")
+    assert again["data"]["changes"] == [], again  # still the current submission
+    _ok("res", "review", res, "--verdict", "pass", "--authorization", "Approved")
+    with open_view() as view:
+        assert "labels" not in view.cache["workflow"][res]["reviewedResult"]
+    _ok("plan", "close", plan, "--reason", "Done", "--authorization", "Close")

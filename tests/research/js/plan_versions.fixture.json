@@ -1,0 +1,34 @@
+{
+  "about": "GET plans/{id}/versions?from=1&to=2; test_plan_revise.py compares it with the route",
+  "diff": {
+    "from": 1,
+    "to": 2,
+    "changed": {
+      "ids": [
+        "R1"
+      ],
+      "tables": [
+        "1. Rules"
+      ],
+      "lines": [
+        {
+          "section": "1. Rules",
+          "before": "| R1 | Method A beats the baseline | 5% |",
+          "after": "| R1 | Method A beats the baseline | 8% |",
+          "why": [
+            "table",
+            "id",
+            "section",
+            "number"
+          ]
+        }
+      ],
+      "digest": "c954c58072da766d74fa5de89ed2aa5632fd5f39b42c38dcbec56e548ced5f7f",
+      "unmapped": false,
+      "sections": [
+        "1. Rules"
+      ]
+    },
+    "text": "--- version 1\n+++ version 2\n@@ -5,7 +5,7 @@\n \n | Id | Rule | Threshold |\n |---|---|---|\n-| R1 | Method A beats the baseline | 5% |\n+| R1 | Method A beats the baseline | 8% |\n | R2 | The runs are stable | 3 seeds |\n \n ## 2. Questions"
+  }
+}

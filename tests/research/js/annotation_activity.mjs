@@ -138,7 +138,7 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   assert.ok(!/confirmation|Needs your decision/.test(node.textContent), 'a delivery asks nothing of the reader');
   // Delivery evidence renders in the deliveries slot, outside the reply
   // fold, so a delivery shows even when the replies stay folded.
-  assert.equal(deliveries.parent, card, 'deliveries slot is a direct card child, outside the fold');
+  assert.equal(deliveries.parentNode, card, 'deliveries slot is a direct card child, outside the fold');
   assert.match(deliveries.textContent, /Rewrote the noise paragraph\./);
   assert.ok(!node.textContent.includes('Rewrote the noise paragraph'), 'the outcome list is not buried in the lights node');
   const hrefs = card.byClass('annotation-activity-target-link').map((a) => a.getAttribute('href'));
@@ -166,7 +166,7 @@ const readWrites = (writes) => writes.filter((w) => String(w[0]).endsWith('/read
   await settle();
   assert.deepEqual(readWrites(writes), [['annotations/ANN-2/read', {replySeq: 9}, 'POST']]);
   assert.equal(reloads(), 0, 'mark-read settles locally: no reload, no body swap');
-  assert.equal(composer.parent, card, 'the composer node survives the read');
+  assert.equal(composer.parentNode, card, 'the composer node survives the read');
   assert.equal(composer.value, 'unsent follow-up', 'unsent input is preserved');
   assert.equal(fold.open, true, 'the thread stays expanded');
   assert.equal(ann.unreadCount, 0, 'the local row now reads as read');
@@ -271,7 +271,7 @@ for (const [intent, kind] of [['question', 'answered'], ['revision', 'revised']]
   assert.equal(ann.unreadCount, 0);
   assert.equal(ann.readSeq, 9);
   assert.deepEqual(data.annotationActivity.unread, [], 'the local unread bucket follows');
-  assert.equal(composer.parent, card);
+  assert.equal(composer.parentNode, card);
   assert.equal(composer.value, 'keep typing', 'session input survives the local update');
   assert.equal(fold.open, true, 'scroll/fold state is untouched (no body swap)');
 }

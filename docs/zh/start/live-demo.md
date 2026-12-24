@@ -52,7 +52,7 @@ run）、一篇分析文档、一个两任务 × 三算法 benchmark 矩阵，�
    标签页链接到 `PLAN-001-S1`，后者在 `PPO-DEC-0002` 下冻结
    （`expnote exec show PLAN-001-S1` 会列出四次绑定 run）；该计划的 run 就是
    工作区 `ppo-runs` 里的四次玩具 run。打开**证据与结果**，点开证据条目
-   （`DOC-0006`，附录 `DOC-0007`），看用户标注的端点表、`trpo-vs-ppo.svg` 图
+   （`DOC-0006`，附录 `DOC-0007`），看端点表和它的标签、`trpo-vs-ppo.svg` 图
    和它的附录，再顺着它喂给的那份经用户审阅、已确认的读解（`RES-PLAN-001`、
    `DOC-0008`）往下看。
 3. **六次 run 与 Plotly 曲线。** **Run 与 Plotly 图表**打开的是 `t2p-analysis`
