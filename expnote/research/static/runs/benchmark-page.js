@@ -83,7 +83,7 @@ export class BenchmarkPage extends RunsPage {
   async paint(b, main) {
     this.dropSheet();
     this.endDrags();
-    paint(main, `${hero(esc(b.title), `<code>${esc(b.id)}</code>`)}${this.matrix(b)}`);
+    paint(main, this.matrix(b), hero(esc(b.title), `<code>${esc(b.id)}</code>`));
     const table = main.querySelector("table[data-bm-key]");
     if (!table) return;
     this.table = table;

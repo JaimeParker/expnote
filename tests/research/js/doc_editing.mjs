@@ -48,7 +48,7 @@ const enc = encodeURIComponent;
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const byAttr = (root, name, value) => root.query((e) => e.getAttribute && e.getAttribute(name) === value);
 function annBlock(over = {}) {
-  return {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid', ...over};
+  return {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true}, project_id: 'mockid', ...over};
 }
 function makeCtx({arg = '', params = '', api} = {}) {
   const invalidated = [], toasts = [];
@@ -82,7 +82,7 @@ function noteEnv(caps) {
   return {
     note: {type: 'research-analysis', stem: 'Toy guide', title: 'Toy guide', status: 'confirmed', path: 'notes/x.md', sha256: 'sha-cur', frontmatter: {}, planRevision: null},
     html: '<h2 id="n1">Body</h2><p>note body words</p>', backlinks: [], history: [],
-    annotation: annBlock({kind: 'analysis', docId: 'DOC-0045', scope: 'DOC-0045', addressPrefix: 'DOC-0045', capabilities: {annotate: true, edit: true, editLock: null, batches: false, decide: false, recordVersion: true, ...caps}}),
+    annotation: annBlock({kind: 'analysis', docId: 'DOC-0045', scope: 'DOC-0045', addressPrefix: 'DOC-0045', capabilities: {annotate: true, edit: true, editLock: null, ...caps}}),
   };
 }
 const buttons = (page, cls) => page.node.byTag('button').filter(b => (b.getAttribute('class') || '').split(/\s+/).includes(cls));
@@ -282,7 +282,7 @@ for (const [caps, expectButton, expectNote] of [
 console.log('overview edit: capabilities gate the button and beginEdit passed');
 // annotate off: the annotator is read-only but the toolbar still carries what is allowed
 {
-  const api = async () => ({ok: true, data: noteEnv({annotate: false, recordVersion: false, edit: true})});
+  const api = async () => ({ok: true, data: noteEnv({annotate: false, edit: true})});
   const {ctx} = makeCtx({arg: 'Toy guide', api});
   const page = new AnalysisDocPage(ctx);
   document.body.append(page.node);
@@ -300,7 +300,7 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
 {
   const thread = {id: 'ANN-0007', label: 'ANN-1', address: 'DOC-0045/ANN-1', legacyId: 'ANN-0007', status: 'open', version: 2, body: 'a note', anchor: {exact: 'note body'}, replies: [{reply_id: 1, author_type: 'agent', body: 'an answer', created_at: '2026-01-01T00:00:00Z'}], visibility: 'published', category: 'read'};
   const cardCounts = async (annotate) => {
-    const env = noteEnv({annotate, recordVersion: annotate});
+    const env = noteEnv({annotate});
     env.annotation.annotations = [clone(thread)];
     const {ctx} = makeCtx({arg: 'Toy guide', api: async () => ({ok: true, data: env})});
     const page = new AnalysisDocPage(ctx);
@@ -377,8 +377,8 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   const {SqliteDocPage} = await import('/research/runs/doc-page.js');
   const docEnv = (extra = {}) => ({
     id: 'doc-a', title: 'Doc A', body: '# Heading\n\ntext', body_html: '<h2 id="h1">Heading</h2><p>text</p><div class="doc-chart" data-chart-id="c1"></div>',
-    updated_at: '2026-01-01T00:00:00+00:00', runs: [], capabilities: {annotate: true, edit: true, editLock: null, recordVersion: true},
-    annotation: annBlock({kind: 'runs_doc', docId: 'DOC-0001', scope: 'DOC-0001', addressPrefix: 'DOC-0001', capabilities: {annotate: true, edit: true, editLock: null, recordVersion: true}}),
+    updated_at: '2026-01-01T00:00:00+00:00', runs: [], capabilities: {annotate: true, edit: true, editLock: null},
+    annotation: annBlock({kind: 'runs_doc', docId: 'DOC-0001', scope: 'DOC-0001', addressPrefix: 'DOC-0001', capabilities: {annotate: true, edit: true, editLock: null}}),
     ...extra,
   });
   const requests = [];
@@ -444,8 +444,8 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   const {SqliteDocPage} = await import('/research/runs/doc-page.js');
   const docEnv = (versions) => ({
     id: 'doc-a', title: 'Doc A', body: 'text', body_html: '<p>text</p>', updated_at: 'u1', runs: [],
-    capabilities: {annotate: true, edit: true, recordVersion: true},
-    annotation: annBlock({kind: 'runs_doc', docId: 'DOC-0001', sha256: 'sha-live', versions, currentRecorded, capabilities: {annotate: true, edit: true, recordVersion: true}}),
+    capabilities: {annotate: true, edit: true},
+    annotation: annBlock({kind: 'runs_doc', docId: 'DOC-0001', sha256: 'sha-live', versions, currentRecorded, capabilities: {annotate: true, edit: true}}),
   });
   const writes = [];
   let versions = [{version_seq: 1, annotation_count: 0}];

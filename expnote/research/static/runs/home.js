@@ -4,7 +4,7 @@
 // and a column chart of the new runs per week. Read-only apart from clearing the W&B cache.
 // Measured values (bar heights, segment weights) go through the CSSOM: the CSP has no `style=`.
 import { bind, t } from "/research/i18n-research.js";
-import { annunciator, clear, gauge, h, pageHead, pfd, withStyle } from "/research/ui.js";
+import { annunciator, clear, gauge, h, liveLabel, pageHead, pfd, withStyle } from "/research/ui.js";
 import { pickTemplate, statusesOf } from "/research/runs/template-api.js";
 import { benchmarkTable, formatBytes, go, hashFor, collectionTable, paint, statusLabel, statusTone } from "/research/runs/layout.js";
 
@@ -12,13 +12,6 @@ const DAY = 86400000;
 const SPARK_WEEKS = 12;
 // Week ticks under the column chart: about this many, thinned from the left of the latest week.
 const MAX_TICKS = 10;
-
-// A span whose text follows the current language live.
-const lab = (key, params) => {
-  const node = h("span", null, t(key, params));
-  bind(node, "text", (api) => api.t(key, params));
-  return node;
-};
 
 // ---- weeks ---------------------------------------------------------------------------------
 
@@ -97,7 +90,7 @@ function weekChart(series) {
   });
   const params = { from: series[0].week, to: series[series.length - 1].week, total, weeks: series.length, peak };
   const node = h("div", { class: "runs-weeks", role: "img" },
-    h("span", { class: "runs-weeks-peak num" }, lab("runs.home.peak", { count: peak })),
+    h("span", { class: "runs-weeks-peak num" }, liveLabel("runs.home.peak", { count: peak })),
     h("div", { class: "runs-weeks-plot" }, columns));
   bind(node, "aria-label", (api) => api.t("runs.home.weeksAria", params));
   return node;
@@ -108,7 +101,7 @@ function weekChart(series) {
 // A section: the title, a hairline, the count at the far right; then the body.
 function section(cls, titleKey, count, body) {
   return h("section", { class: `runs-section ${cls}` },
-    h("header", { class: "runs-section-head" }, h("h2", null, lab(titleKey)), count === "" ? null : h("span", { class: "count num" }, String(count))),
+    h("header", { class: "runs-section-head" }, h("h2", null, liveLabel(titleKey)), count === "" ? null : h("span", { class: "count num" }, String(count))),
     body);
 }
 
@@ -132,7 +125,7 @@ function summaryLine(counts) {
   return node;
 }
 
-const link = (hash, key) => h("a", { href: hash }, lab(key));
+const link = (hash, key) => h("a", { href: hash }, liveLabel(key));
 
 // The statuses a template declares, for a status that more than one template can own: the
 // template with most of the runs in that status decides (the counts come from `/api/stats`).
@@ -159,8 +152,8 @@ export function homeView({ collections, cache, runStats, benchmarks, templates, 
   const topics = runStats.topics ?? collections.reduce((n, m) => n + (Number(m.topic_count) || 0), 0);
 
   // ---- the primary display ----
-  const clearButton = h("button", { class: "cache-clear", type: "button", "data-action": "clear-cache" }, lab("runs.home.clearCache"));
-  const cacheGauge = gauge({ label: lab("runs.home.wandbCache"), value: formatBytes(cache.bytes), className: "runs-gauge-cache", note: clearButton });
+  const clearButton = h("button", { class: "cache-clear", type: "button", "data-action": "clear-cache" }, liveLabel("runs.home.clearCache"));
+  const cacheGauge = gauge({ label: liveLabel("runs.home.wandbCache"), value: formatBytes(cache.bytes), className: "runs-gauge-cache", note: clearButton });
   clearButton.addEventListener("click", async () => {
     clearButton.setAttribute("disabled", "");
     try {
@@ -172,18 +165,18 @@ export function homeView({ collections, cache, runStats, benchmarks, templates, 
   });
   const instruments = [
     gauge({
-      label: lab("runs.home.gaugeRuns"), value: totalRuns, className: "runs-gauge-runs",
+      label: liveLabel("runs.home.gaugeRuns"), value: totalRuns, className: "runs-gauge-runs",
       segments: byStatus.map((s) => ({ key: s.status, tone: s.tone, weight: Number(s.count) || 0 })),
     }),
     gauge({
-      label: lab("runs.home.gaugeNew", { week: latest ? latest.week.slice(5) : "—" }), value: latest ? latest.count : 0, className: "runs-gauge-new",
+      label: liveLabel("runs.home.gaugeNew", { week: latest ? latest.week.slice(5) : "—" }), value: latest ? latest.count : 0, className: "runs-gauge-new",
       note: series.length ? sparkline(series) : null,
     }),
     cacheGauge,
   ];
   const head = pfd(pageHead({
     crumbs: [{ labelKey: "runs.home.eyebrow" }],
-    title: lab("runs.home.title"),
+    title: liveLabel("runs.home.title"),
     meta: [
       summaryLine({ runs: totalRuns, topics, collections: collections.length, benchmarks: benchmarks.length }),
       h("span", { class: "runs-head-links" }, link(hashFor(null, "runs"), "runs.nav.allRuns"), link(hashFor(null, "docs"), "runs.nav.allDocs"), link(hashFor(null, "benchmarks"), "runs.nav.allBenchmarks")),
@@ -211,7 +204,7 @@ export function homeView({ collections, cache, runStats, benchmarks, templates, 
     section("runs-collections", "runs.home.collections", collections.length, htmlBody(collectionTable(collections))),
     benchmarks.length ? section("runs-benchmarks", "runs.home.benchmarks", benchmarks.length, htmlBody(benchmarkTable(benchmarks))) : null,
     section("runs-activity", "runs.home.newRunsPerWeek", "",
-      series.length ? weekChart(series) : h("div", { class: "empty" }, lab("runs.home.noActivity"))));
+      series.length ? weekChart(series) : h("div", { class: "empty" }, liveLabel("runs.home.noActivity"))));
   return node;
 }
 

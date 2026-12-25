@@ -17,21 +17,24 @@ from expnote.research import (
     discussions,
     doc_capabilities,
 )
+from expnote.research.annotation_address import scope_for_topic
 from expnote.research.annotation_store import (
     MIGRATIONS,
     SCHEMA_VERSION,
     AnnotationStore,
     anchor_sha,
-    annotation_awaiting,
-    awaiting_agents,
     check_version_choice,
     conflict,
+    replies_by_annotation,
     review_pending,
     revision_shas,
-    user_editable,
     version_fact,
 )
 from expnote.research.discuss_cli import _write
+from expnote.research.document_model import (
+    serialize_annotation,
+    serialize_annotations,
+)
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_views import (
     EMPTY_QUEUE,
@@ -116,63 +119,6 @@ def _fail(name, error):
     return _failure(name, discussions.with_remediation(_http_error(error)))
 
 
-def replies_by_annotation(store, annotation_ids=None):
-    """Replies grouped by annotation id, from one query.
-
-    `annotation` alone would scan the whole replies table per annotation;
-    payloads built from many annotations load the group once instead.
-    With `annotation_ids`, only those annotations' replies are read.
-    """
-    if annotation_ids is None:
-        rows = store.rows("annotation_replies")
-    else:
-        ids = [ident for ident in dict.fromkeys(annotation_ids) if ident]
-        if not ids:
-            return {}
-        marks = ",".join("?" for _ in ids)
-        rows = [
-            dict(row)
-            for row in store.conn.execute(
-                f"SELECT * FROM annotation_replies WHERE annotation_id IN ({marks}) "
-                "ORDER BY rowid",
-                ids,
-            )
-        ]
-    grouped: dict[str, list] = {}
-    for reply in rows:
-        grouped.setdefault(reply["annotation_id"], []).append(reply)
-    return grouped
-
-
-def annotation(store, row, replies=None):
-    if replies is None:
-        replies = [
-            r
-            for r in store.rows("annotation_replies")
-            if r["annotation_id"] == row["id"]
-        ]
-    return {
-        **agent_products.with_author(row),
-        "ask": bool(row.get("ask")),
-        "awaiting": annotation_awaiting(row, replies),
-        "awaitingAgents": awaiting_agents(row, replies),
-        "anchor": json.loads(row["anchor_json"]),
-        "replies": [agent_products.with_author(r) for r in replies],
-        "notSent": review_pending(row),
-        "userEditable": user_editable(store, row, replies),
-    }
-
-
-def _page_annotation(store, row):
-    """A just-written annotation as the page payloads show it."""
-    from expnote.research.annotation_address import scope_for_doc
-    from expnote.research.document_model import serialize_annotation
-
-    return serialize_annotation(
-        store, row, context_scope=scope_for_doc(row["doc_id"])
-    )
-
-
 def _selection_target(store, ident, doc, body, project_id):
     """What the page annotated: (the doc on that version, the anchor with its
     located `source`, the version number when the page named one). Any version
@@ -235,12 +181,6 @@ def _locate_drafts(store, ids, project_id):
             "UPDATE annotations SET anchor_json=? WHERE id=?",
             (json.dumps(anchor, ensure_ascii=False), ident),
         )
-
-
-def annotation_payloads(store, rows):
-    """`annotation` for many rows with their replies loaded in one query."""
-    grouped = replies_by_annotation(store, [row["id"] for row in rows])
-    return [annotation(store, row, grouped.get(row["id"], [])) for row in rows]
 
 
 # The Overview document write actions (`overview-annotate`,
@@ -532,9 +472,10 @@ def round_payload(store, context, round_id):
         None,
     )
     topic = store.get("discussion_topics", round_id)
-    items = annotation_payloads(
+    items = serialize_annotations(
         store,
         [a for a in store.rows("annotations") if a["topic_id"] == round_id],
+        context_scope=scope_for_topic(round_id),
     )
     published = [a for a in items if a["visibility"] == "published"]
     live = [
@@ -787,9 +728,10 @@ def round_summary_payload(store, context, round_id):
         (d["current_version_seq"] for d in docs if d["doc_kind"] == "summary"),
         None,
     )
-    items = annotation_payloads(
+    items = serialize_annotations(
         store,
         [a for a in store.rows("annotations") if a["topic_id"] == round_id],
+        context_scope=scope_for_topic(round_id),
     )
     published = [a for a in items if a["visibility"] == "published"]
     archive = ArchiveIndex(store)
@@ -1072,7 +1014,12 @@ def _methodology_home_light(store, context):
     for topic in store.rows("discussion_topics"):
         tid = topic["topic_id"]
         items = [
-            annotation(store, a, grouped_replies.get(a["id"], []))
+            serialize_annotation(
+                store,
+                a,
+                grouped_replies.get(a["id"], []),
+                context_scope=scope_for_topic(tid),
+            )
             for a in all_annotations
             if a["topic_id"] == tid
         ]
@@ -3593,11 +3540,9 @@ def _make_mutate(service):
                 )
                 return {"decision": row}
             if action in {"overview-annotate", "overview-record-version"}:
-                from expnote.research.annotation_address import scope_for_doc
                 from expnote.research.document_model import (
                     _web_choice_required,
                     load_document,
-                    serialize_annotation,
                 )
 
                 kind, doc_ident = ident
@@ -3628,11 +3573,7 @@ def _make_mutate(service):
                         version_seq=body.get("versionSeq"),
                     )
                 return {
-                    "annotation": serialize_annotation(
-                        store,
-                        created,
-                        context_scope=scope_for_doc(created["doc_id"]),
-                    ),
+                    "annotation": serialize_annotation(store, created),
                     "docId": created["doc_id"],
                 }
             if action == "round-close":
@@ -3978,7 +3919,7 @@ def _make_mutate(service):
                     category=body.get("category"),
                     intent=body.get("intent"),
                 )
-                return {"annotation": _page_annotation(store, ann_row)}
+                return {"annotation": serialize_annotation(store, ann_row)}
             if action == "asks":
                 if body.get("category", "read") != "read" or body.get(
                     "intent", "question"
@@ -4007,7 +3948,7 @@ def _make_mutate(service):
                     intent="question",
                     version_seq=version_seq,
                 )
-                return {"annotation": _page_annotation(store, ann_row)}
+                return {"annotation": serialize_annotation(store, ann_row)}
             if action == "review":
                 # "Review complete": hand the selected annotations (saved ones
                 # and legacy drafts) to the agent with the dialog's request.
@@ -4227,8 +4168,6 @@ def _make_mutate(service):
             store._check(ann, expected)
             if action == "recall":
                 from expnote.research import methodology_store as ms
-                from expnote.research.annotation_address import scope_for_doc
-                from expnote.research.document_model import serialize_annotation
 
                 sha = body.get("expectedSha256")
                 if not isinstance(sha, str) or not sha:
@@ -4236,11 +4175,7 @@ def _make_mutate(service):
                 draft = ms.recall_ask(
                     store, ident, expected_version=expected, expected_sha256=sha
                 )
-                return {
-                    "annotation": serialize_annotation(
-                        store, draft, context_scope=scope_for_doc(draft["doc_id"])
-                    )
-                }
+                return {"annotation": serialize_annotation(store, draft)}
             if action == "send-now":
                 # "Ask now" on an existing draft: one atomic conversion to
                 # a published ask, out of its draft batch. The anchor's
@@ -4283,8 +4218,6 @@ def _make_mutate(service):
                             },
                         ),
                     }
-                from expnote.research.annotation_address import scope_for_doc
-                from expnote.research.document_model import serialize_annotation
 
                 sent = ms.send_draft_now(
                     store, ident, expected_version=expected,
@@ -4292,11 +4225,7 @@ def _make_mutate(service):
                     expected_sha256=expected_sha, body=body.get("body"),
                     intent=body.get("intent", "question"), anchor=anchor,
                 )
-                return {
-                    "annotation": serialize_annotation(
-                        store, sent, context_scope=scope_for_doc(sent["doc_id"])
-                    )
-                }
+                return {"annotation": serialize_annotation(store, sent)}
             if action == "edit" and ann["visibility"] == "published":
                 return agent_products.with_author(store.edit_own(
                     ident,
@@ -4636,8 +4565,8 @@ def router_for(service):
         # Read-only preview (`_preview_store`): a legacy-schema store is
         # migrated in memory, so the payload is the migrated one without
         # this GET writing anything. The payload (versions, annotations,
-        # carried-open, markup, legacy anchors, sectionTarget, cards) is
-        # MethodologyDoc's; see document_model.
+        # carried-open, markup, legacy anchors, sectionTarget, cards, reader
+        # activity) is MethodologyDoc's; see document_model.
         from expnote.research.document_model import load_document
 
         context = open_project(project_id)
@@ -4646,28 +4575,6 @@ def router_for(service):
                 doc = load_document(view, "methodology", doc_id, store=store)
                 payload = doc.document_payload(
                     store, version=version, section=section
-                )
-                # Reader activity (workflow v2 D): per-row unread/outcomes
-                # plus the doc-scoped cockpit buckets. Grouped queries in
-                # `annotation_activity`; old versions stay navigable
-                # because summaries carry the annotation's own versionSeq.
-                annotation_activity.enrich_rows(
-                    store, payload.get("annotations") or []
-                )
-                annotation_activity.enrich_rows(
-                    store, payload.get("carriedOpen") or []
-                )
-                from expnote.research import methodology_store as ms
-
-                recallable = None
-                for group in ("annotations", "carriedOpen"):
-                    for row in payload.get(group) or []:
-                        if row.get("ask") and row["status"] == "open":
-                            if recallable is None:
-                                recallable = ms.recallable_ask_ids(store, doc.doc_id)
-                            row["canRecall"] = row["id"] in recallable
-                payload["annotationActivity"] = annotation_activity.activity(
-                    store, doc_id=payload.get("docId") or doc_id
                 )
                 return _ok("discussion document", payload)
 

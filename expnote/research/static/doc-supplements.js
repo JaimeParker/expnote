@@ -7,14 +7,10 @@
 // stays the level alias (DOC-0047/S01). Internal ANN addresses are
 // untouched: links below always use the real docId (the alias is only
 // shown), so ?ann= resolution keeps working on the child's own page.
-import {h, chip, documentHref} from '/research/ui.js';
+import {h, bindText, chip, documentHref} from '/research/ui.js';
 import {t, bind} from '/research/i18n-research.js';
 import {mathNodes} from '/research/math.js';
 
-function bindText(el, key, params) {
-  bind(el, 'text', () => t(key, typeof params === 'function' ? params() : params));
-  return el;
-}
 const docIdOf = (doc) => doc?.doc_id || doc?.docId || null;
 function versionOf(entry) {
   const v = entry?.versionSeq ?? entry?.version_seq ?? null;

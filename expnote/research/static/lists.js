@@ -4,6 +4,7 @@ import { getLang, t as tt } from "/research/i18n-research.js";
 import { openDecisionAction, todoAddForm } from "/research/actions.js";
 import {
   base,
+  crumbsTo,
   decisionDetail,
   decisionRow,
   evDetail,
@@ -23,6 +24,7 @@ import { parseHash, writeHash } from "/research/nav.js";
 import {
   append,
   clear,
+  crumbs,
   emptyState,
   evRef,
   h,
@@ -31,12 +33,14 @@ import {
   imageUrl,
   isMaster,
   link,
+  liveLabel,
   monthLabel,
   planSwatch,
   planTag,
   plural,
   rememberOpen,
   route,
+  segmented,
   shownPath,
   statusChip,
   statusWord,
@@ -65,6 +69,13 @@ const countBy = (rows, keyOf) => {
   }
   return counts;
 };
+
+// ---- list titles --------------------------------------------------------------------------------
+
+const countText = (shown, total) => (shown === total ? String(total) : tt("core.lists.ofTotal", { shown, total }));
+
+// What a list's `div.md-title` holds: the heading and, with a `total`, how many of its rows show.
+const listTitle = (title, shown, total) => [h("h1", null, title), total === undefined ? null : h("span", { class: "count" }, countText(shown, total))];
 
 // ---- DECISIONS ----------------------------------------------------------------------------------
 
@@ -104,13 +115,13 @@ async function decisionsPage(ctx, engineering = false) {
   };
   function draw() {
     const rows = shownRows();
-    clear(heading).append(h("h1", null, title), h("span", { class: "count" }, rows.length === all.length ? String(all.length) : tt("core.lists.ofTotal", { shown: rows.length, total: all.length })));
+    append(clear(heading), listTitle(title, rows.length, all.length));
     append(clear(filterBox), [
       textFilter("core.lists.findByTitleNumber", filters.q, (value) => {
         filters.q = value;
         writeHash(hashFor(md.current()));
         drawList();
-        heading.lastChild.textContent = shownRows().length === all.length ? String(all.length) : tt("core.lists.ofTotal", { shown: shownRows().length, total: all.length });
+        heading.lastChild.textContent = countText(shownRows().length, all.length);
       }),
       facet({ key: "core.lists.planFacet" }, facetItems("plan", body.data.plans, (id) => planSwatch(id)), filters.plan, setFilter("plan")),
       layers.length > 1 ? facet({ key: "core.lists.layerFacet" }, facetItems("layer", layers), filters.layer, setFilter("layer")) : null,
@@ -183,16 +194,18 @@ async function evListPage(ctx) {
   const heading = h("div", { class: "md-title" });
   const filterBox = h("div", { class: "facets" });
   const list = h("div", { class: "md-list" });
-  const toggle = h("div", { class: "segmented", role: "group", "aria-label": tt("core.lists.viewAria") });
-  bind(toggle, "aria-label", (api) => api.t("core.lists.viewAria"));
   let pageNode = null;
   const setView = (next) => {
     view = next;
     if (pageNode) pageNode.setAttribute("data-mode", next);
-    store.set("evView", next);
     writeHash(hashFor(md.current()));
     draw();
   };
+  const viewSwitch = segmented(
+    [["list", "list", "core.lists.listView"], ["figures", "grid", "core.lists.figuresView"]]
+      .map(([key, symbol, words]) => ({ key, content: [icon(symbol), liveLabel(words)] })),
+    { label: (api) => api.t("core.lists.viewAria"), value: view, storeKey: "evView", onSelect: setView },
+  );
   const setFilter = (key) => (value) => {
     filters[key] = value;
     writeHash(hashFor(md.current()));
@@ -269,17 +282,13 @@ async function evListPage(ctx) {
   }
   function draw() {
     const rows = shownRows();
-    clear(heading).append(h("h1", null, tt("core.pages.tabEvidence")), h("span", { class: "count" }, rows.length === all.length ? String(all.length) : tt("core.lists.ofTotal", { shown: rows.length, total: all.length })));
-    clear(toggle).append(
-      h("button", { type: "button", "aria-pressed": String(view === "list"), onclick: () => setView("list") }, icon("list"), tt("core.lists.listView")),
-      h("button", { type: "button", "aria-pressed": String(view === "figures"), onclick: () => setView("figures") }, icon("grid"), tt("core.lists.figuresView")),
-    );
+    append(clear(heading), listTitle(tt("core.pages.tabEvidence"), rows.length, all.length));
     const counts = planCounts(filters);
     const planItems = [...counts.entries()].filter(([id]) => id !== "none").sort(([a], [b]) => a.localeCompare(b)).map(([id, n]) => ({ value: id, node: planSwatch(id), count: n }));
     if (counts.has("none")) planItems.push({ value: "none", label: tt("core.lists.noPlan"), count: counts.get("none") });
     const stateItems = ["filled", "partial", "empty", "missing", "na"].map((s) => ({ value: s, label: names(getLang())[s] || s, count: all.filter((e) => matches(e, { ...filters, label_state: s })).length })).filter((i) => i.count || i.value === filters.label_state);
     clear(filterBox).append(
-      toggle,
+      viewSwitch.node,
       textFilter("core.lists.findByName", filters.q, (value) => {
         filters.q = value;
         writeHash(hashFor(md.current()));
@@ -369,7 +378,7 @@ async function todosPage(ctx) {
   }
   function draw() {
     const rows = shownRows();
-    clear(heading).append(h("h1", null, tt("core.lists.todosTitle")), h("span", { class: "count" }, rows.length === all.length ? String(all.length) : tt("core.lists.ofTotal", { shown: rows.length, total: all.length })));
+    append(clear(heading), listTitle(tt("core.lists.todosTitle"), rows.length, all.length));
     const kinds = [...countBy(all.filter((t) => matches(t, { ...filters, kind: "" })), (t) => t.kind).entries()];
     append(clear(filterBox), [
       facet({ key: "core.lists.ownerFacet" }, [["user", "core.lists.ownerYours"], ["agent", "core.lists.ownerAgents"]].map(([v, l]) => ({ value: v, labelKey: l, count: all.filter((t) => matches(t, { ...filters, owner: v })).length })), filters.owner, setFilter("owner")),
@@ -391,10 +400,10 @@ async function todoPage(ctx) {
   const P = ctx.project;
   const body = await withLanes(ctx, ctx.api(`${base(P)}/todos`, { include_done: "true", include_dropped: "true" }));
   const t = body.data.todos.find((item) => item.id === ctx.arg);
-  const crumbs = h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.todos(P, t ? { sel: t.id } : {}), tt("core.lists.todosTitle")));
-  if (!t) return { node: h("div", { class: "page full-detail" }, crumbs, emptyState(tt("core.lists.todoGone"), link(route.todos(P), tt("core.lists.backToTodos")))), title: tt("core.lists.todoTitle"), titleFn: () => tt("core.lists.todoTitle") };
+  const trail = crumbs(crumbsTo(ctx, { href: route.todos(P, t ? { sel: t.id } : {}), labelKey: "core.lists.todosTitle" }));
+  if (!t) return { node: h("div", { class: "page full-detail" }, trail, emptyState(tt("core.lists.todoGone"), link(route.todos(P), tt("core.lists.backToTodos")))), title: tt("core.lists.todoTitle"), titleFn: () => tt("core.lists.todoTitle") };
   const detail = todoDetail(ctx, t, { extras: await todoExtras(ctx, t), heading: "h1" });
-  return { node: h("div", { class: "page full-detail" }, crumbs, detail), title: tt("core.lists.todoTitle"), titleFn: () => tt("core.lists.todoTitle") };
+  return { node: h("div", { class: "page full-detail" }, trail, detail), title: tt("core.lists.todoTitle"), titleFn: () => tt("core.lists.todoTitle") };
 }
 
 // ---- SEARCH -------------------------------------------------------------------------------------
@@ -493,7 +502,7 @@ async function searchPage(ctx) {
   const node = h(
     "div",
     { class: "page md-page" },
-    h("div", { class: "md-grid" }, h("div", { class: "md-side" }, h("div", { class: "md-title" }, h("h1", null, tt("core.lists.searchTitle"))), form, summary), h("div", { class: "md-list" }, results, h("div", { class: "more" }, more)), md.node),
+    h("div", { class: "md-grid" }, h("div", { class: "md-side" }, h("div", { class: "md-title" }, listTitle(tt("core.lists.searchTitle"))), form, summary), h("div", { class: "md-list" }, results, h("div", { class: "more" }, more)), md.node),
   );
   md.start(params.get("sel"), { auto: Boolean(current.q) });
   return { node, title: current.q ? tt("core.lists.searchPageTitle", { q: current.q }) : tt("core.lists.searchTitle"), titleFn: () => current.q ? tt("core.lists.searchPageTitle", { q: current.q }) : tt("core.lists.searchTitle"), select: (id) => md.select(id, { write: false }), keys: md.keys };

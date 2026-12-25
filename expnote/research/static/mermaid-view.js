@@ -1,8 +1,7 @@
-import {h, chip, copyText} from '/research/ui.js';
+import {h, bindText, chip, copyText} from '/research/ui.js';
 import {t, bind, onLangChange} from '/research/i18n-research.js';
 import {onThemeChange, readThemePalette} from '/research/theme-runtime.js';
 import {createDiagramCanvas, openDiagramDialog, setClass, ZOOM_IN, ZOOM_OUT} from '/research/diagram-canvas.js';
-function bindText(el,key,params){ bind(el,'text',()=>t(key, typeof params==='function'?params():params)); return el; }
 
 const MERMAID_URL = '/research/mermaid/mermaid.min.js';
 const SAFE_PRESENTATION = new Set([

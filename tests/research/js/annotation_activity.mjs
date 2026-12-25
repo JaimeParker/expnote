@@ -442,7 +442,6 @@ console.log('answered threads leave nothing waiting passed');
   assert.deepEqual(rows().map((r) => r.getAttribute('data-ann-id')), ['ANN-1'], 'the overlapping thread is listed under review too');
   const reviewCell = cells.find((c) => c.getAttribute('data-key') === 'review');
   assert.equal(reviewCell.getAttribute('aria-pressed'), 'true');
-  assert.match(reviewCell.getAttribute('class'), /is-active/);
   clickCell('researched');
   assert.deepEqual(rows().map((r) => r.getAttribute('data-ann-id')), ['ANN-2']);
   const link = panel.byClass('annotation-activity-item-link')[0];

@@ -1,11 +1,11 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
+import {h,bindText,liveChip,liveLabel,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {FULL_ANNOTATIONS, batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {fetchJson} from '/research/request.js';
-import {AnnotatableDocPage, topicDocHref} from '/research/doc-page.js';
+import {AnnotatableDocPage, DOCUMENT_READER_RESIZE, topicDocHref} from '/research/doc-page.js';
 import {captureScrollAnchor, restoreScrollAnchor} from '/research/scroll-restore.js';
 import {supplementsOf, supplementFold, supplementList, supplementContentsSection, supplementSourceBanner, supplementAliasChip, resolveSupplementSource, visibleTopicDocs, rememberReturnPosition, takeReturnPosition, supplementSessionStorage} from '/research/doc-supplements.js';
 import {mathNodes,renderMath} from '/research/math.js';
@@ -13,9 +13,6 @@ import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
 const L=(key,params)=>tr(key,params); // alias: glossary callbacks shadow the name t
 
 const enc=encodeURIComponent;
-function bindText(el,key,params){ bind(el,'text',()=>typeof key==='function'?key():t(key, typeof params==='function'?params():params)); return el; }
-function locSpan(key,params,props){ const s=h('span',props||null,t(key, typeof params==='function'?params():params)); bind(s,'text',()=>t(key, typeof params==='function'?params():params)); return s; }
-function locChip(key,params,tone){ const c=chip(t(key, typeof params==='function'?params():params),tone); if(c)bind(c,'text',()=>t(key, typeof params==='function'?params():params)); return c; }
 // The pages' links (spec 6.1): the methodology page, a topic page (`discuss`) and a
 // document page (`discuss-doc`).
 export const discussionHref=(p,kind='',id='',query='')=>{
@@ -36,7 +33,7 @@ const ROADMAP_TONE={settled:'ok',established:'info',in_progress:'warn',open:'mut
 // A decision's thread: the user's ask-backs, the agent's replies, an answer kept when the
 // agent reopened the decision because it was really a question.
 const threadLabel=kind=>{const key=`disc.thread.${kind==='ask-back'?'askBack':kind==='reply'?'reply':kind==='previous-answer'?'previousAnswer':''}`;return kind&&has(key)?t(key):kind;};
-const turnChip=value=>value==='needs-you'?locChip('disc.turn.needsYou',null,'warn'):value==='waiting-for-agent'?locChip('disc.turn.waitingForAgent',null,'info'):null;
+const turnChip=value=>value==='needs-you'?liveChip('disc.turn.needsYou', 'warn', null):value==='waiting-for-agent'?liveChip('disc.turn.waitingForAgent', 'info', null):null;
 let roadmapBodySequence = 0;
 
 export function renderRoadmap(roadmap) {
@@ -62,7 +59,7 @@ export function renderRoadmap(roadmap) {
         const id = `roadmap-step-body-${++roadmapBodySequence}`;
         const content = h('div', {class:'discuss-roadmap-step-content'},
           mdBlock(n.statementHtml, n.statement),
-          n.needsNext ? h('div', {class:'muted small'}, locSpan('disc.roadmap.needsNext'), mdBlock(n.nextStepHtml, n.needsNext)) : null,
+          n.needsNext ? h('div', {class:'muted small'}, liveLabel('disc.roadmap.needsNext'), mdBlock(n.nextStepHtml, n.needsNext)) : null,
         );
         const body = h('div', {class:'discuss-roadmap-step-body', id}, content);
         const button = h('button', {type:'button', class:'btn small ghost discuss-roadmap-toggle',
@@ -71,7 +68,7 @@ export function renderRoadmap(roadmap) {
         }, t('disc.roadmap.expand'));
         bind(button, 'text', () => t(isExpanded ? 'disc.roadmap.collapse' : 'disc.roadmap.expand'));
         const card = h('li', {class:`discuss-roadmap-step is-${n.status}`},
-          h('div', {class:'chips'}, (n.date ? chip(n.date) : locChip('disc.roadmap.undated',null,'muted')), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
+          h('div', {class:'chips'}, (n.date ? chip(n.date) : liveChip('disc.roadmap.undated', 'muted', null)), chip(n.key), chip(n.status, ROADMAP_TONE[n.status] || 'muted'), n.decision ? chip(n.decision, 'warn') : null),
           body, button,
         );
         cards.push({card, body, content, button, expanded:() => isExpanded});
@@ -100,9 +97,9 @@ export function threadView(dq){
       bind(h('span',null,e.kind==='reply'&&e.author==='user'?t('disc.thread.yourReply'):threadLabel(e.kind)),'text',()=>e.kind==='reply'&&e.author==='user'?t('disc.thread.yourReply'):threadLabel(e.kind)),
       e.at?` · ${String(e.at).slice(0,10)}`:'',
       e.model?` · ${e.model}`:'',
-      e.handled?locSpan('disc.thread.handled'):null,
+      e.handled?liveLabel('disc.thread.handled'):null,
     ),
-    e.reason?h('p',{class:'small muted'},locSpan('disc.thread.reopenedBecause'),mdInline(e.reopenReasonHtml,e.reason)):null,
+    e.reason?h('p',{class:'small muted'},liveLabel('disc.thread.reopenedBecause'),mdInline(e.reopenReasonHtml,e.reason)):null,
     mdBlock(e.bodyHtml,e.body),
   )));
 }
@@ -119,7 +116,7 @@ export function briefPanel(d,{url,docHref,counts=true,clamp=false}){
   const waiting=d.waiting_for_agent||{decisions:[],items:0};
   const body=b=>mdBlock(b.html,b.body,'discuss-brief-body');
   const docs=b=>(b.documents||[]).length
-    ?h('p',{class:'discuss-brief-docs small'},locSpan('disc.brief.newDocuments'),b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} `,mdInline(doc.titleHtml,doc.title))]))
+    ?h('p',{class:'discuss-brief-docs small'},liveLabel('disc.brief.newDocuments'),b.documents.map((doc,i)=>[i?', ':null,h('a',{href:docHref(doc.docId)},`${doc.label} `,mdInline(doc.titleHtml,doc.title))]))
     :null;
   const needsLine=h('p',{class:'discuss-brief-needs small','data-needs-you':String(needs.count)},
     bindText(h('strong',null),'disc.brief.needsYou',{count:needs.count}),
@@ -127,11 +124,11 @@ export function briefPanel(d,{url,docHref,counts=true,clamp=false}){
       ?[
           needs.decisions.map((id,i)=>[i?', ':null,h('a',{href:`#${id}`,onclick:e=>{e.preventDefault?.();document.getElementById?.(id)?.scrollIntoView?.();}},id)]),
           needs.decisions.length&&(needs.toConfirm||needs.questions)?'; ':null,
-          needs.toConfirm?locSpan('disc.brief.toConfirm',{count:needs.toConfirm}):null,
+          needs.toConfirm?liveLabel('disc.brief.toConfirm',{count:needs.toConfirm}):null,
           needs.toConfirm&&needs.questions?'; ':null,
-          needs.questions?locSpan('disc.brief.agentQuestions',{count:needs.questions}):null,
+          needs.questions?liveLabel('disc.brief.agentQuestions',{count:needs.questions}):null,
         ]
-      :locSpan('disc.brief.nothing'),
+      :liveLabel('disc.brief.nothing'),
   );
   const waitingCount=(waiting.decisions||[]).length+(waiting.items||0);
   const waitingLine=waitingCount
@@ -160,15 +157,15 @@ export function briefPanel(d,{url,docHref,counts=true,clamp=false}){
   const olderFold=older.length
     ?h('details',{class:'discuss-brief-older'},bindText(h('summary',null),'disc.brief.earlier',{count:older.length}),
         older.map(b=>h('article',{class:'discuss-brief is-older','data-brief':b.id},
-          h('p',{class:'small muted'},`${b.id} · ${String(b.at||'').slice(0,16).replace('T',' ')}${b.model?` · ${b.model}`:''}`,b.round?[' · ',locSpan('disc.brief.round',{round:b.round})]:null),
+          h('p',{class:'small muted'},`${b.id} · ${String(b.at||'').slice(0,16).replace('T',' ')}${b.model?` · ${b.model}`:''}`,b.round?[' · ',liveLabel('disc.brief.round',{round:b.round})]:null),
           body(b),docs(b))))
     :null;
   return panel(
-    latest?locSpan('disc.brief.latestAt',{date:String(latest.at||'').slice(0,10)}):locSpan('disc.brief.latest'),
+    latest?liveLabel('disc.brief.latestAt',{date:String(latest.at||'').slice(0,10)}):liveLabel('disc.brief.latest'),
     h('div',{class:'discuss-brief-wrap'},
       latest
         ?h('article',{class:'discuss-brief','data-brief':latest.id},
-            h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}`,latest.round?[' · ',locSpan('disc.brief.round',{round:latest.round})]:null),
+            h('p',{class:'small muted'},`${latest.id} · ${String(latest.at||'').slice(0,16).replace('T',' ')}${latest.model?` · ${latest.model}`:''}`,latest.round?[' · ',liveLabel('disc.brief.round',{round:latest.round})]:null),
             clamp?clamped(body(latest)):body(latest),docs(latest))
         :bindText(h('p',{class:'muted small'}),'disc.brief.none'),
       counts?needsLine:null,counts?waitingLine:null,olderFold,
@@ -198,7 +195,7 @@ export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
   const waitingForAgent=dq.turn==='waiting-for-agent';
   const answered=dq.status==='answered'&&dq.answer;
   return h('article',{class:`annotation-card discuss-decision${waitingForAgent?' is-waiting':''}${answered?' is-answered':''}`,id,'data-decision':dq.id,'data-turn':dq.turn||''},
-    h('div',{class:'chips'},chip(dq.id,answered?'ok':waitingForAgent?'info':'warn'),answered?locChip('disc.decision.answered',null,'ok'):turnChip(dq.turn),dq.carried?locChip('disc.decision.carriedFromRound',{round:dq.round},'warn'):null,dq.topic?null:locChip('disc.common.projectWide',null,'info'),dq.link?chip(dq.link):null),
+    h('div',{class:'chips'},chip(dq.id,answered?'ok':waitingForAgent?'info':'warn'),answered?liveChip('disc.decision.answered', 'ok', null):turnChip(dq.turn),dq.carried?liveChip('disc.decision.carriedFromRound', 'warn', {round:dq.round}):null,dq.topic?null:liveChip('disc.common.projectWide', 'info', null),dq.link?chip(dq.link):null),
     note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,
     dq.summary?h('p',{class:'discuss-decision-summary'},h('strong',null,mdInline(dq.summaryHtml,dq.summary))):null,
     mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
@@ -208,7 +205,7 @@ export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
       :[
           h('div',{class:'discuss-decision-options'},
             (dq.options||[]).map(o=>h('button',{type:'button',class:`btn small${o.recommended?' primary':''}`,'data-option':o.label,onclick:()=>answer(o.label)},
-              h('strong',null,mdInline(o.labelHtml,o.label),o.recommended?locSpan('disc.decision.recommended'):null),
+              h('strong',null,mdInline(o.labelHtml,o.label),o.recommended?liveLabel('disc.decision.recommended'):null),
               h('span',{class:'muted small'},' — ',mdInline(o.descriptionHtml,o.description)),
             )),
           ),
@@ -223,14 +220,14 @@ export function decisionCard(dq,{act,topic,id=dq.id,note=null,project=null}){
 // the agreements and terms resting on it, or "无接替".
 export function successorLine(project,s){
   const ids=[...(s?.supersedes||[]),...(s?.agreements||[]),...(s?.terms||[])].map(x=>x.id);
-  return h('span',{class:'discuss-successors small','data-successors':ids.join(' ')},ids.length?[locSpan('disc.successor.prefix'),ids.map((x,i)=>[i?'、':null,idLink(project,x)])]:locSpan('disc.successor.none'));
+  return h('span',{class:'discuss-successors small','data-successors':ids.join(' ')},ids.length?[liveLabel('disc.successor.prefix'),ids.map((x,i)=>[i?'、':null,idLink(project,x)])]:liveLabel('disc.successor.none'));
 }
 // An archived old-model decision question: read-only, with its answer when it had one,
 // its record and what replaced it. It offers no button.
 function archivedDecisionCard(dq,{id,note,project}){
   const answered=dq.status==='answered'&&dq.answer;
   return h('article',{class:'annotation-card discuss-decision is-archived',id,'data-decision':dq.id,'data-archived':''},
-    h('div',{class:'chips'},chip(dq.id,'muted'),locChip('disc.decision.archivedChip',null,'muted'),chip(dq.status,'muted'),dq.link?chip(dq.link):null),
+    h('div',{class:'chips'},chip(dq.id,'muted'),liveChip('disc.decision.archivedChip', 'muted', null),chip(dq.status,'muted'),dq.link?chip(dq.link):null),
     note?h('p',{class:'discuss-decision-note small muted',role:'note'},note):null,
     dq.summary?h('p',{class:'discuss-decision-summary'},h('strong',null,mdInline(dq.summaryHtml,dq.summary))):null,
     mdBlock(dq.questionHtml,dq.question,'discuss-decision-question'),
@@ -245,12 +242,9 @@ const splitAliases=text=>String(text||'').split(/[,，;；]/).map(x=>x.trim()).f
 export function glossaryPanel(items,{act}){
   const proposed=items.filter(t=>t.status==='proposed');
   const agreed=items.filter(t=>t.status==='agreed');
-  const level=t=>t.level==='project'?locChip('disc.common.projectWide',null,'info'):locChip('disc.glossary.thisTopic',null,'muted');
+  const level=t=>t.level==='project'?liveChip('disc.common.projectWide', 'info', null):liveChip('disc.glossary.thisTopic', 'muted', null);
   // What a term's card showed, sent with every act on it (stale: PAGE_STALE).
   const shown=t=>({version:t.version,status:t.status,term:t.term,definition:t.definition});
-  const LC=(key,params,tone)=>{const c=chip(tr(key,params),tone);bind(c,'text',()=>tr(key,params));return c;};
-  const BT=(el,key,params)=>{bind(el,'text',()=>tr(key,params));return el;};
-  const locSpanG=(key,params)=>{const el=h('span',null,tr(key,params));bind(el,'text',()=>tr(key,params));return el;};
   const proposedCard=t=>{
     const term=h('input',{type:'text',value:t.term});
     bind(term,'aria-label',()=>L('disc.glossary.termAria',{id:t.id}));
@@ -260,16 +254,16 @@ export function glossaryPanel(items,{act}){
     const aliases=h('input',{type:'text',value:aliasesText});
     bind(aliases,'aria-label',()=>L('disc.glossary.replacesAria',{id:t.id})); bind(aliases,'placeholder',()=>L('disc.glossary.aliasesPlaceholder'));
     return h('article',{class:'annotation-card discuss-term is-proposed','data-term':t.id},
-      h('div',{class:'chips'},chip(t.id,'warn'),level(t),LC('disc.glossary.proposedChip',null,'warn'),t.proposedBy?BT(chip(L('disc.glossary.by',{by:t.proposedBy})),'disc.glossary.by',{by:t.proposedBy}):null,t.refines?BT(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
+      h('div',{class:'chips'},chip(t.id,'warn'),level(t),liveChip('disc.glossary.proposedChip', 'warn', null),t.proposedBy?bindText(chip(L('disc.glossary.by',{by:t.proposedBy})),'disc.glossary.by',{by:t.proposedBy}):null,t.refines?bindText(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
       h('p',{class:'discuss-term-line'},h('strong',null,mdInline(t.termHtml,t.term)),' — ',mdInline(t.definitionHtml,t.definition)),
-      (t.aliases||[]).length?h('p',{class:'small muted'},locSpanG('disc.glossary.replaces'),t.aliases.join(', ')):null,
+      (t.aliases||[]).length?h('p',{class:'small muted'},liveLabel('disc.glossary.replaces'),t.aliases.join(', ')):null,
       h('div',{class:'discuss-confirm-actions'},
-        BT(h('button',{type:'button',class:'btn small primary','data-glossary':'agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{shown:shown(t)},L('disc.glossary.agreeToast',{term:t.term}))},L('disc.glossary.agree')),'disc.glossary.agree'),
-        BT(h('button',{type:'button',class:'btn small ghost','data-glossary':'reject',onclick:()=>act(`glossary/${enc(t.id)}/reject`,{shown:shown(t)},L('disc.glossary.rejectToast',{term:t.term}))},L('disc.glossary.reject')),'disc.glossary.reject'),
+        bindText(h('button',{type:'button',class:'btn small primary','data-glossary':'agree',onclick:()=>act(`glossary/${enc(t.id)}/agree`,{shown:shown(t)},L('disc.glossary.agreeToast',{term:t.term}))},L('disc.glossary.agree')),'disc.glossary.agree'),
+        bindText(h('button',{type:'button',class:'btn small ghost','data-glossary':'reject',onclick:()=>act(`glossary/${enc(t.id)}/reject`,{shown:shown(t)},L('disc.glossary.rejectToast',{term:t.term}))},L('disc.glossary.reject')),'disc.glossary.reject'),
       ),
-      h('details',{class:'discuss-correct-fold'},BT(h('summary',null),'disc.glossary.editAgreeSummary'),
+      h('details',{class:'discuss-correct-fold'},bindText(h('summary',null),'disc.glossary.editAgreeSummary'),
         h('div',{class:'discuss-term-edit'},term,definition,aliases,
-          BT(h('button',{type:'button',class:'btn small','data-glossary':'edit-agree',onclick:()=>{
+          bindText(h('button',{type:'button',class:'btn small','data-glossary':'edit-agree',onclick:()=>{
             // Only the fields the user changed are sent; nothing changed is a plain agree (ruling 83).
             const body={shown:shown(t)};
             // Each field is compared as typed with the text it was prefilled with.
@@ -286,21 +280,21 @@ export function glossaryPanel(items,{act}){
   };
   const agreedTable=agreed.length
     ?h('details',{class:'discuss-glossary-agreed'},
-        BT(h('summary',null),'disc.glossary.agreedSummary',{count:agreed.length}),
-        table([BT(h('span',null),'disc.glossary.colTerm'),BT(h('span',null),'disc.glossary.colDefinition'),BT(h('span',null),'disc.glossary.colReplaces'),BT(h('span',null),'disc.glossary.colLevel'),BT(h('span',null),'disc.glossary.colLevel')].slice(0,4).concat(''),agreed.map(t=>[
+        bindText(h('summary',null),'disc.glossary.agreedSummary',{count:agreed.length}),
+        table([bindText(h('span',null),'disc.glossary.colTerm'),bindText(h('span',null),'disc.glossary.colDefinition'),bindText(h('span',null),'disc.glossary.colReplaces'),bindText(h('span',null),'disc.glossary.colLevel'),bindText(h('span',null),'disc.glossary.colLevel')].slice(0,4).concat(''),agreed.map(t=>[
           h('strong',{'data-term':t.id},mdInline(t.termHtml,t.term)),
           mdInline(t.definitionHtml,t.definition),
           (t.aliases||[]).join(', '),
-          h('span',{class:'chips'},level(t),t.refinedBy?BT(chip(L('disc.glossary.refinedBy',{id:t.refinedBy}),'muted'),'disc.glossary.refinedBy',{id:t.refinedBy}):null,t.refines?BT(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
-          BT(bind(h('button',{type:'button',class:'btn small ghost','data-glossary':'retire',onclick:()=>act(`glossary/${enc(t.id)}/retire`,{shown:shown(t)},L('disc.glossary.retireToast',{term:t.term}))},L('disc.glossary.retire')),'title',()=>L('disc.glossary.retireTitle')),'disc.glossary.retire'),
+          h('span',{class:'chips'},level(t),t.refinedBy?bindText(chip(L('disc.glossary.refinedBy',{id:t.refinedBy}),'muted'),'disc.glossary.refinedBy',{id:t.refinedBy}):null,t.refines?bindText(chip(L('disc.glossary.refines',{id:t.refines}),'info'),'disc.glossary.refines',{id:t.refines}):null),
+          bindText(bind(h('button',{type:'button',class:'btn small ghost','data-glossary':'retire',onclick:()=>act(`glossary/${enc(t.id)}/retire`,{shown:shown(t)},L('disc.glossary.retireToast',{term:t.term}))},L('disc.glossary.retire')),'title',()=>L('disc.glossary.retireTitle')),'disc.glossary.retire'),
         ]),{className:'discuss-glossary-table'}),
       )
     :null;
-  return panel(locSpanG('disc.glossary.title'),
+  return panel(liveLabel('disc.glossary.title'),
     h('div',{class:'discuss-glossary'},
       proposed.length?h('div',{class:'discuss-glossary-proposed'},proposed.map(proposedCard)):null,
       agreedTable,
-      !proposed.length&&!agreed.length?emptyState(locSpanG('disc.glossary.empty')):null,
+      !proposed.length&&!agreed.length?emptyState(liveLabel('disc.glossary.empty')):null,
     ),
     {count:proposed.length,tone:proposed.length?'warn':undefined,className:'discuss-glossary-panel'},
   );
@@ -328,7 +322,7 @@ export function placeCards(headings,items){
 // names the replacement and jumps to its card.
 export function replacedLine(project,dq,newId,{scrollTo}={}){
   return h('p',{class:'discuss-decision-replaced small muted','data-decision':dq.id,'data-archived':'','data-replaced-by':newId},
-    locSpan('disc.decision.replacedBy',{id:dq.id}),
+    liveLabel('disc.decision.replacedBy',{id:dq.id}),
     h('a',{class:'num m-id',href:route.methodologyRecord(project,newId),onclick:e=>{if(scrollTo&&scrollTo(newId))e.preventDefault?.();}},newId));
 }
 // A methodology record that cites this document, as the document page shows it: a live card
@@ -384,7 +378,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
   static docKind = 'methodology';
   static legacyOutlineStoreKey = 'expnote.research.discuss.doc.outlineHidden';
   // Draggable outline/main/annotations columns, shared across documents.
-  static resizableReaderStoreKey = 'methodology.readerWidths';
+  static readerResize = {...DOCUMENT_READER_RESIZE, storeKey: 'methodology.readerWidths'};
   constructor(ctx, opts = {}) {
     super(ctx, opts);
     this._flash = flashBox();
@@ -424,7 +418,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       pageHead({
         crumbs: [{label: t('disc.crumb.methodology'), href: baseHref}, {label: d.round_id, href: discussionHref(this.ctx.project, 'discuss', d.round_id)}, {label: d.title}],
         title: d.title,
-        chips: [locChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', null, 'muted') || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info'), supplementAliasChip(resolveSupplementSource(d, this.ctx.params))],
+        chips: [liveChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', 'muted', null) || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info'), supplementAliasChip(resolveSupplementSource(d, this.ctx.params))],
       }),
       h('div', {class: 'discuss-document-toolbar'},
         h('span', {class: 'meta-line'}, provenance(d)),
@@ -503,8 +497,8 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     if (sourceBanner) out.push(sourceBanner);
     const ownSupplements = supplementsOf(d);
     const hasOutline = Boolean(content?.querySelectorAll?.('h2,h3')?.length);
-    if (ownSupplements.length && !hasOutline) out.push(panel(locSpan('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
-    if ((d.annotationIndex || []).length) out.push(panel(locSpan('disc.doc.annotationIndex'),
+    if (ownSupplements.length && !hasOutline) out.push(panel(liveLabel('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
+    if ((d.annotationIndex || []).length) out.push(panel(liveLabel('disc.doc.annotationIndex'),
       bind(h('nav', null, h('ul', null, d.annotationIndex.map(a => h('li', null, h('a', {href: '#', onclick: e => { e.preventDefault(); const hs = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]; hs.find(x => x.textContent === a.section.at(-1))?.scrollIntoView(); }}, `${a.annotation_id} \u2192 ${a.section.join(' / ')}`))))), 'aria-label', () => t('disc.doc.annotationIndex')),
       {className: 'discussion-annotation-index'}));
     return out;
@@ -621,7 +615,7 @@ export function raisedPanel(raised,project){
   const groups={
     rulings:(raised.rulingTexts||[]).map(rt=>raisedRow('rulings',{
       id:rt.ruling,idHref:`${route.methodology(project)}?anchor=${enc(rt.ruling)}`,idTitle:'disc.raised.rulingLinkTitle',sub:rt.label||'',status:rt.status,
-      title:rt.title,tag:RAISED_ACTIONS[rt.action]?h('span',{class:'raised-action-tag'},locSpan(RAISED_ACTIONS[rt.action])):rt.action?h('span',{class:'raised-action-tag'},rt.action):null,
+      title:rt.title,tag:RAISED_ACTIONS[rt.action]?h('span',{class:'raised-action-tag'},liveLabel(RAISED_ACTIONS[rt.action])):rt.action?h('span',{class:'raised-action-tag'},rt.action):null,
       excerpt:rt.body,notes:[rt.mergedInto?bindText(h('div',{class:'raised-meta-note'}),'disc.raised.mergedInto',{id:rt.mergedInto}):null],
     })),
     decisions:(raised.decisions||[]).map(x=>raisedRow('decisions',{
@@ -631,7 +625,7 @@ export function raisedPanel(raised,project){
     questions:(raised.questions||[]).map(x=>raisedRow('questions',{id:x.id,idHref:recordHref(x.id),status:x.status,title:x.text})),
     risks:(raised.risks||[]).map(x=>raisedRow('risks',{
       id:x.id,idHref:recordHref(x.id),status:x.status,title:x.statement,
-      notes:[x.fallback?h('div',{class:'raised-meta-note'},locSpan('disc.raised.fallback'),mathNodes(x.fallback)):null],
+      notes:[x.fallback?h('div',{class:'raised-meta-note'},liveLabel('disc.raised.fallback'),mathNodes(x.fallback)):null],
     })),
     findings:(raised.findings||[]).map(x=>raisedRow('findings',{
       id:x.id,idHref:recordHref(x.id),status:x.grade,chipTone:'muted',title:x.statement,
@@ -641,16 +635,16 @@ export function raisedPanel(raised,project){
   const present=RAISED_KINDS.filter(([kind])=>groups[kind].length);
   const total=present.reduce((n,[kind])=>n+groups[kind].length,0);
   const swatch=kind=>h('i',{class:'raised-swatch','aria-hidden':'true'});
-  return panel(locSpan('disc.raised.title'),
+  return panel(liveLabel('disc.raised.title'),
     total
       ? h('div',{class:'discuss-raised'},
-          h('div',{class:'raised-summary-strip'},present.map(([kind,title])=>h('span',{class:'raised-summary-item','data-kind':kind},swatch(kind),locSpan(title),h('b',{class:'num'},String(groups[kind].length))))),
+          h('div',{class:'raised-summary-strip'},present.map(([kind,title])=>h('span',{class:'raised-summary-item','data-kind':kind},swatch(kind),liveLabel(title),h('b',{class:'num'},String(groups[kind].length))))),
           present.map(([kind,title])=>h('details',{class:'raised-group','data-kind':kind,open:true},
-            h('summary',{class:'raised-group-head'},h('span',{class:'raised-group-chev','aria-hidden':'true'},'▸'),swatch(kind),h('h3',{class:'raised-group-title'},locSpan(title)),h('span',{class:'raised-group-count num'},String(groups[kind].length))),
+            h('summary',{class:'raised-group-head'},h('span',{class:'raised-group-chev','aria-hidden':'true'},'▸'),swatch(kind),h('h3',{class:'raised-group-title'},liveLabel(title)),h('span',{class:'raised-group-count num'},String(groups[kind].length))),
             h('ul',{class:'raised-list'},groups[kind]),
           )),
         )
-      : emptyBox(locSpan('disc.raised.empty')),
+      : emptyBox(liveLabel('disc.raised.empty')),
     {count:total,className:'discuss-raised-panel'},
   );
 }
@@ -721,7 +715,7 @@ export async function discussionsPage(ctx) {
       // The page says what the server said; a stale page (409) is reloaded with the
       // message kept, and nothing is sent again.
       const error = h('div', {class:'discuss-inline-error', role:'alert'},
-        flash ? [flash.code ? h('strong', null, `${flash.code}: `) : null, flash.text, flash.remediation ? h('span', {class:'small muted'}, ` ${flash.remediation}`) : null, flash.stale ? locSpan('disc.error.staleSuffix') : null] : null);
+        flash ? [flash.code ? h('strong', null, `${flash.code}: `) : null, flash.text, flash.remediation ? h('span', {class:'small muted'}, ` ${flash.remediation}`) : null, flash.stale ? liveLabel('disc.error.staleSuffix') : null] : null);
       flash = null;
       const noticeBox = notice
         ? h('div', {class:'discuss-inline-notice', role:'status', 'data-tone':notice.tone}, notice.lines.map(line => h('p', null, line)))
@@ -807,7 +801,7 @@ export async function discussionsPage(ctx) {
           status(r.status),
           h('span', {class:'meta-line small'}, [r.opened_at, r.closed_at].filter(Boolean).map(x => String(x).slice(0, 16).replace('T', ' ')).join(' → ')),
         ),
-        r.open_note ? h('div', {class:'discuss-round-note'}, locSpan('disc.round.topicLabel'), mdBlock(r.openNoteHtml,r.open_note)) : null,
+        r.open_note ? h('div', {class:'discuss-round-note'}, liveLabel('disc.round.topicLabel'), mdBlock(r.openNoteHtml,r.open_note)) : null,
         r.close_note ? mdBlock(r.closeNoteHtml,r.close_note,'discuss-round-note') : null,
         closeWordsView(r.closeWords),
         // A round names its documents by number; the titles are listed once, in Documents.
@@ -826,8 +820,8 @@ export async function discussionsPage(ctx) {
           : null,
         r.status === 'open' ? closeForm(r) : null,
       );
-      const roundsPanel = panel(locSpan('disc.rounds.title'),
-        rounds.length ? h('div', {class:'discuss-timeline'}, rounds.map(roundCard)) : emptyState(locSpan('disc.rounds.empty')),
+      const roundsPanel = panel(liveLabel('disc.rounds.title'),
+        rounds.length ? h('div', {class:'discuss-timeline'}, rounds.map(roundCard)) : emptyState(liveLabel('disc.rounds.empty')),
         {count:rounds.length, className:'discuss-rounds-panel'},
       );
 
@@ -836,15 +830,15 @@ export async function discussionsPage(ctx) {
       // count); an owned child already listed there hides its own row in
       // this topic only — it stays reachable through the fold.
       const visibleDocs = visibleTopicDocs(docs);
-      const docsPanel = panel(locSpan('disc.docs.title'),
-        table(['#', locSpan('disc.docs.colKind'), locSpan('disc.docs.colTitle'), locSpan('disc.docs.colVersion'), locSpan('disc.docs.colUpdated'), ''], visibleDocs.map(doc => [
+      const docsPanel = panel(liveLabel('disc.docs.title'),
+        table(['#', liveLabel('disc.docs.colKind'), liveLabel('disc.docs.colTitle'), liveLabel('disc.docs.colVersion'), liveLabel('disc.docs.colUpdated'), ''], visibleDocs.map(doc => [
           h('span', {class:'num'}, docNo(doc)),
           chip(doc.doc_kind),
           h('div', {class:'discuss-doc-title'}, docLink(doc), provenance(doc) ? h('span', {class:'discuss-doc-by', title:provenance(doc)}, provenance(doc)) : null, supplementFold(ctx.project, doc, doc.supplements)),
           chip(`v${doc.current_version_seq}`),
           h('span', {class:'date'}, String(doc.updated_at || doc.created_at || '').slice(0, 10) || '—'),
           doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,
-        ]), {className:'discuss-docs-table', empty:locSpan('disc.docs.empty'), cols:['fit', null, 'text', 'fit', 'fit', 'fit']}),
+        ]), {className:'discuss-docs-table', empty:liveLabel('disc.docs.empty'), cols:['fit', null, 'text', 'fit', 'fit', 'fit']}),
         {count:docs.length, className:'discuss-docs-panel'},
       );
 
@@ -856,7 +850,7 @@ export async function discussionsPage(ctx) {
       // Batches published with the options dialog (or waiting for an instruction);
       // batches published before the dialog are history.
       const liveBatches = (d.batches || []).filter(b => b.state !== 'history');
-      const batchPanel = liveBatches.length ? panel(locSpan('disc.batches.title'), batchList(liveBatches, ctx.project), {count:liveBatches.length, tone:liveBatches.some(b => b.state === 'uninstructed') ? 'warn' : 'muted', className:'discuss-batches-panel'}) : null;
+      const batchPanel = liveBatches.length ? panel(liveLabel('disc.batches.title'), batchList(liveBatches, ctx.project), {count:liveBatches.length, tone:liveBatches.some(b => b.state === 'uninstructed') ? 'warn' : 'muted', className:'discuss-batches-panel'}) : null;
 
       // An older server sends no `glossary`: then there is no panel.
       const glossary = Array.isArray(d.glossary) ? glossaryPanel(d.glossary, {act}) : null;
@@ -876,7 +870,7 @@ export async function discussionsPage(ctx) {
             chip(dq.id, waitingForAgent ? 'info' : 'warn'),
             h('span', {class:'discuss-decision-line'}, decisionLine(dq)),
             turnChip(dq.turn),
-            dq.topic ? null : locChip('disc.common.projectWide', null, 'info'),
+            dq.topic ? null : liveChip('disc.common.projectWide', 'info', null),
             target ? bindText(h('a', {class:'btn small discuss-decision-goto', href:appendQuery(documentHref(ctx.project,target),{dq:dq.id})}),()=>t('disc.decision.goto',{label:sectionLabel(target)})) : null,
           ),
           target
@@ -888,7 +882,7 @@ export async function discussionsPage(ctx) {
         );
       };
       const undecidedPanel = needsDecisions.length || waitingDecisions.length
-        ? panel(locSpan('disc.undecided.title'),
+        ? panel(liveLabel('disc.undecided.title'),
             h('div', {class:'discuss-decisions-panel'},
               needsDecisions.map(decisionRow),
               waitingDecisions.length
@@ -904,21 +898,21 @@ export async function discussionsPage(ctx) {
           h('a', {class:'discuss-ruling-link', href:r.archived ? route.methodologyRecord(ctx.project, r.archiveId) : `#/p/${enc(ctx.project)}/decision/${r.number}`}, r.id, r.title ? [' · ', mdInline(r.titleHtml,r.title)] : null),
           r.archived ? successorLine(ctx.project, r.successors) : null,
         ),
-        h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? locChip('disc.common.projectWide', null, 'info') : null, r.archived ? locChip('disc.ruling.archived', null, 'muted') : reviewChip(r.review)),
+        h('div', {class:'chips'}, r.category ? chip(r.category) : null, r.level === 'project' ? liveChip('disc.common.projectWide', 'info', null) : null, r.archived ? liveChip('disc.ruling.archived', 'muted', null) : reviewChip(r.review)),
         mdBlock(r.decidedHtml,r.decided),
         r.basisQuote ? h('blockquote', {class:'discussion-verbatim muted'}, mathNodes(r.basisQuote)) : null,
       );
       const md = d.main_decisions;
       const legacyRulings = md
         ? [...(md.groups || []).map(g => h('details', {class:'discuss-main-group', 'data-main':g.id},
-              h('summary', null, h('span', {class:'date'}, g.date), ' ', h('strong', {class:'discuss-main-statement'}, mdInline(g.statementHtml,g.statement)), ' ', locChip(g.statementBy === 'user' ? 'disc.ruling.yourWords' : 'disc.ruling.agentSummary', null, g.statementBy === 'user' ? 'ok' : 'muted')),
+              h('summary', null, h('span', {class:'date'}, g.date), ' ', h('strong', {class:'discuss-main-statement'}, mdInline(g.statementHtml,g.statement)), ' ', liveChip(g.statementBy === 'user' ? 'disc.ruling.yourWords' : 'disc.ruling.agentSummary', g.statementBy === 'user' ? 'ok' : 'muted', null)),
               h('div', {class:'discuss-rulings-list'}, (g.members || []).map(legacyRuling)),
             )),
             (md.ungrouped || []).length ? h('details', {class:'discuss-main-group discuss-main-ungrouped'}, bindText(h('summary', null),'disc.ruling.ungrouped',{count:md.ungrouped.length}), h('div', {class:'discuss-rulings-list'}, md.ungrouped.map(legacyRuling))) : null]
         : (d.rulings || []).map(legacyRuling);
       const legacyCount = md ? (md.groups || []).length + (md.ungrouped || []).length : (d.rulings || []).length;
       const archivedDQs = archivedDecisions.length
-        ? panel(locSpan('disc.legacy.archivedDecisions'), h('ul', {class:'discuss-legacy-dqs'}, archivedDecisions.map(x => h('li', {'data-decision':x.id, 'data-archived':''},
+        ? panel(liveLabel('disc.legacy.archivedDecisions'), h('ul', {class:'discuss-legacy-dqs'}, archivedDecisions.map(x => h('li', {'data-decision':x.id, 'data-archived':''},
             idLink(ctx.project, x.archiveId || x.id), ' ', h('span', {class:'discuss-decision-line'}, decisionLine(x)), ' ', chip(x.status, 'muted'),
             x.status === 'answered' && x.answer ? h('span', {class:'small muted'}, ' → ', [x.answer.option, x.answer.text].filter(Boolean).map((v, i) => [i ? ' — ' : null, mathNodes(String(v).length > 120 ? `${String(v).slice(0, 119)}…` : String(v))])) : null,
             ' · ', successorLine(ctx.project, x.successors),
@@ -956,9 +950,9 @@ export async function discussionsPage(ctx) {
         }
       };
       search.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runFind(); } });
-      const findPanel = panel(locSpan('disc.find.title'), h('div', {class:'discuss-topic-form'},
+      const findPanel = panel(liveLabel('disc.find.title'), h('div', {class:'discuss-topic-form'},
         h('div', {class:'discuss-find-row'}, search, bindText(h('button', {type:'button', class:'btn small', onclick:runFind}),'disc.find.button')),
-        h('label', {class:'field check small'}, versions, locSpan('disc.find.versionsLabel')),
+        h('label', {class:'field check small'}, versions, liveLabel('disc.find.versionsLabel')),
         results,
       ), {className:'discuss-find-panel'});
 
@@ -969,8 +963,8 @@ export async function discussionsPage(ctx) {
         ? h('details', {class:'discuss-legacy'},
             bindText(h('summary', null),'disc.legacy.summary'),
             archivedDQs,
-            legacyCount ? panel(locSpan('disc.legacy.rulings'), h('div', {class:'discuss-main-decisions'}, legacyRulings), {count:legacyCount, className:'discuss-current-rulings'}) : null,
-            mermaidControl ? panel(locSpan('disc.legacy.mermaid'), mermaidControl, {count:d.diagrams.length, className:'discuss-mermaid-panel'}) : null,
+            legacyCount ? panel(liveLabel('disc.legacy.rulings'), h('div', {class:'discuss-main-decisions'}, legacyRulings), {count:legacyCount, className:'discuss-current-rulings'}) : null,
+            mermaidControl ? panel(liveLabel('disc.legacy.mermaid'), mermaidControl, {count:d.diagrams.length, className:'discuss-mermaid-panel'}) : null,
           )
         : null;
 
@@ -987,7 +981,7 @@ export async function discussionsPage(ctx) {
       const unconfirmed = Number(d.unconfirmed_count) || 0;
       const waitingAgent = d.waiting_for_agent || {decisions:[], items:0};
       const agentTurn = (waitingAgent.decisions || []).length + (Number(waitingAgent.items) || 0);
-      const nowRow = (tone, idNode, text, tagKey) => h('li', {class:'topic-now-row', 'data-tone':tone}, led(tone), h('span', {class:'topic-now-id num'}, idNode), h('span', {class:'topic-now-text'}, text), tagKey ? locChip(tagKey, null, tone === 'warn' ? 'warn' : 'muted') : null);
+      const nowRow = (tone, idNode, text, tagKey) => h('li', {class:'topic-now-row', 'data-tone':tone}, led(tone), h('span', {class:'topic-now-id num'}, idNode), h('span', {class:'topic-now-text'}, text), tagKey ? liveChip(tagKey, tone === 'warn' ? 'warn' : 'muted', null) : null);
       const nowRows = [
         ...raisedDecisions.map(x => nowRow('warn', rid(x.id), mathNodes(x.title || ''), 'disc.now.decide')),
         ...proposedTexts.map(x => nowRow('warn', bind(h('a', {class:'num', href:`${route.methodology(ctx.project)}?anchor=${enc(x.ruling)}`}, x.label ? `${x.label} ${x.ruling}` : x.ruling),'title',()=>L('disc.raised.rulingLinkTitle')), mathNodes(x.title || x.body || ''), 'disc.now.approveText')),
@@ -997,12 +991,12 @@ export async function discussionsPage(ctx) {
           if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
           e.preventDefault?.(); jumpTo(document.getElementById?.(x.id), 'center');
         }}, x.id), decisionLine(x), 'disc.now.decide')),
-        ...instructBatches.map(b => nowRow('warn', h('a', {class:'num', href:documentHref(ctx.project, {doc_id:b.docId})}, b.batchId || docLabel(b.docId)), locSpan('disc.now.batchLine', {doc:docLabel(b.docId), count:(b.annotations || []).length}), 'disc.now.instruct')),
-        agentQuestions ? nowRow('warn', locSpan('disc.now.questionsId'), locSpan('disc.brief.agentQuestions', {count:agentQuestions}), 'disc.now.answer') : null,
-        unconfirmed ? nowRow('warn', locSpan('disc.now.unconfirmedId'), locSpan('disc.now.unconfirmed', {count:unconfirmed}), 'disc.now.confirm') : null,
+        ...instructBatches.map(b => nowRow('warn', h('a', {class:'num', href:documentHref(ctx.project, {doc_id:b.docId})}, b.batchId || docLabel(b.docId)), liveLabel('disc.now.batchLine', {doc:docLabel(b.docId), count:(b.annotations || []).length}), 'disc.now.instruct')),
+        agentQuestions ? nowRow('warn', liveLabel('disc.now.questionsId'), liveLabel('disc.brief.agentQuestions', {count:agentQuestions}), 'disc.now.answer') : null,
+        unconfirmed ? nowRow('warn', liveLabel('disc.now.unconfirmedId'), liveLabel('disc.now.unconfirmed', {count:unconfirmed}), 'disc.now.confirm') : null,
       ].filter(Boolean);
       const nowCount = nowRows.length - (unconfirmed ? 1 : 0) + unconfirmed - (agentQuestions ? 1 : 0) + agentQuestions;
-      const nowPanel = panel(locSpan('disc.now.title'),
+      const nowPanel = panel(liveLabel('disc.now.title'),
         [
           nowRows.length ? h('ul', {class:'topic-now'}, nowRows) : bindText(h('p', {class:'muted small topic-now-empty'}), 'disc.now.empty'),
           agentTurn ? bindText(h('p', {class:'small muted topic-now-agent'}), () => t('disc.brief.waiting', {items:[(waitingAgent.decisions || []).join(', '), waitingAgent.items ? t('disc.brief.feedbackItems', {count:waitingAgent.items}) : ''].filter(Boolean).join('; ')})) : null,
@@ -1013,17 +1007,17 @@ export async function discussionsPage(ctx) {
       const activity = annotationActivityPanel({project: ctx.project, activity: d.annotationActivity});
       const brief = briefPanel(d, {url, docHref: id => documentHref(ctx.project, {doc_id: id}), counts:false, clamp:true});
       const entries = [
-        {key:'now', el:asSection(nowPanel, 'now'), count:nowCount, label:locSpan('disc.now.title')},
-        {key:'brief', el:asSection(brief, 'brief'), count:(d.briefs || []).length || null, label:locSpan('disc.index.brief')},
-        {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:locSpan('disc.rounds.title')},
-        {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:locSpan('disc.docs.title')},
-        {key:'raised', el:asSection(raisedSection, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:locSpan('disc.raised.title')},
-        {key:'activity', el:asSection(activity, 'activity'), label:locSpan('ann.activity.aria')},
-        {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.length, label:locSpan('disc.batches.title')},
-        {key:'undecided', el:asSection(undecidedPanel, 'undecided'), count:needsDecisions.length, label:locSpan('disc.undecided.title')},
-        {key:'glossary', el:asSection(glossary, 'glossary'), count:Array.isArray(d.glossary) ? d.glossary.filter(x => x.status === 'proposed').length : null, label:locSpan('disc.glossary.title')},
-        {key:'find', el:asSection(findPanel, 'find'), count:null, label:locSpan('disc.find.title')},
-        {key:'legacy', el:asSection(legacy, 'legacy'), count:null, label:locSpan('disc.index.legacy')},
+        {key:'now', el:asSection(nowPanel, 'now'), count:nowCount, label:liveLabel('disc.now.title')},
+        {key:'brief', el:asSection(brief, 'brief'), count:(d.briefs || []).length || null, label:liveLabel('disc.index.brief')},
+        {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:liveLabel('disc.rounds.title')},
+        {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:liveLabel('disc.docs.title')},
+        {key:'raised', el:asSection(raisedSection, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:liveLabel('disc.raised.title')},
+        {key:'activity', el:asSection(activity, 'activity'), label:liveLabel('ann.activity.aria')},
+        {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.length, label:liveLabel('disc.batches.title')},
+        {key:'undecided', el:asSection(undecidedPanel, 'undecided'), count:needsDecisions.length, label:liveLabel('disc.undecided.title')},
+        {key:'glossary', el:asSection(glossary, 'glossary'), count:Array.isArray(d.glossary) ? d.glossary.filter(x => x.status === 'proposed').length : null, label:liveLabel('disc.glossary.title')},
+        {key:'find', el:asSection(findPanel, 'find'), count:null, label:liveLabel('disc.find.title')},
+        {key:'legacy', el:asSection(legacy, 'legacy'), count:null, label:liveLabel('disc.index.legacy')},
       ].filter(e => e.el);
       // A light leads to its section, and only when that section is on the page.
       const to = key => { const el = entries.find(e => e.key === key)?.el; return el ? () => jumpTo(el) : null; };
@@ -1032,14 +1026,14 @@ export async function discussionsPage(ctx) {
       const drafts = Number(d.draft_count) || 0;
       const decide = raisedDecisions.length + needsDecisions.length;
       const lights = annunciator([
-        {key:'decide', label:locSpan('disc.ann.decide'), count:decide, tone:lit(decide, 'warn'), onSelect:to('now')},
-        raised ? {key:'texts', label:locSpan('disc.ann.texts'), count:proposedTexts.length, tone:lit(proposedTexts.length, 'warn'), onSelect:proposedTexts.length ? to('now') : null} : null,
-        {key:'batches', label:locSpan('disc.ann.batches'), count:instructBatches.length, tone:lit(instructBatches.length, 'warn'), onSelect:to('batches')},
-        {key:'confirm', label:locSpan('disc.ann.confirm'), count:unconfirmed, tone:lit(unconfirmed, 'warn'), onSelect:unconfirmed ? to('now') : null},
-        {key:'annotations', label:locSpan('disc.ann.annotations'), count:openAnnotations, tone:lit(openAnnotations, 'info'), onSelect:to('documents')},
-        {key:'agent', label:locSpan('disc.ann.agent'), count:agentTurn, tone:lit(agentTurn, 'info'), onSelect:to('now')},
-        {key:'drafts', label:locSpan('disc.ann.drafts'), count:drafts, tone:lit(drafts, 'info'), onSelect:null},
-        raised ? {key:'rulings', label:locSpan('disc.ann.rulings'), count:approvedTexts.length, tone:lit(approvedTexts.length, 'ok'), onSelect:to('raised')} : null,
+        {key:'decide', label:liveLabel('disc.ann.decide'), count:decide, tone:lit(decide, 'warn'), onSelect:to('now')},
+        raised ? {key:'texts', label:liveLabel('disc.ann.texts'), count:proposedTexts.length, tone:lit(proposedTexts.length, 'warn'), onSelect:proposedTexts.length ? to('now') : null} : null,
+        {key:'batches', label:liveLabel('disc.ann.batches'), count:instructBatches.length, tone:lit(instructBatches.length, 'warn'), onSelect:to('batches')},
+        {key:'confirm', label:liveLabel('disc.ann.confirm'), count:unconfirmed, tone:lit(unconfirmed, 'warn'), onSelect:unconfirmed ? to('now') : null},
+        {key:'annotations', label:liveLabel('disc.ann.annotations'), count:openAnnotations, tone:lit(openAnnotations, 'info'), onSelect:to('documents')},
+        {key:'agent', label:liveLabel('disc.ann.agent'), count:agentTurn, tone:lit(agentTurn, 'info'), onSelect:to('now')},
+        {key:'drafts', label:liveLabel('disc.ann.drafts'), count:drafts, tone:lit(drafts, 'info'), onSelect:null},
+        raised ? {key:'rulings', label:liveLabel('disc.ann.rulings'), count:approvedTexts.length, tone:lit(approvedTexts.length, 'ok'), onSelect:to('raised')} : null,
       ], {className:'topic-lights'});
       lights.setAttribute('aria-label', t('disc.ann.aria'));
       bind(lights, 'aria-label', () => t('disc.ann.aria'));
@@ -1049,15 +1043,15 @@ export async function discussionsPage(ctx) {
       const day = iso => String(iso || '').slice(0, 10);
       const instruments = [
         openRound
-          ? gauge({label:locSpan('disc.inst.round', {round:openRound.round_no}), value:(openRound.docs || []).length, of:null,
-              note:locSpan('disc.inst.roundNote', {date:day(openRound.opened_at), count:Array.isArray(openRound.replies) ? openRound.replies.length : (Number(openRound.replies) || 0)}), className:'topic-gauge-round'})
-          : gauge({label:locSpan('disc.inst.rounds'), value:rounds.length, className:'topic-gauge-round'}),
-        gauge({label:locSpan('disc.inst.documents'), value:docs.length,
+          ? gauge({label:liveLabel('disc.inst.round', {round:openRound.round_no}), value:(openRound.docs || []).length, of:null,
+              note:liveLabel('disc.inst.roundNote', {date:day(openRound.opened_at), count:Array.isArray(openRound.replies) ? openRound.replies.length : (Number(openRound.replies) || 0)}), className:'topic-gauge-round'})
+          : gauge({label:liveLabel('disc.inst.rounds'), value:rounds.length, className:'topic-gauge-round'}),
+        gauge({label:liveLabel('disc.inst.documents'), value:docs.length,
           segments:Object.entries(kinds).map(([kind, n], i) => ({key:kind, lane:String(i % 8), weight:n})),
-          note:locSpan('disc.inst.documentsNote', {reports:kinds.report || 0, summaries:kinds.summary || 0}), className:'topic-gauge-docs'}),
+          note:liveLabel('disc.inst.documentsNote', {reports:kinds.report || 0, summaries:kinds.summary || 0}), className:'topic-gauge-docs'}),
         raised
-          ? gauge({label:locSpan('disc.inst.raised'), value:(raised.rulingTexts || []).length + (raised.decisions || []).length,
-              note:locSpan('disc.inst.raisedNote', {rulings:(raised.rulingTexts || []).length, decisions:(raised.decisions || []).length}), className:'topic-gauge-raised'})
+          ? gauge({label:liveLabel('disc.inst.raised'), value:(raised.rulingTexts || []).length + (raised.decisions || []).length,
+              note:liveLabel('disc.inst.raisedNote', {rulings:(raised.rulingTexts || []).length, decisions:(raised.decisions || []).length}), className:'topic-gauge-raised'})
           : null,
       ];
 
@@ -1065,8 +1059,8 @@ export async function discussionsPage(ctx) {
         pageHead({
           crumbs: [...crumbs, {label:ctx.arg}],
           title: mdInline(d.titleHtml,d.title),
-          chips: [status(d.status), openRound ? locChip('disc.topic.openRoundChip',{round:openRound.round_no},'warn') : null],
-          meta: [locChip('disc.topic.documentsChip',{count:docs.length},'muted'), locChip('disc.topic.roundsChip',{count:rounds.length},'muted'), d.topic?.created_at ? h('span', {class:'small muted'}, locSpan('disc.topic.since', {date:day(d.topic.created_at)})) : null],
+          chips: [status(d.status), openRound ? liveChip('disc.topic.openRoundChip', 'warn', {round:openRound.round_no}) : null],
+          meta: [liveChip('disc.topic.documentsChip', 'muted', {count:docs.length}), liveChip('disc.topic.roundsChip', 'muted', {count:rounds.length}), d.topic?.created_at ? h('span', {class:'small muted'}, liveLabel('disc.topic.since', {date:day(d.topic.created_at)})) : null],
         }),
         instruments,
         {className:'discuss-workbench-head'},
@@ -1094,22 +1088,22 @@ export async function discussionsPage(ctx) {
     const totalUnconf=topics.reduce((acc,r)=>acc+(r.unconfirmed_count||0),0);
     node.append(
       pageHead({
-        title:locSpan('disc.title'),
+        title:liveLabel('disc.title'),
         chips:[
-          locChip('disc.list.topicsChip',{count:topics.length},'muted'),
-          totalUser?locChip('disc.list.awaitingUser',{count:totalUser},'warn'):null,
-          totalUnconf?locChip('disc.list.awaitingUnconfirmed',{count:totalUnconf},'warn'):null,
-          totalAgent?locChip('disc.list.awaitingAgent',{count:totalAgent},'info'):null,
+          liveChip('disc.list.topicsChip', 'muted', {count:topics.length}),
+          totalUser?liveChip('disc.list.awaitingUser', 'warn', {count:totalUser}):null,
+          totalUnconf?liveChip('disc.list.awaitingUnconfirmed', 'warn', {count:totalUnconf}):null,
+          totalAgent?liveChip('disc.list.awaitingAgent', 'info', {count:totalAgent}):null,
         ],
       }),
-      panel(locSpan('disc.list.title'),table(
-        [locSpan('disc.list.colTopic'),locSpan('disc.list.colOpenRound'),locSpan('disc.list.colAwaiting'),locSpan('disc.list.colDrafts'),locSpan('disc.list.colUnconfirmed'),locSpan('disc.list.colLastRuling')],
+      panel(liveLabel('disc.list.title'),table(
+        [liveLabel('disc.list.colTopic'),liveLabel('disc.list.colOpenRound'),liveLabel('disc.list.colAwaiting'),liveLabel('disc.list.colDrafts'),liveLabel('disc.list.colUnconfirmed'),liveLabel('disc.list.colLastRuling')],
         topics.map(r=>[
           h('div',null,h('a',{class:'d-title',href:url('discuss',r.topic_id||r.round_id)},r.title),h('div',{class:'muted small num'},r.topic_id||r.round_id)),
           r.open_round?h('div',null,h('span',{class:'num'},`#${r.open_round.round_no}`),' ',chip(r.open_round.mode)):'—',
           h('div',{class:'chips'},
-            locChip('disc.list.agentCount',{count:r.awaiting_agent_count||0},r.awaiting_agent_count?'info':'muted'),
-            locChip('disc.list.youCount',{count:r.awaiting_user_count||0},r.awaiting_user_count?'warn':'muted'),
+            liveChip('disc.list.agentCount', r.awaiting_agent_count?'info':'muted', {count:r.awaiting_agent_count||0}),
+            liveChip('disc.list.youCount', r.awaiting_user_count?'warn':'muted', {count:r.awaiting_user_count||0}),
           ),
           h('span',{class:'num'},String(r.draft_count||0)),
           r.unconfirmed_count?chip(String(r.unconfirmed_count),'warn'):h('span',{class:'muted num'},'0'),
@@ -1118,7 +1112,7 @@ export async function discussionsPage(ctx) {
         {className:'discuss-rounds-table'},
       )),
     );
-    if(!d.rounds.length)node.append(emptyState(locSpan('disc.list.empty'),'expnote discuss topic new --help'));
+    if(!d.rounds.length)node.append(emptyState(liveLabel('disc.list.empty'),'expnote discuss topic new --help'));
   }
   return {node,title:ctx.kind==='round'?t('disc.page.methodologyTitle',{arg:ctx.arg}):t('disc.crumb.methodology')};
 }

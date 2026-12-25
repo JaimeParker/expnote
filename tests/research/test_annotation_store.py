@@ -499,3 +499,31 @@ def test_pre_v15_jsonl_restore_assigns_scopes():
         ]
         counters = {r["name"]: r["next_no"] for r in restored.rows("counters")}
         assert counters["ann:doc:DOC-0001"] == 3
+
+
+def test_replies_by_annotation_groups_in_written_order():
+    """The one grouped reply loader: each annotation's replies in the order
+    they were written, one query, unknown and empty ids skipped."""
+    from expnote.research.annotation_store import replies_by_annotation
+
+    with seeded() as store:
+        with store.transaction():
+            first, second = (
+                store.add_annotation(
+                    "DOC-0001", expected_version="abc", body=text, anchor={"exact": "x"}
+                )["id"]
+                for text in ("one", "two")
+            )
+            for ann_id, body in ((second, "b1"), (first, "a1"), (second, "b2")):
+                store.reply(
+                    ann_id,
+                    expected_version="abc",
+                    expected_ann_version=store.get("annotations", ann_id)["version"],
+                    body=body,
+                )
+        grouped = replies_by_annotation(store, [first, second, second, "", "nope"])
+        assert {k: [r["body"] for r in v] for k, v in grouped.items()} == {
+            first: ["a1"],
+            second: ["b1", "b2"],
+        }
+        assert replies_by_annotation(store, []) == {}

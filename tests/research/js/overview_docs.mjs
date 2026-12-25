@@ -38,7 +38,7 @@ const enc = encodeURIComponent;
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const byAttr = (root, name, value) => root.query((e) => e.getAttribute && e.getAttribute(name) === value);
 function annBlock(over = {}) {
-  return {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid', ...over};
+  return {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true}, project_id: 'mockid', ...over};
 }
 function makeCtx({arg = '', params = '', api} = {}) {
   const invalidated = [], toasts = [];
@@ -95,6 +95,12 @@ function planEnv(over = {}) {
   assert.ok(calls.some(c => c.path.endsWith('/plans/PLAN-900A/bundle')), 'bundle fetched in parallel');
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assert.equal(page.node.byClass('plan-head').length, 1, 'plan head in header');
+  const planHead = page.node.byClass('plan-head')[0];
+  assert.deepEqual(planHead.byClass('crumbs')[0].byTag('a').map(a => [a.getAttribute('href'), a.textContent]),
+    [['#/', 'Research'], ['#/p/mockid/plans', 'Mock Project']], 'the project crumb leads to the plans dashboard');
+  const planTitle = planHead.byTag('h1')[0];
+  assert.equal(planTitle.getAttribute('class'), 'plan-h1');
+  assert.deepEqual(planTitle.byTag('span').map(el => el.getAttribute('class')), ['tick', 'pid', 'ptitle']);
   assert.equal(page.node.byClass('rail').length, 1, 'context rail mounted');
   assertFilesInMain(page.node, 'plan');
   assert.equal(page.node.byClass('review-reader').length, 0, 'a plan reads outside the image-review shell');
@@ -140,7 +146,7 @@ function planEnv(over = {}) {
   const api = async (path, params, opts) => {
     calls.push({path, params, opts});
     if (path.endsWith('/bundle')) return {ok: true, data: clone(bundle), warnings: []};
-    return {ok: true, data: planEnv({annotation: annBlock({kind: 'plan', versionSeq: 1, currentRecorded: false, capabilities: {annotate: false, batches: false, decide: false, recordVersion: false, readonlyReason: 'historical version'}})})};
+    return {ok: true, data: planEnv({annotation: annBlock({kind: 'plan', versionSeq: 1, currentRecorded: false, capabilities: {annotate: false, readonlyReason: 'historical version'}})})};
   };
   const {ctx} = makeCtx({arg: 'PLAN-900A', params: 'v=1', api});
   const page = new PlanDocPage(ctx);
@@ -337,7 +343,7 @@ function noteEnv(type, stem, kind, docId) {
     html: '<h2 id="a1">Alpha</h2><p>method body words</p>', anchorLayout: 0,
     annotationIndex: [], decisions: [], records: [],
     annotations: [{id: 'ANN-0007', label: 'ANN-1', address: 'DOC-0001/ANN-1', legacyId: 'ANN-0007', status: 'open', version: 2, body: 'meth note', anchor: {exact: 'method body'}, replies: []}],
-    carriedOpen: [], capabilities: {annotate: true, batches: true, decide: true},
+    carriedOpen: [], capabilities: {annotate: true},
     sha256: 'sha-m', topic_docs: [], provenance: {}, sectionTarget: null,
   };
   const api = async () => ({ok: true, data: clone(docPayload)});
@@ -405,7 +411,7 @@ window.removeEventListener ||= () => {};
     {version: 1, revision: 'a'.repeat(64), kind: null, at: '2026-01-01T00:00:00Z', decision: 'M-DEC-1', reason: 'long approval text', author: null, confirmedOn: '2026-01-01', current: false},
     {version: 2, revision: 'b'.repeat(64), kind: 'text', at: '2026-01-02T00:00:00Z', decision: 'M-DEC-3', reason: 'Typo', author: 'user', confirmedOn: '2026-01-02', current: true},
   ];
-  const caps = (over) => annBlock({kind: 'plan', capabilities: {annotate: true, edit: false, editLock: 'status_not_draft', revise: true, batches: false, decide: false, recordVersion: false, ...over}});
+  const caps = (over) => annBlock({kind: 'plan', capabilities: {annotate: true, edit: false, editLock: 'status_not_draft', revise: true, ...over}});
   const open = async (over, posts = []) => {
     const calls = [];
     const api = async (path, params) => {

@@ -780,12 +780,10 @@ a:hover .lane-label { text-decoration: underline; }
 .lifecycle li[data-state="current"] .stage { color: var(--ink); }
 .lifecycle li[data-state="done"] .stage { color: var(--ink); }
 .lifecycle .stage-meta { display: block; font-size: var(--font-small); }
-.plan-grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); align-items: start; }
 .outline-side { display: none; }
 .outline-fold { margin: 0 0 14px; border: 1px solid var(--rule); border-radius: var(--r-md); padding: 8px 14px; background: var(--panel); max-width: var(--measure); margin-left: auto; margin-right: auto; }
 .outline-fold summary { cursor: pointer; font-weight: 600; }
 .outline-fold .outline { margin-top: 6px; }
-.plan-main { min-width: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md); padding: calc(var(--panel-block-pad) + 6px) calc(var(--panel-inline-pad) + 10px); }
 .rail { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md); min-width: 0; display: flex; flex-direction: column; }
 .rail .plan-lights {
   grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 10px 12px;
@@ -815,23 +813,11 @@ a:hover .lane-label { text-decoration: underline; }
   .rail-body { max-height: none; flex: 1; }
   .next-step { max-height: 30vh; overflow-y: auto; }
 }
-@media (min-width: 1100px) and (max-width: 1799.98px) {
-  .plan-grid { grid-template-columns: minmax(0, 1fr) clamp(440px, 36%, 560px); }
-  .plan-grid > .rail { grid-column: 2; grid-row: 1; }
-  .plan-grid > .plan-main { grid-column: 1; grid-row: 1; }
-}
 @media (min-width: 1800px) {
   .page.plan-page { max-width: 1960px; margin-left: auto; margin-right: auto; }
-  .plan-grid { grid-template-columns: 220px minmax(0, 1fr) clamp(480px, 32%, 640px); --measure: 782px; }
   .outline-side { display: block; position: sticky; top: calc(var(--bar-h) + 20px); max-height: calc(100dvh - var(--bar-h) - 40px); overflow-y: auto; padding-right: 8px; }
   .outline-side h2 { font-size: 1rem; margin-bottom: 8px; }
   .outline-fold { display: none; }
-  .plan-grid > .outline-side { grid-column: 1; grid-row: 1; }
-  .plan-grid > .plan-main { grid-column: 2; grid-row: 1; }
-  .plan-grid > .rail { grid-column: 3; grid-row: 1; }
-}
-@media (max-width: 1099.98px) {
-  .plan-grid > .rail { order: -1; }
 }
 
 /* ---- decision / evidence detail (page and preview) ------------------------------------------------------------ */
@@ -1057,7 +1043,7 @@ a.hit-title:hover { color: var(--accent); }
   h1, .overview-head h1, .plan-h1 { font-size: 1.7333rem; }
   .plan-h1 .ptitle { font-size: 1.2rem; }
   .brand-text { font-size: 1.0667rem; }
-  .plan-main, .note-main, .full-detail .detail { padding: var(--panel-block-pad) var(--panel-inline-pad); }
+  .note-main, .full-detail .detail { padding: var(--panel-block-pad) var(--panel-inline-pad); }
   .summary-grid { padding: 0 14px 10px; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kv dt { font-size: var(--font-small); margin-top: 8px; }
@@ -1289,10 +1275,6 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-workbench-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .discuss-workbench-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .discuss-workbench-actions kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: var(--r-sm); font-size: .78em; color: var(--muted); background: var(--ground); }
-.discuss-tabs { background: var(--panel); border-radius: 8px; padding: 2px; gap: 2px; align-self: center; }
-.discuss-tabs button { border: 0; border-radius: 6px; padding: 5px 14px; font-weight: 500; transition: background .15s ease, color .15s ease; }
-.discuss-tabs button + button { border-left: 0; }
-.discuss-tabs button[aria-pressed="true"] { background: var(--tint); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
 
 .discuss-close-round { position: relative; }
 .discuss-close-round > summary { list-style: none; }
@@ -1416,7 +1398,6 @@ a.hit-title:hover { color: var(--accent); }
 .discuss-approval-form { display: grid; gap: 8px; border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 12px; }
 .discuss-approval-form .btn { justify-self: start; }
 
-.discuss-fb-filters { margin-bottom: 14px; }
 .discuss-fb-groups { display: grid; gap: 16px; }
 .discuss-fb-group h3 { margin: 0 0 8px; }
 .discuss-fb-status-group h4 { margin: 8px 0 6px; }
@@ -1458,8 +1439,6 @@ a.hit-title:hover { color: var(--accent); }
 .doc-record-error:empty, .doc-diff-error:empty { display: none; }
 .doc-edit-slot { display: inline-flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
 .doc-edit-off { color: var(--muted); }
-.doc-caps-scope { display: flex; gap: .35rem; margin: .6rem 0; }
-.doc-caps-scope .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .doc-caps-table { width: 100%; border-collapse: collapse; margin: .4rem 0; }
 .doc-caps-table th, .doc-caps-table td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
 .doc-caps-table select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 3px 6px; }
@@ -1508,49 +1487,11 @@ a.hit-title:hover { color: var(--accent); }
   .note-page .doc-reader.is-no-outline:not(.is-resizable):not(:has(> .annotation-panel)) { grid-template-columns: minmax(0, 1fr); }
 }
 .doc-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
-/* Plan: the context rail joins the reader grid (appended by extraPanels).
-   From 1100px the rail and the annotation panel stack in the right column and
-   both stick. A grid row does not bound sticky travel, so each gets its own
-   slice of the viewport: the rail at most 55dvh, the panel stuck below that.
-   The panel also leaves the 56px page padding under the reader, so the reader
-   end cannot push it up into the rail. Below 1800px there is no side outline:
-   the fold inside main is the contents. From 1800px it takes a track of its own. */
-@media (min-width: 1100px) {
-  .plan-page .doc-reader { grid-template-columns: minmax(0, 1fr) clamp(440px, 36%, 560px); grid-template-rows: auto 1fr; }
-  .plan-page .doc-reader > .discussion-main { grid-column: 1; grid-row: 1 / span 2; }
-  .plan-page .doc-reader > .rail { grid-column: 2; grid-row: 1; max-height: 55dvh; overflow-y: auto; }
-  .plan-page .rail-body { min-height: 10rem; }
-  .plan-page .doc-reader > .annotation-panel { grid-column: 2; grid-row: 2; top: calc(var(--bar-h) + 32px + 55dvh); max-height: calc(45dvh - var(--bar-h) - 88px); }
-}
-@media (min-width: 1100px) and (max-width: 1799.98px) {
-  .plan-page .doc-reader > .outline-side, .plan-page .doc-reader > .doc-outline-toggle { display: none; }
-  .plan-page .doc-reader .outline-fold { display: block; }
-}
-@media (min-width: 1800px) {
-  .plan-page .doc-reader { grid-template-columns: 210px minmax(0, 1fr) clamp(480px, 32%, 640px); }
-  .plan-page .doc-reader > .outline-side { grid-column: 1; grid-row: 1 / span 2; }
-  .plan-page .doc-reader > .discussion-main { grid-column: 2; }
-  .plan-page .doc-reader > .rail, .plan-page .doc-reader > .annotation-panel { grid-column: 3; }
-  /* The toggle keeps its own row above the three tracks; without headings
-     there is no toggle, and no empty row for it. */
-  .plan-page .doc-reader:has(> .doc-outline-toggle) { grid-template-rows: auto auto 1fr; }
-  .plan-page .doc-reader > .doc-outline-toggle { grid-row: 1; }
-  .plan-page .doc-reader:has(> .doc-outline-toggle) > .outline-side, .plan-page .doc-reader:has(> .doc-outline-toggle) > .discussion-main { grid-row: 2 / span 2; }
-  .plan-page .doc-reader:has(> .doc-outline-toggle) > .rail { grid-row: 2; }
-  .plan-page .doc-reader:has(> .doc-outline-toggle) > .annotation-panel { grid-row: 3; }
-  /* Outline hidden, or no headings (an empty .outline-side): no outline track. */
-  .plan-page .doc-reader.is-outline-hidden, .plan-page .doc-reader:has(> .outline-side:empty) { grid-template-columns: minmax(0, 1fr) clamp(480px, 32%, 640px); }
-  .plan-page .doc-reader:has(> .outline-side:empty) > .outline-side { display: none; }
-  .plan-page .doc-reader.is-outline-hidden > .discussion-main, .plan-page .doc-reader:has(> .outline-side:empty) > .discussion-main { grid-column: 1; }
-  .plan-page .doc-reader.is-outline-hidden > .rail, .plan-page .doc-reader:has(> .outline-side:empty) > .rail { grid-column: 2; }
-  .plan-page .doc-reader.is-outline-hidden > .annotation-panel, .plan-page .doc-reader:has(> .outline-side:empty) > .annotation-panel { grid-column: 2; }
-}
-@media (max-width: 1099.98px) {
-  .plan-page .doc-reader > .rail { order: -1; }
-}
-/* Resizable reader columns (methodology and Overview documents: the shared
-   reader gets `is-resizable` there, --reader-outline-w/--reader-annotations-w
-   are set through the CSSOM so no inline style attribute is needed). The two
+/* Resizable reader columns (every page family with a `static readerResize`: the
+   shared reader gets `is-resizable` there, --reader-outline-w/--reader-annotations-w
+   are set through the CSSOM so no inline style attribute is needed). These are the
+   methodology and Overview templates; the plan's follow below, the Runs doc's are
+   in runs.css. The two
    12px tracks are the handles; gap is dropped in this mode. The main column
    keeps --reader-main-min (420px) except in an open figure review, whose
    reading pane is about half the page: there the handles go and the floor is 0. */
@@ -1594,6 +1535,52 @@ a.hit-title:hover { color: var(--accent); }
 .reader-resize-handle:focus { outline: none; }
 .reader-resize-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .doc-reader.is-resizing, .doc-reader.is-resizing * { cursor: col-resize; user-select: none; }
+/* Plan: the context rail joins the reader grid (appended by extraPanels), and
+   the reader is resizable (PlanDocPage.readerResize). From 1100px the rail and
+   the annotation panel stack in the right column, after one handle track, and
+   both stick. A grid row does not bound sticky travel, so each gets its own
+   slice of the viewport: the rail at most 55dvh, the panel stuck below that.
+   The panel also leaves the 56px page padding under the reader, so the reader
+   end cannot push it up into the rail. Below 1800px there is no side outline:
+   the fold inside main is the contents. From 1800px it takes a track and a
+   handle of its own. These rules come after the shared resizable ones, so the
+   plan wins their equal-specificity ties. */
+@media (min-width: 1100px) {
+  .plan-page .doc-reader.is-resizable { column-gap: 0; row-gap: 1.5rem; grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); grid-template-rows: auto 1fr; }
+  .plan-page .doc-reader.is-resizable > .discussion-main { grid-column: 1; grid-row: 1 / span 2; }
+  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 2; grid-row: 1 / span 2; }
+  .plan-page .doc-reader.is-resizable > .rail { grid-column: 3; grid-row: 1; max-height: 55dvh; overflow-y: auto; }
+  .plan-page .rail-body { min-height: 10rem; }
+  .plan-page .doc-reader.is-resizable > .annotation-panel { grid-column: 3; grid-row: 2; top: calc(var(--bar-h) + 32px + 55dvh); max-height: calc(45dvh - var(--bar-h) - 88px); }
+}
+@media (min-width: 1100px) and (max-width: 1799.98px) {
+  .plan-page .doc-reader.is-resizable > .outline-side, .plan-page .doc-reader.is-resizable > .doc-outline-toggle, .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-outline { display: none; }
+  .plan-page .doc-reader .outline-fold { display: block; }
+}
+@media (min-width: 1800px) {
+  .plan-page .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 210px) 12px minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); }
+  .plan-page .doc-reader.is-resizable > .outline-side { grid-column: 1; grid-row: 1 / span 2; }
+  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-outline { grid-column: 2; grid-row: 1 / span 2; }
+  .plan-page .doc-reader.is-resizable > .discussion-main { grid-column: 3; }
+  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 4; }
+  .plan-page .doc-reader.is-resizable > .rail, .plan-page .doc-reader.is-resizable > .annotation-panel { grid-column: 5; }
+  /* The toggle keeps its own row above the columns; the handles span the rows
+     below it. Without headings there is no toggle, and no empty row for it. */
+  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) { grid-template-rows: auto auto 1fr; }
+  .plan-page .doc-reader.is-resizable > .doc-outline-toggle { grid-row: 1; }
+  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .outline-side, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .reader-resize-handle, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .discussion-main { grid-row: 2 / span 2; }
+  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .rail { grid-row: 2; }
+  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .annotation-panel { grid-row: 3; }
+  /* Outline hidden, or no headings: no outline track (the shared rules hide its handle). */
+  .plan-page .doc-reader.is-resizable.is-outline-hidden, .plan-page .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); }
+  .plan-page .doc-reader.is-resizable.is-outline-hidden > .discussion-main, .plan-page .doc-reader.is-resizable.is-no-outline > .discussion-main { grid-column: 1; }
+  .plan-page .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-annotations, .plan-page .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-annotations { grid-column: 2; }
+  .plan-page .doc-reader.is-resizable.is-outline-hidden > .rail, .plan-page .doc-reader.is-resizable.is-no-outline > .rail { grid-column: 3; }
+  .plan-page .doc-reader.is-resizable.is-outline-hidden > .annotation-panel, .plan-page .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 3; }
+}
+@media (max-width: 1099.98px) {
+  .plan-page .doc-reader > .rail { order: -1; }
+}
 /* Sections below the body, inside the reading column (evidence sections, attachments). */
 .doc-main > .prose ~ .fold { margin-top: 14px; }
 /* Result/analysis aside sections below the reader. */

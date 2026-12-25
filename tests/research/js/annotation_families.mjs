@@ -22,7 +22,7 @@ globalThis.innerWidth = 1200;
 globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
 
-const {annotate} = await import('/research/annotator.js');
+const {annotate, annotationFeatures} = await import('/research/annotator.js');
 const {MethodologyDocPage} = await import('/research/discussions.js');
 const {PlainNotePage, PlanDocPage, ResultDocPage} = await import('/research/pages.js');
 const {SqliteDocPage} = await import('/research/runs/doc-page.js');
@@ -33,11 +33,12 @@ const thread = {
   id: 'ANN-1', label: 'ANN-1', kind: 'comment', status: 'open', version: 2, visibility: 'published', origin: 'ui',
   author_type: 'user', body: 'A question', anchor: {startOffset: 100, endOffset: 104, exact: 'zzzz'}, replies: [],
 };
-const caps = (over = {}) => ({annotate: true, batches: false, decide: false, recordVersion: true, ...over});
+// The server's page capabilities (doc_capabilities.page_capabilities): no feature keys.
+const caps = (over = {}) => ({annotate: true, edit: false, editLock: 'carrier_not_sqlite', configError: null, editSource: 'lock', readonlyReason: null, ...over});
 const block = (over = {}) => ({docId: 'DOC-1', sha256: 'sha', versionSeq: 2, versions: [], annotations: [thread], carriedOpen: [], capabilities: caps(), ...over});
 const ctx = {project: 'mockid', arg: 'X-1', params: new URLSearchParams(), invalidateProject: async () => {}};
 const families = {
-  methodology: [MethodologyDocPage, {doc_id: 'DOC-1', sha256: 'sha', versionSeq: 2, annotations: [thread], capabilities: caps({batches: true, decide: true, recordVersion: false}), activeDraftBatch: null, batches: []}],
+  methodology: [MethodologyDocPage, {doc_id: 'DOC-1', sha256: 'sha', versionSeq: 2, annotations: [thread], capabilities: {annotate: true, edit: false, editLock: 'unsupported_kind', readonlyReason: null}, activeDraftBatch: null, batches: []}],
   plan: [PlanDocPage, {plan: {id: 'PLAN-1'}, annotation: block()}],
   result: [ResultDocPage, {annotation: block()}],
   runs: [SqliteDocPage, {id: 'doc-a', annotation: block()}],
@@ -78,18 +79,24 @@ for (const [name, [Page, env]] of Object.entries(families)) {
   assert.equal(page.annotationFeaturesOf(env).recordVersion, !full, `${name}: Record this version`);
   console.log(`${name}: declared controls only passed`);
 }
-// A server capability only narrows: batches on a page that declares none add nothing.
+// The declaration alone decides the features; the server's capabilities only take
+// "Record this version" away (`annotate: false`), whatever other keys they carry.
 {
-  const page = Object.assign(Object.create(ResultDocPage.prototype), {ctx, opts: {}});
-  const features = page.annotationFeaturesOf({annotation: block({capabilities: caps({batches: true, decide: true})})});
-  assert.deepEqual([features.drafts, features.batches, features.decide], [false, false, false]);
-  console.log('server capabilities never add an undeclared feature passed');
+  const all = {intents: ['question'], drafts: true, batches: true, decide: true, statuses: ['open', 'needs_research'], recordVersion: true};
+  const shown = (declared, over) => {
+    const f = annotationFeatures(declared, caps(over));
+    return [f.drafts, f.batches, f.decide, f.statuses.includes('needs_research'), f.recordVersion];
+  };
+  assert.deepEqual(shown(all, {}), [true, true, true, true, true]);
+  assert.deepEqual(shown(all, {annotate: false, batches: false, decide: false}), [true, true, true, true, false]);
+  assert.deepEqual(shown({}, {batches: true, decide: true, recordVersion: true}), [false, false, false, false, false]);
+  console.log('features come from the declaration only passed');
 }
 // Resizable reader columns: each family declares its own store key, or fixed columns.
 {
   const keys = Object.fromEntries(Object.entries(families).map(([name, [Page]]) =>
-    [name, Object.assign(Object.create(Page.prototype), {ctx, opts: {}}).resizableReaderStoreKey()]));
-  assert.deepEqual(keys, {methodology: 'methodology.readerWidths', plan: null, result: 'overview.readerWidths', runs: null});
+    [name, Object.assign(Object.create(Page.prototype), {ctx, opts: {}}).readerResizeConfig()?.storeKey ?? null]));
+  assert.deepEqual(keys, {methodology: 'methodology.readerWidths', plan: 'plan.readerWidths', result: 'overview.readerWidths', runs: 'runs.readerWidths'});
   // The outline key comes from the family's declared kind, never its class name.
   const outlineKeys = Object.fromEntries([...Object.entries(families).map(([name, [Page]]) => [name, Page]), ['note', PlainNotePage]]
     .map(([name, Page]) => [name, Object.assign(Object.create(Page.prototype), {ctx, opts: {}}).outlineStoreKey()]));
@@ -103,7 +110,7 @@ for (const [name, [Page, env]] of Object.entries(families)) {
 // annotations is linked, its compare bound to the toggle of the tree it was built in.
 {
   const versions = [{version_seq: 1}, {version_seq: 2}];
-  const older = caps({annotate: false, recordVersion: false, readonlyReason: 'historical version'});
+  const older = caps({annotate: false, readonlyReason: 'historical version'});
   const olderEnvs = {
     methodology: {doc_id: 'DOC-1', versionSeq: 1, current_version_seq: 2, versions},
     plan: {plan: {id: 'PLAN-1'}, annotation: block({versionSeq: 1, versions, capabilities: older})},

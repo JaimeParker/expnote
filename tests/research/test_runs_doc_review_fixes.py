@@ -272,8 +272,14 @@ def test_returning_to_an_earlier_body_still_appends_a_version(world):
     assert data["capabilities"]["annotate"] is True
     assert data["versionSeq"] == 3
     old = _annotations(client, version=1)  # same text as now, an old version
-    assert old["capabilities"]["annotate"] is False
-    assert old["capabilities"]["readonlyReason"] == "historical version"
+    assert old["capabilities"] == {
+        "annotate": False,
+        "edit": False,
+        "editLock": "historical_version",
+        "configError": None,
+        "editSource": "lock",
+        "readonlyReason": "historical version",
+    }
     assert [x["body"] for x in old["annotations"]] == ["a note"]
     again = client.post(
         f"{BASE}/annotations",

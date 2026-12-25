@@ -5,7 +5,7 @@ import { bind, getLang, t } from "/research/i18n-research.js";
 import { nav } from "/research/nav.js";
 import { mathifyText } from "/research/math.js";
 import { enhanceTables } from "/research/table.js";
-import { clear, h } from "/research/ui.js";
+import { clear, h, pageHead } from "/research/ui.js";
 import { api, enc, esc } from "/research/runs/api.js";
 import { getFieldType } from "/research/runs/field-types.js";
 import { ML_RL, resolveLabel, statusesOf, templateIdOf } from "/research/runs/template-api.js";
@@ -79,8 +79,16 @@ export function wireNavigation(root) {
 
 export const emptyKey = (key) => `<div class="empty" data-i18n="${key}">${esc(t(key))}</div>`;
 
+// The nodes of HTML whose text the caller has escaped.
+function nodesOf(html) {
+  const holder = h("div");
+  holder.innerHTML = html;
+  return [...holder.childNodes];
+}
+
+// The head of a Runs page. `title`, `subtitle` and `stats` are HTML the caller has escaped.
 export function hero(title, subtitle, stats = "") {
-  return `<div class="hero"><h1>${title}</h1><p class="muted">${subtitle}</p>${stats}</div>`;
+  return pageHead({ className: "hero", title: nodesOf(title), meta: [h("span", null, nodesOf(subtitle))], after: nodesOf(stats) });
 }
 
 // A template may declare its statuses with a tone (D8): `[{id, label?, tone?}]`. A status the
@@ -336,8 +344,10 @@ export function runsFrame({ params, signal } = {}) {
 // Every Runs table is a framed list: one component sizes the columns from the cell text.
 export const enhanceRunsTables = (target) => enhanceTables(target, { layout: "fill", frame: true });
 
-export function paint(target, html) {
+// Draws `html` in `target`, under `head` (a `hero()`) when the page has one.
+export function paint(target, html, head = null) {
   target.innerHTML = html;
+  if (head) target.insertBefore(head, target.firstChild);
   mathifyText(target);
   enhanceRunsTables(target);
   refreshIcons(target);

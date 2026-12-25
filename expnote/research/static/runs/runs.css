@@ -109,8 +109,10 @@
     border: 1px solid var(--runs-line);
     border-radius: 12px;
     background: var(--runs-card);
+    margin-bottom: 0;
   }
   .runs-view .hero h1 { margin: 0; font-size: 1.7rem; line-height: 1.2; }
+  .runs-view .hero .meta-line { margin: 0 0 8px; }
   /* Page-chrome headings only. Rendered Markdown (.prose) keeps research.css's heading and measure rules,
      so none of the element-level rules below may reach into it. */
   .runs-view h2:where(:not(.prose *)) { margin: 22px 0 10px; font-size: 1.05rem; }
@@ -247,30 +249,50 @@
   .runs-view .metadata-list li { margin: 4px 0; }
   .runs-view .runs-doc { min-width: 0; }
   .runs-view .runs-doc .doc-page { padding: 0; }
-  /* Runs docs have no annotations rail, so give the reader the full two-column width;
-     the annotation panel sits under the document. */
-  .runs-view .runs-doc .doc-reader { grid-template-columns: 200px minmax(0, 1fr); align-items: start; }
-  .runs-view .runs-doc .doc-reader > .outline-side {
-    display: block; grid-column: 1; position: sticky; top: calc(var(--bar-h) + 1rem);
-    max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; padding-right: 8px;
+  /* Runs docs sit beside the Runs sidebar, and the reader is resizable
+     (SqliteDocPage.readerResize; the widths ride on --reader-outline-w and
+     --reader-annotations-w). Below 1081px one column. From 1081px the outline and
+     its handle sit beside the document, the annotations under it; from 1400px the
+     annotations sit beside it too, sticky with their own scroll, after a second
+     handle. Viewport queries, the same breakpoints the JS reads. This layer
+     outranks research.css, so these rules place every cell themselves. */
+  .runs-view .runs-doc .doc-reader { align-items: start; }
+  .runs-view .runs-doc .doc-reader > .annotation-panel { position: static; max-height: none; }
+  @media (min-width: 1081px) {
+    .runs-view .runs-doc .doc-reader.is-resizable { column-gap: 0; row-gap: 1.5rem; grid-template-columns: var(--reader-outline-w, 200px) 12px minmax(var(--reader-main-min, 420px), 1fr); }
+    .runs-view .runs-doc .doc-reader.is-resizable > .outline-side {
+      display: block; grid-column: 1; position: sticky; top: calc(var(--bar-h) + 1rem);
+      max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; padding-right: 8px;
+    }
+    .runs-view .runs-doc .doc-reader.is-resizable > .reader-resize-handle.is-outline { display: block; grid-column: 2; }
+    .runs-view .runs-doc .doc-reader.is-resizable > .discussion-main { grid-column: 3; }
+    .runs-view .runs-doc .doc-reader.is-resizable > .reader-resize-handle.is-annotations { display: none; }
+    .runs-view .runs-doc .doc-reader.is-resizable > .annotation-panel { grid-column: 3; }
+    .runs-view .runs-doc .doc-reader .outline-fold { display: none; }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr); }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .outline-side,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .outline-side,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-outline,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-outline { display: none; }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .discussion-main,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .discussion-main,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .annotation-panel,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 1; }
   }
-  .runs-view .runs-doc .doc-reader > .discussion-main { grid-column: 2; }
-  .runs-view .runs-doc .doc-reader .outline-fold { display: none; }
-  .runs-view .runs-doc .doc-reader.is-outline-hidden,
-  .runs-view .runs-doc .doc-reader.is-no-outline { grid-template-columns: minmax(0, 1fr); }
-  .runs-view .runs-doc .doc-reader.is-outline-hidden > .discussion-main,
-  .runs-view .runs-doc .doc-reader.is-no-outline > .discussion-main { grid-column: 1; }
-  .runs-view .runs-doc .doc-reader.is-outline-hidden > .outline-side,
-  .runs-view .runs-doc .doc-reader.is-no-outline > .outline-side { display: none; }
-  .runs-view .runs-doc .doc-reader > .annotation-panel { grid-column: 2; position: static; max-height: none; }
-  .runs-view .runs-doc .doc-reader.is-outline-hidden > .annotation-panel,
-  .runs-view .runs-doc .doc-reader.is-no-outline > .annotation-panel { grid-column: 1; }
-  @media (max-width: 1080px) {
-    .runs-view .runs-doc .doc-reader { grid-template-columns: minmax(0, 1fr); }
-    .runs-view .runs-doc .doc-reader > .outline-side { display: none; }
-    .runs-view .runs-doc .doc-reader > .discussion-main { grid-column: 1; }
-    .runs-view .runs-doc .doc-reader .outline-fold { display: block; }
-    .runs-view .runs-doc .doc-reader > .annotation-panel { grid-column: 1; }
+  @media (min-width: 1400px) {
+    .runs-view .runs-doc .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 200px) 12px minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 340px); }
+    .runs-view .runs-doc .doc-reader.is-resizable > .reader-resize-handle.is-annotations { display: block; grid-column: 4; }
+    .runs-view .runs-doc .doc-reader.is-resizable > .annotation-panel {
+      grid-column: 5; position: sticky; top: calc(var(--bar-h) + 1rem);
+      max-height: calc(100dvh - var(--bar-h) - 2rem); overflow-y: auto; overflow-x: hidden;
+    }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 340px); }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-annotations,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-annotations { grid-column: 2; }
+    .runs-view .runs-doc .doc-reader.is-resizable.is-outline-hidden > .annotation-panel,
+    .runs-view .runs-doc .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 3; }
   }
 
   /* ---- charts ---- */
@@ -291,6 +313,44 @@
   .runs-view .doc-chart-plot { min-height: 360px; }
   .runs-view .doc-chart-image { max-width: 100%; height: auto; border: 1px solid var(--runs-line); border-radius: 6px; }
   .runs-view .doc-chart-error { color: var(--red); white-space: pre-wrap; }
+  /* Plotly's own layout rules, copied from the bundle (Plotly injects them as a <style>,
+     which the CSP blocks). Without them a plot's SVG layers stack instead of overlaying,
+     and a responsive plot grows its container on every resize. Fonts, link colours,
+     tooltips and dialogs are left to the theme. tests/research/test_runs_plotly_css.py
+     checks these against the installed Plotly. */
+  .runs-view .js-plotly-plot .plotly .crisp, .runs-modal-backdrop .js-plotly-plot .plotly .crisp { shape-rendering: crispEdges; }
+  .runs-view .js-plotly-plot .plotly .user-select-none, .runs-modal-backdrop .js-plotly-plot .plotly .user-select-none { -webkit-user-select: none; -moz-user-select: none; -ms-user-select: none; -o-user-select: none; user-select: none; }
+  .runs-view .js-plotly-plot .plotly .main-svg, .runs-modal-backdrop .js-plotly-plot .plotly .main-svg { position: absolute; top: 0; left: 0; pointer-events: none; }
+  .runs-view .js-plotly-plot .plotly .main-svg .draglayer, .runs-modal-backdrop .js-plotly-plot .plotly .main-svg .draglayer { pointer-events: all; }
+  .runs-view .js-plotly-plot .plotly .cursor-default, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-default { cursor: default; }
+  .runs-view .js-plotly-plot .plotly .cursor-pointer, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-pointer { cursor: pointer; }
+  .runs-view .js-plotly-plot .plotly .cursor-crosshair, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-crosshair { cursor: crosshair; }
+  .runs-view .js-plotly-plot .plotly .cursor-move, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-move { cursor: move; }
+  .runs-view .js-plotly-plot .plotly .cursor-col-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-col-resize { cursor: col-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-row-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-row-resize { cursor: row-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-ns-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-ns-resize { cursor: ns-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-ew-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-ew-resize { cursor: ew-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-sw-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-sw-resize { cursor: sw-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-s-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-s-resize { cursor: s-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-se-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-se-resize { cursor: se-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-w-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-w-resize { cursor: w-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-e-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-e-resize { cursor: e-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-nw-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-nw-resize { cursor: nw-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-n-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-n-resize { cursor: n-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-ne-resize, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-ne-resize { cursor: ne-resize; }
+  .runs-view .js-plotly-plot .plotly .cursor-grab, .runs-modal-backdrop .js-plotly-plot .plotly .cursor-grab { cursor: -webkit-grab; cursor: grab; }
+  .runs-view .js-plotly-plot .plotly .modebar, .runs-modal-backdrop .js-plotly-plot .plotly .modebar { position: absolute; top: 2px; right: 2px; }
+  .runs-view .js-plotly-plot .plotly .modebar--hover > :not(.watermark), .runs-modal-backdrop .js-plotly-plot .plotly .modebar--hover > :not(.watermark) { opacity: 0; -webkit-transition: opacity .3s ease 0s; -moz-transition: opacity .3s ease 0s; -ms-transition: opacity .3s ease 0s; -o-transition: opacity .3s ease 0s; transition: opacity .3s ease 0s; }
+  .runs-view .js-plotly-plot .plotly:hover .modebar--hover .modebar-group, .runs-modal-backdrop .js-plotly-plot .plotly:hover .modebar--hover .modebar-group { opacity: 1; }
+  .runs-view .js-plotly-plot .plotly:focus-within .modebar--hover .modebar-group, .runs-modal-backdrop .js-plotly-plot .plotly:focus-within .modebar--hover .modebar-group { opacity: 1; }
+  .runs-view .js-plotly-plot .plotly .modebar-group, .runs-modal-backdrop .js-plotly-plot .plotly .modebar-group { float: left; display: inline-block; box-sizing: border-box; padding-left: 8px; position: relative; vertical-align: middle; white-space: nowrap; }
+  .runs-view .js-plotly-plot .plotly .modebar-group a, .runs-modal-backdrop .js-plotly-plot .plotly .modebar-group a { display: grid; place-content: center; }
+  .runs-view .js-plotly-plot .plotly .modebar-btn, .runs-modal-backdrop .js-plotly-plot .plotly .modebar-btn { position: relative; font-size: 16px; padding: 3px 4px; height: 22px; cursor: pointer; line-height: normal; box-sizing: border-box; border: none; background: rgba(0,0,0,0); }
+  .runs-view .js-plotly-plot .plotly .modebar-btn svg, .runs-modal-backdrop .js-plotly-plot .plotly .modebar-btn svg { position: relative; }
+  .runs-view .js-plotly-plot .plotly .modebar.vertical, .runs-modal-backdrop .js-plotly-plot .plotly .modebar.vertical { display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-end; max-height: 100%; }
+  .runs-view .js-plotly-plot .plotly .modebar.vertical svg, .runs-modal-backdrop .js-plotly-plot .plotly .modebar.vertical svg { top: -1px; }
+  .runs-view .js-plotly-plot .plotly .modebar.vertical .modebar-group, .runs-modal-backdrop .js-plotly-plot .plotly .modebar.vertical .modebar-group { display: block; float: none; padding-left: 0px; padding-bottom: 8px; }
+  .runs-view .js-plotly-plot .plotly .modebar.vertical .modebar-group .modebar-btn, .runs-modal-backdrop .js-plotly-plot .plotly .modebar.vertical .modebar-group .modebar-btn { display: block; text-align: center; }
   .runs-view .compare-panel { margin-top: 18px; }
   .runs-view .compare-summary { margin: 0 0 10px; color: var(--muted); }
 

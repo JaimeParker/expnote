@@ -173,11 +173,11 @@ export function isSettledStatus(ann) {
 // published and unarchived only; a settled thread keeps only its
 // backlinks; revision/research need a document and are never offered
 // for a record-only note or where batches are unsupported.
-export function linkActionsFor(ann, adapter = null, data = null) {
+export function linkActionsFor(ann, adapter = null) {
   if (!ann?.doc_id || ann.category === 'note' || ann.visibility !== 'published' || ann.archived) return [];
   const actions = [];
   if (!isSettledStatus(ann)) actions.push('create-decision', 'link-decision', 'create-plan', 'link-plan');
-  const batches = adapter?.features?.batches ?? data?.capabilities?.batches;
+  const batches = adapter?.features?.batches;
   if (!isSettledStatus(ann) && ann.doc_id && ann.category !== 'note' && batches !== false) {
     actions.push('request-revision', 'request-research');
   }
@@ -286,7 +286,7 @@ export function mountAnnotationLinks(ctx) {
     ? [...card.querySelectorAll('.annotation-links')][0]
     : (typeof card.byClass === 'function' ? card.byClass('annotation-links')[0] : null);
   if (existing) return existing;
-  const actions = linkActionsFor(ann, adapter, data);
+  const actions = linkActionsFor(ann, adapter);
   const targets = linkedTargets(ann);
   if (!actions.length && !targets.length) return null;
 

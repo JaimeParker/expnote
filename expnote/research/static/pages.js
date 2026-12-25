@@ -25,7 +25,7 @@ import {
   todoRow,
 } from "/research/detail.js";
 import { decisionActions, diffPre, openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
-import { DocumentReaderPage, makeWrite, topicDocHref } from "/research/doc-page.js";
+import { DOCUMENT_READER_RESIZE, DocumentReaderPage, makeWrite, topicDocHref } from "/research/doc-page.js";
 import { DocumentsApiPage } from "/research/editable-doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
@@ -33,12 +33,12 @@ import { LISTS } from "/research/lists.js";
 import { overviewPage } from "/research/overview.js";
 import { storageControl } from "/research/storage.js";
 import {
-  append,
   chip,
-  clear,
   commandBlock,
+  crumbs,
   documentHref,
   emptyState,
+  errorBox,
   evRef,
   h,
   icon,
@@ -62,8 +62,9 @@ import {
   shownPath,
   statusChip,
   statusWord,
-  store,
+  liveLabel,
   table,
+  tabs,
   toneOf,
   dayLabel,
 } from "/research/ui.js";
@@ -162,7 +163,7 @@ async function indexPage(ctx) {
       .then((body) => slot.replaceChildren(projectSummary(ctx, project, body.data)))
       .catch((error) => {
         slot.replaceChildren(
-          h("article", { class: "panel" }, h("h2", null, project.name), h("div", { class: "error-box", role: "alert" }, h("strong", null, error.code), h("p", null, formatUiText(error, "message")), error.remediation ? h("p", { class: "remediation" }, ...parts("core.common.tryLabel", { value: h("code", null, formatUiText(error, "remediation", error.remediation)) })) : null)),
+          h("article", { class: "panel" }, h("h2", null, project.name), errorBox(error)),
         );
       });
   }
@@ -442,14 +443,13 @@ async function projectPage(ctx) {
   const node = h(
     "div",
     { class: "page overview" },
-    h(
-      "div",
-      { class: "overview-head" },
-      h("h1", null, projectName(ctx)),
-      h("p", { class: "health-line" }, h("a", { href: route.health(P) }, healthSentence(data)), "."),
-      h("div", { class: "meta-line" }, pair(tt("core.pages.plans"), String(data.plans.total)), pair(tt("core.pages.decisions"), String(data.decisions.total)), pair(tt("core.lists.todosTitle"), String(data.todos.total))),
-      h("div", { class: "actions", "data-slot": "page-actions" }, storageControl(ctx)),
-    ),
+    pageHead({
+      className: "overview-head",
+      title: projectName(ctx),
+      lead: h("p", { class: "health-line" }, h("a", { href: route.health(P) }, healthSentence(data)), "."),
+      meta: [pair(tt("core.pages.plans"), String(data.plans.total)), pair(tt("core.pages.decisions"), String(data.decisions.total)), pair(tt("core.lists.todosTitle"), String(data.todos.total))],
+      actions: storageControl(ctx),
+    }),
     grid,
   );
   return { node, title: projectName(ctx), setHomeLayout };
@@ -561,11 +561,11 @@ function railTabs(ctx, shown, b) {
     ),
   );
   return [
-    ["decisions", tt("core.pages.decisions"), b.decisions.length, null, () => (b.decisions.length ? h("ul", { class: "drows" }, b.decisions.slice().reverse().map((d) => decisionRow(ctx, d, { plans: false, role: true }))) : emptyState(tt("core.pages.noDecisionYet")))],
-    ["evidence", tt("core.pages.tabEvidence"), b.evidence.length, null, () => (evidence.length ? h("ul", { class: "ev-rows" }, evidence) : emptyState(tt("core.pages.noEvidencePage")))],
+    ["decisions", "core.pages.decisions", b.decisions.length, null, () => (b.decisions.length ? h("ul", { class: "drows" }, b.decisions.slice().reverse().map((d) => decisionRow(ctx, d, { plans: false, role: true }))) : emptyState(tt("core.pages.noDecisionYet")))],
+    ["evidence", "core.pages.tabEvidence", b.evidence.length, null, () => (evidence.length ? h("ul", { class: "ev-rows" }, evidence) : emptyState(tt("core.pages.noEvidencePage")))],
     [
       "results",
-      tt("core.pages.tabResults"),
+      "core.pages.tabResults",
       b.results.length,
       null,
       () =>
@@ -575,7 +575,7 @@ function railTabs(ctx, shown, b) {
     ],
     [
       "exec",
-      tt("core.pages.tabExec"),
+      "core.pages.tabExec",
       b.execPlans.length,
       null,
       () =>
@@ -590,7 +590,7 @@ function railTabs(ctx, shown, b) {
     ],
     [
       "runs",
-      tt("core.pages.tabRuns"),
+      "core.pages.tabRuns",
       b.runs.length + b.analysisDocs.length,
       null,
       () => [
@@ -598,10 +598,10 @@ function railTabs(ctx, shown, b) {
         b.analysisDocs.length ? [h("h3", null, tt("core.pages.analysisDocs")), h("ul", { class: "plain-rows" }, b.analysisDocs.map((d) => h("li", null, h("strong", null, d.title), h("div", { class: "muted small" }, d.oneLine), h("div", { class: "small" }, d.linkedRuns.map((r) => [runRef(ctx, r), " "])))))] : null,
       ],
     ],
-    ["related", tt("core.pages.tabRelated"), b.related.length, null, () => relatedList(ctx, b.related)],
+    ["related", "core.pages.tabRelated", b.related.length, null, () => relatedList(ctx, b.related)],
     [
       "issues",
-      tt("core.pages.tabIssues"),
+      "core.pages.tabIssues",
       issues,
       issues ? "warn" : null,
       () => [
@@ -626,33 +626,19 @@ function waitingOnYou(ctx, b) {
 }
 
 function contextRail(ctx, shown, b, keyState) {
-  const tabs = railTabs(ctx, shown, b);
-  const saved = store.get("planTab", "decisions");
-  keyState.index = Math.max(0, tabs.findIndex(([key]) => key === saved));
-  const bodyBox = h("div", { class: "rail-body", role: "tabpanel" });
-  const strip = h("div", { class: "tab-strip", role: "tablist", "aria-label": tt("core.pages.planContextAria") });
-  const buttons = tabs.map(([key, label, count, tone], i) =>
-    h(
-      "button",
-      { type: "button", class: "tab", role: "tab", id: `tab-${key}`, onclick: () => activate(i) },
-      label,
-      " ",
-      h("span", { class: "count", "data-tone": tone || "muted" }, String(count)),
-    ),
+  const views = tabs(
+    railTabs(ctx, shown, b).map(([key, labelKey, count, tone, render]) => ({
+      key, render, content: [liveLabel(labelKey), " ", h("span", { class: "count", "data-tone": tone || "muted" }, String(count))],
+    })),
+    {
+      label: (api) => api.t("core.pages.planContextAria"),
+      storeKey: "planTab",
+      fallback: "decisions",
+      onSelect: (key, index) => { keyState.index = index; },
+    },
   );
-  buttons.forEach((b) => strip.append(b));
-  function activate(i) {
-    keyState.index = i;
-    store.set("planTab", tabs[i][0]);
-    buttons.forEach((b, j) => {
-      b.setAttribute("aria-selected", j === i ? "true" : "false");
-      b.setAttribute("tabindex", j === i ? "0" : "-1");
-    });
-    bodyBox.setAttribute("aria-labelledby", `tab-${tabs[i][0]}`);
-    append(clear(bodyBox), [tabs[i][4]()]);
-  }
-  keyState.step = (delta) => activate((keyState.index + delta + tabs.length) % tabs.length);
-  activate(keyState.index);
+  views.panel.setAttribute("class", "rail-body");
+  keyState.step = views.step;
   const failCount = b.findings.items.filter((f) => f.level === "FAIL").length;
   const warnCount = b.findings.items.filter((f) => f.level === "WARN").length;
   const mine = b.openItems.filter((t) => t.owner === "user");
@@ -662,15 +648,9 @@ function contextRail(ctx, shown, b, keyState) {
   // A light leads to what it sums up, and keyboard focus goes with it.
   const scrollTo = (selector) => () => jumpTo(rail.querySelector(selector), "nearest");
   const showIssues = () => {
-    activate(issuesAt);
-    jumpTo(buttons[issuesAt], "nearest");
+    views.select("issues");
+    jumpTo(views.button("issues"), "nearest");
   };
-  const liveLabel = (key) => {
-    const span = h("span", null);
-    bind(span, "text", (api) => api.t(key));
-    return span;
-  };
-  const issuesAt = tabs.findIndex(([key]) => key === "issues");
   const lights = annunciator([
     { key: "waiting", label: liveLabel("core.pages.lights.waiting"), count: mine.length, tone: mine.length ? "warn" : "off", onSelect: mine.length ? scrollTo(".rail-waiting") : null },
     {
@@ -682,13 +662,13 @@ function contextRail(ctx, shown, b, keyState) {
       onSelect: scrollTo(".next-step"),
     },
     // Every failing and warning check (the Issues tab lists them all); the worst sets the tone.
-    { key: "checks", label: liveLabel("core.pages.lights.checks"), count: failCount + warnCount, tone: failCount ? "bad" : warnCount ? "warn" : "off", onSelect: issuesAt >= 0 ? showIssues : null },
-    { key: "issues", label: liveLabel("core.pages.lights.issues"), count: issuesCount, tone: issuesCount ? "info" : "off", onSelect: issuesAt >= 0 ? showIssues : null },
+    { key: "checks", label: liveLabel("core.pages.lights.checks"), count: failCount + warnCount, tone: failCount ? "bad" : warnCount ? "warn" : "off", onSelect: showIssues },
+    { key: "issues", label: liveLabel("core.pages.lights.issues"), count: issuesCount, tone: issuesCount ? "info" : "off", onSelect: showIssues },
   ], { className: "plan-lights" });
   lights.setAttribute("aria-label", tt("core.pages.lights.aria"));
   bind(lights, "aria-label", (api) => api.t("core.pages.lights.aria"));
   // `append` writes null as the text "null": leave out a block that has nothing to show.
-  rail.append(...[lights, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => activate(issuesAt)), strip, bodyBox].filter(Boolean));
+  rail.append(...[lights, waitingOnYou(ctx, b), nextStep(ctx, shown.gates, failCount, () => views.select("issues")), views.strip, views.panel].filter(Boolean));
   return rail;
 }
 
@@ -739,7 +719,7 @@ async function seededFetch(page, path, params, cacheMode) {
 class OverviewDocPage extends DocumentsApiPage {
   static docKind = "";
   // Draggable outline/main/annotations columns, shared across Overview documents.
-  static resizableReaderStoreKey = "overview.readerWidths";
+  static readerResize = { ...DOCUMENT_READER_RESIZE, storeKey: "overview.readerWidths" };
   kindOf() { return this.constructor.docKind; }
   identOf() { return this.ctx.arg; }
   documentsPath() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
@@ -813,16 +793,26 @@ function planVersions(ctx, plan, versions) {
 
 export class PlanDocPage extends OverviewDocPage {
   static docKind = "plan";
-  // Fixed columns: the context rail and the annotation panel stack in the right
-  // column, and the outline takes a track only from 1800px (research.css .plan-page).
-  static resizableReaderStoreKey = null;
+  // Resizable columns: the side column is the context rail stacked over the
+  // annotation panel, beside the document from 1100px; the outline takes a track
+  // (and a handle) only from 1800px (research.css .plan-page).
+  static readerResize = {
+    storeKey: "plan.readerWidths",
+    outlineMinViewport: 1800,
+    sideMinViewport: 1100,
+    defaults: { outline: 210, annotations: 480 },
+    min: { outline: 160, annotations: 360, main: 420 },
+    max: { outline: 480, annotations: 720 },
+    sideLabelKey: "core.doc.resizeSide",
+  };
   // extraPanels() stages the rail's keyState and the bundle under their own names;
   // they become keyState/bundle/bundleWarnings only at swap time (commitStaged).
   static stagedFields = ["_stagedKeyState", "_stagedBundle", "_stagedBundleWarnings"];
   static committedFields = ["keyState", "bundle", "bundleWarnings"];
   constructor(ctx, opts = {}) {
     super(ctx, opts);
-    this.keyState = { index: 0, step: () => {} };
+    // No index until a rail is live: a fresh page's first rail opens the stored tab.
+    this.keyState = { index: null, step: () => {} };
     this.bundle = null;
     this.bundleWarnings = [];
   }
@@ -926,24 +916,21 @@ export class PlanDocPage extends OverviewDocPage {
     const warnings = (this._bundleWarningsOf() || []).map((w) => h("div", { class: "notice warn" }, icon("alert"), h("div", null, h("code", null, w.code), " ", w.message)));
     const bundle = this._bundleOf();
     return [
-      h(
-        "div",
-        { class: "plan-head" },
-        h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.plans(P), projectName(this.ctx))),
-        h("h1", { class: "plan-h1", "data-lane": laneAttr(info.id) }, h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "pid" }, info.id), " ", h("span", { class: "ptitle" }, plainTitle(info))),
-        h(
-          "div",
-          { class: "meta-line" },
+      pageHead({
+        className: "plan-head",
+        crumbs: [{ href: route.home(), labelKey: "core.pages.research" }, { href: route.plans(P), label: projectName(this.ctx) }],
+        titleProps: { class: "plan-h1", "data-lane": laneAttr(info.id) },
+        title: [h("span", { class: "tick", "aria-hidden": "true" }), h("span", { class: "pid" }, info.id), " ", h("span", { class: "ptitle" }, plainTitle(info))],
+        meta: [
           h("span", { class: "pair" }, statusChip("plan", info.status)),
           info.owner ? pair(tt("core.pages.ownerPair"), info.owner) : null,
           info.reopenedOn ? h("span", { class: "pair reopened" }, tt("core.pages.reopenedOn", { date: info.reopenedOn })) : null,
           h("span", { class: "muted", title: shownPath(info) }, tt("core.common.checksum", { sha: short(info.sha256) })),
           info.legacy ? h("span", { class: "muted" }, tt("core.pages.legacyPage")) : null,
-        ),
-        annotationSourceLinks(P, env.annotation?.annotationSources),
-        bundle ? lifecycleRail(this.ctx, env, bundle) : null,
-        h("div", { class: "actions", "data-slot": "page-actions" }, planCloseAction(this.ctx, info)),
-      ),
+        ],
+        after: [annotationSourceLinks(P, env.annotation?.annotationSources), bundle ? lifecycleRail(this.ctx, env, bundle) : null],
+        actions: planCloseAction(this.ctx, info),
+      }),
       warnings,
       env.approvedRevision ? h("p", { class: "muted" },
         link(`#/p/${enc(P)}/revision/${enc(env.approvedRevision)}`,
@@ -972,7 +959,7 @@ export class PlanDocPage extends OverviewDocPage {
     // keyboard tab switching at a detached rail. The staged fields commit
     // onto keyState/bundle only through the swap-commit path, and only
     // when this render is still current.
-    const keyState = { index: this.keyState?.index || 0, step: () => {} };
+    const keyState = { index: this.keyState?.index ?? null, step: () => {} };
     const rail = contextRail(this.ctx, env, bundle, keyState);
     this._stagedKeyState = keyState;
     this._stagedBundle = bundle;
@@ -1010,7 +997,7 @@ export class EvidenceDocPage extends OverviewDocPage {
   header(env) {
     const P = this.ctx.project;
     return [
-      h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(this.ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.evList(P, { sel: evRef(env.ev) }), tt("core.pages.tabEvidence"))),
+      crumbs(crumbsTo(this.ctx, { href: route.evList(P, { sel: evRef(env.ev) }), labelKey: "core.pages.tabEvidence" })),
       this.partsOf(env).head,
     ];
   }
@@ -1040,7 +1027,7 @@ async function decisionPage(ctx) {
   }
   const engineering = d.scope === "engineering";
   const listRoute = engineering ? route.engineeringDecisions : route.decisions;
-  const node = h("div", { class: "page full-detail" }, h("nav", { class: "crumbs", "aria-label": tt("core.pages.breadcrumbAria") }, link(route.home(), tt("core.pages.research")), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(route.project(P), projectName(ctx)), h("span", { class: "sep", "aria-hidden": "true" }, "/"), link(listRoute(P, { sel: d.id }), engineering ? tt("core.pages.engDecisions") : tt("core.pages.decisions"))), decisionDetail(ctx, body.data));
+  const node = h("div", { class: "page full-detail" }, crumbs(crumbsTo(ctx, { href: listRoute(P, { sel: d.id }), labelKey: engineering ? "core.pages.engDecisions" : "core.pages.decisions" })), decisionDetail(ctx, body.data));
   const keys = { a: () => openDecisionAction("approve", d.id), r: () => openDecisionAction("reject", d.id) };
   return { node, title: `#${d.number} ${d.title || d.id}`, keys };
 }

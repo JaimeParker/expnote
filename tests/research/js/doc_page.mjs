@@ -25,7 +25,7 @@ globalThis.MutationObserver = class { observe() {} disconnect() { this.disconnec
 globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', userSelect: 'auto', overflow: 'visible', overflowX: 'visible', overflowY: 'visible'});
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
-const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState} = await import('/research/doc-page.js');
+const {DocPage, DOCUMENT_READER_RESIZE, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState} = await import('/research/doc-page.js');
 const {captureScrollAnchor, restoreScrollAnchor, fingerprintOf} = await import('/research/scroll-restore.js');
 const i18nApi = await import('/research/i18n-research.js');
 const {diffView} = await import('/research/diff-view.js');
@@ -86,7 +86,7 @@ function overviewEnv() {
       sha256: 'sha-current', versionSeq: null, matchedVersionSeq: null,
       currentRecorded: false,
       versions: [{version_seq: 1, annotation_count: 1}, {version_seq: 2, annotation_count: 0}],
-      annotations: annRows, carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true},
+      annotations: annRows, carriedOpen: [], capabilities: {annotate: true},
       project_id: 'test',
     },
   };
@@ -121,15 +121,15 @@ dom.setToken('tok123');
   assert.deepEqual(options.map(o => o.getAttribute('value')), ['1', '2', 'current']);
   assert.equal(options[2].hasAttribute('selected'), true, 'current entry selected');
   assert.match(options[2].textContent, /core\.doc\.currentNotRecorded|current body|当前正文/, 'unrecorded label via i18n key (catalogued by T7)');
-  // Record-this-version button (capabilities.recordVersion).
+  // Record-this-version button (the page declares recordVersion).
   assert.deepEqual(page.node.byClass('doc-record-version').map(b => b.getAttribute('data-mode')), ['amend', 'new-version']);
   // Annotator attached: distinct DOM ids, labels as titles, ?ann= by address.
   const cards = page.node.byClass('annotation-card');
   assert.deepEqual(cards.map(c => c.getAttribute('id')), ['ANN-0171', 'ANN-0172']);
   assert.deepEqual(cards.map(c => c.byTag('h3')[0].textContent), ['ANN-1', 'DOC-0033/ANN-1']);
   assert.equal(cards[0].scrolledIntoView, true, '?ann= by canonical address scrolled to internal-id card');
-  assert.equal(page.node.byClass('batch-list').length, 0, 'no batch UI (batches=false)');
-  for (const card of cards) assert.ok(!card.byTag('button').some(b => /记录 Decision|Record decision/.test(b.textContent)), 'decide hidden (decide=false)');
+  assert.equal(page.node.byClass('batch-list').length, 0, 'no batch UI (batches not declared)');
+  for (const card of cards) assert.ok(!card.byTag('button').some(b => /记录 Decision|Record decision/.test(b.textContent)), 'decide hidden (decide not declared)');
   // makeWrite: token header, documents base, invalidate, no dry-run skip.
   const write = page.makeWrite();
   await write('annotations', {body: 'x', anchor: {}, expectedSha256: 'sha-current', kind: 'comment'});
@@ -225,6 +225,9 @@ dom.setToken('tok123');
   const p3 = new Element_('div'); await diffView(ctx, doc, p3, counting('evidence/EV-1'));
   assert.equal(calls, 2, 'different cacheKey fetches separately');
   assert.equal(p3.byTag('a')[0].getAttribute('href'), '#/v/1', 'adapter hrefForVersion used');
+  // The layout in use shows as selected from the start.
+  const layoutPressed = () => legacyParent.byClass('segmented')[0].byTag('button').map(b => b.getAttribute('aria-pressed'));
+  assert.deepEqual(layoutPressed(), ['true', 'false']);
   // Split layout still honours the `split` payload key.
   const splitBtn = legacyParent.byTag('button').find(b => b.textContent === 'Split' || b.textContent.includes('Split'));
   // (layout buttons are bound text; fall back to the second segmented button)
@@ -232,6 +235,7 @@ dom.setToken('tok123');
   (splitBtn || segmented.byTag('button')[1]).dispatch('click');
   await settle();
   assert.equal(legacyParent.byClass('diff-split').length, 2);
+  assert.deepEqual(layoutPressed(), ['false', 'true']);
   // to='current' with the shown sha in the cache key.
   const seen = [];
   const currentDoc = {doc_id: 'DOC-2', docId: 'DOC-2', versionSeq: null, sha256: 'aaa', currentRecorded: false, versions: [{version_seq: 1}, {version_seq: 2}]};
@@ -431,7 +435,7 @@ dom.setToken('tok123');
   const scrolls = [];
   globalThis.window.scrollTo = (arg) => { order.push('scroll'); scrolls.push(arg); globalThis.scrollY = arg.top; };
   class ResizePage extends DocPage {
-    resizableReaderStoreKey() { return 'test.rw'; }
+    static readerResize = {...DOCUMENT_READER_RESIZE, storeKey: 'test.rw'};
     async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
   }
   const page = new ResizePage({ project: 'test', params: new URLSearchParams() });
@@ -461,7 +465,7 @@ dom.setToken('tok123');
   const scrolls = [];
   globalThis.window.scrollTo = (arg) => { order.push('scroll'); scrolls.push(arg); globalThis.scrollY = arg.top; };
   class ResizePage extends DocPage {
-    resizableReaderStoreKey() { return 'test.rw2'; }
+    static readerResize = {...DOCUMENT_READER_RESIZE, storeKey: 'test.rw2'};
     async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
   }
   const page = new ResizePage({ project: 'test', params: new URLSearchParams() });
@@ -671,7 +675,7 @@ dom.setToken('tok123');
 // ---- stale render with a delayed async extraPanels touches nothing -------
 {
   class ResizePage3 extends DocPage {
-    resizableReaderStoreKey() { return 'test.rw3'; }
+    static readerResize = {...DOCUMENT_READER_RESIZE, storeKey: 'test.rw3'};
     async fetch() { return { title: 'T', html: '<h2>Sec</h2><p data-block-idx="3">body three</p>' }; }
   }
   const page = new ResizePage3({ project: 'test', params: new URLSearchParams() });
@@ -949,7 +953,7 @@ dom.setToken('tok123');
       plan: {id: 'PLAN-900A', title: 'PLAN-900A Demo', status: 'draft', sha256: 'abc123', path: 'plans/x.md', owner: null, reopenedOn: null, legacy: false, workflow: null},
       frontmatter: {}, gates: {known: false, next: [], currentUnmet: []},
       html: '<h2 id="s1">Section</h2><p>plan body words</p>', display: {},
-      annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid'},
+      annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true}, project_id: 'mockid'},
     }};
   };
   const ctxP = {project: 'mockid', arg: 'PLAN-900A', params: new URLSearchParams(), api: apiP, invalidateProject: async () => {}, state: {projects: [{id: 'mockid', name: 'Mock Project'}], features: {}}};
@@ -996,7 +1000,7 @@ dom.setToken('tok123');
         plan: {id: 'PLAN-901B', title: 'PLAN-901B Demo', status: 'draft', sha256: 'abc123', path: 'plans/y.md', owner: null, reopenedOn: null, legacy: false, workflow: null},
         frontmatter: {}, gates: {known: false, next: [], currentUnmet: []},
         html: '<h2 id="s1">Section</h2><p>plan tab body</p>', display: {},
-        annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true, batches: false, decide: false, recordVersion: true}, project_id: 'mockid'},
+        annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [{version_seq: 1, annotation_count: 1, source: 'external_snapshot'}], annotations: [], carriedOpen: [], capabilities: {annotate: true}, project_id: 'mockid'},
       }};
   const ctxT = {project: 'mockid', arg: 'PLAN-901B', params: new URLSearchParams(), api: apiT, invalidateProject: async () => {}, state: {projects: [{id: 'mockid', name: 'Mock Project'}], features: {}}};
   const page = new PlanDocPage(ctxT);
@@ -1017,9 +1021,53 @@ dom.setToken('tok123');
   assert.equal(page.keyState.index, expectedT, 'committed keyState carries the tab index chosen during the wait');
   const tabsT = page.node.byClass('tab');
   assert.equal(tabsT[expectedT].getAttribute('aria-selected'), 'true', 'staged rail shows the carried tab selected');
+  // The keyboard reaches every tab, and [ / ] go on from where it left off.
+  const press = (key) => page.node.byClass('tab-strip')[0].dispatch('keydown', {key});
+  const selectedT = () => tabsT.findIndex(t => t.getAttribute('aria-selected') === 'true');
+  press('Home');
+  const reached = tabsT.map(() => { const at = selectedT(); press('ArrowRight'); return at; });
+  assert.deepEqual(reached, tabsT.map((_, i) => i), 'ArrowRight walks every tab');
+  press('End');
+  assert.equal(selectedT(), tabsT.length - 1);
+  press('ArrowLeft');
+  assert.equal(page.keyState.index, tabsT.length - 2);
+  page.keyState.step(1);
+  assert.equal(selectedT(), tabsT.length - 1);
   page.extraPanels = realExtraT;
   page.destroy();
   console.log('Plan tab change during the wait is carried into the committed keyState passed');
+}
+// ---- Plan rail: a fresh page opens the stored tab; tab labels follow the language --
+{
+  const {PlanDocPage} = await import('/research/pages.js');
+  const {store} = await import('/research/ui.js');
+  const bundleS = {decisions: [], results: [], evidence: [], execPlans: [], runs: [], analysisDocs: [], related: [], openItems: [], deviations: [], findings: {items: []}};
+  const apiS = async (path) => path.endsWith('/bundle')
+    ? {ok: true, data: JSON.parse(JSON.stringify(bundleS)), warnings: []}
+    : {ok: true, data: {
+        plan: {id: 'PLAN-902C', title: 'PLAN-902C Demo', status: 'draft', sha256: 'abc123', path: 'plans/z.md', owner: null, reopenedOn: null, legacy: false, workflow: null},
+        frontmatter: {}, gates: {known: false, next: [], currentUnmet: []},
+        html: '<h2 id="s1">Section</h2><p>plan store body</p>', display: {},
+        annotation: {kind: 'plan', docId: 'DOC-0042', registered: true, scope: 'DOC-0042', addressPrefix: 'DOC-0042', sha256: 'sha-cur', versionSeq: 1, matchedVersionSeq: 1, currentRecorded: true, versions: [], annotations: [], carriedOpen: [], capabilities: {annotate: true}, project_id: 'mockid'},
+      }};
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  store.set('planTab', 'runs');
+  const ctxS = {project: 'mockid', arg: 'PLAN-902C', params: new URLSearchParams(), api: apiS, invalidateProject: async () => {}, state: {projects: [{id: 'mockid', name: 'Mock Project'}], features: {}}};
+  const page = new PlanDocPage(ctxS);
+  document.body.append(page.node);
+  await page.start();
+  await settle(6);
+  const tabsS = page.node.byClass('tab');
+  const runsAt = tabsS.findIndex(t => t.getAttribute('id') === 'tab-runs');
+  assert.equal(tabsS[runsAt].getAttribute('aria-selected'), 'true', 'the stored tab is open on a fresh page');
+  assert.equal(page.keyState.index, runsAt, 'keyboard steps go on from the stored tab');
+  assert.equal(store.get('planTab'), 'runs', 'the stored tab is not overwritten by the first tab');
+  i18nApi.setLang('zh', {updateUrl: false, persist: false});
+  assert.match(tabsS[runsAt].textContent, new RegExp(i18nApi.t('core.pages.tabRuns')), 'tab label follows the language without a re-render');
+  i18nApi.setLang('en', {updateUrl: false, persist: false});
+  assert.match(tabsS[runsAt].textContent, /Runs/);
+  page.destroy();
+  console.log('Plan rail opens the stored tab and its labels follow the language passed');
 }
 // ---- compare opened during the wait is carried over the swap -----------
 {

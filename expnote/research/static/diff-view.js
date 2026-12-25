@@ -1,6 +1,5 @@
-import {h,clear} from '/research/ui.js';
+import {h,bindText,clear,errorBox,segmented} from '/research/ui.js';
 import {t,bind} from '/research/i18n-research.js';
-function bindText(el,key,params){ bind(el,'text',()=>t(key, typeof params==='function'?params():params)); return el; }
 // Memoized diff payloads, keyed by project/doc/from/to. Only the fetched *data*
 // is cached — never the DOM output: every load rebuilds its nodes, so bound
 // labels localize live and unified/split layout is always the current choice.
@@ -70,15 +69,14 @@ export async function diffView(ctx,doc,parent,adapter=null) {
     return s;
   };
   const from=select('disc.diff.fromAria'),to=select('disc.diff.toAria',{includeCurrent:offerCurrent});
-  const buttons=['unified','split'].map(value=>{ const b=h('button',{class:'btn',type:'button','aria-pressed':value===layout,onclick:()=>{layout=value;for(const [i,button] of buttons.entries())button.setAttribute('aria-pressed',['unified','split'][i]===layout);load();}},t(value==='unified'?'disc.diff.unified':'disc.diff.split')); bindText(b,value==='unified'?'disc.diff.unified':'disc.diff.split'); return b; });
+  const layouts=segmented(['unified','split'].map(key=>({key,label:()=>t(key==='unified'?'disc.diff.unified':'disc.diff.split')})),
+    {label:()=>t('disc.diff.layoutAria'),value:layout,itemClass:'btn',onSelect:key=>{layout=key;load();}});
   from.value=String(shownSeq!=null?Math.max(1,Number(shownSeq)-1):(seqs.length?seqs[seqs.length-1]:1));
   const requestedFrom = Number(ctx.params?.get?.('from'));
   if (ctx.params?.get?.('diff') === '1' && requestedFrom > 0 && requestedFrom < Number(shownSeq)
       && seqs.some(seq => Number(seq) === requestedFrom)) from.value = String(requestedFrom);
   to.value=offerCurrent&&shownSeq==null?'current':String(shownSeq??seqs[seqs.length-1]??'current');
-  const layoutBox=h('div',{class:'segmented'},buttons);
-  bind(layoutBox,'aria-label',()=>t('disc.diff.layoutAria'));
-  box.append(h('header',{class:'panel-head'},bindText(h('h2',null),'disc.diff.title'),h('label',null,bindText(h('span',null),'disc.diff.fromLabel'),from),h('label',null,bindText(h('span',null),'disc.diff.toLabel'),to),layoutBox,bindText(h('button',{class:'btn',onclick:()=>{box.destroy?.();box.remove();}}),'disc.diff.close')),output);parent.append(box);
+  box.append(h('header',{class:'panel-head'},bindText(h('h2',null),'disc.diff.title'),h('label',null,bindText(h('span',null),'disc.diff.fromLabel'),from),h('label',null,bindText(h('span',null),'disc.diff.toLabel'),to),layouts.node,bindText(h('button',{class:'btn',onclick:()=>{box.destroy?.();box.remove();}}),'disc.diff.close')),output);parent.append(box);
   box.destroy=()=>{ if(destroyed)return; destroyed=true; generation++; removalObserver?.disconnect(); removalObserver=null; };
   if (typeof MutationObserver === 'function' && document.body) {
     removalObserver=new MutationObserver(()=>{ if(!box.isConnected) box.destroy?.(); });
@@ -103,7 +101,7 @@ export async function diffView(ctx,doc,parent,adapter=null) {
       })));
       if(layout==='unified')output.append(h('pre',{class:'diff'},(d.unified||'').split('\n').map(line=>h('span',{class:line.startsWith('+')?'add':line.startsWith('-')?'del':line.startsWith('@@')?'hunk':''},line))));
       else for(const group of d.split||[])for(const row of group)output.append(h('div',{class:'diff-split','data-tag':row.tag},h('pre',null,row.oldLines.join('')),h('pre',null,row.newLines.join(''))));
-    }catch(e){if(token===generation){clear(output);output.append(h('p',{role:'alert'},e.message||String(e)));}}
+    }catch(e){if(token===generation){clear(output);output.append(errorBox(e));}}
   }
   await load();
 }

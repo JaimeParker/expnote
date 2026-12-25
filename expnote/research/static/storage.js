@@ -1,12 +1,10 @@
 import { bind, formatError, t } from "/research/i18n-research.js";
-import { clear, h } from "/research/ui.js";
+import { clear, h, liveLabel } from "/research/ui.js";
 
 function details(key, rows, format = String) {
   if (!rows?.length) return null;
-  const label = h("span", null, t(key));
-  bind(label, "text", (api) => api.t(key));
   return h("details", null,
-    h("summary", null, label, ` (${rows.length})`),
+    h("summary", null, liveLabel(key), ` (${rows.length})`),
     h("ul", { class: "storage-paths" }, rows.map(row => h("li", null, format(row)))),
   );
 }

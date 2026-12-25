@@ -277,6 +277,35 @@ def reanchor(old_text: str, new_text: str, anchor: dict, located=None) -> dict:
     return out
 
 
+_OFFSETS = ("startOffset", "endOffset", "start", "end")
+
+
+def passage_now(
+    old_text: str, new_text: str, anchor: dict, located, shown: dict
+) -> tuple[dict, dict]:
+    """Where an annotation's passage is now, as a reader is shown it.
+
+    `shown` is the source location a reader gets, in `old_text` (the revision
+    the annotation was made on); it comes back with the lines and excerpt of
+    `new_text` and without its character offsets, which named `old_text`. The
+    flags say what became of the passage: `passageRemoved`, or its
+    `quoteChange`. `doc show --annotations` and the agent read feed both use
+    it."""
+    moved = reanchor(old_text, new_text, anchor, located)
+    now = {
+        **{key: value for key, value in shown.items() if key not in _OFFSETS},
+        "lineStart": moved["lineStart"],
+        "lineEnd": moved["lineEnd"],
+        "excerpt": moved["excerpt"],
+    }
+    flags = {}
+    if moved.get("passageRemoved"):
+        flags["passageRemoved"] = True
+    elif moved.get("quoteChange"):
+        flags["quoteChange"] = moved["quoteChange"]
+    return now, flags
+
+
 def amend_effects(
     store, project, doc_id, version_seq, old_text, new_text
 ) -> list[dict]:

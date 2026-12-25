@@ -44,7 +44,11 @@ Buckets (a thread may appear in several):
 from __future__ import annotations
 
 from expnote.research import annotation_outcomes as outcomes_mod
-from expnote.research.annotation_store import RUNS_DOC_KIND, annotation_awaiting
+from expnote.research.annotation_store import (
+    RUNS_DOC_KIND,
+    annotation_awaiting,
+    replies_by_annotation,
+)
 from expnote.research.discussions import OVERVIEW_DOC_KINDS
 from expnote.research.errors import ResearchError
 
@@ -120,19 +124,9 @@ def enrich_rows(store, rows):
     ids = [r["id"] for r in rows if r.get("id")]
     reads = reads_by_annotation(store, ids)
     outcomes = outcomes_mod.outcomes_by_annotation(store, ids)
-    missing = [r for r in rows if r.get("replies") is None]
-    loaded = {}
-    if missing:
-        wanted = [r["id"] for r in missing if r.get("id")]
-        if wanted:
-            marks = ",".join("?" for _ in wanted)
-            for reply in store.conn.execute(
-                f"SELECT reply_id, annotation_id, author_type "
-                f"FROM annotation_replies WHERE annotation_id IN ({marks}) "
-                "ORDER BY annotation_id, reply_id",
-                wanted,
-            ):
-                loaded.setdefault(reply["annotation_id"], []).append(dict(reply))
+    loaded = replies_by_annotation(
+        store, [r.get("id") for r in rows if r.get("replies") is None]
+    )
     for row in rows:
         replies = row.get("replies")
         if replies is None:
@@ -229,6 +223,12 @@ def document_activity(store, *, doc_id=None):
     one document's), for their pages' badges and the inbox. Methodology
     threads are never in it, and these are never in a round's `activity`."""
     return activity(store, doc_id=doc_id, documents=True)
+
+
+def page_activity(store, doc_id):
+    """The buckets of one Overview or Runs document page: its own threads, or
+    none while the document is not registered yet."""
+    return document_activity(store, doc_id=doc_id) if doc_id else empty_activity()
 
 
 def activity(store, *, doc_id=None, topic_id=None, documents=False):

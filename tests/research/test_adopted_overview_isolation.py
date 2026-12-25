@@ -171,7 +171,8 @@ def test_no_methodology_flow_can_take_an_overview_annotation(adopted_world):
         f"/api/research/projects/mockid/plans/{PLAN}",
         params={"annotations": "1", "refresh": "true"},
     ).json()["data"]["annotation"]["capabilities"]
-    assert caps["batches"] is False and caps["decide"] is False
+    # the dead batches/decide keys are gone; neither may come back as true
+    assert not caps.get("batches") and not caps.get("decide")
     for action in ("decide", "settle", "ruling"):
         refused = client.post(
             f"{BASE}/annotations/{made['id']}/{action}", headers=headers, json={}

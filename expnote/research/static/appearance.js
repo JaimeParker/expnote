@@ -1,5 +1,5 @@
 import { bind, formatError, getLang, t } from "/research/i18n-research.js";
-import { h } from "/research/ui.js";
+import { bindText, h } from "/research/ui.js";
 
 const DEFAULTS = {
   ui_font_size: 15,
@@ -83,9 +83,7 @@ export function wireAppearance({ panes, alert, api, post, onApply }) {
   }
 
   function note(key) {
-    const node = h("p", { class: "settings-note small" }, t(key));
-    bind(node, "text", (api) => api.t(key));
-    return node;
+    return bindText(h("p", { class: "settings-note small" }), key);
   }
 
   const controls = {

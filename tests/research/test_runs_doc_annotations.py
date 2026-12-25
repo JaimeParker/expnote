@@ -266,7 +266,6 @@ def test_annotate_off_in_the_project_layer_refuses(world, monkeypatch):
             "annotate": False,
             "edit": True,
             "editLock": None,
-            "annotateSource": "project",
             "editSource": "builtin",
         },
     )
@@ -284,7 +283,6 @@ def test_edit_off_refuses_the_body_put(world, monkeypatch):
             "annotate": True,
             "edit": False,
             "editLock": None,
-            "annotateSource": "builtin",
             "editSource": "global",
         },
     )

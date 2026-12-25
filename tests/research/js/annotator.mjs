@@ -106,7 +106,7 @@ for(const rendered of [view,listing,documentView,indexed,diffParent,noRounds]){
 const directVersion=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:3,current_version_seq:3,versions:[{version_seq:1},{version_seq:2,source:'external_edit',annotation_count:2},{version_seq:3}],previousVersionBanner:{versionSeq:2,annotationCount:0,openCount:4},html:'<p>Body</p>',annotationIndex:[]}})})).node;
 assert.deepEqual(directVersion.byTag('option').map(n=>n.textContent),['v1 (历史只读)','v2 (你的直接编辑 · 2 条)','v3 (当前)']);
 assert.match(directVersion.textContent,/含 4 条历史未闭环批注/);
-const {annotate,authorLabel}=await import('/research/annotator.js');
+const {annotate,authorLabel,FULL_ANNOTATIONS}=await import('/research/annotator.js');
 // The Overview and Runs documents' declaration (DocumentsApiPage), and an
 // adapter that sends with it through `write` the way those pages do.
 const OVERVIEW={intents:['question','revision'], statuses:['open','answered','settled','dismissed'], recordVersion:true};
@@ -544,9 +544,9 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
 
 // ---- Adapter (Track T5): defaults reproduce legacy paths/hrefs/titles; an
 // Overview-style declaration reroutes creates and follow-ups and narrows the
-// features; a server capability only narrows further ------------------------
+// features; the server's capabilities only take Record this version away ------
 {
-  const {resolveAnnotatorAdapter, annotationFeatures, FULL_ANNOTATIONS} = await import('/research/annotator.js');
+  const {resolveAnnotatorAdapter, annotationFeatures} = await import('/research/annotator.js');
   const fallback = resolveAnnotatorAdapter({doc_id:'DOC-0009', sha256:'x'});
   assert.equal(fallback.createPath, 'docs/DOC-0009/annotations');
   assert.equal(fallback.annPath({id:'ANN-0009'}, 'status'), 'annotations/ANN-0009/status');
@@ -558,9 +558,14 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(fallback.features.batches, true);
   assert.equal(fallback.features.decide, true);
   assert.equal(fallback.send, null, 'without a write there is nothing to send with');
-  const narrowed = resolveAnnotatorAdapter({capabilities:{batches:false, decide:false, recordVersion:false}}).features;
-  assert.deepEqual([narrowed.batches, narrowed.decide, narrowed.recordVersion], [false, false, false], 'the server switches features off');
+  const narrowed = resolveAnnotatorAdapter({capabilities:{annotate:false}}, {annotations:{...FULL_ANNOTATIONS, batches:false, decide:false, recordVersion:true}}).features;
+  assert.deepEqual([narrowed.batches, narrowed.decide, narrowed.recordVersion], [false, false, false], 'the declaration leaves batches and decide out; annotate:false takes Record this version away');
+  const ignored = resolveAnnotatorAdapter({capabilities:{batches:false, decide:false}}).features;
+  assert.deepEqual([ignored.batches, ignored.decide], [true, true], 'no server key switches a declared feature off');
   assert.ok(!narrowed.statuses.includes('needs_research'), 'no research status without research links');
+  assert.equal(annotationFeatures(OVERVIEW, {annotate:true}).recordVersion, true, 'declared and annotatable: Record this version');
+  assert.equal(annotationFeatures(OVERVIEW, {annotate:false}).recordVersion, false, 'not annotatable: no Record this version');
+  assert.equal(annotationFeatures(FULL_ANNOTATIONS, {recordVersion:true}).recordVersion, false, 'a server value never adds a feature');
 
   // Two annotations both labelled ANN-1 (different docs/scopes) keep distinct
   // DOM ids because the DOM id is the internal id; titles show the label.
@@ -1137,7 +1142,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const panelR = annotate(rRoot, {doc_id: 'DOC-REPLY', sha256: 'sha-r', annotations: [
     {id: 'ANN-REPLY1', kind: 'comment', status: 'open', version: 3, visibility: 'published', origin: 'ui', body: 'card body', anchor: {exact: 'reply fixture body'}, replies: []},
   ]}, (path, body) => { sentBodies.push(body?.body); return new Promise((res, rej) => { resolveWrite = res; rejectWrite = rej; }); },
-    () => new Promise((res) => { resolveReload = res; }), false, rHost, m => toastsR.push(m), {capabilities: {batches: false}});
+    () => new Promise((res) => { resolveReload = res; }), false, rHost, m => toastsR.push(m), {annotations: {...FULL_ANNOTATIONS, batches: false}});
   const cardR = panelR.byClass('annotation-card')[0];
   const taR = cardR.byTag('textarea')[0];
   const btnR = cardR.byTag('button').find(b => /Reply/.test(b.textContent));
@@ -1194,7 +1199,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const vAnn = {id: 'ANN-V1', kind: 'comment', status: 'open', version: 2, visibility: 'published', origin: 'ui', body: 'card body', anchor: {exact: 'version fixture body'}, replies: []};
   const vPanel = annotate(vRoot, {doc_id: 'DOC-V', sha256: 'sha-v', annotations: [vAnn]},
     (path, body) => { vCalls.push([path, {...body}]); return Promise.resolve({ok: true, data: {annotation: {version: body.expectedVersion + 1}}}); },
-    () => new Promise(() => {}), false, vHost, m => vToasts.push(m), {capabilities: {batches: false, decide: false}});
+    () => new Promise(() => {}), false, vHost, m => vToasts.push(m), {annotations: {...FULL_ANNOTATIONS, batches: false, decide: false}});
   const vCard = vPanel.byClass('annotation-card')[0];
   const vTa = vCard.byTag('textarea')[0];
   const vBtn = vCard.byTag('button').find(b => /Reply/.test(b.textContent));

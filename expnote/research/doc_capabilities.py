@@ -367,6 +367,57 @@ def resolve(kind, *, store=None, project=None, global_=None, facts=None):
     }
 
 
+# A methodology page: annotated through the round workflow, revised by
+# publishing; no settings layer applies. What else a page offers (batches,
+# Record decision, Record this version) is its declaration in the client.
+METHODOLOGY_PAGE = {
+    "annotate": True,
+    "edit": False,
+    "editLock": "unsupported_kind",
+    "readonlyReason": None,
+}
+
+
+def page_capabilities(
+    kind, *, store=None, project_layer=None, facts=None, readonly=False,
+    historical=False,
+):  # fmt: skip
+    """The `capabilities` a document page carries.
+
+    `facts` are the other per-document states (``carrier``, ``status``,
+    ``frozen``); `store` or `project_layer` gives the project layer. Annotating
+    is off on a historical version, in a read-only workspace, with an
+    unreadable layer, or when switched off; `readonlyReason` names the first of
+    these that applies."""
+    if kind in FIXED_KINDS:
+        return dict(METHODOLOGY_PAGE)
+    resolved = resolve(
+        kind,
+        store=store,
+        project=project_layer,
+        facts={**(facts or {}), "readonly": readonly, "historical": historical},
+    )
+    config_error = resolved.get("configError")
+    if historical:
+        reason = "historical version"
+    elif readonly:
+        reason = "readonly workspace"
+    elif config_error:
+        reason = config_error
+    elif not resolved["annotate"]:
+        reason = "annotations switched off"
+    else:
+        reason = None
+    return {
+        "annotate": reason is None,
+        "edit": resolved["edit"],
+        "editLock": resolved["editLock"],
+        "configError": config_error,
+        "editSource": resolved["editSource"],
+        "readonlyReason": reason,
+    }
+
+
 def describe(*, store=None, project=None, global_=None):
     """Every kind's configured value per layer and the layer that wins (the
     state the CLI `show` and the settings page present)."""

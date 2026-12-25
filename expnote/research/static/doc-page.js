@@ -21,7 +21,7 @@
 // options?) -> envelope (.data payload), invalidateProject?, onToast?}.
 // env: fetched payload; Overview payloads carry the annotation block at
 // env.annotation, methodology payloads are the block (annotationOf hides it).
-import { attachmentsSection, h, prose, clear, store, invalidateProject, documentHref, scrollSpy } from '/research/ui.js';
+import { attachmentsSection, bindText, h, prose, clear, store, invalidateProject, documentHref, scrollSpy } from '/research/ui.js';
 import { annotate, annotationFeatures, readDocumentText } from '/research/annotator.js';
 import { followAmendments } from '/research/amend-anchors.js';
 import { diffView, versionSeqOf } from '/research/diff-view.js';
@@ -34,19 +34,29 @@ import { splitter } from '/research/splitter.js';
 import { captureScrollAnchor, MATH_READY_TIMEOUT_MS, rectOf, restoreScrollAnchor } from '/research/scroll-restore.js';
 
 const enc = encodeURIComponent;
-// Resizable reader columns, on pages whose family declares a
-// resizableReaderStoreKey (methodology and Overview documents). The handles
-// are splitter.js separators; widths ride on the --reader-outline-w /
-// --reader-annotations-w custom properties, set via the CSSOM on the reader
-// element; the stored shape is {outline, annotations} under that key.
-export const READER_RESIZE_DEFAULTS = { outline: 210, annotations: 368 };
-export const READER_RESIZE_MIN = { outline: 160, annotations: 280, main: 420 };
-export const READER_RESIZE_MAX = { outline: 480, annotations: 640 };
+// Resizable reader columns, on pages whose family declares a `static
+// readerResize` config. The handles are splitter.js separators; widths ride on
+// the --reader-outline-w / --reader-annotations-w custom properties, set via
+// the CSSOM on the reader element; the stored shape is {outline, annotations}
+// under the config's storeKey. "annotations" is the side column (on the plan
+// page, the rail and the annotations stacked). A config names:
+// - storeKey: the localStorage key (each family its own);
+// - outlineMinViewport: the viewport width from which the CSS shows the
+//   outline track (below it there is no outline track to budget for);
+// - sideMinViewport: the same for the side column (0: always budgeted);
+// - defaults, min (and min.main, the main column's floor) and max widths;
+// - sideLabelKey: the i18n key naming the side handle.
+// Methodology and Overview documents share these numbers (research.css
+// `.doc-reader.is-resizable`); they add only their storeKey.
+export const DOCUMENT_READER_RESIZE = Object.freeze({
+  outlineMinViewport: 1180,
+  sideMinViewport: 0,
+  defaults: { outline: 210, annotations: 368 },
+  min: { outline: 160, annotations: 280, main: 420 },
+  max: { outline: 480, annotations: 640 },
+  sideLabelKey: 'core.doc.resizeAnnotations',
+});
 const READER_HANDLE_TRACK_W = 12;
-// The >=1180px breakpoint at which the CSS shows the outline track (see
-// research.css `.doc-reader.is-resizable`): below it the 2-column layout
-// has no outline track to budget for.
-const READER_OUTLINE_MIN_VIEWPORT_W = 1180;
 function readerWidthValue(source, key) {
   try {
     const value = source?.[key];
@@ -57,29 +67,30 @@ function clampReaderNum(value, fallback, lo, hi) {
   const base = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   return Math.round(Math.min(hi, Math.max(lo, base)));
 }
-// Clamp desired column widths to [min, max] and to the available reader
-// width so the main column keeps at least READER_RESIZE_MIN.main. The
-// annotations column shrinks first, then the outline; the minimums are
-// kept even if the available width cannot satisfy all of them.
-export function clampReaderWidths(widths = {}, availableWidth = Infinity, outlineVisible = true) {
+// What the shown side columns may take: the reader less the main column's
+// floor and one handle track per shown column.
+function readerSideBudget(availableWidth, outlineVisible, sideVisible, config) {
   const avail = typeof availableWidth === 'number' ? availableWidth : NaN;
-  const budget = Number.isFinite(avail) && avail > 0
-    ? avail - READER_RESIZE_MIN.main - READER_HANDLE_TRACK_W * (outlineVisible ? 2 : 1)
-    : Infinity;
-  let outline = clampReaderNum(readerWidthValue(widths, 'outline'), READER_RESIZE_DEFAULTS.outline, READER_RESIZE_MIN.outline, READER_RESIZE_MAX.outline);
-  let annotations = clampReaderNum(readerWidthValue(widths, 'annotations'), READER_RESIZE_DEFAULTS.annotations, READER_RESIZE_MIN.annotations, READER_RESIZE_MAX.annotations);
-  const sideTotal = (outlineVisible ? outline : 0) + annotations;
-  if (sideTotal > budget) {
-    annotations = Math.max(READER_RESIZE_MIN.annotations, Math.min(annotations, budget - (outlineVisible ? outline : 0)));
+  if (!(Number.isFinite(avail) && avail > 0)) return Infinity;
+  return avail - config.min.main - READER_HANDLE_TRACK_W * (Number(outlineVisible) + Number(sideVisible));
+}
+// Clamp desired column widths to the config's [min, max] and to the available
+// reader width so the main column keeps at least config.min.main. Only the
+// shown columns are budgeted. The side column shrinks first, then the
+// outline; the minimums are kept even if the available width cannot
+// satisfy all of them.
+export function clampReaderWidths(widths = {}, availableWidth = Infinity, outlineVisible = true, sideVisible = true, config = DOCUMENT_READER_RESIZE) {
+  const { defaults, min, max } = config;
+  const budget = readerSideBudget(availableWidth, outlineVisible, sideVisible, config);
+  let outline = clampReaderNum(readerWidthValue(widths, 'outline'), defaults.outline, min.outline, max.outline);
+  let annotations = clampReaderNum(readerWidthValue(widths, 'annotations'), defaults.annotations, min.annotations, max.annotations);
+  if (sideVisible && (outlineVisible ? outline : 0) + annotations > budget) {
+    annotations = Math.max(min.annotations, Math.min(annotations, budget - (outlineVisible ? outline : 0)));
   }
-  if (outlineVisible && outline + annotations > budget) {
-    outline = Math.max(READER_RESIZE_MIN.outline, Math.min(outline, budget - annotations));
+  if (outlineVisible && outline + (sideVisible ? annotations : 0) > budget) {
+    outline = Math.max(min.outline, Math.min(outline, budget - (sideVisible ? annotations : 0)));
   }
   return { outline, annotations };
-}
-function bindText(el, key, params) {
-  bind(el, 'text', () => t(key, typeof params === 'function' ? params() : params));
-  return el;
 }
 function appendNodes(parent, value) {
   if (!value) return;
@@ -369,8 +380,7 @@ export class DocumentReaderPage extends PageView {
     this._readerWidths = null;
     this._readerHandles = {};
     this._readerDrag = null;
-    this._readerMediaQuery = null;
-    this._readerMediaQueryHandler = null;
+    this._readerMediaQueries = []; // [{mq, handler}], one per breakpoint
     this._scrollRestoreHandle = null; // armed boot-restore handle for this render
     this._scrollRestoreDone = false; // consumed after the first mount
   }
@@ -452,15 +462,11 @@ export class DocumentReaderPage extends PageView {
     return Boolean(store.get(key, false, { was: this.constructor.legacyOutlineStoreKey || null }));
   }
   outlineToggleEnabled(env) { return true; } // eslint-disable-line no-unused-vars
-  // Non-null (a store key) gives the reader draggable columns. Each page family
-  // declares its own `static resizableReaderStoreKey`; the default is fixed columns.
-  resizableReaderStoreKey() {
-    if (typeof this.opts.resizableReaderStoreKey === 'function') return this.opts.resizableReaderStoreKey();
-    if (this.opts.resizableReaderStoreKey) return this.opts.resizableReaderStoreKey;
-    return this.constructor.resizableReaderStoreKey || null;
-  }
+  // Non-null (a family's `static readerResize`, see DOCUMENT_READER_RESIZE)
+  // gives the reader draggable columns; the default is fixed columns.
+  readerResizeConfig() { return this.constructor.readerResize || null; }
   _readerClassName(opts) {
-    const resizable = this.resizableReaderStoreKey();
+    const resizable = this.readerResizeConfig();
     const hidden = opts ? opts.hidden : this._outlineHidden;
     const hasOutline = opts ? opts.hasOutline : this._readerHasOutline;
     return `discussion-reader doc-reader${hidden ? ' is-outline-hidden' : ''}${resizable && !hasOutline ? ' is-no-outline' : ''}${resizable ? ' is-resizable' : ''}`;
@@ -472,12 +478,14 @@ export class DocumentReaderPage extends PageView {
     const viewport = globalThis.innerWidth || globalThis.window?.innerWidth || 0;
     return viewport > 0 ? viewport : Infinity;
   }
-  _readerOutlineViewportVisible() {
+  // The viewport is at one of the config's CSS breakpoints (0: always).
+  _viewportAtLeast(width) {
+    if (!width) return true;
     const viewport = globalThis.innerWidth || globalThis.window?.innerWidth || 0;
-    const byViewport = typeof viewport === 'number' && viewport > 0 ? viewport >= READER_OUTLINE_MIN_VIEWPORT_W : null;
+    const byViewport = typeof viewport === 'number' && viewport > 0 ? viewport >= width : null;
     let byMediaQuery = null;
     try {
-      const mq = globalThis.matchMedia?.(`(min-width: ${READER_OUTLINE_MIN_VIEWPORT_W}px)`) || globalThis.window?.matchMedia?.(`(min-width: ${READER_OUTLINE_MIN_VIEWPORT_W}px)`);
+      const mq = globalThis.matchMedia?.(`(min-width: ${width}px)`) || globalThis.window?.matchMedia?.(`(min-width: ${width}px)`);
       if (mq && typeof mq.matches === 'boolean') byMediaQuery = mq.matches;
     } catch { byMediaQuery = null; }
     // Both signals describe the same CSS breakpoint; requiring both keeps
@@ -486,36 +494,42 @@ export class DocumentReaderPage extends PageView {
     if (byViewport !== null && byMediaQuery !== null) return byViewport && byMediaQuery;
     return byViewport ?? byMediaQuery ?? true;
   }
-  // The outline track is only budgeted/shown when the CSS shows it:
-  // the document has an outline, it is not hidden, and the viewport is
-  // at the >=1180px breakpoint (below it the layout is 2-column).
-  _readerOutlineVisible() { return this._readerHasOutline && !this._outlineHidden && this._readerOutlineViewportVisible(); }
+  // The outline track is only budgeted/shown when the CSS shows it: the
+  // document has an outline, it is not hidden, and the viewport is at the
+  // config's outline breakpoint (below it the outline is a fold in main).
+  _readerOutlineVisible() {
+    return this._readerHasOutline && !this._outlineHidden && this._viewportAtLeast(this.readerResizeConfig().outlineMinViewport);
+  }
+  // The side column sits beside the document (below its breakpoint it is under it).
+  _readerSideVisible() { return this._viewportAtLeast(this.readerResizeConfig().sideMinViewport); }
   _effectiveReaderWidths() {
-    return clampReaderWidths(this._readerWidths || READER_RESIZE_DEFAULTS, this._readerAvailableWidth(), this._readerOutlineVisible());
+    const config = this.readerResizeConfig();
+    return clampReaderWidths(this._readerWidths || config.defaults, this._readerAvailableWidth(),
+      this._readerOutlineVisible(), this._readerSideVisible(), config);
+  }
+  // Preferred widths: per-column [min, max] only, never the viewport clamp.
+  _preferredReaderWidths(widths) {
+    const config = this.readerResizeConfig();
+    return clampReaderWidths(widths || config.defaults, Infinity, false, false, config);
   }
   // A column's maximum: its own cap, and what the reader has left beside the
   // main column's minimum and the other column as applied.
   _readerWidthMax(target, effective) {
+    const { min, max } = this.readerResizeConfig();
     const eff = effective || this._effectiveReaderWidths();
-    const avail = this._readerAvailableWidth();
     const outlineVisible = this._readerOutlineVisible();
-    const budget = Number.isFinite(avail) && avail > 0
-      ? avail - READER_RESIZE_MIN.main - READER_HANDLE_TRACK_W * (outlineVisible ? 2 : 1)
-      : Infinity;
-    if (target === 'outline') return Math.max(READER_RESIZE_MIN.outline, Math.min(READER_RESIZE_MAX.outline, budget - eff.annotations));
-    return Math.max(READER_RESIZE_MIN.annotations, Math.min(READER_RESIZE_MAX.annotations, budget - (outlineVisible ? eff.outline : 0)));
+    const sideVisible = this._readerSideVisible();
+    const budget = readerSideBudget(this._readerAvailableWidth(), outlineVisible, sideVisible, this.readerResizeConfig());
+    if (target === 'outline') return Math.max(min.outline, Math.min(max.outline, budget - (sideVisible ? eff.annotations : 0)));
+    return Math.max(min.annotations, Math.min(max.annotations, budget - (outlineVisible ? eff.outline : 0)));
   }
   _readerWidthsFromStore() {
-    const key = this.resizableReaderStoreKey();
+    const key = this.readerResizeConfig()?.storeKey;
     let saved = null;
     try { saved = key ? store.get(key, null) : null; } catch { saved = null; }
     const raw = saved && typeof saved === 'object' ? saved : {};
-    // Preferred widths: per-column [min, max] only, never the viewport
-    // clamp. A malformed entry is ignored field by field (finding 7).
-    return clampReaderWidths(
-      { outline: readerWidthValue(raw, 'outline'), annotations: readerWidthValue(raw, 'annotations') },
-      Infinity, false,
-    );
+    // A malformed entry is ignored field by field (finding 7).
+    return this._preferredReaderWidths({ outline: readerWidthValue(raw, 'outline'), annotations: readerWidthValue(raw, 'annotations') });
   }
   // Apply the effective widths to the reader (CSSOM custom properties) and
   // the handles' aria values. Never stores: a load-time clamp must not
@@ -533,21 +547,22 @@ export class DocumentReaderPage extends PageView {
   // Store the preferred widths, never the viewport-clamped applied ones, so
   // moving one column cannot shrink the other's preference.
   _saveReaderWidths() {
-    const key = this.resizableReaderStoreKey();
+    const key = this.readerResizeConfig()?.storeKey;
     if (!key) return;
-    const preferred = clampReaderWidths(this._readerWidths || READER_RESIZE_DEFAULTS, Infinity, false);
+    const preferred = this._preferredReaderWidths(this._readerWidths);
     store.set(key, { outline: preferred.outline, annotations: preferred.annotations });
   }
   setReaderWidth(target, value) {
-    if (!this.resizableReaderStoreKey() || !READER_RESIZE_MIN[target]) return null;
+    const config = this.readerResizeConfig();
+    if (!config || !config.max[target]) return null;
     // Only the moved column's preferred width changes, and never past
     // its own announced maximum (computed against the other column as
     // applied): the clamp shrinks the applied widths for display but
     // must not rewrite the other column's preference to fit this one.
-    const preferred = clampReaderWidths(this._readerWidths || READER_RESIZE_DEFAULTS, Infinity, false);
+    const preferred = this._preferredReaderWidths(this._readerWidths);
     const max = this._readerWidthMax(target, this._effectiveReaderWidths());
-    const requested = typeof value === 'number' && Number.isFinite(value) ? value : READER_RESIZE_MIN[target];
-    const clamped = Math.round(Math.min(max, Math.max(READER_RESIZE_MIN[target], requested)));
+    const requested = typeof value === 'number' && Number.isFinite(value) ? value : config.min[target];
+    const clamped = Math.round(Math.min(max, Math.max(config.min[target], requested)));
     this._readerWidths = { ...preferred, [target]: clamped };
     return this._applyReaderWidths()[target];
   }
@@ -559,60 +574,64 @@ export class DocumentReaderPage extends PageView {
     reader.setAttribute('class', [...parts].join(' '));
   }
   _syncReaderResize() {
-    if (!this.resizableReaderStoreKey() || !this._reader) return null;
-    const hideOutline = !this._readerOutlineVisible();
-    const outlineHandle = this._readerHandles.outline?.node;
-    if (outlineHandle) {
-      outlineHandle.hidden = hideOutline;
-      if (hideOutline) outlineHandle.setAttribute?.('hidden', '');
-      else outlineHandle.removeAttribute?.('hidden');
+    if (!this.readerResizeConfig() || !this._reader) return null;
+    const shown = { outline: this._readerOutlineVisible(), annotations: this._readerSideVisible() };
+    for (const [target, visible] of Object.entries(shown)) {
+      const node = this._readerHandles[target]?.node;
+      if (!node) continue;
+      node.hidden = !visible;
+      if (visible) node.removeAttribute?.('hidden');
+      else node.setAttribute?.('hidden', '');
     }
     return this._applyReaderWidths();
   }
   _teardownReaderMediaQuery() {
-    const mq = this._readerMediaQuery;
-    const handler = this._readerMediaQueryHandler;
-    try { mq?.removeEventListener?.('change', handler); } catch { /* headless */ }
-    try { mq?.removeListener?.(handler); } catch { /* headless */ }
-    this._readerMediaQuery = null;
-    this._readerMediaQueryHandler = null;
+    for (const { mq, handler } of this._readerMediaQueries) {
+      try { mq.removeEventListener?.('change', handler); } catch { /* headless */ }
+      try { mq.removeListener?.(handler); } catch { /* headless */ }
+    }
+    this._readerMediaQueries = [];
   }
+  // Re-sync when the viewport crosses one of the config's breakpoints.
   _setupReaderMediaQuery() {
     this._teardownReaderMediaQuery();
-    let mq = null;
-    try {
-      mq = globalThis.matchMedia?.(`(min-width: ${READER_OUTLINE_MIN_VIEWPORT_W}px)`)
-        || globalThis.window?.matchMedia?.(`(min-width: ${READER_OUTLINE_MIN_VIEWPORT_W}px)`) || null;
-    } catch { mq = null; }
-    this._readerMediaQuery = mq;
-    if (!mq || (typeof mq.addEventListener !== 'function' && typeof mq.addListener !== 'function')) return;
-    const handler = () => { if (!this.destroyed) this._syncReaderResize(); };
-    this._readerMediaQueryHandler = handler;
-    try {
-      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', handler);
-      else mq.addListener(handler);
-    } catch { /* ResizeObserver still re-clamps */ }
+    const { outlineMinViewport, sideMinViewport } = this.readerResizeConfig();
+    for (const width of new Set([outlineMinViewport, sideMinViewport].filter(Boolean))) {
+      let mq = null;
+      try {
+        mq = globalThis.matchMedia?.(`(min-width: ${width}px)`)
+          || globalThis.window?.matchMedia?.(`(min-width: ${width}px)`) || null;
+      } catch { mq = null; }
+      if (!mq || (typeof mq.addEventListener !== 'function' && typeof mq.addListener !== 'function')) continue;
+      const handler = () => { if (!this.destroyed) this._syncReaderResize(); };
+      try {
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', handler);
+        else mq.addListener(handler);
+        this._readerMediaQueries.push({ mq, handler });
+      } catch { /* ResizeObserver still re-clamps */ }
+    }
   }
   // A column handle for a render still staging: it registers into `handles` (the
   // staged set) and acts only once that set is the page's (this._readerHandles), so
   // a superseded or replaced handle is inert.
   _makeReaderResizeHandle(target, handles) {
-    const labelKey = target === 'outline' ? 'core.doc.resizeOutline' : 'core.doc.resizeAnnotations';
+    const config = this.readerResizeConfig();
+    const labelKey = target === 'outline' ? 'core.doc.resizeOutline' : config.sideLabelKey;
     const node = h('div', { class: `reader-resize-handle is-${target}`, 'data-resize-target': target });
     bind(node, 'aria-label', () => t(labelKey));
     let dragReader = null;
     const handle = splitter(node, {
       value: () => this._effectiveReaderWidths()[target],
       set: (width) => this.setReaderWidth(target, width),
-      min: READER_RESIZE_MIN[target],
+      min: config.min[target],
       max: () => this._readerWidthMax(target),
-      // The outline column grows to the right, the annotations column to the left.
+      // The outline column grows to the right, the side column to the left.
       sign: target === 'outline' ? 1 : -1,
       step: 16, shiftStep: 48, pageStep: 96,
-      reset: () => READER_RESIZE_DEFAULTS[target],
+      reset: () => config.defaults[target],
       save: () => this._saveReaderWidths(),
       enabled: () => !this.destroyed && this._readerHandles[target] === handle
-        && (target !== 'outline' || this._readerOutlineVisible()),
+        && (target === 'outline' ? this._readerOutlineVisible() : this._readerSideVisible()),
       onDrag: (dragging) => {
         if (dragging) { dragReader = this._reader; this._readerDrag = handle; }
         else if (this._readerDrag === handle) this._readerDrag = null;
@@ -816,7 +835,7 @@ export class DocumentReaderPage extends PageView {
       ? h('details', { class: 'outline-fold' }, bindText(h('summary', null), 'core.doc.contents'), ' ', h('span', { class: 'count' }, String(items.length)), this.outlineLinks(items, here), this._outlineExtra(env, content, 'fold'))
       : null;
     const main = h('article', { class: 'discussion-main doc-main' }, foldOutline, topCards || null, content);
-    const resizeKey = this.resizableReaderStoreKey();
+    const resizeKey = this.readerResizeConfig()?.storeKey || null;
     const stagedHandles = {};
     // No outline in the document: no outline handle at all (the reader
     // carries is-no-outline and the CSS uses the 2-track grid).
@@ -1241,7 +1260,7 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
   }
   readonlyOf(env) {
     const caps = this.capabilitiesOf(env);
-    return caps.annotate === false || caps.readonly === true;
+    return caps.annotate === false;
   }
   // The page's declaration, and what this payload shows of it.
   annotationsDeclared() { return staticObjectOf(this.constructor, 'annotations'); }

@@ -78,9 +78,10 @@ export function linkUpdatesNote(updates, tr = t) {
   return parts.join(" ");
 }
 
-function fragment(html) {
+function fragment(html, head) {
   const node = h("div", { class: "runs-fragment" });
   node.innerHTML = html;
+  node.insertBefore(head, node.firstChild);
   mathifyText(node);
   refreshIcons(node);
   return node;
@@ -90,9 +91,17 @@ export class SqliteDocPage extends DocumentsApiPage {
   // Read without its workspace sidecar the payload has no capabilities: still editable.
   static editWithoutSwitch = true;
   static docKind = "runs";
-  // Fixed columns: the annotation panel sits under the document, beside the Runs
-  // sidebar (runs.css .runs-doc), so there is no annotations column to drag.
-  static resizableReaderStoreKey = null;
+  // Resizable columns beside the Runs sidebar (runs.css .runs-doc): the outline
+  // from 1081px, the annotations beside the document from 1400px (under it below).
+  static readerResize = {
+    storeKey: "runs.readerWidths",
+    outlineMinViewport: 1081,
+    sideMinViewport: 1400,
+    defaults: { outline: 200, annotations: 340 },
+    min: { outline: 160, annotations: 280, main: 420 },
+    max: { outline: 360, annotations: 560 },
+    sideLabelKey: "core.doc.resizeAnnotations",
+  };
   constructor(ctx) {
     super(ctx, { pageClass: "runs-doc" });
     this.ws = ctx?.ws || null;
@@ -147,7 +156,7 @@ export class SqliteDocPage extends DocumentsApiPage {
       ? `<div class="record-actions"><button class="top-button" type="button" data-action="edit"><i data-lucide="edit-3"></i><span data-i18n="runs.actions.edit">${T("runs.actions.edit")}</span></button><span class="edit-status" id="docEditStatus"></span></div>`
       : "";
     const notice = env.readonly ? `<p class="muted readonly-note" data-i18n="runs.workspace.readonly">${T("runs.workspace.readonly", { name: env.workspace_key || "" })}</p>` : "";
-    const node = fragment(`${hero(esc(env.title), `<code>${esc(env.id)}</code> ${esc(env.collection_title || "")}`)}${notice}${edit}`);
+    const node = fragment(`${notice}${edit}`, hero(esc(env.title), `<code>${esc(env.id)}</code> ${esc(env.collection_title || "")}`));
     node.querySelector('[data-action="edit"]')?.addEventListener("click", () => this.beginEdit());
     return node;
   }

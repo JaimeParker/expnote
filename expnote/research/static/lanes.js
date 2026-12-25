@@ -1,7 +1,7 @@
 // Plan lanes: one horizontal lane per plan, one dot per decision on a date axis.
 // Everything is positioned with SVG attributes (x, y, cx, width); colour comes from CSS via data-lane.
 import { t, tEnum } from "/research/i18n-research.js";
-import { clear, h, isMaster, laneOf, route, s, toneOf } from "/research/ui.js";
+import { clear, emptyState, h, isMaster, laneOf, route, s, toneOf } from "/research/ui.js";
 
 const DAY = 86_400_000;
 const MONTHS = Array.from({ length: 12 }, (_, i) => `core.lanes.month${i + 1}`);
@@ -51,7 +51,7 @@ export function planLanes({ project, plans, decisions, today }) {
   const lanes = buildLanes(plans, decisions);
   const dated = decisions.map((d) => parse(d.date)).filter((t) => t !== null);
   const holder = h("div", { class: "lanes-scroll" });
-  if (!lanes.length || !dated.length) return h("div", { class: "empty" }, h("p", null, t("core.lanes.empty")));
+  if (!lanes.length || !dated.length) return emptyState(t("core.lanes.empty"));
   const t0 = Math.min(...dated) - 2 * DAY;
   const t1 = Math.max(parse(today) || 0, ...dated) + 3 * DAY;
 

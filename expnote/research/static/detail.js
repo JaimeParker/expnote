@@ -255,6 +255,15 @@ function methodologyNote(ctx, info) {
   );
 }
 
+// The head of a record card: what the record is (`ident`), anything said about it (`note`),
+// its title and, when given, its meta line.
+const detailHead = ({ ident, note = null, heading = "h2", title, meta }) =>
+  h("header", { class: "detail-head" },
+    h("div", { class: "detail-ident" }, ident),
+    note,
+    h(heading, { class: "detail-title" }, title),
+    meta ? h("div", { class: "meta-line" }, meta) : null);
+
 export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
   const P = ctx.project;
   const d = data.decision;
@@ -298,13 +307,12 @@ export function decisionDetail(ctx, data, { heading = "h1" } = {}) {
   return h(
     "article",
     { class: "detail" },
-    h(
-      "header",
-      { class: "detail-head" },
-      h("div", { class: "detail-ident" }, h("span", { class: "num big" }, `#${d.number}`), h("span", { class: "muted" }, d.id), d.date ? h("span", { class: "date" }, d.date) : null, d.scope === "engineering" ? h("span", { class: "muted" }, tt("core.detail.engineering")) : !d.scope && d.layer ? h("span", { class: "muted" }, d.layer) : null, d.status !== "confirmed" ? statusChip("decision", d.status) : null, d.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null, d.domain === "methodology" ? h("span", { class: "chip methodology-chip" }, tt("core.detail.methodologyRulingChip")) : null),
-      d.domain === "methodology" ? methodologyNote(ctx, d.methodology) : null,
-      h(heading, { class: "detail-title" }, d.title || d.id),
-    ),
+    detailHead({
+      ident: [h("span", { class: "num big" }, `#${d.number}`), h("span", { class: "muted" }, d.id), d.date ? h("span", { class: "date" }, d.date) : null, d.scope === "engineering" ? h("span", { class: "muted" }, tt("core.detail.engineering")) : !d.scope && d.layer ? h("span", { class: "muted" }, d.layer) : null, d.status !== "confirmed" ? statusChip("decision", d.status) : null, d.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null, d.domain === "methodology" ? h("span", { class: "chip methodology-chip" }, tt("core.detail.methodologyRulingChip")) : null],
+      note: d.domain === "methodology" ? methodologyNote(ctx, d.methodology) : null,
+      heading,
+      title: d.title || d.id,
+    }),
     h(
       "div",
       { class: "detail-grid" },
@@ -389,22 +397,19 @@ export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
     ],
     { id: "labels", tone: toneOf("label", e.labelState), count: names(getLang())[e.labelState] || e.labelState },
   );
-  const head = h(
-      "header",
-      { class: "detail-head" },
-      h("div", { class: "detail-ident" }, e.id ? h("code", null, e.id) : null, statusChip("ev", e.status), statusChip("label", e.labelState, names), fm.date ? h("span", { class: "date" }, fm.date) : null, e.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null),
-      h(heading, { class: "detail-title" }, e.title || e.stem),
-      h(
-        "div",
-        { class: "meta-line" },
-        e.plan ? pair(tt("core.detail.planPairLower"), planTag(P, e.plan)) : null,
-        e.execPlan ? pair(tt("core.detail.execPairLower"), link(route.note(P, e.execPlan), e.execPlan)) : null,
-        e.appendix ? h("span", null, link(route.note(P, evRef(e.appendix)), icon("doc"), tt("core.detail.appendixLink"))) : null,
-        e.labelledBy ? pair(tt("core.detail.labelledByPair"), e.labelledBy) : null,
-        h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(e.sha256) })),
-        madeUnderPlan(P, data.madeUnder),
-      ),
-  );
+  const head = detailHead({
+    ident: [e.id ? h("code", null, e.id) : null, statusChip("ev", e.status), statusChip("label", e.labelState, names), fm.date ? h("span", { class: "date" }, fm.date) : null, e.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null],
+    heading,
+    title: e.title || e.stem,
+    meta: [
+      e.plan ? pair(tt("core.detail.planPairLower"), planTag(P, e.plan)) : null,
+      e.execPlan ? pair(tt("core.detail.execPairLower"), link(route.note(P, e.execPlan), e.execPlan)) : null,
+      e.appendix ? h("span", null, link(route.note(P, evRef(e.appendix)), icon("doc"), tt("core.detail.appendixLink"))) : null,
+      e.labelledBy ? pair(tt("core.detail.labelledByPair"), e.labelledBy) : null,
+      h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(e.sha256) })),
+      madeUnderPlan(P, data.madeUnder),
+    ],
+  });
   const sections = [
     section(tt("core.detail.figuresSection"), figures.length ? h("div", { class: "figures" }, figures) : emptyState(tt("core.detail.noFigureListed")), { count: figures.length, id: "figures" }),
     section(tt("core.detail.endpointsTitle"), e.endpointTable ? dataTable(e.endpointTable, { htmlRows: e.endpointTable.rowsHtml, htmlHeader: e.endpointTable.headerHtml, title: tt("core.detail.endpointsTitle") }) : emptyState(tt("core.detail.noEndpointTable")), { id: "endpoints", open: Boolean(e.endpointTable) }),
@@ -599,12 +604,11 @@ export function todoDetail(ctx, t, { extras = {}, heading = "h1" } = {}) {
   return h(
     "article",
     { class: "detail todo-detail" },
-    h(
-      "header",
-      { class: "detail-head" },
-      h("div", { class: "detail-ident" }, icon(t.owner === "user" ? "user" : "bot"), h("span", null, OWNER_TEXT()[t.owner] || t.owner), t.source !== "manual" && t.severity ? statusWord(toneOf("severity", t.severity), t.severity) : null, t.due ? statusWord("warn", tt("core.detail.dueWord", { due: t.due })) : null, t.state === "done" ? statusWord("ok", tt("core.detail.doneWord")) : null, t.state === "dropped" ? statusWord("muted", tt("core.detail.droppedWord")) : null),
-      h(heading, { class: "detail-title" }, title),
-    ),
+    detailHead({
+      ident: [icon(t.owner === "user" ? "user" : "bot"), h("span", null, OWNER_TEXT()[t.owner] || t.owner), t.source !== "manual" && t.severity ? statusWord(toneOf("severity", t.severity), t.severity) : null, t.due ? statusWord("warn", tt("core.detail.dueWord", { due: t.due })) : null, t.state === "done" ? statusWord("ok", tt("core.detail.doneWord")) : null, t.state === "dropped" ? statusWord("muted", tt("core.detail.droppedWord")) : null],
+      heading,
+      title,
+    }),
     kv([
       [tt("core.detail.kindKv"), [kindPhrase(t.kind, 1), " ", h("code", null, t.kind)]],
       [tt("core.detail.ownerKv"), t.owner],
@@ -628,7 +632,11 @@ export function notePreview(ctx, n, { href } = {}) {
   return h(
     "article",
     { class: "detail" },
-    h("header", { class: "detail-head" }, h("div", { class: "detail-ident" }, n.type ? h("span", null, n.type) : null, n.status ? statusWord("muted", n.status) : null), h("h2", { class: "detail-title" }, n.title || n.stem), h("div", { class: "meta-line" }, h("span", { class: "muted" }, shownPath(n)))),
+    detailHead({
+      ident: [n.type ? h("span", null, n.type) : null, n.status ? statusWord("muted", n.status) : null],
+      title: n.title || n.stem,
+      meta: [h("span", { class: "muted" }, shownPath(n))],
+    }),
     h("div", { class: "block" }, prose(n.html)),
     href ? h("p", null, link(href, tt("core.detail.openFullPage"), icon("chevron"))) : null,
   );
@@ -639,13 +647,11 @@ export function planPreview(ctx, data) {
   return h(
     "article",
     { class: "detail" },
-    h(
-      "header",
-      { class: "detail-head" },
-      h("div", { class: "detail-ident" }, planTag(ctx.project, info.id), statusChip("plan", info.status), info.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null),
-      h("h2", { class: "detail-title" }, info.title),
-      h("div", { class: "meta-line" }, info.owner ? pair(tt("core.pages.ownerLower"), info.owner) : null),
-    ),
+    detailHead({
+      ident: [planTag(ctx.project, info.id), statusChip("plan", info.status), info.legacy ? h("span", { class: "muted" }, tt("core.detail.legacy")) : null],
+      title: info.title,
+      meta: [info.owner ? pair(tt("core.pages.ownerLower"), info.owner) : null],
+    }),
     h("div", { class: "block" }, prose(data.html, "plan-prose")),
   );
 }

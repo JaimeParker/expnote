@@ -2,9 +2,9 @@
 // Subclasses implement `fetch()` and `paint(env, main)`.
 import { PageView } from "/research/page-view.js";
 import { t } from "/research/i18n-research.js";
-import { clear } from "/research/ui.js";
+import { clear, errorBox } from "/research/ui.js";
 import { api, esc, localizedError } from "/research/runs/api.js";
-import { paint, runsFrame } from "/research/runs/layout.js";
+import { runsFrame } from "/research/runs/layout.js";
 import { tr } from "/research/runs/template-api.js";
 
 export class RunsPage extends PageView {
@@ -32,7 +32,8 @@ export class RunsPage extends PageView {
       await this.paint(env, frame.main, token);
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      paint(frame.main, `<div class="empty error">${esc(localizedError(error))}</div>`);
+      // By message only: errorBox would word an error with a code from the research catalog.
+      clear(frame.main).append(errorBox({ message: localizedError(error) }));
     }
   }
 

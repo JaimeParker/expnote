@@ -179,17 +179,46 @@ def test_overview_payload_unregistered_shape(tmp_path):
         # a file): the lock names why.
         assert payload["capabilities"] == {
             "annotate": True,
-            "annotateSource": "builtin",
             "edit": False,
             "editLock": "carrier_not_sqlite",
             "editSource": "lock",
-            "batches": False,
-            "decide": False,
-            "recordVersion": True,
             "readonlyReason": None,
             "configError": None,
         }
         assert doc.capabilities() == payload["capabilities"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "changed"),
+    [
+        (
+            '{"plan": {"annotate": false}}',
+            {"readonlyReason": "annotations switched off"},
+        ),
+        (
+            "not json",
+            {"edit": False, "editLock": "config_invalid", "editSource": "invalid"},
+        ),
+    ],
+)  # fmt: skip
+def test_overview_capabilities_follow_the_project_layer(tmp_path, stored, changed):
+    root, proj = _world(tmp_path)
+    with open_view(context=make_context(root, proj)) as view:
+        doc = load_document(view, "plan", "PLAN-900A")
+        with AnnotationStore.memory() as store:
+            store.meta_set("document_capabilities", stored)
+            got = doc.annotation_payload(store)["capabilities"]
+    config_error = got["configError"]
+    assert (config_error is None) == (stored != "not json")
+    assert got == {
+        "annotate": False,
+        "edit": False,
+        "editLock": "carrier_not_sqlite",
+        "editSource": "lock",
+        "readonlyReason": config_error,
+        "configError": config_error,
+        **changed,
+    }
 
 
 def test_create_annotation_published_doc_scope_local_numbers(tmp_path):
@@ -314,9 +343,6 @@ def test_methodology_doc_surface(tmp_path):
                 "annotate": True,
                 "edit": False,
                 "editLock": "unsupported_kind",
-                "batches": True,
-                "decide": True,
-                "recordVersion": False,
                 "readonlyReason": None,
             }
             with pytest.raises(ResearchError):
@@ -478,3 +504,28 @@ def test_methodology_write_body_compares_against_the_live_row_not_its_cache():
         # A current hash with new text still lands as the next version.
         fourth = write(stale, "fourth\n", third["sha256"])
         assert fourth["versionSeq"] == 4 and versions() == count + 3
+
+
+def test_overview_payload_carries_its_document_activity(tmp_path):
+    """The Overview payload builds its own `annotationActivity`, as the Runs
+    payload does, so every caller (the page GET, the edit response) gets it."""
+    from expnote.research import annotation_activity
+
+    root, proj = _world(tmp_path)
+    with open_view(context=make_context(root, proj)) as view:
+        plan = load_document(view, "plan", "PLAN-900A")
+        with AnnotationStore.memory() as store:
+            assert plan.annotation_payload(store)["annotationActivity"] == (
+                annotation_activity.empty_activity()
+            )
+            with store.transaction():
+                ann = plan.create_annotation(
+                    store,
+                    body="a note",
+                    anchor={"exact": "问题"},
+                    expected_sha256=plan.body_sha256(),
+                )
+            payload = plan.annotation_payload(store)
+            assert payload["annotationActivity"] == (
+                annotation_activity.document_activity(store, doc_id=ann["doc_id"])
+            )

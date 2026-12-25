@@ -104,8 +104,7 @@ def test_plan_annotations_flag_and_create_flow(tmp_path):
     assert block["registered"] is False
     assert block["currentRecorded"] is False
     assert block["annotations"] == []
-    assert block["capabilities"]["recordVersion"] is True
-    assert block["capabilities"]["decide"] is False
+    assert block["capabilities"]["annotate"] is True
     assert "data-block-idx" in data["html"]
 
     created = client.post(
@@ -216,8 +215,14 @@ def test_record_version_idempotent_and_historical_readonly(tmp_path):
         params={"annotations": "1", "version": "1", "refresh": "true"},
     ).json()["data"]
     assert historical["annotation"]["versionSeq"] == 1
-    assert historical["annotation"]["capabilities"]["annotate"] is False
-    assert historical["annotation"]["capabilities"]["recordVersion"] is False
+    assert historical["annotation"]["capabilities"] == {
+        "annotate": False,
+        "edit": False,
+        "editLock": "historical_version",
+        "configError": None,
+        "editSource": "lock",
+        "readonlyReason": "historical version",
+    }
     assert "A brand new sentence." not in historical["html"]
     assert "data-block-idx" in historical["html"]
 
@@ -426,6 +431,4 @@ def test_methodology_payload_is_superset(tmp_path):
         assert key in data, key
     assert data["kind"] == "methodology"
     assert data["docId"] == doc["doc_id"]
-    assert data["capabilities"]["batches"] is True
-    assert data["capabilities"]["decide"] is True
-    assert data["capabilities"]["recordVersion"] is False
+    assert data["capabilities"]["annotate"] is True

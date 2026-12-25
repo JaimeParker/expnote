@@ -2,7 +2,7 @@
 // across parts and phases, the ordered pipeline, approved-version changes, and every live
 // record under its group. States are never typed here: they come computed from the server
 // payload; this module only renders them and sends user acts with what the page showed.
-import {h, chip, clear, commandBlock, dayLabel, docLabel, gauge, holdCard, icon, mutate, pageHead, pfd, pressedButton, route, store} from '/research/ui.js';
+import {h, chip, clear, commandBlock, dayLabel, docLabel, gauge, holdCard, icon, liveChip, liveLabel, mutate, pageHead, pfd, pressedButton, route, segmented, store} from '/research/ui.js';
 import {mathNodes, mathSpan, renderMath, tokenizeMath} from '/research/math.js';
 import {t, bind, formatError} from '/research/i18n-research.js';
 import {toast} from '/research/actions.js';
@@ -49,11 +49,6 @@ const STATUS_TONE = {
   dropped: 'muted',
 };
 
-const lab = (key, params) => {
-  const sp = h('span', null);
-  bind(sp, 'text', (api) => api.t(key, params));
-  return sp;
-};
 // A translated sentence whose placeholders hold DOM nodes (rendered math), e.g. `{step}`: the text
 // around them stays bound to the language; the nodes keep the order the current language gives them.
 const labRich = (key, nodes) => {
@@ -74,11 +69,6 @@ const tx = (key, params) => t(key, params);
 const bindAttr = (el, attr, key, params) => {
   bind(el, attr, (api) => api.t(key, params));
   return el;
-};
-const chipLab = (key, tone, params, attrs) => {
-  const c = chip(tx(key, params), tone, attrs);
-  if (c) bind(c, 'text', (api) => api.t(key, params));
-  return c;
 };
 const dateLab = (iso) => {
   const sp = h('span', {class: 'date'});
@@ -143,7 +133,7 @@ const versionStatusChip = (status, attrs) => {
   const value = status || '';
   if (!value) return null;
   return VERSION_STATUSES.has(value)
-    ? chipLab(`meth.blueprint.versionStatus.${value}`, 'muted', null, attrs)
+    ? liveChip(`meth.blueprint.versionStatus.${value}`, 'muted', null, attrs)
     : chip(value, 'muted', attrs);
 };
 const recordStatus = (rec) => rec?.status || rec?.state || '';
@@ -151,14 +141,14 @@ const recordStatusChip = (rec, attrs) => {
   const status = recordStatus(rec);
   if (!status) return null;
   return RECORD_STATUSES.has(status)
-    ? chipLab(`meth.blueprint.recordStatus.${status}`, statusTone(rec), null, attrs)
+    ? liveChip(`meth.blueprint.recordStatus.${status}`, statusTone(rec), null, attrs)
     : chip(status, statusTone(rec), attrs);
 };
 const recordKindChip = (kind, attrs) => {
   const value = kind || '';
   if (!value) return null;
   return RECORD_KINDS.has(value)
-    ? chipLab(`meth.blueprint.recordKind.${value}`, 'muted', null, attrs)
+    ? liveChip(`meth.blueprint.recordKind.${value}`, 'muted', null, attrs)
     : chip(value, 'muted', attrs);
 };
 const optValue = (opt) => {
@@ -170,7 +160,7 @@ const optValue = (opt) => {
 
 function stateLabelNode(state) {
   const key = `meth.blueprint.state.${state}`;
-  if (Object.prototype.hasOwnProperty.call(STATE_SYMBOLS, state)) return lab(key);
+  if (Object.prototype.hasOwnProperty.call(STATE_SYMBOLS, state)) return liveLabel(key);
   return h('span', null, state || '');
 }
 
@@ -193,7 +183,7 @@ function specialStateBadge(kind, key, params) {
   const sym = kind === 'same' ? '=' : '–';
   return h('span', {class: `bp-state bp-state-${kind}`, 'data-state': kind},
     h('span', {class: 'bp-state-symbol', 'aria-hidden': 'true'}, sym),
-    h('span', {class: 'bp-state-label'}, lab(key, params)),
+    h('span', {class: 'bp-state-label'}, liveLabel(key, params)),
   );
 }
 
@@ -206,7 +196,7 @@ function recLink(project, id) {
 }
 
 export function commentList(comments) {
-  if (!comments || !comments.length) return h('p', {class: 'muted small'}, lab('meth.blueprint.noComments'));
+  if (!comments || !comments.length) return h('p', {class: 'muted small'}, liveLabel('meth.blueprint.noComments'));
   return h('ul', {class: 'bp-comments-list'},
     comments.map((c) => h('li', {class: 'bp-comment', 'data-comment': String(c.commentId ?? c.comment_id ?? '')},
       h('p', {class: 'bp-comment-body'}, richText(c.body || '')),
@@ -247,9 +237,9 @@ function diffCounts(diff, {withUnchanged = false} = {}) {
   const d = diff || {};
   const chips = DIFF_COUNTS
     .filter(([field]) => d[field])
-    .map(([field, tone]) => chipLab(`meth.blueprint.diffCount.${field}`, tone, {count: d[field]}, {class: 'chip bp-diff-chip'}));
-  if (withUnchanged && d.unchangedCount) chips.push(chipLab('meth.blueprint.diffCount.unchanged', 'muted', {count: d.unchangedCount}, {class: 'chip bp-diff-chip'}));
-  return h('p', {class: 'bp-diff-counts small'}, chips.length ? chips : lab('meth.blueprint.diffNoChanges'));
+    .map(([field, tone]) => liveChip(`meth.blueprint.diffCount.${field}`, tone, {count: d[field]}, {class: 'chip bp-diff-chip'}));
+  if (withUnchanged && d.unchangedCount) chips.push(liveChip('meth.blueprint.diffCount.unchanged', 'muted', {count: d.unchangedCount}, {class: 'chip bp-diff-chip'}));
+  return h('p', {class: 'bp-diff-counts small'}, chips.length ? chips : liveLabel('meth.blueprint.diffNoChanges'));
 }
 
 function diffChangeItem(change) {
@@ -269,7 +259,7 @@ function diffChangeItem(change) {
     h('div', {class: 'bp-diff-item-head'},
       h('span', {class: 'bp-diff-key num'}, stepKey), ' ',
       h('strong', null, richText(title)), ' ',
-      flags.map(([key, tone]) => chipLab(key, tone)),
+      flags.map(([key, tone]) => liveChip(key, tone)),
     ),
   );
   if (change.reworded && from && to) {
@@ -278,7 +268,7 @@ function diffChangeItem(change) {
     if ((from.shortLabel || '') !== (to.shortLabel || '')) item.append(h('p', {class: 'small bp-diff-label'}, labRich('meth.blueprint.diffLabelArrow', {from: richText(from.shortLabel || '—'), to: richText(to.shortLabel || '—')})));
   }
   if (change.moved && from && to) {
-    item.append(h('p', {class: 'small muted'}, lab('meth.blueprint.diffArrow', {from: `${from.phase || ''}/${from.part || ''}`, to: `${to.phase || ''}/${to.part || ''}`})));
+    item.append(h('p', {class: 'small muted'}, liveLabel('meth.blueprint.diffArrow', {from: `${from.phase || ''}/${from.part || ''}`, to: `${to.phase || ''}/${to.part || ''}`})));
   }
   if (change.stateChanged && from && to) {
     item.append(h('p', {class: 'small'}, stateBadge(from.state), ' → ', stateBadge(to.state)));
@@ -288,7 +278,7 @@ function diffChangeItem(change) {
 
 function diffChangesList(diff) {
   const changes = (diff && diff.changes) || [];
-  if (!changes.length) return h('p', {class: 'muted small'}, lab('meth.blueprint.diffNoChanges'));
+  if (!changes.length) return h('p', {class: 'muted small'}, liveLabel('meth.blueprint.diffNoChanges'));
   return h('ul', {class: 'bp-diff-list'}, changes.map(diffChangeItem));
 }
 
@@ -307,7 +297,7 @@ function formulaBlock(formulaText) {
     ? h('div', {class: 'bp-formula'}, nodes)
     : h('div', {class: 'bp-formula'}, h('span', {class: 'math', 'data-tex': text, 'data-display': '1'}, text));
   return h('div', {class: 'bp-formula-wrap'},
-    h('div', {class: 'bp-detail-label'}, lab('meth.blueprint.formula')),
+    h('div', {class: 'bp-detail-label'}, liveLabel('meth.blueprint.formula')),
     formula,
   );
 }
@@ -319,7 +309,7 @@ function recordDetailItem(project, step, rec, actDecision, readOnly) {
       recLink(project, id), ' ',
       recordKindChip(rec.kind), ' ',
       recordStatusChip(rec), ' ',
-      rec.role ? chipLab(`meth.blueprint.role.${rec.role}`, 'muted') : null, ' ',
+      rec.role ? liveChip(`meth.blueprint.role.${rec.role}`, 'muted') : null, ' ',
       h('strong', {class: 'bp-record-title'}, richText(rec.shortTitle || rec.title || id)),
     ),
   );
@@ -343,7 +333,7 @@ function commentForm(area, act, onSend) {
   return h('div', {class: 'bp-comment-form'},
     area,
     h('div', {class: 'bp-comment-bar'},
-      h('button', {type: 'button', class: 'bp-comment-submit', 'data-act': act, onclick: onSend}, icon('send'), lab('meth.blueprint.addComment')),
+      h('button', {type: 'button', class: 'bp-comment-submit', 'data-act': act, onclick: onSend}, icon('send'), liveLabel('meth.blueprint.addComment')),
     ),
   );
 }
@@ -509,7 +499,7 @@ export async function blueprintPage(ctx) {
         onclick: () => setHideLater(!state.hideLater),
       },
         h('span', {class: 'bp-switch-track', 'aria-hidden': 'true'}),
-        h('span', {class: 'bp-switch-label'}, lab('meth.blueprint.hideLater')),
+        h('span', {class: 'bp-switch-label'}, liveLabel('meth.blueprint.hideLater')),
       );
       laterState.switches.push(btn);
       return btn;
@@ -613,13 +603,13 @@ export async function blueprintPage(ctx) {
     const headChips = [];
     const headMeta = [];
     if (!d.exists) {
-      headChips.push(chipLab('meth.blueprint.notSetUpPill', 'muted'));
+      headChips.push(liveChip('meth.blueprint.notSetUpPill', 'muted'));
     } else if (state.viewingVersion !== null) {
-      headChips.push(chipLab('meth.blueprint.versionPill', 'info', {version: shownVersion}));
+      headChips.push(liveChip('meth.blueprint.versionPill', 'info', {version: shownVersion}));
     } else {
       const current = d.current;
       if (current && current.version !== null && current.version !== undefined) {
-        headChips.push(chipLab('meth.blueprint.versionPill', 'ok', {version: current.version}));
+        headChips.push(liveChip('meth.blueprint.versionPill', 'ok', {version: current.version}));
         if (current.approvedAt || current.approvedBy) {
           const metaSpan = h('span', null);
           bind(metaSpan, 'text', (api) => {
@@ -631,13 +621,13 @@ export async function blueprintPage(ctx) {
           headMeta.push(metaSpan);
         }
       }
-      if (d.proposal) headChips.push(chipLab('meth.blueprint.proposalWaitingPill', 'warn'));
-      if (!current && !d.proposal) headChips.push(chipLab('meth.blueprint.notSetUpPill', 'muted'));
+      if (d.proposal) headChips.push(liveChip('meth.blueprint.proposalWaitingPill', 'warn'));
+      if (!current && !d.proposal) headChips.push(liveChip('meth.blueprint.notSetUpPill', 'muted'));
     }
     const settledLine = d.generatedLine || {};
     const gauges = d.exists && settledLine.total
       ? [gauge({
-          label: lab('meth.blueprint.gaugeSettled'),
+          label: liveLabel('meth.blueprint.gaugeSettled'),
           value: settledLine.settled || 0,
           of: settledLine.total,
           share: (settledLine.settled || 0) / settledLine.total,
@@ -645,33 +635,33 @@ export async function blueprintPage(ctx) {
       : [];
     const head = pfd(pageHead({
       crumbs: [
-        {label: lab('meth.blueprint.backToMethodology'), href: route.methodology(project)},
-        {label: lab('meth.blueprint.title')},
+        {label: liveLabel('meth.blueprint.backToMethodology'), href: route.methodology(project)},
+        {label: liveLabel('meth.blueprint.title')},
       ],
-      title: lab('meth.blueprint.title'),
+      title: liveLabel('meth.blueprint.title'),
       chips: headChips,
       meta: headMeta,
-      actions: h('a', {class: 'btn small bp-link-map', href: route.methodologyMap(project)}, icon('branch'), ' ', lab('meth.blueprint.linkMap')),
+      actions: h('a', {class: 'btn small bp-link-map', href: route.methodologyMap(project)}, icon('branch'), ' ', liveLabel('meth.blueprint.linkMap')),
     }), gauges, {className: 'bp-head'});
 
     const historicalBanner = state.viewingVersion !== null
       ? h('div', {class: 'notice info bp-historical-banner', role: 'status'},
-          h('p', null, lab('meth.blueprint.historicalBanner', {version: shownVersion})),
-          h('button', {type: 'button', class: 'btn small', 'data-act': 'back-to-current', onclick: backToCurrent}, lab('meth.blueprint.backToCurrent')),
+          h('p', null, liveLabel('meth.blueprint.historicalBanner', {version: shownVersion})),
+          h('button', {type: 'button', class: 'btn small', 'data-act': 'back-to-current', onclick: backToCurrent}, liveLabel('meth.blueprint.backToCurrent')),
         )
       : null;
     const staleBanner = state.staleNotice
-      ? h('div', {class: 'notice warn bp-stale-banner', role: 'alert'}, lab('meth.blueprint.staleBanner'))
+      ? h('div', {class: 'notice warn bp-stale-banner', role: 'alert'}, liveLabel('meth.blueprint.staleBanner'))
       : null;
 
     if (!d.exists) {
       const cmd = d.emptyCommand || 'expnote methodology blueprint propose <file> --agent <model> --apply';
       const empty = h('section', {class: 'panel bp-empty'},
-        h('h2', null, lab('meth.blueprint.emptyTitle')),
-        h('p', null, lab('meth.blueprint.emptyBody')),
-        h('p', {class: 'small muted'}, lab('meth.blueprint.emptyCommandHint')),
+        h('h2', null, liveLabel('meth.blueprint.emptyTitle')),
+        h('p', null, liveLabel('meth.blueprint.emptyBody')),
+        h('p', {class: 'small muted'}, liveLabel('meth.blueprint.emptyCommandHint')),
         commandBlock(cmd),
-        h('p', null, h('a', {class: 'btn small', href: route.methodologyMap(project)}, lab('meth.blueprint.linkMap'))),
+        h('p', null, h('a', {class: 'btn small', href: route.methodologyMap(project)}, liveLabel('meth.blueprint.linkMap'))),
       );
       node.append(...[head, flash.node, staleBanner, empty].filter(Boolean));
       return;
@@ -764,7 +754,7 @@ export async function blueprintPage(ctx) {
       ], orig.scope, {class: 'bp-edit-scope', 'data-edit-field': 'scope'});
       const extendsSel = makeSelect(nowOptions, extendsDefault, {class: 'bp-edit-extends', 'data-edit-field': 'extends'});
       const extendsField = h('label', {class: 'field bp-edit-field bp-edit-extends-field'},
-        h('span', null, lab('meth.blueprint.editExtends')), extendsSel);
+        h('span', null, liveLabel('meth.blueprint.editExtends')), extendsSel);
       const stillRight = h('input', {type: 'checkbox', 'data-edit-field': 'stillRight'});
       const syncExtends = () => {
         const later = fieldValue(scopeSel) === 'later';
@@ -840,19 +830,19 @@ export async function blueprintPage(ctx) {
       syncExtends();
       editFormRefs.set(key, {getChanges: collectChanges});
       return h('div', {class: 'bp-edit-body'},
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editTitle')), titleInput),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editShortLabel')), labelInput),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editPosition')), placeInput),
-        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, lab('meth.blueprint.editSummary')), summaryArea),
-        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, lab('meth.blueprint.editFormula')), formulaArea),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editDisagreement')), disagreeInput),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editNotNeeded')), notNeededInput),
-        h('label', {class: 'field bp-edit-field'}, h('span', null, lab('meth.blueprint.editScope')), scopeSel),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editTitle')), titleInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editShortLabel')), labelInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editPosition')), placeInput),
+        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, liveLabel('meth.blueprint.editSummary')), summaryArea),
+        h('label', {class: 'field bp-edit-field bp-edit-wide'}, h('span', null, liveLabel('meth.blueprint.editFormula')), formulaArea),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editDisagreement')), disagreeInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editNotNeeded')), notNeededInput),
+        h('label', {class: 'field bp-edit-field'}, h('span', null, liveLabel('meth.blueprint.editScope')), scopeSel),
         extendsField,
-        h('label', {class: 'field check bp-edit-check bp-edit-wide'}, stillRight, ' ', h('span', null, lab('meth.blueprint.editTextStillRight'))),
+        h('label', {class: 'field check bp-edit-check bp-edit-wide'}, stillRight, ' ', h('span', null, liveLabel('meth.blueprint.editTextStillRight'))),
         h('div', {class: 'm-actions bp-edit-actions bp-edit-wide'},
-          h('button', {type: 'button', class: 'btn small primary', 'data-act': 'save-edit', onclick: save}, lab('meth.blueprint.saveEdit')),
-          h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'cancel-edit', onclick: resetFields}, lab('meth.blueprint.cancelEdit')),
+          h('button', {type: 'button', class: 'btn small primary', 'data-act': 'save-edit', onclick: save}, liveLabel('meth.blueprint.saveEdit')),
+          h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'cancel-edit', onclick: resetFields}, liveLabel('meth.blueprint.cancelEdit')),
         ),
       );
     };
@@ -862,11 +852,11 @@ export async function blueprintPage(ctx) {
       const date = proposal.proposedAt || proposal.createdAt || '';
       const panelBody = h('div', {class: 'panel-body bp-proposal-body'});
       panelBody.append(
-        h('p', {class: 'small muted bp-proposal-meta'}, lab('meth.blueprint.proposalBy', {author, date})),
-        proposal.reason ? h('p', {class: 'bp-proposal-reason'}, h('strong', null, lab('meth.label.reason')), ' ', h('span', null, proposal.reason)) : null,
+        h('p', {class: 'small muted bp-proposal-meta'}, liveLabel('meth.blueprint.proposalBy', {author, date})),
+        proposal.reason ? h('p', {class: 'bp-proposal-reason'}, h('strong', null, liveLabel('meth.label.reason')), ' ', h('span', null, proposal.reason)) : null,
         proposal.diff ? diffCounts(proposal.diff) : null,
         proposal.diff ? h('details', {class: 'bp-proposal-changes'},
-          h('summary', {class: 'small'}, lab('meth.blueprint.showChanges')),
+          h('summary', {class: 'small'}, liveLabel('meth.blueprint.showChanges')),
           diffChangesList(proposal.diff),
         ) : null,
       );
@@ -898,31 +888,31 @@ export async function blueprintPage(ctx) {
         };
         const controls = h('div', {class: 'bp-proposal-review'},
           h('label', {class: 'field bp-review-field'},
-            h('span', null, lab('meth.blueprint.reviewNote')),
+            h('span', null, liveLabel('meth.blueprint.reviewNote')),
             wordsArea,
           ),
           h('div', {class: 'm-actions bp-review-actions'},
-            h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve-proposal', onclick: () => sendReview('approve')}, lab('meth.blueprint.approve')),
-            h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject-proposal', onclick: () => sendReview('reject')}, lab('meth.blueprint.reject')),
+            h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve-proposal', onclick: () => sendReview('approve')}, liveLabel('meth.blueprint.approve')),
+            h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject-proposal', onclick: () => sendReview('reject')}, liveLabel('meth.blueprint.reject')),
           ),
         );
         const stepList = (proposal.steps || []).map((ps) => {
           const key = ps.step_key || ps.key;
           return h('details', {class: 'bp-step-edit', 'data-edit-step': key},
-            h('summary', {class: 'btn small bp-edit-summary'}, lab('meth.blueprint.editWording'), ' ', h('span', {class: 'muted'}, richText(ps.title || key))),
+            h('summary', {class: 'btn small bp-edit-summary'}, liveLabel('meth.blueprint.editWording'), ' ', h('span', {class: 'muted'}, richText(ps.title || key))),
             editFormBody(ps),
           );
         });
         const edits = h('details', {class: 'bp-proposal-edit-list'},
-          h('summary', {class: 'btn small ghost'}, lab('meth.blueprint.editWording')),
+          h('summary', {class: 'btn small ghost'}, liveLabel('meth.blueprint.editWording')),
           h('div', {class: 'bp-proposal-steps'}, stepList),
         );
         panelBody.append(controls, edits);
       }
       return h('section', {class: 'panel bp-proposal-card', 'data-proposal': String(proposal.versionId ?? proposal.seq ?? '')},
         h('header', {class: 'panel-head'},
-          h('h2', null, lab('meth.blueprint.proposalHeading')),
-          h('span', {class: 'count', 'data-tone': 'warn'}, lab('meth.blueprint.proposalRevision', {seq: proposal.seq ?? proposal.revision ?? ''})),
+          h('h2', null, liveLabel('meth.blueprint.proposalHeading')),
+          h('span', {class: 'count', 'data-tone': 'warn'}, liveLabel('meth.blueprint.proposalRevision', {seq: proposal.seq ?? proposal.revision ?? ''})),
         ),
         panelBody,
       );
@@ -934,7 +924,7 @@ export async function blueprintPage(ctx) {
     const whereSection = () => {
       const line = d.generatedLine || {};
       const genLine = h('p', {class: 'bp-generated-line'},
-        lab('meth.blueprint.generatedStart', {settled: line.settled || 0, total: line.total || 0}),
+        liveLabel('meth.blueprint.generatedStart', {settled: line.settled || 0, total: line.total || 0}),
       );
       const countEntries = [
         ['notConfirmed', 'meth.blueprint.count.notConfirmed'],
@@ -945,9 +935,9 @@ export async function blueprintPage(ctx) {
         ['missing', 'meth.blueprint.count.missing'],
       ];
       for (const [field, key] of countEntries) {
-        if (line[field]) genLine.append(' · ', lab(key, {count: line[field]}));
+        if (line[field]) genLine.append(' · ', liveLabel(key, {count: line[field]}));
       }
-      if (line.postponedLater) genLine.append(' · ', lab('meth.blueprint.postponedLater', {count: line.postponedLater}));
+      if (line.postponedLater) genLine.append(' · ', liveLabel('meth.blueprint.postponedLater', {count: line.postponedLater}));
 
       const flow = d.flow || {phases: [], later: [], laterOnlyParts: []};
       const flowPhases = flow.phases || [];
@@ -989,11 +979,11 @@ export async function blueprintPage(ctx) {
           h('p', {class: 'bp-card-title'}, richText(step.title || key)),
           step.summary ? h('p', {class: 'bp-card-summary'}, richText(step.summary)) : null,
           h('p', {class: 'bp-card-states'}, states.map((st, i) => [i ? ' · ' : null, stateBadge(st, {compact: true})])),
-          carriedFrom ? h('p', {class: 'bp-card-line small'}, lab('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})) : null,
-          others.length ? h('p', {class: 'bp-card-line small'}, lab('meth.blueprint.card.otherPhases', {phases: others.map((k) => phaseTitle(k)).join(', ')})) : null,
+          carriedFrom ? h('p', {class: 'bp-card-line small'}, liveLabel('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})) : null,
+          others.length ? h('p', {class: 'bp-card-line small'}, liveLabel('meth.blueprint.card.otherPhases', {phases: others.map((k) => phaseTitle(k)).join(', ')})) : null,
           step.scope === 'later' && step.extends ? h('p', {class: 'bp-card-line small'}, labRich('meth.blueprint.extends', {step: extendsNodes(step.extends)})) : null,
-          h('p', {class: 'bp-card-line bp-card-records small'}, recIds.length ? lab('meth.blueprint.card.records', {ids: recIds.join(' ')}) : lab('meth.blueprint.card.noRecords')),
-          pin ? h('button', {type: 'button', class: 'btn small bp-card-open', 'data-act': 'card-open', onclick: () => { hideCard(); jumpToStep(key); }}, lab('meth.blueprint.card.open')) : null,
+          h('p', {class: 'bp-card-line bp-card-records small'}, recIds.length ? liveLabel('meth.blueprint.card.records', {ids: recIds.join(' ')}) : liveLabel('meth.blueprint.card.noRecords')),
+          pin ? h('button', {type: 'button', class: 'btn small bp-card-open', 'data-act': 'card-open', onclick: () => { hideCard(); jumpToStep(key); }}, liveLabel('meth.blueprint.card.open')) : null,
         ].filter(Boolean));
         cardOwner = anchor;
         cardPinned = Boolean(pin);
@@ -1031,7 +1021,7 @@ export async function blueprintPage(ctx) {
           carriedFrom ? h('span', {class: 'bp-chip-arrow', 'aria-hidden': 'true'}, '→') : null,
           h('span', {class: 'bp-chip-label'}, stepLabelNodes(step)),
           hasRisk ? h('span', {class: 'bp-chip-risk', 'data-tone': (step.risks || []).some((r) => r.status === 'realized') ? 'bad' : 'warn', 'aria-hidden': 'true'}, '!') : null,
-          h('span', {class: 'sr-only'}, ' (', stateLabelNode(step.state), hasRisk ? [', ', lab('meth.blueprint.riskBadge')] : null, carriedFrom ? [', ', lab('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})] : null, ')'),
+          h('span', {class: 'sr-only'}, ' (', stateLabelNode(step.state), hasRisk ? [', ', liveLabel('meth.blueprint.riskBadge')] : null, carriedFrom ? [', ', liveLabel('meth.blueprint.card.carriedFrom', {phase: phaseTitle(carriedFrom)})] : null, ')'),
           showExtends && step.extends ? h('span', {class: 'bp-chip-extends small'}, labRich('meth.blueprint.extends', {step: extendsNodes(step.extends)})) : null,
         );
         let touch = false;
@@ -1074,7 +1064,7 @@ export async function blueprintPage(ctx) {
                 hasNumber ? null : ' ',
                 titleText,
               ),
-              h('span', {class: 'bp-flow-progress small', 'data-settled': String(phase.settled), 'data-total': String(phase.total)}, lab('meth.blueprint.flow.progress', {settled: phase.settled, total: phase.total})),
+              h('span', {class: 'bp-flow-progress small', 'data-settled': String(phase.settled), 'data-total': String(phase.total)}, liveLabel('meth.blueprint.flow.progress', {settled: phase.settled, total: phase.total})),
             ),
           );
           const groups = h('div', {class: 'bp-flow-groups'});
@@ -1086,7 +1076,7 @@ export async function blueprintPage(ctx) {
           }
           if ((phase.carriedOver || []).length) {
             groups.append(h('div', {class: 'bp-flow-group is-carried', 'data-part': '_carried'},
-              h('h4', {class: 'bp-flow-part'}, lab('meth.blueprint.flow.carriedOver')),
+              h('h4', {class: 'bp-flow-part'}, liveLabel('meth.blueprint.flow.carriedOver')),
               h('ul', {class: 'bp-chip-list'}, phase.carriedOver.map((c) => h('li', null, stepChip(c.stepKey, {carriedFrom: c.fromPhase, contextPhase: phase.phaseKey})))),
             ));
           }
@@ -1112,7 +1102,7 @@ export async function blueprintPage(ctx) {
         }
         const table = h('table', {class: 'bp-grid'});
         const thead = h('thead', null, h('tr', null,
-          h('th', {scope: 'col', class: 'bp-grid-part-col'}, lab('meth.blueprint.gridPart')),
+          h('th', {scope: 'col', class: 'bp-grid-part-col'}, liveLabel('meth.blueprint.gridPart')),
           gridPhases.map((phaseKey) => h('th', {scope: 'col', 'data-phase': phaseKey}, phaseTitle(phaseKey))),
         ));
         const tbody = h('tbody');
@@ -1140,34 +1130,27 @@ export async function blueprintPage(ctx) {
         bindAttr(wrap, 'aria-label', 'meth.blueprint.gridAria');
         return h('div', {class: 'bp-table-box'},
           wrap,
-          laterOnly.size ? h('p', {class: 'bp-later-parts small muted'}, lab('meth.blueprint.table.laterOnlyParts', {parts: [...laterOnly].map((k) => partTitle(k)).join(', ')})) : null,
+          laterOnly.size ? h('p', {class: 'bp-later-parts small muted'}, liveLabel('meth.blueprint.table.laterOnlyParts', {parts: [...laterOnly].map((k) => partTitle(k)).join(', ')})) : null,
         );
       };
 
       const flowBox = h('div', {class: 'bp-view bp-view-flow', 'data-view': 'flow', hidden: state.view !== 'flow'}, buildFlow());
       const tableBox = h('div', {class: 'bp-view bp-view-table', 'data-view': 'table', hidden: state.view !== 'table'}, buildTable());
-      const viewButtons = new Map();
       const setView = (view) => {
         state.view = view;
-        store.set(VIEW_KEY, view);
         hideCard();
-        for (const [name, btn] of viewButtons) btn.setAttribute('aria-pressed', name === view ? 'true' : 'false');
         if (view === 'flow') { flowBox.removeAttribute('hidden'); tableBox.setAttribute('hidden', ''); }
         else { tableBox.removeAttribute('hidden'); flowBox.setAttribute('hidden', ''); }
       };
-      const viewSwitch = h('div', {class: 'bp-view-switch', role: 'group'},
-        ['flow', 'table'].map((view) => {
-          const btn = h('button', {type: 'button', class: 'bp-view-btn', 'data-act': `view-${view}`, 'aria-pressed': state.view === view ? 'true' : 'false', onclick: () => setView(view)}, lab(`meth.blueprint.view.${view}`));
-          viewButtons.set(view, btn);
-          return btn;
-        }),
+      const viewSwitch = segmented(
+        ['flow', 'table'].map((view) => ({key: view, 'data-act': `view-${view}`, content: liveLabel(`meth.blueprint.view.${view}`)})),
+        {className: 'bp-view-switch', itemClass: 'bp-view-btn', label: (api) => api.t('meth.blueprint.view.aria'), value: state.view, storeKey: VIEW_KEY, onSelect: setView},
       );
-      bindAttr(viewSwitch, 'aria-label', 'meth.blueprint.view.aria');
 
       // ---- later steps: one compact band under the view, each with the step it extends
       const laterBand = (flow.later || []).length
         ? h('section', {class: 'bp-later-band', 'data-scope': 'later', hidden: state.hideLater},
-            h('h4', {class: 'bp-flow-part'}, lab('meth.blueprint.laterHeading'), ' ', chip(String(flow.later.length), 'muted')),
+            h('h4', {class: 'bp-flow-part'}, liveLabel('meth.blueprint.laterHeading'), ' ', chip(String(flow.later.length), 'muted')),
             h('ul', {class: 'bp-chip-list bp-later-list'}, flow.later.map((entry) => h('li', null, stepChip(entry.stepKey, {showExtends: true})))),
           )
         : null;
@@ -1175,18 +1158,18 @@ export async function blueprintPage(ctx) {
 
       const legend = h('ul', {class: 'bp-legend'},
         LEGEND_STATES.map((st) => h('li', null, stateBadge(st, {compact: true}))),
-        h('li', null, h('span', {class: 'bp-state'}, h('span', {class: 'bp-state-symbol', 'aria-hidden': 'true'}, '→'), h('span', {class: 'bp-state-label'}, lab('meth.blueprint.legendCarried')))),
-        h('li', null, h('span', {class: 'bp-risk-badge'}, lab('meth.blueprint.riskBadge'))),
+        h('li', null, h('span', {class: 'bp-state'}, h('span', {class: 'bp-state-symbol', 'aria-hidden': 'true'}, '→'), h('span', {class: 'bp-state-label'}, liveLabel('meth.blueprint.legendCarried')))),
+        h('li', null, h('span', {class: 'bp-risk-badge'}, liveLabel('meth.blueprint.riskBadge'))),
       );
       bindAttr(legend, 'aria-label', 'meth.blueprint.legendAria');
       const sectionBody = h('div', {class: 'bp-section-body'},
         genLine,
-        h('div', {class: 'bp-controls'}, viewSwitch, hasLater ? laterSwitch() : null),
+        h('div', {class: 'bp-controls'}, viewSwitch.node, hasLater ? laterSwitch() : null),
         flowBox,
         tableBox,
         laterBand,
         legend,
-        h('p', {class: 'small muted bp-legend-note'}, lab('meth.blueprint.riskRule')),
+        h('p', {class: 'small muted bp-legend-note'}, liveLabel('meth.blueprint.riskRule')),
         card,
       );
       sectionBody.addEventListener('click', (event) => {
@@ -1196,7 +1179,7 @@ export async function blueprintPage(ctx) {
       });
       sectionBody.addEventListener('keydown', (event) => { if (event.key === 'Escape') hideCard(); });
       return h('section', {class: 'bp-section bp-where', 'data-bp-section': 'where'},
-        h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.whereWeAre'))),
+        h('header', {class: 'bp-section-head'}, h('h2', null, liveLabel('meth.blueprint.whereWeAre'))),
         sectionBody,
       );
     };
@@ -1219,11 +1202,11 @@ export async function blueprintPage(ctx) {
         })));
       }
       if ((step.risks || []).length || (step.riskIds || []).length) {
-        meta.push(h('span', {class: 'bp-risk-badge', 'data-tone': (step.risks || []).some((r) => r.status === 'realized') ? 'bad' : 'warn'}, lab('meth.blueprint.riskBadge')));
+        meta.push(h('span', {class: 'bp-risk-badge', 'data-tone': (step.risks || []).some((r) => r.status === 'realized') ? 'bad' : 'warn'}, liveLabel('meth.blueprint.riskBadge')));
       }
-      if (step.stale) meta.push(h('span', {class: 'bp-badge bp-stale-badge', 'data-tone': 'warn'}, lab('meth.blueprint.staleBadge')));
-      if ((step.superseded || []).length) meta.push(h('span', {class: 'bp-badge bp-superseded-badge', 'data-tone': 'bad'}, lab('meth.blueprint.supersededBadge')));
-      if ((step.newRecords || []).length) meta.push(h('span', {class: 'bp-badge bp-new-badge', 'data-tone': 'info'}, lab('meth.blueprint.newBadge')));
+      if (step.stale) meta.push(h('span', {class: 'bp-badge bp-stale-badge', 'data-tone': 'warn'}, liveLabel('meth.blueprint.staleBadge')));
+      if ((step.superseded || []).length) meta.push(h('span', {class: 'bp-badge bp-superseded-badge', 'data-tone': 'bad'}, liveLabel('meth.blueprint.supersededBadge')));
+      if ((step.newRecords || []).length) meta.push(h('span', {class: 'bp-badge bp-new-badge', 'data-tone': 'info'}, liveLabel('meth.blueprint.newBadge')));
       if (step.scope === 'later' && step.extends) meta.push(h('span', {class: 'bp-extends small muted'}, labRich('meth.blueprint.extends', {step: richText(stepTitle(step.extends))})));
 
       // The comment pill: how many comments the step has, and a Draft state while text is unsent.
@@ -1248,8 +1231,8 @@ export async function blueprintPage(ctx) {
       if (canComment || commentCount) {
         pill = h('button', {type: 'button', class: 'bp-comment-trigger', 'data-act': 'comment-pill', 'data-has-comments': commentCount ? 'true' : null},
           icon('reply'),
-          h('span', {class: 'bp-comment-label bp-comment-name'}, lab('meth.blueprint.addComment')),
-          h('span', {class: 'bp-comment-label bp-comment-draft', hidden: true}, lab('meth.blueprint.draftBadge')),
+          h('span', {class: 'bp-comment-label bp-comment-name'}, liveLabel('meth.blueprint.addComment')),
+          h('span', {class: 'bp-comment-label bp-comment-draft', hidden: true}, liveLabel('meth.blueprint.draftBadge')),
           commentCount ? h('span', {class: 'bp-comment-count'}, String(commentCount)) : null,
         );
         bind(pill, 'aria-label', (api) => api.t(state.draftComments.has(draftTag) ? 'meth.blueprint.commentPillDraftAria' : 'meth.blueprint.commentPillAria', {step: pillTitle, count: commentCount}));
@@ -1287,9 +1270,9 @@ export async function blueprintPage(ctx) {
       if (step.shortLabel) detail.push(h('p', {class: 'bp-short-label small muted'}, labRich('meth.blueprint.shortLabelLine', {label: richText(step.shortLabel)})));
       if (step.summary) detail.push(h('p', {class: 'bp-full-summary'}, richText(step.summary)));
       const also = step.appliesAlsoTo || step.alsoPhases || [];
-      if (also.length) detail.push(h('p', {class: 'bp-also small'}, lab('meth.blueprint.alsoPhases', {phases: also.map((k) => phaseTitle(k)).join(', ')})));
-      if (step.notNeededBecause) detail.push(h('p', {class: 'bp-not-needed small'}, lab('meth.blueprint.notNeeded', {reason: step.notNeededBecause})));
-      if (step.disagreement) detail.push(h('div', {class: 'notice bad bp-disagreement'}, h('p', null, lab('meth.blueprint.disagreement', {text: step.disagreement}))));
+      if (also.length) detail.push(h('p', {class: 'bp-also small'}, liveLabel('meth.blueprint.alsoPhases', {phases: also.map((k) => phaseTitle(k)).join(', ')})));
+      if (step.notNeededBecause) detail.push(h('p', {class: 'bp-not-needed small'}, liveLabel('meth.blueprint.notNeeded', {reason: step.notNeededBecause})));
+      if (step.disagreement) detail.push(h('div', {class: 'notice bad bp-disagreement'}, h('p', null, liveLabel('meth.blueprint.disagreement', {text: step.disagreement}))));
       if (step.document) {
         const doc = step.document;
         const docId = doc.docId || doc.doc_id || doc.id;
@@ -1298,22 +1281,22 @@ export async function blueprintPage(ctx) {
         if (docId) {
           const href = route.methodologyDoc(project, docId, docVer !== null && docVer !== undefined ? {v: docVer} : undefined);
           detail.push(h('p', {class: 'bp-document small'},
-            h('strong', null, lab('meth.blueprint.documentLabel')),
+            h('strong', null, liveLabel('meth.blueprint.documentLabel')),
             h('a', {href, 'data-doc-link': docId}, docLabel(docId)),
-            docVer !== null && docVer !== undefined ? [' ', h('span', {class: 'muted'}, lab('meth.blueprint.docVersion', {version: docVer}))] : null,
+            docVer !== null && docVer !== undefined ? [' ', h('span', {class: 'muted'}, liveLabel('meth.blueprint.docVersion', {version: docVer}))] : null,
             docSection ? [' · ', h('span', {class: 'muted'}, docSection)] : null,
           ));
         }
       }
       if (recs.length) {
         detail.push(h('div', {class: 'bp-detail-section'},
-          h('h4', {class: 'bp-detail-heading'}, lab('meth.blueprint.recordsHeading')),
+          h('h4', {class: 'bp-detail-heading'}, liveLabel('meth.blueprint.recordsHeading')),
           h('ul', {class: 'bp-step-records'}, recs.map((rec) => recordDetailItem(project, step, rec, actDecision, readOnly))),
         ));
       }
       if ((step.risks || []).length) {
         detail.push(h('div', {class: 'bp-detail-section'},
-          h('h4', {class: 'bp-detail-heading'}, lab('meth.blueprint.risksHeading')),
+          h('h4', {class: 'bp-detail-heading'}, liveLabel('meth.blueprint.risksHeading')),
           h('ul', {class: 'bp-step-risks'},
             step.risks.map((risk) => h('li', {'data-record': risk.id},
               recLink(project, risk.id), ' ',
@@ -1329,8 +1312,8 @@ export async function blueprintPage(ctx) {
             const oldId = s.recordId || s.record_id;
             const by = s.supersededBy || s.superseded_by || [];
             const text = by.length
-              ? lab('meth.blueprint.supersededWarning', {old: oldId, new: by.join(', ')})
-              : lab('meth.blueprint.supersededNoBy', {old: oldId});
+              ? liveLabel('meth.blueprint.supersededWarning', {old: oldId, new: by.join(', ')})
+              : liveLabel('meth.blueprint.supersededNoBy', {old: oldId});
             return h('div', {class: 'bp-superseded-item', 'data-superseded': oldId},
               h('p', null, text),
               h('p', {class: 'small bp-superseded-links'}, recLink(project, oldId), by.length ? ' → ' : null, by.map((id, i) => [i ? ', ' : null, recLink(project, id)])),
@@ -1340,7 +1323,7 @@ export async function blueprintPage(ctx) {
       }
       if ((step.newRecords || []).length) {
         detail.push(h('div', {class: 'bp-detail-section bp-new-records'},
-          h('p', {class: 'bp-badge bp-new-badge', 'data-tone': 'info'}, lab('meth.blueprint.newBadge')),
+          h('p', {class: 'bp-badge bp-new-badge', 'data-tone': 'info'}, liveLabel('meth.blueprint.newBadge')),
           h('ul', {class: 'bp-new-list'},
             step.newRecords.map((rec) => h('li', {'data-record': rec.id},
               recLink(project, rec.id), ' ',
@@ -1354,12 +1337,12 @@ export async function blueprintPage(ctx) {
       if (step.stale) {
         const reasons = step.staleReasons || [];
         detail.push(h('div', {class: 'bp-detail-section bp-stale notice warn'},
-          h('p', {class: 'bp-badge bp-stale-badge', 'data-tone': 'warn'}, lab('meth.blueprint.staleBadge')),
-          reasons.length ? h('p', {class: 'small'}, lab('meth.blueprint.staleReasonsHeading')) : null,
+          h('p', {class: 'bp-badge bp-stale-badge', 'data-tone': 'warn'}, liveLabel('meth.blueprint.staleBadge')),
+          reasons.length ? h('p', {class: 'small'}, liveLabel('meth.blueprint.staleReasonsHeading')) : null,
           reasons.length ? h('ul', {class: 'bp-stale-reasons'},
             reasons.map((r) => h('li', {'data-record': r.recordId},
               recLink(project, r.recordId), ' ',
-              lab('meth.blueprint.staleReasonLine', {change: r.change, at: r.at}),
+              liveLabel('meth.blueprint.staleReasonLine', {change: r.change, at: r.at}),
             )),
           ) : null,
         ));
@@ -1368,15 +1351,15 @@ export async function blueprintPage(ctx) {
       if (!demo && !readOnly && !d.proposal && step.scope !== undefined) {
         // With no proposal waiting, an edit starts one from the approved version.
         detail.push(h('details', {class: 'bp-step-edit bp-step-edit-start', 'data-edit-step': key},
-          h('summary', {class: 'btn small ghost'}, lab('meth.blueprint.editStep')),
-          h('p', {class: 'small muted'}, lab('meth.blueprint.editStartHint')),
+          h('summary', {class: 'btn small ghost'}, liveLabel('meth.blueprint.editStep')),
+          h('p', {class: 'small muted'}, liveLabel('meth.blueprint.editStartHint')),
           editFormBody(step),
         ));
       }
 
       // Comments on the step.
       const commentsWrap = h('div', {class: 'bp-detail-section bp-comments', 'data-step-comments': key},
-        h('h4', {class: 'bp-detail-heading'}, lab('meth.blueprint.commentsHeading'), ' ', chip(String((step.comments || []).length), 'muted')),
+        h('h4', {class: 'bp-detail-heading'}, liveLabel('meth.blueprint.commentsHeading'), ' ', chip(String((step.comments || []).length), 'muted')),
         commentList(step.comments || []),
       );
       if (canComment) {
@@ -1421,7 +1404,7 @@ export async function blueprintPage(ctx) {
           }),
         );
         detail.push(h('details', {class: 'bp-history'},
-          h('summary', null, lab('meth.blueprint.historyHeading'), ' ', chip(String(step.history.length), 'muted')),
+          h('summary', null, liveLabel('meth.blueprint.historyHeading'), ' ', chip(String(step.history.length), 'muted')),
           historyList,
         ));
       }
@@ -1448,9 +1431,9 @@ export async function blueprintPage(ctx) {
               );
             }),
           )
-        : h('p', {class: 'muted small'}, lab('meth.blueprint.attentionEmpty'));
+        : h('p', {class: 'muted small'}, liveLabel('meth.blueprint.attentionEmpty'));
       return h('section', {class: 'bp-attention'},
-        h('h3', null, lab('meth.blueprint.attentionHeading')),
+        h('h3', null, liveLabel('meth.blueprint.attentionHeading')),
         list,
       );
     };
@@ -1496,18 +1479,18 @@ export async function blueprintPage(ctx) {
         }
         outline.append(phaseEl);
       }
-      if (!nowSteps.length) outline.append(h('p', {class: 'muted small'}, lab('meth.blueprint.noNowSteps')));
+      if (!nowSteps.length) outline.append(h('p', {class: 'muted small'}, liveLabel('meth.blueprint.noNowSteps')));
 
       const laterSection = laterSteps.length
         ? h('section', {class: 'bp-later', 'data-scope': 'later', hidden: state.hideLater},
-            h('h3', {class: 'bp-later-head'}, lab('meth.blueprint.laterHeading'), ' ', chip(String(laterSteps.length), 'muted')),
+            h('h3', {class: 'bp-later-head'}, liveLabel('meth.blueprint.laterHeading'), ' ', chip(String(laterSteps.length), 'muted')),
             laterSteps.map(renderStep),
           )
         : null;
       if (laterSection) laterState.sections.push(laterSection);
 
       return h('section', {class: 'bp-section bp-pipeline', 'data-bp-section': 'pipeline'},
-        h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.pipeline'))),
+        h('header', {class: 'bp-section-head'}, h('h2', null, liveLabel('meth.blueprint.pipeline'))),
         h('div', {class: 'bp-section-body'},
           needsAttentionNode(),
           outline,
@@ -1523,17 +1506,17 @@ export async function blueprintPage(ctx) {
         ? h('ul', {class: 'bp-version-list'},
             versions.map((ver) => h('li', {class: 'bp-version-row', 'data-version': ver.version},
               h('div', {class: 'bp-version-main'},
-                h('strong', {class: 'bp-version-pill'}, lab('meth.blueprint.versionPill', {version: ver.version})), ' ',
-                ver.version === latestVersion ? chipLab('meth.blueprint.currentTag', 'ok') : null, ' ',
+                h('strong', {class: 'bp-version-pill'}, liveLabel('meth.blueprint.versionPill', {version: ver.version})), ' ',
+                ver.version === latestVersion ? liveChip('meth.blueprint.currentTag', 'ok') : null, ' ',
                 ver.approvedAt ? dateLab(ver.approvedAt) : null,
-                ver.approvedBy ? [' ', lab('meth.blueprint.byAuthor', {by: ver.approvedBy})] : null,
+                ver.approvedBy ? [' ', liveLabel('meth.blueprint.byAuthor', {by: ver.approvedBy})] : null,
                 ver.reason ? h('span', {class: 'bp-version-reason muted'}, ` — ${ver.reason}`) : null,
               ),
               // The current version is the one on the page: nothing to view.
-              ver.version === latestVersion ? null : h('button', {type: 'button', class: 'btn small bp-view-version', 'data-act': 'view-version', 'data-version': ver.version, onclick: () => viewVersion(ver.version)}, lab('meth.blueprint.viewVersion', {version: ver.version})),
+              ver.version === latestVersion ? null : h('button', {type: 'button', class: 'btn small bp-view-version', 'data-act': 'view-version', 'data-version': ver.version, onclick: () => viewVersion(ver.version)}, liveLabel('meth.blueprint.viewVersion', {version: ver.version})),
             )),
           )
-        : h('p', {class: 'muted small'}, lab('meth.blueprint.noVersions'));
+        : h('p', {class: 'muted small'}, liveLabel('meth.blueprint.noVersions'));
 
       const diffPanel = h('div', {class: 'bp-diff-panel'});
       if (versions.length >= 2) {
@@ -1565,31 +1548,31 @@ export async function blueprintPage(ctx) {
           });
           diffPanel.append(
             h('div', {class: 'bp-diff-controls'},
-              h('label', {class: 'bp-diff-picker'}, h('span', null, lab('meth.blueprint.diffFrom')), ' ', fromSel),
-              h('label', {class: 'bp-diff-picker'}, h('span', null, lab('meth.blueprint.diffTo')), ' ', toSel),
+              h('label', {class: 'bp-diff-picker'}, h('span', null, liveLabel('meth.blueprint.diffFrom')), ' ', fromSel),
+              h('label', {class: 'bp-diff-picker'}, h('span', null, liveLabel('meth.blueprint.diffTo')), ' ', toSel),
             ),
-            diffShown ? diffBlock(diffShown) : h('p', {class: 'muted small'}, lab('meth.blueprint.diffNone')),
+            diffShown ? diffBlock(diffShown) : h('p', {class: 'muted small'}, liveLabel('meth.blueprint.diffNone')),
           );
         };
         paintDiffPanel = paint;
         paint();
       } else if (versions.length === 1) {
-        diffPanel.append(h('p', {class: 'muted small'}, lab('meth.blueprint.diffNone')));
+        diffPanel.append(h('p', {class: 'muted small'}, liveLabel('meth.blueprint.diffNone')));
       }
 
       return h('section', {class: 'bp-section bp-changed', 'data-bp-section': 'changed'},
-        h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.whatChanged'))),
+        h('header', {class: 'bp-section-head'}, h('h2', null, liveLabel('meth.blueprint.whatChanged'))),
         h('div', {class: 'bp-section-body'},
-          h('h3', {class: 'bp-subhead'}, lab('meth.blueprint.versionsHeading')),
+          h('h3', {class: 'bp-subhead'}, liveLabel('meth.blueprint.versionsHeading')),
           versionRows,
-          versions.length >= 2 ? h('h3', {class: 'bp-subhead'}, lab('meth.blueprint.diffHeading')) : null,
+          versions.length >= 2 ? h('h3', {class: 'bp-subhead'}, liveLabel('meth.blueprint.diffHeading')) : null,
           diffPanel,
         ),
       );
     };
 
     // ---- (4) All records, sorted ---------------------------------------------------------
-    const groupLabel = (group) => lab(`meth.blueprint.group.${group}`);
+    const groupLabel = (group) => liveLabel(`meth.blueprint.group.${group}`);
     const groupLabelText = (group) => (group === 'not_placed' ? tx('meth.blueprint.group.not_placed') : group.startsWith('step:') ? tx('meth.blueprint.moveStepOption', {step: stepTitle(group.slice(5))}) : tx(`meth.blueprint.group.${group}`));
 
     const recordRow = (rec, group) => {
@@ -1602,7 +1585,7 @@ export async function blueprintPage(ctx) {
       );
       if (rec.reason) {
         head.append(h('span', {class: 'small bp-record-reason'},
-          h('strong', null, lab('meth.label.reason')), ' ', h('span', null, richText(rec.reason)),
+          h('strong', null, liveLabel('meth.label.reason')), ' ', h('span', null, richText(rec.reason)),
         ));
       }
       const stepKeys = rec.stepKeys || [];
@@ -1613,7 +1596,7 @@ export async function blueprintPage(ctx) {
         const rest = stepKeys.slice(RECORD_STEPS_SHOWN);
         const link = (sk) => h('a', {class: 'bp-step-link', href: '#', 'data-step-link': sk, onclick: (e) => { e.preventDefault?.(); jumpToStep(sk); }}, stepLabelNodes(stepByKey.get(sk) || {key: sk, title: sk}));
         const list = h('span', {class: 'bp-record-steps small', 'data-record-steps': id},
-          h('span', {class: 'bp-record-steps-label muted'}, lab('meth.blueprint.stepsPrefix')),
+          h('span', {class: 'bp-record-steps-label muted'}, liveLabel('meth.blueprint.stepsPrefix')),
           shown.map((sk, i) => [i ? ', ' : null, link(sk)]),
         );
         if (rest.length) {
@@ -1625,7 +1608,7 @@ export async function blueprintPage(ctx) {
             toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
             if (open) more.removeAttribute('hidden');
             else more.setAttribute('hidden', '');
-          }}, lab('meth.blueprint.recordSteps.more', {count: rest.length}));
+          }}, liveLabel('meth.blueprint.recordSteps.more', {count: rest.length}));
           list.append(' ', toggle, more);
         }
         stepsNode = list;
@@ -1653,7 +1636,7 @@ export async function blueprintPage(ctx) {
         actions.append(h('details', {class: 'bp-record-comment'},
           h('summary', {class: 'btn small ghost', 'data-act': 'record-comment-toggle'},
             rec.comments && rec.comments.length ? icon('reply') : null,
-            lab('meth.blueprint.addComment'),
+            liveLabel('meth.blueprint.addComment'),
             rec.comments && rec.comments.length ? h('span', {class: 'bp-comment-count'}, String(rec.comments.length)) : null,
           ),
           rec.comments && rec.comments.length ? h('div', {class: 'bp-record-comments'}, commentList(rec.comments)) : null,
@@ -1681,7 +1664,7 @@ export async function blueprintPage(ctx) {
         bindAttr(reasonInput, 'placeholder', 'meth.blueprint.moveReasonPlaceholder');
         bindAttr(reasonInput, 'aria-label', 'meth.blueprint.moveReason');
         const reasonField = h('label', {class: 'field bp-move-reason-field'},
-          h('span', null, lab('meth.blueprint.moveReason')),
+          h('span', null, liveLabel('meth.blueprint.moveReason')),
           reasonInput,
         );
         const moveBtn = h('button', {type: 'button', class: 'btn small', 'data-act': 'move-record', onclick: () => {
@@ -1697,7 +1680,7 @@ export async function blueprintPage(ctx) {
           const withReason = target === 'parked' || target === 'principle' || target === 'overtaken';
           const move = withReason ? {group: target, reason} : {group: target};
           actBlueprint('proposal', {shown: d.shown, moves: {[id]: move}}, tx('meth.blueprint.moveDone', {id, group: groupLabelText(target)}));
-        }}, lab('meth.blueprint.moveBtn'));
+        }}, liveLabel('meth.blueprint.moveBtn'));
         const syncMove = () => {
           const target = fieldValue(moveSel).trim();
           const showReason = target === 'parked' || target === 'principle' || target === 'overtaken';
@@ -1727,7 +1710,7 @@ export async function blueprintPage(ctx) {
         syncMove();
         moveRefs.set(id, {getMove});
         actions.append(h('details', {class: 'bp-record-move'},
-          h('summary', {class: 'btn small ghost', 'data-act': 'move-group'}, lab('meth.blueprint.moveGroup')),
+          h('summary', {class: 'btn small ghost', 'data-act': 'move-group'}, liveLabel('meth.blueprint.moveGroup')),
           h('div', {class: 'bp-move-form'},
             moveSel,
             reasonField,
@@ -1752,7 +1735,7 @@ export async function blueprintPage(ctx) {
         counts.push(h('li', {class: 'bp-records-count', 'data-group': group}, groupLabel(group), ' ', chip(String(entries.length), group === 'not_placed' ? 'warn' : 'muted')));
         const groupNode = h('section', {class: `bp-record-group bp-group-${group}${group === 'not_placed' ? ' is-unplaced' : ''}`, 'data-group': group},
           h('h3', {class: 'bp-group-head'}, groupLabel(group), ' ', chip(String(entries.length), group === 'not_placed' ? 'warn' : 'muted')),
-          group === 'not_placed' ? h('p', {class: 'small bp-unplaced-hint'}, lab('meth.blueprint.notPlacedHint')) : null,
+          group === 'not_placed' ? h('p', {class: 'small bp-unplaced-hint'}, liveLabel('meth.blueprint.notPlacedHint')) : null,
           h('ul', {class: 'bp-record-list'}, entries.map((rec) => recordRow(rec, group))),
         );
         // Records nobody has sorted yet stay open; the sorted ones are folded.
@@ -1769,13 +1752,13 @@ export async function blueprintPage(ctx) {
         ));
       }
       const body = [];
-      if (!totalShown) body.push(h('p', {class: 'muted small'}, lab('meth.blueprint.noRecords')));
+      if (!totalShown) body.push(h('p', {class: 'muted small'}, liveLabel('meth.blueprint.noRecords')));
       else {
         if (unplaced) body.push(unplaced);
         if (folded.length) {
           const fold = h('details', {class: 'bp-records-fold', open: state.recordsOpen ? true : null},
             h('summary', {class: 'bp-records-summary', 'data-act': 'records-fold'},
-              h('span', {class: 'bp-records-summary-label'}, lab('meth.blueprint.records.show')),
+              h('span', {class: 'bp-records-summary-label'}, liveLabel('meth.blueprint.records.show')),
               h('ul', {class: 'bp-records-counts'}, counts),
             ),
             h('div', {class: 'bp-records-groups'}, folded),
@@ -1785,7 +1768,7 @@ export async function blueprintPage(ctx) {
         }
       }
       return h('section', {class: 'bp-section bp-records', 'data-bp-section': 'records'},
-        h('header', {class: 'bp-section-head'}, h('h2', null, lab('meth.blueprint.allRecords'))),
+        h('header', {class: 'bp-section-head'}, h('h2', null, liveLabel('meth.blueprint.allRecords'))),
         h('div', {class: 'bp-section-body'}, body),
       );
     };

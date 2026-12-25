@@ -26,6 +26,7 @@ from expnote.research import annotation_address
 from expnote.research.annotation_store import (
     annotation_awaiting,
     dump,
+    replies_by_annotation,
     review_pending,
 )
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS
@@ -92,25 +93,21 @@ def is_user_item(ann):
     )
 
 
-def _replies_by_annotation(store):
-    out = {}
-    for reply in store.rows("annotation_replies"):
-        out.setdefault(reply["annotation_id"], []).append(reply)
-    return out
-
-
 def unreplied_user_items(store, topic, rounds=None):
     """User items of `topic` (in `rounds`, a set of numbers, when given) that wait
     for the agent and have no agent reply."""
-    replies = _replies_by_annotation(store)
+    items = [
+        ann
+        for ann in store.rows("annotations")
+        if ann["topic_id"] == topic
+        and is_user_item(ann)
+        # discussed, but owed no reply until handed over
+        and not review_pending(ann)
+        and (rounds is None or ann["round_no"] in rounds)
+    ]
+    replies = replies_by_annotation(store, [ann["id"] for ann in items])
     out = []
-    for ann in store.rows("annotations"):
-        if ann["topic_id"] != topic or not is_user_item(ann):
-            continue
-        if review_pending(ann):
-            continue  # discussed, but owed no reply until handed over
-        if rounds is not None and ann["round_no"] not in rounds:
-            continue
+    for ann in items:
         own = replies.get(ann["id"], [])
         if any(r["author_type"] == "agent" for r in own):
             continue
@@ -404,10 +401,11 @@ def reply_to_decision(
     decision itself. Returns the ids of the ask-backs it answered.
     """
     row = _decision_in_topic(store, ident, topic)
-    replies = _replies_by_annotation(store)
+    backs = ask_backs(store, ident)
+    replies = replies_by_annotation(store, [a["id"] for a in backs])
     waiting = [
         a
-        for a in ask_backs(store, ident)
+        for a in backs
         if annotation_awaiting(a, replies.get(a["id"], [])) == "agent"
     ]
     for ann in waiting:
@@ -606,13 +604,16 @@ def set_handled(store, ids, handled, *, actor="gui"):
 def round_items_for_handling(store, topic, round_no, handled):
     """The user items of one round that a round-level "Mark as handled" (the
     items waiting for the agent) or "Reopen" (the items marked handled) acts on."""
-    replies = _replies_by_annotation(store)
+    items = [
+        ann
+        for ann in store.rows("annotations")
+        if ann["topic_id"] == topic
+        and ann["round_no"] == round_no
+        and is_user_item(ann)
+    ]
+    replies = replies_by_annotation(store, [ann["id"] for ann in items])
     out = []
-    for ann in store.rows("annotations"):
-        if ann["topic_id"] != topic or ann["round_no"] != round_no:
-            continue
-        if not is_user_item(ann):
-            continue
+    for ann in items:
         if handled:
             if annotation_awaiting(ann, replies.get(ann["id"], [])) == "agent":
                 out.append(ann["id"])

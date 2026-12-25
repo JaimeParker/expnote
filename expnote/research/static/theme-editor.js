@@ -5,7 +5,7 @@
 
 import { bind, formatError, t } from "/research/i18n-research.js";
 import { applySaved, clearPreview, previewTheme } from "/research/theme-runtime.js";
-import { copyText, h } from "/research/ui.js";
+import { copyText, h, segmented } from "/research/ui.js";
 
 const MODES = ["light", "dark"];
 const GROUP_KEYS = {
@@ -78,7 +78,12 @@ export function wireThemeEditor({ pane, cssPane, api, post, alert }) {
 
   const presetBox = h("div", { class: "theme-presets", role: "radiogroup" });
   bind(presetBox, "aria-label", (api) => api.t("common.theme.preset"));
-  const modeBar = h("div", { class: "theme-modes", role: "group" });
+  const modeSwitch = segmented(MODES.map((key) => ({ key, label: (api) => api.t(`common.theme.mode.${key}`) })), {
+    value: mode,
+    onSelect: (key) => { mode = key; renderPresets(); refreshRows(); },
+  });
+  const modeBar = h("div", { class: "theme-modes" },
+    text("span", { class: "theme-modes-label small" }, "common.theme.editColors"), modeSwitch.node);
   const groups = h("div", { class: "theme-groups" });
   const bundleBox = h("textarea", { class: "theme-json", rows: 6, spellcheck: "false", "aria-label": "JSON" });
   const bundleStatus = h("p", { class: "settings-note small", role: "status", hidden: true });
@@ -145,18 +150,6 @@ export function wireThemeEditor({ pane, cssPane, api, post, alert }) {
           preview();
         },
       }, swatches, h("span", { class: "theme-preset-name" }, entry.id === "cockpit" ? `cockpit (${t("common.theme.default")})` : (entry.label || entry.id)));
-      return button;
-    }));
-  }
-
-  function renderModes() {
-    modeBar.replaceChildren(text("span", { class: "theme-modes-label small" }, "common.theme.editColors"), ...MODES.map((name) => {
-      const key = `common.theme.mode.${name}`;
-      const button = h("button", {
-        type: "button", class: "btn small", "aria-pressed": String(mode === name),
-        onclick: () => { mode = name; renderModes(); renderPresets(); refreshRows(); },
-      }, t(key));
-      bind(button, "text", (api) => api.t(key));
       return button;
     }));
   }
@@ -406,7 +399,7 @@ export function wireThemeEditor({ pane, cssPane, api, post, alert }) {
     cssEnabled.checked = draft.enabled;
     showMessage(cssErrors, "");
     showMessage(bundleStatus, "");
-    renderModes();
+    modeSwitch.set(mode);
     renderPresets();
     buildRows();
     refreshRows();

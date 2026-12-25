@@ -3,7 +3,7 @@
 // `/api/research/projects/{p}/methodology`. Every act on a card sends what the card
 // showed (`shown`); when the server finds the card stale (409) the page says so and
 // reloads its data. Nothing is ever sent again on its own.
-import {h, annunciator, asSection, chip, clear, docLabel, documentHref, emptyState, gauge, holdCard, jumpTo, led, mutate, pageHead, panel, pfd, pressedButton, prose, route, sectionShell, table} from '/research/ui.js';
+import {h, annunciator, asSection, chip, clear, docLabel, documentHref, emptyState, gauge, holdCard, jumpTo, led, liveChip, liveLabel, mutate, pageHead, panel, pfd, pressedButton, prose, route, sectionShell, table} from '/research/ui.js';
 import {mathNodes, renderMath} from '/research/math.js';
 import {toast} from '/research/actions.js';
 import {t, bind, tEnum, formatError} from '/research/i18n-research.js';
@@ -12,9 +12,7 @@ import {annotationSourceLinks} from '/research/annotation-activity.js';
 // A span whose text follows the current language live (presentation only; the span
 // holds no data that is ever sent back). `tx` formats a done/flash message for the
 // language in force at the moment of the act.
-const lab = (key, params) => { const sp = h('span', null); bind(sp, 'text', api => api.t(key, params)); return sp; };
 const tx = (key, params) => t(key, params);
-const chipLab = (key, tone, attrs, params) => { const c = chip(tx(key, params), tone, attrs); if (c) bind(c, 'text', api => api.t(key, params)); return c; };
 const chipEnum = (domain, value, tone, attrs) => { const c = chip(tx('meth.record.titleRecord'), tone, attrs); if (c) bind(c, 'text', api => api.tEnum(domain, value)); return c; };
 const enumLab = (domain, value) => { const sp = h('span', null); bind(sp, 'text', api => api.tEnum(domain, value)); return sp; };
 
@@ -78,8 +76,8 @@ export function sourceList(project, sources) {
       (s.kind === 'file' || s.kind === 'uri') && s.location ? h('span', {class: 'muted small'}, ` · ${s.location}`) : null,
       s.anchor ? h('span', {class: 'muted small'}, ` § ${s.anchor}`) : null,
       s.citation ? h('span', {class: 'muted small'}, ` · ${s.citation}`) : null,
-      sourceStateKey(s.state) ? [' ', chipLab(sourceStateKey(s.state), 'warn', {'data-state': s.state})] : null,
-      s.unrooted ? [' ', chipLab('meth.source.unrooted', 'warn', {'data-unrooted': 'true'})] : null,
+      sourceStateKey(s.state) ? [' ', liveChip(sourceStateKey(s.state), 'warn', undefined, {'data-state': s.state})] : null,
+      s.unrooted ? [' ', liveChip('meth.source.unrooted', 'warn', undefined, {'data-unrooted': 'true'})] : null,
     );
   }));
 }
@@ -93,9 +91,9 @@ export const MIGRATED_HEAD = 'Migrated standing · 迁移来的 standing';
 export function migratedView(project, w, {standing = null, head = true} = {}) {
   const ref = w?.archiveRef;
   return h('div', {class: 'm-words-item m-migrated', 'data-kind': 'migrated', 'data-words': String(w?.wordsId ?? '')},
-    head ? h('p', {class: 'small muted m-migrated-head'}, lab('meth.migrated.head')) : null,
+    head ? h('p', {class: 'small muted m-migrated-head'}, liveLabel('meth.migrated.head')) : null,
     para(w?.standing ?? standing ?? '', 'm-standing'),
-    ref ? h('p', {class: 'small m-migrated-ref'}, lab('meth.migrated.oldRecord'), idLink(project, ref)) : null,
+    ref ? h('p', {class: 'small m-migrated-ref'}, liveLabel('meth.migrated.oldRecord'), idLink(project, ref)) : null,
   );
 }
 
@@ -109,14 +107,14 @@ export function wordsView(list, project) {
     const picked = new Set(w.selected || []);
     const shown = Array.isArray(w.shown) ? w.shown : [];
     return h('div', {class: 'm-words-item', 'data-words': String(w.wordsId ?? ''), 'data-kind': w.kind || ''},
-      h('p', {class: 'small muted'}, {page: 'meth.words.kind.page', quote: 'meth.words.kind.quote', choice: 'meth.words.kind.choice'}[w.kind] ? lab({page: 'meth.words.kind.page', quote: 'meth.words.kind.quote', choice: 'meth.words.kind.choice'}[w.kind]) : (w.kind || lab('meth.words.kind.fallback')), w.saidAt || w.recordedAt ? lab('meth.words.dateSuffix', {date: day(w.saidAt || w.recordedAt)}) : ''),
+      h('p', {class: 'small muted'}, {page: 'meth.words.kind.page', quote: 'meth.words.kind.quote', choice: 'meth.words.kind.choice'}[w.kind] ? liveLabel({page: 'meth.words.kind.page', quote: 'meth.words.kind.quote', choice: 'meth.words.kind.choice'}[w.kind]) : (w.kind || liveLabel('meth.words.kind.fallback')), w.saidAt || w.recordedAt ? liveLabel('meth.words.dateSuffix', {date: day(w.saidAt || w.recordedAt)}) : ''),
       w.quote ? h('blockquote', {class: 'discussion-verbatim'}, words(w.quote)) : null,
       w.question ? para(w.question, 'small') : null,
       w.description ? para(w.description, 'small muted') : null,
       shown.length && (w.kind !== 'page' || picked.size)
         ? h('ul', {class: 'm-words-shown small'}, shown.map(o => h('li', {class: picked.has(o.label) ? 'is-picked' : o.act === 'typed' ? 'is-typed' : null},
             picked.has(o.label) ? '✓ ' : '', h('strong', null, words(o.label)), o.description ? [' — ', words(o.description)] : null,
-            o.act === 'typed' && typeof o.text === 'string' ? [lab('meth.words.youEntered'), h('q', {class: 'm-typed'}, words(o.text))] : null)))
+            o.act === 'typed' && typeof o.text === 'string' ? [liveLabel('meth.words.youEntered'), h('q', {class: 'm-typed'}, words(o.text))] : null)))
         : null,
     );
   }));
@@ -124,16 +122,16 @@ export function wordsView(list, project) {
 
 export function findingView(project, f) {
   return h('article', {class: 'm-finding', 'data-record': f.id},
-    h('div', {class: 'chips'}, idLink(project, f.id), f.rel === 'supports' ? chipLab('meth.finding.supports', 'ok') : f.rel === 'contradicts' ? chipLab('meth.finding.contradicts', 'warn') : f.rel ? chip(f.rel, 'ok') : null, chip(f.grade), f.status && f.status !== 'active' ? chip(f.status, 'muted') : null),
+    h('div', {class: 'chips'}, idLink(project, f.id), f.rel === 'supports' ? liveChip('meth.finding.supports', 'ok') : f.rel === 'contradicts' ? liveChip('meth.finding.contradicts', 'warn') : f.rel ? chip(f.rel, 'ok') : null, chip(f.grade), f.status && f.status !== 'active' ? chip(f.status, 'muted') : null),
     para(f.statement, 'm-statement'),
-    f.noConsequence ? h('p', {class: 'small m-no-consequence'}, lab('meth.finding.noConsequence', {text: f.noConsequence})) : null,
+    f.noConsequence ? h('p', {class: 'small m-no-consequence'}, liveLabel('meth.finding.noConsequence', {text: f.noConsequence})) : null,
     raisedLine(project, f.raisedIn),
     sourceList(project, f.sources),
   );
 }
 
 function raisedLine(project, ids) {
-  return Array.isArray(ids) && ids.length ? h('p', {class: 'small muted m-raised'}, lab('meth.raised.prefix'), idLinks(project, ids)) : null;
+  return Array.isArray(ids) && ids.length ? h('p', {class: 'small muted m-raised'}, liveLabel('meth.raised.prefix'), idLinks(project, ids)) : null;
 }
 
 // A card's acts: post, then reload the data. A stale card (409, PAGE_STALE and the like)
@@ -184,7 +182,7 @@ export function flashBox() {
     box.append(h('p', {role: current.tone === 'bad' ? 'alert' : null},
       current.code ? h('strong', null, `${current.code}: `) : null,
       current.text,
-      current.stale ? lab('meth.flash.staleSuffix') : null,
+      current.stale ? liveLabel('meth.flash.staleSuffix') : null,
     ));
     if (current.remediation) box.append(h('p', {class: 'small muted'}, current.remediation));
   };
@@ -196,7 +194,7 @@ function wordsField(id, summaryKey) {
   const area = h('textarea', {'aria-label': tx('meth.words.forId', {id}), placeholder: tx('meth.words.placeholder')});
   bind(area, 'placeholder', api => api.t('meth.words.placeholder'));
   bind(area, 'aria-label', api => api.t('meth.words.forId', {id}));
-  const fold = h('details', {class: 'm-words-field'}, h('summary', {class: 'small'}, lab(summaryKey)), area);
+  const fold = h('details', {class: 'm-words-field'}, h('summary', {class: 'small'}, liveLabel(summaryKey)), area);
   return {node: fold, area, value: () => (fieldValue(area).trim() ? fieldValue(area) : null)};
 }
 const withWords = (body, field) => {
@@ -216,15 +214,15 @@ function rulingCard(project, r, act) {
   const field = p && !p.mergedInto ? wordsField(r.id, 'meth.words.summary.optional') : null;
   const pending = p
     ? h('div', {class: 'm-pending', 'data-text': String(p.textId), 'data-action': p.action},
-        h('p', null, h('strong', null, lab(`meth.ruling.actionLine.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`)), words(p.body)),
-        p.reason ? h('p', {class: 'small muted'}, lab('meth.label.reason'), words(p.reason)) : null,
-        p.proposedIn ? h('p', {class: 'small muted'}, lab('meth.raised.prefix'), idLink(project, p.proposedIn), p.proposedBy ? tx('meth.record.bySuffix', {by: p.proposedBy}) : null) : null,
-        (p.merges || []).length ? h('p', {class: 'small m-merges'}, lab('meth.ruling.mergesLine'), idLinks(project, p.merges)) : null,
+        h('p', null, h('strong', null, liveLabel(`meth.ruling.actionLine.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`)), words(p.body)),
+        p.reason ? h('p', {class: 'small muted'}, liveLabel('meth.label.reason'), words(p.reason)) : null,
+        p.proposedIn ? h('p', {class: 'small muted'}, liveLabel('meth.raised.prefix'), idLink(project, p.proposedIn), p.proposedBy ? tx('meth.record.bySuffix', {by: p.proposedBy}) : null) : null,
+        (p.merges || []).length ? h('p', {class: 'small m-merges'}, liveLabel('meth.ruling.mergesLine'), idLinks(project, p.merges)) : null,
         p.mergedInto
-          ? h('p', {class: 'small m-merged-into', role: 'note'}, lab('meth.ruling.mergedInto', {id: p.mergedInto}))
+          ? h('p', {class: 'small m-merged-into', role: 'note'}, liveLabel('meth.ruling.mergedInto', {id: p.mergedInto}))
           : h('div', {class: 'm-actions'},
-              h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve', onclick: () => act(`rulings/${enc(r.id)}/approve`, withWords({shown: rulingShown(r)}, field), tx(`meth.ruling.done.approve.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`, {name: r.label || r.id}))}, lab('meth.action.approveRuling')),
-              h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`rulings/${enc(r.id)}/reject`, withWords({shown: rulingShown(r)}, field), tx(`meth.ruling.done.reject.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`, {name: r.label || r.id}))}, lab('meth.action.reject')),
+              h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve', onclick: () => act(`rulings/${enc(r.id)}/approve`, withWords({shown: rulingShown(r)}, field), tx(`meth.ruling.done.approve.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`, {name: r.label || r.id}))}, liveLabel('meth.action.approveRuling')),
+              h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`rulings/${enc(r.id)}/reject`, withWords({shown: rulingShown(r)}, field), tx(`meth.ruling.done.reject.${p.action in TEXT_ACTIONS ? p.action : 'fallback'}`, {name: r.label || r.id}))}, liveLabel('meth.action.reject')),
             ),
         field ? field.node : null,
       )
@@ -232,7 +230,7 @@ function rulingCard(project, r, act) {
   return h('article', {class: `m-ruling${r.draft ? ' is-draft' : ''}${p ? ' has-pending' : ''}`, id: r.id, 'data-ruling': r.id},
     h('div', {class: 'm-ruling-head'},
       h('span', {class: 'num m-label'}, r.label || ''), ' ',
-      h('span', {class: 'm-title'}, h('strong', null, words(r.title)), r.draft ? [' ', chipLab('meth.ruling.draftChip', 'muted')] : null), ' ',
+      h('span', {class: 'm-title'}, h('strong', null, words(r.title)), r.draft ? [' ', liveChip('meth.ruling.draftChip', 'muted')] : null), ' ',
       idLink(project, r.id),
     ),
     r.text !== null && r.text !== undefined ? para(r.text, 'm-ruling-text') : null,
@@ -243,14 +241,14 @@ function rulingCard(project, r, act) {
 // `setEls` (optional) collects each set's section by key, for the page index.
 function rulingsPanel(project, rulings, act, setEls = {}) {
   const sets = rulings?.sets || [];
-  return panel(lab('meth.ruling.heading'),
+  return panel(liveLabel('meth.ruling.heading'),
     h('div', {class: 'm-rulings'},
       sets.map((set, i) => (setEls[set.key] = h('section', {class: 'm-ruling-set', id: `m-set-${set.key}`, 'data-set': set.key, 'data-lane': String(i % 8)},
         h('header', {class: 'm-set-head'},
           h('span', {class: 'm-set-badge num', 'aria-hidden': 'true'}, String(set.letter || '').toUpperCase()),
-          h('h3', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key),
-          h('span', {class: 'm-set-count num'}, lab('meth.ruling.setCount', {count: inForce(set)}))),
-        (set.rulings || []).length ? set.rulings.map(r => rulingCard(project, r, act)) : h('p', {class: 'muted small'}, lab('meth.common.noneYet')),
+          h('h3', null, `${set.letter} · `, setTitleKey(set.key) ? liveLabel(setTitleKey(set.key)) : set.key),
+          h('span', {class: 'm-set-count num'}, liveLabel('meth.ruling.setCount', {count: inForce(set)}))),
+        (set.rulings || []).length ? set.rulings.map(r => rulingCard(project, r, act)) : h('p', {class: 'muted small'}, liveLabel('meth.common.noneYet')),
       ))),
     ),
     {count: rulings?.inForce ?? undefined, className: 'm-rulings-panel'},
@@ -279,21 +277,21 @@ const optionLine = o => [h('strong', null, words(o.label)), o.text && plainText(
 function optionList(d) {
   return h('ol', {class: 'm-options'}, (d.options || []).map(o => h('li', {'data-option': o.label, class: d.chosen?.label === o.label ? 'is-chosen' : null},
     optionLine(o),
-    o.recommended ? [' ', chipLab('meth.decision.recommendedChip', 'info')] : null,
+    o.recommended ? [' ', liveChip('meth.decision.recommendedChip', 'info')] : null,
     o.description ? para(o.description, 'small muted') : null,
   )));
 }
 
 function supersedeLine(project, d) {
   return (d.willSupersede || []).length
-    ? h('p', {class: 'm-will-supersede', role: 'note'}, lab('meth.decision.supersedeLine'), idLinks(project, d.willSupersede))
+    ? h('p', {class: 'm-will-supersede', role: 'note'}, liveLabel('meth.decision.supersedeLine'), idLinks(project, d.willSupersede))
     : null;
 }
 
 function decisionContext(project, d) {
   return [
     (d.findings || []).length ? h('div', {class: 'm-findings'}, d.findings.map(f => findingView(project, f))) : null,
-    (d.plans || []).length ? h('p', {class: 'small'}, lab('meth.decision.plansLine'), d.plans.map((pl, i) => [i ? '、' : null, h('a', {href: route.plan(project, pl.id)}, pl.id)])) : null,
+    (d.plans || []).length ? h('p', {class: 'small'}, liveLabel('meth.decision.plansLine'), d.plans.map((pl, i) => [i ? '、' : null, h('a', {href: route.plan(project, pl.id)}, pl.id)])) : null,
     raisedLine(project, d.raisedIn),
     sourceList(project, d.sources),
   ];
@@ -307,7 +305,7 @@ export function openDecision(project, d, act, options = {}) {
   const domId = options.domId === undefined ? d.id : options.domId;
   const field = wordsField(d.id, 'meth.words.summary.beforeChoose');
   const answer = o => act(`decisions/${enc(d.id)}/answer`, withWords({option: o.label, shown: decisionShown(d)}, field), tx('meth.decision.done.answer', {id: d.id, label: o.label}));
-  const hint = h('p', {class: 'small muted', role: 'status', hidden: true}, lab('meth.decision.optionFeedbackRequired'));
+  const hint = h('p', {class: 'small muted', role: 'status', hidden: true}, liveLabel('meth.decision.optionFeedbackRequired'));
   field.node.append(hint);
   const requestOptions = () => {
     const typed = field.value();
@@ -326,14 +324,14 @@ export function openDecision(project, d, act, options = {}) {
     para(d.question, 'm-question'),
     optionList(d),
     d.optionFeedback ? h('div', {class: 'm-words-item'},
-      h('p', {class: 'small muted'}, lab('meth.decision.optionFeedback')),
+      h('p', {class: 'small muted'}, liveLabel('meth.decision.optionFeedback')),
       h('blockquote', {class: 'discussion-verbatim'}, words(d.optionFeedback)),
     ) : null,
     supersedeLine(project, d),
     decisionContext(project, d),
     h('div', {class: 'm-actions'},
-      (d.options || []).map(o => h('button', {type: 'button', class: `btn small${o.recommended ? ' primary' : ''}`, 'data-act': 'answer', 'data-option': o.label, onclick: () => answer(o)}, lab('meth.decision.answerBtn', {label: o.label}))),
-      h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'request-options', onclick: requestOptions}, lab('meth.decision.requestOptions')),
+      (d.options || []).map(o => h('button', {type: 'button', class: `btn small${o.recommended ? ' primary' : ''}`, 'data-act': 'answer', 'data-option': o.label, onclick: () => answer(o)}, liveLabel('meth.decision.answerBtn', {label: o.label}))),
+      h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'request-options', onclick: requestOptions}, liveLabel('meth.decision.requestOptions')),
     ),
     field.node,
   );
@@ -345,18 +343,18 @@ export function reviewDecision(project, d, act, options = {}) {
   const shown = () => decisionShown(d);
   const others = (d.options || []).filter(o => o.label !== d.chosen?.label);
   return h('article', {class: 'm-decision is-review', id: domId || null, 'data-decision': d.id},
-    decisionHead(project, d, d.decidedBy === 'agent-default' ? chipLab('meth.decision.agentDecidedChip', 'muted') : null),
+    decisionHead(project, d, d.decidedBy === 'agent-default' ? liveChip('meth.decision.agentDecidedChip', 'muted') : null),
     para(d.question, 'm-question'),
-    d.chosen ? h('p', {class: 'm-chosen'}, lab('meth.decision.originalChoice'), optionLine(d.chosen)) : null,
-    (d.reviewMarks || []).map(m => h('p', {class: 'm-review-mark small', role: 'note'}, lab('meth.decision.reviewReason'), words(m.reason), m.source ? [' · ', idLink(project, m.source)] : null)),
+    d.chosen ? h('p', {class: 'm-chosen'}, liveLabel('meth.decision.originalChoice'), optionLine(d.chosen)) : null,
+    (d.reviewMarks || []).map(m => h('p', {class: 'm-review-mark small', role: 'note'}, liveLabel('meth.decision.reviewReason'), words(m.reason), m.source ? [' · ', idLink(project, m.source)] : null)),
     supersedeLine(project, d),
     decisionContext(project, d),
     h('div', {class: 'm-actions'},
-      h('button', {type: 'button', class: 'btn small primary', 'data-act': 'keep', onclick: () => act(`decisions/${enc(d.id)}/keep`, withWords({shown: shown()}, field), tx('meth.decision.done.keep', {id: d.id}))}, lab('meth.action.keep')),
-      h('details', {class: 'm-change'}, h('summary', {class: 'btn small'}, lab('meth.decision.changeSummary')),
-        h('div', {class: 'm-actions'}, others.map(o => h('button', {type: 'button', class: 'btn small', 'data-act': 'change', 'data-option': o.label, onclick: () => act(`decisions/${enc(d.id)}/change`, withWords({option: o.label, shown: shown()}, field), tx('meth.decision.done.change', {id: d.id, label: o.label}))}, lab('meth.decision.changeBtn', {label: o.label})))),
+      h('button', {type: 'button', class: 'btn small primary', 'data-act': 'keep', onclick: () => act(`decisions/${enc(d.id)}/keep`, withWords({shown: shown()}, field), tx('meth.decision.done.keep', {id: d.id}))}, liveLabel('meth.action.keep')),
+      h('details', {class: 'm-change'}, h('summary', {class: 'btn small'}, liveLabel('meth.decision.changeSummary')),
+        h('div', {class: 'm-actions'}, others.map(o => h('button', {type: 'button', class: 'btn small', 'data-act': 'change', 'data-option': o.label, onclick: () => act(`decisions/${enc(d.id)}/change`, withWords({option: o.label, shown: shown()}, field), tx('meth.decision.done.change', {id: d.id, label: o.label}))}, liveLabel('meth.decision.changeBtn', {label: o.label})))),
       ),
-      h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reopen', onclick: () => act(`decisions/${enc(d.id)}/reopen`, withWords({shown: shown()}, field), tx('meth.decision.done.reopen', {id: d.id}))}, lab('meth.action.reopen')),
+      h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reopen', onclick: () => act(`decisions/${enc(d.id)}/reopen`, withWords({shown: shown()}, field), tx('meth.decision.done.reopen', {id: d.id}))}, liveLabel('meth.action.reopen')),
     ),
     field.node,
   );
@@ -365,15 +363,15 @@ export function reviewDecision(project, d, act, options = {}) {
 function decidedDecision(project, d, act) {
   const field = wordsField(d.id, 'meth.words.summary.optional');
   return h('details', {class: 'm-decision is-decided', id: d.id, 'data-decision': d.id},
-    h('summary', null, led(d.decidedBy === 'agent-default' ? 'off' : 'ok'), idLink(project, d.id), ' ', words(d.title), ' → ', d.chosen ? optionLine(d.chosen) : '—', d.decidedBy === 'agent-default' ? [' ', chipLab('meth.decision.agentDecidedChip', 'muted')] : null),
+    h('summary', null, led(d.decidedBy === 'agent-default' ? 'off' : 'ok'), idLink(project, d.id), ' ', words(d.title), ' → ', d.chosen ? optionLine(d.chosen) : '—', d.decidedBy === 'agent-default' ? [' ', liveChip('meth.decision.agentDecidedChip', 'muted')] : null),
     h('div', {class: 'm-decided-body'},
       para(d.question, 'm-question small'),
-      d.methodRef ? h('p', {class: 'small'}, lab('meth.decision.methodRef'), words(d.methodRef)) : null,
-      d.reasons ? h('p', {class: 'small'}, lab('meth.label.reason'), words(d.reasons)) : null,
+      d.methodRef ? h('p', {class: 'small'}, liveLabel('meth.decision.methodRef'), words(d.methodRef)) : null,
+      d.reasons ? h('p', {class: 'small'}, liveLabel('meth.label.reason'), words(d.reasons)) : null,
       d.standing && !(d.words || []).some(w => w.kind === 'migrated') ? migratedView(project, null, {standing: d.standing}) : null,
       wordsView(d.words, project),
       decisionContext(project, d),
-      h('div', {class: 'm-actions'}, h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reopen', onclick: () => act(`decisions/${enc(d.id)}/reopen`, withWords({shown: decisionShown(d)}, field), tx('meth.decision.done.reopen', {id: d.id}))}, lab('meth.action.reopen'))),
+      h('div', {class: 'm-actions'}, h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reopen', onclick: () => act(`decisions/${enc(d.id)}/reopen`, withWords({shown: decisionShown(d)}, field), tx('meth.decision.done.reopen', {id: d.id}))}, liveLabel('meth.action.reopen'))),
       field.node,
     ),
   );
@@ -383,20 +381,20 @@ function decisionsPanel(project, decisions, act) {
   const parts = decisions || {};
   const open = parts.open || [], review = parts.review || [], decided = parts.decided || [], agent = parts.agentDefault || [];
   const decidedCount = decided.reduce((n, g) => n + (g.decisions || []).length, 0);
-  return panel(lab('meth.decision.heading'),
+  return panel(liveLabel('meth.decision.heading'),
     h('div', {class: 'm-decisions'},
-      h('section', {class: 'm-decisions-open'}, h('h3', null, lab('meth.decisions.openHead', {count: open.length})),
-        open.length ? open.map(d => openDecision(project, d, act)) : h('p', {class: 'muted small'}, lab('meth.decisions.openEmpty'))),
-      h('section', {class: 'm-decisions-review'}, h('h3', null, lab('meth.decisions.reviewHead', {count: review.length})),
-        review.length ? review.map(d => reviewDecision(project, d, act)) : h('p', {class: 'muted small'}, lab('meth.decisions.reviewEmpty'))),
-      h('section', {class: 'm-decisions-decided'}, h('h3', null, lab('meth.decisions.decidedHead', {count: decidedCount})),
+      h('section', {class: 'm-decisions-open'}, h('h3', null, liveLabel('meth.decisions.openHead', {count: open.length})),
+        open.length ? open.map(d => openDecision(project, d, act)) : h('p', {class: 'muted small'}, liveLabel('meth.decisions.openEmpty'))),
+      h('section', {class: 'm-decisions-review'}, h('h3', null, liveLabel('meth.decisions.reviewHead', {count: review.length})),
+        review.length ? review.map(d => reviewDecision(project, d, act)) : h('p', {class: 'muted small'}, liveLabel('meth.decisions.reviewEmpty'))),
+      h('section', {class: 'm-decisions-decided'}, h('h3', null, liveLabel('meth.decisions.decidedHead', {count: decidedCount})),
         decided.length
           ? decided.map(g => h('details', {class: 'm-decided-group', 'data-topic': g.topic || ''},
-              h('summary', null, g.topic ? [words(g.title || g.topic), ' ', h('span', {class: 'muted small'}, g.topic)] : lab('meth.decisions.noTopic'), ' ', chip(String((g.decisions || []).length))),
+              h('summary', null, g.topic ? [words(g.title || g.topic), ' ', h('span', {class: 'muted small'}, g.topic)] : liveLabel('meth.decisions.noTopic'), ' ', chip(String((g.decisions || []).length))),
               (g.decisions || []).map(d => decidedDecision(project, d, act))))
-          : h('p', {class: 'muted small'}, lab('meth.common.noneYet'))),
-      h('section', {class: 'm-decisions-agent'}, h('h3', null, lab('meth.decisions.agentHead', {count: agent.length})),
-        agent.length ? agent.map(d => decidedDecision(project, d, act)) : h('p', {class: 'muted small'}, lab('meth.common.noneYet'))),
+          : h('p', {class: 'muted small'}, liveLabel('meth.common.noneYet'))),
+      h('section', {class: 'm-decisions-agent'}, h('h3', null, liveLabel('meth.decisions.agentHead', {count: agent.length})),
+        agent.length ? agent.map(d => decidedDecision(project, d, act)) : h('p', {class: 'muted small'}, liveLabel('meth.common.noneYet'))),
     ),
     {count: open.length + review.length || undefined, tone: open.length + review.length ? 'warn' : undefined, className: 'm-decisions-panel'},
   );
@@ -414,27 +412,27 @@ export function questionItem(project, q) {
 }
 
 function questionsPanel(project, questions) {
-  return panel(lab('meth.questions.heading'),
+  return panel(liveLabel('meth.questions.heading'),
     questions.length
       ? h('ul', {class: 'm-questions'}, questions.map(q => questionItem(project, q)))
-      : h('p', {class: 'muted small'}, lab('meth.questions.empty')),
+      : h('p', {class: 'muted small'}, liveLabel('meth.questions.empty')),
     {count: questions.length, className: 'm-questions-panel'},
   );
 }
 
 function risksPanel(project, risks) {
-  return panel(lab('meth.risks.heading'),
+  return panel(liveLabel('meth.risks.heading'),
     risks.length
       ? h('ul', {class: 'm-risks'}, risks.map(r => h('li', {id: r.id, 'data-risk': r.id},
-          h('div', {class: 'chips'}, led(r.status === 'realized' ? 'bad' : 'info'), idLink(project, r.id), r.status === 'realized' ? chipLab('meth.risks.realizedChip', 'warn') : chipLab('meth.risks.openChip', 'info')),
+          h('div', {class: 'chips'}, led(r.status === 'realized' ? 'bad' : 'info'), idLink(project, r.id), r.status === 'realized' ? liveChip('meth.risks.realizedChip', 'warn') : liveChip('meth.risks.openChip', 'info')),
           para(r.statement, 'm-statement'),
-          r.fallback ? h('p', {class: 'small'}, lab('meth.risks.fallbackLabel'), words(r.fallback)) : null,
+          r.fallback ? h('p', {class: 'small'}, liveLabel('meth.risks.fallbackLabel'), words(r.fallback)) : null,
           r.statusNote ? h('p', {class: 'small muted'}, words(r.statusNote)) : null,
-          (r.dependsOn || []).length ? h('p', {class: 'small muted'}, lab('meth.risks.dependsOn'), idLinks(project, r.dependsOn)) : null,
+          (r.dependsOn || []).length ? h('p', {class: 'small muted'}, liveLabel('meth.risks.dependsOn'), idLinks(project, r.dependsOn)) : null,
           raisedLine(project, r.raisedIn),
           sourceList(project, r.sources),
         )))
-      : h('p', {class: 'muted small'}, lab('meth.risks.empty')),
+      : h('p', {class: 'muted small'}, liveLabel('meth.risks.empty')),
     {count: risks.length, className: 'm-risks-panel'},
   );
 }
@@ -444,14 +442,14 @@ function risksPanel(project, risks) {
 // there is one, is the agent's and says so. Read-only: no button, no act.
 function requestedPlansPanel(project, plans) {
   if (!Array.isArray(plans) || !plans.length) return null;
-  return panel(lab('meth.requestedPlans.heading'),
+  return panel(liveLabel('meth.requestedPlans.heading'),
     h('ul', {class: 'm-requested-plans'}, plans.map(p => h('li', {id: p.id, 'data-plan': p.id},
       h('div', {class: 'chips'}, idLink(project, p.id), p.recordedAt ? h('span', {class: 'muted small'}, ` ${day(p.recordedAt)}`) : null),
       para(p.title || p.id, 'm-statement'),
       wordsView(p.words, project),
       p.prediction
         ? h('div', {class: 'm-plan-prediction'},
-            h('p', {class: 'small muted'}, p.predictionBy ? lab('meth.requestedPlans.predictionBy', {by: p.predictionBy}) : lab('meth.requestedPlans.prediction')),
+            h('p', {class: 'small muted'}, p.predictionBy ? liveLabel('meth.requestedPlans.predictionBy', {by: p.predictionBy}) : liveLabel('meth.requestedPlans.prediction')),
             para(p.prediction, 'small'))
         : null,
     ))),
@@ -460,13 +458,13 @@ function requestedPlansPanel(project, plans) {
 }
 
 function topicsPanel(project, topics) {
-  return panel(lab('meth.topics.heading'),
-    table([lab('meth.topics.colTopic'), lab('meth.topics.colTitle'), lab('meth.topics.colRounds'), lab('meth.topics.colDocuments'), lab('meth.topics.colOpenBatches'), lab('meth.topics.colUpdated')], topics.map(t => [
+  return panel(liveLabel('meth.topics.heading'),
+    table([liveLabel('meth.topics.colTopic'), liveLabel('meth.topics.colTitle'), liveLabel('meth.topics.colRounds'), liveLabel('meth.topics.colDocuments'), liveLabel('meth.topics.colOpenBatches'), liveLabel('meth.topics.colUpdated')], topics.map(t => [
       h('a', {class: 'num', href: route.methodologyTopic(project, t.id)}, t.id),
       h('a', {href: route.methodologyTopic(project, t.id)}, words(t.title || t.id)),
-      h('span', {class: 'num'}, `${t.rounds ?? 0}`, t.openRound ? lab('meth.topics.openRound', {round: t.openRound}) : ''),
+      h('span', {class: 'num'}, `${t.rounds ?? 0}`, t.openRound ? liveLabel('meth.topics.openRound', {round: t.openRound}) : ''),
       h('span', {class: 'num'}, String(t.documents ?? 0)),
-      h('span', {class: 'num'}, String(t.openBatches ?? 0), t.uninstructedBatches ? h('span', {class: 'muted small'}, lab('meth.topics.uninstructed', {count: t.uninstructedBatches})) : null),
+      h('span', {class: 'num'}, String(t.openBatches ?? 0), t.uninstructedBatches ? h('span', {class: 'muted small'}, liveLabel('meth.topics.uninstructed', {count: t.uninstructedBatches})) : null),
       h('span', {class: 'date'}, day(t.updated) || '—'),
     ]), {className: 'm-topics-table', empty: tx('meth.topics.empty'), cols: ['id', 'text', 'num', 'num', 'num', 'num']}),
     {count: topics.length, className: 'm-topics-panel'},
@@ -475,22 +473,22 @@ function topicsPanel(project, topics) {
 
 // ---- Working agreements and the glossary (spec 6.2 item 7, 15 A12) -----------------------
 
-const PROPOSED_MARK = () => chipLab('meth.proposed.mark', 'warn', {'data-mark': 'proposed'});
+const PROPOSED_MARK = () => liveChip('meth.proposed.mark', 'warn', undefined, {'data-mark': 'proposed'});
 
 function agreementItem(project, a, act) {
   const shown = {status: a.status, text: a.text, note: a.note ?? ''};
   const proposed = a.status === 'proposed';
   return h('li', {class: `m-agreement${proposed ? ' is-proposed' : ''}`, 'data-agreement': a.id},
-    h('div', {class: 'chips'}, h('span', {class: 'num'}, a.id), proposed ? PROPOSED_MARK() : chipLab('meth.inForce.chip', 'ok')),
+    h('div', {class: 'chips'}, h('span', {class: 'num'}, a.id), proposed ? PROPOSED_MARK() : liveChip('meth.inForce.chip', 'ok')),
     para(a.text),
     a.note ? h('p', {class: 'small muted'}, words(a.note)) : null,
     wordsView(a.words, project),
     h('div', {class: 'm-actions'}, proposed
       ? [
-          h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve', onclick: () => act(`agreements/${enc(a.id)}/approve`, {shown}, tx('meth.agreement.doneApprove', {id: a.id}))}, lab('meth.action.agree')),
-          h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`agreements/${enc(a.id)}/retire`, {shown}, tx('meth.agreement.doneReject', {id: a.id}))}, lab('meth.action.reject')),
+          h('button', {type: 'button', class: 'btn small primary', 'data-act': 'approve', onclick: () => act(`agreements/${enc(a.id)}/approve`, {shown}, tx('meth.agreement.doneApprove', {id: a.id}))}, liveLabel('meth.action.agree')),
+          h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`agreements/${enc(a.id)}/retire`, {shown}, tx('meth.agreement.doneReject', {id: a.id}))}, liveLabel('meth.action.reject')),
         ]
-      : h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'retire', onclick: () => act(`agreements/${enc(a.id)}/retire`, {shown}, tx('meth.agreement.doneRetire', {id: a.id}))}, lab('meth.action.retire'))),
+      : h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'retire', onclick: () => act(`agreements/${enc(a.id)}/retire`, {shown}, tx('meth.agreement.doneRetire', {id: a.id}))}, liveLabel('meth.action.retire'))),
   );
 }
 
@@ -500,27 +498,27 @@ function termItem(project, t, act) {
   const edited = h('textarea', {'aria-label': tx('meth.term.definitionAria', {term: t.term})}, t.definition || '');
   bind(edited, 'aria-label', api => api.t('meth.term.definitionAria', {term: t.term}));
   return h('li', {class: `m-term${proposed ? ' is-proposed' : ''}`, 'data-term': t.id},
-    h('div', {class: 'chips'}, h('span', {class: 'num'}, t.id), proposed ? PROPOSED_MARK() : chipLab('meth.inForce.chip', 'ok')),
+    h('div', {class: 'chips'}, h('span', {class: 'num'}, t.id), proposed ? PROPOSED_MARK() : liveChip('meth.inForce.chip', 'ok')),
     h('p', null, h('strong', null, words(t.term)), ' — ', words(t.definition)),
-    (t.aliases || []).length ? h('p', {class: 'small muted'}, lab('meth.term.aliasesLabel'), t.aliases.join('、')) : null,
+    (t.aliases || []).length ? h('p', {class: 'small muted'}, liveLabel('meth.term.aliasesLabel'), t.aliases.join('、')) : null,
     t.note ? h('p', {class: 'small muted'}, words(t.note)) : null,
     wordsView(t.words, project),
     proposed
       ? [
           h('div', {class: 'm-actions'},
-            h('button', {type: 'button', class: 'btn small primary', 'data-act': 'agree', onclick: () => act(`glossary/${enc(t.id)}/agree`, {shown}, tx('meth.term.doneAgree', {term: t.term}))}, lab('meth.action.agree')),
-            h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`glossary/${enc(t.id)}/retire`, {shown}, tx('meth.term.doneReject', {term: t.term}))}, lab('meth.action.reject')),
+            h('button', {type: 'button', class: 'btn small primary', 'data-act': 'agree', onclick: () => act(`glossary/${enc(t.id)}/agree`, {shown}, tx('meth.term.doneAgree', {term: t.term}))}, liveLabel('meth.action.agree')),
+            h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'reject', onclick: () => act(`glossary/${enc(t.id)}/retire`, {shown}, tx('meth.term.doneReject', {term: t.term}))}, liveLabel('meth.action.reject')),
           ),
-          h('details', {class: 'm-edit-agree'}, h('summary', {class: 'small'}, lab('meth.term.editSummary')),
+          h('details', {class: 'm-edit-agree'}, h('summary', {class: 'small'}, liveLabel('meth.term.editSummary')),
             edited,
             h('button', {type: 'button', class: 'btn small', 'data-act': 'edit-agree', onclick: () => {
               // Only a definition the user changed is sent: an unchanged one is a plain agree (ruling 83).
               const changed = plainText(fieldValue(edited)) !== plainText(t.definition);
               return act(`glossary/${enc(t.id)}/agree`, changed ? {shown, definition: fieldValue(edited)} : {shown}, changed ? tx('meth.term.doneEditAgree', {term: t.term}) : tx('meth.term.doneAgree', {term: t.term}));
-            }}, lab('meth.term.editAgreeBtn')),
+            }}, liveLabel('meth.term.editAgreeBtn')),
           ),
         ]
-      : h('div', {class: 'm-actions'}, h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'retire', onclick: () => act(`glossary/${enc(t.id)}/retire`, {shown}, tx('meth.term.doneRetire', {term: t.term}))}, lab('meth.action.retire'))),
+      : h('div', {class: 'm-actions'}, h('button', {type: 'button', class: 'btn small ghost', 'data-act': 'retire', onclick: () => act(`glossary/${enc(t.id)}/retire`, {shown}, tx('meth.term.doneRetire', {term: t.term}))}, liveLabel('meth.action.retire'))),
   );
 }
 
@@ -528,8 +526,8 @@ function footer(project, d, act) {
   const agreements = d.agreements || [], terms = d.glossary || [];
   const proposed = list => list.filter(x => x.status === 'proposed').length;
   const fold = (cls, titleKey, list, item, emptyKey) => asSection(h('details', {class: `m-fold ${cls}`},
-    h('summary', null, lab(titleKey), ' ', chip(String(list.length)), proposed(list) ? [' ', chipLab('meth.footer.proposedCount', 'warn', null, {count: proposed(list)})] : null),
-    list.length ? h('ul', {class: 'm-fold-list'}, list.map(x => item(project, x, act))) : h('p', {class: 'muted small'}, lab(emptyKey))), cls.slice(2));
+    h('summary', null, liveLabel(titleKey), ' ', chip(String(list.length)), proposed(list) ? [' ', liveChip('meth.footer.proposedCount', 'warn', {count: proposed(list)}, null)] : null),
+    list.length ? h('ul', {class: 'm-fold-list'}, list.map(x => item(project, x, act))) : h('p', {class: 'muted small'}, liveLabel(emptyKey))), cls.slice(2));
   const parts = {
     agreements: Array.isArray(d.agreements) ? fold('m-agreements', 'meth.footer.agreementsTitle', agreements, agreementItem, 'meth.footer.agreementsEmpty') : null,
     glossary: Array.isArray(d.glossary) ? fold('m-glossary', 'meth.footer.glossaryTitle', terms, termItem, 'meth.footer.glossaryEmpty') : null,
@@ -548,17 +546,17 @@ function queuePanel(project, queue) {
     if (target) { e.preventDefault?.(); jumpTo(target, 'center'); }
   };
   const itemLink = i => i.queueKind === 'blueprint-proposal'
-    ? h('a', {href: route.methodologyBlueprint(project)}, lab('meth.queue.item.blueprint', {revision: i.revision ?? ''}))
+    ? h('a', {href: route.methodologyBlueprint(project)}, liveLabel('meth.queue.item.blueprint', {revision: i.revision ?? ''}))
     : h('a', {href: route.methodologyRecord(project, i.id), onclick: jump(i.id)}, i.label ? `${i.label} ` : '', i.id);
   const itemTitle = i => i.queueKind === 'blueprint-proposal' ? (i.reason || '') : (i.title || '');
-  return panel(lab('meth.queue.heading'),
+  return panel(liveLabel('meth.queue.heading'),
     items.length
       ? h('ul', {class: 'm-queue'}, items.map(i => h('li', {'data-queue': i.queueKind, 'data-id': i.id},
-          QUEUE_KINDS[i.queueKind] ? chipLab(QUEUE_KINDS[i.queueKind], 'warn') : chip(i.queueKind, 'warn'), ' ',
+          QUEUE_KINDS[i.queueKind] ? liveChip(QUEUE_KINDS[i.queueKind], 'warn') : chip(i.queueKind, 'warn'), ' ',
           itemLink(i),
           ' ', words(itemTitle(i)),
         )))
-      : h('p', {class: 'muted small'}, lab('meth.queue.empty')),
+      : h('p', {class: 'muted small'}, liveLabel('meth.queue.empty')),
     {count: queue.count ?? items.length, tone: (queue.count ?? items.length) ? 'warn' : undefined, className: 'm-queue-panel'},
   );
 }
@@ -582,11 +580,11 @@ function instruments(d, rulings, counts) {
   const active = topics.filter(t => t.openRound).length;
   const batches = topics.reduce((n, t) => n + (Number(t.openBatches) || 0), 0);
   return [
-    gauge({label: lab('meth.inst.decisionsClosed'), value: counts.closed, of: counts.total, share: counts.total ? counts.closed / counts.total : 0, className: 'm-gauge-closed'}),
-    gauge({label: lab('meth.inst.rulingsBySet'), value: rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0),
+    gauge({label: liveLabel('meth.inst.decisionsClosed'), value: counts.closed, of: counts.total, share: counts.total ? counts.closed / counts.total : 0, className: 'm-gauge-closed'}),
+    gauge({label: liveLabel('meth.inst.rulingsBySet'), value: rulings.inForce ?? sets.reduce((n, set) => n + inForce(set), 0),
       segments: sets.map((set, i) => ({key: set.key, lane: String(i % 8), weight: inForce(set)})), className: 'm-gauge-sets'}),
-    gauge({label: lab('meth.inst.topicsActive'), value: active, of: topics.length,
-      note: batches ? lab('meth.inst.openBatches', {count: batches}) : null, className: 'm-gauge-topics'}),
+    gauge({label: liveLabel('meth.inst.topicsActive'), value: active, of: topics.length,
+      note: batches ? liveLabel('meth.inst.openBatches', {count: batches}) : null, className: 'm-gauge-topics'}),
   ];
 }
 
@@ -629,14 +627,14 @@ export async function methodologyPage(ctx) {
       {key: 'topics', el: asSection(topicsPanel(project, d.topics || []), 'topics'), count: (d.topics || []).length},
       {key: 'rulings', el: asSection(rulingsPanel(project, rulings, act, setEls), 'rulings'), count: inForceCount,
         subs: sets.map((set, i) => ({key: set.key, lane: String(i % 8), count: inForce(set), el: setEls[set.key],
-          label: h('span', null, `${set.letter} · `, setTitleKey(set.key) ? lab(setTitleKey(set.key)) : set.key)}))},
+          label: h('span', null, `${set.letter} · `, setTitleKey(set.key) ? liveLabel(setTitleKey(set.key)) : set.key)}))},
       {key: 'decisions', el: asSection(decisionsPanel(project, d.decisions, act), 'decisions'), count: counts.total},
       {key: 'questions', el: asSection(questionsPanel(project, questions), 'questions'), count: questions.length},
       {key: 'risks', el: asSection(risksPanel(project, risks), 'risks'), count: risks.length},
       {key: 'requestedPlans', el: asSection(requestedPlansPanel(project, plans), 'requestedPlans'), count: (plans || []).length},
       {key: 'agreements', el: foot.agreements, count: (d.agreements || []).length},
       {key: 'glossary', el: foot.glossary, count: (d.glossary || []).length},
-    ].filter(e => e.el).map(e => ({...e, label: lab(SECTION_LABELS[e.key])}));
+    ].filter(e => e.el).map(e => ({...e, label: liveLabel(SECTION_LABELS[e.key])}));
     // A light takes the reader to its section, and only when the section is on the page.
     const to = key => {
       const el = entries.find(e => e.key === key)?.el;
@@ -645,15 +643,15 @@ export async function methodologyPage(ctx) {
     const proposed = proposedOf(d.agreements) + proposedOf(d.glossary);
     const lit = (n, tone) => (n ? tone : 'off');
     const lights = annunciator([
-      queue ? {key: 'waiting', label: lab('meth.ann.waiting'), count: waiting, tone: lit(waiting, 'warn'), onSelect: to('queue')} : null,
+      queue ? {key: 'waiting', label: liveLabel('meth.ann.waiting'), count: waiting, tone: lit(waiting, 'warn'), onSelect: to('queue')} : null,
       Array.isArray(d.agreements) || Array.isArray(d.glossary)
-        ? {key: 'proposed', label: lab('meth.ann.proposed'), count: proposed, tone: lit(proposed, 'warn'), onSelect: to(proposedOf(d.agreements) || !Array.isArray(d.glossary) ? 'agreements' : 'glossary')}
+        ? {key: 'proposed', label: liveLabel('meth.ann.proposed'), count: proposed, tone: lit(proposed, 'warn'), onSelect: to(proposedOf(d.agreements) || !Array.isArray(d.glossary) ? 'agreements' : 'glossary')}
         : null,
-      {key: 'risks', label: lab('meth.ann.risks'), count: risks.length, tone: risks.some(r => r.status === 'realized') ? 'bad' : lit(risks.length, 'info'), onSelect: to('risks')},
-      {key: 'questions', label: lab('meth.ann.questions'), count: questions.length, tone: lit(questions.length, 'info'), onSelect: to('questions')},
-      plans ? {key: 'requestedPlans', label: lab('meth.ann.requestedPlans'), count: plans.length, tone: lit(plans.length, 'info'), onSelect: to('requestedPlans')} : null,
-      {key: 'rulings', label: lab('meth.ann.rulings'), count: inForceCount, tone: rulings.overLimit ? 'warn' : lit(inForceCount, 'ok'), onSelect: to('rulings')},
-      {key: 'decisions', label: lab('meth.ann.decisions'), count: counts.total, tone: counts.open + counts.review ? 'warn' : lit(counts.total, 'ok'), onSelect: to('decisions')},
+      {key: 'risks', label: liveLabel('meth.ann.risks'), count: risks.length, tone: risks.some(r => r.status === 'realized') ? 'bad' : lit(risks.length, 'info'), onSelect: to('risks')},
+      {key: 'questions', label: liveLabel('meth.ann.questions'), count: questions.length, tone: lit(questions.length, 'info'), onSelect: to('questions')},
+      plans ? {key: 'requestedPlans', label: liveLabel('meth.ann.requestedPlans'), count: plans.length, tone: lit(plans.length, 'info'), onSelect: to('requestedPlans')} : null,
+      {key: 'rulings', label: liveLabel('meth.ann.rulings'), count: inForceCount, tone: rulings.overLimit ? 'warn' : lit(inForceCount, 'ok'), onSelect: to('rulings')},
+      {key: 'decisions', label: liveLabel('meth.ann.decisions'), count: counts.total, tone: counts.open + counts.review ? 'warn' : lit(counts.total, 'ok'), onSelect: to('decisions')},
     ], {className: 'm-lights'});
     lights.setAttribute('aria-label', tx('meth.ann.aria'));
     bind(lights, 'aria-label', api => api.t('meth.ann.aria'));
@@ -661,18 +659,18 @@ export async function methodologyPage(ctx) {
     node.append(...[
       pfd(
         pageHead({
-          crumbs: [{label: lab('meth.page.title')}],
-          title: lab('meth.page.title'),
-          chips: [queue ? chipLab('meth.page.waitingChip', queue.count ? 'warn' : 'ok', null, {count: queue.count}) : null, d.adopted === false ? chipLab('meth.page.notAdoptedChip', 'muted') : null],
+          crumbs: [{label: liveLabel('meth.page.title')}],
+          title: liveLabel('meth.page.title'),
+          chips: [queue ? liveChip('meth.page.waitingChip', queue.count ? 'warn' : 'ok', {count: queue.count}, null) : null, d.adopted === false ? liveChip('meth.page.notAdoptedChip', 'muted') : null],
           meta: [
-            h('span', {class: 'm-summary'}, lab('meth.page.summary', {count: inForceCount, sets: sets.length})),
-            h('span', {class: 'm-blueprint-link'}, h('a', {href: route.methodologyBlueprint(project)}, lab('meth.page.blueprintLink'))),
+            h('span', {class: 'm-summary'}, liveLabel('meth.page.summary', {count: inForceCount, sets: sets.length})),
+            h('span', {class: 'm-blueprint-link'}, h('a', {href: route.methodologyBlueprint(project)}, liveLabel('meth.page.blueprintLink'))),
           ],
         }),
         instruments(d, rulings, counts)),
       lights,
       flash.node,
-      rulings.overLimit ? h('p', {class: 'm-over-limit', role: 'note'}, lab('meth.page.overLimit', {count: rulings.inForce, limit: rulings.softLimit})) : null,
+      rulings.overLimit ? h('p', {class: 'm-over-limit', role: 'note'}, liveLabel('meth.page.overLimit', {count: rulings.inForce, limit: rulings.softLimit})) : null,
       shell.node,
     ].filter(Boolean));
     spy = shell.follow();
@@ -691,14 +689,14 @@ function recordBody(project, r, d) {
   const parts = [];
   if (r.kind === 'decision') {
     parts.push(para(r.question, 'm-question'), optionList(r));
-    if (r.reasons) parts.push(h('p', {class: 'small'}, lab('meth.label.reason'), words(r.reasons)));
-    if (r.methodRef) parts.push(h('p', {class: 'small'}, lab('meth.decision.methodRef'), words(r.methodRef)));
+    if (r.reasons) parts.push(h('p', {class: 'small'}, liveLabel('meth.label.reason'), words(r.reasons)));
+    if (r.methodRef) parts.push(h('p', {class: 'small'}, liveLabel('meth.decision.methodRef'), words(r.methodRef)));
   } else if (r.kind === 'annotation' && !d?.archive) {
     parts.push(annotationView(project, r, d?.replies));
   } else if (r.kind === 'ruling') {
     if (r.text !== null && r.text !== undefined) parts.push(para(r.text, 'm-ruling-text'));
     if ((r.texts || []).length) {
-      parts.push(table([lab('meth.texts.colSeq'), lab('meth.texts.colAction'), lab('meth.texts.colText'), lab('meth.texts.colReason'), lab('meth.texts.colStatus'), lab('meth.texts.colBy')], r.texts.map(t => [
+      parts.push(table([liveLabel('meth.texts.colSeq'), liveLabel('meth.texts.colAction'), liveLabel('meth.texts.colText'), liveLabel('meth.texts.colReason'), liveLabel('meth.texts.colStatus'), liveLabel('meth.texts.colBy')], r.texts.map(t => [
         String(t.seq ?? ''), TEXT_ACTIONS[t.action] ? tx(textActionKey(t.action)) : t.action, words(t.body), words(t.reason || ''), t.status, idLink(project, t.proposedIn),
       ]), {className: 'm-texts'}));
     }
@@ -706,16 +704,16 @@ function recordBody(project, r, d) {
     parts.push(findingView(project, r));
   } else if (r.kind === 'question') {
     parts.push(para(r.text, 'm-statement'));
-    if (r.answer) parts.push(h('p', {class: 'small'}, lab('meth.record.answerLabel'), words(r.answer)));
+    if (r.answer) parts.push(h('p', {class: 'small'}, liveLabel('meth.record.answerLabel'), words(r.answer)));
     parts.push(raisedLine(project, r.raisedIn));
   } else if (r.kind === 'risk') {
     parts.push(para(r.statement, 'm-statement'));
-    if (r.fallback) parts.push(h('p', {class: 'small'}, lab('meth.risks.fallbackLabel'), words(r.fallback)));
+    if (r.fallback) parts.push(h('p', {class: 'small'}, liveLabel('meth.risks.fallbackLabel'), words(r.fallback)));
     parts.push(raisedLine(project, r.raisedIn));
   } else if (r.kind === 'topic') {
-    parts.push(h('p', null, h('a', {class: 'btn small', href: route.methodologyTopic(project, r.id)}, lab('meth.record.topicOpenBtn'))));
+    parts.push(h('p', null, h('a', {class: 'btn small', href: route.methodologyTopic(project, r.id)}, liveLabel('meth.record.topicOpenBtn'))));
   } else if (r.kind === 'document') {
-    parts.push(h('p', null, h('a', {class: 'btn small', href: documentHref(project, r)}, lab('meth.record.documentOpenBtn'))));
+    parts.push(h('p', null, h('a', {class: 'btn small', href: documentHref(project, r)}, liveLabel('meth.record.documentOpenBtn'))));
   } else if (typeof r.text === 'string') {
     parts.push(para(r.text, 'm-statement'));
   } else if (typeof r.term === 'string') {
@@ -748,7 +746,7 @@ export function annotationView(project, row, replies) {
       ? h('ul', {class: 'm-replies'}, replies.map(x => h('li', {'data-reply': String(x.reply_id ?? '')},
           h('p', {class: 'small muted'}, x.author_type === 'agent' ? (x.author_model ? tx('meth.annotation.agentWithModel', {model: x.author_model}) : tx('meth.annotation.agent')) : (x.author_type || ''), x.created_at ? ` · ${dateTime(x.created_at)}` : ''),
           para(x.body))))
-      : h('p', {class: 'small muted'}, lab('meth.annotation.noReplies')),
+      : h('p', {class: 'small muted'}, liveLabel('meth.annotation.noReplies')),
   );
 }
 
@@ -762,16 +760,16 @@ function oldQuestionView(row) {
     para(row.question, 'm-question'),
     Array.isArray(options) && options.length
       ? h('ol', {class: 'm-options'}, options.map(o => h('li', {'data-option': o.label ?? '', class: o.label && o.label === row.answer_option ? 'is-chosen' : null},
-          h('strong', null, words(o.label ?? '')), o.description ? [' — ', words(o.description)] : null, o.recommended ? [' ', chipLab('meth.old.recommendedChip', 'info')] : null)))
+          h('strong', null, words(o.label ?? '')), o.description ? [' — ', words(o.description)] : null, o.recommended ? [' ', liveChip('meth.old.recommendedChip', 'info')] : null)))
       : null,
     answered
       ? h('div', {class: 'm-old-answer'},
-          h('p', {class: 'small muted'}, lab('meth.old.answeredBy', {by: row.answered_by || '—'}), row.answered_at ? lab('meth.old.answeredDate', {date: dateTime(row.answered_at)}) : '', row.answer_review && row.answer_review !== 'n/a' ? lab('meth.old.reviewSuffix', {review: row.answer_review}) : ''),
-          row.answer_option ? h('p', null, lab('meth.old.optionLabel'), h('strong', null, words(row.answer_option))) : null,
+          h('p', {class: 'small muted'}, liveLabel('meth.old.answeredBy', {by: row.answered_by || '—'}), row.answered_at ? liveLabel('meth.old.answeredDate', {date: dateTime(row.answered_at)}) : '', row.answer_review && row.answer_review !== 'n/a' ? liveLabel('meth.old.reviewSuffix', {review: row.answer_review}) : ''),
+          row.answer_option ? h('p', null, liveLabel('meth.old.optionLabel'), h('strong', null, words(row.answer_option))) : null,
           row.answer_text ? para(row.answer_text) : null,
-          row.answer_quote ? h('p', {class: 'small'}, lab('meth.old.answerQuoteLabel'), words(row.answer_quote)) : null)
-      : h('p', {class: 'small muted'}, lab('meth.old.noAnswer')),
-    row.withdrawn_reason ? h('p', {class: 'm-withdrawn small'}, lab('meth.old.withdrawnReason'), words(row.withdrawn_reason)) : null,
+          row.answer_quote ? h('p', {class: 'small'}, liveLabel('meth.old.answerQuoteLabel'), words(row.answer_quote)) : null)
+      : h('p', {class: 'small muted'}, liveLabel('meth.old.noAnswer')),
+    row.withdrawn_reason ? h('p', {class: 'm-withdrawn small'}, liveLabel('meth.old.withdrawnReason'), words(row.withdrawn_reason)) : null,
   );
 }
 
@@ -780,7 +778,7 @@ function oldRulingView(row) {
   return h('div', {class: 'm-old-ruling'},
     row.title ? h('p', null, h('strong', null, words(row.title))) : null,
     row.decided ? para(row.decided, 'm-ruling-text') : null,
-    row.reason ? h('p', {class: 'small'}, lab('meth.label.reason'), words(row.reason)) : null,
+    row.reason ? h('p', {class: 'small'}, liveLabel('meth.label.reason'), words(row.reason)) : null,
     h('p', {class: 'small muted'}, [row.status, row.date, row.confirmed_by ? tx('meth.oldRuling.confirmedBy', {by: row.confirmed_by}) : null].filter(Boolean).join(' · ')),
   );
 }
@@ -788,7 +786,7 @@ function oldRulingView(row) {
 export function scalarFields(row, title, hidden = new Set()) {
   const fields = Object.entries(row || {}).filter(([key, value]) => !hidden.has(key) && SCALAR(value) && value !== '' && value !== null);
   return fields.length
-    ? h('details', {class: 'm-fields'}, h('summary', {class: 'small'}, title.startsWith('meth.') ? lab(title) : title),
+    ? h('details', {class: 'm-fields'}, h('summary', {class: 'small'}, title.startsWith('meth.') ? liveLabel(title) : title),
         h('dl', {class: 'm-field-list small'}, fields.map(([key, value]) => [h('dt', null, key), h('dd', null, words(String(value)))])))
     : null;
 }
@@ -799,14 +797,14 @@ function archivePanel(project, d, recordFields) {
   const a = d.archive;
   if (!a) return null;
   const row = a.row;
-  const view = !row ? h('p', {class: 'muted small'}, lab('meth.archive.emptyRow'))
+  const view = !row ? h('p', {class: 'muted small'}, liveLabel('meth.archive.emptyRow'))
     : a.table === 'user_decisions' ? oldQuestionView(row)
     : a.table === 'annotations' ? annotationView(project, row, d.replies)
     : a.table === 'decisions' ? oldRulingView(row)
     : para(row.statement ?? row.title ?? row.decided ?? '', 'm-statement');
-  return panel(lab('meth.archive.heading'),
+  return panel(liveLabel('meth.archive.heading'),
     h('div', {class: 'm-archive', 'data-table': a.table || ''},
-      h('p', {class: 'small muted'}, chipLab('meth.archive.chip', 'muted'), ` ${a.table || ''}${a.key ? ` · ${a.key}` : ''}`),
+      h('p', {class: 'small muted'}, liveChip('meth.archive.chip', 'muted'), ` ${a.table || ''}${a.key ? ` · ${a.key}` : ''}`),
       view,
       row ? scalarFields(row, 'meth.record.oldFieldsTitle') : recordFields,
     ),
@@ -818,12 +816,12 @@ function archivePanel(project, d, recordFields) {
 // that replace it and the terms resting on it; said plainly when nothing does.
 export function successorsPanel(project, s) {
   const items = [
-    ...(s?.supersedes || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), x.kind ? h('span', {class: 'muted small'}, ` ${x.kind}`) : null, h('span', {class: 'muted small'}, lab('meth.successors.supersedesSuffix')))),
-    ...(s?.agreements || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), x.status ? [' ', chip(x.status)] : null, ' ', words(x.text || ''), h('span', {class: 'muted small'}, lab('meth.successors.agreementSuffix')))),
-    ...(s?.terms || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), ' ', words(x.term || ''), h('span', {class: 'muted small'}, lab('meth.successors.termSuffix')))),
+    ...(s?.supersedes || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), x.kind ? h('span', {class: 'muted small'}, ` ${x.kind}`) : null, h('span', {class: 'muted small'}, liveLabel('meth.successors.supersedesSuffix')))),
+    ...(s?.agreements || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), x.status ? [' ', chip(x.status)] : null, ' ', words(x.text || ''), h('span', {class: 'muted small'}, liveLabel('meth.successors.agreementSuffix')))),
+    ...(s?.terms || []).map(x => h('li', {'data-successor': x.id}, idLink(project, x.id), ' ', words(x.term || ''), h('span', {class: 'muted small'}, liveLabel('meth.successors.termSuffix')))),
   ];
-  return panel(lab('meth.successors.heading'),
-    items.length ? h('ul', {class: 'm-successors'}, items) : h('p', {class: 'm-no-successor'}, lab('meth.successors.empty')),
+  return panel(liveLabel('meth.successors.heading'),
+    items.length ? h('ul', {class: 'm-successors'}, items) : h('p', {class: 'm-no-successor'}, liveLabel('meth.successors.empty')),
     {count: items.length, className: 'm-successors-panel'},
   );
 }
@@ -842,22 +840,22 @@ function linkList(project, links) {
 // that recorded it.
 function predictionView(text, by) {
   return h('span', {class: 'm-plan-prediction'},
-    h('span', {class: 'small muted'}, by ? lab('meth.prediction.labelBy', {by}) : lab('meth.prediction.label')),
+    h('span', {class: 'small muted'}, by ? liveLabel('meth.prediction.labelBy', {by}) : liveLabel('meth.prediction.label')),
     words(text));
 }
 
 function tracePanel(project, trace) {
   if (!trace) return null;
-  const item = x => h('li', null, idLink(project, x.id), x.kind ? h('span', {class: 'muted small'}, ` ${x.kind}`) : null, x.status ? [' ', chip(x.status)] : null, x.depth > 1 ? h('span', {class: 'muted small'}, lab('meth.trace.depthSuffix', {depth: x.depth})) : null);
+  const item = x => h('li', null, idLink(project, x.id), x.kind ? h('span', {class: 'muted small'}, ` ${x.kind}`) : null, x.status ? [' ', chip(x.status)] : null, x.depth > 1 ? h('span', {class: 'muted small'}, liveLabel('meth.trace.depthSuffix', {depth: x.depth})) : null);
   const list = (title, items) => (items || []).length ? h('section', null, h('h3', null, title), h('ul', null, items.map(item))) : null;
-  return panel(lab('meth.trace.heading'),
+  return panel(liveLabel('meth.trace.heading'),
     h('div', {class: 'm-trace'},
-      (trace.findings || []).length ? h('section', null, h('h3', null, lab('meth.trace.findings')), trace.findings.map(f => findingView(project, f))) : null,
-      (trace.plans || []).length ? h('section', null, h('h3', null, lab('meth.trace.plans')), h('ul', null, trace.plans.map(pl => h('li', null, h('a', {href: route.plan(project, pl.id)}, pl.id), pl.prediction ? [' · ', predictionView(pl.prediction, pl.recordedBy)] : null, (pl.produced || []).length ? [' → ', idLinks(project, pl.produced)] : null)))) : null,
-      list(lab('meth.trace.dependents'), trace.dependents),
-      list(lab('meth.trace.dependsOn'), trace.dependsOn),
-      list(lab('meth.trace.supersedes'), trace.supersedes),
-      list(lab('meth.trace.raisedIn'), trace.raisedIn),
+      (trace.findings || []).length ? h('section', null, h('h3', null, liveLabel('meth.trace.findings')), trace.findings.map(f => findingView(project, f))) : null,
+      (trace.plans || []).length ? h('section', null, h('h3', null, liveLabel('meth.trace.plans')), h('ul', null, trace.plans.map(pl => h('li', null, h('a', {href: route.plan(project, pl.id)}, pl.id), pl.prediction ? [' · ', predictionView(pl.prediction, pl.recordedBy)] : null, (pl.produced || []).length ? [' → ', idLinks(project, pl.produced)] : null)))) : null,
+      list(liveLabel('meth.trace.dependents'), trace.dependents),
+      list(liveLabel('meth.trace.dependsOn'), trace.dependsOn),
+      list(liveLabel('meth.trace.supersedes'), trace.supersedes),
+      list(liveLabel('meth.trace.raisedIn'), trace.raisedIn),
     ),
     {className: 'm-trace-panel'},
   );
@@ -903,27 +901,27 @@ export async function recordPage(ctx) {
   const body = recordBody(project, r, d);
   const node = h('div', {class: 'methodology-record'},
     pageHead({
-      crumbs: [{label: lab('meth.page.title'), href: route.methodology(project)}, {label: r.id}],
+      crumbs: [{label: liveLabel('meth.page.title'), href: route.methodology(project)}, {label: r.id}],
       title: h('span', null, words(r.title || r.id)),
-      chips: [r.kind ? chipEnum('kind', r.kind, 'info') : null, status ? chipEnum('status', status) : null, r.via === 'alias' ? chipLab('meth.record.aliasChip', 'muted', null, {id: r.id}) : null],
-      meta: [r.createdAt ? lab('meth.record.createdMeta', {date: day(r.createdAt)}) : null, r.createdBy ? lab('meth.record.bySuffix', {by: r.createdBy}) : null],
+      chips: [r.kind ? chipEnum('kind', r.kind, 'info') : null, status ? chipEnum('status', status) : null, r.via === 'alias' ? liveChip('meth.record.aliasChip', 'muted', {id: r.id}, null) : null],
+      meta: [r.createdAt ? liveLabel('meth.record.createdMeta', {date: day(r.createdAt)}) : null, r.createdBy ? liveLabel('meth.record.bySuffix', {by: r.createdBy}) : null],
     }),
     annotationSourceLinks(project, d.annotationSources),
-    (d.supersededBy || []).length ? h('p', {class: 'm-superseded', role: 'note'}, lab('meth.record.supersededBy'), idLinks(project, d.supersededBy.map(x => x.id))) : null,
+    (d.supersededBy || []).length ? h('p', {class: 'm-superseded', role: 'note'}, liveLabel('meth.record.supersededBy'), idLinks(project, d.supersededBy.map(x => x.id))) : null,
     // An archive record whose own body is empty has its content in the Archive panel: no panel
     // that would hold only a folded Fields list.
-    d.archive && !body.parts.length ? null : panel(r.kind === 'decision' ? lab('meth.record.titleDecision') : (r.kind ? enumLab('kind', r.kind) : lab('meth.record.titleRecord')), h('div', {class: 'm-record-body'}, body.parts, body.fields)),
+    d.archive && !body.parts.length ? null : panel(r.kind === 'decision' ? liveLabel('meth.record.titleDecision') : (r.kind ? enumLab('kind', r.kind) : liveLabel('meth.record.titleRecord')), h('div', {class: 'm-record-body'}, body.parts, body.fields)),
     archivePanel(project, d, body.fields),
     d.archive ? successorsPanel(project, d.successors) : null,
-    (d.sources || []).length ? panel(lab('meth.record.sourcesHeading'), sourceList(project, d.sources), {count: d.sources.length}) : null,
+    (d.sources || []).length ? panel(liveLabel('meth.record.sourcesHeading'), sourceList(project, d.sources), {count: d.sources.length}) : null,
     migrated.length || r.standing
-      ? panel(lab('meth.migrated.head'), h('div', {class: 'm-words'}, migrated.length ? migrated.map(w => migratedView(project, w, {head: false})) : migratedView(project, null, {standing: r.standing, head: false})), {count: migrated.length || undefined, className: 'm-migrated-panel'})
+      ? panel(liveLabel('meth.migrated.head'), h('div', {class: 'm-words'}, migrated.length ? migrated.map(w => migratedView(project, w, {head: false})) : migratedView(project, null, {standing: r.standing, head: false})), {count: migrated.length || undefined, className: 'm-migrated-panel'})
       : null,
-    userWords.length ? panel(lab('meth.record.wordsHeading'), wordsView(userWords, project), {count: userWords.length, className: 'm-words-panel'}) : null,
-    linkList(project, d.links) ? panel(lab('meth.record.linksHeading'), linkList(project, d.links)) : null,
+    userWords.length ? panel(liveLabel('meth.record.wordsHeading'), wordsView(userWords, project), {count: userWords.length, className: 'm-words-panel'}) : null,
+    linkList(project, d.links) ? panel(liveLabel('meth.record.linksHeading'), linkList(project, d.links)) : null,
     tracePanel(project, trace),
     (d.history || []).length
-      ? panel(lab('meth.record.historyHeading'), table([lab('meth.texts.colSeq'), lab('meth.record.historyColAction'), lab('meth.record.historyColActor'), lab('meth.record.historyColAt')], d.history.map(e => [String(e.seq ?? ''), e.action, e.actor, h('span', {class: 'date'}, String(e.at || '').slice(0, 16).replace('T', ' '))]), {className: 'm-history'}), {count: d.history.length})
+      ? panel(liveLabel('meth.record.historyHeading'), table([liveLabel('meth.texts.colSeq'), liveLabel('meth.record.historyColAction'), liveLabel('meth.record.historyColActor'), liveLabel('meth.record.historyColAt')], d.history.map(e => [String(e.seq ?? ''), e.action, e.actor, h('span', {class: 'date'}, String(e.at || '').slice(0, 16).replace('T', ' '))]), {className: 'm-history'}), {count: d.history.length})
       : null,
   );
   renderMath(node)?.catch?.(() => {});
@@ -937,9 +935,9 @@ export async function sourcePage(ctx) {
   const d = (await ctx.api(`${apiBase(project)}/sources/${enc(ref)}/view`)).data;
   const node = h('div', {class: 'methodology-source'},
     pageHead({
-      crumbs: [{label: lab('meth.page.title'), href: route.methodology(project)}, d.rec ? {label: d.rec, href: route.methodologyRecord(project, d.rec)} : null, {label: lab('meth.source.crumbSource', {ref: d.ref})}].filter(Boolean),
+      crumbs: [{label: liveLabel('meth.page.title'), href: route.methodology(project)}, d.rec ? {label: d.rec, href: route.methodologyRecord(project, d.rec)} : null, {label: liveLabel('meth.source.crumbSource', {ref: d.ref})}].filter(Boolean),
       title: h('span', null, words(d.title || d.path || tx('meth.source.crumbSource', {ref: d.ref}))),
-      chips: [chip(d.kind || 'markdown', 'info'), sourceStateKey(d.state) ? chipLab(sourceStateKey(d.state), 'warn', {'data-state': d.state}) : null],
+      chips: [chip(d.kind || 'markdown', 'info'), sourceStateKey(d.state) ? liveChip(sourceStateKey(d.state), 'warn', undefined, {'data-state': d.state}) : null],
       meta: [h('code', null, d.path || ''), d.anchor ? ` § ${d.anchor}` : null],
     }),
     prose(d.html || '', 'm-source-prose'),
@@ -950,7 +948,7 @@ export async function sourcePage(ctx) {
 // The project's home: the user's queue as four counts with links (6.4).
 export function queueCounts(project, queue) {
   const link = route.methodology(project);
-  const line = (n, key) => h('li', {class: n ? 'has-items' : null}, h('a', {href: link}, h('b', {class: 'num'}, String(n || 0)), ' ', lab(key)));
+  const line = (n, key) => h('li', {class: n ? 'has-items' : null}, h('a', {href: link}, h('b', {class: 'num'}, String(n || 0)), ' ', liveLabel(key)));
   return h('div', {class: 'm-home-queue', 'data-count': String(queue.count || 0)},
     h('ul', {class: 'm-home-counts'},
       line(queue.blueprintProposals, 'meth.queueCount.blueprintProposals'),
@@ -958,6 +956,6 @@ export function queueCounts(project, queue) {
       line(queue.openDecisions, 'meth.queueCount.openDecisions'),
       line(queue.reviewDecisions, 'meth.queueCount.reviewDecisions'),
     ),
-    h('a', {class: 'btn small', href: link}, lab('meth.queueCount.openPageBtn')),
+    h('a', {class: 'btn small', href: link}, liveLabel('meth.queueCount.openPageBtn')),
   );
 }

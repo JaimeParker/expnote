@@ -2716,30 +2716,17 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
         lines_sha = anchor_sha(store.conn, ann) if doc else ann["version_sha256"]
         followed = {}
         if doc and anchor_rev < head_rev:
-            from expnote.research.reanchor import reanchor
+            from expnote.research.reanchor import passage_now
 
             now_sha = effective_sha(store.conn, doc["doc_id"], ann["version_seq"])
-            moved = reanchor(
+            anchor, followed = passage_now(
                 doc_text(store, lines_sha, context.entry.id),
                 doc_text(store, now_sha, context.entry.id),
                 stored_anchor,
                 anchor if anchor.get("lineStart") is not None else None,
+                anchor,
             )
-            anchor = {
-                **{
-                    k: v
-                    for k, v in anchor.items()
-                    if k not in ("startOffset", "endOffset", "start", "end")
-                },
-                "lineStart": moved["lineStart"],
-                "lineEnd": moved["lineEnd"],
-                "excerpt": moved["excerpt"],
-            }
             lines_sha = now_sha
-            if moved.get("passageRemoved"):
-                followed["passageRemoved"] = True
-            elif moved.get("quoteChange"):
-                followed["quoteChange"] = moved["quoteChange"]
         base_ver_seq = stored_anchor.get("baseVersionSeq", ann["version_seq"])
         base_sha = stored_anchor.get("baseSha256", ann["version_sha256"])
         is_superseded = (

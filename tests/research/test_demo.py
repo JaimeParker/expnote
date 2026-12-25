@@ -858,8 +858,7 @@ def test_demo_overview_routes_answer_annotations_flag(client):
         ("ANN-0004", "DOC-0004/ANN-2", "ANN-2", {"kind": "doc", "id": "DOC-0004"}),
     ]
     assert block["versionSeq"] == 1 and block["currentRecorded"] is True
-    assert block["capabilities"]["decide"] is False
-    assert block["capabilities"]["recordVersion"] is True
+    assert block["capabilities"]["annotate"] is True
     # The other Overview routes answer the flag too.
     ev = client.get(
         f"{base}/ev/EV--PLAN-001 Two-arm comparison", params={"annotations": "1"}

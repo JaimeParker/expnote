@@ -1,5 +1,5 @@
 import { bind, formatError, getLang, onLangChange, t } from "/research/i18n-research.js";
-import { clear, errorBox, h, prose } from "/research/ui.js";
+import { clear, errorBox, h, liveLabel, prose } from "/research/ui.js";
 
 const TITLES = {
   plan: () => t("core.templates.title.plan"),
@@ -93,9 +93,7 @@ export function wireTemplates({ panel, api, post, scope, onSaved }) {
   // Which template new documents of this kind get, and where the shared one is edited.
   function inheritance(row) {
     const line = (key, extra) => {
-      const words = h("span", null, t(key));
-      bind(words, "text", (api) => api.t(key));
-      return h("p", { class: "settings-note small template-inherit" }, words, " ", extra);
+      return h("p", { class: "settings-note small template-inherit" }, liveLabel(key), " ", extra);
     };
     if (scope === "global") return line("core.templates.inheritDefaults");
     if (!row.source) return null; // a reference file has no shared counterpart

@@ -187,31 +187,12 @@ def ensure_registered(store, row):
 
 
 def capabilities(*, project_layer=None, readonly=False, historical=False):
-    resolved = doc_capabilities.resolve(
+    return doc_capabilities.page_capabilities(
         RUNS_DOC_KIND,
-        project=project_layer or {},
-        facts={"readonly": readonly, "historical": historical},
+        project_layer=project_layer,
+        readonly=readonly,
+        historical=historical,
     )
-    annotate = resolved["annotate"] and not readonly
-    reason = None
-    if readonly:
-        reason = "readonly workspace"
-    elif resolved.get("configError"):
-        reason = resolved["configError"]
-    elif not resolved["annotate"]:
-        reason = "annotations switched off"
-    return {
-        "annotate": annotate,
-        "edit": resolved["edit"],
-        "editLock": resolved["editLock"],
-        "configError": resolved.get("configError"),
-        "editSource": resolved["editSource"],
-        "annotateSource": resolved["annotateSource"],
-        "batches": False,
-        "decide": False,
-        "recordVersion": annotate,
-        "readonlyReason": reason,
-    }
 
 
 # ---- reading -------------------------------------------------------------------
@@ -266,13 +247,6 @@ def annotation_payload(store, row, *, readonly=False, project_layer=None, versio
     caps = capabilities(
         project_layer=project_layer, readonly=readonly, historical=historical
     )
-    if historical:
-        caps = {
-            **caps,
-            "annotate": False,
-            "recordVersion": False,
-            "readonlyReason": "historical version",
-        }
     ann_rows = []
     if doc_id is not None and matched is not None:
         ann_rows = sorted(
@@ -316,11 +290,7 @@ def annotation_payload(store, row, *, readonly=False, project_layer=None, versio
     )
     if annotations:
         annotation_activity.enrich_rows(store, payload["annotations"])
-    payload["annotationActivity"] = (
-        annotation_activity.document_activity(store, doc_id=doc_id)
-        if doc_id
-        else annotation_activity.empty_activity()
-    )
+    payload["annotationActivity"] = annotation_activity.page_activity(store, doc_id)
     from expnote.research import annotation_markup
 
     return annotation_markup.render_rows(payload, annotation_markup.RunsMarkup())
@@ -465,11 +435,7 @@ def create_annotation(
     store.event("annotation", values["id"], "create", None, values)
     created = store.get("annotations", values["id"])
     return {
-        "annotation": serialize_annotation(
-            store,
-            created,
-            context_scope=annotation_address.scope_for_doc(created["doc_id"]),
-        ),
+        "annotation": serialize_annotation(store, created),
         "docId": created["doc_id"],
     }
 

@@ -865,6 +865,25 @@ def _closed(ann):
     )
 
 
+def replies_by_annotation(store, annotation_ids):
+    """The replies of `annotation_ids`, grouped by annotation id, from one
+    query (in the order they were written). Payloads built from many
+    annotations load them once instead of once per row."""
+    ids = [ident for ident in dict.fromkeys(annotation_ids) if ident]
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    grouped: dict[str, list] = {}
+    for reply in store.conn.execute(
+        f"SELECT * FROM annotation_replies WHERE annotation_id IN ({marks}) "
+        "ORDER BY rowid",
+        ids,
+    ):
+        row = dict(reply)
+        grouped.setdefault(row["annotation_id"], []).append(row)
+    return grouped
+
+
 def annotation_awaiting(ann, replies):
     """Single source of truth for whether an annotation owes agent or user action."""
     if _closed(ann):

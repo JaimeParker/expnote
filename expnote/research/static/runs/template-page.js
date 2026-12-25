@@ -180,7 +180,7 @@ export class TemplatePage extends RunsPage {
     return this.paintView(r, main, token);
   }
 
-  heroHtml(r, template) {
+  heroOf(r, template) {
     const status = (template.hide || []).includes("status") ? "" : `${statusBadge(r.status, statusesOf(template))} `;
     return hero(`<code>${esc(r.id)}</code>`, `${status}${esc(r.collection_title)} / ${esc(r.topic_title)}`);
   }
@@ -200,7 +200,7 @@ export class TemplatePage extends RunsPage {
     const edit = editable
       ? `<div class="record-actions"><button class="top-button" type="button" data-action="edit"><i data-lucide="edit-3"></i><span data-i18n="runs.actions.edit">${esc(t("runs.actions.edit"))}</span></button><span class="edit-status" id="runEditStatus"></span></div>`
       : "";
-    paint(main, `${this.heroHtml(r, template)}${this.readonlyNotice(r)}${this.noticeHtml(r)}${edit}`);
+    paint(main, `${this.readonlyNotice(r)}${this.noticeHtml(r)}${edit}`, this.heroOf(r, template));
     const body = h("div", { class: "run-sections" });
     main.append(body);
     const hosts = sections.map((section) => this.host(section, template, body, main));
@@ -264,7 +264,7 @@ export class TemplatePage extends RunsPage {
   async paintEdit(r, main) {
     const template = this.pick.template;
     this.fields = this.editFields(template);
-    paint(main, this.heroHtml(r, template));
+    paint(main, "", this.heroOf(r, template));
     const form = h("form", { class: "edit-form" });
     const stamp = h("input", { type: "hidden", name: "expected_updated_at", value: r.updated_at || "" });
     stamp.value = r.updated_at || "";

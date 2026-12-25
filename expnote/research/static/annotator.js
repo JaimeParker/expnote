@@ -1,14 +1,9 @@
-import { h, chip, docLabel, emptyState, icon, led, mdBlock, store, withStyle } from '/research/ui.js';
+import { h, bindText, chip, docLabel, emptyState, icon, led, liveChip, liveLabel, mdBlock, segmented, store, withStyle } from '/research/ui.js';
 import { mathNodes, renderMath } from '/research/math.js';
 import { authorOf, awaitingLine, mentionHint, messageRow, overlappingThreads, replyAuthors, threadPicker, threadProducts } from '/research/thread-ui.js';
 import { avatarEl } from '/research/avatars.js';
 import { t, bind, onLangChange, getLang, has, formatError } from '/research/i18n-research.js';
 
-const L = (key, params) => t(key, params);
-function bindText(el, key, params) {
-  bind(el, 'text', () => typeof key === 'function' ? key() : t(key, typeof params === 'function' ? params() : params));
-  return el;
-}
 function enumLabel(prefix, value) {
   const raw = String(value ?? '');
   const key = `${prefix}.${raw}`;
@@ -17,16 +12,6 @@ function enumLabel(prefix, value) {
 function boundChip(prefix, value, tone) {
   const c = chip(enumLabel(prefix, value), tone);
   if (c) bind(c, 'text', () => enumLabel(prefix, value));
-  return c;
-}
-function locSpan(key, params, props) {
-  const s = h('span', props || null, t(key, typeof params === 'function' ? params() : params));
-  bind(s, 'text', () => t(key, typeof params === 'function' ? params() : params));
-  return s;
-}
-function locChip(key, params, tone) {
-  const c = chip(t(key, typeof params === 'function' ? params() : params), tone);
-  if (c) bind(c, 'text', () => t(key, typeof params === 'function' ? params() : params));
   return c;
 }
 // A compact card action: a native icon-only button whose accessible name
@@ -65,18 +50,20 @@ export const FULL_ANNOTATIONS = Object.freeze({
   intents: ANNOTATION_INTENTS, drafts: true, batches: true, decide: true,
   statuses: ANNOTATION_STATUSES, recordVersion: false,
 });
-// The features a page shows: what it declared, less what the server switches
-// off. A server capability never adds a feature the page did not declare.
+// The features a page shows: what it declared. The server's capabilities
+// (`annotate`, `edit`, `editLock`, ... from doc_capabilities) carry no feature
+// keys; only `annotate: false` (an older version, a locked page) takes
+// "Record this version" away.
 export function annotationFeatures(declared = FULL_ANNOTATIONS, caps = {}) {
   const d = declared || {};
-  const batches = Boolean(d.batches) && caps.batches !== false;
+  const batches = Boolean(d.batches);
   return {
     intents: ANNOTATION_INTENTS.filter(i => (d.intents || []).includes(i)),
     drafts: Boolean(d.drafts),
     batches,
-    decide: Boolean(d.decide) && caps.decide !== false,
+    decide: Boolean(d.decide),
     statuses: ANNOTATION_STATUSES.filter(s => (d.statuses || []).includes(s) && (s !== 'needs_research' || batches)),
-    recordVersion: Boolean(d.recordVersion) && caps.recordVersion !== false,
+    recordVersion: Boolean(d.recordVersion) && caps.annotate !== false,
   };
 }
 export function intentOf(input) {
@@ -958,7 +945,7 @@ export function amendmentNote(ann) {
   if (ann?.passageRemoved) {
     const before = ann.anchor?.exact;
     return h('p', {class:'annotation-amend is-removed small', 'data-amend':'removed'},
-      locChip('ann.amend.removed', null, 'warn'),
+      liveChip('ann.amend.removed', 'warn', null),
       before ? h('del', {class:'annotation-amend-before', title: String(before)}, clip(before)) : null);
   }
   const change = ann?.quoteChange;
@@ -1615,9 +1602,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       if (nextCategory === 'note') typeChip.removeAttribute('data-intent');
       else typeChip.setAttribute('data-intent', nextIntent);
       typeChip.textContent = typeLabel();
-      for (const btn of toggles) {
-        btn.setAttribute('aria-pressed', String(btn.getAttribute('data-category') === nextCategory));
-      }
+      routing.set(nextCategory);
       setSelectValue(intentSel, nextIntent, v => intentOf(v) ?? 'comment');
       intentSel.setAttribute('data-intent', nextIntent);
       setHidden(intentSel, nextCategory === 'note');
@@ -1668,18 +1653,21 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           : t('ann.intent.updatedToast', {intent:enumLabel('ann.intent', intent)}));
       });
     }
-    for (const cat of DRAFT_CATEGORIES) {
-      const btn = bindText(h('button', {
-        type:'button', 'data-category':cat,
-        onclick: () => changeRouting(cat, cat === category ? intent : 'comment'),
-      }), cat === 'read' ? 'ann.draftCategory.read' : 'ann.card.noteShort');
-      if (cat === 'note') bind(btn, 'title', () => t('ann.draftCategory.note'));
-      toggles.push(btn);
-    }
-    const toggle = h('div', {class:'segmented annotation-category-toggle', role:'group'}, toggles);
-    bind(toggle, 'aria-label', () => t('ann.category.aria'));
+    // changeRouting moves the selection itself, and puts it back when the write fails.
+    const routing = segmented(DRAFT_CATEGORIES.map(cat => ({
+      key: cat,
+      'data-category': cat,
+      label: () => t(cat === 'read' ? 'ann.draftCategory.read' : 'ann.card.noteShort'),
+      title: cat === 'note' ? () => t('ann.draftCategory.note') : null,
+    })), {
+      className: 'segmented annotation-category-toggle',
+      label: () => t('ann.category.aria'),
+      value: category,
+      onSelect: cat => { changeRouting(cat, cat === category ? intent : 'comment'); return false; },
+    });
+    toggles.push(...routing.node.children);
     intentSel = intentSelect(ann, (e, sel) => changeRouting(category, intentOf(sel.value) ?? 'comment'), F.intents);
-    actions.append(toggle, intentSel);
+    actions.append(routing.node, intentSel);
     showRouting(category, intent);
     return tools;
   }
@@ -1725,7 +1713,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     ));
   }
 
-  let activeFilter = 'all';
   const cardEntries = [];
   const filterDefs = [
     ['all', () => t('ann.filter.all',{count:annotations.length})],
@@ -1733,10 +1720,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     ['draft', () => t('ann.filter.draft',{count:unsent.length})],
     ['direct', () => t('ann.filter.direct',{count:directCount})],
   ];
-  const filterButtons = new Map();
   const applyFilter = next => {
-    activeFilter = next;
-    for (const [key, btn] of filterButtons) btn.setAttribute('aria-pressed', String(key === next));
     for (const {ann, card} of cardEntries) {
       const show = next === 'all'
         || (next === 'open' && isOpen(ann))
@@ -1746,27 +1730,17 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
   };
   if (annotations.length) {
-    const seg = h('div', {class:'segmented annotation-filters', role:'group'},
-      // Where annotations are published on send there are no drafts to filter.
-      filterDefs.filter(([key]) => key !== 'draft' || F.drafts).map(([key, label]) => {
-        const btn = h('button', {
-          type:'button',
-          'aria-pressed': String(key === activeFilter),
-          onclick: () => applyFilter(key),
-        }, label());
-        bind(btn,'text',label);
-        filterButtons.set(key, btn);
-        return btn;
-      }),
-    );
-    bind(seg,'aria-label',()=>t('ann.filter.groupAria'));
-    panel.append(seg);
+    // Where annotations are published on send there are no drafts to filter.
+    const items = filterDefs.filter(([key]) => key !== 'draft' || F.drafts).map(([key, label]) => ({key, label}));
+    panel.append(segmented(items, {
+      className: 'segmented annotation-filters', label: () => t('ann.filter.groupAria'), value: 'all', onSelect: applyFilter,
+    }).node);
   }
 
   if (!annotations.length) {
     panel.append(emptyState(
-      locSpan(readonly ? 'ann.empty.readonly' : F.drafts ? 'ann.empty.editable' : 'ann.empty.sendEditable'),
-      locSpan(readonly ? 'ann.empty.readonlyHint' : F.drafts ? 'ann.empty.editableHint' : 'ann.empty.sendEditableHint'),
+      liveLabel(readonly ? 'ann.empty.readonly' : F.drafts ? 'ann.empty.editable' : 'ann.empty.sendEditable'),
+      liveLabel(readonly ? 'ann.empty.readonlyHint' : F.drafts ? 'ann.empty.editableHint' : 'ann.empty.sendEditableHint'),
     ));
   }
 
@@ -1895,10 +1869,10 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       publishedCard ? null : kindChip,
       (publishedCard && !settled) || ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
       publishedCard ? null : boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
-      publishedCard ? null : (ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
+      publishedCard ? null : (ann.ask ? liveChip('ann.ask.chip', ann.awaiting === 'agent' ? 'warn' : 'info', null)
         : ann.visibility === 'published' && F.drafts && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
       intentChip,
-      publishedCard ? null : (ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null),
+      publishedCard ? null : (ann.archived ? liveChip('ann.card.archivedChip', 'muted', null) : null),
       unifiedMore ? publishedTools : cardTools ?? (ownTools.length ? h('div', {class:'annotation-card-tools'}, ownTools) : null),
     );
     card.append(head);
@@ -2155,7 +2129,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         if (open) fold.setAttribute?.('open', ''); else fold.removeAttribute?.('open');
       };
       setOpen(startOpen);
-      const unreadChip = locChip('ann.thread.unread', () => ({count: ann.unreadCount ?? unread}), 'warn');
+      const unreadChip = liveChip('ann.thread.unread', 'warn', () => ({count: ann.unreadCount ?? unread}));
       if (unreadChip) unreadChip.setAttribute?.('class', `${unreadChip.getAttribute?.('class') || 'chip'} annotation-thread-unread`);
       const replyCount = h('span', {class:'muted small num annotation-thread-count'});
       bind(replyCount, 'text', () => t('ann.thread.replies', {count: replies.length}));

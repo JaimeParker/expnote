@@ -285,6 +285,42 @@ def test_historical_drafts_carried_count_and_gui_actor(tmp_path):
         assert store.rows("annotation_events")[-1]["actor"] == "gui"
 
 
+def test_a_carried_open_row_of_an_archived_topic_is_marked(tmp_path):
+    client, headers, doc, source, args = world(tmp_path)
+    url = P + "/docs/" + doc["doc_id"]
+    first = legacy_draft(
+        doc["doc_id"], doc["current_sha256"], "open", {"exact": "Section"}
+    )
+    ident = first["annotation"]["id"]
+    published = client.post(
+        P + "/batches/" + first["batch"]["batch_id"] + "/publish",
+        headers=headers,
+        json={
+            "expectedVersion": first["batch"]["version"],
+            "action": "rewrite",
+            "shownActions": shown_actions(client, url),
+        },
+    )
+    assert published.status_code == 200, published.text
+    source.write_text("# Second\n")
+    command(*args, "--force-unread", "--apply")
+    carried = client.get(url).json()["data"]["carriedOpen"]
+    assert [(a["id"], a["archived"]) for a in carried] == [(ident, False)]
+    # What adopt leaves behind: the topic's rows marked as archive.
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        store.conn.execute(
+            "INSERT INTO adoptions(adoption_id, topics_json, backup_dir, "
+            "counts_json, at) VALUES (1, '[]', 'backup', '{}', 'at')"
+        )
+        store.conn.execute(
+            "INSERT INTO archive_marks(rec_id, source_table, source_key, "
+            "adoption_id, marked_at) VALUES (?, 'annotations', ?, 1, 'at')",
+            (ident, ident),
+        )
+    carried = client.get(url).json()["data"]["carriedOpen"]
+    assert [(a["id"], a["archived"]) for a in carried] == [(ident, True)]
+
+
 def test_historical_drafts_and_open_feedback_across_three_versions(tmp_path):
     client, headers, doc, source, args = world(tmp_path)
     url = P + "/docs/" + doc["doc_id"]

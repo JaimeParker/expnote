@@ -35,21 +35,11 @@
 // D3 (`./annotation-links.js`, `mountAnnotationLinks(ctx)`) owns the
 // DSN/plan/research/revise controls; this module only hands it the same
 // context object and tolerates its absence.
-import { h, chip, clear, documentHref, emptyBox, led, panel, route } from '/research/ui.js';
+import { h, clear, documentHref, emptyBox, led, liveChip, liveLabel, panel, route, segmented } from '/research/ui.js';
 import { t, bind, getLang, has, formatError } from '/research/i18n-research.js';
 import { mathNodes } from '/research/math.js';
 
 const L = (key, params) => t(key, params);
-function locSpan(key, params, props) {
-  const s = h('span', props || null, L(key, typeof params === 'function' ? params() : params));
-  bind(s, 'text', () => L(key, typeof params === 'function' ? params() : params));
-  return s;
-}
-function locChip(key, params, tone) {
-  const c = chip(L(key, typeof params === 'function' ? params() : params), tone);
-  if (c) bind(c, 'text', () => L(key, typeof params === 'function' ? params() : params));
-  return c;
-}
 function byClassAll(root, name) {
   try {
     if (typeof root?.querySelectorAll === 'function') {
@@ -368,16 +358,16 @@ export function mountAnnotationActivity(ctx) {
     && Number(foldEl?.getAttribute?.('data-unread')) > 0;
   const waitingSaysAwaiting = signals.awaiting && byClassAll(card, 'annotation-ask-waiting').length > 0;
   const chipsRow = h('div', { class: 'chips annotation-activity-signals' });
-  const unreadChip = signals.unread && !foldSaysUnread ? locChip('ann.activity.unreadCount', () => ({ count: ann.unreadCount ?? signals.unread }), 'warn') : null;
+  const unreadChip = signals.unread && !foldSaysUnread ? liveChip('ann.activity.unreadCount', 'warn', () => ({ count: ann.unreadCount ?? signals.unread })) : null;
   const markReadBtn = canMarkRead
     ? bind(h('button', { type: 'button', class: 'btn small ghost annotation-activity-mark-read' },
         L('ann.activity.markRead')), 'text', () => L('ann.activity.markRead'))
     : null;
   if (unreadChip) chipsRow.append(unreadChip);
   if (markReadBtn) chipsRow.append(markReadBtn);
-  if (signals.awaiting && !waitingSaysAwaiting) chipsRow.append(locChip('ann.activity.awaiting', null, 'info'));
-  if (signals.review) chipsRow.append(locChip('ann.activity.review', null, 'warn'));
-  if (signals.researched && !outcomes.length) chipsRow.append(locChip('ann.activity.outcome.researched', null, 'ok'));
+  if (signals.awaiting && !waitingSaysAwaiting) chipsRow.append(liveChip('ann.activity.awaiting', 'info', null));
+  if (signals.review) chipsRow.append(liveChip('ann.activity.review', 'warn', null));
+  if (signals.researched && !outcomes.length) chipsRow.append(liveChip('ann.activity.outcome.researched', 'ok', null));
   node.append(chipsRow);
 
   if (outcomes.length) {
@@ -554,7 +544,7 @@ function activityRow(project, item) {
       item.preview ? h('span', { class: 'act-preview annotation-activity-item-preview' }, mathNodes(item.preview)) : null,
     ),
     h('span', { class: 'act-trail' },
-      item.unreadCount > 0 ? locChip('ann.activity.unreadCount', { count: item.unreadCount }, 'warn') : null,
+      item.unreadCount > 0 ? liveChip('ann.activity.unreadCount', 'warn', { count: item.unreadCount }) : null,
       href ? h('span', { class: 'act-arrow', 'aria-hidden': 'true' }, '→') : null,
     ),
   );
@@ -600,40 +590,29 @@ export function annotationActivityPanel({ project, activity, docId = null, hideW
     }
     const rows = buckets[active] || [];
     if (!rows.length) {
-      list.append(emptyBox(locSpan('ann.activity.filterEmpty')));
+      list.append(emptyBox(liveLabel('ann.activity.filterEmpty')));
       return;
     }
     list.append(h('div', { class: 'act-list-wrap', 'data-tone': ACTIVITY_TONES[active] },
       h('ul', { class: 'annotation-activity-items act-items' }, rows.map((item) => activityRow(project, item)))));
   };
-  const tabs = h('div', { class: 'act-tabs annotation-activity-lights', role: 'group' }, ACTIVITY_BUCKETS.map((key) => {
+  const lights = segmented(ACTIVITY_BUCKETS.map((key) => {
     const count = buckets[key].length;
     const tone = count ? ACTIVITY_TONES[key] : 'off';
-    return h('button', {
-      class: 'act-tab', type: 'button', 'data-key': key, 'data-tone': tone, 'aria-pressed': 'false',
-      disabled: total ? null : true, onclick: () => setActive(key),
+    return {
+      key, 'data-key': key, 'data-tone': tone, disabled: total ? null : true,
+      content: [h('span', { class: 'act-tab-top' }, led(tone), h('span', { class: 'act-tab-count num' }, String(count))), tabLabel(BUCKET_LABEL_KEYS[key])],
+    };
+  }), {
+    className: 'act-tabs annotation-activity-lights', itemClass: 'act-tab', value: active,
+    onSelect: (key) => {
+      active = key;
+      renderList();
+      node.setAttribute('data-activity-panel', key);
     },
-      h('span', { class: 'act-tab-top' }, led(tone), h('span', { class: 'act-tab-count num' }, String(count))),
-      tabLabel(BUCKET_LABEL_KEYS[key]),
-    );
-  }));
-  function syncTabs() {
-    for (const tab of byClassAll(tabs, 'act-tab')) {
-      const on = tab.getAttribute?.('data-key') === active;
-      tab.setAttribute?.('aria-pressed', String(on));
-      const cls = String(tab.getAttribute?.('class') || '').split(/\s+/).filter(Boolean);
-      tab.setAttribute?.('class', (on ? [...new Set([...cls, 'is-active'])] : cls.filter((c) => c !== 'is-active')).join(' '));
-    }
-  }
-  function setActive(key) {
-    active = key;
-    syncTabs();
-    renderList();
-    try { node?.setAttribute?.('data-activity-panel', active); } catch { /* before first render */ }
-  }
-  const node = panel(locSpan('ann.activity.aria'), [tabs, list], {className: 'annotation-activity-panel'});
+  });
+  const node = panel(liveLabel('ann.activity.aria'), [lights.node, list], {className: 'annotation-activity-panel'});
   node.setAttribute('data-activity-panel', active || '');
-  syncTabs();
   renderList();
   return node;
 }

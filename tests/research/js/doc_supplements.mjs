@@ -161,7 +161,7 @@ function docEnv(over = {}) {
     html: '<h2 id="s1">Alpha</h2><p>main body</p><h2 id="s2">Beta</h2><p>more body</p>',
     versionSeq: 1, current_version_seq: 1, versions: [{version_seq: 1, annotation_count: 0}],
     annotations: [], records: [], decisions: [], annotationIndex: [],
-    capabilities: {annotate: false, batches: false, decide: false, recordVersion: false},
+    capabilities: {annotate: false},
     sha256: 'x', supplements: [], supplementParents: [], ...over,
   };
 }

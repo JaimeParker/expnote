@@ -727,7 +727,6 @@ def _annotated_html_and_payload(
     annotation payload (the `annotation` block of final plan §3). Read-only:
     the store is opened for preview, so this GET writes nothing. `version`
     renders the recorded text of that version."""
-    from expnote.research import annotation_activity
     from expnote.research.annotation_address import scope_for_doc
     from expnote.research.discuss_web import _preview_store
     from expnote.research.document_model import load_document, revision_html
@@ -736,11 +735,6 @@ def _annotated_html_and_payload(
     with _preview_store(view.project_id) as store:
         doc = load_document(view, kind, ident, store=store)
         payload = doc.annotation_payload(store, version=version)
-        payload["annotationActivity"] = (
-            annotation_activity.document_activity(store, doc_id=payload["docId"])
-            if payload["docId"]
-            else annotation_activity.empty_activity()
-        )
         if kind == "plan":
             from expnote.research.annotation_links import sources_for
 

@@ -24,6 +24,7 @@ from expnote.research.annotation_store import (
     RUNS_DOC_KIND,
     annotation_awaiting,
     awaiting_agents,
+    replies_by_annotation,
 )
 from expnote.research.doc_kinds import OVERVIEW_DOC_KINDS
 from expnote.research.errors import ResearchError
@@ -66,7 +67,7 @@ def awaiting_agent(store, kinds, product=None):
             list(kinds),
         )
     ]
-    replies = _replies(store, [r["id"] for r in rows])
+    replies = replies_by_annotation(store, [r["id"] for r in rows])
     docs = {d["doc_id"]: d for d in store.rows("discussion_docs")}
     out = []
     for row in rows:

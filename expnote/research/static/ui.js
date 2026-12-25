@@ -591,17 +591,12 @@ export function section(title, body, options = {}) {
 // Null when the page has none.
 export function attachmentsSection(items) {
   if (!items?.length) return null;
-  const text = (key) => {
-    const span = h("span", null, t(key));
-    bind(span, "text", (api) => api.t(key));
-    return span;
-  };
   const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
-  return section(text("core.attachments.title"), h("ul", { class: "related attachments" }, items.map((item) =>
+  return section(liveLabel("core.attachments.title"), h("ul", { class: "related attachments" }, items.map((item) =>
     h("li", null,
       item.available ? h("a", { href: item.href, target: "_blank", rel: "noopener" }, item.name) : item.name,
-      h("span", { class: "muted small" }, " ", text(`core.attachments.role.${item.role}`), ` · ${size(item.size)}`),
-      item.available ? null : h("span", { class: "muted small" }, " · ", text("core.attachments.missing"))))),
+      h("span", { class: "muted small" }, " ", liveLabel(`core.attachments.role.${item.role}`), ` · ${size(item.size)}`),
+      item.available ? null : h("span", { class: "muted small" }, " · ", liveLabel("core.attachments.missing"))))),
     { count: items.length, open: false, id: "attachments" });
 }
 
@@ -614,15 +609,14 @@ export function panel(title, body, { count, tone, className = "", aside } = {}) 
   );
 }
 
-export function pageHead({ crumbs = [], title, chips = [], meta = [], actions }) {
-  const crumbLabel = (c) => {
+// The trail above a page's title. An item is `{href?, labelKey, labelParams?}` for translated
+// words, or `{href?, label}` (words, or `(api) => words`). Null when the trail is empty.
+export function crumbs(list) {
+  if (!list.length) return null;
+  const words = (c) => {
     const key = c.labelKey || (c.label && typeof c.label === "object" && c.label.key ? c.label.key : null);
     const params = c.labelParams || (c.label && c.label.params) || undefined;
-    if (key) {
-      const span = h("span", null, t(key, params));
-      bind(span, "text", (api) => api.t(key, params));
-      return span;
-    }
+    if (key) return liveLabel(key, params);
     if (typeof c.label === "function") {
       const span = h("span", null, c.label({ getLang, t }));
       bind(span, "text", (api) => c.label(api));
@@ -630,23 +624,137 @@ export function pageHead({ crumbs = [], title, chips = [], meta = [], actions })
     }
     return c.label;
   };
-  let crumbsNav = null;
-  if (crumbs.length) {
-    crumbsNav = h(
-      "nav",
-      { class: "crumbs" },
-      crumbs.map((c, i) => [i ? h("span", { class: "sep", "aria-hidden": "true" }, "/") : null, c.href ? link(c.href, crumbLabel(c)) : h("span", null, crumbLabel(c))]),
-    );
-    bind(crumbsNav, "aria-label", (api) => api.t("common.nav.breadcrumb"));
-  }
+  const nav = h(
+    "nav",
+    { class: "crumbs" },
+    list.map((c, i) => [i ? h("span", { class: "sep", "aria-hidden": "true" }, "/") : null, c.href ? link(c.href, words(c)) : h("span", null, words(c))]),
+  );
+  bind(nav, "aria-label", (api) => api.t("common.nav.breadcrumb"));
+  return nav;
+}
+
+// A page's head: crumbs, the title with its chips, a meta line and the actions. `lead` sits
+// above the meta line, `after` below it; `className` and `titleProps` are a page's own look.
+export function pageHead({ crumbs: trail = [], className, title, titleProps, lead, chips = [], meta = [], after, actions }) {
   return h(
     "div",
-    { class: "page-head" },
-    crumbsNav,
-    h("div", { class: "title-row" }, h("h1", null, title), h("div", { class: "chips" }, chips)),
+    { class: className ? `page-head ${className}` : "page-head" },
+    crumbs(trail),
+    h("div", { class: "title-row" }, h("h1", titleProps || null, title), h("div", { class: "chips" }, chips)),
+    lead || null,
     meta.length ? h("div", { class: "meta-line" }, meta.filter(Boolean)) : null,
+    after || null,
     h("div", { class: "actions", "data-slot": "page-actions" }, actions || null),
   );
+}
+
+// ---- choice controls -------------------------------------------------------------------
+
+// ---- words that follow the language ----------------------------------------------------
+
+// Words that follow the language without a re-render. `key` is an i18n key, or a function that
+// returns the words; `params` may be a function, read again at every language change.
+function liveWords(key, params) {
+  return () => (typeof key === "function" ? key() : t(key, typeof params === "function" ? params() : params));
+}
+
+// Keeps an element's text in the current language. Returns the element.
+export function bindText(el, key, params) {
+  bind(el, "text", liveWords(key, params));
+  return el;
+}
+
+// A span of words in the current language (also for button and tab content that carries an
+// icon or a count).
+export function liveLabel(key, params, props) {
+  return bindText(h("span", props || null), key, params);
+}
+
+// A chip whose word follows the language. Null when the words are empty, as `chip`.
+export function liveChip(key, tone, params, attrs) {
+  const read = liveWords(key, params);
+  const c = chip(read(), tone, attrs);
+  if (c) bind(c, "text", read);
+  return c;
+}
+
+// One choice among pressed buttons. An item is `{key, label?, title?, content?, ...attributes}`:
+// `label()` and `title()` are live words (i18n), else `content` is the button's children.
+// `value` is the choice shown (null: none); a click is kept under `storeKey`, which the caller
+// reads back, since it also draws from it. `onSelect(key)` runs first: `false` leaves the
+// selection as it is. `set(key)` shows a choice made elsewhere. `label()` on the group names it
+// for a screen reader.
+export function segmented(items, { label, value, storeKey, className = "segmented", itemClass, onSelect } = {}) {
+  const buttons = new Map();
+  const set = (chosen) => {
+    for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === chosen));
+  };
+  const node = h("div", { class: className, role: "group" }, items.map(({ key, label: words, title, content, ...attributes }) => {
+    const button = h("button", {
+      type: "button",
+      class: itemClass,
+      ...attributes,
+      onclick: () => {
+        if (onSelect?.(key) === false) return;
+        set(key);
+        if (storeKey) store.set(storeKey, key);
+      },
+    }, content);
+    if (words) bind(button, "text", words);
+    if (title) bind(button, "title", title);
+    buttons.set(key, button);
+    return button;
+  }));
+  if (label) bind(node, "aria-label", label);
+  set(value);
+  return { node, set };
+}
+
+// Panel tabs: a strip of tabs over one panel. An item is `{key, content, render()}`; `render`
+// draws the panel when its tab is chosen. The tab stored under `storeKey` opens, `fallback`
+// before any choice. Left/Right/Home/End move along the strip and take focus with them;
+// `select(key)` and `step(delta)` leave focus where it is. `onSelect(key, index)` follows every
+// choice, the first one included.
+let tabPanels = 0;
+
+export function tabs(items, { label, storeKey, fallback, onSelect } = {}) {
+  const panelId = `tabpanel-${++tabPanels}`;
+  const panel = h("div", { role: "tabpanel", id: panelId });
+  const indexOf = (key) => items.findIndex((item) => item.key === key);
+  let index = 0;
+  const buttons = items.map(({ key, content }, i) =>
+    h("button", { type: "button", class: "tab", role: "tab", id: `tab-${key}`, "aria-controls": panelId, onclick: () => activate(i) }, content));
+  function activate(i) {
+    index = (i + items.length) % items.length;
+    const { key, render } = items[index];
+    store.set(storeKey, key);
+    buttons.forEach((button, j) => {
+      button.setAttribute("aria-selected", String(j === index));
+      button.setAttribute("tabindex", j === index ? "0" : "-1");
+    });
+    panel.setAttribute("aria-labelledby", `tab-${key}`);
+    append(clear(panel), [render()]);
+    onSelect?.(key, index);
+  }
+  const moves = { ArrowLeft: () => index - 1, ArrowRight: () => index + 1, Home: () => 0, End: () => items.length - 1 };
+  const onkeydown = (event) => {
+    // With a modifier the key is the browser's (Alt+Left is Back).
+    if (!moves[event.key] || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    activate(moves[event.key]());
+    buttons[index].focus();
+  };
+  const strip = h("div", { class: "tab-strip", role: "tablist", onkeydown }, buttons);
+  if (label) bind(strip, "aria-label", label);
+  activate(Math.max(0, indexOf(store.get(storeKey, fallback))));
+  return {
+    strip,
+    panel,
+    get index() { return index; },
+    select: (key) => activate(indexOf(key)),
+    step: (delta) => activate(index + delta),
+    button: (key) => buttons[indexOf(key)],
+  };
 }
 
 export function kv(pairs) {

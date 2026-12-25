@@ -82,11 +82,15 @@ const open = async (record, ws = null) => {
   const page = await open({...run, readonly: true, workspace_key: 'w0123456789'}, 'w0123456789');
   const node = page.node;
   const hero = node.byClass('hero')[0];
-  // hero: id in <code>, status badge, "collection / topic"
-  assert.equal(hero.children[0].tagName, 'H1');
-  assert.equal(text(hero.children[0].children[0]), 'mock-run-1');
-  assert.equal(hero.children[0].children[0].tagName, 'CODE');
-  const badge = hero.byClass('badge')[0];
+  // hero: the shared page head; id in <code>, status badge, "collection / topic"
+  assert.equal(hero.getAttribute('class'), 'page-head hero');
+  const title = hero.byTag('h1')[0];
+  assert.equal(title.parentNode.getAttribute('class'), 'title-row');
+  assert.equal(title.children[0].tagName, 'CODE');
+  assert.equal(text(title.children[0]), 'mock-run-1');
+  // the badge and the words are one item of the meta line, which lays its items apart
+  assert.equal(hero.byClass('meta-line')[0].children.length, 1);
+  const badge = hero.byClass('meta-line')[0].byClass('badge')[0];
   assert.equal(badge.getAttribute('class'), 'badge status-finished');
   assert.equal(badge.getAttribute('data-run-status'), 'finished');
   assert.match(text(hero), /Baseline \/ MockTopic/);

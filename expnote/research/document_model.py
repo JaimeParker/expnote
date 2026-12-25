@@ -58,6 +58,7 @@ from expnote.research.annotation_store import (
     check_version_choice,
     conflict,
     dump,
+    replies_by_annotation,
     review_pending,
     revision_shas,
     user_editable,
@@ -143,21 +144,6 @@ def view_for_project(project_id, *, refresh=True):
     return open_view(project_id, refresh=refresh)
 
 
-def _replies_by_annotation(store, annotation_ids):
-    ids = [ident for ident in dict.fromkeys(annotation_ids) if ident]
-    if not ids:
-        return {}
-    marks = ",".join("?" for _ in ids)
-    grouped: dict[str, list] = {}
-    for reply in store.conn.execute(
-        f"SELECT * FROM annotation_replies WHERE annotation_id IN ({marks}) "
-        "ORDER BY rowid",
-        ids,
-    ):
-        row = dict(reply)
-        grouped.setdefault(row["annotation_id"], []).append(row)
-    return grouped
-
 
 def _scope_string(scope):
     """The payload spelling of a scope: ``DOC-0042`` or ``topic:<id>``."""
@@ -173,10 +159,12 @@ def serialize_annotation(store, row, replies=None, *, context_scope=None):
     parsed `anchor`, its `replies`, and the address fields the frontend
     reads (`address`, `label`, `scope`, `localNo`, `legacyId`). `id` stays
     the internal global id. `label` is server-computed with the page's
-    scope: bare `ANN-<local>` inside its own scope, the full address
-    elsewhere."""
+    scope (`context_scope`; None: the row's own document): bare
+    `ANN-<local>` inside its own scope, the full address elsewhere."""
     if replies is None:
-        replies = _replies_by_annotation(store, [row["id"]]).get(row["id"], [])
+        replies = replies_by_annotation(store, [row["id"]]).get(row["id"], [])
+    if context_scope is None and row.get("doc_id"):
+        context_scope = annotation_address.scope_for_doc(row["doc_id"])
     out = {
         **agent_products.with_author(row),
         "ask": bool(row.get("ask")),
@@ -206,7 +194,7 @@ def serialize_annotation(store, row, replies=None, *, context_scope=None):
 
 def serialize_annotations(store, rows, *, context_scope=None):
     """`serialize_annotation` for many rows, replies loaded in one query."""
-    grouped = _replies_by_annotation(store, [row["id"] for row in rows])
+    grouped = replies_by_annotation(store, [row["id"] for row in rows])
     return [
         serialize_annotation(
             store, row, grouped.get(row["id"], []), context_scope=context_scope
@@ -683,16 +671,6 @@ class AnnotatableDoc(VersionedDoc):
     def annotation_payload(self, store, *, version=None) -> dict:
         raise NotImplementedError
 
-    def capabilities(self, store=None, **_facts):
-        return {
-            "annotate": False,
-            "edit": False,
-            "batches": False,
-            "decide": False,
-            "recordVersion": False,
-            "readonlyReason": "not annotatable",
-        }
-
     def record_version(self, store, *, expected_sha256):
         raise _bad_value(f"{self.kind} documents do not record versions")
 
@@ -830,15 +808,7 @@ class MethodologyDoc(AnnotatableDoc):
         )
 
     def capabilities(self, store=None, **_facts):
-        return {
-            "annotate": True,
-            "edit": False,
-            "editLock": "unsupported_kind",
-            "batches": True,
-            "decide": True,
-            "recordVersion": False,
-            "readonlyReason": None,
-        }
+        return doc_capabilities.page_capabilities(self.kind)
 
     def record_version(self, store, *, expected_sha256):
         row = self._row(store)
@@ -940,8 +910,9 @@ class MethodologyDoc(AnnotatableDoc):
         """The full legacy discussion-document payload (superset of what
         `discuss_web.document()` returned): the shared core above plus the
         rendered HTML, topic markup, batches, legacy-anchor translation,
-        `sectionTarget`, linked decisions and citing records."""
-        from expnote.research import discuss_web
+        `sectionTarget`, linked decisions, citing records and reader
+        activity."""
+        from expnote.research import annotation_activity, discuss_web
         from expnote.research.methodology_views import document_records
         from expnote.research.render import (
             locate_anchor_in_html,
@@ -959,7 +930,9 @@ class MethodologyDoc(AnnotatableDoc):
         anns = [
             {**a, "archived": a["id"] in archive.ids} for a in core["annotations"]
         ]
-        carried = core["carriedOpen"]
+        carried = [
+            {**a, "archived": a["id"] in archive.ids} for a in core["carriedOpen"]
+        ]
         previous = next((v for v in history if v["version_seq"] == seq - 1), None)
         banner = (
             None
@@ -1048,6 +1021,7 @@ class MethodologyDoc(AnnotatableDoc):
             markup.decision(item)
         for item in [doc, *topic_docs.values()]:
             markup.fields(item, markup.label, "title")
+        self._add_reader_activity(store, [*anns, *carried])
         return {
             **doc,
             **core,
@@ -1075,7 +1049,25 @@ class MethodologyDoc(AnnotatableDoc):
             "decisions": linked,
             "records": records,
             "sectionTarget": where,
+            "annotationActivity": annotation_activity.activity(
+                store, doc_id=self.doc_id
+            ),
         }
+
+    def _add_reader_activity(self, store, rows):
+        """Reader activity (workflow v2 D) on the page's rows: unread and
+        outcomes, and `canRecall` on an open ask (only methodology declares
+        drafts, so only its asks go back to one)."""
+        from expnote.research import annotation_activity
+        from expnote.research import methodology_store as ms
+
+        annotation_activity.enrich_rows(store, rows)
+        recallable = None
+        for row in rows:
+            if row.get("ask") and row["status"] == "open":
+                if recallable is None:
+                    recallable = ms.recallable_ask_ids(store, self.doc_id)
+                row["canRecall"] = row["id"] in recallable
 
 
 class OverviewDoc(AnnotatableDoc):
@@ -1249,26 +1241,9 @@ class OverviewDoc(AnnotatableDoc):
         }
 
     def capabilities(self, store=None, *, historical=False):
-        resolved = doc_capabilities.resolve(
-            self.kind, store=store, facts=self.doc_facts(historical=historical)
+        return doc_capabilities.page_capabilities(
+            self.kind, store=store, facts=self.doc_facts(), historical=historical
         )
-        annotate = resolved["annotate"]
-        return {
-            "annotate": annotate,
-            "edit": resolved["edit"],
-            "editLock": resolved["editLock"],
-            "configError": resolved.get("configError"),
-            "editSource": resolved["editSource"],
-            "annotateSource": resolved["annotateSource"],
-            "batches": False,
-            "decide": False,
-            "recordVersion": annotate,
-            "readonlyReason": (
-                None
-                if annotate
-                else resolved.get("configError") or "annotations switched off"
-            ),
-        }
 
     def annotation_payload(self, store, *, version=None):
         registered = self.registered_doc(store)
@@ -1301,13 +1276,6 @@ class OverviewDoc(AnnotatableDoc):
             annotation_address.scope_for_doc(doc_id) if doc_id else None
         )
         caps = self.capabilities(store, historical=readonly)
-        if readonly:
-            caps = {
-                **caps,
-                "annotate": False,
-                "recordVersion": False,
-                "readonlyReason": "historical version",
-            }
         from expnote.research import annotation_activity, annotation_markup, discuss_web
 
         serialized = serialize_annotations(
@@ -1345,6 +1313,9 @@ class OverviewDoc(AnnotatableDoc):
             else earlier_open_annotations(
                 store, doc_id, matched_seq, context_scope=context_scope
             )
+        )
+        payload["annotationActivity"] = annotation_activity.page_activity(
+            store, doc_id
         )
         markup = discuss_web.TopicMarkup(self.view)
         return annotation_markup.render_rows(payload, markup)

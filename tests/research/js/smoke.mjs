@@ -856,9 +856,15 @@ check("Restore previous puts the earlier text back", await waitFor(() => templat
   check("Theme edits Light and Dark tokens separately",
     themePane.byClass("theme-modes")[0].byTag("button").length === 2 && themePane.byClass("theme-row").length >= 30 &&
     themePane.byClass("theme-modes")[0].textContent.includes("Edit colors for:"));
+  const modesPressed = () => themePane.byClass("theme-modes")[0].byClass("segmented")[0].byTag("button")
+    .map((b) => b.getAttribute("aria-pressed")).join();
+  check("the mode being edited shows as selected", ["true,false", "false,true"].includes(modesPressed()));
   check("the theme editor is colors and shape: no font rows", themePane.textContent.includes("Colors and shape") &&
     themePane.query((n) => String(n.getAttribute("data-token")).startsWith("font-")).length === 0);
+  themePane.byClass("theme-modes")[0].byTag("button")[1].dispatch("click");
+  check("choosing Dark moves the selection", modesPressed() === "false,true", modesPressed());
   themePane.byClass("theme-modes")[0].byTag("button")[0].dispatch("click");
+  check("choosing Light moves it back", modesPressed() === "true,false", modesPressed());
   const accent = themePane.query((n) => n.getAttribute("id") === "theme-token-accent")[0];
   accent.value = "#123456";
   accent.dispatch("input");

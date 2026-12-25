@@ -139,6 +139,84 @@ def test_a_document_lock_beats_every_override(kind, facts, lock):
     assert denied.code == "DOC_LOCKED" and denied.details["editLock"] == lock
 
 
+def _page_caps(**changed):
+    """A Runs/Overview page's capabilities: all on, less what `changed` says."""
+    return {
+        "annotate": True,
+        "edit": True,
+        "editLock": None,
+        "configError": None,
+        "editSource": "builtin",
+        "readonlyReason": None,
+        **changed,
+    }
+
+
+_OFF = {"annotate": False}
+_LOCKED = {"edit": False, "editSource": "lock"}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({}, _page_caps()),
+        (
+            {"readonly": True},
+            _page_caps(**_OFF, **_LOCKED, editLock="readonly_workspace",
+                       readonlyReason="readonly workspace"),
+        ),
+        (
+            {"historical": True},
+            _page_caps(**_OFF, **_LOCKED, editLock="historical_version",
+                       readonlyReason="historical version"),
+        ),
+        (
+            {"readonly": True, "historical": True},
+            _page_caps(**_OFF, **_LOCKED, editLock="readonly_workspace",
+                       readonlyReason="historical version"),
+        ),
+        (
+            {"project_layer": {"runs_doc": {"annotate": False}}},
+            _page_caps(**_OFF, readonlyReason="annotations switched off"),
+        ),
+    ],
+)  # fmt: skip
+def test_runs_page_capabilities(kwargs, expected):
+    from expnote.research import runs_docs
+
+    assert runs_docs.capabilities(**kwargs) == expected
+
+
+def test_an_unreadable_project_layer_closes_a_runs_page():
+    """An `InvalidLayer` is never read as "no overrides" (it is an empty
+    dict, so `layer or {}` would have been)."""
+    from expnote.research import runs_docs
+
+    got = runs_docs.capabilities(project_layer=caps.InvalidLayer("bad layer"))
+    assert got == _page_caps(
+        **_OFF,
+        edit=False,
+        editLock="config_invalid",
+        editSource="invalid",
+        configError="bad layer",
+        readonlyReason="bad layer",
+    )
+
+
+def test_a_methodology_page_reads_no_layer():
+    fixed = {
+        "annotate": True,
+        "edit": False,
+        "editLock": "unsupported_kind",
+        "readonlyReason": None,
+    }
+    off = {"methodology": {"annotate": False}}
+    assert caps.page_capabilities("methodology") == fixed
+    assert caps.page_capabilities("methodology", project_layer=off) == fixed
+    unreadable = caps.InvalidLayer("bad layer")
+    assert caps.page_capabilities("methodology", project_layer=unreadable) == fixed
+
+
 def test_a_switched_off_edit_is_not_a_lock():
     got = caps.resolve(
         "plan",

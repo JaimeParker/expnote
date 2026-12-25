@@ -868,27 +868,18 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
             source[key] = located[key]
     followed = {}
     if anchor_rev < head_rev:
-        from expnote.research.reanchor import reanchor
+        from expnote.research.reanchor import passage_now
 
         now_sha = effective_sha(store.conn, row["doc_id"], row["version_seq"])
-        moved = reanchor(
-            made_on, discussions.doc_text(store, now_sha, project), raw_anchor, located
+        now, flags = passage_now(
+            made_on,
+            discussions.doc_text(store, now_sha, project),
+            raw_anchor,
+            located,
+            source,
         )
-        before = source
-        source = {
-            **{k: v for k, v in before.items() if k not in ("startOffset", "endOffset",
-                                                            "start", "end")},
-            "lineStart": moved["lineStart"],
-            "lineEnd": moved["lineEnd"],
-            "excerpt": moved["excerpt"],
-            "rev": head_rev,
-            "textSha256": now_sha,
-        }
-        followed["sourceAtAnchor"] = {**before, "rev": anchor_rev}
-        if moved.get("passageRemoved"):
-            followed["passageRemoved"] = True
-        elif moved.get("quoteChange"):
-            followed["quoteChange"] = moved["quoteChange"]
+        followed = {"sourceAtAnchor": {**source, "rev": anchor_rev}, **flags}
+        source = {**now, "rev": head_rev, "textSha256": now_sha}
     anchor = {k: v for k, v in raw_anchor.items() if k != "source"}
     anchor.setdefault("exact", None)
     anchor.setdefault("sectionPath", [])

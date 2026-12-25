@@ -838,8 +838,13 @@ def test_batched_replies_versions_and_readonly_document_preview(
     from test_discussions import command, publish_fixture
     from writekit import registered_vault
 
-    from expnote.research import discuss_web, discussions
+    from expnote.research import discussions
+    from expnote.research.annotation_address import scope_for_doc
     from expnote.research.annotation_store import AnnotationStore, store_path
+    from expnote.research.document_model import (
+        serialize_annotation,
+        serialize_annotations,
+    )
 
     registered_vault(tmp_path)
     command("topic", "new", "20261207_round", "--title", "Round", "--apply")
@@ -878,8 +883,15 @@ def test_batched_replies_versions_and_readonly_document_preview(
                 "VALUES (?, ?, 'agent', 'main', ?, '2026-12-07T00:00:00+00:00')",
                 (first, body, history[-1]["sha256"]),
             )
-        payloads = discuss_web.annotation_payloads(store, anns)
-        assert payloads == [discuss_web.annotation(store, a) for a in anns]
+        payloads = serialize_annotations(store, anns)
+        assert payloads == [serialize_annotation(store, a) for a in anns]
+        # The stored row first, then the computed fields, the address last.
+        assert list(payloads[0])[-6:] == [
+            "anchorRev", "address", "label", "scope", "localNo", "legacyId",
+        ]  # fmt: skip
+        # With no scope given, the row's own document is the context.
+        own = scope_for_doc(anns[0]["doc_id"])
+        assert payloads[0] == serialize_annotation(store, anns[0], context_scope=own)
         assert [r["body"] for r in payloads[0]["replies"]] == [
             "reply one",
             "reply two",
