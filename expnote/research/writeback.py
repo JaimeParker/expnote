@@ -98,6 +98,10 @@ class FileEdit:
     # A publication: the files (`attachments.File`) that the page attaches.
     attachments: list | None = None
     change_note: str | None = None  # of a store-held version
+    # A store-held page: "amend" fixes its current version in place (schema
+    # v30: the number and its annotations stay); None/"new-version" is the
+    # next version.
+    version_mode: str | None = None
 
 
 @dataclasses.dataclass
@@ -120,6 +124,7 @@ class Change:
     attachments: list | None = None  # `attachments.File`s registered with the write
     attach_keep: bool = False  # they add to the page's attachments, never replace one
     change_note: str | None = None  # of the version; default: the command
+    version_mode: str | None = None  # "amend": fix the current version in place
 
     @property
     def create(self) -> bool:
@@ -451,6 +456,7 @@ def _plan_sqlite(ctx: WriteContext, edit: FileEdit, rel: str) -> Change | None:
         edit.path, rel, edit.op, edit.address, before_sha, sha256_bytes(after),
         before, after, diff, cut, carrier="sqlite", doc_id=row["doc_id"],
         attachments=edit.attachments, change_note=edit.change_note,
+        version_mode=edit.version_mode,
     )  # fmt: skip
 
 
@@ -495,6 +501,7 @@ def _write_sqlite_change(ctx: WriteContext, store, change: Change, *, command: s
         source="publish",
         change_note=change.change_note or command,
         cas_code="CAS_MISMATCH",
+        amend=change.version_mode == "amend",
     )
     attached = change.attachments and attachments.register(
         store, ctx.project_id, change.doc_id, change.attachments, actor=ctx.actor,
@@ -530,6 +537,9 @@ def _sqlite_audit(
         "docId": change.doc_id,
         "versionSeq": done["versionSeq"],
     }
+    if done.get("amended"):
+        record["op"] = f"{change.op}.amend"
+        record["amendRev"] = done["amendRev"]
     return record
 
 

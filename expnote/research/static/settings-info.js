@@ -2,7 +2,7 @@
 // each value with the command or file that changes it, plus the browser-only view
 // state this page can clear.
 import { t } from "/research/i18n-research.js";
-import { h } from "/research/ui.js";
+import { copyMessage, copyText, h } from "/research/ui.js";
 
 export const ROW_IDS = {
   overview: ["id", "name", "vaultRoot", "contentRoot", "projectDir", "materialDir", "discussionsRoot", "layout", "carrier", "evidenceStorage", "resultStorage", "profileNote", "workspaces", "quietWindowSeconds"],
@@ -23,7 +23,9 @@ export const SECTION_DATA = {
   about: "about",
 };
 
-// Only this page's view conveniences: the language and every saved setting stay.
+// Only this page's view conveniences (the view store, ui.js `store`, and benchmark
+// widths an older build saved and nobody has opened since): the language and every
+// saved setting stay.
 const VIEW_STATE_PREFIXES = ["expnote.research.", "expnote:benchmarkColWidths:"];
 
 export function resetViewState(storage = globalThis.window?.localStorage) {
@@ -67,17 +69,17 @@ function changeNode(change, { home, own }) {
   if (!change) return null;
   if (change.command) {
     const text = change.command;
+    const code = h("code", null, text);
     const copy = h("button", {
       type: "button", class: "btn small ghost settings-copy",
       "aria-label": `${t("common.settings.copy")}: ${text}`,
-      onclick: () => {
-        Promise.resolve(globalThis.navigator?.clipboard?.writeText?.(text))
-          .then(() => { copy.textContent = t("common.settings.copied"); })
-          .catch(() => {});
+      onclick: async () => {
+        const outcome = await copyText(text, { fallback: code });
+        copy.textContent = outcome === "copied" ? t("common.settings.copied") : copyMessage(outcome);
       },
     }, t("common.settings.copy"));
     return h("div", { class: "settings-change small" },
-      h("span", { class: "muted" }, `${t("common.settings.changeCommand")} `), h("code", null, text), copy);
+      h("span", { class: "muted" }, `${t("common.settings.changeCommand")} `), code, copy);
   }
   const file = change.file;
   if (own.includes(file)) {

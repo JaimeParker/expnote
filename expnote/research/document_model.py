@@ -52,14 +52,18 @@ from expnote.research import (
     plan_ids,
 )
 from expnote.research.annotation_store import (
+    amend_rev,
     annotation_awaiting,
     awaiting_agents,
+    check_version_choice,
     conflict,
     dump,
     review_pending,
+    revision_shas,
     user_editable,
+    version_choice_required,
 )
-from expnote.research.carriers import VIRTUAL_DIR
+from expnote.research.carriers import VIRTUAL_DIR, _amend_author
 from expnote.research.carriers import _provenance as _provenance_of
 from expnote.research.doc_kinds import (  # noqa: F401 - re-exported
     DISCUSSION_DOC_KINDS,
@@ -182,6 +186,9 @@ def serialize_annotation(store, row, replies=None, *, context_scope=None):
         "replies": [agent_products.with_author(r) for r in replies],
         "notSent": review_pending(row),
         "userEditable": user_editable(store, row, replies),
+        # The revision of its version the annotation was made on (0: the text
+        # as published; an amendment fixes the version in place, rev 1, 2...).
+        "anchorRev": int(row.get("anchor_rev") or 0),
     }
     try:
         out.update(
@@ -260,6 +267,9 @@ def _core_payload(
     capabilities,
     project_id,
 ):
+    shown = next(
+        (v for v in versions or () if v.get("version_seq") == version_seq), None
+    )
     return {
         "kind": kind,
         "docId": doc_id,
@@ -272,6 +282,9 @@ def _core_payload(
         "latestRecordedSha": latest_recorded_sha,
         "currentRecorded": current_recorded,
         "versions": versions,
+        # The shown version's latest revision and its amendments (newest last).
+        "amendRev": int((shown or {}).get("amendRev") or 0),
+        "amends": list((shown or {}).get("amends") or ()),
         "annotations": annotations,
         "carriedOpen": carried_open,
         "activeDraftBatch": active_draft_batch,
@@ -281,6 +294,37 @@ def _core_payload(
         "capabilities": capabilities,
         "project_id": project_id,
     }
+
+
+def needed_revisions(payload):
+    """The earlier revisions of the shown version that an annotation of
+    `payload` was made on (its `anchorRev` below the version's `amendRev`)."""
+    head = int(payload.get("amendRev") or 0)
+    revs = {int(a.get("anchorRev") or 0) for a in payload.get("annotations") or ()}
+    return sorted(rev for rev in revs if rev < head)
+
+
+def revision_html(store, payload, render, *, shown=None, project_id=None):
+    """`{"<rev>": html}` for `needed_revisions(payload)`: the text each such
+    annotation was made on, rendered by `render` (the function that rendered
+    the page), so that the page can find where it was made and carry it to the
+    text shown. `shown` turns a stored text into what the page shows (the body
+    of a SQLite-carried note). Empty when no annotation needs it."""
+    revs = needed_revisions(payload)
+    doc_id, seq = payload.get("docId"), payload.get("versionSeq")
+    if not revs or doc_id is None or seq is None:
+        return {}
+    shas = revision_shas(store.conn, doc_id, int(seq))
+    out = {}
+    for rev in revs:
+        if rev not in shas:
+            continue
+        try:
+            text = discussions.doc_text(store, shas[rev], project_id)
+        except ResearchError:
+            continue
+        out[str(rev)] = render(shown(text) if shown else text)
+    return out
 
 
 class SqliteStored:
@@ -341,10 +385,13 @@ class BaseDoc:
         return None
 
     def write_body(
-        self, store, text, *, expected_sha256, actor, source, change_note=""
+        self, store, text, *, expected_sha256, actor, source, change_note="",
+        amend=False,
     ) -> dict:
         """Write `text` (the whole note, frontmatter included) as the next
-        version of a SQLite-carried document: `{docId, versionSeq, sha256}`.
+        version of a SQLite-carried document, or with `amend` as the next
+        amendment of its current version: `{docId, versionSeq, amendRev,
+        sha256, amended}`.
 
         Compare-and-swap on `expected_sha256` (CONFLICT, exit 5, when the
         document moved on); the new text lands in `doc_texts`, a `doc_versions`
@@ -401,7 +448,26 @@ class BaseDoc:
                 result = {
                     "docId": row["doc_id"],
                     "versionSeq": int(row["current_version_seq"]),
+                    "amendRev": amend_rev(
+                        store.conn, row["doc_id"], row["current_version_seq"]
+                    ),
                     "sha256": sha,
+                    "amended": False,
+                }
+            elif amend:
+                done = store.amend_version(
+                    row["doc_id"],
+                    expected_sha256=expected_sha256,
+                    sha256=sha,
+                    note=change_note,
+                    **_amend_author(actor),
+                )
+                result = {
+                    "docId": row["doc_id"],
+                    "versionSeq": done["versionSeq"],
+                    "amendRev": done["amendRev"],
+                    "sha256": sha,
+                    "amended": True,
                 }
             else:
                 new = store.add_version(
@@ -416,7 +482,9 @@ class BaseDoc:
                 result = {
                     "docId": row["doc_id"],
                     "versionSeq": int(new["current_version_seq"]),
+                    "amendRev": 0,
                     "sha256": sha,
+                    "amended": False,
                 }
         else:
             done = SqliteCarrier(store, actor=actor).write(
@@ -426,11 +494,14 @@ class BaseDoc:
                 source=source,
                 change_note=change_note,
                 actor=actor,
+                amend=amend,
             )
             result = {
                 "docId": done["docId"],
                 "versionSeq": done["versionSeq"],
+                "amendRev": done.get("amendRev", 0),
                 "sha256": done["sha256"],
+                "amended": bool(done.get("amended")),
             }
         if hasattr(self, "_doc_row_cache"):  # what a later call compares against
             self._doc_row_cache = store.get("discussion_docs", row["doc_id"])
@@ -840,7 +911,9 @@ class MethodologyDoc(AnnotatableDoc):
                     "fromThisDocument": own,
                 }
             )
-        return _core_payload(
+        from expnote.research import annotation_markup, discuss_web
+
+        payload = _core_payload(
             kind=self.kind,
             doc_id=self.doc_id,
             registered=True,
@@ -860,6 +933,8 @@ class MethodologyDoc(AnnotatableDoc):
             capabilities=self.capabilities(),
             project_id=self.project_id,
         )
+        markup = discuss_web.TopicMarkup(self.view)
+        return annotation_markup.render_rows(payload, markup)
 
     def document_payload(self, store, *, version=None, section=None):
         """The full legacy discussion-document payload (superset of what
@@ -917,6 +992,12 @@ class MethodologyDoc(AnnotatableDoc):
             "attached": attachments.page_files(self.view, self.doc_id, version=seq),
         }
         rendered = render_discussion(text, self.view, store, **render_options)
+        revisions = revision_html(
+            store,
+            core,
+            lambda older: render_discussion(older, self.view, store, **render_options),
+            project_id=self.project_id,
+        )
         linked = [
             archive.mark(d, d["id"])
             for d in discuss_web.linked_decisions(
@@ -963,8 +1044,6 @@ class MethodologyDoc(AnnotatableDoc):
                     if resolved is not None:
                         ann["resolvedAnchor"] = resolved
         markup = discuss_web.TopicMarkup(self.view)
-        for item in anns + carried:
-            markup.annotation(item)
         for item in linked:
             markup.decision(item)
         for item in [doc, *topic_docs.values()]:
@@ -974,6 +1053,7 @@ class MethodologyDoc(AnnotatableDoc):
             **core,
             "round_id": doc.get("topic_id"),
             "html": rendered,
+            "revisionHtml": revisions,
             "supplements": supplements,
             "attachments": attachments.listing(self.view, self.doc_id, version=seq),
             "supplementParents": doc_supplements.parents_for(store, self.doc_id, seq),
@@ -1228,7 +1308,7 @@ class OverviewDoc(AnnotatableDoc):
                 "recordVersion": False,
                 "readonlyReason": "historical version",
             }
-        from expnote.research import annotation_activity
+        from expnote.research import annotation_activity, annotation_markup, discuss_web
 
         serialized = serialize_annotations(
             store, ann_rows, context_scope=context_scope
@@ -1266,7 +1346,35 @@ class OverviewDoc(AnnotatableDoc):
                 store, doc_id, matched_seq, context_scope=context_scope
             )
         )
-        return payload
+        markup = discuss_web.TopicMarkup(self.view)
+        return annotation_markup.render_rows(payload, markup)
+
+    def shown_stored(self, text):
+        """What the page shows of a stored text of this document: a carried
+        document stores the whole note, and the page shows its body."""
+        if self.is_carried():
+            return parse_note(self.note.path, self.note.rel, text).body
+        return text
+
+    def shown_revision(self, store, doc_id, version_seq, text):
+        """`(rev, stored text)` of the revision of version `version_seq` the
+        live page shows (`text`: its latest). That is the latest, unless the
+        page shows an earlier one: a workflow note shows its reviewed revision
+        (`workflow.virtual_note`), which an amendment since leaves on the page.
+        Found by comparing what the page shows of each revision."""
+        shas = revision_shas(store.conn, doc_id, version_seq)
+        head = max(shas, default=0)
+        page = self.shown_text(store)
+        if not head or self.shown_stored(text) == page:
+            return head, text
+        for rev in sorted(shas, reverse=True)[1:]:
+            try:
+                earlier = discussions.doc_text(store, shas[rev], self.project_id)
+            except ResearchError:
+                continue
+            if self.shown_stored(earlier) == page:
+                return rev, earlier
+        return head, text
 
     def shown_text(self, store, version=None):
         """The text a page shows: the live body, or recorded v`version`.
@@ -1282,7 +1390,7 @@ class OverviewDoc(AnnotatableDoc):
     # -- writes (caller holds the transaction) --------------------------------
     def edit_body(
         self, store, *, body, expected_sha256, actor="gui", change_note="",
-        folder=None,
+        folder=None, mode=None, choice_required=None,
     ):
         """Replace the body of a SQLite-carried document, keeping its
         frontmatter byte for byte (the Web editor never sees or rewrites it).
@@ -1293,6 +1401,11 @@ class OverviewDoc(AnnotatableDoc):
         version records `source='edit'`, so an annotation made before the edit
         stays on the version it was written on. `folder`: the body was read from a
         file there (a publication of the page, `attachments.attach_text`).
+        `mode`: `amend` fixes the current version in place (its number and
+        annotations stay), `new-version` writes the next version. It is
+        required once the document has a recorded version and the body
+        changes: `choice_required()` (default: the Web UI's wording) is the
+        refusal (VERSION_CHOICE_REQUIRED).
         """
         if not isinstance(body, str):
             raise _bad_value("body must be text")
@@ -1315,6 +1428,20 @@ class OverviewDoc(AnnotatableDoc):
                 "CONFLICT", f"{row['doc_id']} has no stored text", exit_code=5
             )
         raw = replace_body(stored, body)
+        mode = check_version_choice(mode)
+        if (
+            mode is None
+            and live.get("current_version_seq")
+            and raw != stored
+            and expected_sha256 == live["current_sha256"]
+        ):
+            raise (choice_required or _web_choice_required)(live["doc_id"])
+        # Where the current version's annotations stand once it is amended.
+        effects = (
+            amend_preview(store, self.project_id, live["doc_id"], stored, raw)
+            if mode == "amend" and live.get("current_version_seq") and raw != stored
+            else None
+        )
         done = self.write_body(
             store,
             raw,
@@ -1322,6 +1449,7 @@ class OverviewDoc(AnnotatableDoc):
             actor=actor,
             source="edit",
             change_note=change_note,
+            amend=mode == "amend",
         )
         attached = attachments.attach_text(
             store,
@@ -1333,23 +1461,63 @@ class OverviewDoc(AnnotatableDoc):
             before=None if folder else stored,
             view=self.view,
         )
-        return {**done, "beforeSha256": live["current_sha256"], **attached}
+        out = {**done, "beforeSha256": live["current_sha256"], **attached}
+        if effects is not None:
+            out["annotationsFollow"] = effects
+        return out
 
-    def record_version(self, store, *, expected_sha256):
+    def record_version(
+        self, store, *, expected_sha256, mode=None, choice_required=None,
+        actor=None,
+    ):
+        """Record the live body as a version. Once the document has a recorded
+        version, a body that is not its current text is recorded as `mode`
+        says: `amend` (an amendment of the current version: its number and
+        annotations stay) or `new-version`; with neither, `choice_required`
+        (when given) refuses (VERSION_CHOICE_REQUIRED), else it is the next
+        version. A body that is the current text returns its version; one
+        that matches an earlier version's text is still recorded after the
+        current version (the live text is what is recorded, relative to the
+        current version, never an old version found by its sha)."""
+        mode = check_version_choice(mode)
         text = self.body()
         sha = self.body_sha256()
         if expected_sha256 != sha:
             raise conflict("document body changed; reload before recording")
         doc = self.ensure_registered(store)
-        recorded = store.ensure_version(
-            doc, sha256=sha, text=text, disk_sha256=self._disk_sha256() or None
+        live = store.get("discussion_docs", doc["doc_id"])
+        changed = bool(live.get("current_version_seq")) and (
+            live["current_sha256"] != sha
         )
-        return {
+        if changed and mode is None and choice_required is not None:
+            raise choice_required(live["doc_id"])
+        before = None
+        if changed and mode == "amend":
+            before = SqliteStored(store).raw(live["current_sha256"])
+        author = _amend_author(actor) if actor else {"author_type": "system"}
+        recorded = store.ensure_version(
+            doc,
+            sha256=sha,
+            text=text,
+            disk_sha256=self._disk_sha256() or None,
+            append=changed and mode != "amend",
+            amend=changed and mode == "amend",
+            **{k: v for k, v in author.items() if v is not None},
+        )
+        out = {
             "docId": doc["doc_id"],
             "versionSeq": recorded["versionSeq"],
+            "amendRev": recorded["amendRev"],
             "sha256": recorded["sha256"],
             "created": recorded["created"],
+            "amended": bool(changed and mode == "amend" and recorded["created"]),
         }
+        if before is not None:
+            raw = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+            out["annotationsFollow"] = amend_preview(
+                store, self.project_id, live["doc_id"], before, raw
+            ) if out["amended"] else []
+        return out
 
     def create_annotation(
         self,
@@ -1365,10 +1533,13 @@ class OverviewDoc(AnnotatableDoc):
         origin="ui",
         intent=None,
         author_product=None,
+        version_seq=None,
     ):
         """Publish one annotation at once. `intent` is what the user wants of
         it: `question` (also an ask: the agent answers in the thread),
-        `revision` (the agent revises the document, then replies) or None."""
+        `revision` (the agent revises the document, then replies) or None.
+        `version_seq` is the version the reader is looking at: the quote belongs
+        to its text, so a recorded one is annotated (default: the live text)."""
         if intent is not None and intent not in OVERVIEW_INTENTS:
             raise _bad_value(f"intent must be one of {OVERVIEW_INTENTS}")
         if not isinstance(body, str) or not body.strip():
@@ -1385,14 +1556,34 @@ class OverviewDoc(AnnotatableDoc):
                 "Documents (this project) or Settings > Personal > Defaults "
                 "(all projects), or with `expnote project doc-caps set`",
             )
-        text = self.body()
-        sha = self.body_sha256()
+        shown = next(
+            (v for v in self.versions(store) if v["version_seq"] == version_seq), None
+        )
+        if shown is not None:
+            text, sha = self.version_text(store, version_seq), shown["sha256"]
+        else:
+            text, sha = self.body(), self.body_sha256()
         if expected_sha256 != sha:
             raise conflict("document body changed; reload before annotating")
         doc = self.ensure_registered(store)
-        recorded = store.ensure_version(
-            doc, sha256=sha, text=text, disk_sha256=self._disk_sha256() or None
+        recorded = (
+            {
+                "versionSeq": shown["version_seq"],
+                "originalSha256": shown["original_sha256"],
+                "amendRev": shown["amendRev"],
+            }
+            if shown is not None
+            else store.ensure_version(
+                doc, sha256=sha, text=text, disk_sha256=self._disk_sha256() or None
+            )
         )
+        if shown is None:
+            # The quote was taken on the text the page shows, which may be an
+            # earlier revision of the version than its latest.
+            rev, text = self.shown_revision(
+                store, doc["doc_id"], recorded["versionSeq"], text
+            )
+            recorded = {**recorded, "amendRev": rev}
         located = {
             **anchor,
             "path": self.source_locator(),
@@ -1411,7 +1602,9 @@ class OverviewDoc(AnnotatableDoc):
             target="doc",
             doc_id=doc["doc_id"],
             version_seq=recorded["versionSeq"],
-            version_sha256=sha,
+            # The version's own text; the revision of it the anchor is on.
+            version_sha256=recorded["originalSha256"],
+            anchor_rev=recorded["amendRev"],
             batch_id=None,
             round_no=None,
             kind=kind,
@@ -1443,6 +1636,28 @@ class OverviewDoc(AnnotatableDoc):
         store.insert("annotations", row)
         store.event("annotation", row["id"], "create", None, row)
         return store.get("annotations", row["id"])
+
+
+def _web_choice_required(doc_id):
+    return version_choice_required(
+        doc_id, amend_command="", new_command="", web=True
+    )
+
+
+def amend_preview(store, project_id, doc_id, before: bytes, after: bytes) -> list:
+    """What an amendment from `before` to `after` does to the annotations of
+    the current version of `doc_id` (`reanchor.amend_effects`), for a dry run."""
+    from expnote.research import reanchor
+
+    row = store.get("discussion_docs", doc_id)
+    return reanchor.amend_effects(
+        store,
+        project_id,
+        row["doc_id"],
+        row["current_version_seq"],
+        before.decode("utf-8-sig"),
+        after.decode("utf-8-sig"),
+    )
 
 
 def _wrap_lookup(error, not_found_code):

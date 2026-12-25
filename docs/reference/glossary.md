@@ -205,7 +205,9 @@ ids on an adopted project.
 
 **Annotation (`ANN-`)**
 : A comment on one document version, written by the user or the agent, with a
-  thread of replies. Annotations stay on the version they were written on.
+  thread of replies. Across new versions it stays on the version it was written
+  on; a fix of that version (an amendment) keeps it on the page, moved to where
+  its passage is now.
 
 **Annotation address**
 : The canonical name of an annotation: `DOC-0042/ANN-1` for a document-scoped

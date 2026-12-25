@@ -1,4 +1,4 @@
-import {h, chip} from '/research/ui.js';
+import {h, chip, copyText} from '/research/ui.js';
 import {t, bind, onLangChange} from '/research/i18n-research.js';
 import {onThemeChange, readThemePalette} from '/research/theme-runtime.js';
 import {createDiagramCanvas, openDiagramDialog, setClass, ZOOM_IN, ZOOM_OUT} from '/research/diagram-canvas.js';
@@ -306,7 +306,6 @@ function dropMermaidLeftovers(id) {
 export function renderMermaidPanel({
   diagrams = [],
   state = {},
-  onCopyMermaid,
   onToast,
   loadMermaid = loadVendoredMermaid,
   loadPanzoom,
@@ -531,12 +530,10 @@ export function renderMermaidPanel({
   if (compact) bind(fitButton,'aria-label',()=>t('core.diagram.fitAria'));
   sourceToggle.addEventListener('click', () => setSourcePanel(!mem.sourceOpen));
   async function copySource() {
-    try {
-      if (onCopyMermaid) await onCopyMermaid(selectedSource());
-      else await navigator.clipboard.writeText(selectedSource());
+    if (await copyText(selectedSource()) === 'copied') {
       notice.textContent = t(K.copied);
       onToast?.(t('disc.mermaid.copiedToast'));
-    } catch {
+    } else {
       notice.textContent = t(K.clipboard);
     }
   }

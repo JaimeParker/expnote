@@ -60,6 +60,7 @@ def test_publish_rewrite_diff_export_and_dry_run(tmp_path):
     source.write_text("new version\n")
     command(
         "publish",
+        "--new-version",
         str(target),
         "--from",
         str(source),
@@ -201,6 +202,7 @@ def test_concurrent_report_allocation_and_external_snapshot(tmp_path):
         doc_id=doc["doc_id"],
         expected_version=doc["current_sha256"],
         apply=True,
+        mode="new-version",
     )
     assert result.data["document"]["current_version_seq"] == 2
     assert path.read_bytes() == b"external edit"

@@ -364,7 +364,8 @@ export function figureTile(P, name, { caption = true, url = imageUrl(P, name) } 
 // evidence page (pages.js EvidenceDocPage) can mount the same pieces
 // around the shared reader body instead of evDetail's own prose: the
 // page-text section is the annotator's content there, never a second
-// prose mount. evDetail below is exactly these parts plus that section.
+// prose mount. evDetail below is exactly these parts plus the attachments (which the
+// page's reader places itself) and that section.
 export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
   const P = ctx.project;
   const e = data.ev;
@@ -411,7 +412,6 @@ export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
     e.recordedLabelsHtml ? section(tt("core.detail.previouslyConfirmed"), prose(e.recordedLabelsHtml), { open: false, id: "recorded-labels" }) : null,
     e.runs.length ? section(tt("core.detail.runsSection"), h("p", null, e.runs.map((r) => [runRef(ctx, r), " "])), { count: e.runs.length, open: false }) : null,
     e.appendixHtml ? section(tt("core.detail.appendixSection"), prose(e.appendixHtml), { open: false, id: "appendix" }) : null,
-    attachmentsSection(data.attachments),
     e.sourceChanged ? h("p", { class: "muted small" }, tt("core.detail.sourceDiffers")) : null,
     e.history?.length || e.reviewRevision ? section(tt("core.detail.reviewVersions"), h("ul", { class: "related" },
       [...new Set([e.reviewRevision, ...(e.history || [])].filter(Boolean))].map((sha) =>
@@ -428,6 +428,8 @@ export function evDetail(ctx, data, { heading = "h1" } = {}) {
     { class: "detail" },
     head,
     ...sections,
+    // After the evidence sections, where the evidence page's reader places them too.
+    attachmentsSection(data.attachments),
     section(tt("core.detail.pageText"), prose(data.ev.html), { open: false, id: "text" }),
   );
   return reviewReader(article, { target: labelSection, label: tt("core.detail.goToLabels") });

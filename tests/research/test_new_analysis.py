@@ -129,7 +129,7 @@ def standalone_world(tmp_path, monkeypatch):
     candidate = tmp_path / "result.md"
     candidate.write_text(current + f"\nRead [[{ev_ident}]].\n")
     assert cmd(
-        "res", "publish", result, "--from-file", candidate,
+        "res", "publish", "--new-version", result, "--from-file", candidate,
         "--no-quiet",
     )["_exit"] == 0
     assert cmd(

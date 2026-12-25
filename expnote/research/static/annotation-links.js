@@ -177,7 +177,7 @@ export function linkActionsFor(ann, adapter = null, data = null) {
   if (!ann?.doc_id || ann.category === 'note' || ann.visibility !== 'published' || ann.archived) return [];
   const actions = [];
   if (!isSettledStatus(ann)) actions.push('create-decision', 'link-decision', 'create-plan', 'link-plan');
-  const batches = adapter?.supportsBatches ?? data?.capabilities?.batches;
+  const batches = adapter?.features?.batches ?? data?.capabilities?.batches;
   if (!isSettledStatus(ann) && ann.doc_id && ann.category !== 'note' && batches !== false) {
     actions.push('request-revision', 'request-research');
   }

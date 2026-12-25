@@ -255,7 +255,7 @@ def add_extras(tmp_path, made):
         "# Placeholder\n\n" + AUTHOR + "\n## 1 Part\n\nSecond invented version.\n",
     )
     w(
-        "doc", "publish", target, "--from", str(second),
+        "doc", "publish", "--new-version", target, "--from", str(second),
         "--note", "Invented second version.",
     )  # fmt: skip
     # A reply to a published annotation.

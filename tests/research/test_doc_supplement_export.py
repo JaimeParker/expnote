@@ -17,7 +17,7 @@ def test_bundle_restores_pinned_supplement_without_annotations(tmp_path):
     parent = data["document"]["doc_id"]
     child = data["supplements"][0]["docId"]
     write_md(source, "Evidence", "Later evidence.")
-    w("doc", "publish", child, "--from", str(source))
+    w("doc", "publish", "--new-version", child, "--from", str(source))
     bundle = tmp_path / "bundle"
     applied("export-dir", "--set", str(bundle))
     applied("export")

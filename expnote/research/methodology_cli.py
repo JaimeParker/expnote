@@ -68,6 +68,8 @@ from expnote.research.annotation_store import (
     awaiting_agents,
     migrated_copy,
     store_path,
+    version_choice_required,
+    version_fact,
 )
 from expnote.research.checks import RULING_SOFT_LIMIT, methodology_warnings
 from expnote.research.commands import JsonOption, ProjectOption
@@ -2066,6 +2068,18 @@ def _check_structure(store, add, now):
         "v.version_seq"
     ):
         add("FAIL", "DOC.TEXT_MISSING", f"{doc_id} v{seq}", "no stored text")
+    if store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='doc_version_amends'"
+    ).fetchone():
+        for doc_id, seq, rev in store.conn.execute(
+            "SELECT a.doc_id, a.version_seq, a.rev FROM doc_version_amends a "
+            "WHERE NOT EXISTS (SELECT 1 FROM doc_texts t WHERE t.sha256=a.sha256) "
+            "ORDER BY a.doc_id, a.version_seq, a.rev"
+        ):
+            add(
+                "FAIL", "DOC.TEXT_MISSING", f"{doc_id} v{seq} amendment {rev}",
+                "no stored text",
+            )  # fmt: skip
     for finding in methodology_warnings(store.conn, now):
         add(*finding)
 
@@ -3540,12 +3554,17 @@ def doc_publish(
         "doc:/version: it switches the pin. Repeatable.",
     ),
     for_batch: str | None = ForBatchOption,
+    amend: bool = discuss_cli.amend_option(),
+    new_version: bool = discuss_cli.new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
-    """A new version of a document from --from. Stores the document text in
+    """A new version of a document from --from (--new-version), or a fix of
+    its current version (--amend: the version number and its annotations
+    stay; prefer it for small fixes and corrections). One of the two is
+    required. Stores the document text in
     annotations.sqlite (doc_texts) and creates no Markdown file for the
     document on disk. With --for-batch it delivers that batch's instruction (a new
     version of the batch's document, or `any`), which closes it; the batch's
@@ -3553,9 +3572,17 @@ def doc_publish(
     from expnote.research import discussions
 
     def action(store, context, by):
+        mode = discuss_cli.version_mode(amend, new_version)
         discussions.refuse_overview_publish(
             store.get("discussion_docs", doc)
         )
+        if mode == "amend" and (supplement or supplements_manifest):
+            raise _usage(
+                "--amend fixes the current version, whose supplements stay; "
+                "--supplement and --supplements-manifest revise them in a new "
+                "version",
+                "publish the supplements with --new-version, or amend without them",
+            )
         exempt = ()
         if for_batch is not None:
             ms.open_instruction(store, for_batch, "version")
@@ -3572,6 +3599,7 @@ def doc_publish(
                 force_unread=force_unread,
                 unread_exempt=exempt,
                 specs=dsp.collect_specs(supplement, supplements_manifest),
+                mode=mode,
             )
         else:
             data = discussions.doc_publish(
@@ -3582,6 +3610,8 @@ def doc_publish(
                 note=note,
                 force_unread=force_unread,
                 unread_exempt=exempt,
+                mode=mode,
+                command="expnote methodology doc publish {doc} --from <file>",
             )
             from expnote.research import doc_supplements
 
@@ -3643,26 +3673,43 @@ def doc_edit(
         "--json` (field `sha256`); a stale value is CONFLICT (exit 5).",
     ),
     note: str = typer.Option("", "--note", help="One line for the change record."),
+    amend: bool = discuss_cli.amend_option(),
+    new_version: bool = discuss_cli.new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
     """Replace the body of a SQLite-carried Overview document (plan,
-    exec-plan, result or analysis), keeping its frontmatter byte for byte, as
-    the next version with source `edit`. The body is given without frontmatter
-    (the same as the Web editor); `--expected-sha256` is the `sha256` from
-    `doc show REF --json`. The edit switches and per-document locks apply:
+    exec-plan, result or analysis), keeping its frontmatter byte for byte:
+    --amend fixes the current version in place (its number and annotations
+    stay; prefer it for small fixes), --new-version writes the next version
+    with source `edit`; a document with a recorded version needs one of them.
+    The body is given without frontmatter (the same as the Web editor);
+    `--expected-sha256` is the `sha256` from `doc show REF --json`. The edit
+    switches and per-document locks apply:
     plan and result are editable only while draft, evidence editing is off by
     default, and a file-carried document is locked. Reserved names stay
     refused. Requires --agent; without --apply it is a dry run (exit 4,
     applied false)."""
     def run():
         by = _agent(agent)
+        mode = discuss_cli.version_mode(amend, new_version)
         if not (expected_sha256 or "").strip():
             raise _usage(
                 "--expected-sha256 is empty",
                 "pass the document's sha256 from `methodology doc show REF --json`",
+            )
+
+        def refuse(doc_id):
+            base = (
+                f"expnote methodology doc edit {doc} --from {source} "
+                f"--expected-sha256 {expected_sha256}"
+            )
+            return version_choice_required(
+                doc_id,
+                amend_command=f"{base} --amend --apply",
+                new_command=f"{base} --new-version --apply",
             )
 
         def change(store, context):
@@ -3678,18 +3725,25 @@ def doc_edit(
                     actor=by,
                     change_note=note,
                     folder=getattr(raw, "folder", None),
+                    mode=mode,
+                    choice_required=refuse,
                 )
             finally:
                 view.close()
             return {
                 **{
                     k: edit[k]
-                    for k in ("attachments", "nameCollisions", "_warnings")
+                    for k in (
+                        "attachments", "nameCollisions", "_warnings",
+                        "annotationsFollow",
+                    )
                     if k in edit
                 },
                 "kind": kind,
                 "docId": edit["docId"],
                 "versionSeq": edit["versionSeq"],
+                "version": version_fact(edit["versionSeq"], edit.get("amendRev")),
+                "amended": bool(edit.get("amended")),
                 "sha256": edit["sha256"],
                 "beforeSha256": edit["beforeSha256"],
                 "applied": True,
@@ -3715,10 +3769,11 @@ def doc_edit(
                     WriteContext.for_project(context, actor=by),
                     {
                         "command": "doc edit",
-                        "op": "doc.edit",
+                        "op": "doc.amend" if edit.get("amended") else "doc.edit",
                         "kind": edit.get("kind"),
                         "docId": edit["docId"],
                         "versionSeq": edit["versionSeq"],
+                        "amendRev": edit["version"]["amendRev"],
                         "beforeSha256": edit["beforeSha256"],
                         "afterSha256": edit["sha256"],
                     },
@@ -3939,20 +3994,35 @@ def _overview_candidates(store, ref):
     return None, [(k, ref) for k in discuss_cli.OVERVIEW_DOC_KINDS]
 
 
-def _record_overview(store, context, ref):
+def _record_overview(store, context, ref, *, mode=None, actor=None):
     """Register (when needed) and record the current body version of the
     document `ref` names (DOC id, note_uid or path), through
-    document_model. Returns {docId, kind, versionSeq, sha256, created}
-    in that order. Caller holds the write transaction."""
+    document_model. Returns {docId, kind, versionSeq, version, sha256,
+    created} in that order. A body that is not the current text of a document
+    with a recorded version needs `mode` (`amend` or `new-version`). Caller
+    holds the write transaction."""
 
     def done(doc_id, kind, ver):
-        return {
+        out = {
             "docId": doc_id,
             "kind": kind,
             "versionSeq": ver["versionSeq"],
+            "version": version_fact(ver["versionSeq"], ver.get("amendRev")),
             "sha256": ver["sha256"],
             "created": ver["created"],
         }
+        if ver.get("amended"):
+            out["amended"] = True
+        if "annotationsFollow" in ver:
+            out["annotationsFollow"] = ver["annotationsFollow"]
+        return out
+
+    def refuse(doc_id):
+        return version_choice_required(
+            doc_id,
+            amend_command=f"expnote methodology doc record {ref} --amend --apply",
+            new_command=f"expnote methodology doc record {ref} --new-version --apply",
+        )
 
     row = store.doc_for_ref(ref)
     if row is not None and row.get("doc_kind") not in discuss_cli.OVERVIEW_DOC_KINDS:
@@ -3976,7 +4046,11 @@ def _record_overview(store, context, ref):
             doc, view = got
             try:
                 result = doc.record_version(
-                    store, expected_sha256=doc.body_sha256()
+                    store,
+                    expected_sha256=doc.body_sha256(),
+                    mode=mode,
+                    choice_required=refuse,
+                    actor=actor,
                 )
             finally:
                 view.close()
@@ -4346,6 +4420,8 @@ def doc_record(
         ...,
         help="Overview document: a DOC- id, a note_uid or a path.",
     ),
+    amend: bool = discuss_cli.amend_option(),
+    new_version: bool = discuss_cli.new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(
@@ -4357,11 +4433,13 @@ def doc_record(
     """Register an Overview document (plan, evidence, result, analysis)
     and record its current body as a version. A body that is already
     recorded returns its version (`created: false`); nothing is recorded
-    twice. Allowed on an adopted project: Overview versions stay apart from
-    the methodology records."""
-
+    twice. A changed body of a document that has a recorded version needs
+    --amend (record it as a fix of the current version: its number and
+    annotations stay) or --new-version. Allowed on an adopted project:
+    Overview versions stay apart from the methodology records."""
     def act(s, c):
-        return _record_overview(s, c, doc)
+        mode = discuss_cli.version_mode(amend, new_version)
+        return _record_overview(s, c, doc, mode=mode, actor=s.actor)
 
     run_command(
         "discuss doc record", as_json,

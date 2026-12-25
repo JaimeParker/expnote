@@ -47,6 +47,38 @@ export const DRAFT_CATEGORIES = ['read', 'note'];
 // intent: it is the `note` category. A row written before intents existed
 // (or one whose reader never chose) carries none and reads as null.
 export const ANNOTATION_INTENTS = ['comment', 'question', 'revision', 'research'];
+// What a thread's status control can offer, in this order.
+export const ANNOTATION_STATUSES = ['open', 'needs_research', 'answered', 'settled', 'dismissed'];
+// How far a page supports annotation: one declaration (`static annotations`
+// on the page class, doc-page.js), narrowed by the payload's capabilities.
+//   intents  what the composer offers. With drafts they are the intent
+//            select of a saved annotation, and `question` is also Ask now;
+//            without drafts each one is a button that publishes at once.
+//   drafts   a saved annotation waits: the category select, Save, draft cards
+//   batches  the Review complete queue, the published batches and rounds
+//   decide   Record decision
+//   statuses what the status control offers (`needs_research` only where
+//            research links are mounted, that is with batches)
+//   recordVersion  the page's "Record this version" button
+// The default, with no declaration at all, is the full methodology set.
+export const FULL_ANNOTATIONS = Object.freeze({
+  intents: ANNOTATION_INTENTS, drafts: true, batches: true, decide: true,
+  statuses: ANNOTATION_STATUSES, recordVersion: false,
+});
+// The features a page shows: what it declared, less what the server switches
+// off. A server capability never adds a feature the page did not declare.
+export function annotationFeatures(declared = FULL_ANNOTATIONS, caps = {}) {
+  const d = declared || {};
+  const batches = Boolean(d.batches) && caps.batches !== false;
+  return {
+    intents: ANNOTATION_INTENTS.filter(i => (d.intents || []).includes(i)),
+    drafts: Boolean(d.drafts),
+    batches,
+    decide: Boolean(d.decide) && caps.decide !== false,
+    statuses: ANNOTATION_STATUSES.filter(s => (d.statuses || []).includes(s) && (s !== 'needs_research' || batches)),
+    recordVersion: Boolean(d.recordVersion) && caps.recordVersion !== false,
+  };
+}
 export function intentOf(input) {
   const v = typeof input === 'string' ? input : (input?.intent ?? input?.value);
   return ANNOTATION_INTENTS.includes(v) ? v : null;
@@ -113,8 +145,8 @@ function choiceSelect(className, labelPrefix, ariaKey, options, current, normali
 function categorySelect(current, onchange) {
   return choiceSelect('annotation-category-select', 'ann.draftCategory', 'ann.category.aria', DRAFT_CATEGORIES, current, draftCategoryOf, onchange);
 }
-function intentSelect(current, onchange) {
-  return choiceSelect('annotation-intent-select', 'ann.intent', 'ann.intent.aria', ANNOTATION_INTENTS, current, v => intentOf(v) ?? 'comment', onchange);
+function intentSelect(current, onchange, intents = ANNOTATION_INTENTS) {
+  return choiceSelect('annotation-intent-select', 'ann.intent', 'ann.intent.aria', intents, current, v => intentOf(v) ?? 'comment', onchange);
 }
 // Stock batch actions (methodology_data/batch_actions.json): the visible label is
 // localized only when all four stock fields match; a customized action stays verbatim.
@@ -825,8 +857,12 @@ function batchProgress(progress){
 }
 
 // Annotator adapter contract (optional trailing parameter of annotate();
-// DocPage in doc-page.js builds one per document kind). Every field is
-// optional; the defaults reproduce the pre-adapter behaviour exactly:
+// AnnotatableDocPage in doc-page.js builds one per page). It carries what
+// differs per page: routes, hrefs, labels and writes, plus the page's
+// `annotations` declaration (see FULL_ANNOTATIONS). Every field is optional;
+// the defaults reproduce the pre-adapter (methodology) behaviour:
+//   annotations -> the page's declaration (default: FULL_ANNOTATIONS),
+//     narrowed by data.capabilities (annotationFeatures)
 //   labelFor(ann) -> card title (default: ann.label || ann.id)
 //   hrefForVersion(seq) -> the page of recorded version `seq`, for the
 //     "View in vN" link of the earlier-versions cards
@@ -836,56 +872,34 @@ function batchProgress(progress){
 //      {kind:'decision',number,annotation} for the decision chip)
 //   annPath(ann, action) -> follow-up path (default:
 //     `annotations/${ann.id}` + (action ? `/${action}` : ''))
-//   createPath -> new-annotation path, string or (data) => string
+//   createPath -> where Save creates a new annotation
 //     (default: `docs/${data.doc_id}/annotations`)
-//   askPath -> "Ask now" path, string or (data) => string; null hides the
-//     button (default: `docs/${data.doc_id}/asks` when a doc id is known)
-//   askWrite -> write fn for the ask POST (the discussions-base write on
-//     pages whose creates go elsewhere); default: the page write
-//   createBodyExtra -> object or (body, data) => object merged into the
-//     create body only (Overview sends e.g. {kind:'comment'})
-//   createKind -> string added as `kind` to the create body when set
+//   send(intent, body) -> publishes a new annotation at once with `intent`
+//     and returns the write's result; null offers no send button (default:
+//     a question on `docs/${data.doc_id}/asks` when a doc id is known)
 //   writeFor(ann, action) -> write fn for that annotation's follow-ups
 //     (reply/status/edit/delete/decide/attribute); default: the page write.
 //     Overview pages return a discussions-base write here while creates go
 //     through the page write (the documents/{kind}/{ident} base).
-//   sendsIntent -> without batches, the composer publishes with what the
-//     user wants (Ask now = question, Request change = revision) instead of
-//     saving a draft.
-//   capabilities / supportsBatches / supportsDecide -> gates. `batches`
-//     false hides the publish queue and the published-batch list; `decide`
-//     false hides the decide button. Explicit adapter flags win over
-//     data.capabilities; both default to the legacy shown behaviour.
-export function resolveAnnotatorAdapter(data, adapter=null) {
-  const caps = {...((data && data.capabilities) || {}), ...((adapter && adapter.capabilities) || {})};
-  const pick = (obj, fn, dflt) => { const v = obj ? fn(obj) : undefined; return v === undefined ? dflt : v; };
+export function resolveAnnotatorAdapter(data, adapter=null, write=null) {
+  const caps = (data && data.capabilities) || {};
   return {
     raw: adapter || null,
     capabilities: caps,
+    features: annotationFeatures(adapter?.annotations ?? FULL_ANNOTATIONS, caps),
     labelFor: ann => (adapter?.labelFor ? adapter.labelFor(ann) : (ann.label || ann.id)),
     domIdFor: ann => (adapter?.domIdFor ? adapter.domIdFor(ann) : ann.id),
     hrefFor: adapter?.hrefFor || null,
     hrefForVersion: adapter?.hrefForVersion || null,
     annPath: (ann, action) => adapter?.annPath ? adapter.annPath(ann, action)
       : `annotations/${ann.id}${action ? `/${action}` : ''}`,
-    createPath: adapter?.createPath !== undefined
-      ? (typeof adapter.createPath === 'function' ? adapter.createPath(data) : adapter.createPath)
-      : `docs/${data?.doc_id}/annotations`,
-    askPath: adapter?.askPath !== undefined
-      ? (typeof adapter.askPath === 'function' ? adapter.askPath(data) : adapter.askPath)
-      : (data?.doc_id ? `docs/${data.doc_id}/asks` : null),
-    askWrite: typeof adapter?.askWrite === 'function' ? adapter.askWrite : null,
-    createBodyExtra: (body) => {
-      const extra = typeof adapter?.createBodyExtra === 'function' ? adapter.createBodyExtra(body, data) : adapter?.createBodyExtra;
-      return {...(extra || {}), ...(adapter?.createKind ? {kind: typeof adapter.createKind === 'function' ? adapter.createKind(body, data) : adapter.createKind} : {})};
-    },
+    createPath: adapter?.createPath ?? `docs/${data?.doc_id}/annotations`,
+    send: adapter && 'send' in adapter ? adapter.send || null
+      : data?.doc_id && write ? (intent, body) => write(`docs/${data.doc_id}/asks`, {...body, intent}, 'POST') : null,
     writeFor: (ann, action) => {
       const fn = adapter?.writeFor ? adapter.writeFor(ann, action) : null;
       return typeof fn === 'function' ? fn : null;
     },
-    supportsBatches: pick(adapter, a => a.supportsBatches, caps.batches !== false),
-    supportsDecide: pick(adapter, a => a.supportsDecide, caps.decide !== false),
-    sendsIntent: Boolean(adapter?.sendsIntent),
   };
 }
 function findById(root, id) {
@@ -936,6 +950,36 @@ function foldPreview(ann) {
 }
 // The folded row's preview with its `$...$` formulas as math spans (typeset by the page pass).
 export const foldPreviewNodes = (ann) => mathNodes(foldPreview(ann));
+// What an amendment of the version did to the annotated passage
+// (amend-anchors.js): the quote then and now, "X → Y", or that the passage
+// was removed. Null when the text there is unchanged.
+const clip = (text) => { const one = String(text ?? '').replace(/\s+/g, ' ').trim(); return one.length > 80 ? `${one.slice(0, 80)}…` : one; };
+export function amendmentNote(ann) {
+  if (ann?.passageRemoved) {
+    const before = ann.anchor?.exact;
+    return h('p', {class:'annotation-amend is-removed small', 'data-amend':'removed'},
+      locChip('ann.amend.removed', null, 'warn'),
+      before ? h('del', {class:'annotation-amend-before', title: String(before)}, clip(before)) : null);
+  }
+  const change = ann?.quoteChange;
+  if (!change) return null;
+  const note = h('p', {class:'annotation-amend small', 'data-amend':'changed'},
+    h('del', {class:'annotation-amend-before', title: String(change.before ?? '')}, clip(change.before)),
+    h('span', {class:'annotation-amend-arrow', 'aria-hidden':'true'}, ' → '),
+    h('ins', {class:'annotation-amend-after', title: String(change.after ?? '')}, clip(change.after)));
+  bind(note, 'aria-label', () => t('ann.amend.changedAria', {before: change.before ?? '', after: change.after ?? ''}));
+  return note;
+}
+// The text an anchor was taken on, as the sha a draft edit sends with it: the
+// text shown for a new selection; for the draft's own anchor, the revision of
+// the shown version it was made on (rev 0 is the text the first amendment
+// fixed). Undefined when the payload does not say.
+function anchorTextSha(data, ann, anchor) {
+  const rev = Number(ann?.anchorRev) || 0;
+  if (!ann || anchor !== ann.anchor || rev >= (Number(data.amendRev) || 0)) return data.sha256;
+  const amends = data.amends || [];
+  return rev ? amends.find(a => Number(a.rev) === rev)?.sha256 : amends.find(a => Number(a.rev) === 1)?.parentSha256;
+}
 // A thread a reader can send at once: a draft of the active batch, not a
 // note (a note is record-only until it is explicitly recategorised).
 function canSendDraftNow(data, ann) {
@@ -946,9 +990,15 @@ function canSendDraftNow(data, ann) {
     && !['revision', 'research'].includes(intentOf(ann));
 }
 
+// `reload({reveal})` reloads the page; `reveal` names a card the reload should
+// bring into view (the one just created), since the panel may hide it.
 export function annotate(root, data, write, reload, readonly=false, panelHost=null, onToast=null, adapter=null) {
-  const A = resolveAnnotatorAdapter(data, adapter);
+  const A = resolveAnnotatorAdapter(data, adapter, write);
+  const F = A.features;
   const writeForAnn = (ann, action) => A.writeFor(ann, action) || write;
+  // After a create the new card is shown and flashed: it may land out of
+  // sight in the sticky panel.
+  const reloadRevealing = result => reload({reveal: (result?.data ?? result)?.annotation?.id ?? null});
   // A successful reply/status bumps the annotation version server-side.
   // Adopt the new version from the response (the annotation payload) so a
   // follow-up write from this same card -- e.g. while a preserved draft
@@ -1008,12 +1058,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // unless the user asks for a separate one.
   let candidates=[], replyTo=null;
   const mention=mentionHint(input,()=>threadProducts(replyTo));
-  // A category only exists where batches do: the Overview path without
-  // batches publishes open annotations as `read` and would discard it.
-  const composerCategory=A.supportsBatches ? categorySelect('read') : null;
-  // The intent rides with the category: where there are no batches (the
-  // Overview path) neither is stored, so neither is offered.
-  const composerIntent=A.supportsBatches ? intentSelect('comment') : null;
+  // A category and an intent are chosen only for a saved annotation (drafts):
+  // where annotations are published at once neither is stored, so neither is
+  // offered.
+  const composerCategory=F.drafts ? categorySelect('read') : null;
+  const composerIntent=F.drafts ? intentSelect('comment', null, F.intents) : null;
   // "仅记录": the note is not handed to the agent, and whoever can read the
   // document's annotations -- agent included -- can still read it. Saying so
   // here, next to the choice, is the whole point of the option.
@@ -1085,69 +1134,60 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     pulseGeneration++;
   }
   const close=()=>{setHidden(composer,true); mention.hide(); hideFloating(); applyHighlight('expnote-ann-active',[]);};
+  // Every create carries the shown version: an annotation is made on the
+  // version the reader is looking at.
+  const createBody=()=>({body:input.value,anchor,expectedSha256:data.sha256,...(Number.isInteger(data.versionSeq) ? {versionSeq:data.versionSeq} : {})});
   const save=()=>act(async()=>{
     if(!input.value.trim()) return;
-    const category=A.supportsBatches ? selectValue(composerCategory) : undefined;
-    const intent=A.supportsBatches ? intentForWrite(selectValue(composerIntent, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment'), category) : undefined;
-    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:data.sha256,expectedVersion:editing.version,...(A.supportsBatches ? {category, intent} : {})},'PATCH');
-    else await write(A.createPath,{body:input.value,anchor,expectedSha256:data.sha256,...(A.supportsBatches ? {category, intent} : {}),...A.createBodyExtra({body:input.value,anchor,expectedSha256:data.sha256})},'POST');
+    const category=F.drafts ? selectValue(composerCategory) : undefined;
+    const intent=F.drafts ? intentForWrite(selectValue(composerIntent, F.intents, v => intentOf(v) ?? 'comment'), category) : undefined;
+    const routing=F.drafts ? {category, intent} : {};
+    let created=null;
+    if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:anchorTextSha(data,editing,anchor),expectedVersion:editing.version,...routing},'PATCH');
+    else created=await write(A.createPath,{...createBody(),...routing},'POST');
     close();
     // Toast now that the write has landed: the reload may be held by an
     // unrelated unsent reply, and the toast must not wait for the swap.
-    onToast?.(A.supportsBatches ? t(editing?'ann.composer.savedChange':'ann.composer.savedSent') : t(editing?'ann.composer.savedEdit':'ann.composer.savedNew'));
-    await reload();
+    // Without drafts Save is only ever an edit.
+    onToast?.(t(F.drafts ? (editing ? 'ann.composer.savedChange' : 'ann.composer.savedSent') : 'ann.composer.savedEdit'));
+    await reloadRevealing(created);
   });
-  // "Ask now" publishes at once instead of saving a draft. It exists
-  // wherever the user can annotate — batches or not — but an edit of an
-  // existing draft stays draft-only, so it hides while editing. Reloading
-  // after the post lands the new published card in the panel.
   // Every control that writes to a thread (reply, status, recall, new notes) needs the
   // `annotate` switch on and a writable page; reading progress needs neither.
   const canWrite=!readonly && A.capabilities.annotate !== false;
-  const canAsk=canWrite && Boolean(A.askPath);
+  // The send buttons publish at once, through the page's one send path: Ask
+  // now (question) and Request change (revision). With drafts only a
+  // question is sent at once, the rest are saved; without, every declared
+  // intent has its button. An edit of an existing annotation has only Save.
+  const SEND_BUTTONS={question:['annotation-ask-now','ann.composer.askNow'], revision:['annotation-request-change','ann.composer.requestChange']};
+  const sendIntents=canWrite && A.send ? F.intents.filter(i => i in SEND_BUTTONS && (!F.drafts || i === 'question')) : [];
   // "仅记录" is record-only: nothing is sent to the agent, so Ask now is
   // not offered while the note is chosen (changing the choice back brings
-  // it back). The editor and the server both refuse to send a note.
-  const askBlocked=()=>!canAsk || Boolean(editing) || selectValue(composerCategory)==='note'
-    || ['revision', 'research'].includes(intentOf(composerIntent));
-  const syncAsk=()=>setHidden(askBtn, askBlocked());
-  composerIntent?.addEventListener?.('change',syncAsk);
-  composerCategory?.addEventListener?.('change',syncAsk);
-  // One question per click: a second click while the first post is in
-  // flight would publish the same question twice.
-  let asking=false;
-  const askNow=()=>asking ? undefined : act(async()=>{
-    if(!input.value.trim() || askBlocked()) return;
-    asking=true; askBtn.setAttribute('disabled','');
-    try {
-      await (A.askWrite || write)(A.askPath,{expectedSha256:data.sha256,...(typeof data.versionSeq==='number' ? {versionSeq:data.versionSeq} : {}),anchor,body:input.value,intent:'question'},'POST');
-      close();
-      onToast?.(t('ann.ask.sentToast'));
-      await reload();
-    } finally { asking=false; askBtn.removeAttribute('disabled'); }
-  });
-  const askBtn=bindText(h('button',{type:'button',class:'btn small annotation-ask-now',onclick:askNow}),'ann.composer.askNow');
-  syncAsk();
-  // Without batches an annotation is published on send, so an adapter that
-  // takes the intent offers one button per intent and no draft. Enter stays a
-  // newline there: with two actions, neither should be the key's default.
-  const sends=!A.supportsBatches && A.sendsIntent;
+  // it back), nor while a revision or research is chosen. The editor and
+  // the server both refuse to send a note.
+  const sendBlocked=()=>Boolean(editing) || (F.drafts && (selectValue(composerCategory)==='note'
+    || ['revision', 'research'].includes(intentOf(composerIntent))));
+  // One send per click: a second click while the first post is in flight
+  // would publish the same annotation twice.
   let sending=false;
   const sendWith=intent=>sending ? undefined : act(async()=>{
-    if(!input.value.trim()) return;
+    if(!input.value.trim() || sendBlocked()) return;
     sending=true; for(const btn of sendButtons) btn.setAttribute('disabled','');
     try {
-      const body={body:input.value,anchor,expectedSha256:data.sha256};
-      await write(A.createPath,{...body,intent,...A.createBodyExtra(body)},'POST');
+      const created=await A.send(intent, createBody());
       close();
       onToast?.(t(intent==='question' ? 'ann.ask.sentToast' : 'ann.composer.changeSentToast'));
-      await reload();
+      await reloadRevealing(created);
     } finally { sending=false; for(const btn of sendButtons) btn.removeAttribute('disabled'); }
   });
-  const sendButtons=sends ? [
-    bindText(h('button',{type:'button',class:'btn primary small annotation-ask-now',onclick:()=>sendWith('question')}),'ann.composer.askNow'),
-    bindText(h('button',{type:'button',class:'btn small annotation-request-change',onclick:()=>sendWith('revision')}),'ann.composer.requestChange'),
-  ] : [];
+  // The first button of the cluster is the primary one: Save with drafts.
+  const sendButtons=sendIntents.map((intent, i)=>{
+    const [cls, key]=SEND_BUTTONS[intent];
+    return bindText(h('button',{type:'button',class:`btn${!F.drafts && i===0 ? ' primary' : ''} small ${cls}`,onclick:()=>sendWith(intent)}),key);
+  });
+  const syncSend=()=>{ for(const btn of sendButtons) setHidden(btn, sendBlocked()); };
+  composerIntent?.addEventListener?.('change',syncSend);
+  composerCategory?.addEventListener?.('change',syncSend);
   const sendReply=()=>sending || !replyTo ? undefined : act(async()=>{
     const sentBody=input.value;
     if(!sentBody.trim()) return;
@@ -1169,25 +1209,31 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     replyTo=candidates.find(c=>c.id===continueChoice.value)||replyTo; syncContinue();
   }});
   bind(continueChoice,'aria-label',()=>t('ann.continue.choose'));
-  const separate=h('input',{type:'checkbox',class:'annotation-continue-separate',onchange:()=>{
-    replyTo=separate.checked ? null : candidates.find(c=>c.id===continueChoice.value)||candidates[0]||null;
+  // Say why the composer replies before anything is sent, with one click to
+  // make a new annotation instead (and one to come back).
+  const chosenThread=()=>replyTo||candidates.find(c=>c.id===continueChoice.value)||candidates[0]||null;
+  const continueNoteText=()=>replyTo ? t('ann.continue.note',{label:A.labelFor(replyTo)}) : '';
+  const continueToggleText=()=>replyTo ? t('ann.continue.separate') : t('ann.continue.rejoin',{label:chosenThread() ? A.labelFor(chosenThread()) : ''});
+  const continueNote=h('p',{class:'annotation-continue-note small',role:'status'});
+  const continueToggle=h('button',{type:'button',class:'btn small annotation-continue-separate',onclick:()=>{
+    replyTo=replyTo ? null : chosenThread();
     syncContinue();
   }});
-  const continueBox=h('div',{class:'annotation-continue'},continueChoice,
-    h('label',{class:'annotation-continue-toggle small'},separate,bindText(h('span',null),'ann.continue.separate')));
+  bind(continueNote,'text',continueNoteText);
+  bind(continueToggle,'text',continueToggleText);
+  const continueBox=h('div',{class:'annotation-continue'},continueNote,continueChoice,continueToggle);
+  // With drafts Enter saves; without, the two send buttons leave Enter a
+  // newline: with two actions, neither should be the key's default.
   input.addEventListener('keydown',e=>{
     if(mention.handleKey(e)) return;
-    if(!sends || e.key==='Escape') composerKey(e,replyTo?sendReply:save,close);
+    if(F.drafts || e.key==='Escape') composerKey(e,replyTo?sendReply:save,close);
   });
-  // With batches a save is visible to agents at once; "Review complete"
-  // later hands it over. An edit of a saved annotation has only Save.
-  const saveKey=A.supportsBatches ? 'ann.composer.save' : 'ann.composer.saveDraft';
-  const saveBtn=bindText(h('button',{type:'button',class:'btn primary small annotation-save',onclick:save}),saveKey);
-  const editSaveBtn=sends ? bindText(h('button',{type:'button',class:'btn primary small annotation-save',onclick:save}),'ann.composer.save') : null;
-  const actionButtons=sends ? [...sendButtons, editSaveBtn] : [askBtn,saveBtn];
-  if(editSaveBtn) setHidden(editSaveBtn,true);
-  const newTitle=bindText(h('h3',null),sends ? 'ann.composer.headingSend' : A.supportsBatches ? 'ann.composer.headingSave' : 'ann.composer.heading');
-  const newHint=bindText(h('p',{class:'muted small'}),sends ? 'ann.composer.hintSend' : A.supportsBatches ? 'ann.composer.hintSave' : 'ann.composer.hint');
+  // A save is visible to agents at once; "Review complete" later hands it
+  // over. Without drafts Save is only for an edit.
+  const saveBtn=bindText(h('button',{type:'button',class:'btn primary small annotation-save',onclick:save}),'ann.composer.save');
+  const actionButtons=[...sendButtons, saveBtn];
+  const newTitle=bindText(h('h3',null),F.drafts ? 'ann.composer.headingSave' : 'ann.composer.headingSend');
+  const newHint=bindText(h('p',{class:'muted small'}),F.drafts ? 'ann.composer.hintSave' : 'ann.composer.hintSend');
   // `append(null)` would print "null": the draft routing selects are absent without batches.
   composer.append(...[
     newTitle,continueTitle,continueBox,
@@ -1203,7 +1249,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     const replying=Boolean(replyTo);
     continueTitle.textContent=replying ? t('ann.continue.heading',{label:A.labelFor(replyTo)}) : '';
     setHidden(continueTitle,!replying);
+    continueNote.textContent=continueNoteText();
+    setHidden(continueNote,!replying);
+    continueToggle.textContent=continueToggleText();
     setHidden(continueBox,!candidates.length);
+    setHidden(continueToggle,!candidates.length);
     setHidden(continueChoice,!replying || candidates.length<2);
     setHidden(replyBtn,!replying);
     setHidden(newTitle,replying);
@@ -1212,19 +1262,27 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     setHidden(composerCategory,replying);
     if(replying) { setHidden(composerIntent,true); setHidden(noteHint,true); return; }
     syncComposerRouting();
-    syncAsk();
-    if(editSaveBtn) {
-      for(const btn of sendButtons) setHidden(btn,Boolean(editing));
-      setHidden(editSaveBtn,!editing);
-    }
+    syncSend();
+    setHidden(saveBtn,!F.drafts && !editing);
   }
   const offsetsOf=ann=>resolveAnchorOffsets(root,targetAnchor(ann),getIndex());
   const canContinue=a=>a.visibility==='published' && !a.archived
-    && !['settled','dismissed'].includes(a.status) && !(A.supportsBatches && categoryOf(a)==='note');
+    && !['settled','dismissed'].includes(a.status) && !(F.drafts && categoryOf(a)==='note');
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
   const targetAnchor = ann => ann?.resolvedAnchor || ann?.anchor;
+  // Where Locate and hover point: the passage, or for a removed one the
+  // character where it stood (its block stays the annotation's place).
+  const placeOf = ann => {
+    if (!ann?.passageRemoved) return resolveAnn(targetAnchor(ann));
+    const {text} = getIndex(), at = Number(ann.resolvedAnchor?.startOffset);
+    if (!Number.isFinite(at) || !text.length) return null;
+    const start = Math.max(0, Math.min(at, text.length - 1));
+    return restoreRange(root, start, start + 1, getIndex());
+  };
+  // A removed passage has no quote left to start a new draft from.
+  const quotable = ann => Boolean(targetAnchor(ann)) && !ann?.passageRemoved;
   function open(a,ann=null,{asDraft=false}={}) {
     // Measure the trigger before hiding it: the composer anchors next to it.
     const fRect=floating.hidden?null:floating.getBoundingClientRect();
@@ -1242,7 +1300,6 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     mention.hide();
     candidates=!ann && canWrite ? overlappingThreads((data.annotations||[]).filter(canContinue),a,offsetsOf) : [];
     replyTo=candidates[0]||null;
-    separate.checked=false;
     continueChoice.replaceChildren(...candidates.map(c=>h('option',{value:c.id},`${A.labelFor(c)} — ${String(c.body||'').split('\n')[0].slice(0,60)}`)));
     continueChoice.value=replyTo?.id||'';
     syncContinue();
@@ -1256,7 +1313,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   floating.onclick=()=>{if(anchor)open(anchor);};
 
   function locate(ann, feedbackEl=null) {
-    const r=resolveAnn(targetAnchor(ann));
+    const r=placeOf(ann);
     if(!r) {
       if(feedbackEl) feedbackEl.textContent=t('ann.composer.locateNotFound');
       return false;
@@ -1394,7 +1451,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     // writable. An Overview or Runs document has no rounds: it mounts the document
     // unread chip and "Mark as read" alone, and keeps them when annotating is
     // switched off (reading progress writes nothing a switch guards).
-    if (A.supportsBatches && readonly) return;
+    if (F.batches && readonly) return;
     loadActivity().then(mod => {
       if (!mod?.mountAnnotationActivity) return;
       try {
@@ -1403,7 +1460,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           card,
           data,
           adapter: A,
-          documentOnly: !A.supportsBatches,
+          documentOnly: !F.batches,
           signal: abort.signal,
           write: (path, body, method = 'POST') => writeForAnn(ann, 'activity')(path, body, method),
           reload,
@@ -1438,8 +1495,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       area.value = ann.body || '';
       bind(area, 'aria-label', () => t('ann.composer.inputAria'));
       const hint = mentionHint(area, () => threadProducts(ann));
-      const category = A.supportsBatches ? categorySelect(draftCategoryOf(ann)) : null;
-      const intent = A.supportsBatches ? intentSelect(intentOf(ann) ?? 'comment') : null;
+      const category = F.drafts ? categorySelect(draftCategoryOf(ann)) : null;
+      const intent = F.drafts ? intentSelect(intentOf(ann) ?? 'comment', null, F.intents) : null;
       const syncIntent = () => setHidden(intent, Boolean(category) && selectValue(category) === 'note');
       category?.addEventListener?.('change', syncIntent);
       if (intent) syncIntent();
@@ -1448,7 +1505,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         const nextCategory = category ? selectValue(category) : undefined;
         await writeForAnn(ann, '')(A.annPath(ann, ''), {
           body: area.value, expectedVersion: ann.version, expectedSha256: data.sha256,
-          ...(category ? {category: nextCategory, intent: intentForWrite(selectValue(intent, ANNOTATION_INTENTS, v => intentOf(v) ?? 'comment'), nextCategory)} : {}),
+          ...(category ? {category: nextCategory, intent: intentForWrite(selectValue(intent, F.intents, v => intentOf(v) ?? 'comment'), nextCategory)} : {}),
         }, 'PATCH');
         clearPanel();
         onToast?.(t('ann.composer.savedChange'));
@@ -1535,7 +1592,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         await reload();
       });
     }
-    if (!A.supportsBatches) return tools;
+    if (!F.drafts) return tools;
 
     // Convert this draft in place, checking its batch and document snapshot.
     function send() {
@@ -1621,7 +1678,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
     const toggle = h('div', {class:'segmented annotation-category-toggle', role:'group'}, toggles);
     bind(toggle, 'aria-label', () => t('ann.category.aria'));
-    intentSel = intentSelect(ann, (e, sel) => changeRouting(category, intentOf(sel.value) ?? 'comment'));
+    intentSel = intentSelect(ann, (e, sel) => changeRouting(category, intentOf(sel.value) ?? 'comment'), F.intents);
     actions.append(toggle, intentSel);
     showRouting(category, intent);
     return tools;
@@ -1633,7 +1690,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   const archivedCount = annotations.filter(a => a.archived).length;
   const directCount = annotations.filter(a => a.origin === 'external_edit').length;
 
-  if (!readonly && A.supportsBatches) {
+  if (!readonly && F.batches) {
     panel.append(h('div', {class: unsent.length ? 'annotation-queue has-drafts' : 'annotation-queue'},
       h('div', {class:'annotation-queue-head'},
         bindText(h('h3', null),'ann.queue.draftsHeading',{count:unsent.length}),
@@ -1661,7 +1718,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         : bindText(h('p', {class:'muted small'}),'ann.queue.hint'),
     ));
   }
-  if (A.supportsBatches && (data.batches || []).length) {
+  if (F.batches && (data.batches || []).length) {
     panel.append(h('div', {class:'batch-states'},
       bindText(h('h3', null),'ann.queue.publishedHeading'),
       batchList(data.batches, data.project_id, adapter),
@@ -1691,7 +1748,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   if (annotations.length) {
     const seg = h('div', {class:'segmented annotation-filters', role:'group'},
       // Where annotations are published on send there are no drafts to filter.
-      filterDefs.filter(([key]) => key !== 'draft' || !(A.sendsIntent && !A.supportsBatches)).map(([key, label]) => {
+      filterDefs.filter(([key]) => key !== 'draft' || F.drafts).map(([key, label]) => {
         const btn = h('button', {
           type:'button',
           'aria-pressed': String(key === activeFilter),
@@ -1708,8 +1765,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
   if (!annotations.length) {
     panel.append(emptyState(
-      locSpan(readonly ? 'ann.empty.readonly' : A.sendsIntent && !A.supportsBatches ? 'ann.empty.sendEditable' : 'ann.empty.editable'),
-      locSpan(readonly ? 'ann.empty.readonlyHint' : A.sendsIntent && !A.supportsBatches ? 'ann.empty.sendEditableHint' : 'ann.empty.editableHint'),
+      locSpan(readonly ? 'ann.empty.readonly' : F.drafts ? 'ann.empty.editable' : 'ann.empty.sendEditable'),
+      locSpan(readonly ? 'ann.empty.readonlyHint' : F.drafts ? 'ann.empty.editableHint' : 'ann.empty.sendEditableHint'),
     ));
   }
 
@@ -1735,26 +1792,26 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     // Bi-directional hover tethering: hovering card softly pulses anchor in document.
     card.addEventListener('pointerenter', () => {
-      const r = isEarlier ? null : resolveAnn(targetAnchor(ann));
+      const r = isEarlier ? null : placeOf(ann);
       if (r) setPulseHighlight([r]);
     });
     card.addEventListener('pointerleave', () => setPulseHighlight([]));
 
     const editableDraft = !readonly && !ann.archived && ann.visibility === 'draft';
-    // Methodology published redesign: the head is ANN + colored intent +
-    // Locate/reply/more tools; the body always renders and only the
-    // replies fold. Notes, archived cards, drafts and the Overview path
-    // (no batches) keep their existing head and actions.
-    const publishedRedesign = A.supportsBatches && ann.visibility === 'published' && !ann.archived && categoryOf(ann) !== 'note';
-    // The unified More entry: published cards (above) plus editable
-    // drafts and record-only notes, on the Methodology (batches) path
-    // only. Archived cards stay read-only with no More, a note gets one
-    // only when the quote-as-new-draft op is actually offered, and the
-    // Overview path (no batches) keeps its legacy head/actions.
-    const draftMore = editableDraft && A.supportsBatches;
-    const noteMore = A.supportsBatches && !ann.archived && !readonly && ann.visibility === 'published'
-      && categoryOf(ann) === 'note' && Boolean(targetAnchor(ann)) && A.capabilities.annotate !== false;
-    const unifiedMore = publishedRedesign || draftMore || noteMore;
+    // A record-only note (drafts only): published, never sent, no thread.
+    const recordOnly = F.drafts && categoryOf(ann) === 'note';
+    // The one layout of a published thread, on every page: the head is ANN +
+    // coloured intent + Locate/reply/more tools; the body always renders and
+    // only the replies fold. Notes, archived cards and drafts keep their own
+    // head and actions.
+    const publishedCard = ann.visibility === 'published' && !ann.archived && !recordOnly;
+    // The More entry: published cards (above) plus editable drafts and
+    // record-only notes. Archived cards stay read-only with no More, and a
+    // note gets one only when the quote-as-new-draft op is actually offered.
+    const draftMore = editableDraft && F.drafts;
+    const noteMore = recordOnly && !ann.archived && !readonly && ann.visibility === 'published'
+      && quotable(ann) && A.capabilities.annotate !== false;
+    const unifiedMore = publishedCard || draftMore || noteMore;
     const locateBtn = iconButton('annotation-locate', 'locate', 'ann.card.locate', () => locate(ann, locateNote));
     const actions = h('div', {class: unifiedMore ? 'annotation-card-actions annotation-card-more' : 'annotation-card-actions', ...(unifiedMore ? {id: `${A.domIdFor(ann)}-more`} : {})}, editableDraft || unifiedMore || isEarlier ? null : locateBtn);
     if (unifiedMore) setHidden(actions, true);
@@ -1805,7 +1862,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         moreBtn.setAttribute('aria-expanded', 'false');
         try { moreBtn.focus?.(); } catch { /* headless */ }
       });
-      if (publishedRedesign) {
+      if (publishedCard) {
         const replyBtn = iconButton('annotation-reply-open', 'reply', 'ann.reply.button', () => {
           expandThread();
           if (replyFoldEl) {
@@ -1816,7 +1873,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
             try { replyTextareaEl.focus?.({preventScroll: true}); } catch { try { replyTextareaEl.focus?.(); } catch { /* headless */ } }
           }
         });
-        publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, locateBtn, replyBtn, ...ownTools, moreBtn);
+        // An earlier version's card is never located in the current text.
+        publishedTools = h('div', {class: 'annotation-card-tools annotation-published-tools'}, isEarlier ? null : locateBtn, replyBtn, ...ownTools, moreBtn);
       } else if (draftMore) {
         cardTools.append(moreBtn);
         publishedTools = cardTools;
@@ -1834,13 +1892,13 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
     const head = h('div', {class:'annotation-card-head'},
       h('h3', {class:'num', ...(A.labelFor(ann) !== ann.id ? {title: ann.id} : {})}, A.labelFor(ann)),
-      publishedRedesign ? null : kindChip,
-      (publishedRedesign && !settled) || ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
-      publishedRedesign ? null : boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
-      publishedRedesign ? null : (ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
-        : ann.visibility === 'published' && A.supportsBatches && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
+      publishedCard ? null : kindChip,
+      (publishedCard && !settled) || ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
+      publishedCard ? null : boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
+      publishedCard ? null : (ann.ask ? locChip('ann.ask.chip', null, ann.awaiting === 'agent' ? 'warn' : 'info')
+        : ann.visibility === 'published' && F.drafts && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
       intentChip,
-      publishedRedesign ? null : (ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null),
+      publishedCard ? null : (ann.archived ? locChip('ann.card.archivedChip', null, 'muted') : null),
       unifiedMore ? publishedTools : cardTools ?? (ownTools.length ? h('div', {class:'annotation-card-tools'}, ownTools) : null),
     );
     card.append(head);
@@ -1851,8 +1909,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         bindText(h('span', {class:'chip annotation-earlier-version'}), 'ann.earlier.version', {version}),
         href ? bindText(h('a', {href}), 'ann.earlier.view', {version}) : null));
       if (ann.anchor?.exact) card.append(h('blockquote', {class:'annotation-earlier-quote muted small'}, ann.anchor.exact));
+    } else {
+      const amended = amendmentNote(ann);
+      if (amended) card.append(amended);
     }
-    const foldQuestion = A.supportsBatches && ann.ask && !ann.archived && ann.visibility === 'published';
+    const foldQuestion = ann.ask && !ann.archived && ann.visibility === 'published';
     // The first message of the conversation. An ask thread keeps it inside
     // the fold (appended below).
     const directEdit = ann.author_type !== 'agent' && ['external_edit','relayed'].includes(ann.origin);
@@ -1879,7 +1940,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     // its top; on legacy cards they keep their plain actions row.
     let miscGroup = null;
     const miscTarget = () => {
-      if (!publishedRedesign) return actions;
+      if (!publishedCard) return actions;
       if (!miscGroup) {
         miscGroup = h('div', {class:'annotation-more-group', 'data-group':'misc'});
         actions.append(miscGroup);
@@ -1915,7 +1976,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     }
 
     const replyProject = data.project_id || globalThis.location?.hash.split('/')[2] || '';
-    const replyDocs = data.topic_docs || [data];
+    // Own-document references resolve against this document when the payload lists no topic docs.
+    const replyDocs = data.topic_docs?.length ? data.topic_docs : [data];
     const renderReply = r => messageRow('li', r, {
       userLabel: r.author_type !== 'agent' && ['external_edit','relayed'].includes(r.origin) ? () => authorLabel(r) : null,
       body: [mdBlock(r.bodyHtml, r.body), replyRefs(r, replyProject, replyDocs, null, adapter)],
@@ -1923,9 +1985,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     });
     const awaited = ann.archived || ['settled','dismissed'].includes(ann.status) ? null : awaitingLine(ann.awaitingAgents);
 
-    const recordOnly = A.supportsBatches && categoryOf(ann) === 'note';
     if (ann.visibility === 'published' && (ann.archived || recordOnly)) {
-      if (recordOnly && !readonly && targetAnchor(ann) && A.capabilities.annotate !== false) {
+      if (recordOnly && !readonly && quotable(ann) && A.capabilities.annotate !== false) {
         const quoteBtn = bindText(h('button', {
           type:'button', class:'btn small',
           onclick: () => open(targetAnchor(ann), ann, {asDraft:true}),
@@ -1959,7 +2020,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           onToast?.(t('ann.status.updatedToast',{status:enumLabel('ann.status', status)}));
           await reload();
         }),
-      }, ['open','needs_research','answered','settled','dismissed'].map(s => {
+      // The declared statuses, and the thread's own even when not declared.
+      }, ANNOTATION_STATUSES.filter(s => F.statuses.includes(s) || s === ann.status).map(s => {
         const opt = h('option', {value:s, selected:ann.status===s}, enumLabel('ann.status', s));
         bind(opt,'text',()=>enumLabel('ann.status', s));
         return opt;
@@ -1997,7 +2059,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       // same expectedVersion/expectedSha256); a failure stays in place
       // for another try, a success toasts and reloads.
       const appendRecall = groupEl => {
-        if (!(publishedRedesign && !readonly && ann.canRecall === true)) return;
+        if (readonly || ann.canRecall !== true) return;
         let recallBusy = false;
         const recallError = h('p', {class:'annotation-recall-error small', role:'alert', hidden:true});
         const recallConfirmBtn = bindText(h('button', {type:'button', class:'btn primary small annotation-recall-confirm-btn'}), 'ann.more.recallConfirm');
@@ -2047,11 +2109,9 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.recallHint'),
           recallBtn, confirmWrap, recallError);
       };
-      // The `annotate` switch (or a read-only page) off: the thread can be read,
-      // but there is nothing to reply to, set the status of or recall.
-      if (!canWrite) {
-        // no status select, no reply box
-      } else if (publishedRedesign) {
+      // With the `annotate` switch off, or on a read-only page, the thread can
+      // only be read: nothing to reply to, set the status of or recall.
+      if (canWrite) {
         // Grouped More, never one loose pile: thread state (status +
         // recall) apart from recording a conclusion (Decide, with its
         // explanation), apart from the pending-DSN/Plan/agent link
@@ -2060,19 +2120,18 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.stateGroup'), statusSel);
         appendRecall(stateGroup);
         actions.append(stateGroup);
-        if (A.supportsDecide) {
+        if (F.decide) {
           actions.append(h('div', {class:'annotation-more-group', 'data-group':'conclusion'},
             bindText(h('span', {class:'annotation-more-group-title'}), 'ann.more.conclusionGroup'),
             bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.conclusionHint'),
             decideBtn));
         }
         actions.append(h('div', {class: 'annotation-more-links'}));
-      } else if (A.supportsDecide) actions.append(statusSel, decideBtn);
-      else actions.append(statusSel);
+      }
       // Delivery evidence slot (annotation-activity.js): outside the
       // reply fold, so it stays visible with zero replies. Ask cards
       // keep their deliveries inside the folded segment instead.
-      const deliveriesSlot = publishedRedesign && !foldQuestion ? h('div', {class: 'annotation-deliveries'}) : null;
+      const deliveriesSlot = foldQuestion ? null : h('div', {class: 'annotation-deliveries'});
 
       const replies = ann.replies || [];
       const unread = Number.isFinite(ann.unreadCount) ? Math.max(0, Math.floor(ann.unreadCount)) : 0;
@@ -2117,7 +2176,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
           unread ? unreadChip : null,
         ),
       );
-      if (A.supportsBatches && (foldQuestion || replies.length)) threadFoldEl = fold;
+      if (foldQuestion || replies.length) threadFoldEl = fold;
       const threadBody = h('div', {class:'annotation-thread-body'});
       if (foldQuestion) {
         if (ann.body) addClassToken(card, 'annotation-ask-thread');
@@ -2207,30 +2266,21 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       ));
       replyFoldEl = replyFold;
       replyTextareaEl = reply;
-      const replyOutsideFold = A.supportsBatches && !foldQuestion && !replies.length;
+      const replyOutsideFold = !foldQuestion && !replies.length;
       if (canWrite && !replyOutsideFold) threadBody.append(replyFold);
-      if (A.supportsBatches) {
-        // More (status, Decide, link actions) drops under the head; the
-        // deliveries slot and the folded replies follow below it. A
-        // zero-reply ordinary card has no thread fold at all: its reply
-        // box sits directly on the card, opened by the head bubble.
-        card.append(actions);
-        if (deliveriesSlot) card.append(deliveriesSlot);
-        card.append(locateNote);
-        if (ann.ask && ann.awaiting === 'agent') {
-          card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
-        }
-        if (foldQuestion || replies.length) card.append(fold);
-        if (awaited) card.append(awaited);
-        if (canWrite && replyOutsideFold) card.append(replyFold);
-      } else {
-        card.append(actions, locateNote);
-        if (ann.ask && ann.awaiting === 'agent') {
-          card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
-        }
-        card.append(...Array.from(threadBody.childNodes));
-        if (awaited) card.append(awaited);
+      // More (status, Decide, link actions) drops under the head; the
+      // deliveries slot and the folded replies follow below it. A
+      // zero-reply ordinary card has no thread fold at all: its reply
+      // box sits directly on the card, opened by the head bubble.
+      card.append(actions);
+      if (deliveriesSlot) card.append(deliveriesSlot);
+      card.append(locateNote);
+      if (ann.ask && ann.awaiting === 'agent') {
+        card.append(bindText(h('p', {class:'annotation-ask-waiting muted small'}), 'ann.ask.waiting'));
       }
+      if (foldQuestion || replies.length) card.append(fold);
+      if (awaited) card.append(awaited);
+      if (canWrite && replyOutsideFold) card.append(replyFold);
     } else {
       if (actions.childNodes.length) card.append(actions);
       card.append(locateNote);

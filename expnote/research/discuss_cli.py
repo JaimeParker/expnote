@@ -1006,6 +1006,38 @@ def _utf8(raw, path):
         ) from None
 
 
+AMEND_HELP = (
+    "Fix the current version in place (a small fix or correction): the version "
+    "number stays, its annotations stay on it and follow the edit. A document "
+    "that has a recorded version needs --amend or --new-version."
+)
+NEW_VERSION_HELP = (
+    "Publish the change as the next version (a substantive rewrite); the "
+    "annotations stay on the version they were written on."
+)
+
+
+def amend_option():
+    return typer.Option(False, "--amend", help=AMEND_HELP)
+
+
+def new_version_option():
+    return typer.Option(False, "--new-version", help=NEW_VERSION_HELP)
+
+
+def version_mode(amend: bool, new_version: bool) -> str | None:
+    """`amend`, `new-version` or None (not given) from the two flags."""
+    if amend and new_version:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "--amend and --new-version exclude each other",
+            exit_code=2,
+            remediation="--amend fixes the current version; --new-version "
+            "publishes the next one",
+        )
+    return "amend" if amend else "new-version" if new_version else None
+
+
 @discuss_app.command("publish-report")
 def publish_report(
     round_id: str = typer.Option(
@@ -1028,6 +1060,8 @@ def publish_report(
     reader: str | None = typer.Option(None, "--reader"),
     force_unread: bool = typer.Option(False, "--force-unread"),
     note: str = typer.Option("", help="Version change note."),
+    amend: bool = amend_option(),
+    new_version: bool = new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(
@@ -1035,7 +1069,8 @@ def publish_report(
         help="Write changes; default is dry-run, exit code 4 when changes are pending.",
     ),
 ):
-    """Publish a concurrent agent report, or rewrite a report by --doc-id."""
+    """Publish a concurrent agent report, or rewrite a report by --doc-id
+    (with --amend or --new-version)."""
     run_command(
         "discuss publish-report",
         as_json,
@@ -1054,6 +1089,8 @@ def publish_report(
             force_unread=force_unread,
             note=note,
             apply=apply,
+            mode=version_mode(amend, new_version),
+            command="expnote discuss publish-report --doc-id {doc} --file <file>",
         ),
     )
 
@@ -1075,6 +1112,8 @@ def publish_summary(
     reader: str | None = typer.Option(None, "--reader"),
     force_unread: bool = typer.Option(False, "--force-unread"),
     note: str = typer.Option("", help="Version change note."),
+    amend: bool = amend_option(),
+    new_version: bool = new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(
@@ -1082,7 +1121,8 @@ def publish_summary(
         help="Write changes; default is dry-run, exit code 4 when changes are pending.",
     ),
 ):
-    """Publish the single iterative summary; cite feedback with [[ANN-xxxx]]."""
+    """Publish the single iterative summary; cite feedback with [[ANN-xxxx]].
+    Revising it needs --amend or --new-version."""
     run_command(
         "discuss publish-summary",
         as_json,
@@ -1100,6 +1140,8 @@ def publish_summary(
             force_unread=force_unread,
             note=note,
             apply=apply,
+            mode=version_mode(amend, new_version),
+            command="expnote discuss publish-summary --topic <topic> --file <file>",
         ),
     )
 
@@ -2355,6 +2397,8 @@ def light_publish(
     allow_summary_append: bool = typer.Option(
         False, help="Allow --append on a summary (normally refused)."
     ),
+    amend: bool = amend_option(),
+    new_version: bool = new_version_option(),
     project: ProjectOption = None,
     as_json: JsonOption = False,
     apply: bool = typer.Option(
@@ -2364,7 +2408,8 @@ def light_publish(
     ),
 ):
     """Publish new documents, or a new version of a tracked one (--from/--append),
-    named by their paths in the topic folder. This path-based form is the
+    named by their paths in the topic folder. A tracked one needs --amend (fix
+    its current version) or --new-version. This path-based form is the
     legacy spelling; the canonical ID-first form is `doc new` / `doc publish`
     / `doc show`. The text is stored; no file is written."""
     run_command(
@@ -2385,6 +2430,8 @@ def light_publish(
                 as_note,
                 append,
                 allow_summary_append,
+                mode=version_mode(amend, new_version),
+                command="expnote methodology doc publish {doc} --from <file>",
             ),
         ),
     )

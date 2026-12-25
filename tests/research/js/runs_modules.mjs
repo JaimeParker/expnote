@@ -25,7 +25,8 @@ globalThis.MutationObserver = class { observe() {} disconnect() { this.disconnec
 globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', userSelect: 'auto', overflow: 'visible', overflowX: 'visible', overflowY: 'visible'});
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
-const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, captureScrollAnchor, restoreScrollAnchor, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState, fingerprintOf} = await import('/research/doc-page.js');
+const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState} = await import('/research/doc-page.js');
+const {captureScrollAnchor, restoreScrollAnchor, fingerprintOf} = await import('/research/scroll-restore.js');
 const i18nApi = await import('/research/i18n-research.js');
 const {diffView} = await import('/research/diff-view.js');
 // ---- lifecycle: stale load discarded, one prose mount, observer cleanup --

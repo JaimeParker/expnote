@@ -1,11 +1,12 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {attachmentsSection,h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
+import {h,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotationActivityPanel} from '/research/annotation-activity.js';
-import {batchList} from '/research/annotator.js';
+import {FULL_ANNOTATIONS, batchList} from '/research/annotator.js';
 import {fieldValue,plainText,idLink,actor,flashBox,openDecision,reviewDecision,questionItem} from '/research/methodology.js';
 import {fetchJson} from '/research/request.js';
-import {AnnotatableDocPage, captureScrollAnchor, restoreScrollAnchor, topicDocHref} from '/research/doc-page.js';
+import {AnnotatableDocPage, topicDocHref} from '/research/doc-page.js';
+import {captureScrollAnchor, restoreScrollAnchor} from '/research/scroll-restore.js';
 import {supplementsOf, supplementFold, supplementList, supplementContentsSection, supplementSourceBanner, supplementAliasChip, resolveSupplementSource, visibleTopicDocs, rememberReturnPosition, takeReturnPosition, supplementSessionStorage} from '/research/doc-supplements.js';
 import {mathNodes,renderMath} from '/research/math.js';
 import {t,t as tr,bind,has,formatError} from '/research/i18n-research.js';
@@ -376,7 +377,12 @@ function notify(msg, opts) {
 // decision/record cards placed at their sections, the banners and the
 // ?rec/sectionTarget/?dq landing.
 export class MethodologyDocPage extends AnnotatableDocPage {
-  static outlineStoreKey = 'discuss.doc.outlineHidden';
+  // The full set: drafts and batches, Record decision, all four intents and statuses.
+  static annotations = FULL_ANNOTATIONS;
+  // Written by placeCards() while a render is staged.
+  static stagedFields = ['_headings', '_decisionCards', '_recordSlots', '_decisionError', '_flashSlot'];
+  static docKind = 'methodology';
+  static legacyOutlineStoreKey = 'expnote.research.discuss.doc.outlineHidden';
   // Draggable outline/main/annotations columns, shared across documents.
   static resizableReaderStoreKey = 'methodology.readerWidths';
   constructor(ctx, opts = {}) {
@@ -391,10 +397,10 @@ export class MethodologyDocPage extends AnnotatableDocPage {
   }
   pageClass() { return 'discussion-page'; }
   proseClass() { return 'discussion-document panel'; }
-  hereHref(env) {
-    const archived = env.versionSeq < env.current_version_seq;
-    return this.hrefForVersion(archived ? env.versionSeq : 'current', env);
-  }
+  // The payload names the current version; an older one is any version before it.
+  currentSeqOf(env) { return env.current_version_seq; }
+  isOlderVersion(env) { return env.versionSeq < env.current_version_seq; }
+  hereHref(env) { return this.hrefForVersion(this.isOlderVersion(env) ? env.versionSeq : 'current', env); }
   hrefForVersion(seq, env) {
     const query = new URLSearchParams();
     if (seq !== 'current') query.set('v', seq);
@@ -403,12 +409,6 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       if (value) query.set(name, value);
     }
     return discussionHref(this.ctx.project, 'discuss-doc', env.doc_id, query.size ? `?${query}` : '');
-  }
-  versionLabel(v, env) {
-    const seq = v.version_seq;
-    return v.source === 'external_edit'
-      ? t('disc.doc.versionExternal', {seq, count: v.annotation_count || 0})
-      : (seq === env.current_version_seq ? t('disc.doc.versionCurrent', {seq}) : t('disc.doc.versionHistorical', {seq})) + (v.annotation_count ? t('disc.doc.versionAnnotations', {count: v.annotation_count}) : '');
   }
   async fetch(cacheMode) {
     const query = {};
@@ -504,22 +504,6 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     const ownSupplements = supplementsOf(d);
     const hasOutline = Boolean(content?.querySelectorAll?.('h2,h3')?.length);
     if (ownSupplements.length && !hasOutline) out.push(panel(locSpan('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
-    const files = attachmentsSection(d.attachments);
-    if (files) out.push(files);
-    const archived = d.versionSeq < d.current_version_seq;
-    if (archived) out.push(h('aside', {class: 'discussion-banner discussion-archived'},
-      bindText(h('span', null), 'disc.doc.archivedBanner', {version: d.versionSeq}),
-      bindText(h('a', {class: 'btn small', href: this.hrefForVersion('current', d)}), 'disc.doc.backToLatest', {version: d.current_version_seq})));
-    const prev = d.previousVersionBanner;
-    const toggleDiffOf = this._toggleDiff;
-    if (!archived && prev?.openCount > 0) out.push(h('aside', {class: 'discussion-banner'},
-      bindText(h('a', {href: this.hrefForVersion(prev.versionSeq, d)}), () => t('disc.doc.prevBanner', {version: prev.versionSeq, count: prev.openCount})),
-      // Bind THIS tree's toggle at build time: during a staged reload
-      // this._toggleDiff is repointed at the detached staged slot, so a
-      // click on the live button must not look it up dynamically (it
-      // would open the compare into the invisible detached tree). The
-      // swap carries an open compare over via _pendingDiffOpen.
-      bindText(h('button', {type: 'button', class: 'btn small', onclick: () => toggleDiffOf?.()}), 'disc.doc.prevDiffButton', {from: prev.versionSeq, to: d.versionSeq})));
     if ((d.annotationIndex || []).length) out.push(panel(locSpan('disc.doc.annotationIndex'),
       bind(h('nav', null, h('ul', null, d.annotationIndex.map(a => h('li', null, h('a', {href: '#', onclick: e => { e.preventDefault(); const hs = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]; hs.find(x => x.textContent === a.section.at(-1))?.scrollIntoView(); }}, `${a.annotation_id} \u2192 ${a.section.join(' / ')}`))))), 'aria-label', () => t('disc.doc.annotationIndex')),
       {className: 'discussion-annotation-index'}));
@@ -720,9 +704,10 @@ export async function discussionsPage(ctx) {
     async function renderTopic(silent = false) {
       if (disposed) return;
       const token = ++renderGen;
-      const savedScroll = silent ? (window.scrollY || 0) : 0;
       const d = (await ctx.api(base + '/topics/' + enc(ctx.arg))).data;
       if (disposed || token !== renderGen) return;
+      // A refresh keeps the reading position: the anchor is taken on the old tree, now.
+      const anchor = silent ? captureScrollAnchor(node) : null;
       mermaidControl?.destroy?.();
       spy?.disconnect?.();
       clear(node);
@@ -978,7 +963,7 @@ export async function discussionsPage(ctx) {
       ), {className:'discuss-find-panel'});
 
       mermaidControl = (d.diagrams || []).length
-        ? renderMermaidPanel({diagrams:d.diagrams, state:mermaidState, lazy:true, onCopyMermaid:text => navigator.clipboard.writeText(text), onToast:notify})
+        ? renderMermaidPanel({diagrams:d.diagrams, state:mermaidState, lazy:true, onToast:notify})
         : null;
       const legacy = legacyCount || mermaidControl || archivedDQs
         ? h('details', {class:'discuss-legacy'},
@@ -1090,7 +1075,7 @@ export async function discussionsPage(ctx) {
       node.append(...[head, lights, error, noticeBox, shell.node].filter(Boolean));
       spy = shell.follow();
       renderMath(node);
-      if (silent && node.isConnected !== false && typeof window.scrollTo === 'function') window.scrollTo(0, savedScroll);
+      if (anchor && node.isConnected !== false) restoreScrollAnchor(anchor, node);
     }
 
     await renderTopic(false);

@@ -35,6 +35,7 @@ import {
   planSwatch,
   planTag,
   plural,
+  rememberOpen,
   route,
   shownPath,
   statusChip,
@@ -329,24 +330,9 @@ async function todosPage(ctx) {
     writeHash(hashFor(md.current()));
     draw();
   };
+  // A kind's group folds; more than five of one kind start folded, and the viewer's
+  // choice is remembered. A kind filter shows its group open without recording that.
   function groupBlock(kind, items) {
-    const many = items.length > 5;
-    const key = `todos.expanded.${kind}`;
-    const expanded = !many || store.get(key, false) || filters.kind === kind;
-    const head = h("header", { class: "group-head" }, h("h2", null, h("b", { class: "n" }, String(items.length)), " ", kindPhrase(kind, items.length)));
-    const block = h("section", { class: "todo-group" }, head);
-    if (!expanded) {
-      block.append(
-        h(
-          "div",
-          { class: "summary-row" },
-          h("span", { class: "muted" }, tt("core.lists.collapsedNote")),
-          h("button", { type: "button", class: "btn small", onclick: () => { store.set(key, true); drawList(); } }, tt("core.lists.showAllCount", { count: items.length })),
-        ),
-      );
-      return block;
-    }
-    if (many) head.append(h("button", { type: "button", class: "btn small ghost", onclick: () => { store.set(key, false); drawList(); } }, tt("core.lists.collapse")));
     const ul = h("ul", { class: "todos" });
     for (const t of items) {
       // Wide screens select the row in the preview pane; narrow ones open the item's own page.
@@ -354,8 +340,8 @@ async function todosPage(ctx) {
       md.bind(t.id, row);
       ul.append(row);
     }
-    block.append(ul);
-    return block;
+    const head = h("summary", { class: "group-head" }, h("h2", null, h("b", { class: "n" }, String(items.length)), " ", kindPhrase(kind, items.length)));
+    return rememberOpen(h("details", { class: "todo-group" }, head, ul), `todos.${kind}`, { open: items.length <= 5, force: filters.kind === kind, was: store.keyOf(`todos.expanded.${kind}`) });
   }
   function drawList() {
     const rows = shownRows();
@@ -372,13 +358,14 @@ async function todosPage(ctx) {
       groups.get(t.kind).push(t);
     }
     const ordered = [...groups.entries()].sort(([, a], [, b]) => Number(b.some((t) => t.owner === "user")) - Number(a.some((t) => t.owner === "user")) || a.length - b.length);
-    const visible = [];
-    for (const [kind, items] of ordered) {
-      const block = groupBlock(kind, items);
+    const groupsShown = ordered.map(([kind, items]) => [groupBlock(kind, items), items]);
+    // Keyboard order: the rows of the open groups, kept as groups fold and unfold.
+    const setOrder = () => md.setOrder(groupsShown.flatMap(([block, items]) => (block.hasAttribute("open") ? items.map((t) => t.id) : [])));
+    for (const [block] of groupsShown) {
+      block.addEventListener("toggle", setOrder);
       list.append(block);
-      visible.push(...items.filter((t) => md.has(t.id)));
     }
-    md.setOrder(visible.map((t) => t.id));
+    setOrder();
   }
   function draw() {
     const rows = shownRows();

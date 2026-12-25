@@ -18,7 +18,14 @@
 //
 // The pure decision core (`resolveAdaptiveScroll`) is deliberately
 // DOM-free so it can be unit-tested under Node against the dom_shim.
-import { captureScrollAnchor, fingerprintOf, MATH_READY_TIMEOUT_MS } from '/research/doc-page.js';
+//
+// The reading-position anchor (captureScrollAnchor / matchScrollAnchor /
+// restoreScrollAnchor) is the one implementation: a document reader's
+// in-place reload and its edit form use it too (doc-page.js).
+
+// A reading position waits at most this long for KaTeX: a reader's reload swap
+// (doc-page.js awaitMathWithTimeout) and the settle window below.
+export const MATH_READY_TIMEOUT_MS = 3000;
 
 export const SCROLL_STORAGE_KEY = 'expnote.scroll.v1';
 export const SCROLL_TTL_MS = 1_800_000; // 30 minutes
@@ -194,11 +201,29 @@ function walkAll(root, fn) {
   if (root.nodeType === 1) fn(root);
   for (const child of root.childNodes || []) walkAll(child, fn);
 }
-function rectOf(el) {
+// An element's client rect, or null (detached, or no layout).
+export function rectOf(el) {
   try {
     const r = el?.getBoundingClientRect?.();
     return r && typeof r.top === 'number' && typeof r.bottom === 'number' ? r : null;
   } catch { return null; }
+}
+// Full-text fingerprint: normalized text hashed (FNV-1a) with its length,
+// so a paragraph sharing only a prefix with the anchor cannot tie with it.
+export function fingerprintOf(el) {
+  const raw = el && typeof el === 'object' ? (el.textContent ?? '') : (el ?? '');
+  const text = String(raw).replace(/\s+/g, ' ').trim();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${text.length}:${hash.toString(16)}`;
+}
+// The window to read and scroll: `view`, or this one (a test shim's own window object).
+function windowOf(view) {
+  const v = view || globalThis;
+  return v?.window && v.window !== v ? v.window : v;
 }
 function headingKeyOf(el) {
   const id = el.id || el.getAttribute?.('id');
@@ -269,11 +294,12 @@ function barBottomOf(view) {
   } catch { /* fall through */ }
   return 56;
 }
-// Enhanced capture: like doc-page's captureScrollAnchor but also
-// recognising section/ruling/record/ann/data-id candidates and
-// recording sectionPath + sectionRatio for the T4 fallback.
-export function captureEnhancedAnchor(root, view) {
-  const win = view?.window && view.window !== view ? view.window : (view || globalThis);
+// The reading position under `root`: the topmost visible anchor candidate
+// (block, heading, section/ruling/record/ann/data-id) and its viewport-top
+// offset, its sectionPath + sectionRatio for the T4 fallback, and the numeric
+// scrollY (the only part when nothing is visible: key null).
+export function captureScrollAnchor(root, view) {
+  const win = windowOf(view);
   const y = num(win?.scrollY ?? globalThis.scrollY, 0);
   const viewportH = num(win?.innerHeight || globalThis.innerHeight, 0);
   const barBottom = barBottomOf(win);
@@ -319,7 +345,7 @@ export function captureEnhancedAnchor(root, view) {
 export function matchScrollAnchor(anchor, root, view) {
   const none = { tier: 'none' };
   if (!anchor?.key || !root) return none;
-  const win = view?.window && view.window !== view ? view.window : (view || globalThis);
+  const win = windowOf(view);
   const want = anchor.key;
   const candidates = collectAnchorCandidates(root);
   const recordedTop = num(anchor.top ?? 0, 0);
@@ -383,10 +409,23 @@ export function matchScrollAnchor(anchor, root, view) {
   }
   return none;
 }
+// Scroll so the anchor's match under `root` (same key and text, same text, or
+// same key; nearest the old position) keeps its recorded viewport offset;
+// otherwise back to the recorded scrollY. True when the anchor matched.
+export function restoreScrollAnchor(anchor, root, view) {
+  if (!anchor) return false;
+  const win = windowOf(view);
+  const match = matchScrollAnchor(anchor, root, win);
+  const matched = ['exact', 'fingerprint', 'bare'].includes(match.tier) && typeof match.matchedTop === 'number';
+  const y = matched ? num(win?.scrollY ?? globalThis.scrollY, 0) + match.matchedTop - match.recordedTop : num(anchor.y, 0);
+  const scrollTo = win?.scrollTo || globalThis.scrollTo;
+  if (typeof scrollTo === 'function') scrollTo.call(win, { top: y, left: 0, behavior: 'instant' });
+  return matched;
+}
 // Last section: no next heading, so the section runs to the bottom of
 // the content (root bottom vs document scrollHeight, whichever is larger).
 function lastSectionHeightOf(absY, root, view) {
-  const win = view?.window && view.window !== view ? view.window : (view || globalThis);
+  const win = windowOf(view);
   const scrollY = num(win?.scrollY ?? globalThis.scrollY, 0);
   const rootRect = rectOf(root);
   const rootBottom = rootRect ? scrollY + rootRect.bottom : 0;
@@ -540,13 +579,8 @@ export function createScrollRestoration(env = {}) {
     const y = num(win?.scrollY ?? globalThis.scrollY, 0);
     const metrics = metricsOf();
     let anchor = null;
-    try { anchor = captureEnhancedAnchor(root, win); } catch { anchor = null; }
-    if (!anchor?.key) {
-      try {
-        const base = captureScrollAnchor(root, win);
-        anchor = base?.key ? base : { y, key: null, top: 0 };
-      } catch { anchor = { y, key: null, top: 0 }; }
-    }
+    try { anchor = captureScrollAnchor(root, win); } catch { anchor = null; }
+    if (!anchor?.key) anchor = { y, key: null, top: 0 };
     let selId = null;
     try { selId = new URLSearchParams(routeKey.split('?')[1] || '').get('sel'); } catch { selId = null; }
     let containers = {};

@@ -33,6 +33,7 @@ from dataclasses import replace
 
 from expnote.research import annotation_outcomes as ao
 from expnote.research import methodology_store as ms
+from expnote.research.annotation_store import anchor_sha
 from expnote.research.discussions import annotation_address_fields
 from expnote.research.errors import ResearchError
 
@@ -479,6 +480,9 @@ def _request_action(store, ann, body, marker, actor, action, project_id=None):
     if source not in text.splitlines():
         text += "\n\n" + source
     anchor = _anchor(ann)
+    # The copy is anchored on the same text as its source: the revision of the
+    # version the source annotation was made on (`anchor_rev`).
+    source_sha = anchor_sha(store.conn, ann)
     if project_id and "source" not in anchor:
         # A published anchor normally carries its located source already;
         # resolve it as the publish path does when it does not.
@@ -489,7 +493,7 @@ def _request_action(store, ann, body, marker, actor, action, project_id=None):
             anchor = {
                 **anchor,
                 "source": discussions.source_locate(
-                    discussions.doc_text(store, ann["version_sha256"], project_id),
+                    discussions.doc_text(store, source_sha, project_id),
                     {
                         **anchor,
                         "path": doc["file_key"],
@@ -509,7 +513,7 @@ def _request_action(store, ann, body, marker, actor, action, project_id=None):
     category = "revise" if intent == "revision" else "read"
     created = store.add_annotation(
         ann["doc_id"],
-        expected_version=ann["version_sha256"],
+        expected_version=source_sha,
         body=text,
         anchor=anchor,
         batch_id=batch["batch_id"],

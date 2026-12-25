@@ -238,14 +238,14 @@ expnote methodology glossary retire TERM-0001 --quote "<the user's words>" --app
 
 ```bash
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
-expnote methodology doc publish DOC-0001 --from draft-v2.md --note "…" --apply --agent <model>
+expnote methodology doc publish DOC-0001 --from draft-v2.md --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
 expnote methodology doc versions DOC-0001
 expnote methodology doc diff DOC-0001 --from 1 --to 2
-expnote methodology doc record DOC-0001 --apply
+expnote methodology doc record DOC-0001 [--amend|--new-version] --apply
 expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
-expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
+expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
 expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 [--release-number] --agent <model>
 expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 --agent <model> --apply --expected-plan-hash HASH
@@ -256,6 +256,29 @@ expnote methodology versions DOC-0001
 expnote methodology diff DOC-0001 --from 1 --to 2
 expnote methodology publish <tracked path> --from draft.md --apply --agent <model>
 ```
+
+已有记录版本的文档在修改时要说明修改的性质：`--amend` 就地修正当前版本（小修正或更正：
+版本号不变，它的批注、批次和附属文档都留在这个版本上，批注跟随修改移到原段落现在的位置），
+`--new-version` 存为下一个版本（实质性改写）。两者都不给时，`doc publish`、
+`publish <已跟踪路径>`、`doc edit`、`doc record`（正文已变时）、`ev publish`、
+`res publish` 以及对已有批注的 Runs 文档执行的旧命令 `expnote doc update --body` 都会以
+`VERSION_CHOICE_REQUIRED`（退出码 `2`）拒绝，补救说明里给出两条命令；两者同时给出是
+`USAGE_BAD_OPTION`。首次发布两者都不需要。修正是该版本下一条只增不改的记录：`--json`
+报告 `"version": {"seq": 3, "amendRev": 1}` 和 `"amended": true`，`doc versions` 在版本下
+列出 `amends`（rev、sha256、作者、说明），试运行列出 `annotationsFollow`：每条批注的新行号，
+以及 `quoteChange: {before, after}` 或 `passageRemoved: true`。`doc show --annotations`
+给出每条批注的 `anchorRev`（它所基于的修订）和版本的 `amendRev`，基于较早修订的批注显示在
+其段落现在的位置（`anchor.source`；`anchor.sourceAtAnchor` 是它当初所在的位置）。
+`--amend` 与 `--supplement` 同时使用会被拒绝。在 Web UI 中，保存已有批注的文档时发送
+`mode: "amend"` 或 `mode: "new-version"`；文档已有记录版本后，“记录此版本”也一样。
+再次发布或记录当前文本时两个选项都不需要，也不会记录任何东西。这些载荷里的
+`startOffset` / `endOffset` 按 Markdown 源文本的 Unicode 码点计数（只按 `\n` 分行），
+不是字节或 UTF-16 单元。对没有记录版本的 Runs 文档执行 `expnote doc update --amend` 会以
+`NOTHING_TO_AMEND`（退出码 `2`）拒绝；此时 `--new-version` 照常修改正文并报告
+`"version": null`；在 `--json` 下拒绝使用标准错误信封。Runs 文档的正文在未记录的情况下
+被改过时，`--amend` 从当前版本最新记录的文本修正该版本（未记录的文本会保留，并在修正的
+说明中写明）。系统对已存页面元数据的写入会修正该页面：`ev label set` / `ev label commit`、
+frontmatter 状态写入（计划、执行和结果的状态转换）以及结果审阅；`plan reopen` 生成新版本。
 
 `--kind` 为 `summary`、`report` 或 `note`。编号和路径由命令分配；`DOC-` 编号稳定不变。
 `doc write-revisions` 为缺少 `revisions/<sha>.md` 的已存正文写出该文件（否则旧代码读取

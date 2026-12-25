@@ -372,4 +372,18 @@ assert.equal(isNavCacheable(DECISIONS, "POST"), false, "writes are never cached"
   }
 }
 
+// --- the storage-event fallback writes its message through the view store -------------
+{
+  const saved = new Map();
+  const previous = globalThis.window;
+  globalThis.window = { localStorage: { getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) } };
+  try {
+    invalidateProject("mockid");
+    const message = JSON.parse(saved.get("expnote.research.navCache.invalidate"));
+    assert.deepEqual([message.type, message.project], ["invalidate", "mockid"]);
+  } finally {
+    globalThis.window = previous;
+  }
+}
+
 console.log("ok");

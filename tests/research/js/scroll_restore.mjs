@@ -162,7 +162,7 @@ function elBy(tag, text, attrs = {}) {
   main.replaceChildren(root);
   win.scrollY = 0;
   scrollCalls.length = 0;
-  const {fingerprintOf} = await import('/research/doc-page.js');
+  const {fingerprintOf} = await import('/research/scroll-restore.js');
   const snapshot = snap({anchor: {y: 1000, top: 100, key: {kind: 'id', value: 's1', fp: fingerprintOf(heading), pos: 0}}});
   const applied = ctl.applyRestore({root, snapshot, contentVersion: 'sha1'});
   assert.equal(applied.decision.mode, 'anchor');
@@ -231,7 +231,7 @@ function elBy(tag, text, attrs = {}) {
   const next = rect(elBy('h2', 'Next', {id: 'next'}), 950, 990);
   root.append(intro, section, next);
   win.scrollY = 2000;
-  const captured = S.captureEnhancedAnchor(root, win);
+  const captured = S.captureScrollAnchor(root, win);
   assert.equal(captured.key.kind, 'section');
   assert.equal(captured.key.value, 'history');
   assert.equal(captured.sectionPath, 'intro');

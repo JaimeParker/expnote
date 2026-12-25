@@ -43,9 +43,13 @@ from expnote.research.annotation_store import (
     RUNS_DOC_KIND,
     AnnotationStore,
     atomic_two_store,
+    check_version_choice,
     conflict,
     dump,
+    version_choice_required,
+    version_fact,
 )
+from expnote.research.carriers import _amend_author
 from expnote.research.document_model import (
     OVERVIEW_INTENTS,
     _core_payload,
@@ -53,6 +57,7 @@ from expnote.research.document_model import (
     check_anchor,
     current_version_seq,
     earlier_open_annotations,
+    revision_html,
     serialize_annotation,
     serialize_annotations,
 )
@@ -316,7 +321,9 @@ def annotation_payload(store, row, *, readonly=False, project_layer=None, versio
         if doc_id
         else annotation_activity.empty_activity()
     )
-    return payload
+    from expnote.research import annotation_markup
+
+    return annotation_markup.render_rows(payload, annotation_markup.RunsMarkup())
 
 
 def diff_payload(store, row, from_seq, to):
@@ -349,20 +356,34 @@ def diff_payload(store, row, from_seq, to):
 # ---- writing (the caller holds the store transaction) --------------------------
 
 
-def record_version(store, row, *, expected_sha256, source="external_snapshot"):
+def record_version(
+    store, row, *, expected_sha256, source="external_snapshot", mode=None
+):
+    """Record the live body as a version ("Record this version"). Once the
+    sidecar records a version, a body that is not its current text names its
+    `mode` (VERSION_CHOICE_REQUIRED otherwise): `amend` fixes the current
+    version in place, `new-version` records the next one, even when the body
+    matches an earlier version's text."""
     sha = text_sha(row.get("body"))
     if expected_sha256 != sha:
         raise conflict("document body changed; reload before recording")
     doc = ensure_registered(store, row)
+    changed = bool(doc.get("current_version_seq")) and doc["current_sha256"] != sha
+    if changed and mode is None:
+        raise version_choice_required(
+            doc["doc_id"], amend_command="", new_command="", web=True
+        )
     done = store.ensure_version(
         doc,
         sha256=sha,
         text=str(row.get("body") or ""),
         disk_sha256=sha,
         source=source,
-        author_type="user" if source == "edit" else "system",
+        author_type="user" if source == "edit" or changed else "system",
+        append=changed and mode == "new-version",
+        amend=changed and mode == "amend",
     )
-    return {"docId": doc["doc_id"], **done}
+    return {"docId": doc["doc_id"], **done, "amended": changed and mode == "amend"}
 
 
 def create_annotation(
@@ -411,7 +432,9 @@ def create_annotation(
         target="doc",
         doc_id=doc["doc_id"],
         version_seq=recorded["versionSeq"],
-        version_sha256=sha,
+        # The version's own text; the revision of it the anchor is on.
+        version_sha256=recorded["originalSha256"],
+        anchor_rev=recorded["amendRev"],
         batch_id=None,
         round_no=None,
         kind=kind,
@@ -531,7 +554,15 @@ def mark_read(store, row, ident, body):
     )
 
 
-def record_edit_in(store, before, after):
+def has_recorded_version(store, runs_id) -> bool:
+    """Whether the sidecar records a version of Runs document `runs_id`: a
+    change of its text then says whether it amends that version or is a new
+    one (`VERSION_CHOICE_REQUIRED` otherwise)."""
+    reg = registered(store, runs_id)
+    return bool(reg and reg.get("current_version_seq"))
+
+
+def record_edit_in(store, before, after, *, amend=False, actor="gui"):
     """Keep the sidecar's versions in step with an edited body (the caller
     holds the store transaction).
 
@@ -540,17 +571,36 @@ def record_edit_in(store, before, after):
     a version that can be shown and diffed; the new text follows as a
     `source='edit'` version. The edit always appends a version (an edit back
     to an earlier text is a new version of it), and the head's own text is the
-    one idempotent case."""
+    one idempotent case. With `amend` the new text fixes the version the old
+    text is (its number and annotations stay) instead. The author is `actor`'s
+    (`carriers._amend_author`: the Web UI's `gui` is the user, `cli` the
+    system, `agent:...` an agent).
+
+    An amend of a document whose body changed without being recorded (the old
+    text is not the current version's latest text) amends the current version
+    straight from its latest text: the unrecorded text is kept in `doc_texts`
+    and named (its sha) in the amendment's note and event, but it is not
+    snapshotted as a version first, since that would make the amend land on a
+    new version and leave the annotations behind on the old one. The
+    amendment's own diff (latest recorded text -> new text) then includes the
+    unrecorded change, so annotations follow both."""
     if text_sha(before.get("body")) == text_sha(after.get("body")):
         return None
     doc = ensure_registered(store, before)
     before_sha = text_sha(before.get("body"))
-    store.ensure_version(
-        doc,
-        sha256=before_sha,
-        text=str(before.get("body") or ""),
-        disk_sha256=before_sha,
-    )
+    drift = None
+    if amend and doc.get("current_version_seq"):
+        if doc["current_sha256"] != before_sha:
+            drift = before_sha
+            raw = str(before.get("body") or "").encode("utf-8")
+            discussions.store_text(store, raw)
+    else:
+        store.ensure_version(
+            doc,
+            sha256=before_sha,
+            text=str(before.get("body") or ""),
+            disk_sha256=before_sha,
+        )
     after_sha = text_sha(after.get("body"))
     doc = ensure_registered(store, after)
     done = store.ensure_version(
@@ -559,18 +609,42 @@ def record_edit_in(store, before, after):
         text=str(after.get("body") or ""),
         disk_sha256=after_sha,
         source="edit",
-        author_type="user",
-        append=True,
+        change_note=(
+            f"includes an unrecorded change of the text (sha256 {drift})"
+            if drift
+            else ""
+        ),
+        append=not amend,
+        amend=amend,
+        **_amend_author(actor),
     )
-    store.event(
-        "doc",
-        doc["doc_id"],
-        "edit",
-        {"sha256": before_sha},
-        {"sha256": after_sha, "versionSeq": done["versionSeq"]},
-        actor="gui",
-    )
-    return {"docId": doc["doc_id"], **done}
+    amended = bool(amend and done["created"])
+    if done["created"]:
+        store.event(
+            "doc",
+            doc["doc_id"],
+            "amend" if amend else "edit",
+            {"sha256": before_sha, **({"unrecorded": True} if drift else {})},
+            {
+                "sha256": after_sha,
+                "versionSeq": done["versionSeq"],
+                "amendRev": done["amendRev"],
+            },
+            actor=actor,
+        )
+    return {"docId": doc["doc_id"], **done, "amended": amended}
+
+
+def version_fields(recorded) -> dict:
+    """What a body edit did to the versions (`record_edit_in`'s result), for
+    its response and audit event: `version {seq, amendRev}` and `amended`;
+    nothing when no version was recorded."""
+    if not recorded:
+        return {}
+    return {
+        "version": version_fact(recorded["versionSeq"], recorded["amendRev"]),
+        "amended": recorded["amended"],
+    }
 
 
 class _PrimaryStore:
@@ -667,8 +741,14 @@ def edit_doc(
     record="always",
     update_links=True,
     workspace_name=None,
+    mode=None,
 ):
     """Edit a Runs document and keep its annotation sidecar in step.
+
+    `mode` (`amend` or `new-version`) is required when the body changes and
+    the sidecar records a version of the document (VERSION_CHOICE_REQUIRED
+    otherwise): `amend` fixes that version in place, so its number and
+    annotations stay; `new-version` records the next one.
 
     The primary write lock is taken before the row is read, so what is
     validated (not deleted, `expected_updated_at` / `expectedSha256`) is what
@@ -722,6 +802,15 @@ def edit_doc(
                 primary = _PrimaryStore(conn, paths.db_path)
                 outcome = {}
                 with atomic_two_store(store, primary):
+                    if (
+                        changed_body
+                        and mode is None
+                        and has_recorded_version(store, doc_id)
+                        and text_sha(live_doc(conn, doc_id)["body"]) != text_sha(body)
+                    ):
+                        raise version_choice_required(
+                            doc_id, amend_command="", new_command="", web=True
+                        )
                     before, after, links = _apply_edit(
                         conn,
                         doc_id,
@@ -733,7 +822,7 @@ def edit_doc(
                         workspace_name=workspace_name,
                     )
                     outcome["recorded"] = (
-                        record_edit_in(store, before, after)
+                        record_edit_in(store, before, after, amend=mode == "amend")
                         if changed_body
                         and (record == "always" or registered(store, doc_id))
                         else None
@@ -995,8 +1084,9 @@ def register_routes(
     async def record(ws: str, doc_id: str, request: Request):
         def work(store, row, body, caps):
             return record_version(
-                store, row, expected_sha256=body.get("expectedSha256")
-            )
+                store, row, expected_sha256=body.get("expectedSha256"),
+                mode=check_version_choice(body.get("mode")),
+            )  # fmt: skip
 
         return await write(request, ws, doc_id, "document version", work)
 
@@ -1060,6 +1150,7 @@ def register_routes(
                     exit_code=2,
                     remediation="reload the page and try again",
                 )
+            mode = check_version_choice(body.get("mode"))
             caps = capabilities(project_layer=project_layer_for(key))
             denied = doc_capabilities.deny_edit(caps, doc_id)
             if denied is not None:
@@ -1074,11 +1165,17 @@ def register_routes(
                 expected_sha256=expected_sha,
                 record="always",
                 update_links=update_links,
+                mode=mode,
             )
             before, after, recorded = done["before"], done["after"], done["recorded"]
             warnings = []
             try:
-                append_event(root, "doc.edit", row_to_dict(after), state_dir=w_dir)
+                append_event(
+                    root,
+                    "doc.edit",
+                    {**row_to_dict(after), **version_fields(recorded)},
+                    state_dir=w_dir,
+                )
             except OSError as error:
                 warnings.append(
                     {"code": "AUDIT_WRITE_FAILED", "message": str(error)}
@@ -1093,10 +1190,14 @@ def register_routes(
                 )  # fmt: skip
             conn = open_runs_readonly(root, w_dir)
             try:
-                try:
-                    html = render_html(conn, doc_id, text, key)
-                except TypeError:
-                    html = render_html(conn, doc_id, text)
+
+                def render(shown):
+                    try:
+                        return render_html(conn, doc_id, shown, key)
+                    except TypeError:
+                        return render_html(conn, doc_id, shown)
+
+                html = render(text)
                 with (
                     link_resolver(conn, key)
                     if link_resolver is not None
@@ -1104,20 +1205,22 @@ def register_routes(
                 ) as resolver:
                     outgoing = doc_links.doc_outgoing_links(conn, doc_id, resolver)
                 incoming = doc_links.doc_backlinks(conn, doc_id)
+                with open_readonly(state) as store:
+                    payload = annotation_payload(
+                        store,
+                        after,
+                        project_layer=project_layer_for(key),
+                    )
+                    payload["revisionHtml"] = revision_html(store, payload, render)
             finally:
                 conn.close()
-            with open_readonly(state) as store:
-                payload = annotation_payload(
-                    store,
-                    after,
-                    project_layer=project_layer_for(key),
-                )
             return _ok(
                 "document edit",
                 {
                     "docId": doc_id,
                     "annotationDocId": payload["docId"],
                     "versionSeq": (recorded or {}).get("versionSeq"),
+                    **version_fields(recorded),
                     "sha256": text_sha(text),
                     "updatedAt": after["updated_at"],
                     "body": text,

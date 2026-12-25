@@ -882,6 +882,15 @@ h1.detail-title { font-size: 1.7333rem; }
 .group-head .plan-tag { font-size: 1rem; }
 .group-head .btn { margin-left: auto; }
 .ev-group + .ev-group, .todo-group + .todo-group { margin-top: 6px; }
+/* A todos kind group folds (lists.js groupBlock); its head is the summary. */
+.todo-group > summary.group-head { cursor: pointer; list-style: none; }
+.todo-group > summary.group-head::-webkit-details-marker { display: none; }
+.todo-group > summary.group-head::before {
+  content: ""; width: 6px; height: 6px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg); transition: transform 0.12s; flex: none; align-self: center; margin-right: 2px;
+}
+.todo-group[open] > summary.group-head::before { transform: rotate(45deg); }
+.todo-group:not([open]) > summary.group-head { border-bottom-color: transparent; }
 .no-plan { font-family: var(--font-display); font-weight: 600; color: var(--ink); font-size: 1rem; }
 .uniform { display: inline-flex; gap: 6px; align-items: center; }
 .ev-li { display: flex; gap: 14px; align-items: baseline; padding: var(--row-pad) 16px; border-top: 1px solid var(--rule); }
@@ -1073,7 +1082,7 @@ a.hit-title:hover { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .skeleton-line { animation: none; }
   .preview-enter { animation: none; }
-  .fold-head::before, .queue-group summary::before,
+  .fold-head::before, .queue-group summary::before, .todo-group > summary.group-head::before,
   .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::before { transition: none; }
   * { scroll-behavior: auto !important; }
 }
@@ -1442,6 +1451,8 @@ a.hit-title:hover { color: var(--accent); }
 .doc-main { min-width: 0; }
 .doc-outline-toggle { grid-column: 1 / -1; justify-self: end; }
 .doc-version-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 14px; }
+/* VersionedDocPage.versionBanners, under the toolbar (the methodology page spaces its own banners). */
+.doc-version-banner { margin: 0 0 14px; }
 .doc-version-toolbar select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 4px 8px; max-width: 100%; }
 .doc-diff-slot:not(:empty) { flex-basis: 100%; margin-top: 4px; }
 .doc-record-error:empty, .doc-diff-error:empty { display: none; }
@@ -1486,14 +1497,15 @@ a.hit-title:hover { color: var(--accent); }
   .doc-reader.is-no-outline > .annotation-panel { grid-column: 2; }
 }
 /* A note reader with no annotation panel (a plain or review-version note)
-   reserves no track for one. */
+   reserves no track for one. A resizable reader is an annotated one: it keeps
+   its tracks while the panel mounts. */
 @media (min-width: 1100px) {
-  .note-page .doc-reader:not(:has(> .annotation-panel)) { grid-template-columns: minmax(0, 1fr); }
+  .note-page .doc-reader:not(.is-resizable):not(:has(> .annotation-panel)) { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 1180px) {
-  .note-page .doc-reader:not(:has(> .annotation-panel)) { grid-template-columns: 210px minmax(0, 1fr); }
-  .note-page .doc-reader.is-outline-hidden:not(:has(> .annotation-panel)),
-  .note-page .doc-reader.is-no-outline:not(:has(> .annotation-panel)) { grid-template-columns: minmax(0, 1fr); }
+  .note-page .doc-reader:not(.is-resizable):not(:has(> .annotation-panel)) { grid-template-columns: 210px minmax(0, 1fr); }
+  .note-page .doc-reader.is-outline-hidden:not(.is-resizable):not(:has(> .annotation-panel)),
+  .note-page .doc-reader.is-no-outline:not(.is-resizable):not(:has(> .annotation-panel)) { grid-template-columns: minmax(0, 1fr); }
 }
 .doc-reader .annotation-panel { padding: 14px; border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; }
 /* Plan: the context rail joins the reader grid (appended by extraPanels).
@@ -1536,36 +1548,40 @@ a.hit-title:hover { color: var(--accent); }
 @media (max-width: 1099.98px) {
   .plan-page .doc-reader > .rail { order: -1; }
 }
-/* Resizable reader columns (methodology doc page only: the shared reader
-   gets `is-resizable` there, --reader-outline-w/--reader-annotations-w are
-   set through the CSSOM so no inline style attribute is needed). The two
-   12px tracks are the handles; gap is dropped in this mode. */
+/* Resizable reader columns (methodology and Overview documents: the shared
+   reader gets `is-resizable` there, --reader-outline-w/--reader-annotations-w
+   are set through the CSSOM so no inline style attribute is needed). The two
+   12px tracks are the handles; gap is dropped in this mode. The main column
+   keeps --reader-main-min (420px) except in an open figure review, whose
+   reading pane is about half the page: there the handles go and the floor is 0. */
 .reader-resize-handle { display: none; }
 @media (min-width: 1100px) {
-  .doc-reader.is-resizable { gap: 0; grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable { gap: 0; grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 368px); }
   .doc-reader.is-resizable > .discussion-main { grid-column: 1; }
   .doc-reader.is-resizable > .reader-resize-handle.is-annotations { display: block; grid-column: 2; }
   .doc-reader.is-resizable > .annotation-panel { grid-column: 3; }
 }
 @media (min-width: 1180px) {
-  .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 210px) 12px minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 210px) 12px minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 368px); }
   .doc-reader.is-resizable > .outline-side { grid-column: 1; }
   .doc-reader.is-resizable > .reader-resize-handle.is-outline { display: block; grid-column: 2; }
   .doc-reader.is-resizable > .discussion-main { grid-column: 3; }
   .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 4; }
   .doc-reader.is-resizable > .annotation-panel { grid-column: 5; }
-  .doc-reader.is-resizable.is-outline-hidden { grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable.is-outline-hidden { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 368px); }
   .doc-reader.is-resizable.is-outline-hidden > .discussion-main { grid-column: 1; }
   .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-outline { display: none; }
   .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-annotations { grid-column: 2; }
   .doc-reader.is-resizable.is-outline-hidden > .annotation-panel { grid-column: 3; }
-  .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(420px, 1fr) 12px var(--reader-annotations-w, 368px); }
+  .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 368px); }
   .doc-reader.is-resizable.is-no-outline > .outline-side { display: none; }
   .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-outline { display: none; }
   .doc-reader.is-resizable.is-no-outline > .discussion-main { grid-column: 1; }
   .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-annotations { grid-column: 2; }
   .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 3; }
 }
+.review-layout[data-open] .doc-reader.is-resizable { --reader-main-min: 0px; }
+.review-layout[data-open] .doc-reader.is-resizable > .reader-resize-handle { display: none; }
 .reader-resize-handle { align-self: stretch; width: 12px; cursor: col-resize; touch-action: none; position: relative; background: transparent; }
 .reader-resize-handle[hidden] { display: none; }
 /* A hidden handle must never display: this out-specificities the desktop
@@ -1578,8 +1594,8 @@ a.hit-title:hover { color: var(--accent); }
 .reader-resize-handle:focus { outline: none; }
 .reader-resize-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .doc-reader.is-resizing, .doc-reader.is-resizing * { cursor: col-resize; user-select: none; }
-/* Evidence sections below the body, inside the reading column. */
-.ev-page .doc-main > .fold { margin-top: 14px; }
+/* Sections below the body, inside the reading column (evidence sections, attachments). */
+.doc-main > .prose ~ .fold { margin-top: 14px; }
 /* Result/analysis aside sections below the reader. */
 .overview-doc-aside { display: grid; gap: 14px; margin-top: 18px; min-width: 0; }
 @media (min-width: 1100px) {
@@ -1598,6 +1614,11 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-earlier > h3 { margin: 0 0 8px; font-size: .92rem; }
 .annotation-earlier-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 6px; }
 .annotation-earlier-quote { margin: 0 0 6px; padding-inline-start: 8px; border-inline-start: 2px solid var(--rule); }
+/* What an amendment did to the annotated passage: "X → Y", or "passage removed". */
+.annotation-amend { margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
+.annotation-amend-before { background: color-mix(in srgb, var(--red) 12%, var(--panel)); }
+.annotation-amend-after { background: color-mix(in srgb, var(--green) 12%, var(--panel)); text-decoration: none; }
+.annotation-amend-arrow { color: var(--muted); }
 .annotation-card { white-space: normal; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--panel); transition: border-color .15s ease, background .15s ease; }
 .annotation-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
 .annotation-card.is-draft { border-inline-start: 3px solid var(--accent); }
@@ -3150,7 +3171,8 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .annotation-continue { display: grid; gap: 6px; margin-bottom: 8px; }
 .annotation-continue[hidden], .annotation-composer h3[hidden], .annotation-composer p[hidden], .annotation-composer select[hidden] { display: none; }
 .annotation-continue select { max-width: 100%; }
-.annotation-continue-toggle { display: flex; align-items: center; gap: 6px; }
+.annotation-continue-note { margin: 0; padding: 6px 8px; background: var(--tint); border-radius: var(--r-sm); }
+.annotation-continue-separate { justify-self: start; }
 .annotation-picker { position: fixed; z-index: 82; display: grid; gap: 2px; width: min(20rem, calc(100vw - 16px)); max-height: 16rem; overflow-y: auto; padding: 6px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md); box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent); }
 .annotation-picker-item { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; font-size: var(--font-small); text-align: start; cursor: pointer; }
 .annotation-picker-item:hover, .annotation-picker-item:focus-visible { background: var(--tint); }

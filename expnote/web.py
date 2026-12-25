@@ -32,6 +32,8 @@ from expnote.doc_charts import (
 )
 from expnote.links import render_html_run_links
 from expnote.research import app_shell, doc_capabilities, runs_docs
+from expnote.research.annotation_store import check_version_choice
+from expnote.research.document_model import revision_html
 from expnote.research.errors import ResearchError
 from expnote.research.refs import linked_project_id, project_refs
 from expnote.research.render import render_runs_markdown
@@ -815,8 +817,15 @@ def create_app(
                 raise HTTPException(
                     status_code=400, detail="updateLinks must be true or false"
                 )
+            # `mode`: a body change of a document whose annotation sidecar
+            # records a version amends it ("amend") or is a new version.
+            mode = check_version_choice(payload.get("mode"))
             updates = _editable_updates(
-                {k: v for k, v in payload.items() if k != "updateLinks"},
+                {
+                    k: v
+                    for k, v in payload.items()
+                    if k not in ("updateLinks", "mode")
+                },
                 allowed_fields={"title", "body"},
             )
             expected_updated_at = _expected_updated_at(payload)
@@ -831,6 +840,7 @@ def create_app(
                     record="if_tracked",
                     update_links=update_links,
                     workspace_name=workspace_name,
+                    mode=mode,
                 )
             except ResearchError as error:
                 if error.code == "NOT_FOUND":
@@ -841,9 +851,13 @@ def create_app(
         except ResearchError as error:
             return research_error_response(error)
         warnings: list[dict[str, str]] = []
+        recorded = runs_docs.version_fields(done["recorded"])
         try:
             append_event(
-                w_root, "doc.update", row_to_dict(done["after"]), state_dir=w_dir
+                w_root,
+                "doc.update",
+                {**row_to_dict(done["after"]), **recorded},
+                state_dir=w_dir,
             )
         except OSError as error:
             warnings.append({"code": "AUDIT_WRITE_FAILED", "message": str(error)})
@@ -867,6 +881,7 @@ def create_app(
                 project_layer=project_layer_for(None),
                 workspace_name=workspace_name,
             )
+        data.update(recorded)
         if links is not None:
             data["link_updates"] = links["updates"]
             note = link_rewrite.outside_warning(
@@ -1159,6 +1174,18 @@ def _doc_detail(
     active_run_ids = _active_run_ids(conn)
     data = row_to_dict(row)
     shown = str(data.get("body") or "")
+    refs = _workspace_refs(conn, typed_refs, ws_key, workspace_name)
+
+    def render(text):
+        return render_doc_markdown(
+            text,
+            active_run_ids,
+            doc_id=doc_id,
+            typed_refs=refs,
+            embed=_workspace_embed(conn, typed_refs, ws_key),
+            annotate=workspace_dir is not None,
+        )
+
     if workspace_dir is not None:
         # Annotations live in the workspace's own sidecar; reading never
         # creates it. A historical version shows its recorded text, in `body`
@@ -1175,20 +1202,17 @@ def _doc_detail(
                     project_layer=project_layer,
                     version=version,
                 )
+                # The earlier revisions of the shown version that its
+                # annotations were made on (an amendment fixed it since).
+                data["annotation"]["revisionHtml"] = revision_html(
+                    store, data["annotation"], render
+                )
         except ResearchError as error:
             if error.code == "NOT_FOUND":
                 raise HTTPException(status_code=404, detail=error.message) from None
             raise
         data["capabilities"] = data["annotation"]["capabilities"]
-    refs = _workspace_refs(conn, typed_refs, ws_key, workspace_name)
-    data["body_html"] = render_doc_markdown(
-        shown,
-        active_run_ids,
-        doc_id=doc_id,
-        typed_refs=refs,
-        embed=_workspace_embed(conn, typed_refs, ws_key),
-        annotate=workspace_dir is not None,
-    )
+    data["body_html"] = render(shown)
     data["runs"] = _doc_runs(conn, doc_id, active_run_ids=active_run_ids)
     # Where this doc links to, and who links here (schema 8 `doc_links`), the
     # unplaced ones answered by the resolver that rendered the page above.

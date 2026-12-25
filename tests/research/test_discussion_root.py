@@ -122,7 +122,7 @@ def test_in_place_adoption_and_generated_files(tmp_path):
     )
     # A documents round entirely in the external root.
     write(topic / "reports/03_more.md", "# More\n\n" + AUTHOR + "\n## 1 B\n\nB.\n")
-    command("publish", "reports/03_more.md", "--apply")
+    command("publish", "--new-version", "reports/03_more.md", "--apply")
     respond_fixture(
         tmp_path,
         {
@@ -587,7 +587,7 @@ def test_unreadable_file_is_a_coded_error(tmp_path):
         assert "DISCUSS_UNREADABLE" in [f[0] for f in health(context)]
         scratch = write(tmp_path / "new.md", "# New\n")
         published = command(
-            "publish", "reports/01-1_note.md", "--from", str(scratch),
+            "publish", "--new-version", "reports/01-1_note.md", "--from", str(scratch),
             "--allow-no-author-block", "--force-unread", "--apply",
         )["data"]["documents"][0]  # fmt: skip
         locked.chmod(0o644)

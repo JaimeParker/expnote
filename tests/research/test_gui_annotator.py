@@ -20,6 +20,8 @@ import pytest
         "discussion_math.mjs",
         "overview_page.mjs",
         "annotation_chat.mjs",
+        "text_diff.mjs",
+        "amend_anchors.mjs",
     ],
 )
 def test_annotator_dom_contract(script):

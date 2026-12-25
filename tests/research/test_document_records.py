@@ -91,7 +91,8 @@ class World:
         return new
 
     def revise(self, doc, text):
-        write_agent("doc", "publish", doc, "--from", self.file("next.md", text))
+        write_agent("doc", "publish", "--new-version",
+                    doc, "--from", self.file("next.md", text))
 
     def rows(self, sql, *params):
         with AnnotationStore.open("mockid") as store:

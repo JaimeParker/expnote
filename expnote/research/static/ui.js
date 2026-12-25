@@ -212,10 +212,23 @@ export function imageUrl(projectId, name) {
 
 // ---- per-viewer conveniences (never required for correctness) --------------------------
 
+// Every view convenience the research UI keeps in the browser is stored here, as
+// `expnote.research.<area>.<name>` (Settings › About › Reset view state clears them).
+// `was` names the full key an older build used: its value is read once and moved here.
+const storeKey = (key) => `expnote.research.${key}`;
 export const store = {
-  get(key, fallback = null) {
+  keyOf: storeKey,
+  get(key, fallback = null, { was = null } = {}) {
     try {
-      const raw = window.localStorage.getItem(`expnote.research.${key}`);
+      const storage = window.localStorage;
+      let raw = storage.getItem(storeKey(key));
+      if ((raw === null || raw === undefined) && was) {
+        raw = storage.getItem(was);
+        if (raw !== null && raw !== undefined) {
+          storage.setItem(storeKey(key), raw);
+          storage.removeItem(was);
+        }
+      }
       return raw === null || raw === undefined ? fallback : JSON.parse(raw);
     } catch {
       return fallback;
@@ -223,7 +236,7 @@ export const store = {
   },
   set(key, value) {
     try {
-      window.localStorage.setItem(`expnote.research.${key}`, JSON.stringify(value));
+      window.localStorage.setItem(storeKey(key), JSON.stringify(value));
     } catch {
       /* private window or blocked storage: the page works without it */
     }
@@ -376,18 +389,21 @@ export function jumpTo(target, block = "start") {
   focus.focus?.({ preventScroll: true });
 }
 
-// Scroll-spy: the index marks the section the reader is in, the last one whose top has passed
-// a reading line under the sticky bars; at the very bottom, the last one in view. Above the
-// first section nothing is marked. Measured on scroll and resize (one frame at a time), so the
-// line holds on any viewport; `disconnect` removes the listeners.
-export function followSections(nav, entries) {
+// Scroll-spy: of `entries` ([{el, ...}] in reading order), the one the reader is in -- the last
+// whose top has passed a reading line under the sticky bars; at the very bottom, the last one
+// in view; above the first, none. `onCurrent(entry | null)` runs when that changes. Measured on
+// scroll (the page's or an inner pane's, such as an open figure review) and resize, one frame at
+// a time, so the line holds on any viewport. It stops by itself once `root` leaves the page;
+// `disconnect()` stops it. Null without a window to measure in.
+export function scrollSpy(entries, onCurrent, root) {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function" || typeof window.requestAnimationFrame !== "function") return null;
-  const items = nav.querySelectorAll ? [...nav.querySelectorAll(".sec-index-item:not(.sec-index-sub)")] : [];
-  let frame = 0;
+  const listen = { capture: true, passive: true };
+  let frame = 0, stopped = false, shown;
   const top = (el) => el.getBoundingClientRect().top;
   const mark = () => {
     frame = 0;
-    if (!nav.isConnected) {
+    if (stopped) return;
+    if (root && !root.isConnected) {
       stop();
       return;
     }
@@ -395,29 +411,38 @@ export function followSections(nav, entries) {
     const line = 72 + Math.min(view * 0.25, 200);
     let current = null;
     for (const e of entries) if (top(e.el) <= line) current = e;
-    const root = document.documentElement;
-    if (root && view + window.scrollY >= root.scrollHeight - 2) {
+    const page = document.documentElement;
+    if (page && view + window.scrollY >= page.scrollHeight - 2) {
       const seen = entries.filter((e) => top(e.el) < view);
       if (seen.length) current = seen[seen.length - 1];
     }
+    if (current !== shown) onCurrent((shown = current));
+  };
+  const later = () => {
+    if (!stopped && !frame) frame = window.requestAnimationFrame(mark);
+  };
+  function stop() {
+    stopped = true;
+    window.removeEventListener?.("scroll", later, listen);
+    window.removeEventListener?.("resize", later, listen);
+    if (frame) window.cancelAnimationFrame?.(frame);
+    frame = 0;
+  }
+  window.addEventListener("scroll", later, listen);
+  window.addEventListener("resize", later, listen);
+  later();
+  return { disconnect: stop };
+}
+
+// The section index marks the section the reader is in (scrollSpy).
+export function followSections(nav, entries) {
+  const items = nav.querySelectorAll ? [...nav.querySelectorAll(".sec-index-item:not(.sec-index-sub)")] : [];
+  return scrollSpy(entries, (current) => {
     for (const b of items) {
       if (current && b.getAttribute("data-section") === current.key) b.setAttribute("aria-current", "true");
       else b.removeAttribute("aria-current");
     }
-  };
-  const later = () => {
-    if (!frame) frame = window.requestAnimationFrame(mark);
-  };
-  function stop() {
-    window.removeEventListener("scroll", later);
-    window.removeEventListener("resize", later);
-    if (frame) window.cancelAnimationFrame?.(frame);
-    frame = 0;
-  }
-  window.addEventListener("scroll", later, { passive: true });
-  window.addEventListener("resize", later, { passive: true });
-  later();
-  return { disconnect: stop };
+  }, nav);
 }
 
 // Mark a part of the page as a section the index can reach.
@@ -527,11 +552,29 @@ export function pair(label, ...value) {
   return h("span", { class: "pair" }, h("span", { class: "k" }, label), " ", h("b", { class: "v" }, ...value));
 }
 
+// A <details> keeps this viewer's open/closed choice under `fold.${key}` (Settings ›
+// Reset view state clears it). `open` is its state before any choice; `force` opens it
+// now without that counting as a choice (a filter showing this group). `was`: the full
+// localStorage key an earlier build kept the same choice under (moved on first read).
+export function rememberOpen(details, key, { open = true, force = false, was = null } = {}) {
+  const storeKey = `fold.${key}`;
+  const remembered = store.get(storeKey, null, { was });
+  let shown = force || (remembered === null ? open : remembered === true);
+  if (shown) details.setAttribute("open", "");
+  else details.removeAttribute("open");
+  // The browser fires toggle for the state set here too: only a change from it is a choice.
+  details.addEventListener("toggle", () => {
+    const now = details.hasAttribute("open");
+    if (now === shown) return;
+    shown = now;
+    store.set(storeKey, now);
+  });
+  return details;
+}
+
 // A collapsible block. `foldKey` remembers the open/closed choice for this viewer.
 export function section(title, body, options = {}) {
   const { count, id, open = true, tone, aside, foldKey } = options;
-  const remembered = foldKey ? store.get(`fold.${foldKey}`, null) : null;
-  const isOpen = remembered === null ? open : remembered;
   const head = h(
     "summary",
     { class: "fold-head" },
@@ -539,9 +582,8 @@ export function section(title, body, options = {}) {
     count !== undefined && count !== null ? h("span", { class: "count", "data-tone": tone || "muted" }, String(count)) : null,
     aside || null,
   );
-  const details = h("details", { class: "fold", id: id || null, open: isOpen ? true : null }, head, h("div", { class: "fold-body" }, body));
-  if (foldKey) details.addEventListener("toggle", () => store.set(`fold.${foldKey}`, details.hasAttribute("open")));
-  return details;
+  const details = h("details", { class: "fold", id: id || null, open: open ? true : null }, head, h("div", { class: "fold-body" }, body));
+  return foldKey ? rememberOpen(details, foldKey, { open }) : details;
 }
 
 // A titled block that does not fold.
@@ -715,7 +757,8 @@ function formatFigure(image) {
 }
 
 // `mermaid: false` leaves ```mermaid fences as plain code (no diagram card).
-export function prose(html, className = "", { mermaid = true } = {}) {
+// `math: false` leaves the formulas untypeset (their data-tex is the text).
+export function prose(html, className = "", { mermaid = true, math = true } = {}) {
   const box = h("div", { class: `prose ${className}`.trim() });
   box.innerHTML = html || "";
   if (mermaid && box.querySelector?.("code")) {
@@ -727,7 +770,7 @@ export function prose(html, className = "", { mermaid = true } = {}) {
   for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
   // Exposed so a reload can await the (sliced) math pass before swapping
   // the new tree in; renderMath never rejects, so this always settles.
-  box._mathReady = renderMath(box);
+  box._mathReady = math ? renderMath(box) : Promise.resolve();
   // Formulas change the width of their cells: measure the tables again once they are drawn.
   if (tables.length) Promise.resolve(box._mathReady).then(() => refitTables(box), () => {});
   return box;
@@ -749,6 +792,7 @@ export function mdInline(html, rawText) {
 // Select a node's text so Ctrl+C works when the clipboard API is unavailable.
 function selectContents(node) {
   try {
+    if (node.tagName === "TEXTAREA" || node.tagName === "INPUT") { node.select(); return true; }
     const selection = window.getSelection ? window.getSelection() : null;
     if (!selection || !document.createRange) return false;
     const range = document.createRange();
@@ -761,7 +805,21 @@ function selectContents(node) {
   }
 }
 
-// Copies `text`. `fallback` is the node to select when the clipboard API refuses; `word` shows a visible label.
+// Copies `text` to the clipboard and resolves how it went: "copied"; "selected" when the
+// clipboard API is unavailable or refuses and `fallback`'s text is selected for Ctrl+C;
+// else "failed". The caller says which, in copyMessage(outcome)'s words or its own.
+export async function copyText(text, { fallback = null } = {}) {
+  try {
+    await navigator.clipboard.writeText(String(text));
+    return "copied";
+  } catch {
+    return fallback && selectContents(fallback) ? "selected" : "failed";
+  }
+}
+const COPY_OUTCOME_KEYS = { copied: "common.actions.copied", selected: "common.copy.pressCtrlC", failed: "common.copy.failed" };
+export const copyMessage = (outcome) => t(COPY_OUTCOME_KEYS[outcome]);
+
+// A copy icon button for `text`. `fallback` is the node to select when the clipboard API refuses; `word` shows a visible label.
 const COPY_LABEL_KEYS = { Copy: "common.actions.copy", "Copy command": "common.copy.command" };
 
 export function copyButton(text, label = "Copy", { fallback = null, word = null } = {}) {
@@ -784,8 +842,8 @@ export function copyButton(text, label = "Copy", { fallback = null, word = null 
     button.setAttribute("title", label);
     button.setAttribute("aria-label", label);
   }
-  const settle = (done, failed) => {
-    const shown = done ? "__copied__" : failed ? "__ctrlc__" : word;
+  const settle = (done, selected) => {
+    const shown = done ? "__copied__" : selected ? "__ctrlc__" : word;
     captionState = shown;
     if (caption) caption.textContent = captionText({ t, getLang });
     if (done) button.setAttribute("data-done", "true");
@@ -796,13 +854,8 @@ export function copyButton(text, label = "Copy", { fallback = null, word = null 
     }, done ? 1200 : 4000);
   };
   button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      settle(true, false);
-    } catch {
-      /* clipboard unavailable: select the text instead so Ctrl+C works */
-      settle(false, Boolean(fallback && selectContents(fallback)));
-    }
+    const outcome = await copyText(text, { fallback });
+    settle(outcome === "copied", outcome === "selected");
   });
   return button;
 }

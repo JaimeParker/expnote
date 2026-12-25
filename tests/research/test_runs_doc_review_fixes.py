@@ -60,6 +60,8 @@ def _row(state, doc_id=DOC):
 
 
 def _patch(client, headers, payload, *, doc=DOC, **params):
+    if "body" in payload:  # a tracked document's edit names its version mode
+        payload = {"mode": "new-version", **payload}
     return client.patch(
         f"/api/docs/{doc}", headers=headers, json=payload, params=params
     )
@@ -142,7 +144,8 @@ def test_put_body_refuses_a_stale_sha_and_a_deleted_document(world):
     stale = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "x", "expectedSha256": _sha("not the body")},
+        json={"mode": "new-version",
+            "body": "x", "expectedSha256": _sha("not the body")},
     )
     assert stale.status_code == 409, stale.text
     assert _row(state)[1] == BODY
@@ -155,7 +158,7 @@ def test_put_body_refuses_a_stale_sha_and_a_deleted_document(world):
     gone = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "x", "expectedSha256": _sha(BODY)},
+        json={"mode": "new-version", "body": "x", "expectedSha256": _sha(BODY)},
     )
     assert gone.status_code == 404, gone.text
 
@@ -202,7 +205,8 @@ def test_a_sidecar_failure_rolls_the_workspace_edit_back(world, monkeypatch):
     response = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "never lands", "expectedSha256": _sha(BODY)},
+        json={"mode": "new-version",
+            "body": "never lands", "expectedSha256": _sha(BODY)},
     )
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "ANNOTATION_STORE_FAILED"
@@ -227,7 +231,8 @@ def test_a_failed_commit_marker_leaves_both_stores_untouched(world, monkeypatch)
     response = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "never lands", "expectedSha256": _sha(BODY)},
+        json={"mode": "new-version",
+            "body": "never lands", "expectedSha256": _sha(BODY)},
     )
     assert response.json()["error"]["code"] == "ANNOTATION_STORE_FAILED"
     _both_unchanged(state, before, versions)
@@ -235,7 +240,7 @@ def test_a_failed_commit_marker_leaves_both_stores_untouched(world, monkeypatch)
     again = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "lands", "expectedSha256": _sha(BODY)},
+        json={"mode": "new-version", "body": "lands", "expectedSha256": _sha(BODY)},
     )
     assert again.status_code == 200, again.text
     assert _row(state)[1] == "lands"
@@ -252,7 +257,7 @@ def test_returning_to_an_earlier_body_still_appends_a_version(world):
         done = client.put(
             f"{BASE}/body",
             headers=headers,
-            json={"body": new, "expectedSha256": _sha(old)},
+            json={"mode": "new-version", "body": new, "expectedSha256": _sha(old)},
         )
         assert done.status_code == 200, done.text
     with AnnotationStore.open_at_readonly(state / "annotations.sqlite") as store:
@@ -498,7 +503,8 @@ def test_a_historical_read_returns_that_versions_body_or_404(world):
         client.put(
             f"{BASE}/body",
             headers=headers,
-            json={"body": "# Heading\n\nsecond", "expectedSha256": _sha(BODY)},
+            json={"mode": "new-version",
+                "body": "# Heading\n\nsecond", "expectedSha256": _sha(BODY)},
         ).status_code
         == 200
     )

@@ -32,7 +32,9 @@ def world(tmp_path):
 
     doc = publish_fixture(path)["data"]["documents"][0]
     target = file_path(open_project("mockid").resolved, doc["file_key"])
-    args = ("publish", str(target), "--from", str(path), "--allow-no-author-block")
+    # Every republication here records a new version of the document.
+    args = ("publish", str(target), "--from", str(path), "--allow-no-author-block",
+            "--new-version")  # fmt: skip
     app = create_research_app()
     return (
         TestClient(app, base_url="http://127.0.0.1:8812"),

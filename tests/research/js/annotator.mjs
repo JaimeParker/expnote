@@ -80,9 +80,11 @@ assert.doesNotMatch(toHtml(listing),/\[object (?:Object|HTMLElement)\]/);
 const documentView=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],annotationActivity:round.annotationActivity,round_id:'round',versionSeq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[]}})})).node;
 assert.equal(documentView.byClass('discussion-annotation-index').length,0);
 assert.equal(documentView.byClass('annotation-activity-panel').length,0);
-const indexed=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:1,current_version_seq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[{annotation_id:'ANN-0001',section:['Answer']}]}})})).node;
+const indexed=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:1,current_version_seq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[{annotation_id:'ANN-0001',section:['Answer']}],attachments:[{name:'fig.png',role:'figure',size:10,href:'/f',available:true}]}})})).node;
 assert.equal(indexed.byClass('discussion-annotation-index').length,1);
 assert.equal(indexed.byClass('discussion-archived').length,1);
+{const files=indexed.query(n=>n.getAttribute?.('id')==='attachments');assert.equal(files.length,1);assert.equal(indexed.byClass('doc-main')[0].children.at(-1),files[0],'methodology attachments end the reading column');}
+{const kids=indexed.children.map(n=>(n.getAttribute('class')||'').split(/\s+/)),at=kids.findIndex(c=>c.includes('discussion-archived'));assert.ok(at>0&&kids[at-1].includes('doc-version-toolbar'),'the archived banner sits under the version toolbar');}
 assert.match(indexed.textContent,/ANN-0001 → Answer/);
 assert.doesNotMatch(toHtml(indexed),/\[object (?:Object|HTMLElement)\]/);
 const {diffView}=await import('/research/diff-view.js');
@@ -105,6 +107,10 @@ const directVersion=(await discussionsPage({...ctx,kind:'document',api:async()=>
 assert.deepEqual(directVersion.byTag('option').map(n=>n.textContent),['v1 (历史只读)','v2 (你的直接编辑 · 2 条)','v3 (当前)']);
 assert.match(directVersion.textContent,/含 4 条历史未闭环批注/);
 const {annotate,authorLabel}=await import('/research/annotator.js');
+// The Overview and Runs documents' declaration (DocumentsApiPage), and an
+// adapter that sends with it through `write` the way those pages do.
+const OVERVIEW={intents:['question','revision'], statuses:['open','answered','settled','dismissed'], recordVersion:true};
+const overviewAdapter=(write, extra={})=>({annotations:OVERVIEW, createPath:'annotations', send:(intent, body)=>write('annotations', {...body, intent}, 'POST'), ...extra});
 for(const [author,label] of [[{author_type:'user',origin:'external_edit',attribution:'assumed'},'你·直接编辑 (未标记，推定为你)'],[{author_type:'user',origin:'external_edit',attribution:'marked'},'你·直接编辑 (by user 标记)'],[{author_type:'user'},'你'],[{author_type:'user',origin:'external_edit'},'你·直接编辑'],[{author_type:'user',origin:'relayed',confirmation:'unconfirmed'},'你·由 agent 转述 (未确认)'],[{author_type:'agent',author_model:'Model'},'agent · Model']])assert.equal(authorLabel({...author,author_id:'SECRET AUTHOR'}),label);
 globalThis.MutationObserver=class {observe(){} disconnect(){}};
 const writes=[];
@@ -537,9 +543,10 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
 }
 
 // ---- Adapter (Track T5): defaults reproduce legacy paths/hrefs/titles; an
-// Overview-style adapter reroutes creates, follow-ups and gates -------------
+// Overview-style declaration reroutes creates and follow-ups and narrows the
+// features; a server capability only narrows further ------------------------
 {
-  const {resolveAnnotatorAdapter} = await import('/research/annotator.js');
+  const {resolveAnnotatorAdapter, annotationFeatures, FULL_ANNOTATIONS} = await import('/research/annotator.js');
   const fallback = resolveAnnotatorAdapter({doc_id:'DOC-0009', sha256:'x'});
   assert.equal(fallback.createPath, 'docs/DOC-0009/annotations');
   assert.equal(fallback.annPath({id:'ANN-0009'}, 'status'), 'annotations/ANN-0009/status');
@@ -547,9 +554,13 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(fallback.labelFor({id:'ANN-0009'}), 'ANN-0009', 'label falls back to internal id');
   assert.equal(fallback.labelFor({id:'ANN-0009', label:'ANN-3'}), 'ANN-3');
   assert.equal(fallback.domIdFor({id:'ANN-0009', label:'ANN-3'}), 'ANN-0009', 'DOM id stays internal');
-  assert.equal(fallback.supportsBatches, true);
-  assert.equal(fallback.supportsDecide, true);
-  assert.deepEqual(fallback.createBodyExtra({}), {});
+  assert.deepEqual(fallback.features, annotationFeatures(FULL_ANNOTATIONS), 'no declaration: the full methodology set');
+  assert.equal(fallback.features.batches, true);
+  assert.equal(fallback.features.decide, true);
+  assert.equal(fallback.send, null, 'without a write there is nothing to send with');
+  const narrowed = resolveAnnotatorAdapter({capabilities:{batches:false, decide:false, recordVersion:false}}).features;
+  assert.deepEqual([narrowed.batches, narrowed.decide, narrowed.recordVersion], [false, false, false], 'the server switches features off');
+  assert.ok(!narrowed.statuses.includes('needs_research'), 'no research status without research links');
 
   // Two annotations both labelled ANN-1 (different docs/scopes) keep distinct
   // DOM ids because the DOM id is the internal id; titles show the label.
@@ -558,17 +569,16 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const writes = [];
   const followWrites = [];
   const overviewAdapter = {
+    annotations: {intents:['question', 'revision'], statuses:['open', 'answered', 'settled', 'dismissed']},
     createPath: 'annotations',
-    createBodyExtra: {kind:'comment'},
-    capabilities: {batches:false, decide:false},
     writeFor: () => async (...args) => followWrites.push(args),
     hrefFor: (ref) => ref.kind === 'decision' ? '#/custom/decision/' + ref.number : null,
   };
-  const resolvedOverview = resolveAnnotatorAdapter({doc_id:'DOC-0042', sha256:'sha'}, overviewAdapter);
+  const resolvedOverview = resolveAnnotatorAdapter({doc_id:'DOC-0042', sha256:'sha', capabilities:{batches:true, decide:true}}, overviewAdapter);
   assert.equal(resolvedOverview.createPath, 'annotations');
-  assert.deepEqual(resolvedOverview.createBodyExtra({body:'b'}), {kind:'comment'});
-  assert.equal(resolvedOverview.supportsBatches, false);
-  assert.equal(resolvedOverview.supportsDecide, false);
+  assert.equal(resolvedOverview.features.batches, false, 'a capability never adds an undeclared feature');
+  assert.equal(resolvedOverview.features.decide, false);
+  assert.deepEqual(resolvedOverview.features.intents, ['question', 'revision']);
   const panel = annotate(new Element_('article'),
     {doc_id:'DOC-0042', sha256:'sha', project_id:'test', annotations:[own, carried], activeDraftBatch:{batch_id:'BAT-1', version:1}, batchActions:[], batches:[{batchId:'BAT-0', state:'history'}], capabilities:{batches:false, decide:false}},
     async (...args) => writes.push(args), async () => {}, false, new Element_('div'), null, overviewAdapter);
@@ -701,8 +711,8 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   console.log('annotation categories: draft chip, card/composer selects and published head passed');
 }
 
-// ---- Overview path (batches unsupported): no category select anywhere and
-// no `category` in the create/edit bodies, which would be discarded ----
+// ---- Overview path (no drafts): no category select anywhere and no
+// `category` in the create/edit bodies, which would be discarded ----
 {
   const {setLang} = await import('/research/i18n-research.js');
   const settleO = () => new Promise(r => setTimeout(r, 0));
@@ -715,23 +725,23 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
     {id:'ANN-O1', kind:'comment', status:'draft', version:3, visibility:'draft', origin:'ui', body:'overview draft', category:'note', anchor:{exact:'overview body'}, replies:[]},
     {id:'ANN-O2', kind:'comment', status:'open', version:2, visibility:'published', origin:'ui', body:'overview published', category:'revise', anchor:{exact:'overview body'}, replies:[]},
   ];
-  const oAdapter = {capabilities:{batches:false}, createPath:'annotations', createBodyExtra:{kind:'comment'}};
-  const oPanel = annotate(oRoot, {doc_id:'DOC-O', sha256:'sha', annotations:oAnns, activeDraftBatch:null, batchActions:[]}, async (...args) => { oWrites.push(args); }, async () => {}, false, oHost, null, oAdapter);
-  assert.equal(oPanel.byClass('annotation-category-select').length, 0, 'no category select on cards without batches');
-  assert.equal(oPanel.byClass('annotation-category-toggle').length, 0, 'no category toggle without batches');
-  assert.equal(oPanel.byClass('annotation-intent-select').length, 0, 'no intent select without batches');
-  assert.equal(oPanel.byClass('annotation-send-now').length, 0, 'no send-now icon without batches');
+  const oWrite = async (...args) => { oWrites.push(args); };
+  const oPanel = annotate(oRoot, {doc_id:'DOC-O', sha256:'sha', annotations:oAnns, activeDraftBatch:null, batchActions:[]}, oWrite, async () => {}, false, oHost, null, overviewAdapter(oWrite));
+  assert.equal(oPanel.byClass('annotation-category-select').length, 0, 'no category select on cards without drafts');
+  assert.equal(oPanel.byClass('annotation-category-toggle').length, 0, 'no category toggle without drafts');
+  assert.equal(oPanel.byClass('annotation-intent-select').length, 0, 'no intent select without drafts');
+  assert.equal(oPanel.byClass('annotation-send-now').length, 0, 'no send-now icon without drafts');
   const oCards = oPanel.byClass('annotation-card');
   assert.equal(oCards[0].byClass('annotation-card-actions').length, 0, 'no empty actions on overview draft');
-  assert.ok(!oCards[1].byClass('chip').some(ch => ch.textContent === 'revise'), 'no category chip without batches');
+  assert.ok(!oCards[1].byClass('chip').some(ch => ch.textContent === 'revise'), 'no category chip without drafts');
   const oComposer = document.body.byClass('annotation-composer').at(-1);
   assert.ok(oComposer, 'composer present');
-  assert.equal(oComposer.byClass('annotation-category-select').length, 0, 'no composer category select without batches');
+  assert.equal(oComposer.byClass('annotation-category-select').length, 0, 'no composer category select without drafts');
   // Creating through the composer sends no category.
-  oComposer.byTag('textarea')[0].value = 'brand new overview draft';
-  oComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  oComposer.byTag('textarea')[0].value = 'brand new overview annotation';
+  oComposer.byTag('button').find(b => b.textContent === 'Request change').dispatch('click');
   await settleO(); await settleO();
-  assert.deepEqual(oWrites, [['annotations', {body:'brand new overview draft', anchor:null, expectedSha256:'sha', kind:'comment'}, 'POST']]);
+  assert.deepEqual(oWrites, [['annotations', {body:'brand new overview annotation', anchor:null, expectedSha256:'sha', intent:'revision'}, 'POST']]);
   assert.ok(!('category' in oWrites[0][1]), 'create body carries no category');
   oWrites.length = 0;
   // Editing the draft through the composer PATCHes without a category either.
@@ -742,12 +752,12 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   oEdit.dispatch('click');
   assert.equal(oComposer.hidden, false, 'composer open for edit');
   oComposer.byTag('textarea')[0].value = 'overview draft edited';
-  oComposer.byTag('button').find(b => b.textContent === 'Save draft').dispatch('click');
+  oComposer.byTag('button').find(b => b.textContent === 'Save' && !b.hidden).dispatch('click');
   await settleO(); await settleO();
   assert.deepEqual(oWrites, [['annotations/ANN-O1', {body:'overview draft edited', anchor:{exact:'overview body'}, expectedSha256:'sha', expectedVersion:3}, 'PATCH']]);
   assert.ok(!('category' in oWrites[0][1]), 'edit body carries no category');
   setLang('mixed');
-  console.log('overview without batches: no category select and no category sent');
+  console.log('overview without drafts: no category select and no category sent');
 }
 
 // ---- Ask now + ask cards: the composer posts a published ask at once
@@ -758,8 +768,10 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const settleA = () => new Promise(r => setTimeout(r, 0));
   setLang('en');
   const {resolveAnnotatorAdapter: resolveAsk} = await import('/research/annotator.js');
-  assert.equal(resolveAsk({doc_id:'DOC-0009', sha256:'x'}).askPath, 'docs/DOC-0009/asks', 'default ask path');
-  assert.equal(resolveAsk({doc_id:'DOC-0009', sha256:'x'}, {askPath:null}).askPath, null, 'adapter can hide Ask now');
+  const sent = [];
+  await resolveAsk({doc_id:'DOC-0009', sha256:'x'}, null, async (...a) => sent.push(a)).send('question', {body:'b'});
+  assert.deepEqual(sent, [['docs/DOC-0009/asks', {body:'b', intent:'question'}, 'POST']], 'default send: a question on the asks route');
+  assert.equal(resolveAsk({doc_id:'DOC-0009', sha256:'x'}, {send:null}, async () => {}).send, null, 'adapter can offer no send');
   const askWrites = [];
   const toasts = [];
   const askRoot = el('article', el('p', new Text_('ask body')));
@@ -843,7 +855,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   annotate(roRoot, {doc_id:'DOC-RO', sha256:'sha-ro', annotations:[]}, async () => {}, async () => {}, true, new Element_('div'));
   const roComposer = document.body.byClass('annotation-composer').at(-1);
   const roAsk = roComposer.byTag('button').find(b => b.textContent === 'Ask now');
-  assert.ok(roAsk && roAsk.hidden === true, 'Ask now hidden when readonly');
+  assert.equal(roAsk, undefined, 'no Ask now when readonly');
   // No style attributes anywhere in the ask UI.
   walk(askPanel, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
   walk(askComposer, n => { if (n.nodeType === 1) assert.equal(n.getAttribute('style'), null); });
@@ -1224,14 +1236,16 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const root = el('article', el('p', new Text_('overview body'), math));
   root.isConnected = true;
   const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0)); };
+  // `adapter` is an object, or a function of the page write.
   const mount = (adapter) => {
     const writes = [], toasts = [];
-    const panel = annotate(root, {sha256:'sha-1', annotations:[]}, async (...a) => { writes.push(a); }, async () => {}, false,
-      new Element_('div'), m => toasts.push(m), adapter);
+    const write = async (...a) => { writes.push(a); };
+    const panel = annotate(root, {sha256:'sha-1', annotations:[]}, write, async () => {}, false,
+      new Element_('div'), m => toasts.push(m), typeof adapter === 'function' ? adapter(write) : adapter);
     root.dispatch('dblclick', {target:math});
     return {writes, toasts, panel, composer:sendDom.body.byClass('annotation-composer').at(-1)};
   };
-  const overview = {createPath:'annotations', createKind:'comment', askPath:null, supportsBatches:false, sendsIntent:true};
+  const overview = write => overviewAdapter(write);
   const labels = box => box.byTag('button').filter(b => !b.hidden).map(b => b.textContent);
 
   setLang('en');
@@ -1258,7 +1272,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(first.writes.length, 1, 'one send per click burst');
   assert.equal(first.writes[0][0], 'annotations');
   assert.equal(first.writes[0][2], 'POST');
-  assert.deepEqual([first.writes[0][1].intent, first.writes[0][1].body, first.writes[0][1].kind, first.writes[0][1].expectedSha256], ['question', 'why this value?', 'comment', 'sha-1']);
+  assert.deepEqual([first.writes[0][1].intent, first.writes[0][1].body, first.writes[0][1].expectedSha256], ['question', 'why this value?', 'sha-1']);
   assert.equal(first.composer.hidden, true, 'composer closes after sending');
   assert.match(first.toasts.join(' '), /Asked/);
 
@@ -1276,13 +1290,8 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.deepEqual(labels(zh.composer), ['立即提问', '要求修改', '取消']);
   assert.doesNotMatch(zh.composer.textContent + zh.panel.textContent, /草稿|文档批注完成|null/);
 
-  // Without batches and without intent (Runs documents): no "null" text either.
-  setLang('en');
-  const plain = mount({createPath:'annotations', askPath:null, supportsBatches:false});
-  assert.doesNotMatch(plain.composer.textContent, /null/);
-  assert.deepEqual(labels(plain.composer), ['Save draft', 'Cancel']);
-
   // The methodology composer saves at once; "Review complete" hands over.
+  setLang('en');
   const draft = mount({createPath:'docs/DOC-1/annotations'});
   assert.deepEqual(labels(draft.composer), ['Save', 'Cancel']);
   assert.match(draft.composer.textContent, /Add an annotation/);
@@ -1299,7 +1308,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const root = el('article', el('p', new Text_('overview body'))); root.isConnected = true;
   const ann = {id:'ANN-1', kind:'comment', status:'open', visibility:'published', version:1, ask:true, intent:'question', body:'q', anchor:{exact:'overview'}, replies:[]};
   const panel = annotate(root, {sha256:'s', annotations:[ann]}, async () => {}, async () => {}, false, new Element_('div'), null,
-    {createPath:'annotations', askPath:null, supportsBatches:false, sendsIntent:true});
+    overviewAdapter(async () => {}));
   assert.equal(panel.byClass('annotation-filters')[0].byTag('button').length, 3);
   assert.doesNotMatch(panel.textContent, /draft|null/i);
   setLang('mixed');

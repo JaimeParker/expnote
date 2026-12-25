@@ -445,7 +445,7 @@ def test_v27_adds_the_product_with_a_backup_also_to_a_runs_sidecar(tmp_path):
         assert int(copy.meta_get("schema_version")) == st.SCHEMA_VERSION
     assert "author_product" not in _columns(path, "annotations")
     with AnnotationStore.open_at(path) as store:
-        assert int(store.meta_get("schema_version")) == 29
+        assert int(store.meta_get("schema_version")) == 30
     for table in ("annotations", "annotation_replies"):
         assert "author_product" in _columns(path, table)
     assert path.with_name("annotations.sqlite.v26.bak").is_file()

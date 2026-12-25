@@ -467,7 +467,7 @@ def test_put_body_with_a_title_rewrites_links_too(web):
     client, headers, tmp_path, state = web
     done = client.put(
         "/api/research/workspaces/current/documents/runs_doc/t/body", headers=headers,
-        json={"body": "Target again.", "title": "Other Title",
+        json={"mode": "new-version", "body": "Target again.", "title": "Other Title",
               "expectedSha256": hashlib.sha256(b"Target.").hexdigest()},
     )  # fmt: skip
     assert done.status_code == 200, done.text
@@ -475,7 +475,8 @@ def test_put_body_with_a_title_rewrites_links_too(web):
     assert "[[Other Title#Part|shown]]" in _body(tmp_path, state, "src")
     off = client.put(
         "/api/research/workspaces/current/documents/runs_doc/t/body", headers=headers,
-        json={"body": "x", "title": "Third", "updateLinks": False,
+        json={"mode": "new-version",
+            "body": "x", "title": "Third", "updateLinks": False,
               "expectedSha256": hashlib.sha256(b"Target again.").hexdigest()},
     )  # fmt: skip
     assert off.json()["data"]["linkUpdates"]["enabled"] is False
@@ -489,7 +490,7 @@ def test_a_rewritten_document_the_sidecar_tracks_gets_a_version(web):
     # editing `src` once registers it in the annotation sidecar
     first = client.put(
         f"{base}/src/body", headers=headers,
-        json={"body": source + " More.",
+        json={"mode": "new-version", "body": source + " More.",
               "expectedSha256": hashlib.sha256(source.encode()).hexdigest()},
     )  # fmt: skip
     assert first.status_code == 200, first.text

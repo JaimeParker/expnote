@@ -106,11 +106,16 @@ def _annotate(doc_id, body):
         doc = store.get("discussion_docs", doc_id)
         ids = store.reserve_annotation("doc", doc["doc_id"])
         at = "2026-01-01T00:00:00"
+        # An amended version (`ev label set` amends the page): the version's
+        # own sha, and the revision the annotation is on.
+        original, rev = store._revision_of(
+            doc["doc_id"], doc["current_version_seq"], doc["current_sha256"]
+        )
         store.insert(
             "annotations",
             dict(
                 **ids, doc_id=doc["doc_id"], version_seq=doc["current_version_seq"],
-                version_sha256=doc["current_sha256"], topic_id=doc["topic_id"],
+                version_sha256=original, anchor_rev=rev, topic_id=doc["topic_id"],
                 target="doc", kind="comment", visibility="published", status="open",
                 anchor_json=json.dumps({"path": doc["file_key"], "exact": doc_id}),
                 body=body, author_type="user", author_id="user", created_at=at,
@@ -800,5 +805,5 @@ def test_the_store_of_the_previous_schema_is_migrated_without_new_ids(old):
     assert [r["doc_id"] for r in _rows("discussion_docs")] == ids
     assert path.with_name(path.name + ".v27.bak").is_file()
     assert _rows("doc_id_aliases") == []
-    assert annotation_store.SCHEMA_VERSION == 29
+    assert annotation_store.SCHEMA_VERSION == 30
     assert _ids()["data"]["planHash"] == dry["data"]["planHash"]

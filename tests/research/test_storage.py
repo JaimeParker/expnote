@@ -133,7 +133,8 @@ def test_publish_evidence_preserves_edit_after_storage_change(tmp_path):
     source = path.read_text()
     candidate = tmp_path / "generated.md"
     candidate.write_text(source + "\nGenerated from saved runs.\n")
-    cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
+    cmd = ("ev", "publish", "--new-version",
+    stem, "--from-file", candidate, "--apply", "--no-quiet")
     pending = run(*cmd)
     assert pending["_exit"] == 0 and pending["data"]["pending"], pending
     assert path.read_text() == source

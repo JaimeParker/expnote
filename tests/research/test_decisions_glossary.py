@@ -232,7 +232,7 @@ def test_section_not_found_is_reported(tmp_path):
     path = topic_root("toy") / "reports/11_alpha.md"
     new = tmp_path / "alpha.md"
     new.write_text(path.read_text().replace("## 1 Part", "## Part"))
-    command("publish", str(path), "--from", str(new), "--apply")
+    command("publish", "--new-version", str(path), "--from", str(new), "--apply")
     doc = client.get(f"{P}/docs/{alpha}").json()["data"]
     (linked,) = [d for d in doc["decisions"] if d["id"] == dq["id"]]
     assert linked["linkSection"] == "1" and linked["sectionFound"] is False

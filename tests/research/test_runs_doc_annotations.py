@@ -198,7 +198,8 @@ def test_edit_body_keeps_old_annotations_pinned_to_their_version(world):
     assert _annotate(client, headers, _sha(old)).status_code == 200
     new = "# Heading\n\ntext\n\nsecond paragraph\n"
     edited = client.put(
-        f"{BASE}/body", headers=headers, json={"body": new, "expectedSha256": _sha(old)}
+        f"{BASE}/body", headers=headers, json={"mode": "new-version",
+            "body": new, "expectedSha256": _sha(old)}
     )
     assert edited.status_code == 200, edited.text
     data = edited.json()["data"]
@@ -214,7 +215,8 @@ def test_edit_body_keeps_old_annotations_pinned_to_their_version(world):
     assert "second paragraph" in json.dumps(diff.json()["data"])
     # the stored workspace row moved, the stale compare-and-swap is refused
     stale = client.put(
-        f"{BASE}/body", headers=headers, json={"body": "x", "expectedSha256": _sha(old)}
+        f"{BASE}/body", headers=headers, json={"mode": "new-version",
+            "body": "x", "expectedSha256": _sha(old)}
     )
     assert stale.status_code == 409
     events = (state / "events.jsonl").read_text()
@@ -244,6 +246,7 @@ def test_patch_on_a_tracked_doc_syncs_a_version_and_an_untracked_one_stays_lazy(
         headers=headers,
         json={
             "expected_updated_at": detail["updated_at"],
+            "mode": "new-version",
             "body": "# Heading\n\nsecond\n",
         },
     )
@@ -288,7 +291,8 @@ def test_edit_off_refuses_the_body_put(world, monkeypatch):
     refused = client.put(
         f"{BASE}/body",
         headers=headers,
-        json={"body": "x", "expectedSha256": _sha("# Heading\n\ntext")},
+        json={"mode": "new-version",
+            "body": "x", "expectedSha256": _sha("# Heading\n\ntext")},
     )
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "EDIT_DISABLED"

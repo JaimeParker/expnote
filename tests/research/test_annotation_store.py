@@ -350,8 +350,11 @@ def test_ensure_doc_and_version_idempotence_and_relink():
             first = store.ensure_version(doc, sha256=sha, text=text)
             doc = store.get("discussion_docs", doc["doc_id"])
             second = store.ensure_version(doc, sha256=sha, text=text)
-            assert first == {"versionSeq": 1, "sha256": sha, "created": True}
-            assert second == {"versionSeq": 1, "sha256": sha, "created": False}
+            plain = {"amendRev": 0, "originalSha256": sha}
+            assert first == {"versionSeq": 1, "sha256": sha, "created": True, **plain}
+            assert second == {
+                "versionSeq": 1, "sha256": sha, "created": False, **plain
+            }
             assert len(store.rows("doc_versions")) == 2  # DOC-0001's + this one
             # A changed body records one new external_snapshot version.
             text2 = "Overview body, edited\n"
@@ -367,7 +370,9 @@ def test_ensure_doc_and_version_idempotence_and_relink():
             # Reverting to the first body returns its recorded version and
             # does not move the current pointer or add a row.
             fourth = store.ensure_version(current, sha256=sha, text=text)
-            assert fourth == {"versionSeq": 1, "sha256": sha, "created": False}
+            assert fourth == {
+                "versionSeq": 1, "sha256": sha, "created": False, **plain
+            }
             assert store.get("discussion_docs", doc["doc_id"])["current_sha256"] == sha2
             # The stored text is the version body.
             raw = store.conn.execute(

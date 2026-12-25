@@ -11,7 +11,7 @@ RUNS = re.sub(
     r"/\*.*?\*/", "", (STATIC / "runs/runs.css").read_text(encoding="utf-8"), flags=re.S
 )
 RUNS_DOC = ".runs-view .runs-doc .doc-reader"
-NOTE = ".note-page .doc-reader:not(:has(> .annotation-panel))"
+NOTE = ".note-page .doc-reader:not(.is-resizable):not(:has(> .annotation-panel))"
 
 
 def runs_rules(css=RUNS):
@@ -51,5 +51,21 @@ def test_note_reader_without_annotations_reserves_no_track_for_them():
     wide = rules("(min-width: 1180px)")
     assert "grid-template-columns: 210px minmax(0, 1fr);" in wide[NOTE]
     for state in (".is-outline-hidden", ".is-no-outline"):
-        selector = f".note-page .doc-reader{state}:not(:has(> .annotation-panel))"
+        selector = NOTE.replace(".doc-reader", f".doc-reader{state}")
         assert "grid-template-columns: minmax(0, 1fr);" in wide[selector]
+
+
+def test_an_open_figure_review_drops_the_resizable_main_floor_and_handles():
+    # The review's reading pane is about half the page: a 420px floor overflows it.
+    text = (STATIC / "research.css").read_text(encoding="utf-8")
+    found = runs_rules(re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+    reader = ".review-layout[data-open] .doc-reader.is-resizable"
+    assert "--reader-main-min: 0px" in found[reader]
+    assert "display: none" in found[f"{reader} > .reader-resize-handle"]
+    floor = "minmax(var(--reader-main-min, 420px), 1fr)"
+    templates = [
+        body
+        for selector, body in found.items()
+        if selector.startswith(".doc-reader.is-resizable") and "grid-template" in body
+    ]
+    assert templates and all(floor in body for body in templates)

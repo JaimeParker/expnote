@@ -410,7 +410,8 @@ def test_doc_show_annotations_one_command_payload(world):
             (old_open["id"],),
         )
     write_agent(
-        "doc", "publish", world.doc, "--from", world.file("next.md", V2),
+        "doc", "publish", "--new-version",
+        world.doc, "--from", world.file("next.md", V2),
         "--force-unread",
     )
     open_batch, open_ann = _published_batch(
@@ -445,7 +446,10 @@ def test_doc_show_annotations_one_command_payload(world):
 
     # Default output is unchanged: exactly the plain document fields.
     default = run("doc", "show", world.doc)["data"]
-    assert set(default) == {"doc_id", "file_key", "versionSeq", "sha256", "text"}
+    assert set(default) == {
+        "doc_id", "file_key", "versionSeq", "amendRev", "sha256", "text"
+    }
+    assert default["amendRev"] == 0
     assert default["versionSeq"] == 2
     sliced = run("doc", "show", world.doc, "--lines", "1:2")["data"]
     assert sliced["text"].splitlines()[0].startswith("1: # Widget calibration")

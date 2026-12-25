@@ -212,6 +212,7 @@ def _project(view) -> dict:
     if "attachments" not in view.cache and shared is not None and shared.attachments:
         view.cache["attachments"] = shared.attachments
     if "attachments" not in view.cache:
+        from expnote.research.annotation_store import amends_by_version
         from expnote.research.carriers import readonly_conn
 
         rows: dict[str, list[dict]] = {}
@@ -232,6 +233,11 @@ def _project(view) -> dict:
                     "ORDER BY version_seq"
                 ):
                     versions[doc_id].append((int(seq), sha))
+                # The text an amendment gave a version is a text of that version.
+                for (doc_id, seq), fixes in amends_by_version(conn, rows).items():
+                    versions[doc_id] += [(seq, a["sha256"]) for a in fixes]
+                for listed in versions.values():
+                    listed.sort(key=lambda item: item[0])
         view.cache["attachments"] = {
             "rows": rows, "versions": versions, "current": current
         }  # fmt: skip

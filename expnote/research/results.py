@@ -62,11 +62,47 @@ def apply_image_copies(images, *, apply):
     return [path.name for path in images.copies]
 
 
-def publish_result(view, ident, candidate, expected, apply):
-    return publish_document(view, ident, candidate, expected, apply, result=True)
+def publish_result(view, ident, candidate, expected, apply, mode=None):
+    return publish_document(
+        view, ident, candidate, expected, apply, result=True, mode=mode
+    )
 
 
-def publish_document(view, ident, candidate: Path, expected, apply, *, result=False):
+def _version_choice(view, note, ident, candidate, sha, mode, *, result, before, after):
+    """The version choice of a publication over a SQLite-carried page (which
+    always has a recorded version): `mode`, else VERSION_CHOICE_REQUIRED; and,
+    for an amendment, where its annotations stand afterwards."""
+    from expnote.research.annotation_store import (
+        AnnotationStore,
+        check_version_choice,
+        version_choice_required,
+    )
+    from expnote.research.document_model import amend_preview
+
+    mode = check_version_choice(mode)
+    if mode is None:
+        base = (
+            f"expnote {'res' if result else 'ev'} publish {ident} --from-file "
+            f"{candidate} --expected-sha256 {sha}"
+        )
+        raise version_choice_required(
+            note.doc_id,
+            amend_command=f"{base} --amend --apply",
+            new_command=f"{base} --new-version --apply",
+        )
+    if mode != "amend":
+        return mode, None
+    with AnnotationStore.read_snapshot(view.project_id) as store:
+        try:
+            follow = amend_preview(store, view.project_id, note.doc_id, before, after)
+        except ResearchError:
+            follow = []
+    return mode, follow
+
+
+def publish_document(
+    view, ident, candidate: Path, expected, apply, *, result=False, mode=None
+):
     from expnote.research import entities
     from expnote.research.carriers import virtual_path
     from expnote.research.layout import record_id
@@ -156,6 +192,15 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     if current and "aliases" in current.fm:
         keys.append(("aliases", json.dumps(current.get("aliases"), ensure_ascii=False)))
     text = edit_frontmatter(text, keys, remove=FIELDS)
+    if mode == "amend" and not carried_note:
+        raise ResearchError(
+            "USAGE_BAD_OPTION",
+            "--amend fixes the current version of a page held in the store; "
+            + ("this is a new page" if note is None else "this note is a file"),
+            exit_code=2,
+            remediation="publish without --amend; a file-carried note's change is "
+            "recorded with `expnote methodology doc record <REF> --amend --apply`",
+        )
     stored = in_store and (note is None or carried_note)
     folder = candidate.resolve().parent if stored else None
     held = attachments.page_files(view, note.doc_id) if stored and note else {}
@@ -200,6 +245,15 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
     else:
         data["images"] = apply_image_copies(images, apply=False)
         attached = None
+        version_mode = None
+        if carried_note and sha != generated:
+            version_mode, follow = _version_choice(
+                view, note, ident, candidate, sha, mode, result=result,
+                before=raw, after=encode_note(text, fmt),
+            )
+            data["mode"] = version_mode
+            if follow is not None:
+                data["annotationsFollow"] = follow
         if stored:
             files, unresolved = attachments.find_images(
                 view, attachments.image_names(text), base=folder, source=look_from,
@@ -227,6 +281,7 @@ def publish_document(view, ident, candidate: Path, expected, apply, *, result=Fa
                 transform=lambda _: text,
                 expected_sha256=sha,
                 attachments=attached,
+                version_mode=version_mode,
             )
             if note
             else FileEdit(

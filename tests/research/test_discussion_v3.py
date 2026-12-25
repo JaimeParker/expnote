@@ -265,7 +265,7 @@ def test_bare_marker_comment_import_and_edit(tmp_path):
     command("ack", "--upto", "999", "--apply")
     root = topic_root("t")
     write(root / "reports/11_b.md", base + "### Next\n\nAgent text.\n")
-    command("publish", str(root / "reports/11_b.md"), "--apply")
+    command("publish", "--new-version", str(root / "reports/11_b.md"), "--apply")
     path = write(tmp_path / "b.md", base + comment + "\n### Next\n\nAgent text.\n")
     import_comments(doc_at("11_b.md"), path)
     new = [
@@ -299,7 +299,7 @@ def test_table_row_marker_edit_has_no_spurious_edit(tmp_path):
     root = topic_root("20261207_t")
     text = "# A\n\n" + AUTHOR + "\n| a | b |\n|---|---|\n| 1 | 2 |\n"
     write(root / "reports/10_a.md", text)
-    command("publish", str(root / "reports/10_a.md"), "--apply")
+    command("publish", "--new-version", str(root / "reports/10_a.md"), "--apply")
     copy = write(
         tmp_path / "a.md", text.replace("| 1 | 2 |", "| 1 | 2 by user: question |")
     )
@@ -333,12 +333,13 @@ def test_subsequence_import_publish_order(tmp_path):
     root = topic_root("toy")
     assert (root / "reports/17-1_followup.md").is_file()
     write(root / "reports/17-3_late.md", "# Late\n\n" + AUTHOR + "\n## 1 A\n\nLate.\n")
-    result = command("publish", str(root / "reports/17-3_late.md"), "--apply")
+    result = command("publish", "--new-version",
+                     str(root / "reports/17-3_late.md"), "--apply")
     doc = result["data"]["documents"][0]
     assert (doc["seq"], doc["sub_seq"]) == (17, 3)
     assert doc["file_key"].endswith("reports/17-3_late.md")
     taken = write(root / "reports/17-1_dup.md", "# Dup\n\n" + AUTHOR)
-    error = command("publish", str(taken), "--apply", code=5)["error"]
+    error = command("publish", "--new-version", str(taken), "--apply", code=5)["error"]
     assert "17-1" in error["message"] and error["remediation"]
     ann = command("relay", "--quote", "where is the detail?", "--apply")["data"][
         "annotation"
@@ -474,16 +475,18 @@ def test_errors_name_items_and_remediation(tmp_path):
     root = topic_root("toy")
     summary = root / "14_summary.md"
     new = write(tmp_path / "new14.md", summary.read_text() + "\nMore.\n")
-    error = command("publish", str(summary), "--from", str(new), "--apply", code=5)[
+    error = command("publish", "--new-version",
+                    str(summary), "--from", str(new), "--apply", code=5)[
         "error"
     ]
     assert error["code"] == "FEEDBACK_UNREAD"
     assert re.search(r"ANN-\d{4}", error["message"]) and error["remediation"]
     command("round", "open", "--mode", "documents", "--apply")
     write(root / "20_summary.md", "# S\n\n" + AUTHOR)
-    command("publish", str(root / "20_summary.md"), "--apply")
+    command("publish", "--new-version", str(root / "20_summary.md"), "--apply")
     write(root / "21_summary.md", "# S2\n\n" + AUTHOR)
-    error = command("publish", str(root / "21_summary.md"), "--apply", code=5)["error"]
+    error = command("publish", "--new-version",
+                    str(root / "21_summary.md"), "--apply", code=5)["error"]
     assert "20_summary.md" in error["message"]
     assert "--from" in error["remediation"]
     dry = respond_fixture(tmp_path, {"relayed": [{"quote": "x"}]}, code=4, apply=False)
@@ -538,7 +541,8 @@ def test_banner_count_matches_carried(tmp_path):
     import_comments(doc["doc_id"], copy)
     command("ack", "--upto", "999", "--apply")
     new = write(tmp_path / "n18.md", original + "\nv2\n")
-    command("publish", str(root / "18_summary.md"), "--from", str(new), "--apply")
+    command("publish", "--new-version",
+            str(root / "18_summary.md"), "--from", str(new), "--apply")
     payload = client.get(f"{P}/docs/{doc['doc_id']}").json()["data"]
     own = [a for a in payload["carriedOpen"] if a["fromThisDocument"]]
     assert [a["body"] for a in own] == ["is this the last step?"]
@@ -601,7 +605,7 @@ def test_publish_append_correction_note(tmp_path):
     path = topic_root("toy") / "reports/11_alpha.md"
     before = path.read_text()
     note = write(tmp_path / "note.md", "> Correction (2026-12-03): the text means y.\n")
-    command("publish", str(path), "--append", str(note), "--apply")
+    command("publish", "--new-version", str(path), "--append", str(note), "--apply")
     assert path.read_text() == before  # the new version is stored, not written
     assert "ingested" not in command("read")["meta"]
     with AnnotationStore.open("mockid") as store:
@@ -779,7 +783,7 @@ def test_summary_scaffold_and_check(tmp_path):
     root = topic_root("toy")
     command("round", "open", "--mode", "documents", "--apply")
     write(root / "reports/19_gamma.md", "# Gamma\n\n" + AUTHOR + "\n## 1 A\n\nG.\n")
-    command("publish", str(root / "reports/19_gamma.md"), "--apply")
+    command("publish", "--new-version", str(root / "reports/19_gamma.md"), "--apply")
     target = root / "20_summary.md"
     data = command(
         "summary",
@@ -836,7 +840,7 @@ def test_summary_scaffold_and_check(tmp_path):
     ]
     zh = write(root / "21_note.md", "")
     zh.unlink()
-    published = command("publish", str(target), "--apply")
+    published = command("publish", "--new-version", str(target), "--apply")
     assert any(w["code"] == "SUMMARY_SECTIONS_MISSING" for w in published["warnings"])
     good = write(
         tmp_path / "zh.md",
@@ -1716,7 +1720,8 @@ def test_document_paths_are_relative_to_the_topic_folder(tmp_path, monkeypatch):
     draft = command("summary", "scaffold", "--model", "m", "--dispatcher", "d")
     assert "[29 X](reports/29_x.md)" in draft["data"]["markdown"]
     command("round", "open", "--mode", "documents", "--apply")
-    published = command("publish", "reports/29_x.md", "--apply")["data"]["documents"]
+    published = command("publish", "--new-version",
+                        "reports/29_x.md", "--apply")["data"]["documents"]
     assert published[0]["file_key"].endswith("reports/29_x.md")
     text = command("summary", "scaffold", "--model", "m", "--dispatcher", "d")
     assert "[29 X](reports/29_x.md)" in text["data"]["markdown"]
@@ -1818,7 +1823,7 @@ def test_every_error_code_has_a_remediation(tmp_path):
     )
     root = topic_root("toy")
     write(root / "reports/30_r.md", "# R\n\n" + AUTHOR)
-    command("publish", str(root / "reports/30_r.md"), "--apply")
+    command("publish", "--new-version", str(root / "reports/30_r.md"), "--apply")
     failures.append(command("round", "open", "--mode", "terminal", "--apply", code=5))
     respond_fixture(
         tmp_path,
@@ -2115,10 +2120,11 @@ def test_append_refused_on_summary(tmp_path):
     )["error"]
     assert "--from" in error["remediation"]
     assert "--allow-summary-append" in error["remediation"]
-    command("publish", "reports/11_alpha.md", "--append", str(note), "--apply")
+    command("publish", "--new-version",
+            "reports/11_alpha.md", "--append", str(note), "--apply")
     command(
-        "publish", "18_summary.md", "--append", str(note), "--allow-summary-append",
-        "--apply",
+        "publish", "--new-version", "18_summary.md", "--append", str(note),
+        "--allow-summary-append", "--apply",
     )  # fmt: skip
 
 

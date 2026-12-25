@@ -149,7 +149,8 @@ def test_a_published_page_attaches_its_figures(stored):
     (folder / "near.png").write_bytes(b"redrawn")
     head = run("ev", "label", "show", EV)["data"]["ev"]["publicationBaseSha256"]
     (change,) = ok(
-        "ev", "publish", EV, "--from-file", str(folder / "candidate.md"),
+        "ev", "publish", "--new-version",
+        EV, "--from-file", str(folder / "candidate.md"),
         "--expected-sha256", head,
     )["attachments"]  # fmt: skip
     assert (change["name"], change["action"]) == ("near.png", "replace")
@@ -178,7 +179,7 @@ def test_a_file_that_is_not_next_to_the_text_replaces_nothing(stored):
     for folder in (path, images / "old.png"):
         folder.write_bytes(b"an unrelated figure")
     head = run("ev", "label", "show", EV)["data"]["ev"]["publicationBaseSha256"]
-    publish = ("ev", "publish", EV, "--from-file",
+    publish = ("ev", "publish", "--new-version", EV, "--from-file",
                str(stored["tmp"] / "candidate.md"),
                "--expected-sha256", head)  # fmt: skip
     for args in (publish, (*publish, "--apply")):
@@ -206,7 +207,8 @@ def test_a_document_keeps_its_figure_when_the_indexed_file_changes(old, tmp_path
     (images / "fig_a.png").write_bytes(b"second")
     text = tmp_path / "figures.md"
     text.write_text(text.read_text() + "\nMore.\n")
-    done = run("methodology", "doc", "publish", doc, "--from", str(text),
+    done = run("methodology", "doc", "publish", "--new-version",
+               doc, "--from", str(text),
                "--agent", "test-model", "--apply")  # fmt: skip
     assert "ATTACHMENT_KEPT" in [w["code"] for w in done["warnings"]]
     assert _files(doc)["fig_a.png"]["sha256"] == _sha(b"first")
@@ -262,7 +264,7 @@ def test_methodology_documents_keep_the_figure_of_each_version(old, tmp_path):
     assert "none.png" in warning["message"]
     figure.write_bytes(b"two")
     text.write_text(text.read_text() + "\nMore.\n")
-    ok("methodology", "doc", "publish", doc_id, "--from", str(text),
+    ok("methodology", "doc", "publish", "--new-version", doc_id, "--from", str(text),
        "--agent", "test-model")  # fmt: skip
     figure.unlink()
 
@@ -290,7 +292,7 @@ def test_methodology_documents_keep_the_figure_of_each_version(old, tmp_path):
     assert shown()[0] == b"three"
     text.write_text(text.read_text() + "\nAgain.\n")
     figure.unlink()
-    ok("methodology", "doc", "publish", doc_id, "--from", str(text),
+    ok("methodology", "doc", "publish", "--new-version", doc_id, "--from", str(text),
        "--agent", "test-model")  # fmt: skip
     assert [shown(v)[0] for v in (1, 2, 3)] == [b"one", b"two", b"three"]
 
@@ -306,7 +308,8 @@ def test_an_edited_page_attaches_figures(old, tmp_path):
         text = run("read", "PLAN-009")["data"]["items"][0]["text"]
         body.write_text(text.split("---\n", 2)[-1] + extra)
         return ok(
-            "methodology", "doc", "edit", "PLAN-009", "--from", str(body),
+            "methodology", "doc", "edit", "PLAN-009", "--new-version",
+            "--from", str(body),
             "--expected-sha256", shown["sha256"], "--agent", "test-model",
         )  # fmt: skip
 
@@ -535,7 +538,7 @@ def test_adopt_is_a_dry_run_then_idempotent(old, tmp_path, monkeypatch):
         _before_attachments(patch)
         doc = _report(tmp_path, "figures", "![[fig_a.png]] ![[fig_b.png]] ![[no.png]]")
         text.write_text(f"# figures\n\n{AUTHOR}\n![[fig_a.png]] ![[no.png]]\n")
-        ok("methodology", "doc", "publish", doc, "--from", str(text),
+        ok("methodology", "doc", "publish", "--new-version", doc, "--from", str(text),
            "--agent", "test-model")  # fmt: skip
     before = store_path(PID).read_bytes()
     dry = _adopt()
@@ -621,7 +624,7 @@ def test_the_migration_adds_an_empty_table_and_changes_no_row(old):
         assert attachments.page_files(view, old["ev"]) == {}
     assert _files(old["ev"]) == {}
     with AnnotationStore.open(PID) as store:
-        assert store.meta_get("schema_version") == "29"
+        assert store.meta_get("schema_version") == "30"
         assert not store.conn.execute("SELECT * FROM doc_attachments").fetchall()
     assert rows() == before
     kept = sqlite3.connect(path.with_name(path.name + ".v28.bak"))

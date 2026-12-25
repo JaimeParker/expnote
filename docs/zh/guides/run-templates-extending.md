@@ -222,7 +222,7 @@ export default class Progress extends RunComponent {
 | `ctx.ws`、`ctx.readonly` | 关联工作区的键或 `null`；只读标志 |
 | `ctx.api` | `{get(path, opts), url(path)}`；自动加 `?ws=` 和中止信号 |
 | `ctx.signal` | 页面离开时结束的 `AbortSignal` |
-| `ctx.helpers` | 第 1 层工具箱：`esc, h, prose, enhanceTables, fitTable, refitTable, openImage, createDiagramCanvas, openDiagramDialog, typesetMath, renderPlot, statusBadge` |
+| `ctx.helpers` | 第 1 层工具箱：`esc, h, prose, copyText, copyMessage, enhanceTables, fitTable, refitTable, openImage, createDiagramCanvas, openDiagramDialog, typesetMath, renderPlot, statusBadge` |
 | `ctx.theme` | `{palette(), onChange(cb)}` |
 | `ctx.emit(name, detail)` | 从 `el` 冒泡一个 `CustomEvent`（`expnote:refit`、`expnote:changed`） |
 

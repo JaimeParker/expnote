@@ -17,7 +17,7 @@ function matchesPart(el, part) {
 Element_.prototype.matches = function (selector) { return selector.split(',').some(p => matchesPart(this, p.trim())); };
 Element_.prototype.closest = function (selector) { for (let n = this; n; n = n.parentElement) if (n.matches?.(selector)) return n; return null; };
 Element_.prototype.querySelectorAll = function (selector) { return this.query(el => selector.split(',').some(p => matchesPart(el, p.trim()))); };
-Element_.prototype.scrollIntoView = function () { this.scrolledIntoView = true; };
+Element_.prototype.scrollIntoView = function (opts) { this.scrolledIntoView = true; this.scrollOpts = opts; };
 Object.defineProperty(Element_.prototype, 'innerHTML', {configurable: true, set(html) { this.replaceChildren(); const stack = [this]; for (const part of html.match(/<[^>]+>|[^<]+/g) || []) { const parent = stack.at(-1); if (part.startsWith('</')) stack.pop(); else if (part.startsWith('<')) { const [, tag] = part.match(/^<(\w+)/); const el = document.createElement(tag); for (const [, name, value] of part.matchAll(/([\w-]+)="([^"]*)"/g)) el.setAttribute(name, value); parent.append(el); if (!/\/>$/.test(part)) stack.push(el); } else parent.append(document.createTextNode(part)); } }, get() { return this.raw ?? ''; }});
 const ioInstances = [];
 globalThis.IntersectionObserver = class { constructor(cb) { this.callback = cb; this.targets = new Set(); this.disconnected = false; ioInstances.push(this); } observe(t) { this.targets.add(t); } disconnect() { this.disconnected = true; this.targets.clear(); } };
@@ -25,11 +25,16 @@ globalThis.MutationObserver = class { observe() {} disconnect() { this.disconnec
 globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', userSelect: 'auto', overflow: 'visible', overflowX: 'visible', overflowY: 'visible'});
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
-const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, captureScrollAnchor, restoreScrollAnchor, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState, fingerprintOf} = await import('/research/doc-page.js');
+const {DocPage, VersionedDocPage, AnnotatableDocPage, makeWrite, resolveAnnotationRow, awaitMathWithTimeout, hasUnsentInput, unsentHolder, captureDetailsState, applyDetailsState} = await import('/research/doc-page.js');
+const {captureScrollAnchor, restoreScrollAnchor, fingerprintOf} = await import('/research/scroll-restore.js');
 const i18nApi = await import('/research/i18n-research.js');
 const {diffView} = await import('/research/diff-view.js');
-// ---- lifecycle: stale load discarded, one prose mount, observer cleanup --
+// ---- lifecycle: stale load discarded, one prose mount, outline spy cleanup --
 {
+  // The outline's scroll-spy measures one frame at a time: frames run by hand here.
+  const frames = [];
+  globalThis.window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  const runFrames = () => { while (frames.length) frames.shift()(); };
   const resolvers = [];
   class SlowPage extends DocPage {
     fetch() { return new Promise(r => resolvers.push(r)); }
@@ -42,8 +47,9 @@ const {diffView} = await import('/research/diff-view.js');
   await second;
   assert.equal(page.node.byClass('prose').length, 1, 'exactly one prose mount per load');
   assert.match(page.node.textContent, /second body/);
-  const ioAfterSecond = ioInstances.at(-1);
-  assert.equal(ioAfterSecond.disconnected, false);
+  runFrames();
+  const secondLinks = page.node.byClass('outline-side')[0].byTag('a');
+  assert.deepEqual(secondLinks.map(a => a.getAttribute('aria-current')), [null, 'location'], 'the outline marks the heading the reader is in (both tops passed the line)');
   resolvers[0]({title: 'First(stale)', html: '<p>stale body</p>'});
   await first;
   assert.doesNotMatch(page.node.textContent, /stale body/, 'stale load discarded by generation token');
@@ -53,15 +59,19 @@ const {diffView} = await import('/research/diff-view.js');
   assert.deepEqual(headings.map(h => h.id), ['doc-h-1', 'doc-h-2']);
   assert.equal(new Set(headings.map(h => h.id)).size, headings.length);
   assert.equal(page.node.byClass('outline-side')[0].byTag('a').length, 2);
-  // Reload disconnects the previous scroll-spy observer; destroy the last.
+  // Reload stops the previous scroll-spy; destroy stops the last.
   const third = page.load();
   resolvers[2]({title: 'Third', html: '<h2>Only</h2><p>third body</p>'});
   await third;
-  assert.equal(ioAfterSecond.disconnected, true, 'previous observer cleaned on reload');
-  const ioLast = ioInstances.at(-1);
+  runFrames();
+  dom.fireWindow('scroll');
+  assert.equal(frames.length, 1, 'only the live outline measures: the previous spy stopped on reload');
+  runFrames();
   page.destroy();
-  assert.equal(ioLast.disconnected, true, 'observer cleaned on destroy');
-  console.log('lifecycle: stale load discarded, single prose mount, outline ids + observer cleanup passed');
+  dom.fireWindow('scroll');
+  assert.equal(frames.length, 0, 'destroy stops the outline spy');
+  delete globalThis.window.requestAnimationFrame;
+  console.log('lifecycle: stale load discarded, single prose mount, outline ids + spy cleanup passed');
 }
 // ---- AnnotatableDocPage with an Overview-style subclass --------------------
 const annRows = [
@@ -82,11 +92,12 @@ function overviewEnv() {
   };
 }
 class OverviewPage extends AnnotatableDocPage {
+  static annotations = {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed'], recordVersion: true};
   constructor(ctx) { super(ctx); this.fetchModes = []; this.diffCalls = []; }
   async fetch(cacheMode) { this.fetchModes.push(cacheMode); return overviewEnv(); }
   writeBase() { return `/projects/${encodeURIComponent(this.ctx.project)}/documents/plan/PLAN-1`; }
   createPath() { return 'annotations'; }
-  createBodyExtra() { return {kind: 'comment'}; }
+  sendAnnotation() { const write = this.makeWrite(); return (intent, body) => write('annotations', {...body, intent}); }
   hrefForVersion(seq) { return seq === 'current' ? '#/p/test/plan/PLAN-1' : `#/p/test/plan/PLAN-1?v=${seq}`; }
   diffAdapter(env) {
     return {cacheKey: 'plan/PLAN-1', offerCurrent: true, currentSha: 'sha-current', hrefForVersion: (s) => this.hrefForVersion(s), fetchDiff: async (from, to) => { this.diffCalls.push([from, to]); return {unified: '@@\n-old\n+new', split: []}; }};
@@ -95,7 +106,8 @@ class OverviewPage extends AnnotatableDocPage {
 const enc = encodeURIComponent;
 // fetch stub for makeWrite (request.js fetchJson uses globalThis.fetch)
 const fetchCalls = [];
-globalThis.fetch = async (url, options) => { fetchCalls.push({url, options}); return {ok: true, status: 200, json: async () => ({ok: true, data: {}})}; };
+let answer = {}; // the data every write answers with
+globalThis.fetch = async (url, options) => { fetchCalls.push({url, options}); return {ok: true, status: 200, json: async () => ({ok: true, data: answer})}; };
 dom.setToken('tok123');
 {
   const invalidated = [];
@@ -110,7 +122,7 @@ dom.setToken('tok123');
   assert.equal(options[2].hasAttribute('selected'), true, 'current entry selected');
   assert.match(options[2].textContent, /core\.doc\.currentNotRecorded|current body|当前正文/, 'unrecorded label via i18n key (catalogued by T7)');
   // Record-this-version button (capabilities.recordVersion).
-  assert.equal(page.node.byClass('doc-record-version').length, 1);
+  assert.deepEqual(page.node.byClass('doc-record-version').map(b => b.getAttribute('data-mode')), ['amend', 'new-version']);
   // Annotator attached: distinct DOM ids, labels as titles, ?ann= by address.
   const cards = page.node.byClass('annotation-card');
   assert.deepEqual(cards.map(c => c.getAttribute('id')), ['ANN-0171', 'ANN-0172']);
@@ -138,7 +150,7 @@ dom.setToken('tok123');
   page.node.byClass('doc-record-version')[0].dispatch('click');
   await settle(6);
   assert.ok(fetchCalls.some(c => c.url.endsWith('/documents/plan/PLAN-1/versions')), 'record-version POST');
-  assert.deepEqual(JSON.parse(fetchCalls.find(c => c.url.endsWith('/versions')).options.body), {expectedSha256: 'sha-current'});
+  assert.deepEqual(JSON.parse(fetchCalls.find(c => c.url.endsWith('/versions')).options.body), {expectedSha256: 'sha-current', mode: 'amend'});
   assert.equal(page.fetchModes[modesBefore], 'bypass', 'reload after write uses cacheMode bypass');
   page.destroy();
   console.log('version selector, record-version, makeWrite, ?ann= by address passed');
@@ -157,8 +169,8 @@ dom.setToken('tok123');
   const cards = page.node.byClass('annotation-card');
   assert.equal(cards[1].scrolledIntoView, true, '?ann= by legacy internal id scrolled');
   assert.notEqual(cards[0].scrolledIntoView, true);
-  // Create: select text in the prose -> floating trigger -> composer -> save
-  // must POST documents/plan/PLAN-1/annotations with the Overview body shape.
+  // Create: select text in the prose -> floating trigger -> composer -> Ask
+  // now must POST documents/plan/PLAN-1/annotations with the Overview body shape.
   const proseBox = page.node.byClass('prose')[0];
   const paragraph = proseBox.byTag('p')[0];
   const range = document.createRange();
@@ -173,16 +185,23 @@ dom.setToken('tok123');
   composer.byTag('textarea')[0].value = 'Overview note';
   const saveBtn = composer.byTag('button').find(b => (b.getAttribute('class') || '').includes('primary'));
   const callsBefore = fetchCalls.length;
+  answer = {annotation: {id: 'ANN-0171'}};
   saveBtn.dispatch('click');
   await settle(8);
+  answer = {};
   const createCall = fetchCalls.slice(callsBefore).find(c => c.url.endsWith('/documents/plan/PLAN-1/annotations'));
   assert.ok(createCall, 'overview create POSTed to documents/{kind}/{ident}/annotations: ' + fetchCalls.slice(callsBefore).map(c => c.url).join(','));
   const sent = JSON.parse(createCall.options.body);
   assert.equal(sent.body, 'Overview note');
   assert.equal(sent.expectedSha256, 'sha-current');
-  assert.equal(sent.kind, 'comment', 'adapter createBodyExtra merged');
+  assert.equal(sent.intent, 'question', 'the page send path took the intent');
   assert.ok(sent.anchor && sent.anchor.exact.includes('second body'), 'anchor captured: ' + JSON.stringify(sent.anchor));
   assert.ok(page.fetchModes.includes('bypass'), 'post-save reload bypassed cache');
+  // The created card is revealed in its panel only: the page never scrolls
+  // to it (the shim has no classList, so the flash is not seen here).
+  const created = page.node.byClass('annotation-card')[0];
+  assert.equal(created.getAttribute('id'), 'ANN-0171');
+  assert.notEqual(created.scrolledIntoView, true, 'the reading position stays');
   page.destroy();
   console.log('?ann= by legacy id + overview composer create passed');
 }
@@ -320,6 +339,35 @@ dom.setToken('tok123');
   assert.equal(scrollCalls.length, 0, 'destroyed page never scrolls');
   console.log('swap-after-math: deferred swap, anchor restore, stale + destroyed guards passed');
 }
+// ---- scrollSpy (ui.js): the outline and the section index follow the same reading line ----
+{
+  const {scrollSpy} = await import('/research/ui.js');
+  const frames = [];
+  globalThis.window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  const runFrames = () => { while (frames.length) frames.shift()(); };
+  const tops = {a: 300, b: 500, c: 900};
+  const entry = (key) => { const el = document.createElement('section'); el.getBoundingClientRect = () => ({top: tops[key], bottom: tops[key] + 300}); return {key, el}; };
+  const entries = ['a', 'b', 'c'].map(entry);
+  const root = document.createElement('nav'); document.body.append(root);
+  const seen = [];
+  globalThis.window.innerHeight = 800; globalThis.window.scrollY = 0;
+  document.documentElement.scrollHeight = 5000;
+  const spy = scrollSpy(entries, (current) => seen.push(current?.key ?? null), root);
+  runFrames();
+  assert.deepEqual(seen, [null], 'above the first section nothing is marked (line = 72 + 200)');
+  tops.a = 200; tops.b = 260; dom.fireWindow('scroll'); runFrames();
+  assert.deepEqual(seen, [null, 'b'], 'the last section whose top passed the line');
+  dom.fireWindow('scroll'); runFrames();
+  assert.deepEqual(seen, [null, 'b'], 'told only when it changes');
+  globalThis.window.scrollY = 4200; tops.c = 700; dom.fireWindow('resize'); runFrames();
+  assert.deepEqual(seen.at(-1), 'c', 'at the very bottom, the last one in view');
+  root.remove(); dom.fireWindow('scroll'); runFrames();
+  dom.fireWindow('scroll');
+  assert.equal(frames.length, 0, 'stops once its root leaves the page');
+  spy.disconnect();
+  delete globalThis.window.requestAnimationFrame; delete globalThis.window.innerHeight; delete globalThis.window.scrollY;
+  console.log('scrollSpy: reading line, change-only, bottom, stops when detached passed');
+}
 // ---- anchor helpers + math timeout cap (unit) -----------------------------
 {
   const mk = (idx, top, bottom) => {
@@ -438,12 +486,12 @@ dom.setToken('tok123');
   await page.reload();
   const fresh = page._readerHandles.annotations;
   assert.ok(fresh, 'fresh annotations handle present');
-  const before = fresh.getAttribute('aria-valuenow');
+  const before = fresh.node.getAttribute('aria-valuenow');
   releaseA();
   await slowA;
   assert.equal(page._readerHandles.annotations, fresh, 'stale reload did not restore old handle bookkeeping');
-  fresh.dispatch('keydown', { key: 'Home' });
-  assert.notEqual(fresh.getAttribute('aria-valuenow'), before, 'fresh handle still responds after stale reload released');
+  fresh.node.dispatch('keydown', { key: 'Home' });
+  assert.notEqual(fresh.node.getAttribute('aria-valuenow'), before, 'fresh handle still responds after stale reload released');
   page.destroy();
   console.log('stale reload keeps fresh handles working; widths-before-anchor passed');
 }
@@ -482,12 +530,14 @@ dom.setToken('tok123');
   assert.equal(page._content, contentBefore, 'swap deferred while reply text is unsent');
   assert.equal(foldNow().ta.value, 'typed while staged', 'typed reply kept in the live tree');
   assert.equal(hasUnsentInput(page.node), true, 'unsent reply detected');
+  assert.equal(page.isDirty(), true, 'leaving would lose the unsent reply, so the router asks');
   cur = foldNow();
   cur.ta.value = '';
   cur.ta.dispatch('input');
   await pending;
   await settle(6);
   assert.notEqual(page._content, contentBefore, 'swap happened after the reply was cleared');
+  assert.equal(page.isDirty(), false, 'nothing unsent, nothing to ask');
   assert.ok(!foldNow().ta.value, 'new reply box starts empty (nothing carried over)');
   page.extraPanels = () => null;
   // Composer typed during the wait: stays usable; closing it releases.
@@ -545,13 +595,13 @@ dom.setToken('tok123');
     const fold = card.byClass('annotation-reply-fold')[0];
     return { card, fold, ta: fold.byTag('textarea')[0] };
   };
-  // Focus on the reply submit button after a send: lands on the summary.
+  // Focus on the reply submit button after a send: lands on the card's reply button.
   foldNow().fold.byTag('button')[0].focus();
   assert.equal(document.activeElement.tagName, 'BUTTON');
   await page.reload();
   await settle(8);
-  assert.equal(document.activeElement.tagName, 'SUMMARY', 'lost focus moved to the card reply summary');
-  assert.equal(document.activeElement.closest('.annotation-card').getAttribute('data-ann-id'), 'ANN-0171', 'summary matched by annotation id');
+  assert.match(document.activeElement.getAttribute('class'), /annotation-reply-open/, 'lost focus moved to the card reply button');
+  assert.equal(document.activeElement.closest('.annotation-card').getAttribute('data-ann-id'), 'ANN-0171', 'reply button matched by annotation id');
   // Focus moved outside the page during the wait: never stolen.
   let release;
   const g = new Promise(r => { release = r; });
@@ -644,9 +694,9 @@ dom.setToken('tok123');
   assert.equal(page._readerHandles.annotations, freshHandles, 'stale async render did not touch _readerHandles');
   assert.equal(page._reader, freshReader, 'stale async render did not touch _reader');
   assert.equal(page._content, freshContent, 'stale async render did not touch _content');
-  const before = freshHandles.getAttribute('aria-valuenow');
-  freshHandles.dispatch('keydown', { key: 'Home' });
-  assert.notEqual(freshHandles.getAttribute('aria-valuenow'), before, 'fresh handle still works after stale release');
+  const before = freshHandles.node.getAttribute('aria-valuenow');
+  freshHandles.node.dispatch('keydown', { key: 'Home' });
+  assert.notEqual(freshHandles.node.getAttribute('aria-valuenow'), before, 'fresh handle still works after stale release');
   page.destroy();
   console.log('stale render with async extraPanels never touches instance fields passed');
 }
@@ -1100,6 +1150,50 @@ dom.setToken('tok123');
   document.body.removeChild(page.node);
   console.log('deep-link scroll and thread expansion passed');
 }
+
+// ---- a card just created: the panel scrolls, never the page; the fold stays -
+{
+  const page = new AnnotatableDocPage({project: 'test', params: new URLSearchParams(), invalidateProject: async () => {}});
+  document.body.append(page.node);
+  const made = (id, panelScrolls) => {
+    const panel = document.createElement('aside');
+    panel.setAttribute('class', 'annotation-panel');
+    const card = document.createElement('section');
+    card.setAttribute('class', 'annotation-card');
+    card.setAttribute('id', id);
+    const classes = new Set();
+    card.classList = {add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c)};
+    const thread = document.createElement('details');
+    thread.setAttribute('class', 'annotation-thread');
+    let toggles = 0;
+    thread.addEventListener?.('toggle', () => { toggles += 1; });
+    card.append(thread);
+    panel.append(card);
+    page.node.append(panel);
+    Object.assign(panel, {scrollTop: 0, scrollHeight: panelScrolls ? 2000 : 300, clientHeight: 300, overflowY: panelScrolls ? 'auto' : 'visible'});
+    panel.getBoundingClientRect = () => ({top: 100, bottom: 400});
+    card.getBoundingClientRect = () => ({top: 900, bottom: 1000});
+    card.scrollIntoView = () => { throw new Error('the page must not scroll'); };
+    return {panel, card, thread, toggles: () => toggles};
+  };
+  const prevStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (el) => ({overflowY: el.overflowY || 'visible'});
+  try {
+    const below = made('ANN-R1', false);
+    const env = {annotations: [{id: 'ANN-R1'}, {id: 'ANN-R2'}]};
+    assert.equal(page.revealCard('ANN-R1', env), below.card);
+    assert.equal(below.panel.scrollTop, 0, 'a panel in the page flow does not scroll');
+    assert.ok(below.card.classList.contains('annotation-card-flash'), 'the card flashes');
+    assert.notEqual(below.thread.open, true, 'its thread stays folded');
+    assert.equal(below.toggles(), 0, 'no toggle is announced or remembered');
+    const side = made('ANN-R2', true);
+    page.revealCard('ANN-R2', env);
+    assert.equal(side.panel.scrollTop, 600, 'a scrolling panel scrolls the card into view');
+  } finally { globalThis.getComputedStyle = prevStyle; }
+  page.destroy();
+  document.body.removeChild(page.node);
+  console.log('a created card reveals in its panel only passed');
+}
 {
   const root = new Element_('section'), preview = new Element_('div'), field = new Element_('input');
   preview.setAttribute('class', 'annotation-links-preview');
@@ -1119,5 +1213,28 @@ dom.setToken('tok123');
     const options = Page.prototype.proseOptions.call({}, {});
     assert.notEqual(options.mermaid, false, `${Page.name} keeps Mermaid on`);
   }
+}
+// The selector names the version the plain page shows "(current)", whichever
+// version is on screen; with an unrecorded current body, none is.
+{
+  const {t} = i18nApi;
+  const page = new VersionedDocPage({project: 'test', params: new URLSearchParams()});
+  const versions = [{version_seq: 1}, {version_seq: 2, amendRev: 2}, {version_seq: 3}];
+  const labels = (versionSeq, currentRecorded = true) => {
+    const env = {annotation: {versionSeq, currentRecorded, versions}};
+    return versions.map(v => page.versionLabel(v, env));
+  };
+  const older = (seq, fixed = '') => t('core.doc.versionHistorical', {seq}) + fixed;
+  const fixedTwice = t('core.doc.versionAmended', {count: 2});
+  const newest = [older(1), older(2, fixedTwice), t('core.doc.versionCurrent', {seq: 3})];
+  assert.deepEqual(labels(3), newest, 'the plain page');
+  assert.deepEqual(labels(2), newest, 'an older version on screen');
+  assert.deepEqual(labels(null, false), [older(1), older(2, fixedTwice), older(3)], 'unrecorded body');
+  // A page whose payload names its current version keeps that word.
+  class Named extends VersionedDocPage { currentSeqOf() { return 2; } }
+  const named = new Named({project: 'test', params: new URLSearchParams()});
+  const env = {annotation: {versionSeq: 1, currentRecorded: true, versions}};
+  assert.deepEqual(versions.map(v => named.versionLabel(v, env)),
+    [older(1), t('core.doc.versionCurrent', {seq: 2}) + fixedTwice, older(3)]);
 }
 console.log('ok');

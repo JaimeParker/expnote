@@ -308,7 +308,7 @@ def test_v25_store_migrates_to_the_new_triggers(tmp_path):
     conn.execute("UPDATE meta SET value='25' WHERE key='schema_version'")
     conn.close()
     with AnnotationStore.open_at(path) as store:
-        assert store.meta_get("schema_version") == "29"
+        assert store.meta_get("schema_version") == "30"
         sql = dict(
             store.conn.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name "

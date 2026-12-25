@@ -76,6 +76,21 @@ ExpectedOption = Annotated[
         "--expected-sha256", help="Refuse unless the note still has this sha256."
     ),
 ]
+AmendOption = Annotated[
+    bool,
+    typer.Option(
+        "--amend",
+        help="Fix the current version of a page held in the store in place (a "
+        "small fix): the version number stays and its annotations follow the edit.",
+    ),
+]
+NewVersionOption = Annotated[
+    bool,
+    typer.Option(
+        "--new-version",
+        help="Publish the change as the next version (a substantive rewrite).",
+    ),
+]
 AuthorizationOption = Annotated[
     str | None,
     typer.Option(
@@ -1191,6 +1206,8 @@ def ev_publish(
         ),
     ],
     expected_sha256: ExpectedOption = None,
+    amend: AmendOption = False,
+    new_version: NewVersionOption = False,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
@@ -1201,12 +1218,18 @@ def ev_publish(
     Split layout only. The candidate keeps the note's identity/plan;
     a stale --expected-sha256 is refused (exit 5). A concurrent edit
     stages a pending publication (see `note show`, result nextAction).
+    A changed page held in the store needs --amend (fix its current version:
+    the number and its annotations stay) or --new-version.
     """
+    from expnote.research.discuss_cli import version_mode
     from expnote.research.results import publish_document
 
     run_write(
         "ev publish",
-        lambda view: publish_document(view, ident, candidate, expected_sha256, apply),
+        lambda view: publish_document(
+            view, ident, candidate, expected_sha256, apply,
+            mode=version_mode(amend, new_version),
+        ),
         project=project,
         apply=apply,
         no_quiet=no_quiet,
@@ -1232,17 +1255,25 @@ def res_publish(
         ),
     ],
     expected_sha256: ExpectedOption = None,
+    amend: AmendOption = False,
+    new_version: NewVersionOption = False,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Publish a generated or merged RES with conflict detection."""
+    """Publish a generated or merged RES with conflict detection. A changed
+    RES held in the store needs --amend (fix its current version: the number
+    and its annotations stay) or --new-version."""
+    from expnote.research.discuss_cli import version_mode
     from expnote.research.results import publish_result
 
     run_write(
         "res publish",
-        lambda view: publish_result(view, ident, candidate, expected_sha256, apply),
+        lambda view: publish_result(
+            view, ident, candidate, expected_sha256, apply,
+            mode=version_mode(amend, new_version),
+        ),
         project=project,
         apply=apply,
         no_quiet=no_quiet,

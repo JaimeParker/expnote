@@ -2,12 +2,11 @@
 // annotations kept in the workspace's own `annotations.sqlite` sidecar, in-place editing,
 // `{{chart:id}}` charts and the runs frame around it.
 //
-//   AnnotatableDocPage -> withEditing(...) -> SqliteDocPage
+//   AnnotatableDocPage -> DocumentsApiPage = withEditing(AnnotatableDocPage) -> SqliteDocPage
 //
 // What the page offers follows `capabilities.annotate` / `capabilities.edit` (the user's
 // Documents switches, and a linked workspace is read-only).
-import { AnnotatableDocPage } from "/research/doc-page.js";
-import { withEditing } from "/research/editable-doc-page.js";
+import { DocumentsApiPage } from "/research/editable-doc-page.js";
 import { t } from "/research/i18n-research.js";
 import { mathifyText } from "/research/math.js";
 import { h } from "/research/ui.js";
@@ -87,7 +86,13 @@ function fragment(html) {
   return node;
 }
 
-export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
+export class SqliteDocPage extends DocumentsApiPage {
+  // Read without its workspace sidecar the payload has no capabilities: still editable.
+  static editWithoutSwitch = true;
+  static docKind = "runs";
+  // Fixed columns: the annotation panel sits under the document, beside the Runs
+  // sidebar (runs.css .runs-doc), so there is no annotations column to drag.
+  static resizableReaderStoreKey = null;
   constructor(ctx) {
     super(ctx, { pageClass: "runs-doc" });
     this.ws = ctx?.ws || null;
@@ -95,7 +100,6 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
   }
 
   titleOf(env) { return env?.title || env?.id || ""; }
-  outlineStoreKey() { return "doc.outlineHidden.runs"; }
 
   async fetch() {
     const version = this.ctx?.params?.get?.("v");
@@ -105,14 +109,9 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
 
   // ---- annotations: the workspace sidecar, through the research envelope routes ----------
   workspaceKey(env) { return this.ws || env?.workspace_key || "current"; }
-  writeBase() { return `/workspaces/${enc(this.workspaceKey(this.env))}/documents/runs_doc/${enc(this.ctx.arg)}`; }
+  documentsPath(env) { return `/workspaces/${enc(this.workspaceKey(env))}/documents/runs_doc/${enc(this.ctx.arg)}`; }
+  diffCacheKey(env) { return `runs_doc/${this.workspaceKey(env)}/${this.ctx.arg}`; }
   followupWriteBase() { return this.writeBase(); }
-  createPath() { return "annotations"; }
-  createBodyExtra() { return { kind: "comment" }; }
-  // Annotations are published at once; "Ask now" has no route here: the
-  // composer sends the intent with the annotation, as on Overview documents.
-  askPath() { return null; }
-  annotatorAdapter(env) { return { ...super.annotatorAdapter(env), sendsIntent: true }; }
   hrefForVersion(seq) {
     let base = "";
     try { base = String(globalThis.location?.hash || "").split("?")[0]; } catch { base = ""; }
@@ -122,21 +121,6 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
     if (seq !== "current") query.set("v", String(seq));
     const text = query.toString();
     return text ? `${base}?${text}` : base;
-  }
-  diffAdapter(env) {
-    const ann = this.annotationOf(env);
-    const base = `/workspaces/${enc(this.workspaceKey(env))}/documents/runs_doc/${enc(this.ctx.arg)}`;
-    return {
-      cacheKey: `runs_doc/${this.workspaceKey(env)}/${this.ctx.arg}`,
-      offerCurrent: this.currentRecordedOf(env) === false,
-      currentSha: ann.sha256 || "",
-      hrefForVersion: (seq) => (seq === "current" ? this.hrefForVersion("current", env) : this.hrefForVersion(Number(seq), env)),
-      fetchDiff: async (from, to) => {
-        const params = { from, to };
-        if (to === "current") params.sha = ann.sha256 || "";
-        return (await this.ctx.api(`${base}/diff`, params)).data;
-      },
-    };
   }
 
   htmlOf(env) {
@@ -155,7 +139,8 @@ export class SqliteDocPage extends withEditing(AnnotatableDocPage) {
   }
 
   // ---- header and related runs ---------------------------------------------------------
-  canEdit(env) { return !env?.readonly && this.capabilitiesOf(env).edit !== false; }
+  // The Edit button sits in the record header, as on a run record (DocumentsApiPage.canEdit).
+  editPlace() { return "header"; }
 
   header(env) {
     const edit = this.canEdit(env)

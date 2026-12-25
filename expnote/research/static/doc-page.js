@@ -1,28 +1,44 @@
-// Shared document-page hierarchy (Track T5). See the contract notes at the
-// head of each class. Leaves are wired by Track T6; this module must not
-// import pages.js/discussions.js.
+// The shared document-page classes. Each class's contract is at its head; this
+// module must not import pages.js, discussions.js or the Runs modules.
 //
-//   PageView -> DocumentReaderPage (alias DocPage) -> VersionedDocPage -> AnnotatableDocPage
-//   DocumentReaderPage -> EditableDocPage (SQLite documents edited in place)
+//   PageView (page-view.js)
+//     DocumentReaderPage = DocPage: load, staged render and swap, outline, scroll restore
+//       EditableDocPage = withEditing(DocumentReaderPage) (editable-doc-page.js)
+//       PlainNotePage = withNoteReader(DocumentReaderPage) (pages.js)
+//       VersionedDocPage: version selector and compare
+//         AnnotatableDocPage = withAnnotations(VersionedDocPage): annotator, "Record this version"
+//           MethodologyDocPage (discussions.js)
+//           DocumentsApiPage = withEditing(AnnotatableDocPage) (editable-doc-page.js)
+//             OverviewDocPage (pages.js): PlanDocPage, EvidenceDocPage,
+//               NoteDocPage = withNoteReader(OverviewDocPage): ResultDocPage, AnalysisDocPage
+//             SqliteDocPage (runs/doc-page.js)
+//     RunsPage (runs/page.js): TemplatePage, BenchmarkPage, the list pages
+//
+// withEditing (editable-doc-page.js) is the in-place edit form; withNoteReader
+// (pages.js) the note header, aside and image-review shell.
 //
 // ctx: router context {project, arg, kind, params.get(), api(path, params?,
 // options?) -> envelope (.data payload), invalidateProject?, onToast?}.
 // env: fetched payload; Overview payloads carry the annotation block at
 // env.annotation, methodology payloads are the block (annotationOf hides it).
-import { h, prose, clear, store, invalidateProject, documentHref } from '/research/ui.js';
-import { annotate } from '/research/annotator.js';
+import { attachmentsSection, h, prose, clear, store, invalidateProject, documentHref, scrollSpy } from '/research/ui.js';
+import { annotate, annotationFeatures, readDocumentText } from '/research/annotator.js';
+import { followAmendments } from '/research/amend-anchors.js';
 import { diffView, versionSeqOf } from '/research/diff-view.js';
+import { reviewReader } from '/research/image-viewer.js';
 import { fetchJson } from '/research/request.js';
 import { t, bind, getLang, onLangChange } from '/research/i18n-research.js';
 import { nav } from '/research/nav.js';
 import { PageView } from '/research/page-view.js';
+import { splitter } from '/research/splitter.js';
+import { captureScrollAnchor, MATH_READY_TIMEOUT_MS, rectOf, restoreScrollAnchor } from '/research/scroll-restore.js';
 
 const enc = encodeURIComponent;
-// Resizable reader columns (only on pages whose resizableReaderStoreKey()
-// is set -- today the methodology document page). Widths ride on the
-// --reader-outline-w / --reader-annotations-w custom properties, set via
-// the CSSOM on the reader element; the persisted shape is
-// {outline, annotations} under that store key.
+// Resizable reader columns, on pages whose family declares a
+// resizableReaderStoreKey (methodology and Overview documents). The handles
+// are splitter.js separators; widths ride on the --reader-outline-w /
+// --reader-annotations-w custom properties, set via the CSSOM on the reader
+// element; the stored shape is {outline, annotations} under that key.
 export const READER_RESIZE_DEFAULTS = { outline: 210, annotations: 368 };
 export const READER_RESIZE_MIN = { outline: 160, annotations: 280, main: 420 };
 export const READER_RESIZE_MAX = { outline: 480, annotations: 640 };
@@ -71,6 +87,24 @@ function appendNodes(parent, value) {
     if (node) parent.append(node);
   }
 }
+// A static list declared on any class of `ctor`'s chain, base classes first, each
+// name once (a class lists only its own additions).
+function staticListOf(ctor, name) {
+  const lists = [];
+  for (let c = ctor; c && c !== Function.prototype; c = Object.getPrototypeOf(c)) {
+    if (Object.prototype.hasOwnProperty.call(c, name)) lists.unshift(c[name] || []);
+  }
+  return [...new Set(lists.flat())];
+}
+// A static object declared on any class of `ctor`'s chain, merged base first (a
+// class names only what it changes).
+function staticObjectOf(ctor, name) {
+  const parts = [];
+  for (let c = ctor; c && c !== Function.prototype; c = Object.getPrototypeOf(c)) {
+    if (Object.prototype.hasOwnProperty.call(c, name)) parts.unshift(c[name] || {});
+  }
+  return Object.assign({}, ...parts);
+}
 export function findById(root, id) {
   if (!root || id === null || id === undefined) return null;
   const stack = [root];
@@ -84,11 +118,9 @@ export function findById(root, id) {
 // --- swap-after-math scroll restore --------------------------------------
 // A reload builds its tree detached and awaits the prose math pass before
 // swapping it in, so the page never collapses to its pre-KaTeX height
-// mid-reload. The reading position is restored by anchor (the topmost
-// visible block/heading keeps its viewport offset), falling back to the
-// numeric scrollY, in the same frame as the swap.
-export const MATH_READY_TIMEOUT_MS = 3000;
-const ANCHOR_HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+// mid-reload. The reading position is restored by anchor (scroll-restore.js:
+// the topmost visible block/heading keeps its viewport offset, falling back
+// to the numeric scrollY), in the same frame as the swap.
 function walkElements(root, visit) {
   if (!root) return;
   if (root.nodeType === 1) visit(root);
@@ -108,121 +140,6 @@ export function awaitMathWithTimeout(promise, timeoutMs = MATH_READY_TIMEOUT_MS)
     promise,
     new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
   ]).finally(() => { if (timer !== null) clearTimeout(timer); });
-}
-function scrollViewOf(view) {
-  const v = view || globalThis;
-  return v?.window && v.window !== v ? v.window : v;
-}
-function scrollYOf(view) {
-  const v = scrollViewOf(view);
-  const y = v?.scrollY ?? view?.scrollY ?? globalThis?.scrollY ?? 0;
-  return typeof y === 'number' && Number.isFinite(y) ? y : 0;
-}
-function scrollToY(view, y) {
-  const v = scrollViewOf(view);
-  const fn = v?.scrollTo || view?.scrollTo || globalThis?.scrollTo;
-  if (typeof fn !== 'function') return;
-  fn.call(v, { top: y, left: 0, behavior: 'instant' });
-}
-// Full-text fingerprint: normalized text hashed (FNV-1a) with its length,
-// so a paragraph sharing only a prefix with the anchor cannot tie with it.
-export function fingerprintOf(el) {
-  const raw = el && typeof el === 'object' ? (el.textContent ?? '') : (el ?? '');
-  const text = String(raw).replace(/\s+/g, ' ').trim();
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `${text.length}:${hash.toString(16)}`;
-}
-function anchorCandidates(root) {
-  const out = [];
-  walkElements(root, (el) => {
-    const fp = fingerprintOf(el);
-    const blockIdx = el.getAttribute?.('data-block-idx');
-    if (blockIdx !== null && blockIdx !== undefined) out.push({ el, key: { kind: 'block', value: String(blockIdx), fp } });
-    else if (ANCHOR_HEADING_TAGS.has(String(el.tagName || '').toUpperCase())) {
-      const id = el.id || el.getAttribute?.('id');
-      out.push({ el, key: id ? { kind: 'id', value: String(id), fp } : { kind: 'text', value: (el.textContent || '').trim(), fp } });
-    }
-  });
-  return out;
-}
-// Bottom of the sticky top bar: a block counts as visible only below it.
-function barBottomOf(view) {
-  try {
-    const docEl = scrollViewOf(view)?.document?.documentElement || globalThis.document?.documentElement;
-    const style = docEl ? getComputedStyle(docEl) : null;
-    const parsed = parseFloat(style?.getPropertyValue?.('--bar-h'));
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  } catch { /* fall through */ }
-  return 56;
-}
-function rectOf(el) {
-  try {
-    const rect = el.getBoundingClientRect?.();
-    return rect && typeof rect.top === 'number' && typeof rect.bottom === 'number' ? rect : null;
-  } catch { return null; }
-}
-// Record the topmost visible anchor element and its viewport-top offset,
-// plus the numeric scrollY as the fallback. Null key = numeric only.
-export function captureScrollAnchor(root, view) {
-  const y = scrollYOf(view);
-  const viewportH = scrollViewOf(view)?.innerHeight || globalThis?.innerHeight || 0;
-  const barBottom = barBottomOf(view);
-  let straddler = null;
-  let firstBelow = null;
-  for (const { el, key } of anchorCandidates(root)) {
-    const rect = rectOf(el);
-    if (!rect) continue;
-    const visible = rect.bottom > barBottom && (!viewportH || rect.top < viewportH);
-    if (!visible) continue;
-    if (rect.top <= barBottom) { if (!straddler || rect.top > straddler.top) straddler = { el, key, top: rect.top }; }
-    else if (!firstBelow) firstBelow = { el, key, top: rect.top };
-  }
-  const best = straddler || firstBelow;
-  if (!best) return { y, key: null, top: 0 };
-  // Ordinal among the old tree's anchor candidates: the tie-break metric
-  // when several blocks carry the same fingerprint in the new tree.
-  const candidates = anchorCandidates(root);
-  const pos = candidates.findIndex(c => c.key === best.key || c.el === best.el);
-  return { y, key: { ...best.key, pos: pos >= 0 ? pos : 0 }, top: best.top };
-}
-// Scroll so the anchor's match in the new tree sits at the recorded
-// viewport offset; fall back to the numeric scrollY when nothing matches.
-export function restoreScrollAnchor(anchor, root, view) {
-  if (!anchor) return false;
-  if (anchor.key) {
-    const candidates = anchorCandidates(root);
-    const fp = anchor.key.fp || '';
-    // Sequential block indexes shift when a paragraph is inserted above
-    // the anchor, so match idx+fingerprint first, then fingerprint alone
-    // (any block/heading), then the bare key, then numeric scrollY.
-    const tiers = [
-      fp ? (c) => c.key.kind === anchor.key.kind && c.key.value === anchor.key.value && c.key.fp === fp : null,
-      fp ? (c) => c.key.fp === fp : null,
-      (c) => c.key.kind === anchor.key.kind && c.key.value === anchor.key.value,
-    ].filter(Boolean);
-    for (const matches of tiers) {
-      // Nearest candidate to the old ordinal wins (an inserted duplicate
-      // paragraph must not steal the anchor from the original).
-      const wantPos = anchor.key.pos;
-      let hit = null;
-      candidates.forEach((c, i) => {
-        if (!matches(c)) return;
-        if (!hit || typeof wantPos !== 'number' || Math.abs(i - wantPos) < Math.abs(hit.i - wantPos)) hit = { el: c.el, i };
-      });
-      const hitEl = hit?.el;
-      const rect = hitEl && rectOf(hitEl);
-      if (rect) {
-        scrollToY(view, scrollYOf(view) + (rect.top - anchor.top));
-        return true;
-      }
-    }
-  }
-  scrollToY(view, anchor.y);
-  return false;
 }
 // --- unsent input, fold state, lost focus ----------------------------------
 // A swap discards the old tree, so it must never happen while the user has
@@ -426,6 +343,15 @@ export function makeWrite(ctx, base) {
 
 export class DocumentReaderPage extends PageView {
   static nodeClass = 'page doc-page';
+  // Staged hook fields. A render is built detached (_stageRender), and its hooks
+  // (header, versionToolbar, placeCards, extraPanels) may write fields onto the page
+  // while they run. Each class lists the fields its own hooks write in `stagedFields`
+  // (collected up the class chain). While the render is current they are captured
+  // after every await, written back at swap time by commitStaged(), and put back as
+  // they were when a current render fails. `committedFields` names the live fields a
+  // commitStaged() override sets from staged values; a failed render restores them too.
+  static stagedFields = [];
+  static committedFields = [];
   // opts (all optional, subclass methods win): {node, onToast, fetchPath,
   // fetchParams, pageClass, proseClass, outlineStoreKey}
   constructor(ctx, opts = {}) {
@@ -455,6 +381,12 @@ export class DocumentReaderPage extends PageView {
   beforeAnchorRestore() { return null; }
   // True while the reader holds an annotation or reply the user has typed and not sent.
   hasUnsentInput() { return hasUnsentInput(this.node); }
+  // Leaving the page (or closing the tab) would lose that text, so the router asks first.
+  isDirty() { return this.hasUnsentInput(); }
+  // At swap time: the values this render's hooks staged (field name -> value) become
+  // the page's. A class whose staged value lands on a differently named live field
+  // overrides this (PlanDocPage).
+  commitStaged(staged) { Object.assign(this, staged); }
   // --- hooks subclasses override -------------------------------------------
   async fetch(cacheMode) { // eslint-disable-line no-unused-vars
     const path = typeof this.fetchPath === 'function' ? this.fetchPath() : this.opts.fetchPath;
@@ -474,6 +406,16 @@ export class DocumentReaderPage extends PageView {
   mount(env, content, token) { return null; } // eslint-disable-line no-unused-vars
   afterMount(env, content) { return null; } // eslint-disable-line no-unused-vars
   versionToolbar(env) { return null; } // eslint-disable-line no-unused-vars
+  // Notices about the shown version, placed under the version toolbar.
+  versionBanners(env) { return null; } // eslint-disable-line no-unused-vars
+  // The reader reads inside the image-review shell (viewer dock, and a shortcut to the
+  // page's review: {target, label} or {href, label}). The render applies it after
+  // extraPanels, so the shortcut may point at a node the page built there.
+  reviewShell(env) { return false; } // eslint-disable-line no-unused-vars
+  reviewShortcut(env) { return null; } // eslint-disable-line no-unused-vars
+  // The files kept with the page (`attachments.listing`); the render places them at
+  // the end of the reading column, under the document text.
+  attachmentsOf(env) { return env?.attachments; }
   pageClass(env) { return this.opts.pageClass || this.constructor.pageClass || ''; } // eslint-disable-line no-unused-vars
   proseClass(env) { return this.opts.proseClass || this.constructor.proseClass || ''; } // eslint-disable-line no-unused-vars
   htmlOf(env) { return env?.html ?? env?.data?.html ?? ''; }
@@ -485,6 +427,8 @@ export class DocumentReaderPage extends PageView {
     const version = ann?.sha256 || env?.sha256 || (ann?.versionSeq ?? ann?.version_seq ?? env?.versionSeq ?? env?.version_seq ?? null);
     return version === null || version === undefined || version === '' ? null : String(version);
   }
+  // The content version the router gives the scroll restore (research.js): the one the
+  // last render recorded, else the payload's.
   scrollRestoreVersionOf(env) { return this._scrollRestoreVersion ?? this.contentVersionOf(env); }
   // Mark the armed reload/history restore consumed: later in-place
   // reloads (annotation saves, decision edits) must never re-apply the
@@ -496,17 +440,20 @@ export class DocumentReaderPage extends PageView {
   }
   anchorLayoutOf(env) { const a = annotationOf(env); return env?.anchorLayout ?? a.anchorLayout ?? 0; }
   hereHref(env) { return this.opts.hereHref || '#'; } // eslint-disable-line no-unused-vars
+  // Whether the Contents outline is hidden is kept per reader family, under the
+  // family's declared `static docKind`. A family whose key changed names the old full
+  // key in `static legacyOutlineStoreKey`; it is read once.
   outlineStoreKey() {
     if (typeof this.opts.outlineStoreKey === 'function') return this.opts.outlineStoreKey();
     if (this.opts.outlineStoreKey) return this.opts.outlineStoreKey;
-    if (this.constructor.outlineStoreKey) return this.constructor.outlineStoreKey;
-    const kind = this.constructor.docKind || this.constructor.name.replace(/DocPage$/, '').toLowerCase() || 'doc';
-    return `doc.outlineHidden.${kind}`;
+    return `doc.outlineHidden.${this.constructor.docKind || 'doc'}`;
+  }
+  _storedOutlineHidden(key) {
+    return Boolean(store.get(key, false, { was: this.constructor.legacyOutlineStoreKey || null }));
   }
   outlineToggleEnabled(env) { return true; } // eslint-disable-line no-unused-vars
-  // Non-null (store key) enables the draggable reader columns on this page.
-  // Default off, so plan/evidence/result/analysis readers are unchanged;
-  // MethodologyDocPage sets it (shared across methodology documents).
+  // Non-null (a store key) gives the reader draggable columns. Each page family
+  // declares its own `static resizableReaderStoreKey`; the default is fixed columns.
   resizableReaderStoreKey() {
     if (typeof this.opts.resizableReaderStoreKey === 'function') return this.opts.resizableReaderStoreKey();
     if (this.opts.resizableReaderStoreKey) return this.opts.resizableReaderStoreKey;
@@ -546,16 +493,17 @@ export class DocumentReaderPage extends PageView {
   _effectiveReaderWidths() {
     return clampReaderWidths(this._readerWidths || READER_RESIZE_DEFAULTS, this._readerAvailableWidth(), this._readerOutlineVisible());
   }
-  _readerWidthMaxFor(target, eff, avail, outlineVisible) {
+  // A column's maximum: its own cap, and what the reader has left beside the
+  // main column's minimum and the other column as applied.
+  _readerWidthMax(target, effective) {
+    const eff = effective || this._effectiveReaderWidths();
+    const avail = this._readerAvailableWidth();
+    const outlineVisible = this._readerOutlineVisible();
     const budget = Number.isFinite(avail) && avail > 0
       ? avail - READER_RESIZE_MIN.main - READER_HANDLE_TRACK_W * (outlineVisible ? 2 : 1)
       : Infinity;
     if (target === 'outline') return Math.max(READER_RESIZE_MIN.outline, Math.min(READER_RESIZE_MAX.outline, budget - eff.annotations));
     return Math.max(READER_RESIZE_MIN.annotations, Math.min(READER_RESIZE_MAX.annotations, budget - (outlineVisible ? eff.outline : 0)));
-  }
-  _readerWidthMax(target, effective) {
-    const eff = effective || this._effectiveReaderWidths();
-    return this._readerWidthMaxFor(target, eff, this._readerAvailableWidth(), this._readerOutlineVisible());
   }
   _readerWidthsFromStore() {
     const key = this.resizableReaderStoreKey();
@@ -569,32 +517,26 @@ export class DocumentReaderPage extends PageView {
       Infinity, false,
     );
   }
-  _loadReaderWidths() { this._readerWidths = this._readerWidthsFromStore(); }
   // Apply the effective widths to the reader (CSSOM custom properties) and
-  // the handles' aria values. Persisting is opt-in: a load-time clamp must
-  // not overwrite widths saved on a wider screen.
-  _applyReaderWidths({ persist = false } = {}) {
+  // the handles' aria values. Never stores: a load-time clamp must not
+  // overwrite widths saved on a wider screen (a handle saves once its change is over).
+  _applyReaderWidths() {
     const effective = this._effectiveReaderWidths();
     const reader = this._reader;
     if (reader?.style?.setProperty) {
       reader.style.setProperty('--reader-outline-w', `${effective.outline}px`);
       reader.style.setProperty('--reader-annotations-w', `${effective.annotations}px`);
     }
-    for (const target of ['outline', 'annotations']) {
-      const handle = this._readerHandles?.[target];
-      if (!handle) continue;
-      handle.setAttribute?.('aria-valuemin', String(READER_RESIZE_MIN[target]));
-      handle.setAttribute?.('aria-valuemax', String(this._readerWidthMax(target, effective)));
-      handle.setAttribute?.('aria-valuenow', String(effective[target]));
-    }
-    if (persist) {
-      const key = this.resizableReaderStoreKey();
-      // Persist the preferred widths, never the viewport-clamped applied
-      // ones, so moving one column cannot shrink the other's preference.
-      const preferred = clampReaderWidths(this._readerWidths || effective, Infinity, false);
-      if (key) store.set(key, { outline: preferred.outline, annotations: preferred.annotations });
-    }
+    for (const handle of Object.values(this._readerHandles || {})) handle.sync();
     return effective;
+  }
+  // Store the preferred widths, never the viewport-clamped applied ones, so
+  // moving one column cannot shrink the other's preference.
+  _saveReaderWidths() {
+    const key = this.resizableReaderStoreKey();
+    if (!key) return;
+    const preferred = clampReaderWidths(this._readerWidths || READER_RESIZE_DEFAULTS, Infinity, false);
+    store.set(key, { outline: preferred.outline, annotations: preferred.annotations });
   }
   setReaderWidth(target, value) {
     if (!this.resizableReaderStoreKey() || !READER_RESIZE_MIN[target]) return null;
@@ -607,11 +549,7 @@ export class DocumentReaderPage extends PageView {
     const requested = typeof value === 'number' && Number.isFinite(value) ? value : READER_RESIZE_MIN[target];
     const clamped = Math.round(Math.min(max, Math.max(READER_RESIZE_MIN[target], requested)));
     this._readerWidths = { ...preferred, [target]: clamped };
-    return this._applyReaderWidths({ persist: true })[target];
-  }
-  resetReaderWidth(target) {
-    if (!READER_RESIZE_DEFAULTS[target]) return null;
-    return this.setReaderWidth(target, READER_RESIZE_DEFAULTS[target]);
+    return this._applyReaderWidths()[target];
   }
   _setReaderClassFlag(name, on, readerEl) {
     const reader = readerEl || this._reader;
@@ -623,104 +561,13 @@ export class DocumentReaderPage extends PageView {
   _syncReaderResize() {
     if (!this.resizableReaderStoreKey() || !this._reader) return null;
     const hideOutline = !this._readerOutlineVisible();
-    const outlineHandle = this._readerHandles.outline;
+    const outlineHandle = this._readerHandles.outline?.node;
     if (outlineHandle) {
       outlineHandle.hidden = hideOutline;
       if (hideOutline) outlineHandle.setAttribute?.('hidden', '');
       else outlineHandle.removeAttribute?.('hidden');
     }
     return this._applyReaderWidths();
-  }
-  _onReaderHandleKey(target, e, handle) {
-    if (this.destroyed) return;
-    // Bound to its own handle/reader instance: a handle replaced by a
-    // newer render (or dispatched while detached) is inert, while the
-    // mounted handle stays consistent until it is replaced.
-    if (handle && this._readerHandles?.[target] !== handle) return;
-    if (target === 'outline' && !this._readerOutlineVisible()) return;
-    const key = e?.key;
-    const eff = this._effectiveReaderWidths();
-    const step = e?.shiftKey ? 48 : 16;
-    let value = null;
-    if (key === 'Home') value = READER_RESIZE_MIN[target];
-    else if (key === 'End') value = this._readerWidthMax(target, eff);
-    else if (key === 'ArrowLeft' || key === 'ArrowDown' || key === 'ArrowRight' || key === 'ArrowUp') {
-      const sign = (key === 'ArrowRight' || key === 'ArrowUp' ? 1 : -1) * (target === 'outline' ? 1 : -1);
-      value = eff[target] + sign * step;
-    } else if (key === 'PageUp' || key === 'PageDown') {
-      const sign = (key === 'PageUp' ? 1 : -1) * (target === 'outline' ? 1 : -1);
-      value = eff[target] + sign * 96;
-    } else return;
-    e?.preventDefault?.();
-    this.setReaderWidth(target, value);
-  }
-  _detachReaderDragListeners(drag) {
-    for (const [targetEl, type, fn] of drag?._globalListeners || []) {
-      try { targetEl?.removeEventListener?.(type, fn); } catch { /* headless */ }
-    }
-    if (drag) drag._globalListeners = [];
-  }
-  _attachReaderDragListeners(drag) {
-    const listeners = [];
-    const end = () => { if (this._readerDrag === drag) this._endReaderDrag(); };
-    const onVisibility = () => {
-      try { if (document.hidden || document.visibilityState === 'hidden') end(); } catch { end(); }
-    };
-    const add = (targetEl, type, fn) => {
-      if (!targetEl || typeof targetEl.addEventListener !== 'function') return;
-      try { targetEl.addEventListener(type, fn); listeners.push([targetEl, type, fn]); } catch { /* headless */ }
-    };
-    const win = globalThis.window && globalThis.window !== globalThis ? globalThis.window : globalThis;
-    add(win, 'pointerup', end);
-    add(win, 'pointercancel', end);
-    add(win, 'blur', end);
-    add(globalThis, 'blur', end);
-    if (typeof document !== 'undefined') add(document, 'visibilitychange', onVisibility);
-    drag._globalListeners = listeners;
-  }
-  _endReaderDrag(e) {
-    const drag = this._readerDrag;
-    if (!drag) return;
-    this._readerDrag = null;
-    this._detachReaderDragListeners(drag);
-    this._setReaderClassFlag('is-resizing', false, drag.reader);
-    if (this._reader !== drag.reader) this._setReaderClassFlag('is-resizing', false);
-    const handle = drag.handle || this._readerHandles?.[drag.target];
-    try { handle?.releasePointerCapture?.(e?.pointerId); } catch { /* headless */ }
-    if (handle?.classList) { try { handle.classList.remove('is-dragging'); } catch { /* headless */ } }
-    else if (handle?.setAttribute) handle.setAttribute('class', (handle.getAttribute?.('class') || '').replace(/\s*is-dragging\b/, '').trim());
-  }
-  _onReaderHandlePointerDown(target, e, handleEl) {
-    if (this.destroyed || !this.resizableReaderStoreKey()) return;
-    if (typeof e?.button === 'number' && e.button > 0) return;
-    // Bound to its own handle: capture/focus resolve to the element the
-    // handler was created for, never a stale bookkeeping lookup.
-    const handle = handleEl || this._readerHandles[target];
-    if (!handle || this._readerHandles?.[target] !== handle) return;
-    if (target === 'outline' && !this._readerOutlineVisible()) return;
-    e?.preventDefault?.();
-    try { handle?.focus?.(); } catch { /* headless */ }
-    try { handle?.setPointerCapture?.(e?.pointerId); } catch { /* headless */ }
-    const drag = { target, handle, reader: this._reader, startX: Number(e?.clientX) || 0, startWidths: this._effectiveReaderWidths(), _globalListeners: [] };
-    this._readerDrag = drag;
-    this._attachReaderDragListeners(drag);
-    this._setReaderClassFlag('is-resizing', true, drag.reader);
-    if (handle?.classList) { try { handle.classList.add('is-dragging'); } catch { /* headless */ } }
-    else if (handle?.setAttribute) handle.setAttribute('class', `${handle.getAttribute?.('class') || ''} is-dragging`.trim());
-  }
-  _onReaderHandlePointerMove(e, handle) {
-    const drag = this._readerDrag;
-    if (!drag || this.destroyed) return;
-    if (handle && drag.handle !== handle) return;
-    const delta = (Number(e?.clientX) || 0) - drag.startX;
-    const value = drag.startWidths[drag.target] + (drag.target === 'outline' ? delta : -delta);
-    this.setReaderWidth(drag.target, value);
-  }
-  _onReaderHandlePointerUp(e, handle) {
-    const drag = this._readerDrag;
-    if (!drag) return;
-    if (handle && drag.handle !== handle) return;
-    this._endReaderDrag(e);
   }
   _teardownReaderMediaQuery() {
     const mq = this._readerMediaQuery;
@@ -746,36 +593,35 @@ export class DocumentReaderPage extends PageView {
       else mq.addListener(handler);
     } catch { /* ResizeObserver still re-clamps */ }
   }
-  // opts {widths, availableWidth, outlineVisible, stagedHandles}: build
-  // from LOCALS for a render still staging (no instance reads/writes);
-  // the handle registers into this._readerHandles only when committed
-  // (stagedHandles given -> registers there instead).
-  _makeReaderResizeHandle(target, opts = {}) {
-    const eff = opts.widths
-      ? clampReaderWidths(opts.widths, opts.availableWidth ?? Infinity, opts.outlineVisible ?? true)
-      : this._effectiveReaderWidths();
-    const avail = opts.widths ? (opts.availableWidth ?? Infinity) : this._readerAvailableWidth();
-    const outlineVisible = opts.widths ? (opts.outlineVisible ?? true) : this._readerOutlineVisible();
+  // A column handle for a render still staging: it registers into `handles` (the
+  // staged set) and acts only once that set is the page's (this._readerHandles), so
+  // a superseded or replaced handle is inert.
+  _makeReaderResizeHandle(target, handles) {
     const labelKey = target === 'outline' ? 'core.doc.resizeOutline' : 'core.doc.resizeAnnotations';
-    const handle = h('div', {
-      class: `reader-resize-handle is-${target}`,
-      'data-resize-target': target,
-      role: 'separator', tabindex: '0', 'aria-orientation': 'vertical',
-      'aria-label': t(labelKey),
-      'aria-valuemin': String(READER_RESIZE_MIN[target]),
-      'aria-valuemax': String(this._readerWidthMaxFor(target, eff, avail, outlineVisible)),
-      'aria-valuenow': String(eff[target]),
-      onpointerdown: (e) => this._onReaderHandlePointerDown(target, e, handle),
-      onpointermove: (e) => this._onReaderHandlePointerMove(e, handle),
-      onpointerup: (e) => this._onReaderHandlePointerUp(e, handle),
-      onpointercancel: (e) => this._onReaderHandlePointerUp(e, handle),
-      onlostpointercapture: (e) => this._onReaderHandlePointerUp(e, handle),
-      onkeydown: (e) => this._onReaderHandleKey(target, e, handle),
-      ondblclick: () => { if (this._readerHandles?.[target] === handle) this.resetReaderWidth(target); },
+    const node = h('div', { class: `reader-resize-handle is-${target}`, 'data-resize-target': target });
+    bind(node, 'aria-label', () => t(labelKey));
+    let dragReader = null;
+    const handle = splitter(node, {
+      value: () => this._effectiveReaderWidths()[target],
+      set: (width) => this.setReaderWidth(target, width),
+      min: READER_RESIZE_MIN[target],
+      max: () => this._readerWidthMax(target),
+      // The outline column grows to the right, the annotations column to the left.
+      sign: target === 'outline' ? 1 : -1,
+      step: 16, shiftStep: 48, pageStep: 96,
+      reset: () => READER_RESIZE_DEFAULTS[target],
+      save: () => this._saveReaderWidths(),
+      enabled: () => !this.destroyed && this._readerHandles[target] === handle
+        && (target !== 'outline' || this._readerOutlineVisible()),
+      onDrag: (dragging) => {
+        if (dragging) { dragReader = this._reader; this._readerDrag = handle; }
+        else if (this._readerDrag === handle) this._readerDrag = null;
+        this._setReaderClassFlag('is-resizing', dragging, dragReader);
+        if (!dragging && this._reader !== dragReader) this._setReaderClassFlag('is-resizing', false);
+      },
     });
-    bind(handle, 'aria-label', () => t(labelKey));
-    (opts.stagedHandles || this._readerHandles)[target] = handle;
-    return handle;
+    handles[target] = handle;
+    return node;
   }
   onDestroy() { this._cleanupObservers(); }
   _cleanupObservers() {
@@ -784,7 +630,7 @@ export class DocumentReaderPage extends PageView {
     this._removalObserver?.disconnect?.();
     this._removalObserver = null;
     this._teardownReaderMediaQuery();
-    this._endReaderDrag();
+    this._readerDrag?.end();
     // _readerHandles is intentionally left alone here: it is reset in
     // render() when the old nodes are actually replaced (and handlers
     // guard on handle identity + destroyed, so a torn-down page is
@@ -838,19 +684,17 @@ export class DocumentReaderPage extends PageView {
     return h('ul', { class: 'outline' }, items.map(o =>
       h('li', { 'data-level': o.level }, h('a', { href, 'data-target': o.id, onclick: (e) => { e.preventDefault(); o.el.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); } }, o.text))));
   }
+  // The side outline marks the heading the reader is in (ui.js scrollSpy, as the section index).
   wireOutline(items, sideNav) {
-    if (typeof IntersectionObserver !== 'function' || !items.length || !sideNav?.querySelectorAll) return null;
-    const links = new Map();
-    for (const a of sideNav.querySelectorAll('a')) links.set(a.getAttribute('data-target'), a);
-    const visible = new Set();
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) (entry.isIntersecting ? visible.add(entry.target.id) : visible.delete(entry.target.id));
-      const first = items.find(o => visible.has(o.id));
-      if (!first) return;
-      for (const [id, a] of links) (id === first.id ? a.setAttribute('aria-current', 'location') : a.removeAttribute('aria-current'));
-    }, { rootMargin: '-72px 0px -65% 0px' });
-    for (const o of items) observer.observe(o.el);
-    return this._track(observer);
+    if (!items.length || !sideNav?.querySelectorAll) return null;
+    const links = [...sideNav.querySelectorAll('a')];
+    const spy = scrollSpy(items, (current) => {
+      for (const a of links) {
+        if (current && a.getAttribute('data-target') === current.id) a.setAttribute('aria-current', 'location');
+        else a.removeAttribute('aria-current');
+      }
+    }, sideNav);
+    return spy ? this._track(spy) : null;
   }
   // Wait until nothing unsent remains in the live (old) tree. Listens for
   // input/blur/close/click and polls as a backstop; resolves false when
@@ -951,6 +795,7 @@ export class DocumentReaderPage extends PageView {
     appendNodes(staging, await this.versionToolbar(env));
     if (stale()) return null;
     captureHook();
+    appendNodes(staging, this.versionBanners(env));
     // Exactly one prose() mount per load: chunked KaTeX sees a single tree.
     const content = prose(this.htmlOf(env), this.proseClass(env), this.proseOptions(env));
     const layout = this.anchorLayoutOf(env);
@@ -961,7 +806,7 @@ export class DocumentReaderPage extends PageView {
     captureHook();
     const here = this.hereHref(env);
     const key = this.outlineStoreKey();
-    const outlineState = { hidden: items.length ? Boolean(store.get(key, false)) : false };
+    const outlineState = { hidden: items.length ? this._storedOutlineHidden(key) : false };
     const hasOutline = items.length > 0;
     const sideOutline = items.length
       ? h('nav', { class: 'outline-side' }, bindText(h('h2', null), 'core.doc.contents'), this.outlineLinks(items, here), this._outlineExtra(env, content, 'side'))
@@ -972,20 +817,12 @@ export class DocumentReaderPage extends PageView {
       : null;
     const main = h('article', { class: 'discussion-main doc-main' }, foldOutline, topCards || null, content);
     const resizeKey = this.resizableReaderStoreKey();
-    let newWidths = null;
     const stagedHandles = {};
-    let outlineHandle = null, annotationsHandle = null;
+    // No outline in the document: no outline handle at all (the reader
+    // carries is-no-outline and the CSS uses the 2-track grid).
+    const outlineHandle = resizeKey && items.length ? this._makeReaderResizeHandle('outline', stagedHandles) : null;
+    const annotationsHandle = resizeKey ? this._makeReaderResizeHandle('annotations', stagedHandles) : null;
     const readerOpts = { hidden: outlineState.hidden, hasOutline, resizable: Boolean(resizeKey) };
-    if (resizeKey) {
-      newWidths = this._readerWidthsFromStore();
-      const avail = this._readerAvailableWidth();
-      const outlineVisible = hasOutline && !outlineState.hidden && this._readerOutlineViewportVisible();
-      const handleOpts = { widths: newWidths, availableWidth: avail, outlineVisible, stagedHandles };
-      // No outline in the document: emit no outline handle at all (the
-      // reader carries is-no-outline and the CSS uses the 2-track grid).
-      outlineHandle = items.length ? this._makeReaderResizeHandle('outline', handleOpts) : null;
-      annotationsHandle = this._makeReaderResizeHandle('annotations', handleOpts);
-    }
     const reader = h('div', { class: this._readerClassName(readerOpts) }, sideOutline, outlineHandle, main, annotationsHandle);
     let outlineToggle = null;
     if (items.length && this.outlineToggleEnabled(env)) {
@@ -1008,7 +845,13 @@ export class DocumentReaderPage extends PageView {
     appendNodes(staging, await this.extraPanels(env, { content, reader, main, node: staging }));
     if (stale()) return null;
     captureHook();
-    return { staging, content, reader, main, items, hasOutline, outlineState, outlineToggle, resizeKey, newWidths, stagedHandles, key, sideOutline };
+    appendNodes(main, attachmentsSection(this.attachmentsOf(env)));
+    // reviewReader moves the reader into its shell: the shell takes the reader's slot.
+    if (this.reviewShell(env)) {
+      const parent = reader.parentNode, next = reader.nextSibling;
+      parent.insertBefore(reviewReader(reader, this.reviewShortcut(env)), next);
+    }
+    return { staging, content, reader, main, items, hasOutline, outlineState, outlineToggle, resizeKey, stagedHandles, key, sideOutline };
   }
   async render(env, token) {
     // Swap-after-math: on a reload of an already-rendered page the new
@@ -1028,18 +871,14 @@ export class DocumentReaderPage extends PageView {
     // anchorNow path untouched.
     const scrollRestoreSnap = !isReload && !this._scrollRestoreDone ? this.ctx?.scrollRestore?.snapshot : null;
     this._scrollRestoreVersion = this.contentVersionOf(env);
-    // Subclass hook fields staged during the build, committed only at swap.
-    const HOOK_KEYS = ['_headings', '_decisionCards', '_recordSlots', '_decisionError', '_flashSlot', '_diffSlot', '_diffError', '_toggleDiff', '_versionWrap', '_recordError', '_evParts', '_evPartsEnv', '_reviewPanel', '_stagedKeyState', '_stagedBundle', '_stagedBundleWarnings'];
-    // Staged fields that commit onto a differently-named live field at swap
-    // time only (Plan's keyState/bundle): a superseded render that sets
-    // them late must never rewire the fresh page's live fields. The alias
-    // commit is skipped when nothing was staged (undefined).
-    const HOOK_COMMIT = { _stagedKeyState: 'keyState', _stagedBundle: 'bundle', _stagedBundleWarnings: 'bundleWarnings' };
+    // Subclass hook fields staged during the build, committed only at swap
+    // (see `stagedFields` above).
+    const stagedKeys = staticListOf(this.constructor, 'stagedFields');
+    const restoreKeys = [...new Set([...stagedKeys, ...staticListOf(this.constructor, 'committedFields')])];
     const preHook = {};
-    for (const k of HOOK_KEYS) preHook[k] = this[k];
-    for (const target of Object.values(HOOK_COMMIT)) preHook[target] = this[target];
+    for (const k of restoreKeys) preHook[k] = this[k];
     const stagedHook = {};
-    const captureHook = () => { for (const k of HOOK_KEYS) stagedHook[k] = this[k]; };
+    const captureHook = () => { for (const k of stagedKeys) stagedHook[k] = this[k]; };
     const langNow = () => { try { return getLang(); } catch { return null; } };
     // Restage on ANY language change during staging, counted by change
     // events (not locale equality): en->zh->en during one staging returns
@@ -1083,18 +922,20 @@ export class DocumentReaderPage extends PageView {
         break;
       }
       const { staging, content, reader, main, items, hasOutline, outlineState, outlineToggle, resizeKey, stagedHandles, key, sideOutline } = built;
-      let newWidths = built.newWidths;
-      // An outline toggle or width drag during the waits persisted to the
+      // An outline toggle or a width change during the waits went to the
       // store but not to this staged tree: refresh both from the store.
       if (items.length) {
-        outlineState.hidden = Boolean(store.get(key, false));
+        outlineState.hidden = this._storedOutlineHidden(key);
         reader.setAttribute('class', this._readerClassName({ hidden: outlineState.hidden, hasOutline, resizable: Boolean(resizeKey) }));
         if (outlineToggle) {
           outlineToggle.setAttribute('aria-pressed', String(!outlineState.hidden));
           outlineToggle.textContent = t(outlineState.hidden ? 'core.doc.showContents' : 'core.doc.hideContents');
         }
       }
-      if (resizeKey) newWidths = this._readerWidthsFromStore();
+      // A drag still running on the live reader ends here (the swap would end
+      // it anyway) and saves, so the store holds its width.
+      if (resizeKey) this._readerDrag?.end();
+      const newWidths = resizeKey ? this._readerWidthsFromStore() : null;
       // Capture reading position, fold state and lost-focus target NOW, at
       // swap time: the old page still has correct heights, and a user
       // scroll during the waits must not be snapped back.
@@ -1124,26 +965,7 @@ export class DocumentReaderPage extends PageView {
       this._outlineHidden = outlineState.hidden;
       this._readerHasOutline = hasOutline;
       if (resizeKey) { this._readerHandles = stagedHandles; this._readerWidths = newWidths; }
-      for (const k of HOOK_KEYS) {
-        if (!(k in stagedHook)) continue;
-        const target = HOOK_COMMIT[k];
-        if (target) {
-          if (stagedHook[k] === undefined) continue;
-          // Plan tabs: pressing [ / ] during the wait moved the LIVE
-          // rail; carry its current index into the committed keyState
-          // (step re-activates the staged rail's tab, so the visible
-          // selection matches the carried index).
-          if (k === '_stagedKeyState' && this.keyState && stagedHook[k]
-            && typeof this.keyState.index === 'number' && Number.isFinite(this.keyState.index)) {
-            const staged = stagedHook[k];
-            if (typeof staged.step === 'function' && staged.index !== this.keyState.index) {
-              try { staged.step(this.keyState.index - staged.index); } catch { staged.index = this.keyState.index; }
-            } else staged.index = this.keyState.index;
-          }
-          this[target] = stagedHook[k];
-        }
-        else this[k] = stagedHook[k];
-      }
+      this.commitStaged(stagedHook);
       this._pendingLostFocus = lostFocus;
       // Annotator cards mount after the swap (AnnotatableDocPage.mount):
       // their folds do not exist in the staged tree yet, so the mount
@@ -1185,8 +1007,7 @@ export class DocumentReaderPage extends PageView {
       // A staging failure while still current restores the live page's
       // hook fields; a stale render touches nothing.
       if (!stale()) {
-        for (const k of HOOK_KEYS) this[k] = preHook[k];
-        for (const target of Object.values(HOOK_COMMIT)) this[target] = preHook[target];
+        for (const k of restoreKeys) this[k] = preHook[k];
       }
       throw e;
     } finally {
@@ -1197,12 +1018,35 @@ export class DocumentReaderPage extends PageView {
 
 export const DocPage = DocumentReaderPage;
 
+// The two ways to write changed text over a document that has a recorded
+// version. The edit form and "Record this version" both offer them, and the
+// chosen `mode` goes with the write; `primary` is the visual default.
+const VERSION_CHOICES = [
+  { mode: 'amend', labelKey: 'core.doc.amend', primary: true },
+  { mode: 'new-version', labelKey: 'core.doc.newVersion' },
+];
+// The server's refusals of a write's version mode. Either means the document's
+// versions changed since the page was loaded.
+const VERSION_REFUSALS = {
+  VERSION_CHOICE_REQUIRED: 'core.doc.versionChoiceRequired',
+  NOTHING_TO_AMEND: 'core.doc.nothingToAmend',
+};
+// Why such a write was refused, in words; null for any other error.
+export function versionRefusal(error) {
+  const key = VERSION_REFUSALS[error?.code];
+  return key ? t(key) : null;
+}
+
 export class VersionedDocPage extends DocPage {
+  // Written by versionToolbar() while a render is staged.
+  static stagedFields = ['_diffSlot', '_diffError', '_toggleDiff', '_versionWrap'];
   annotationOf(env) { return annotationOf(env); }
   versionsOf(env) {
     const ann = this.annotationOf(env);
     return ann.versions || env?.versions || [];
   }
+  // None while nothing is recorded: there is no version to choose about.
+  versionChoicesOf(env) { return this.versionsOf(env).length ? VERSION_CHOICES : []; }
   versionSeqOfEnv(env) {
     const ann = this.annotationOf(env);
     return ann.versionSeq ?? ann.version_seq ?? env?.versionSeq ?? env?.version_seq ?? null;
@@ -1218,16 +1062,27 @@ export class VersionedDocPage extends DocPage {
     const seqs = this.versionsOf(env).map(v => versionSeqOf(v)).filter(s => s !== null && s !== undefined);
     return seqs.length ? seqs[seqs.length - 1] : null;
   }
-  // Override point: label for one version row {version_seq}. seq may also be
-  // the string 'current' (handled by the selector, not here).
+  // The version the plain page shows, whichever one is on screen: the one the
+  // payload names (currentSeqOf), else the newest recorded one; none while the
+  // current body is not recorded.
+  currentVersionOf(env) {
+    const named = this.currentSeqOf(env);
+    if (named !== null && named !== undefined) return named;
+    return this.currentRecordedOf(env) ? this.latestSeqOf(env) : null;
+  }
+  // Label for one version row {version_seq}; the unrecorded current body
+  // ('current') is labelled by the selector. The plain page's version reads
+  // "(current)", a version fixed in place "· fixed N×" (its amendRev).
   versionLabel(v, env) {
     const seq = versionSeqOf(v);
     const count = v.annotation_count || 0;
-    if (v.source === 'external_edit') return t('core.doc.versionExternal', { seq, count });
-    const base = seq === this.versionSeqOfEnv(env)
+    const fixes = Number(v.amendRev) || 0;
+    const fixed = fixes ? t('core.doc.versionAmended', { count: fixes }) : '';
+    if (v.source === 'external_edit') return t('core.doc.versionExternal', { seq, count }) + fixed;
+    const base = seq === this.currentVersionOf(env)
       ? t('core.doc.versionCurrent', { seq })
       : t('core.doc.versionHistorical', { seq });
-    return base + (count ? t('core.doc.versionAnnotations', { count }) : '');
+    return base + fixed + (count ? t('core.doc.versionAnnotations', { count }) : '');
   }
   // Override point: hash href showing version `seq` (number) or the
   // unrecorded current body ('current'). Default: current hash minus its
@@ -1262,6 +1117,43 @@ export class VersionedDocPage extends DocPage {
     };
   }
   hrefForVersionForDiff(seq, env) { return this.hrefForVersion(seq, env); }
+  // Override point: is the shown version an older one, read only? The documents
+  // API (Overview, Runs) marks a ?v= view of one in the payload's capabilities.
+  isOlderVersion(env) {
+    const ann = this.annotationOf(env);
+    return (ann.capabilities || env?.capabilities)?.readonlyReason === 'historical version';
+  }
+  // Override point: the number of the version the plain page shows, named by the
+  // way back from an older one; null when the payload does not say.
+  currentSeqOf(env) { return null; } // eslint-disable-line no-unused-vars
+  // Override point: the previous version, {versionSeq, openCount}, when it holds
+  // open annotations worth a look from this one (the payload's previousVersionBanner).
+  previousVersionOf(env) {
+    const prev = this.annotationOf(env).previousVersionBanner ?? env?.previousVersionBanner;
+    return prev?.openCount > 0 ? prev : null;
+  }
+  // Under the toolbar: an older version reads as a read-only snapshot with the way
+  // back; otherwise a previous version with open annotations is linked and compared.
+  versionBanners(env) {
+    if (this.isOlderVersion(env)) {
+      const current = this.currentSeqOf(env);
+      const back = h('a', { class: 'btn small', href: this.hrefForVersion('current', env) });
+      if (current === null || current === undefined) bindText(back, 'core.doc.backToCurrent');
+      else bindText(back, 'core.doc.backToLatest', { version: current });
+      return h('aside', { class: 'discussion-banner discussion-archived doc-version-banner' },
+        bindText(h('span', null), 'core.doc.archivedBanner', { version: this.versionSeqOfEnv(env) }), back);
+    }
+    const prev = this.previousVersionOf(env);
+    if (!prev) return null;
+    // Bind THIS tree's toggle at build time: during a staged reload this._toggleDiff
+    // is repointed at the detached staged slot, so a click on the live button must
+    // not look it up dynamically (it would open the compare into the invisible
+    // detached tree). The swap carries an open compare over via _pendingDiffOpen.
+    const toggleDiff = this._toggleDiff;
+    return h('aside', { class: 'discussion-banner doc-version-banner' },
+      bindText(h('a', { href: this.hrefForVersion(prev.versionSeq, env) }), 'core.doc.prevBanner', { version: prev.versionSeq, count: prev.openCount }),
+      bindText(h('button', { type: 'button', class: 'btn small', onclick: () => toggleDiff?.() }), 'core.doc.prevDiffButton', { from: prev.versionSeq, to: this.versionSeqOfEnv(env) }));
+  }
   toolbarExtra(env) { return null; } // eslint-disable-line no-unused-vars
   versionToolbar(env) {
     const ann = this.annotationOf(env);
@@ -1331,7 +1223,18 @@ export class VersionedDocPage extends DocPage {
   }
 }
 
-export class AnnotatableDocPage extends VersionedDocPage {
+// withAnnotations(Base): annotation as an optional page capability. A page
+// declares how far it supports annotation in `static annotations` (the fields
+// are FULL_ANNOTATIONS' in annotator.js; merged up the class chain), and the
+// payload's capabilities only narrow it. The mixin mounts the annotator after
+// each swap, routes its writes and reloads, and offers "Record this version".
+// Base is a VersionedDocPage (versionSeqOfEnv, versionToolbar, hrefForVersion).
+// Leaf hooks: writeBase(), followupWriteBase(), createPath(env),
+// sendAnnotation(env), annPath(), labelFor(), annotatorHrefFor(),
+// annotatorWrite(), recordVersionPath(env), recordVersionBody(env).
+export const withAnnotations = (Base) => class AnnotatablePage extends Base {
+  // Written by toolbarExtra() while a render is staged.
+  static stagedFields = ['_recordError'];
   capabilitiesOf(env) {
     const ann = this.annotationOf(env);
     return ann.capabilities || env?.capabilities || {};
@@ -1340,27 +1243,28 @@ export class AnnotatableDocPage extends VersionedDocPage {
     const caps = this.capabilitiesOf(env);
     return caps.annotate === false || caps.readonly === true;
   }
+  // The page's declaration, and what this payload shows of it.
+  annotationsDeclared() { return staticObjectOf(this.constructor, 'annotations'); }
+  annotationFeaturesOf(env) { return annotationFeatures(this.annotationsDeclared(), this.capabilitiesOf(env)); }
+  docIdOf(env) {
+    const ann = this.annotationOf(env);
+    return ann.docId || ann.doc_id || env?.doc_id || env?.docId || null;
+  }
   // --- override points ------------------------------------------------------
   writeBase() { return `/projects/${enc(this.ctx.project)}/discussions`; }
   followupWriteBase() { return `/projects/${enc(this.ctx.project)}/discussions`; }
-  createPath(env) { // eslint-disable-line no-unused-vars
-    const ann = this.annotationOf(env);
-    return `docs/${ann.docId || ann.doc_id}/annotations`;
-  }
-  createBodyExtra(body, env) {
-    const seq = this.annotationOf(env)?.versionSeq;
-    return Number.isInteger(seq) ? {versionSeq: seq} : {};
-  }
+  // Where Save creates a new annotation (drafts).
+  createPath(env) { return `docs/${this.docIdOf(env)}/annotations`; }
   annPath(ann, action, env) { return `annotations/${ann.id}${action ? `/${action}` : ''}`; } // eslint-disable-line no-unused-vars
-  // "Ask now" publishes straight away on the discussions docs route, even
-  // on leaves whose creates go to another base (Overview documents):
-  // askPath names the route and askWrite posts to it on the follow-ups base.
-  askPath(env) { // eslint-disable-line no-unused-vars
-    const ann = this.annotationOf(env);
-    const id = ann.docId || ann.doc_id || env?.doc_id || env?.docId;
-    return id ? `docs/${id}/asks` : null;
+  // The one "send with intent" path: a function publishing a new annotation at
+  // once, or null for none. Here (methodology) a question goes to the
+  // discussions asks route on the follow-ups base.
+  sendAnnotation(env) {
+    const id = this.docIdOf(env);
+    if (!id) return null;
+    const write = makeWrite(this.ctx, this.followupWriteBase());
+    return (intent, body) => write(`docs/${id}/asks`, { ...body, intent }, 'POST');
   }
-  askWrite() { return makeWrite(this.ctx, this.followupWriteBase()); }
   labelFor(ann, env) { return ann.label || ann.id; } // eslint-disable-line no-unused-vars
   annotatorHrefFor(ref, env) { return null; } // eslint-disable-line no-unused-vars
   annotatorWrite(ann, action, env) { return makeWrite(this.ctx, this.followupWriteBase()); } // eslint-disable-line no-unused-vars
@@ -1370,12 +1274,18 @@ export class AnnotatableDocPage extends VersionedDocPage {
     return { expectedSha256: ann.sha256 || env?.sha256 || undefined };
   }
   makeWrite() { return makeWrite(this.ctx, this.writeBase()); }
+  // The annotator's reload: `reveal` names a card (just created) that the next
+  // mount scrolls into view and flashes.
+  annotatorReload({ reveal = null } = {}) {
+    this._revealAfterMount = reveal;
+    return this.reload();
+  }
   annotatorData(env) {
     const ann = this.annotationOf(env);
     return {
       ...ann,
       annotations: ann.annotations || env?.annotations || [],
-      doc_id: ann.docId || ann.doc_id || env?.doc_id || env?.docId || null,
+      doc_id: this.docIdOf(env),
       sha256: ann.sha256 || env?.sha256 || null,
       versionSeq: this.versionSeqOfEnv(env),
       project_id: ann.project_id || env?.project_id || this.ctx.project,
@@ -1388,19 +1298,35 @@ export class AnnotatableDocPage extends VersionedDocPage {
       capabilities: this.capabilitiesOf(env),
     };
   }
+  // The shown version's annotations, those made on an earlier revision of it
+  // carried to the text shown (amend-anchors.js). An earlier revision renders
+  // through the reader's prose pipeline; its formulas stay untypeset and its
+  // diagrams fences, which the canonical text reads the same way. It is read
+  // in place next to the shown text, so the page's CSS hides the same parts
+  // of both (a plan's title), and taken away at once.
+  followedAnnotations(env, content, annotations) {
+    const ann = this.annotationOf(env);
+    const textOf = (html) => {
+      const box = prose(html, this.proseClass(env), { ...this.proseOptions(env), mermaid: false, math: false });
+      content.parentNode?.insertBefore(box, content.nextSibling);
+      try { return readDocumentText(box).text; } finally { box.remove(); }
+    };
+    return followAmendments(annotations, {
+      amendRev: ann.amendRev, revisionHtml: ann.revisionHtml,
+      shownText: () => readDocumentText(content).text, textOf,
+    });
+  }
+  // What differs per page: the declaration, routes, hrefs, labels and writes.
   annotatorAdapter(env) {
     return {
+      annotations: this.annotationsDeclared(),
       labelFor: (ann) => this.labelFor(ann, env),
-      domIdFor: (ann) => ann.id,
       hrefFor: (ref) => this.annotatorHrefFor(ref, env),
       hrefForVersion: (seq) => this.hrefForVersion(seq, env),
       annPath: (ann, action) => this.annPath(ann, action, env),
-      askPath: this.askPath(env),
-      askWrite: this.askWrite(),
       createPath: this.createPath(env),
-      createBodyExtra: (body) => this.createBodyExtra(body, env),
+      send: this.sendAnnotation(env),
       writeFor: (ann, action) => this.annotatorWrite(ann, action, env),
-      capabilities: this.capabilitiesOf(env),
     };
   }
   versionToolbar(env) {
@@ -1416,21 +1342,28 @@ export class AnnotatableDocPage extends VersionedDocPage {
     return wrap;
   }
   toolbarExtra(env) {
-    const caps = this.capabilitiesOf(env);
-    if (!caps.recordVersion) return null;
+    if (!this.annotationFeaturesOf(env).recordVersion) return null;
+    // Nothing to record: the text shown is already a recorded version.
+    if (this.versionsOf(env).length && this.currentRecordedOf(env)) return null;
     const error = h('p', { class: 'doc-record-error', role: 'alert' });
-    const button = bindText(h('button', {
-      type: 'button', class: 'btn small doc-record-version',
-      onclick: async () => {
-        error.textContent = '';
-        try {
-          await this.makeWrite()(this.recordVersionPath(env), this.recordVersionBody(env));
-          await this.reload();
-        } catch (e) { error.textContent = e.message || String(e); }
-      },
-    }), 'core.doc.recordVersion');
+    const record = async (mode) => {
+      error.textContent = '';
+      try {
+        await this.makeWrite()(this.recordVersionPath(env), { ...this.recordVersionBody(env), ...(mode && { mode }) });
+        await this.reload();
+      } catch (e) { error.textContent = versionRefusal(e) ?? (e.message || String(e)); }
+    };
+    const button = ({ mode, labelKey, primary }) => bindText(h('button', {
+      type: 'button', class: `btn small${primary ? ' primary' : ''} doc-record-version`,
+      'data-mode': mode, onclick: () => record(mode),
+    }), labelKey);
+    const choices = this.versionChoicesOf(env);
+    // The choices say how to record, so a caption says what they do here.
+    const buttons = choices.length
+      ? [bindText(h('span', { class: 'small muted' }), 'core.doc.recordText'), ...choices.map(button)]
+      : [button({ labelKey: 'core.doc.recordVersion' })];
     this._recordError = error;
-    return h('span', { class: 'doc-record-version-slot' }, button, error);
+    return h('span', { class: 'doc-record-version-slot' }, ...buttons, error);
   }
   annotationRowsOf(env) {
     const ann = this.annotationOf(env);
@@ -1439,14 +1372,14 @@ export class AnnotatableDocPage extends VersionedDocPage {
   resolveAnnotation(ref, env) { return resolveAnnotationRow(this.annotationRowsOf(env), ref); }
   // Scroll to the card for `ref` (address or legacy internal id); the card's
   // DOM id is the internal id. Returns the element or null.
-  scrollToAnnotation(ref, env, { scroll = true } = {}) {
+  scrollToAnnotation(ref, env, { scroll = true, block = 'center', expand = true } = {}) {
     const row = this.resolveAnnotation(ref, env);
     const el = findById(this.node, row?.id ?? ref);
     if (!el) return null;
     // A deep link lands expanded: open the card's folded thread (the
     // replies on an ordinary card, the whole segment on an ask card)
     // and let the annotator's toggle handler record + announce it.
-    const thread = qsaAll(el, '.annotation-thread')[0] || null;
+    const thread = expand ? qsaAll(el, '.annotation-thread')[0] || null : null;
     if (thread && thread.open !== true && !thread.hasAttribute?.('open')) {
       try { thread.open = true; } catch { /* headless */ }
       thread.setAttribute?.('open', '');
@@ -1457,12 +1390,22 @@ export class AnnotatableDocPage extends VersionedDocPage {
     }
     // Armed reload restore owns scroll positioning: still expand the
     // located thread (param-driven state) but skip the competing jump.
-    if (scroll) el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (scroll) el.scrollIntoView?.({ behavior: 'smooth', block });
     if (el.classList) {
       el.classList.remove('annotation-card-flash');
       el.classList.add('annotation-card-flash');
     }
     return el;
+  }
+  // A card just created: it flashes, and shows by scrolling its panel only,
+  // never the page (a panel below the document would take the reader away
+  // from the passage just annotated). Its thread stays as the user left it.
+  revealCard(ref, env) {
+    const card = this.scrollToAnnotation(ref, env, { scroll: false, expand: false });
+    if (!card) return null;
+    scrollPanelTo(card);
+    setTimeout(() => card.classList?.remove('annotation-card-flash'), 1400);
+    return card;
   }
   mount(env, content, token) {
     const generation = token ?? this.generation;
@@ -1490,7 +1433,8 @@ export class AnnotatableDocPage extends VersionedDocPage {
         return;
       }
       const data = this.annotatorData(env);
-      const panel = annotate(content, data, this.makeWrite(), () => this.reload(), this.readonlyOf(env), this._reader, (m, o) => this.notify(m, o), this.annotatorAdapter(env));
+      data.annotations = this.followedAnnotations(env, content, data.annotations);
+      const panel = annotate(content, data, this.makeWrite(), (opts) => this.annotatorReload(opts), this.readonlyOf(env), this._reader, (m, o) => this.notify(m, o), this.annotatorAdapter(env));
       this.annotatorPanel = panel;
       const pendingDetails = this._pendingDetailsState;
       this._pendingDetailsState = null;
@@ -1548,6 +1492,9 @@ export class AnnotatableDocPage extends VersionedDocPage {
       if (ann && this._locatedAnnotation !== ann) {
         if (this.scrollToAnnotation(ann, env, { scroll: !srSnap })) this._locatedAnnotation = ann;
       }
+      const reveal = this._revealAfterMount;
+      this._revealAfterMount = null;
+      if (reveal) this.revealCard(reveal, env);
       // Consume the boot restore now that the first mount finished:
       // later in-place reloads never re-apply its panel scroll or
       // suppress ?ann=/?rec=/?dq= landings (see _consumeScrollRestore).
@@ -1555,4 +1502,18 @@ export class AnnotatableDocPage extends VersionedDocPage {
     };
     setTimeout(attempt, 0);
   }
+};
+export const AnnotatableDocPage = withAnnotations(VersionedDocPage);
+
+// Scroll the annotation panel holding `card` just enough to show it, when the
+// panel is a scroll container of its own; otherwise nothing scrolls.
+function scrollPanelTo(card) {
+  const panel = card.closest?.('.annotation-panel');
+  if (!panel || !(panel.scrollHeight > panel.clientHeight)) return;
+  const overflow = globalThis.getComputedStyle?.(panel)?.overflowY;
+  if (overflow !== 'auto' && overflow !== 'scroll') return;
+  const c = rectOf(card), p = rectOf(panel);
+  if (!c || !p) return;
+  if (c.top < p.top) panel.scrollTop -= p.top - c.top;
+  else if (c.bottom > p.bottom) panel.scrollTop += Math.min(c.bottom - p.bottom, c.top - p.top);
 }

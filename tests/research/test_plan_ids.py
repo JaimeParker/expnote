@@ -150,7 +150,7 @@ def _publish(world, ident, embed):
     candidate.write_text(text + f"\n![[{embed}]]\n")
     head = run("ev", "label", "show", ident)["data"]["ev"]["publicationBaseSha256"]
     return ok(
-        "ev", "publish", ident, "--from-file", str(candidate),
+        "ev", "publish", "--new-version", ident, "--from-file", str(candidate),
         "--expected-sha256", head,
     )  # fmt: skip
 
@@ -305,7 +305,8 @@ def test_publishing_never_writes_the_vault_and_figures_come_from_expnote(stored)
     text = candidate.read_text().replace("Study/.research/images/new.png", "new.png")
     candidate.write_text(text)
     head = run("ev", "label", "show", EV)["data"]["ev"]["publicationBaseSha256"]
-    ok("ev", "publish", EV, "--from-file", str(candidate), "--expected-sha256", head)
+    ok("ev", "publish", "--new-version",
+    EV, "--from-file", str(candidate), "--expected-sha256", head)
     changed = get(f"ev/{EV}")["ev"]
     assert {client.get(u).content for u in changed["figureUrls"]} == {b"redrawn"}
 
@@ -336,7 +337,8 @@ def test_a_page_created_by_publication_takes_the_next_number(stored):
         "# Second\n\n![[new.png]]\n"
     )
     before = _tree(vault)
-    command = ("ev", "publish", "Second", "--from-file", str(candidate), "--apply")
+    command = ("ev", "publish", "--new-version",
+    "Second", "--from-file", str(candidate), "--apply")
     text = invoke(*command).stdout
     assert f"EV-{PLAN}-2" in text and "DOC-" not in text
     assert _tree(vault) == before

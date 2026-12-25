@@ -56,6 +56,37 @@ const stored = new Map([['expnote.lang', 'zh'], ['expnote.research.planTab', '1'
 const storage = {key: i => [...stored.keys()][i] ?? null, get length() { return stored.size; }, removeItem: k => stored.delete(k)};
 assert.equal(resetViewState(storage), 2);
 assert.deepEqual([...stored.keys()], ['expnote.lang']);
+// A remembered fold (ui.js rememberOpen): its default until the viewer chooses, then the
+// choice, under fold.<key>; a forced open (a filter) is never recorded as a choice.
+{
+  const {h, rememberOpen, section} = await import('/research/ui.js');
+  const key = (k) => `expnote.research.fold.${k}`;
+  const toggle = (d, open) => { if (open) d.setAttribute('open', ''); else d.removeAttribute('open'); d.dispatch('toggle'); };
+  const a = rememberOpen(h('details'), 'test.a', {open: false});
+  assert.equal(a.hasAttribute('open'), false);
+  a.dispatch('toggle'); // the browser's toggle for the state set above
+  assert.equal(localStorage.getItem(key('test.a')), null, 'the default is not a choice');
+  toggle(a, true);
+  assert.equal(localStorage.getItem(key('test.a')), 'true');
+  assert.equal(rememberOpen(h('details'), 'test.a', {open: false}).hasAttribute('open'), true, 'the choice wins over the default');
+  // A choice kept under an earlier key is read once and moved.
+  localStorage.setItem('expnote.research.old.d', 'true');
+  assert.equal(rememberOpen(h('details'), 'test.d', {open: false, was: 'expnote.research.old.d'}).hasAttribute('open'), true, 'the earlier choice stays');
+  assert.equal(localStorage.getItem(key('test.d')), 'true');
+  assert.equal(localStorage.getItem('expnote.research.old.d'), null);
+  const forced = rememberOpen(h('details'), 'test.b', {open: false, force: true});
+  assert.equal(forced.hasAttribute('open'), true);
+  forced.dispatch('toggle');
+  assert.equal(localStorage.getItem(key('test.b')), null, 'a forced open is not a choice');
+  toggle(forced, false);
+  assert.equal(localStorage.getItem(key('test.b')), 'false');
+  const fold = section('Title', h('p', null, 'body'), {foldKey: 'test.c', open: true});
+  assert.equal(fold.hasAttribute('open'), true);
+  toggle(fold, false);
+  assert.equal(localStorage.getItem(key('test.c')), 'false');
+  assert.equal(section('Title', h('p'), {foldKey: 'test.c'}).hasAttribute('open'), false);
+  for (const k of ['test.a', 'test.b', 'test.c']) localStorage.removeItem(key(k));
+}
 // Paths under home are abbreviated for reading; the title keeps the full one. A file the
 // section header already names is only named; a Copy button goes with commands alone.
 assert.equal(shortPath('/home/u/.config/expnote/projects.toml', '/home/u'), '~/.config/expnote/projects.toml');
@@ -73,5 +104,22 @@ assert.equal(byRow('name').query(n => n.getAttribute('title') === '/home/u/.conf
 assert.ok(byRow('profileNote').textContent.includes('~/vault/profile.md') && !byRow('profileNote').textContent.includes('/home/u'));
 assert.equal(byRow('profileNote').query(n => n.getAttribute('title') === '/home/u/vault/profile.md').length, 2);
 assert.deepEqual(['name', 'profileNote', 'vaultRoot'].map(id => byRow(id).byTag('button').length), [0, 0, 1]);
+// The Copy button goes through ui.js copyText and says how it went.
+{
+  const {copyMessage} = await import('/research/ui.js');
+  const {t} = await import('/research/i18n-research.js');
+  const copy = byRow('vaultRoot').byTag('button')[0];
+  const copied = [];
+  navigator.clipboard.writeText = async (text) => { copied.push(text); };
+  copy.dispatch('click');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(copied, ['expnote project rebind x --vault-root <path>']);
+  assert.equal(copy.textContent, t('common.settings.copied'));
+  navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  copy.dispatch('click');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok([copyMessage('selected'), copyMessage('failed')].includes(copy.textContent), copy.textContent);
+  navigator.clipboard.writeText = async () => {};
+}
 view.dispose();
 console.log('ok');

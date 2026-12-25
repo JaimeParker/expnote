@@ -62,6 +62,7 @@ def republish_doc(doc, source):
         str(source),
         "--allow-no-author-block",
         "--force-unread",
+        "--new-version",
         "--apply",
     )
 

@@ -324,6 +324,13 @@ await afterFetch();
 check("TODO page has the add form and a tick on manual items", buttonLike(main, "Add TODO") && main.byClass("todo-tick").length >= 1);
 buttonLike(main, "Add TODO").dispatch("click");
 check("add form opens", !main.byClass("todo-add-form")[0].hasAttribute("hidden"));
+{
+  // Each kind is a remembered fold (ui.js rememberOpen): five or fewer start open.
+  const groups = main.byClass("todo-group");
+  check("every TODO kind group is a fold with its head as the summary", groups.length >= 1 &&
+    groups.every((g) => g.tagName === "DETAILS" && g.children[0].tagName === "SUMMARY" && g.children[0].getAttribute("class") === "group-head"));
+  check("a TODO kind group of five or fewer starts open", groups.filter((g) => g.byClass("todo").length <= 5).every((g) => g.hasAttribute("open")));
+}
 // ---- TODO detail pane: every kind shows the whole item and only the actions that exist ----------------------------
 const todoList = (await api(`${P}/todos`)).data.todos;
 const selHash = (t) => `#/p/${enc(project)}/todos?sel=${enc(t.id)}`;
@@ -671,6 +678,15 @@ check("General holds the language and the home layout", named(sectionOf("general
 check("Appearance holds mode, density and the theme editor", named(sectionOf("appearance"), "theme").length === 1 &&
   named(sectionOf("appearance"), "density").length === 1 && sectionOf("appearance").byClass("theme-preset").length === 7 &&
   sectionOf("appearance").byClass("theme-json").length === 1 && sectionOf("appearance").byClass("theme-css").length === 0);
+{
+  // Export copies the bundle through ui.js copyText and says that it copied.
+  const exported = [];
+  navigator.clipboard.writeText = async (value) => { exported.push(value); };
+  buttonLike(sectionOf("appearance"), "Export").dispatch("click");
+  const status = () => sectionOf("appearance").query((n) => n.getAttribute("role") === "status" && !n.hasAttribute("hidden") && /Exported|导出/.test(n.textContent))[0];
+  check("Export copies the theme bundle and says so", await waitFor(() => exported.length === 1 && status()) &&
+    JSON.parse(exported[0]).kind === "expnote-theme" && /copied|复制/.test(status().textContent) && !/Ctrl\+C/.test(status().textContent), status()?.textContent);
+}
 check("Typography is the fonts and sizes", ["ui_font", "code_font", "ui_font_size", "prose_font_size"].every((name) => named(sectionOf("typography"), name).length === 1) &&
   sectionOf("typography").textContent.includes("KaTeX"));
 check("Custom CSS holds the CSS editor", sectionOf("custom-css").byClass("theme-css").length === 1 &&

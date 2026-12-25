@@ -115,19 +115,22 @@ const thread = (over = {}) => ({
   author_type: 'user', author: {type: 'user', product: null}, body: 'First question', created_at: '2026-04-01T10:00:00Z',
   anchor: {startOffset: 0, endOffset: 5, exact: 'alpha'}, replies: [], awaitingAgents: ['*'], ...over,
 });
-const overview = {createPath: 'annotations', askPath: null, supportsBatches: false, sendsIntent: true};
+// The Overview pages' declaration and send path (DocumentsApiPage), on the page write.
+const OVERVIEW = {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed']};
+const overview = write => ({annotations: OVERVIEW, createPath: 'annotations', send: (intent, body) => write('annotations', {...body, intent}, 'POST')});
+// `adapter` is an object, or a function of the page write.
 function mount(annotations, {adapter = overview, fail = null} = {}) {
   const cell = new Element_('td'); cell.append(new Text_('alpha beta gamma'));
   cell.dataset.tableIdx = '0'; cell.dataset.row = '0'; cell.dataset.col = '0';
   const row = new Element_('tr'); row.append(cell);
   const root = new Element_('article'); root.append(row);
   const host = new Element_('div'); document.body.append(host, root);
-  const writes = [], followups = [];
-  const panel = annotate(root, {sha256: 's', versionSeq: 3, annotations},
-    async (...a) => { writes.push(a); }, async () => {}, false, host, null,
-    {...adapter, writeFor: () => async (...a) => { followups.push(a); if (fail) throw fail; }});
+  const writes = [], followups = [], reloads = [];
+  const write = async (...a) => { writes.push(a); return {ok: true, data: {annotation: {id: 'ANN-9'}}}; };
+  const panel = annotate(root, {sha256: 's', versionSeq: 3, annotations}, write, async (opts) => { reloads.push(opts); }, false, host, null,
+    {...(typeof adapter === 'function' ? adapter(write) : adapter), writeFor: () => async (...a) => { followups.push(a); if (fail) throw fail; }});
   const composer = document.body.children.filter(n => n.getAttribute('class') === 'annotation-composer').at(-1);
-  return {panel, root, cell, composer, writes, followups};
+  return {panel, root, cell, composer, writes, followups, reloads};
 }
 const buttonNamed = (scope, name) => scope.byTag('button').find(b => b.textContent === name && !b.hidden);
 const shown = el => !el.hidden && !el.hasAttribute('hidden');
@@ -151,32 +154,45 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
 {
   useState();
   const older = thread({id: 'ANN-2', label: 'ANN-2', created_at: '2026-03-01T00:00:00Z'});
-  const {cell, root, composer, writes, followups} = mount([older, thread()]);
+  const {cell, root, composer, writes, followups, reloads} = mount([older, thread()]);
   root.dispatch('dblclick', {target: cell});
   const heading = () => composer.byTag('h3').filter(shown).map(n => n.textContent);
   assert.deepEqual(heading(), ['Reply in ANN-1'], 'the most recently active thread is the default');
+  // The composer says why it replies before anything is sent.
+  const note = composer.byClass('annotation-continue-note')[0];
+  assert.ok(shown(note));
+  assert.equal(note.textContent, 'The selected text overlaps ANN-1, so this is sent as a reply there.');
   const choice = composer.byClass('annotation-continue-choice')[0];
   assert.equal(choice.byTag('option').length, 2);
   assert.ok(!composer.byClass('annotation-request-change').some(shown));
   choice.value = 'ANN-2';
   choice.dispatch('change');
   assert.deepEqual(heading(), ['Reply in ANN-2']);
+  assert.match(note.textContent, /overlaps ANN-2/);
   const box = composer.byTag('textarea')[0];
   box.value = 'and also';
   composer.byClass('annotation-continue-send')[0].dispatch('click');
   await settle();
   assert.deepEqual(followups, [['annotations/ANN-2/reply', {expectedVersion: 2, body: 'and also'}, 'POST']]);
   root.dispatch('dblclick', {target: cell});
-  const separate = composer.byClass('annotation-continue-separate')[0];
-  separate.checked = true;
-  separate.dispatch('change');
+  // One click makes a new annotation instead, and one goes back.
+  const toggle = composer.byClass('annotation-continue-separate')[0];
+  assert.equal(toggle.textContent, 'New annotation instead');
+  toggle.dispatch('click');
   assert.ok(shown(composer.byClass('annotation-request-change')[0]));
   assert.ok(!shown(composer.byClass('annotation-continue-send')[0]));
+  assert.ok(!shown(note));
+  assert.equal(toggle.textContent, 'Reply in ANN-1 instead');
+  toggle.dispatch('click');
+  assert.deepEqual(heading(), ['Reply in ANN-1']);
+  assert.ok(shown(composer.byClass('annotation-continue-send')[0]));
+  toggle.dispatch('click');
   box.value = 'another';
   composer.byClass('annotation-request-change')[0].dispatch('click');
   await settle();
   assert.equal(writes.at(-1)[0], 'annotations');
   assert.equal(writes.at(-1)[1].intent, 'revision');
+  assert.deepEqual(reloads.at(-1), {reveal: 'ANN-9'}, 'the reload brings the created card into view');
   // text nobody annotated: an ordinary new annotation
   const fresh = mount([thread({anchor: {startOffset: 100, endOffset: 104, exact: 'zzzz'}})]);
   fresh.root.dispatch('dblclick', {target: fresh.cell});
@@ -252,7 +268,7 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
 // a folded Ask card says who asked and who replied
 {
   useState();
-  const methodology = {...overview, createPath: 'annotations', askPath: 'annotations/ask', supportsBatches: true};
+  const methodology = {createPath: 'annotations'};
   const ask = thread({ask: 1, intent: 'question', status: 'answered', replies: [
     {reply_id: 5, author_type: 'agent', author: agent('gemini-cli', {model: 'gemini-4'}), body: 'Short answer', created_at: '2026-04-02T10:00:00Z'},
     {reply_id: 6, author_type: 'user', author: {type: 'user', product: null}, body: 'Thanks', created_at: '2026-04-02T11:00:00Z'},

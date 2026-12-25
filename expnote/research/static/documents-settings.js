@@ -7,7 +7,7 @@
 // Writing is the user's act: the PUT carries the page's write token, and the server
 // records every change in the audit log.
 import { bind, formatError, onLangChange, t } from "/research/i18n-research.js";
-import { clear, h } from "/research/ui.js";
+import { clear, errorBox, h } from "/research/ui.js";
 
 const SWITCHES = ["annotate", "edit"];
 const KIND_LABELS = {
@@ -121,7 +121,7 @@ export function wireDocumentSettings({ panel, api, put, scope }) {
       draw();
     } catch (error) {
       if (request !== loadId) return;
-      clear(panel).append(h("p", { role: "alert", class: "error" }, formatError(error)));
+      clear(panel).append(errorBox(error));
     }
   }
 
@@ -138,7 +138,7 @@ export function wireDocumentSettings({ panel, api, put, scope }) {
       draw();
       if (status) {
         status.setAttribute("class", "settings-note small error");
-        status.textContent = formatError(error);
+        status.textContent = formatError(error).message || t("common.error.generic");
       }
     }
   }

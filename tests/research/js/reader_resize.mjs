@@ -124,8 +124,10 @@ function methodologyEnv() {
   assert.match(reader.getAttribute('class'), /is-resizing/, 'dragging class on the reader');
   annotationsHandle.dispatch('pointermove', {clientX: 960});
   assert.equal(Number(annotationsHandle.getAttribute('aria-valuenow')), annAtDrag + 40);
+  assert.equal(stored().annotations, annAtDrag, 'a pointer move does not store the width');
   annotationsHandle.dispatch('pointerup', {pointerId: 7});
   assert.doesNotMatch(reader.getAttribute('class'), /is-resizing/);
+  assert.equal(stored().annotations, annAtDrag + 40, 'the drag end stores the width');
   // Double-click resets the outline column to its default and persists.
   outlineHandle.dispatch('dblclick');
   assert.equal(outlineHandle.getAttribute('aria-valuenow'), '210');
@@ -302,8 +304,10 @@ function methodologyEnv() {
   assert.equal(annotationsHandle.getAttribute('aria-valuenow'), frozen, 'no movement after lost capture');
   startDrag();
   assert.match(reader.getAttribute('class'), /is-resizing/);
+  annotationsHandle.dispatch('pointermove', {clientX: 990});
   dom.fireWindow('blur');
   assert.doesNotMatch(reader.getAttribute('class'), /is-resizing/, 'window blur ends the drag');
+  assert.equal(stored().annotations, Number(annotationsHandle.getAttribute('aria-valuenow')), 'a drag ended by blur stores its width');
   startDrag();
   assert.match(reader.getAttribute('class'), /is-resizing/);
   document.hidden = true;
@@ -337,6 +341,22 @@ function methodologyEnv() {
   page.destroy();
   console.log('finding 7: malformed saved width is ignored, document renders passed');
 }
+// ---- the outline state an older build saved under its own key is read once ----
+{
+  globalThis.innerWidth = 1400;
+  dom.localStorage.removeItem('expnote.research.doc.outlineHidden.methodology');
+  dom.localStorage.setItem('expnote.research.discuss.doc.outlineHidden', 'true');
+  const ctx = {project: 'ppo', arg: 'DOC-0003', params: new URLSearchParams(), api: async () => ({data: methodologyEnv()})};
+  const page = new MethodologyDocPage(ctx);
+  document.body.append(page.node);
+  await page.load();
+  await settle(6);
+  assert.match(page.node.byClass('doc-reader')[0].getAttribute('class'), /is-outline-hidden/, 'the old key still hides the outline');
+  assert.equal(dom.localStorage.getItem('expnote.research.doc.outlineHidden.methodology'), 'true');
+  assert.equal(dom.localStorage.getItem('expnote.research.discuss.doc.outlineHidden'), null, 'the old key goes');
+  page.destroy();
+  console.log('legacy methodology outline key read once passed');
+}
 // ---- CSS: panel shrink rules and the resizable grid -------------------------
 {
   const cssPath = process.env.RESEARCH_STATIC
@@ -350,11 +370,11 @@ function methodologyEnv() {
   assert.match(block, /overflow-wrap: anywhere/, 'long words wrap');
   assert.match(css, /\.annotation-panel \.chip \{ white-space: normal;/, 'nowrap chips (reply refs, authors) wrap inside the panel');
   assert.match(block, /:is\(pre, \.katex-display[^}]*overflow-x: auto/, 'wide code/KaTeX scrolls in its own box');
-  assert.match(css, /grid-template-columns: var\(--reader-outline-w, 210px\) 12px minmax\(420px, 1fr\) 12px var\(--reader-annotations-w, 368px\)/, 'outline var drives the 3-column grid');
-  assert.match(css, /grid-template-columns: minmax\(420px, 1fr\) 12px var\(--reader-annotations-w, 368px\)/, 'annotations var drives the 2-column grid');
+  assert.match(css, /grid-template-columns: var\(--reader-outline-w, 210px\) 12px minmax\(var\(--reader-main-min, 420px\), 1fr\) 12px var\(--reader-annotations-w, 368px\)/, 'outline var drives the 3-column grid');
+  assert.match(css, /grid-template-columns: minmax\(var\(--reader-main-min, 420px\), 1fr\) 12px var\(--reader-annotations-w, 368px\)/, 'annotations var drives the 2-column grid');
   assert.match(css, /cursor: col-resize/, 'handles use the col-resize cursor');
   assert.match(css, /\.reader-resize-handle\.is-outline\[hidden\][^}]*display: none|\.doc-reader[^}]*\.reader-resize-handle[^}]*\[hidden\][^}]*display: none/, 'a hidden handle can never display (specificity beats the desktop display:block)');
-  assert.match(css, /\.doc-reader\.is-resizable\.is-no-outline[^}]*grid-template-columns: minmax\(420px, 1fr\) 12px var\(--reader-annotations-w/, 'headingless resizable reader uses the 2-track template');
+  assert.match(css, /\.doc-reader\.is-resizable\.is-no-outline[^}]*grid-template-columns: minmax\(var\(--reader-main-min, 420px\), 1fr\) 12px var\(--reader-annotations-w/, 'headingless resizable reader uses the 2-track template');
   console.log('css: shrink rules + resizable grid passed');
 }
 console.log('ok');

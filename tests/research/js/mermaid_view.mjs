@@ -111,10 +111,11 @@ const diagrams = [
     round_no:null, version:1,
   },
 ];
+// Copy goes through ui.js copyText, the one clipboard path.
+navigator.clipboard.writeText = async source => { copied.push(source); };
 const view = renderMermaidPanel({
   diagrams,
   state,
-  onCopyMermaid:async source => copied.push(source),
   onToast:message => toasted.push(message),
   loadMermaid:async () => { loadCount++; return mermaid; },
   loadPanzoom,
@@ -234,6 +235,13 @@ button('Copy Mermaid').dispatch('click');
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.deepEqual(copied, [diagrams[0].mermaid]);
 assert.deepEqual(toasted, ['Mermaid 已复制']);
+// A refused clipboard is reported, never toasted as copied.
+navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+button('Copy Mermaid').dispatch('click');
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.match(view.textContent, /Clipboard unavailable/);
+assert.deepEqual(toasted, ['Mermaid 已复制']);
+navigator.clipboard.writeText = async source => { copied.push(source); };
 
 const selector = view.byClass('mermaid-selector')[0];
 selector.value = 'flow:second';

@@ -39,6 +39,7 @@ ID_COLUMNS = (
     ("discussion_docs", "doc_id"),
     ("discussion_docs", "file_key"),
     ("doc_versions", "doc_id"),
+    ("doc_version_amends", "doc_id"),
     ("review_batches", "doc_id"),
     ("annotations", "doc_id"),
     ("annotations", "scope_id"),

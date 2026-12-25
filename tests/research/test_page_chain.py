@@ -218,7 +218,10 @@ def publish(tmp_path, command, ident, change):
     assert new != text
     candidate = tmp_path / "candidate.md"
     candidate.write_text(new, encoding="utf-8")
-    ok(command, "publish", ident, "--from-file", candidate, "--expected-sha256", sha)
+    ok(
+        command, "publish", ident, "--from-file", candidate,
+        "--expected-sha256", sha, "--new-version",
+    )
 
 
 def swap(*pairs):

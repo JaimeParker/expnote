@@ -156,6 +156,20 @@ def _provenance(actor: str | None) -> dict:
     return {"author_type": "system"}
 
 
+def _amend_author(actor: str | None) -> dict:
+    """The author columns of an amendment made by `actor`."""
+    from expnote.research import agent_products
+
+    found = _provenance(actor)
+    if found["author_type"] == "agent":
+        return {
+            **found,
+            "author_id": actor,
+            "author_product": agent_products.current(),
+        }
+    return {**found, "author_id": actor or None}
+
+
 class SqliteCarrier:
     """Documents whose text lives in `doc_texts` of the project store.
 
@@ -326,9 +340,12 @@ class SqliteCarrier:
         change_note: str = "",
         actor: str | None = None,
         cas_code: str = "CONFLICT",
+        amend: bool = False,
     ) -> dict:
         """Append `data` as the next version of `doc_id` (CAS on the current
-        sha). The pre-image stays in `doc_texts`; nothing is overwritten.
+        sha), or with `amend` record it as the next amendment of the current
+        version (its number and annotations stay). The pre-image stays in
+        `doc_texts`; nothing is overwritten.
 
         `cas_code` names the error of a stale `expected_sha256`; the write
         layer passes its own code (`CAS_MISMATCH`, exit 5 like `CONFLICT`)."""
@@ -354,13 +371,38 @@ class SqliteCarrier:
                     "currentSha256": old["current_sha256"],
                 },
             )
+        from expnote.research.annotation_store import amend_rev
+
         sha = self._store_text(data)
         if sha == old["current_sha256"]:
             return {
                 "docId": doc_id,
                 "versionSeq": int(old["current_version_seq"]),
+                "amendRev": amend_rev(
+                    store.conn, old["doc_id"], old["current_version_seq"]
+                ),
                 "sha256": sha,
                 "created": False,
+            }
+        if amend and old["current_version_seq"]:
+            done = store.amend_version(
+                old["doc_id"],
+                expected_sha256=old["current_sha256"],
+                sha256=sha,
+                note=change_note,
+                **_amend_author(actor or self.actor),
+            )
+            store.conn.execute(
+                "UPDATE discussion_docs SET disk_sha256=?, fmt_json=? WHERE doc_id=?",
+                (sha, fmt_json_for(data, old.get("fmt_json")), old["doc_id"]),
+            )
+            return {
+                "docId": done["docId"],
+                "versionSeq": done["versionSeq"],
+                "amendRev": done["amendRev"],
+                "sha256": sha,
+                "created": True,
+                "amended": True,
             }
         new_seq = int(
             store.conn.execute(
@@ -404,6 +446,7 @@ class SqliteCarrier:
         return {
             "docId": doc_id,
             "versionSeq": new_seq,
+            "amendRev": 0,
             "sha256": sha,
             "created": True,
         }
@@ -757,7 +800,8 @@ def stored_revision(project_id: str, sha256: str) -> bytes | None:
 
 
 def stored_revision_known(project_id: str, sha256: str) -> bool:
-    """True when some SQLite-carried document has a version with this sha."""
+    """True when some SQLite-carried document has a version (or an amendment
+    of one) with this sha."""
     import sqlite3
 
     from expnote.research.refs import refuse_pending_recovery
@@ -767,13 +811,22 @@ def stored_revision_known(project_id: str, sha256: str) -> bool:
     if conn is None:
         return False
     try:
-        return (
+        if conn.execute(
+            "SELECT 1 FROM doc_versions v JOIN doc_texts t ON t.sha256=v.sha256 "
+            "WHERE v.sha256=? LIMIT 1",
+            (sha256,),
+        ).fetchone():
+            return True
+        # The text an amendment gave a version is a revision of it as well.
+        return bool(
             conn.execute(
-                "SELECT 1 FROM doc_versions v JOIN doc_texts t ON t.sha256=v.sha256 "
-                "WHERE v.sha256=? LIMIT 1",
+                "SELECT 1 FROM sqlite_master WHERE name='doc_version_amends'"
+            ).fetchone()
+            and conn.execute(
+                "SELECT 1 FROM doc_version_amends a JOIN doc_texts t "
+                "ON t.sha256=a.sha256 WHERE a.sha256=? LIMIT 1",
                 (sha256,),
             ).fetchone()
-            is not None
         )
     except sqlite3.Error as error:
         if "no such table" in str(error):

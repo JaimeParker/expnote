@@ -1,4 +1,5 @@
 import { bind, t } from "/research/i18n-research.js";
+import { splitter } from "/research/splitter.js";
 import { h, icon, isTrustedLocalImage } from "/research/ui.js";
 
 const localImage = (image) => isTrustedLocalImage(image?.getAttribute("src"));
@@ -178,36 +179,24 @@ function imageCanvas() {
   };
 }
 
-function splitter(layout) {
-  const node = h("div", {
-    class: "review-divider", role: "separator", tabindex: "0",
-    "aria-label": t("core.image.paneWidth"), "aria-orientation": "vertical",
-    "aria-valuemin": "35", "aria-valuemax": "65", "aria-valuenow": "50",
-  });
+// The reading/image divider: the image pane takes 35-65% of the review layout.
+export function paneDivider(layout) {
+  const node = h("div", { class: "review-divider" });
   bind(node, "aria-label", (api) => api.t("core.image.paneWidth"));
   let share = 50;
-  function setShare(next) {
-    share = clamp(Math.round(next), 35, 65);
-    layout.style.setProperty("--image-share", share + "%");
-    node.setAttribute("aria-valuenow", share);
-  }
-  function follow(event) {
-    const bounds = layout.getBoundingClientRect();
-    setShare(100 * (bounds.right - event.clientX) / bounds.width);
-  }
-  node.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    node.setPointerCapture(event.pointerId);
-  });
-  node.addEventListener("pointermove", (event) => {
-    if (node.hasPointerCapture(event.pointerId)) follow(event);
-  });
-  node.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowLeft") setShare(share + 4);
-    else if (event.key === "ArrowRight") setShare(share - 4);
-    else return;
-    event.preventDefault();
-  });
+  splitter(node, {
+    value: () => share,
+    set: (next) => {
+      share = clamp(Math.round(next), 35, 65);
+      layout.style.setProperty("--image-share", share + "%");
+    },
+    min: 35, max: 65, sign: -1, step: 4,
+    // The image pane is right of the divider: its share is the room right of the pointer.
+    fromDrag: (event) => {
+      const bounds = layout.getBoundingClientRect();
+      return 100 * (bounds.right - event.clientX) / bounds.width;
+    },
+  }).sync();
   return node;
 }
 
@@ -250,7 +239,7 @@ function openReview(root, original, dismiss) {
   }, options);
   bind(picker, "aria-label", (api) => api.t("core.image.figuresOnPage"));
   const close = button(t("core.image.closeEsc"), null, () => dismiss(), "close", "core.image.closeEsc");
-  const divider = splitter(layout);
+  const divider = paneDivider(layout);
   const shortcut = shortcuts.get(root);
   const action = shortcut?.target
     ? button(shortcut.label, shortcut.label, () => jumpTo(reading, shortcut.target))

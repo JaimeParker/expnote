@@ -1,32 +1,31 @@
-// A benchmark: its task x algo matrix with draggable column widths.
+// A benchmark: its task x algo matrix with resizable column widths (splitter.js
+// handles: drag, touch or the arrow keys).
 //
 // Widths live in a constructed stylesheet (adoptedStyleSheets), never in `style`
 // attributes, so the strict CSP holds; the sheet keys each table by a page-local
-// `data-bm-key`, and the persisted widths keep their old localStorage shape.
+// `data-bm-key`. The widths are stored per benchmark ({task, algo}) in the view store.
 import { enc, esc } from "/research/runs/api.js";
 import { emptyKey, hashFor, hero, paint } from "/research/runs/layout.js";
 import { RunsPage } from "/research/runs/page.js";
 import { DEFAULT_TEMPLATE_ID, loadTemplates, pickTemplate, resolveLabel, tr } from "/research/runs/template-api.js";
+import { splitter } from "/research/splitter.js";
+import { store } from "/research/ui.js";
 
 const DEFAULT_WIDTH = { task: 220, algo: 120 };
 const MIN_WIDTH = { task: 100, algo: 60 };
 let tableCounter = 0;
 
-const storageKey = (benchmarkId) => `expnote:benchmarkColWidths:${benchmarkId}`;
+const widthsKey = (benchmarkId) => `benchmark.colWidths.${benchmarkId}`;
+// Where builds before the view store kept them; read once.
+const oldWidthsKey = (benchmarkId) => `expnote:benchmarkColWidths:${benchmarkId}`;
 
 export function loadWidths(benchmarkId) {
-  try {
-    const raw = window.localStorage.getItem(storageKey(benchmarkId));
-    if (!raw) return { task: null, algo: {} };
-    const parsed = JSON.parse(raw);
-    return { task: parsed.task || null, algo: parsed.algo || {} };
-  } catch {
-    return { task: null, algo: {} };
-  }
+  const saved = store.get(widthsKey(benchmarkId), null, { was: oldWidthsKey(benchmarkId) });
+  return { task: saved?.task || null, algo: saved?.algo || {} };
 }
 
 function saveWidths(benchmarkId, widths) {
-  try { window.localStorage.setItem(storageKey(benchmarkId), JSON.stringify(widths)); } catch { /* storage unavailable: the width just won't persist */ }
+  store.set(widthsKey(benchmarkId), widths);
 }
 
 const breakable = (text) => esc(text).replace(/([_-])/g, "$1<wbr>");
@@ -45,7 +44,7 @@ export class BenchmarkPage extends RunsPage {
     super(ctx);
     this.key = `bm${++tableCounter}`;
     this.sheet = null;
-    this.drag = null;
+    this.resizers = [];
   }
 
   titleOf(env) { return env?.title || ""; }
@@ -71,7 +70,7 @@ export class BenchmarkPage extends RunsPage {
 
   onDestroy() {
     this.dropSheet();
-    this.endDrag();
+    this.endDrags();
   }
 
   dropSheet() {
@@ -83,6 +82,7 @@ export class BenchmarkPage extends RunsPage {
 
   async paint(b, main) {
     this.dropSheet();
+    this.endDrags();
     paint(main, `${hero(esc(b.title), `<code>${esc(b.id)}</code>`)}${this.matrix(b)}`);
     const table = main.querySelector("table[data-bm-key]");
     if (!table) return;
@@ -90,7 +90,7 @@ export class BenchmarkPage extends RunsPage {
     this.widths = loadWidths(b.id);
     this.algos = b.algos || [];
     this.applyWidths();
-    table.querySelectorAll(".col-resizer").forEach((handle) => handle.addEventListener("mousedown", (event) => this.startDrag(event, b.id, handle)));
+    this.resizers = Array.from(table.querySelectorAll(".col-resizer"), (handle) => this.columnResizer(handle, b.id));
   }
 
   matrix(b) {
@@ -101,7 +101,8 @@ export class BenchmarkPage extends RunsPage {
     (b.cells || []).forEach((c) => { cellMap[`${c.task_id}::${c.algo_id}`] = c; });
     const cols = `<colgroup><col class="col-task" data-col-idx="0">${algos.map((a, i) => `<col class="col-algo" data-col-idx="${i + 1}" data-algo-id="${esc(a.id)}">`).join("")}</colgroup>`;
     const corner = this.corner ? `<span class="bm-corner"><span class="bm-corner-col">${esc(this.corner.col)}</span><span class="bm-corner-row">${esc(this.corner.row)}</span></span>` : "";
-    const header = `<th class="resizable-th">${corner}<span class="col-resizer" data-col="task"></span></th>${algos.map((a) => `<th class="resizable-th" title="${esc(a.title)}">${esc(a.title)}<span class="col-resizer" data-col="algo" data-algo-id="${esc(a.id)}"></span></th>`).join("")}`;
+    const resizer = `class="col-resizer" aria-label="${esc(tr("runs.benchmark.resizeColumn"))}" data-i18n-attr="aria-label:runs.benchmark.resizeColumn"`;
+    const header = `<th class="resizable-th">${corner}<span ${resizer} data-col="task"></span></th>${algos.map((a) => `<th class="resizable-th" title="${esc(a.title)}">${esc(a.title)}<span ${resizer} data-col="algo" data-algo-id="${esc(a.id)}"></span></th>`).join("")}`;
     const rows = tasks.map((task) => {
       const cells = algos.map((a) => {
         const c = cellMap[`${task.id}::${a.id}`];
@@ -123,33 +124,25 @@ export class BenchmarkPage extends RunsPage {
     this.sheet.replaceSync(text);
   }
 
-  startDrag(event, benchmarkId, handle) {
-    event.preventDefault();
-    const col = handle.dataset.col;
-    const algoId = handle.dataset.algoId || null;
-    const startX = event.clientX;
-    const startWidth = col === "task" ? this.widths.task || DEFAULT_WIDTH.task : this.widths.algo[algoId] || DEFAULT_WIDTH.algo;
-    handle.classList.add("active");
-    const onMove = (move) => {
-      const width = Math.max(MIN_WIDTH[col], Math.round(startWidth + (move.clientX - startX)));
-      if (col === "task") this.widths.task = width; else this.widths.algo[algoId] = width;
-      this.applyWidths();
-    };
-    const onUp = () => {
-      this.endDrag();
-      handle.classList.remove("active");
-      saveWidths(benchmarkId, this.widths);
-    };
-    this.endDrag();
-    this.drag = { onMove, onUp };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
+  // One column's handle. The width is stored once a drag or a key is over.
+  columnResizer(handle, benchmarkId) {
+    const col = handle.getAttribute("data-col");
+    const algoId = handle.getAttribute("data-algo-id");
+    const resizer = splitter(handle, {
+      value: () => (col === "task" ? this.widths.task : this.widths.algo[algoId]) || DEFAULT_WIDTH[col],
+      set: (next) => {
+        const width = Math.max(MIN_WIDTH[col], Math.round(next));
+        if (col === "task") this.widths.task = width; else this.widths.algo[algoId] = width;
+        this.applyWidths();
+      },
+      min: MIN_WIDTH[col], step: 16, shiftStep: 48,
+      save: () => saveWidths(benchmarkId, this.widths),
+    });
+    resizer.sync();
+    return resizer;
   }
 
-  endDrag() {
-    if (!this.drag) return;
-    document.removeEventListener("mousemove", this.drag.onMove);
-    document.removeEventListener("mouseup", this.drag.onUp);
-    this.drag = null;
+  endDrags() {
+    for (const resizer of this.resizers) resizer.end();
   }
 }

@@ -445,6 +445,29 @@ for(const [body,expected] of [
   assert.equal(shownNotice.getAttribute('data-tone'),body.data.export.written?'ok':'warn');
 }
 reply={ok:true,status:200,body:{ok:true,data:{}}};
+// An act's silent refresh keeps the reading position by its section, not the raw scrollY.
+{
+  t=await topicPage(P.topic);
+  document.body.append(t.node);
+  const isSection=(e)=>Boolean(e.getAttribute?.('data-section'))&&!(e.getAttribute('class')||'').includes('sec-index-item');
+  const key=t.node.query(isSection)[0].getAttribute('data-section');
+  const before=new Set(t.node.query((e)=>isSection(e)&&e.getAttribute('data-section')===key));
+  const proto=Object.getPrototypeOf(t.node), origRect=proto.getBoundingClientRect, origScroll=globalThis.window.scrollTo;
+  proto.getBoundingClientRect=function(){
+    if(!isSection(this)||this.getAttribute('data-section')!==key)return origRect.call(this);
+    const top=before.has(this)?-40:-90; // the refreshed page has 50px more above the section
+    return {top,bottom:top+600,left:0,right:0,width:0,height:600};
+  };
+  const scrolls=[];
+  globalThis.scrollY=1000;
+  globalThis.window.scrollTo=(arg)=>scrolls.push(arg);
+  button(t.node,'close-round').dispatch('click');
+  await settle();await settle();
+  proto.getBoundingClientRect=origRect;
+  globalThis.window.scrollTo=origScroll;
+  assert.deepEqual(scrolls.at(-1),{top:950,left:0,behavior:'instant'},'the section keeps its offset: 1000 + (-90 - -40)');
+  t.node.remove();
+}
 // Documents by seq, linked at the new route.
 t=await topicPage(P.topic);
 const docLinks=t.node.byClass('discuss-docs-table')[0].query((e)=>e.tagName==='A'&&!e.getAttribute('class'));

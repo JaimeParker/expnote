@@ -452,7 +452,7 @@ async function show({ silent = false } = {}) {
     nav.baseKey = baseOf(hash);
     shownHash = hash || "#/";
     setTitle("page", view.titleFn || view.title);
-    const restoreVersion = view.page?.scrollRestoreVersionOf?.(view.page.env) ?? view.page?._scrollRestoreVersion ?? view.contentVersion ?? null;
+    const restoreVersion = view.page?.scrollRestoreVersionOf?.(view.page.env) ?? view.contentVersion ?? null;
     // Every mounted route reports its content identity (or clears it):
     // armed or not, so T3/T5 guards work and nothing leaks across routes.
     try { scrollController.setContentVersion(restoreVersion ?? null); } catch { /* headless */ }

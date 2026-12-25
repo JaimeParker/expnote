@@ -145,6 +145,19 @@ def test_reader_resize():
     assert done.stdout.strip().endswith("ok")
 
 
+def test_splitter():
+    done = subprocess.run(
+        ["node", "--import", "./register.mjs", "splitter.mjs"],
+        cwd=JS_DIR,
+        env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert done.stdout.strip().endswith("ok")
+
+
 def test_doc_page_shared_layer():
     done = subprocess.run(
         ["node", "--import", "./register.mjs", "doc_page.mjs"],

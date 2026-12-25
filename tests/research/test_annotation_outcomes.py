@@ -228,6 +228,7 @@ def test_revised_outcome_targets_the_version_and_needs_review_requeues(world):
     done = run(
         "doc",
         "publish",
+        "--new-version",
         world.doc["doc_id"],
         "--from",
         source,
@@ -459,6 +460,7 @@ def test_linked_does_not_fulfil_a_question_or_research(world):
     refused = run(
         "doc",
         "publish",
+        "--new-version",
         world.doc["doc_id"],
         "--from",
         source,
@@ -924,3 +926,23 @@ def test_legacy_reply_still_settles(world):
     )["data"]
     assert done["pendingUserConfirmation"] is False
     assert stored(batch_id)[ids[0]]["status"] == "settled"
+
+
+def test_an_amendment_delivers_a_revision_on_the_same_version(world):
+    batch_id, ids, addrs = publish(
+        world,
+        [("Revise this passage.", "revise", "revision")],
+        request={"rewrite": True, "research": False, "note": ""},
+    )
+    source = world.source("fixed.md", "Fixed placeholder passage.")
+    done = run(
+        "doc", "publish", "--amend", world.doc["doc_id"], "--from", source,
+        "--for-batch", batch_id, "--outcome", f"{addrs[0]}=revised",
+        *AGENT, "--apply",
+    )["data"]["delivered"]  # fmt: skip
+    assert done["delivered"] == [ids[0]]
+    (outcome,) = done["outcomes"]
+    assert outcome["kind"] == "revised"
+    # The amended version keeps its number: the revision is on version 1.
+    assert outcome["target"] == {"docId": world.doc["doc_id"], "versionSeq": 1}
+    assert stored(batch_id)[ids[0]]["status"] == "answered"

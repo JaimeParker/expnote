@@ -730,7 +730,7 @@ def _annotated_html_and_payload(
     from expnote.research import annotation_activity
     from expnote.research.annotation_address import scope_for_doc
     from expnote.research.discuss_web import _preview_store
-    from expnote.research.document_model import load_document
+    from expnote.research.document_model import load_document, revision_html
     from expnote.research.render import render_discussion
 
     with _preview_store(view.project_id) as store:
@@ -747,18 +747,31 @@ def _annotated_html_and_payload(
             payload["annotationSources"] = sources_for(store, "planId", ident)
         text = doc.shown_text(store, version)
         scope = scope_for_doc(payload["docId"]) if payload["docId"] else None
-        html = render_discussion(
-            text,
-            view,
-            store,
-            run_app=run_app,
-            source=source,
-            archived=plan_ids.registered_images(
-                view, doc.note, payload["sha256"] if version is not None else None
-            ),
-            attached=attachments.page_files(view, doc.note.doc_id, version=version),
-            archived_first=attachments.is_old_version(view, doc.note.doc_id, version),
-            context_scope=scope,
+
+        def render(shown):
+            return render_discussion(
+                shown,
+                view,
+                store,
+                run_app=run_app,
+                source=source,
+                archived=plan_ids.registered_images(
+                    view, doc.note, payload["sha256"] if version is not None else None
+                ),
+                attached=attachments.page_files(
+                    view, doc.note.doc_id, version=version
+                ),
+                archived_first=attachments.is_old_version(
+                    view, doc.note.doc_id, version
+                ),
+                context_scope=scope,
+            )
+
+        html = render(text)
+        # The earlier revisions of this version that its annotations were
+        # made on, rendered alike (an amendment fixed the text since).
+        payload["revisionHtml"] = revision_html(
+            store, payload, render, shown=doc.shown_stored, project_id=view.project_id
         )
     return html, payload
 

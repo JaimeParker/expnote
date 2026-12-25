@@ -480,7 +480,8 @@ def test_the_parent_inherits_and_revises_the_moved_document(world):
     revised = world.source("second-v3.md", "Second text, third version.")
     added = world.source("later.md", "Later.", title="Later")
     done = run(
-        "doc", "publish", "DOC-0001", "--from", world.source("p3.md", "Parent 3."),
+        "doc", "publish", "--new-version",
+        "DOC-0001", "--from", world.source("p3.md", "Parent 3."),
         "--supplement", f"S02={revised}", "--supplement", added, *AGENT, *force,
         "--apply",
     )["data"]  # fmt: skip

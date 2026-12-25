@@ -789,7 +789,7 @@ export default {
 | `ctx.ws`, `ctx.readonly` | linked-workspace key or `null`; read-only flag |
 | `ctx.api` | `{get(path, opts), url(path)}`; adds `?ws=` and the abort signal |
 | `ctx.signal` | `AbortSignal` ended when the page goes away |
-| `ctx.helpers` | `{ esc, h, prose, enhanceTables, fitTable, refitTable, openImage, createDiagramCanvas, openDiagramDialog, typesetMath, renderPlot, statusBadge }` |
+| `ctx.helpers` | `{ esc, h, prose, copyText, copyMessage, enhanceTables, fitTable, refitTable, openImage, createDiagramCanvas, openDiagramDialog, typesetMath, renderPlot, statusBadge }` |
 | `ctx.theme` | `{ palette(), onChange(cb) -> off }` |
 | `ctx.emit(name, detail)` | bubbles a `CustomEvent` from `el`; names `expnote:refit`, `expnote:changed` |
 

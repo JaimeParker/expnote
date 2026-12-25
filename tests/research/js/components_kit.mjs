@@ -8,7 +8,7 @@ globalThis.MutationObserver = class { observe() {} disconnect() {} };
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 Object.defineProperty(Element_.prototype, 'isConnected', {configurable: true, get() { for (let n = this; n; n = n.parentNode) if (n === document.body) return true; return false; }});
 Element_.prototype.dispatchEvent = function (event) { this.dispatch(event.type, event); };
-const {h, esc} = {...(await import('/research/ui.js')), ...(await import('/research/runs/api.js'))};
+const {h, esc, copyText, copyMessage} = {...(await import('/research/ui.js')), ...(await import('/research/runs/api.js'))};
 export {h, esc};
 
 const EN = {
@@ -79,7 +79,7 @@ export function makeCtx({run = {}, template = {fields: []}, options = {}, sectio
     t, label,
     format: () => '',
     helpers: {
-      esc, h,
+      esc, h, copyText, copyMessage,
       prose: (html, cls) => { const box = h('div', {class: `prose ${cls || ''}`.trim()}); box.innerHTML = html; calls.prose.push(html); return box; },
       enhanceTables: (root, opts) => calls.enhance.push(opts),
       fitTable: (grid, opts) => { calls.fit.push(opts); const wrap = h('div', {class: 'xt'}); wrap.append(grid); return wrap; },

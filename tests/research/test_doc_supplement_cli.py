@@ -137,7 +137,7 @@ def test_doc_new_manifest_file_and_doc_relative_to_manifest(project, tmp_path):
         "document"
     ]["doc_id"]
     v2 = write_md(tmp_path / "external-v2.md", "External", "External v2 body.")
-    w("doc", "publish", existing, "--from", str(v2))
+    w("doc", "publish", "--new-version", existing, "--from", str(v2))
 
     bundle = tmp_path / "bundle"
     write_md(bundle / "attached.md", "Attached placeholder", "Attached body.")
@@ -208,7 +208,7 @@ def test_doc_publish_inherits_revises_owned_slot_and_switches_version(
         "document"
     ]["doc_id"]
     ext_v2 = write_md(tmp_path / "switch-v2.md", "Switch target", "Switch v2 body.")
-    w("doc", "publish", external, "--from", str(ext_v2))
+    w("doc", "publish", "--new-version", external, "--from", str(ext_v2))
 
     # Revise the owned slot: a new version of the same child DOC, old kept.
     write_md(tmp_path / "evidence-v2.md", "Evidence", "Evidence v2 body.")
@@ -220,6 +220,7 @@ def test_doc_publish_inherits_revises_owned_slot_and_switches_version(
     data = w(
         "doc",
         "publish",
+        "--new-version",
         parent,
         "--from",
         str(parent_v2),
@@ -249,6 +250,7 @@ def test_doc_publish_inherits_revises_owned_slot_and_switches_version(
     data = w(
         "doc",
         "publish",
+        "--new-version",
         parent,
         "--from",
         str(parent_v3),
@@ -261,7 +263,8 @@ def test_doc_publish_inherits_revises_owned_slot_and_switches_version(
 
     # A plain publish inherits the previous version's list and pinned versions.
     parent_v4 = write_md(tmp_path / "main3-v4.md", "Main three", "Main v4 body.")
-    data = w("doc", "publish", parent, "--from", str(parent_v4))["data"]
+    data = w("doc", "publish", "--new-version",
+             parent, "--from", str(parent_v4))["data"]
     assert data["document"]["current_version_seq"] == 4
     assert data["supplements"][0]["docId"] == external
     assert data["supplements"][0]["versionSeq"] == 2
@@ -303,6 +306,7 @@ def test_failed_supplement_rolls_back_new_and_publish(project, tmp_path):
     result = run_raw(
         "doc",
         "publish",
+        "--new-version",
         parent,
         "--from",
         str(parent_v2),
@@ -347,7 +351,7 @@ def test_supplement_add_appends_to_named_old_version(project, tmp_path):
     created = new_doc(tmp_path, "legacy", "Legacy v1.", heading="Legacy")
     parent = created["document"]["doc_id"]
     v2 = write_md(tmp_path / "legacy-v2.md", "Legacy", "Legacy v2 body.")
-    w("doc", "publish", parent, "--from", str(v2))
+    w("doc", "publish", "--new-version", parent, "--from", str(v2))
 
     # --version is required.
     supp = write_md(tmp_path / "late.md", "Late evidence", "Late body.")
@@ -490,6 +494,7 @@ def test_slot_errors_leave_parent_unchanged(project, tmp_path):
     result = run_raw(
         "doc",
         "publish",
+        "--new-version",
         parent,
         "--from",
         str(parent_v2),
@@ -513,6 +518,7 @@ def test_slot_errors_leave_parent_unchanged(project, tmp_path):
     result = run_raw(
         "doc",
         "publish",
+        "--new-version",
         parent,
         "--from",
         str(parent_v2),
@@ -531,7 +537,8 @@ def test_reserved_slot_and_historic_backfill(project, tmp_path):
     a = write_md(tmp_path / "alpha.md", "Alpha", "A.")
     b = write_md(tmp_path / "beta.md", "Beta", "B.")
     src = write_md(tmp_path / "v2.md", "Report", "Version two.")
-    w("doc", "publish", parent, "--from", str(src), "--supplement", str(a))
+    w("doc", "publish", "--new-version",
+      parent, "--from", str(src), "--supplement", str(a))
     w(
         "doc",
         "supplement-add",
@@ -570,13 +577,14 @@ def test_cannot_revise_a_reference_or_an_outdated_pin(project, tmp_path):
         tmp_path, "other", "Original.", "Other", "--supplements-manifest", str(manifest)
     )
     write_md(source, "Child", "Independent update.")
-    w("doc", "publish", child, "--from", str(source))
+    w("doc", "publish", "--new-version", child, "--from", str(source))
     revision = write_md(tmp_path / "revision.md", "Revision", "Replacement.")
     for data in (first, second):
         parent = data["document"]["doc_id"]
         w(
             "doc",
             "publish",
+            "--new-version",
             parent,
             "--from",
             str(revision),

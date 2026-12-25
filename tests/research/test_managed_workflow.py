@@ -189,7 +189,8 @@ def test_managed_project_runs_the_whole_lifecycle(tmp_path, monkeypatch):
     candidate.write_text(
         current + f"\nRead [[{ev_note.stem}#Figures|the evidence]].\n", encoding="utf-8"
     )
-    cmd = ("res", "publish", result, "--from-file", str(candidate), "--no-quiet")
+    cmd = ("res", "publish", "--new-version",
+    result, "--from-file", str(candidate), "--no-quiet")
     staged = ok(*cmd)
     assert staged["pending"] and staged["currentSha256"] == head
     published = ok(*cmd, "--expected-sha256", head)

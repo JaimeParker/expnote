@@ -68,6 +68,7 @@ from expnote.research.annotation_store import (
     TABLES,
     V13_SEEDED_TABLES,
     AnnotationStore,
+    effective_sha,
     migrated_copy,
     seed_workflow_exemptions,
     store_path,
@@ -412,9 +413,9 @@ def _topic_files(store, context) -> dict[str, bytes]:
                 f"{TOPICS_DIR}/{topic}/{VERSIONS_DIR}/"
                 f"{_version_name(doc, version['version_seq'])}"
             )
-            files[relative] = _doc_bytes(
-                store, context, version["sha256"], doc["doc_id"]
-            )
+            # A version reads as its latest amendment left it.
+            sha = effective_sha(store.conn, doc["doc_id"], version["version_seq"])
+            files[relative] = _doc_bytes(store, context, sha, doc["doc_id"])
     for topic, data in _annotations_files(store).items():
         files[f"{TOPICS_DIR}/{_safe_name(topic, 'a topic id')}/"
               f"{ANNOTATIONS_FILE}"] = data
@@ -2147,6 +2148,17 @@ def _check_restored(store) -> None:
         raise _restore_invalid(
             f"the restored store has {missing} document version(s) without text",
         )
+    if store.conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='doc_version_amends'"
+    ).fetchone():
+        missing = store.conn.execute(
+            "SELECT count(*) FROM doc_version_amends a WHERE NOT EXISTS "
+            "(SELECT 1 FROM doc_texts t WHERE t.sha256=a.sha256)"
+        ).fetchone()[0]
+        if missing:
+            raise _restore_invalid(
+                f"the restored store has {missing} amendment(s) without text",
+            )
     for row in store.conn.execute("SELECT sha256, body, size FROM doc_texts"):
         body = bytes(row["body"])
         if _digest(body) != row["sha256"] or len(body) != row["size"]:

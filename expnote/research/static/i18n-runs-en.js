@@ -5,6 +5,7 @@ globalThis.ExpnoteI18n.register("runs", "en", {
   "runs.actions.save": "Save",
   "runs.actions.saving": "Saving...",
   "runs.benchmark.noTasksAlgos": "No tasks/algos recorded yet.",
+  "runs.benchmark.resizeColumn": "Resize column",
   "runs.benchmarks.empty": "No benchmarks yet.",
   "runs.benchmarks.subtitle": "Task x algo reproduction matrices with linked, conclusive runs.",
   "runs.benchmarks.title": "All benchmarks",

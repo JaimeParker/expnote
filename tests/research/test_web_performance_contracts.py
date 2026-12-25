@@ -859,7 +859,7 @@ def test_batched_replies_versions_and_readonly_document_preview(
     target = file_path(open_project("mockid").resolved, doc["file_key"])
     command(
         "publish", str(target), "--from", str(source),
-        "--allow-no-author-block", "--apply",
+        "--allow-no-author-block", "--new-version", "--apply",
     )  # fmt: skip
     doc_id = doc["doc_id"]
     with AnnotationStore.open("mockid") as store, store.transaction():

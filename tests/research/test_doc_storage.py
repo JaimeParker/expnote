@@ -112,7 +112,8 @@ def publish(scratch, doc_id, body, name="next.md"):
     source = scratch / name
     source.write_bytes(text("Next", body))
     return run(
-        "doc", "publish", doc_id, "--from", str(source), "--force-unread", *AGENT,
+        "doc", "publish", "--new-version",
+        doc_id, "--from", str(source), "--force-unread", *AGENT,
         "--apply",
     )["data"]["document"]  # fmt: skip
 
@@ -280,7 +281,7 @@ def test_publish_writes_no_file_and_keeps_disk_sha(world):
     source.write_bytes(text("Third", "Third line."))
     run(
         "publish", "reports/01_early.md", "--topic", TOPIC, "--from", str(source),
-        "--force-unread", "--apply",
+        "--force-unread", "--new-version", "--apply",
     )  # fmt: skip
     row = doc_row(early["doc_id"])
     assert row["current_version_seq"] == 3

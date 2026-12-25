@@ -1776,7 +1776,11 @@ def _snapshot(store, ref, *, vault_root=None, resolve_plan_material=None):
         ).fetchone()
         if row is None:
             return None
-        return dict(title=row[0], content_sha256=row[1], location="")
+        from expnote.research.annotation_store import effective_sha
+
+        # The text of the cited version now: an amendment changes it.
+        sha = effective_sha(store.conn, target, ref["version_seq"]) or row[1]
+        return dict(title=row[0], content_sha256=sha, location="")
     if kind == "plan-material":
         if resolve_plan_material is None:
             raise _usage(
@@ -5228,6 +5232,18 @@ def review_complete(
         )
 
 
+def _same_version_text(store, ann, sha) -> bool:
+    """Whether `sha` is a text of the annotation's version: its own, or one of
+    its amendments (the page of an amended version sends the text it shows)."""
+    if sha == ann.get("version_sha256"):
+        return True
+    from expnote.research.annotation_store import revision_shas
+
+    return bool(ann.get("doc_id")) and sha in revision_shas(
+        store.conn, ann["doc_id"], ann.get("version_seq")
+    ).values()
+
+
 def send_draft_now(
     store,
     ann_id,
@@ -5279,7 +5295,7 @@ def send_draft_now(
                 f"{ann_id} is a note; a note is never sent to the agent",
                 "change its category to a sendable one first, then send it",
             )
-        if expected_sha256 != ann.get("version_sha256"):
+        if not _same_version_text(store, ann, expected_sha256):
             raise _conflict(
                 "the document version this draft was written on has changed",
                 "reload the page and send again",
@@ -5422,7 +5438,7 @@ def recall_ask(store, ann_id, *, expected_version, expected_sha256):
     with write(store):
         ann = store.get("annotations", ann_id)
         store._check(ann, expected_version)
-        if expected_sha256 != ann.get("version_sha256"):
+        if not _same_version_text(store, ann, expected_sha256):
             raise _conflict(
                 "the document version this ask was sent on has changed",
                 "reload the page and review the ask again",
@@ -5855,13 +5871,43 @@ def _batch_progress(store, batch_id):
     }
 
 
+# When the text of a version last changed: its own `created_at`, or the
+# latest amendment's (schema v30); a version amended after a batch or an
+# annotation counts as published after it.
+_VERSION_CHANGED_SQL = (
+    "SELECT v.version_seq, MAX(v.created_at, COALESCE((SELECT MAX(a.created_at) "
+    "FROM doc_version_amends a WHERE a.doc_id=v.doc_id "
+    "AND a.version_seq=v.version_seq), '')) AS created_at, d.topic_id, "
+    "d.created_at AS doc_created FROM doc_versions v JOIN discussion_docs d "
+    "ON d.doc_id=v.doc_id WHERE v.doc_id=? AND v.version_seq=?"
+)
+
+
 def _outcome_row(store, doc_id, version_seq):
-    return store.conn.execute(
-        "SELECT v.version_seq, v.created_at, d.topic_id, d.created_at AS "
-        "doc_created FROM doc_versions v JOIN discussion_docs d "
-        "ON d.doc_id=v.doc_id WHERE v.doc_id=? AND v.version_seq=?",
-        (doc_id, version_seq),
-    ).fetchone()
+    return store.conn.execute(_VERSION_CHANGED_SQL, (doc_id, version_seq)).fetchone()
+
+
+def _amended_since(store, doc_id, version_seq, since) -> bool:
+    """Whether version `version_seq` of `doc_id` was amended at or after
+    `since`: such a fix counts as a newer version for the `revised` rule."""
+    if version_seq is None or not since:
+        return False
+    return bool(
+        store.conn.execute(
+            "SELECT 1 FROM doc_version_amends WHERE doc_id=? AND version_seq=? "
+            "AND created_at>=? LIMIT 1",
+            (doc_id, int(version_seq), since),
+        ).fetchone()
+    )
+
+
+def _newer_text(store, doc_id, target_seq, base_seq, since) -> bool:
+    """A newer text of the annotated version: a later version, or the same one
+    amended since `since`."""
+    target_seq = int(target_seq or 0)
+    return target_seq > base_seq or (
+        target_seq == base_seq and _amended_since(store, doc_id, base_seq, since)
+    )
 
 
 def _check_outcome_target(  # fmt: skip
@@ -5884,7 +5930,10 @@ def _check_outcome_target(  # fmt: skip
             return f"{target['docId']} is not a document of topic {batch_topic}"
         if kind == "revised" and (
             target["docId"] != batch["doc_id"]
-            or target["versionSeq"] <= batch["version_seq"]
+            or not _newer_text(
+                store, batch["doc_id"], target["versionSeq"], batch["version_seq"],
+                since,
+            )
         ):
             return "a revision must name a newer version of the annotated document"
         if fulfilling and found["created_at"] < since:
@@ -6187,12 +6236,7 @@ def deliver_batch(store, batch_id, *, by, doc=None, version=None, records=(),
                     code="USAGE_EMPTY_TEXT",
                 )
         else:
-            row = store.conn.execute(
-                "SELECT v.version_seq, v.created_at, d.topic_id, d.created_at AS "
-                "doc_created FROM doc_versions v JOIN discussion_docs d "
-                "ON d.doc_id=v.doc_id WHERE v.doc_id=? AND v.version_seq=?",
-                (doc, version),
-            ).fetchone()
+            row = store.conn.execute(_VERSION_CHANGED_SQL, (doc, version)).fetchone()
             if row is None:
                 raise _not_found(f"no version {version} of {doc}")
             kind = (
@@ -6439,15 +6483,23 @@ def _reply_outcome(store, ann, intent, status, outcome, target, per_item=False):
                     f"{otarget['docId']}",
                     "name the revised version of the annotated document",
                 )
-            if ann.get("version_seq") is not None and (
-                otarget.get("versionSeq") or 0
-            ) <= ann["version_seq"]:
+            if ann.get("version_seq") is not None and not _newer_text(
+                store,
+                ann["doc_id"],
+                otarget.get("versionSeq"),
+                ann["version_seq"],
+                # An amendment counts once the annotation was sent (a draft
+                # can be written long before it is published).
+                ann.get("published_at") or ann.get("created_at"),
+            ):
                 raise _batch_error(
                     "OUTCOME_TARGET_MISMATCH",
                     f"a revised outcome for {ann['id']} must name a version "
                     f"newer than v{ann['version_seq']} (the annotated "
-                    f"version), not v{otarget.get('versionSeq')}",
-                    "publish the revision, then name its version",
+                    f"version), or that version amended after it, not "
+                    f"v{otarget.get('versionSeq')}",
+                    "publish the revision (or amend the version), then name "
+                    "its version",
                 )
         if okind == "researched" and fulfilled and ann.get("created_at"):
             if (found["created_at"] or "") < ann["created_at"]:

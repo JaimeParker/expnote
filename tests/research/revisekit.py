@@ -160,7 +160,8 @@ def do_edit(body):
     with TemporaryDirectory() as folder:
         path = Path(folder) / "body.md"
         path.write_text(body, encoding="utf-8")
-        do("methodology", "doc", "edit", PLAN, "--from", path, "--expected-sha256",
+        do("methodology", "doc", "edit", PLAN, "--new-version",
+           "--from", path, "--expected-sha256",
            sha(), "--agent", "test-model")  # fmt: skip
 
 

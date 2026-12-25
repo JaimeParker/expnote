@@ -327,12 +327,14 @@ def test_an_agent_cannot_approve_or_edit(tmp_path):
     assert found_body() == BODY
     source = write(tmp_path, TYPO)
     error = refused(
-        "methodology", "doc", "edit", PLAN, "--from", source, "--expected-sha256",
+        "methodology", "doc", "edit", PLAN, "--new-version",
+        "--from", source, "--expected-sha256",
         sha(), "--agent", "test-model", "--apply", code="DOC_LOCKED", exit_code=7,
     )  # fmt: skip
     assert f"expnote plan revise {PLAN}" in error["remediation"]
     error = refused(
-        "methodology", "doc", "publish", PLAN, "--from", source, "--agent",
+        "methodology", "doc", "publish", "--new-version",
+        PLAN, "--from", source, "--agent",
         "test-model", "--apply", code="USAGE_BAD_VALUE",
     )  # fmt: skip
     assert "expnote plan revise" in error["remediation"]

@@ -374,14 +374,13 @@ def _doc_version_text(store, context, doc_id, seq):
 
     if not _has_table(store, "doc_versions"):
         return None
-    row = store.conn.execute(
-        "SELECT sha256 FROM doc_versions WHERE doc_id=? AND version_seq=?",
-        (doc_id, seq),
-    ).fetchone()
-    if row is None:
+    from expnote.research.annotation_store import effective_sha
+
+    sha = effective_sha(store.conn, doc_id, seq)  # the text of the version now
+    if sha is None:
         return None
     try:
-        return discussions.doc_text(store, row[0], context.entry.id)
+        return discussions.doc_text(store, sha, context.entry.id)
     except Exception:  # noqa: BLE001 - a missing text reads as not found
         return None
 
@@ -773,10 +772,15 @@ def open_asks(store, *, doc_id=None, product=None):
 
 
 def _version_meta(row):
-    """One `doc_versions` row as clean version metadata."""
+    """One `doc_versions` row as clean version metadata: `sha256` is the text
+    of the version now (its latest amendment's), `originalSha256` the text it
+    was recorded with, `amendRev` how many times it was fixed in place."""
     return {
         "versionSeq": row.get("version_seq"),
         "sha256": row.get("sha256"),
+        "originalSha256": row.get("original_sha256", row.get("sha256")),
+        "amendRev": int(row.get("amendRev") or 0),
+        "amends": row.get("amends") or [],
         "parentSha256": row.get("parent_sha256"),
         "createdAt": row.get("created_at"),
         "authorType": row.get("author_type"),
@@ -822,14 +826,31 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
         raw_anchor = {}
     if not isinstance(raw_anchor, dict):
         raw_anchor = {}
+    from expnote.research.annotation_store import amend_rev, anchor_sha, effective_sha
+
     stored = raw_anchor.get("source")
     if not isinstance(stored, dict):
         stored = None
+    # The revision of its version the anchor was made on, and the one the
+    # version has now (schema v30): an amended version's annotation is shown
+    # where its passage is now, found through the diff of the two texts.
+    anchor_rev = int(row.get("anchor_rev") or 0)
+    head_rev = (
+        amend_rev(store.conn, row["doc_id"], row.get("version_seq"))
+        if row.get("doc_id")
+        else 0
+    )
+    project = getattr(getattr(context, "entry", None), "id", None)
+    made_on = (
+        text_for(row)
+        if anchor_rev == head_rev == 0
+        else discussions.doc_text(store, anchor_sha(store.conn, row), project)
+    )
     if stored is not None and stored.get("lineStart") is not None:
         located = dict(stored)
     else:
         located = discussions.source_locate(
-            text_for(row),
+            made_on,
             {**raw_anchor, "path": doc["file_key"]},
         )
     source = {
@@ -845,11 +866,36 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
     for key in ("startOffset", "endOffset", "start", "end"):
         if located.get(key) is not None:
             source[key] = located[key]
+    followed = {}
+    if anchor_rev < head_rev:
+        from expnote.research.reanchor import reanchor
+
+        now_sha = effective_sha(store.conn, row["doc_id"], row["version_seq"])
+        moved = reanchor(
+            made_on, discussions.doc_text(store, now_sha, project), raw_anchor, located
+        )
+        before = source
+        source = {
+            **{k: v for k, v in before.items() if k not in ("startOffset", "endOffset",
+                                                            "start", "end")},
+            "lineStart": moved["lineStart"],
+            "lineEnd": moved["lineEnd"],
+            "excerpt": moved["excerpt"],
+            "rev": head_rev,
+            "textSha256": now_sha,
+        }
+        followed["sourceAtAnchor"] = {**before, "rev": anchor_rev}
+        if moved.get("passageRemoved"):
+            followed["passageRemoved"] = True
+        elif moved.get("quoteChange"):
+            followed["quoteChange"] = moved["quoteChange"]
     anchor = {k: v for k, v in raw_anchor.items() if k != "source"}
     anchor.setdefault("exact", None)
     anchor.setdefault("sectionPath", [])
     anchor.setdefault("blockIndex", None)
     anchor["source"] = source
+    if "sourceAtAnchor" in followed:
+        anchor["sourceAtAnchor"] = followed.pop("sourceAtAnchor")
     from expnote.research import annotation_address
     from expnote.research.discussions import annotation_address_fields
 
@@ -882,6 +928,9 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
         "body": row.get("body"),
         "createdAt": row.get("created_at"),
         "updatedAt": row.get("updated_at"),
+        "anchorRev": anchor_rev,
+        "amendRev": head_rev,
+        **followed,
         "anchor": anchor,
         "replies": [
             agent_products.with_author(r) for r in _replies_of(store, row.get("id"))

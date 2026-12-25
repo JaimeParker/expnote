@@ -74,6 +74,8 @@ class World:
         return result if code else result["data"]["document"]
 
     def publish(self, doc_id, body, *extra, code=0):
+        if "--amend" not in extra and "--new-version" not in extra:
+            extra = ("--new-version", *extra)
         result = run(
             "doc", "publish", doc_id, "--from", self.source("next.md", body),
             *AGENT, *extra, "--apply", code=code,
@@ -418,7 +420,7 @@ def test_delivery_of_the_wrong_kind_is_refused(world):
         (("doc", "new", "--topic", TOPIC, "--kind", "report", "--slug", "wrong",
           "--title", "Wrong", "--from", world.source("w.md", "Wrong."),
           "--for-batch", rewrite), "BATCH_DELIVERY_MISMATCH"),  # fmt: skip
-        (("doc", "publish", world.doc["doc_id"], "--from",
+        (("doc", "publish", "--new-version", world.doc["doc_id"], "--from",
           world.source("w2.md", "Wrong."), "--for-batch", research),
          "BATCH_DELIVERY_MISMATCH"),  # fmt: skip
         (("batch", "deliver", rewrite, "--records", record, "--note", "Done."),
@@ -434,7 +436,7 @@ def test_delivery_of_the_wrong_kind_is_refused(world):
     run("topic", "new", OTHER, "--title", "Elsewhere", "--apply")
     other = world.new_doc("far-away", "Far away.", topic=OTHER)
     cases.append(
-        (("doc", "publish", other["doc_id"], "--from",
+        (("doc", "publish", "--new-version", other["doc_id"], "--from",
           world.source("o.md", "Other."), "--for-batch", free),
          "BATCH_DELIVERY_MISMATCH")  # fmt: skip
     )
@@ -468,7 +470,7 @@ def test_delivery_closes_the_batch_and_settles_its_annotations(world):
     assert [b["batchId"] for b in inbox()["batches"]] == [batch_id]
     assert queues(batch_id)["reader"] == [a["id"] for a in annotations(batch_id)]
     preview = run(
-        "doc", "publish", world.doc["doc_id"], "--from",
+        "doc", "publish", "--new-version", world.doc["doc_id"], "--from",
         world.source("v2.md", "Rewritten placeholder."), "--for-batch", batch_id,
         "--note", "Rewrote the part the comments name.", *AGENT, code=4,
     )  # fmt: skip
@@ -476,7 +478,7 @@ def test_delivery_closes_the_batch_and_settles_its_annotations(world):
     assert instruction(batch_id)["status"] == "open"
     # The batch's own annotations do not hold the new version up as unread.
     done = run(
-        "doc", "publish", world.doc["doc_id"], "--from",
+        "doc", "publish", "--new-version", world.doc["doc_id"], "--from",
         world.source("v2.md", "Rewritten placeholder."), "--for-batch", batch_id,
         "--note", "Rewrote the part the comments name.", *AGENT, "--apply",
     )["data"]  # fmt: skip
@@ -759,7 +761,7 @@ def test_new_batch_without_instruction_is_uninstructed(world):
     states = {b["batchId"]: b["state"] for b in world.page()["batches"]}
     assert states == {history: "history", waiting: "uninstructed"}
     refused = run(
-        "doc", "publish", world.doc["doc_id"], "--from",
+        "doc", "publish", "--new-version", world.doc["doc_id"], "--from",
         world.source("x.md", "Early."), "--for-batch", waiting, *AGENT, code=5,
     )  # fmt: skip
     assert refused["error"]["code"] == "BATCH_UNINSTRUCTED"
@@ -1709,7 +1711,7 @@ def test_a_request_batch_takes_every_delivery_kind(world, how):
         assert json.loads(instruction(batch_id)["delivered_records_json"]) == [made]
     elif how == "version":
         done = run(
-            "doc", "publish", world.doc["doc_id"], "--from",
+            "doc", "publish", "--new-version", world.doc["doc_id"], "--from",
             world.source("v2.md", "A second placeholder line."),
             "--for-batch", batch_id, *AGENT, "--apply",
         )["data"]  # fmt: skip

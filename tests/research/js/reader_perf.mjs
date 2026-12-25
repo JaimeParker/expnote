@@ -356,7 +356,8 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
     observe() {}
     disconnect() { this.disconnected = true; }
   };
-  const before = ioInstances.length;
+  const frames = [];
+  globalThis.window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
   const ctx = {
     project: 'perf', arg: 'doc1', kind: 'document', params: new URLSearchParams(),
     api: async () => ({data: {
@@ -367,12 +368,14 @@ const doneTex = root => root.byClass('math').filter(n => n.getAttribute('data-ma
   };
   const {node} = await discussionsPage(ctx);
   await settle();
-  const outlineIOs = ioInstances.slice(before);
-  assert.ok(outlineIOs.length >= 1, 'outline scroll-spy observer created');
+  assert.ok(frames.length >= 1, 'outline scroll-spy measuring');
   document.body.append(node);
   node.remove();
   for (const mo of mos) if (!mo.disconnected) mo.callback();
-  assert.ok(outlineIOs.every(io => io.disconnected), 'outline observer disconnected when the page leaves the document');
+  frames.length = 0;
+  dom.fireWindow('scroll');
+  assert.equal(frames.length, 0, 'outline scroll-spy stopped when the page leaves the document');
+  delete globalThis.window.requestAnimationFrame;
 }
 
 console.log('reader_perf: sliced viewport KaTeX + detachment, canonical index reuse, lazy mermaid, diff memo, observer cleanup and write invalidation passed');

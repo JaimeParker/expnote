@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -3873,6 +3874,23 @@ def doc_update(
         typer.Option("--unset-meta", help="Metadata key to delete."),
     ] = None,
     no_update_links: NoUpdateLinksOption = False,
+    amend: Annotated[
+        bool,
+        typer.Option(
+            "--amend",
+            help="Fix the annotated document's current version in place (a "
+            "small fix): its number stays and its annotations follow the edit. "
+            "A body change of a document with a recorded version needs --amend "
+            "or --new-version.",
+        ),
+    ] = False,
+    new_version: Annotated[
+        bool,
+        typer.Option(
+            "--new-version",
+            help="Record the body change as the annotated document's next version.",
+        ),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     ctx = _workspace_context(workspace, workspace_dir)
@@ -3882,11 +3900,37 @@ def doc_update(
         append_body is not None or append_body_file is not None
     ):
         raise typer.BadParameter("--body and --append-body cannot be used together")
+    if amend and new_version:
+        raise typer.BadParameter("--amend and --new-version cannot be used together")
+    mode = "amend" if amend else "new-version" if new_version else None
+    from expnote.research.errors import ResearchError
+
     body = _resolve_text_option(body, body_file, "--body")
     append_body = _resolve_text_option(append_body, append_body_file, "--append-body")
     ts = now_iso()
-    with transaction(root, state_dir=state_dir, immediate=True) as conn:
+    recorded = None
+    with contextlib.ExitStack() as stack:
+        sidecar = None
+        if body is not None or append_body is not None:
+            sidecar = _versioned_sidecar(stack, state_dir, doc_id)
+        conn = stack.enter_context(
+            _doc_update_transaction(root, state_dir, sidecar)
+        )
         row = _require_doc_row(conn, doc_id)
+        changes_body = body is not None or append_body is not None
+        if amend and sidecar is None and changes_body:
+            _doc_update_refuse(
+                ResearchError(
+                    "NOTHING_TO_AMEND",
+                    f"{doc_id}: no recorded version to amend",
+                    exit_code=2,
+                    remediation=(
+                        f"expnote doc update {doc_id} --body-file <file> "
+                        "(without --amend)"
+                    ),
+                ),
+                json_output,
+            )
         if append_body is not None:
             current_body = row["body"] or ""
             body = (
@@ -3894,6 +3938,9 @@ def doc_update(
                 if current_body == ""
                 else f"{current_body}\n\n{append_body}"
             )
+        before = dict(row)
+        if sidecar is not None and (body or "") != (row["body"] or "") and not mode:
+            _doc_update_refuse(_version_choice_error(doc_id), json_output)
         link_hits = None
         if title is not None:
             outside = link_rewrite.outside_references(
@@ -3939,7 +3986,22 @@ def doc_update(
                 if no_update_links
                 else link_rewrite.apply(conn, link_plan, next_updated_at)
             )
+        if sidecar is not None and mode:
+            from expnote.research import runs_docs
+
+            after = dict(
+                conn.execute("SELECT * FROM docs WHERE id = ?", (doc_id,)).fetchone()
+            )
+            recorded = runs_docs.record_edit_in(
+                sidecar, before, after, amend=mode == "amend", actor="cli"
+            )
         data = _doc_data(conn, doc_id)
+    if recorded:
+        from expnote.research import runs_docs
+
+        data = {**data, **runs_docs.version_fields(recorded)}
+    elif mode:
+        data = {**data, "version": None}
     append_event(root, "doc.update", data, state_dir=state_dir)
     if link_plan is None:
         _emit(data, json_output)
@@ -3950,6 +4012,65 @@ def doc_update(
     link_updates["outside"] = outside
     notes = _link_update_notes(link_updates, previewing=False, as_json=json_output)
     _emit_with_warnings({**data, "link_updates": link_updates}, notes, json_output)
+
+
+def _versioned_sidecar(stack, state_dir, doc_id):
+    """The annotation sidecar (open, no transaction yet) when it records a
+    version of Runs document `doc_id` (a body change then amends that version
+    or records the next); None otherwise."""
+    from expnote.research import runs_docs
+
+    with runs_docs.open_readonly(state_dir) as store:
+        if not runs_docs.has_recorded_version(store, doc_id):
+            return None
+    return stack.enter_context(runs_docs.open_writable(state_dir))
+
+
+@contextlib.contextmanager
+def _doc_update_transaction(root, state_dir, sidecar):
+    """The workspace database in a write transaction. With the annotation
+    `sidecar`, both stores take the update as one commit (`atomic_two_store`:
+    a backup of the sidecar and a commit marker, settled on the next open),
+    the same two-store commit as the Web UI's edit (`runs_docs.edit_doc`)."""
+    if sidecar is None:
+        with transaction(root, state_dir=state_dir, immediate=True) as conn:
+            yield conn
+        return
+    from expnote.db import connect, paths_for
+    from expnote.research import runs_docs
+    from expnote.research.annotation_store import atomic_two_store
+
+    conn = connect(root, state_dir)
+    try:
+        primary = runs_docs._PrimaryStore(conn, paths_for(root, state_dir).db_path)
+        with atomic_two_store(sidecar, primary):
+            yield conn
+    finally:
+        conn.close()
+
+
+def _version_choice_error(doc_id):
+    from expnote.research.annotation_store import version_choice_required
+
+    base = f"expnote doc update {doc_id} --body-file <file>"
+    return version_choice_required(
+        doc_id, amend_command=f"{base} --amend", new_command=f"{base} --new-version"
+    )
+
+
+def _doc_update_refuse(error, json_output):
+    """Refuse `doc update` the way research commands do: the JSON error
+    envelope on stdout under `--json`, else the code, message and remediation
+    on stderr."""
+    from expnote.research.envelope import dump_json, failure_envelope
+
+    if json_output:
+        typer.echo(dump_json(failure_envelope("doc update", error)))
+    else:
+        typer.echo(f"{error.code}: {error.message}", err=True)
+        if error.remediation:
+            typer.echo(f"  try: {error.remediation}", err=True)
+    raise typer.Exit(error.exit_code)
 
 
 @doc_app.command("link", help="Attach a run to a document at a position.")

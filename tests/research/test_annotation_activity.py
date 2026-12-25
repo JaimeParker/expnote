@@ -482,7 +482,7 @@ def test_a_delivery_without_a_reply_waits_for_nobody(world):
     )
     assert shown(world, ann_id)["awaiting"] == "agent"
     run(
-        "doc", "publish", world.doc["doc_id"], "--from",
+        "doc", "publish", "--new-version", world.doc["doc_id"], "--from",
         world.source("revised.md", "Revised placeholder passage."),
         "--for-batch", batch_id, "--outcome", f"{addr}=revised",
         "--agent", "model-x", "--apply",

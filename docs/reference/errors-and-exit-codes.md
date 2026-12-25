@@ -113,6 +113,8 @@ Exit `5` unless noted.
 | `BATCH_REQUEST_REQUIRED` | exit `2`: the publish's `request` is not an object of `{rewrite, research, note}` (no `request` at all publishes the older `action` way) |
 | `USAGE_BAD_VALUE` | exit `2` / `422`: publishing with a `request` or `byCategory` carries no `counts` object (the page always sends one) |
 | `USAGE_BAD_OPTION` | exit `2` / `422`: the request names a key beyond `rewrite`, `research` and `note`, gives a flag that is not a boolean, or asks (`rewrite`, `research` or a note) with no `send` annotation to act on |
+| `NOTHING_TO_AMEND` | exit `2`: `expnote doc update --amend` of a Runs document that has no recorded version (no recorded version to amend); drop `--amend` |
+| `VERSION_CHOICE_REQUIRED` | exit `2` / `422`: a change of a document that has a recorded version names neither `--amend` (fix the current version in place) nor `--new-version` (the Web UI: `mode`); the remediation names both commands |
 | `ANNOTATION_CATEGORY_UNKNOWN` | exit `2`: a category that is not `read`, `dispatch`, `revise` or `note` |
 | `SETTLE_NEEDS_USER_BASIS` | exit `2`: a reply settles an annotation an agent wrote (an agent settles on the user's own annotation) |
 | `AGENT_THREAD_NO_OUTCOME` | exit `5`: a reply in a thread an agent opened names a delivery outcome (it is discussion) |

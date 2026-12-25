@@ -256,14 +256,14 @@ export`, or user-only `promote`.
 
 ```bash
 expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
-expnote methodology doc publish DOC-0001 --from draft-v2.md --note "…" --apply --agent <model>
+expnote methodology doc publish DOC-0001 --from draft-v2.md --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
 expnote methodology doc versions DOC-0001
 expnote methodology doc diff DOC-0001 --from 1 --to 2
-expnote methodology doc record DOC-0001 --apply
+expnote methodology doc record DOC-0001 [--amend|--new-version] --apply
 expnote methodology doc annotate DOC-0001 --body-file note.md --anchor-json '{"exact": "…", "sectionPath": ["…"]}' --expected-sha <sha256> --apply
-expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --note "…" --apply --agent <model>
+expnote methodology doc edit DOC-0009 --from body.md --expected-sha256 <sha256> --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc supplement-add DOC-0001 --version 2 --supplement appendix.md --apply --agent <model>
 expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 [--release-number] --agent <model>
 expnote methodology doc supplement-move DOC-0003 --parent DOC-0001 --agent <model> --apply --expected-plan-hash HASH
@@ -274,6 +274,40 @@ expnote methodology versions DOC-0001
 expnote methodology diff DOC-0001 --from 1 --to 2
 expnote methodology publish <tracked path> --from draft.md --apply --agent <model>
 ```
+
+A change of a document that has a recorded version names what it is:
+`--amend` fixes the current version in place (a small fix or correction: the
+version number stays, its annotations, batches and supplements stay on it, and
+the annotations follow the edit to where their passage is now) and
+`--new-version` stores the next version (a substantive rewrite). Without
+either, `doc publish`, `publish <tracked path>`, `doc edit`, `doc record` (of a
+changed body), `ev publish`, `res publish` and the legacy `expnote doc update
+--body` of an annotated Runs document are refused with
+`VERSION_CHOICE_REQUIRED` (exit `2`), whose remediation names both commands;
+giving both is `USAGE_BAD_OPTION`. A first publication needs neither. An
+amendment is an insert-only row of its version: `--json` reports
+`"version": {"seq": 3, "amendRev": 1}` and `"amended": true`, `doc versions`
+lists the version's `amends` (rev, sha256, author, note), and the dry run lists
+`annotationsFollow`: each annotation's new lines, with `quoteChange: {before,
+after}` or `passageRemoved: true`. `doc show --annotations` reports each
+annotation's `anchorRev` (the revision it was made on) and the version's
+`amendRev`, and shows an annotation made on an earlier revision where its
+passage is now (`anchor.source`; `anchor.sourceAtAnchor` is where it was
+made). `--amend` together with `--supplement` is refused. In the Web UI the
+save of an annotated document sends `mode: "amend"` or `mode: "new-version"`,
+and so does "Record this version" once the document has a recorded version.
+Publishing or recording the current text again needs neither flag and records
+nothing. `startOffset` / `endOffset` in these payloads count Unicode code
+points of the Markdown source (lines split on `\n` only), not bytes or UTF-16
+units. `expnote doc update --amend` of a Runs document with no recorded
+version is refused with `NOTHING_TO_AMEND` (exit `2`); `--new-version` there
+changes the body and reports `"version": null`; under `--json` a refusal is
+the standard error envelope. An amend of a Runs document whose body changed
+without being recorded amends the current version from its latest recorded
+text (the unrecorded text is kept and named in the amendment's note). System
+writes of a stored page's metadata amend it: `ev label set` / `ev label
+commit`, frontmatter status writes (plan, exec and result transitions) and the
+result review; `plan reopen` makes a new version.
 
 `--kind` is `summary`, `report` or `note`. Number and path are assigned;
 `VER_-` / `DOC-` ids are stable. `doc write-revisions` writes `revisions/<sha>.md`

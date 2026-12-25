@@ -9,6 +9,7 @@
 // by a later revalidation: revalidation/prefetch only warm the store, they never repaint.
 
 import { getLang, t } from "/research/i18n-research.js";
+import { store } from "/research/ui.js";
 
 export const REQUEST_TIMEOUT_MS = 30000;
 
@@ -150,7 +151,8 @@ export function isNavCacheable(url, method) {
 // ---- cross-tab invalidation ---------------------------------------------------------------------
 
 const NAV_CACHE_CHANNEL = "expnote-nav-cache-v1";
-const NAV_CACHE_STORAGE_KEY = ["expnote", "nav-cache", "invalidate-v1"].join("-");
+// The storage-event fallback: a message, not a saved value, so an older key has nothing to keep.
+const NAV_CACHE_STORE_KEY = "navCache.invalidate";
 const tabId = (() => {
   try {
     return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -162,7 +164,7 @@ let channel = null;
 let channelReady = false;
 
 function onStorage(event) {
-  if (!event || event.key !== NAV_CACHE_STORAGE_KEY || !event.newValue) return;
+  if (!event || event.key !== store.keyOf(NAV_CACHE_STORE_KEY) || !event.newValue) return;
   try {
     onNavCacheMessage(JSON.parse(event.newValue));
   } catch { /* a malformed message is ignored */ }
@@ -194,7 +196,7 @@ function broadcastMessage(message) {
   ensureCrossTab();
   const payload = { ...message, source: tabId, at: Date.now() };
   try { channel?.postMessage(payload); } catch { /* the storage fallback below may still land */ }
-  try { globalThis.localStorage?.setItem(NAV_CACHE_STORAGE_KEY, JSON.stringify(payload)); } catch { /* private mode / demo */ }
+  store.set(NAV_CACHE_STORE_KEY, payload);
 }
 
 // Receiver for cross-tab messages (also the unit-test entry point). Returns whether the

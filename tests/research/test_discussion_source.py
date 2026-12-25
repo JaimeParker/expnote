@@ -195,7 +195,11 @@ def test_rewrite_drafts_and_store_failure_preserve_disk(tmp_path, monkeypatch):
             batch_id=batch["batch_id"],
         )
     rewrite = dict(
-        **args, doc_id=doc["doc_id"], expected_version=doc["current_sha256"], raw=b"new"
+        **args,
+        doc_id=doc["doc_id"],
+        expected_version=doc["current_sha256"],
+        raw=b"new",
+        mode="new-version",
     )
     with pytest.raises(ResearchError) as error:
         publish(context, **rewrite)
@@ -321,7 +325,11 @@ def test_exported_file_edit_is_reported_and_comments_are_imported(tmp_path):
         assert len(store.rows("doc_versions")) == 1
     assert path.read_bytes() == edited
     rewrite = dict(
-        **args, doc_id=doc["doc_id"], expected_version=doc["current_sha256"], raw=b"new"
+        **args,
+        doc_id=doc["doc_id"],
+        expected_version=doc["current_sha256"],
+        raw=b"new",
+        mode="new-version",
     )
     with pytest.raises(ResearchError) as error:
         publish(context, **rewrite)

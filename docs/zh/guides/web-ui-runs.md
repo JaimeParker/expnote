@@ -130,8 +130,9 @@ expnote run update t2p-trpo-s1 --workspace ppo-runs --status finished \
 
 两部分：*Related Runs* 表（有 `role` 和 `note` 就一起显示）和文档 *Body*，按
 Markdown 渲染，图表占位符解析成可交互的图。**Edit** 暴露标题和原始正文；
-**Save** 用与 run 相同的乐观锁，所以期间在 CLI 里改过正文会得到上面那个 409，
-而不是被覆盖。
+保存时用与 run 相同的乐观锁，所以期间在 CLI 里改过正文会得到上面那个 409，
+而不是被覆盖。有记录版本的文档用**修改此版本**和**另存为新版本**代替**保存**；见
+{doc}`web-ui-research`。
 
 ## 文档正文里的图表
 

@@ -21,8 +21,9 @@ const earlier = () => ({
   author_type: 'user', body: 'please fix this', version_seq: 2, versionSeq: 2, anchor: {exact: 'old quoted words'},
   replies: [{reply_id: 1, author_type: 'agent', body: 'done in the new text'}],
 });
-const overview = {createPath: 'annotations', askPath: null, supportsBatches: false, sendsIntent: true,
-  hrefForVersion: (seq) => `#/plan/PLAN-002?v=${seq}`};
+// The Overview pages' declaration (DocumentsApiPage).
+const overview = {annotations: {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed']},
+  createPath: 'annotations', send: null, hrefForVersion: (seq) => `#/plan/PLAN-002?v=${seq}`};
 function mount(data, {adapter = overview, readonly = false} = {}) {
   const root = new Element_('article'); root.append(new Text_('current text'));
   const writes = [], followups = [];
@@ -87,6 +88,18 @@ for (const [lang, heading, view] of [['zh', '更早版本的批注', '在 v2 中
   const [group] = panel.byClass('annotation-earlier');
   assert.match(group.byTag('h3')[0].textContent, new RegExp(heading));
   assert.ok(group.byTag('a').some(a => a.textContent === view), lang);
+}
+// The server's rendered Markdown (`bodyHtml`) is what a card shows, for the body and each reply.
+{
+  const md = {...earlier(), id: 'ANN-9', label: 'ANN-9', version_seq: 3, versionSeq: 3,
+    body: '**Short** answer', bodyHtml: '<p><strong>Short</strong> answer</p>',
+    replies: [{reply_id: 1, author_type: 'agent', body: '- one\n- two', bodyHtml: '<ul><li>one</li><li>two</li></ul>'}]};
+  const {panel} = mount({annotations: [md]});
+  const [card] = panel.byClass('annotation-card');
+  // The shim keeps a prose block's HTML as written (`innerHTML`).
+  const shown = card.byClass('discuss-md').map(el => el.innerHTML);
+  assert.deepEqual(shown, ['<p><strong>Short</strong> answer</p>', '<ul><li>one</li><li>two</li></ul>'], 'the body and the reply are rendered');
+  assert.doesNotMatch(card.textContent, /\*\*Short\*\*|- one/, 'no Markdown source on the card');
 }
 // Document pages hand their version links to the panel, and `?ann=` finds an earlier card.
 {

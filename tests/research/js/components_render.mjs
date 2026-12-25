@@ -296,6 +296,11 @@ const click = (el) => el.dispatch('click');
   click(copy);
   await settle();
   assert.equal(copied, '/data/ep1.mcap');
+  assert.equal(nodeText(copy), 'Copied', 'the button says it copied');
+  navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  click(copy);
+  await settle();
+  assert.ok(['Press Ctrl+C', 'Copy failed'].includes(nodeText(copy)), nodeText(copy));
   // viewer links: artifacts and table fields, http(s) and foxglove:// only
   const links = byClass(m.el, 'files-links')[0];
   assert.deepEqual(hrefs(links), ['foxglove://open?ds=1', 'https://rerun.example/x']);

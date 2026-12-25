@@ -39,10 +39,11 @@ function chip(c, artifact) {
   const label = meta.label || artifact.note || "";
   const remote = /^https?:\/\//i.test(String(artifact.uri || ""));
   const copy = h("button", { class: "file-copy", type: "button" }, c.t("runs.cmp.files.copyPath"));
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(String(artifact.uri)); } catch { /* the path stays visible to select */ }
-  });
   const path = remote || isViewerUrl(artifact.uri) ? link(c, artifact.uri, String(artifact.uri), { schemes: "viewer", className: "file-path" }) : h("code", { class: "file-path" }, String(artifact.uri));
+  // The button says whether the path was copied, or selects it for Ctrl+C.
+  copy.addEventListener("click", async () => {
+    copy.textContent = c.helpers.copyMessage(await c.helpers.copyText(String(artifact.uri), { fallback: path }));
+  });
   return h("li", { class: "file-chip", "data-kind": artifact.kind },
     h("span", { class: "kv-chip file-kind" }, String(artifact.kind)),
     label ? h("span", { class: "file-label" }, String(label)) : h("span", { class: "file-label" }, baseName(artifact.uri)),

@@ -656,10 +656,13 @@ def test_the_v20_step_replaces_only_the_three_recall_triggers():
             )
         assert st._migrate_v19_to_v20(mem, record_event=False) is True
         assert mem.meta_get("schema_version") == "20"
-        # A fresh store also has v26's and v27's edits of the immutability trigger.
+        # A fresh store also has v26's, v27's and v30's edits of the immutability
+        # trigger.
         mem.meta_set("schema_version", "25")
         assert st._migrate_v25_to_v26(mem, record_event=False) is True
         assert st._migrate_v26_to_v27(mem, record_event=False) is True
+        mem.meta_set("schema_version", "29")
+        assert st._migrate_v29_to_v30(mem, record_event=False) is True
         mem.meta_set("schema_version", "20")
         for name in RECALL_TRIGGERS:
             assert _trigger_sql(mem.conn, name) == expected[name], name

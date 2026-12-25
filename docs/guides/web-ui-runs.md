@@ -150,9 +150,11 @@ expnote run update t2p-trpo-s1 --workspace ppo-runs --status finished \
 
 Two parts: a *Related Runs* table (with `role` and `note` when present) and the
 document *Body*, rendered as Markdown with chart placeholders resolved into
-interactive figures. **Edit** exposes the title and the raw body; **Save** uses
+interactive figures. **Edit** exposes the title and the raw body; saving uses
 the same optimistic lock as a run, so a body edited in the CLI meanwhile gives the
-409 above instead of overwriting it.
+409 above instead of overwriting it. A document with a recorded version offers
+**Fix this version** and **Save as new version** in place of **Save**; see
+{doc}`web-ui-research`.
 
 ## Charts in a document body
 

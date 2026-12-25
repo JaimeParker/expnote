@@ -311,7 +311,8 @@ def test_runs_table_contracts_live_in_the_layout_module():
 def test_benchmark_widths_use_a_constructed_stylesheet_not_style_attributes():
     page = (RUNS / "benchmark-page.js").read_text(encoding="utf-8")
     assert "new CSSStyleSheet()" in page and "adoptedStyleSheets" in page
-    assert "expnote:benchmarkColWidths:" in page  # the saved widths keep their key
+    # The widths are in the view store; the key older builds used is read once.
+    assert "benchmark.colWidths." in page and "expnote:benchmarkColWidths:" in page
     assert ".style.width" not in page
     # The matrix owns its widths; the shared component only wraps it.
     assert 'data-xt="manual"' in page and "table-wrap" not in page

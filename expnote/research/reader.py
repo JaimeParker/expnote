@@ -92,10 +92,9 @@ def _store_text(view, resolver: RefResolver, found: ResolvedRef) -> str | None:
         ).fetchone()
         sha = row["current_sha256"]
         if version is not None:
-            sha = c.execute(
-                "SELECT sha256 FROM doc_versions WHERE doc_id=? AND version_seq=?",
-                (doc_id, version),
-            ).fetchone()[0]
+            from expnote.research.annotation_store import effective_sha
+
+            sha = effective_sha(c, doc_id, version)  # the version's text now
         return doc_text(store, sha, view.project_id)
     if ns == "annotation":
         from expnote.research.annotation_address import resolve_annotation

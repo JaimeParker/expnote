@@ -5,7 +5,7 @@
 
 import { bind, formatError, t } from "/research/i18n-research.js";
 import { applySaved, clearPreview, previewTheme } from "/research/theme-runtime.js";
-import { h } from "/research/ui.js";
+import { copyText, h } from "/research/ui.js";
 
 const MODES = ["light", "dark"];
 const GROUP_KEYS = {
@@ -241,10 +241,10 @@ export function wireThemeEditor({ pane, cssPane, api, post, alert }) {
     custom_css: draft.css,
   });
 
-  function exportBundle() {
+  async function exportBundle() {
     bundleBox.value = JSON.stringify(bundleOf(), null, 2);
-    showMessage(bundleStatus, t("common.theme.exported"));
-    navigator.clipboard?.writeText?.(bundleBox.value).catch(() => {});
+    const outcome = await copyText(bundleBox.value, { fallback: bundleBox });
+    showMessage(bundleStatus, t(outcome === "copied" ? "common.theme.exportedCopied" : "common.theme.exportedNotCopied"));
   }
 
   async function importBundle(source) {

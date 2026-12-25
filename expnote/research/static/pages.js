@@ -25,15 +25,14 @@ import {
   todoRow,
 } from "/research/detail.js";
 import { decisionActions, diffPre, openDecisionAction, planCloseAction, resReviewPanel, todoAddForm, toast } from "/research/actions.js";
-import { AnnotatableDocPage, DocumentReaderPage, makeWrite, topicDocHref } from "/research/doc-page.js";
-import { withEditing } from "/research/editable-doc-page.js";
+import { DocumentReaderPage, makeWrite, topicDocHref } from "/research/doc-page.js";
+import { DocumentsApiPage } from "/research/editable-doc-page.js";
 import { reviewReader } from "/research/image-viewer.js";
 import { planLanes, lanesLegend } from "/research/lanes.js";
 import { LISTS } from "/research/lists.js";
 import { overviewPage } from "/research/overview.js";
 import { storageControl } from "/research/storage.js";
 import {
-  attachmentsSection,
   append,
   chip,
   clear,
@@ -56,6 +55,7 @@ import {
   plural,
   prose,
   relTime,
+  rememberOpen,
   route,
   section,
   short,
@@ -356,15 +356,13 @@ function queueGroup(ctx, kind, items) {
   const many = items.length > 5;
   const shown = items.slice(0, 12);
   const body = [h("ul", { class: "todos" }, shown.map((t) => todoRow(ctx, t))), items.length > shown.length ? h("p", { class: "small more-link" }, link(route.todos(ctx.project, { kind }), tt("core.pages.allInTodos", { count: items.length }), icon("chevron"))) : link(route.todos(ctx.project, { kind }), tt("core.pages.openInTodos"), icon("chevron"))];
-  const open = store.get(`fold.queue.${kind}`, !many);
   const details = h(
     "details",
-    { class: "queue-group", open: open ? true : null },
+    { class: "queue-group" },
     h("summary", null, h("b", { class: "n" }, String(items.length)), " ", kindPhrase(kind, items.length)),
     h("div", { class: "queue-body" }, body),
   );
-  details.addEventListener("toggle", () => store.set(`fold.queue.${kind}`, details.hasAttribute("open")));
-  return details;
+  return rememberOpen(details, `queue.${kind}`, { open: !many });
 }
 
 function queuePanel(ctx, home, agentTodos) {
@@ -694,26 +692,6 @@ function contextRail(ctx, shown, b, keyState) {
   return rail;
 }
 
-function outlineOf(prosebox, project, plan) {
-  const items = [];
-  if (!prosebox.querySelectorAll) return items;
-  for (const el of prosebox.querySelectorAll("h2, h3")) {
-    if (!el.id) continue;
-    items.push({ id: el.id, text: el.textContent, level: el.tagName === "H3" ? 3 : 2, el });
-  }
-  return items;
-}
-
-function outlineLinks(items, here) {
-  return h(
-    "ul",
-    { class: "outline" },
-    items.map((o) =>
-      h("li", { "data-level": o.level }, h("a", { href: here, "data-target": o.id, onclick: (e) => { e.preventDefault(); o.el.scrollIntoView(); } }, o.text)),
-    ),
-  );
-}
-
 function executionChecklist(P, workflow) {
   if (!workflow) return null;
   const stages = Object.entries(workflow.checklist);
@@ -733,11 +711,11 @@ function executionChecklist(P, workflow) {
 }
 
 // ---- annotatable Overview leaves (PlanDocPage/EvidenceDocPage/ResultDocPage/AnalysisDocPage) ----
-// Thin subclasses of the shared AnnotatableDocPage: each leaf fetches its
+// Thin subclasses of the shared DocumentsApiPage: each leaf fetches its
 // existing route with ?annotations=1[&version=N], writes creates and
 // record-version to /projects/{p}/documents/{kind}/{ident}/… (follow-ups
 // stay on the discussions routes), and diffs through the documents diff
-// route. The shared base owns the single prose mount, outline/scroll-spy,
+// route. The shared bases own the single prose mount, outline/scroll-spy,
 // the version selector (incl. the unrecorded-current entry and the
 // Record-this-version button) and the annotator attach.
 function annotationParams(ctx) {
@@ -747,24 +725,26 @@ function annotationParams(ctx) {
   return params;
 }
 
-// Wrap the shared reader in the review-reader shell (image viewer dock +
-// shortcut). reviewReader moves the reader into the wrapper, so capture
-// the reader's slot first and insert the wrapper there.
-function wrapInReviewReader(reader, shortcut) {
-  const parent = reader.parentNode;
-  const next = reader.nextSibling;
-  const wrapped = reviewReader(reader, shortcut);
-  if (parent) parent.insertBefore(wrapped, next);
-  return wrapped;
+// Fetch a leaf route; a seed env from the notePage type probe is consumed by
+// the first non-bypass load only, so reloads after writes always refetch.
+async function seededFetch(page, path, params, cacheMode) {
+  if (page.opts.seedEnv && !page._seedUsed && cacheMode !== "bypass") {
+    page._seedUsed = true;
+    return page.opts.seedEnv;
+  }
+  const res = await page.ctx.api(path, params, { cacheMode });
+  return res?.data ?? res;
 }
 
-class OverviewDocPage extends withEditing(AnnotatableDocPage) {
+class OverviewDocPage extends DocumentsApiPage {
   static docKind = "";
+  // Draggable outline/main/annotations columns, shared across Overview documents.
+  static resizableReaderStoreKey = "overview.readerWidths";
   kindOf() { return this.constructor.docKind; }
   identOf() { return this.ctx.arg; }
-  writeBase() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
-  // ---- editing the body (the user's `edit` switch; the server re-checks every lock) ----
-  canEdit(env) { return this.capabilitiesOf(env).edit === true; }
+  documentsPath() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
+  diffCacheKey() { return `${this.kindOf()}/${this.identOf()}`; }
+  // ---- editing the body (the user's `edit` switch, see DocumentsApiPage.canEdit) ----
   editFields() { return [{ name: "body", labelKey: "core.doc.editBody", kind: "textarea", rows: 28 }]; }
   // The form starts from the stored text, which the page payload does not carry.
   async loadEditSource() {
@@ -776,68 +756,30 @@ class OverviewDocPage extends withEditing(AnnotatableDocPage) {
   // The response is not a page payload: leave the form, then fetch the page again.
   finishSave() { return this._leaveEdit(this.env, { reload: true }); }
   errorText(error) { return error?.remediation ? `${error.message} ${error.remediation}` : String(error?.message || error); }
-  editLabelKey() { return "core.doc.edit"; }
-  // The Edit button rides in the version toolbar, next to "Record this version"; when the
-  // document cannot be edited the toolbar says why (a switch, a status, an old version).
-  toolbarExtra(env) {
-    const record = super.toolbarExtra(env);
+  // The Edit button rides in the version toolbar (DocumentsApiPage); when the document
+  // cannot be edited the toolbar says why (a switch, a status, an old version).
+  editControl(env) {
+    const edit = super.editControl(env);
     const caps = this.capabilitiesOf(env);
-    let edit = null;
-    if (this.canEdit(env)) {
-      edit = h("button", { type: "button", class: "btn small doc-edit", onclick: () => this.beginEdit() }, tt(this.editLabelKey(env)));
-      bind(edit, "text", (api) => api.t(this.editLabelKey(env)));
-    } else if (caps.edit === false) {
-      // An approved plan whose switch is off could be edited (as a revision) but for the switch.
-      const lock = caps.revise === false ? null : caps.editLock;
-      const key = `core.doc.editOff.${lock || "switch"}`;
-      // A switch can be changed, so the notice links to where; a lock cannot.
-      const attrs = lock ? { class: "doc-edit-off small muted" }
-        : { class: "doc-edit-off small muted", href: `#/settings/project/documents?project=${enc(this.ctx.project)}` };
-      edit = h(lock ? "span" : "a", attrs, tt(key));
-      bind(edit, "text", (api) => api.t(key));
-    }
-    if (!edit) return record;
-    return h("span", { class: "doc-edit-slot" }, record, edit);
+    if (edit || caps.edit !== false) return edit;
+    // An approved plan whose switch is off could be edited (as a revision) but for the switch.
+    const lock = caps.revise === false ? null : caps.editLock;
+    const key = `core.doc.editOff.${lock || "switch"}`;
+    // A switch can be changed, so the notice links to where; a lock cannot.
+    const attrs = lock ? { class: "doc-edit-off small muted" }
+      : { class: "doc-edit-off small muted", href: `#/settings/project/documents?project=${enc(this.ctx.project)}` };
+    const notice = h(lock ? "span" : "a", attrs, tt(key));
+    bind(notice, "text", (api) => api.t(key));
+    return notice;
   }
-  createPath() { return "annotations"; }
-  createBodyExtra() { return { kind: "comment" }; }
-  // Annotations here are published at once (no draft batches), so there is no
-  // separate "Ask now" route (the discussions asks route refuses Overview
-  // docs): the composer sends the intent with the annotation itself.
-  askPath() { return null; }
-  annotatorAdapter(env) { return { ...super.annotatorAdapter(env), sendsIntent: true }; }
   hrefBase(env) { return "#"; } // eslint-disable-line no-unused-vars
   hrefForVersion(seq, env) {
     const baseHref = this.hrefBase(env);
     return seq === "current" ? baseHref : `${baseHref}?v=${enc(seq)}`;
   }
-  diffAdapter(env) {
-    const ann = this.annotationOf(env);
-    const kind = this.kindOf(), ident = this.identOf();
-    return {
-      cacheKey: `${kind}/${ident}`,
-      offerCurrent: this.currentRecordedOf(env) === false,
-      currentSha: ann.sha256 || env?.sha256 || "",
-      hrefForVersion: (seq) => (seq === "current" ? this.hrefForVersion("current", env) : this.hrefForVersion(Number(seq), env)),
-      fetchDiff: async (from, to) => {
-        const params = { from, to };
-        if (to === "current") params.sha = ann.sha256 || env?.sha256 || "";
-        return (await this.ctx.api(`/projects/${enc(this.ctx.project)}/documents/${enc(kind)}/${enc(ident)}/diff`, params)).data;
-      },
-    };
-  }
   annotatorHrefFor(ref, env) { return topicDocHref(this, ref, env); }
-  // Fetch the leaf route once (annotations=1); a seed env from the notePage
-  // type probe is consumed by the first non-bypass load only, so reloads
-  // after writes always refetch.
-  async fetchVia(path, cacheMode) {
-    if (this.opts.seedEnv && !this._seedUsed && cacheMode !== "bypass") {
-      this._seedUsed = true;
-      return this.opts.seedEnv;
-    }
-    const res = await this.ctx.api(path, annotationParams(this.ctx), { cacheMode });
-    return res?.data ?? res;
-  }
+  // Fetch the leaf route once (annotations=1), or take the seed env.
+  fetchVia(path, cacheMode) { return seededFetch(this, path, annotationParams(this.ctx), cacheMode); }
 }
 
 // The approved versions of a plan, newest first; each names what it changed on request.
@@ -871,6 +813,13 @@ function planVersions(ctx, plan, versions) {
 
 export class PlanDocPage extends OverviewDocPage {
   static docKind = "plan";
+  // Fixed columns: the context rail and the annotation panel stack in the right
+  // column, and the outline takes a track only from 1800px (research.css .plan-page).
+  static resizableReaderStoreKey = null;
+  // extraPanels() stages the rail's keyState and the bundle under their own names;
+  // they become keyState/bundle/bundleWarnings only at swap time (commitStaged).
+  static stagedFields = ["_stagedKeyState", "_stagedBundle", "_stagedBundleWarnings"];
+  static committedFields = ["keyState", "bundle", "bundleWarnings"];
   constructor(ctx, opts = {}) {
     super(ctx, opts);
     this.keyState = { index: 0, step: () => {} };
@@ -882,6 +831,26 @@ export class PlanDocPage extends OverviewDocPage {
   pageClass() { return "plan-page"; }
   proseClass() { return "plan-prose"; }
   hereHref(env) { return this.hrefBase(env); }
+  // Staged fields that commit onto a differently named live field at swap
+  // time only: a superseded render that sets them late must never rewire the
+  // fresh page's live fields. A field left unstaged (undefined) is not committed.
+  commitStaged(staged) {
+    const { _stagedKeyState: keyState, _stagedBundle: bundle, _stagedBundleWarnings: warnings, ...rest } = staged;
+    super.commitStaged(rest);
+    if (keyState !== undefined) {
+      // Pressing [ / ] during the wait moved the LIVE rail; carry its current index
+      // into the committed keyState (step re-activates the staged rail's tab, so
+      // the visible selection matches the carried index).
+      if (this.keyState && keyState && typeof this.keyState.index === "number" && Number.isFinite(this.keyState.index)) {
+        if (typeof keyState.step === "function" && keyState.index !== this.keyState.index) {
+          try { keyState.step(this.keyState.index - keyState.index); } catch { keyState.index = this.keyState.index; }
+        } else keyState.index = this.keyState.index;
+      }
+      this.keyState = keyState;
+    }
+    if (bundle !== undefined) this.bundle = bundle;
+    if (warnings !== undefined) this.bundleWarnings = warnings;
+  }
   // The fetched bundle is staged against this load's generation and only
   // committed to this.bundle at swap time (see extraPanels): a superseded
   // load finishing late must not overwrite the fresh page's bundle.
@@ -995,9 +964,9 @@ export class PlanDocPage extends OverviewDocPage {
       executionChecklist(P, info.workflow),
     ].flat(); // the reader takes nodes, not lists of nodes
   }
-  extraPanels(env, { reader, main }) {
+  extraPanels(env, { reader }) {
     const bundle = this._bundleOf();
-    if (!bundle) return attachmentsSection(env.attachments);
+    if (!bundle) return null;
     // Build into locals: contextRail rewires keyState.step onto its own
     // rail, and a superseded render must never point the live page's
     // keyboard tab switching at a detached rail. The staged fields commit
@@ -1008,8 +977,6 @@ export class PlanDocPage extends OverviewDocPage {
     this._stagedKeyState = keyState;
     this._stagedBundle = bundle;
     this._stagedBundleWarnings = this._bundleWarningsOf();
-    const files = attachmentsSection(env.attachments);
-    if (files) main.append(files);
     reader.append(rail);
     return null;
   }
@@ -1023,6 +990,8 @@ async function planPage(ctx) {
 
 export class EvidenceDocPage extends OverviewDocPage {
   static docKind = "evidence";
+  // Written by partsOf() (header, extraPanels) while a render is staged.
+  static stagedFields = ["_evParts", "_evPartsEnv"];
   hrefBase(env) { return route.ev(this.ctx.project, evRef(env?.ev) || this.ctx.arg); }
   htmlOf(env) { return env?.ev?.html || ""; }
   titleOf(env) { return env?.ev?.stem || this.ctx.arg; }
@@ -1045,33 +1014,15 @@ export class EvidenceDocPage extends OverviewDocPage {
       this.partsOf(env).head,
     ];
   }
-  extraPanels(env, { reader, main }) {
-    const { sections, labelSection } = this.partsOf(env);
-    for (const s of sections) if (s) main.append(s);
-    wrapInReviewReader(reader, { target: labelSection, label: tt("core.detail.goToLabels") });
+  extraPanels(env, { main }) {
+    for (const s of this.partsOf(env).sections) if (s) main.append(s);
     return null;
   }
+  reviewShell() { return true; }
+  reviewShortcut(env) { return { target: this.partsOf(env).labelSection, label: tt("core.detail.goToLabels") }; }
 }
 
 const laneAttr = (id) => String(laneOf(id));
-
-// Highlight the section being read in the side outline.
-function wireOutline(node, items) {
-  if (typeof IntersectionObserver !== "function" || !items.length || !node.querySelectorAll) return;
-  const links = new Map();
-  for (const a of node.querySelectorAll(".outline-side a")) links.set(a.getAttribute("data-target"), a);
-  const visible = new Set();
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) (entry.isIntersecting ? visible.add(entry.target.id) : visible.delete(entry.target.id));
-      const first = items.find((o) => visible.has(o.id));
-      if (!first) return;
-      for (const [id, a] of links) (id === first.id ? a.setAttribute("aria-current", "location") : a.removeAttribute("aria-current"));
-    },
-    { rootMargin: "-72px 0px -65% 0px" },
-  );
-  for (const o of items) observer.observe(o.el);
-}
 
 // ---- DECISION / EVIDENCE (full pages share the preview renderers) --------------------------------------
 
@@ -1150,42 +1101,51 @@ function noteAside(page, env) {
     env.madeUnder ? section(tt("core.revise.planVersion"), madeUnderPlan(P, env.madeUnder)) : null,
     n.planRevision && n.type === "exec-plan" ? section(tt("core.pages.approvedPlanFreeze"),
       link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
-    attachmentsSection(env.attachments),
     section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
     section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
   );
 }
 
-class NoteDocPage extends OverviewDocPage {
-  htmlOf(env) { return env?.html || ""; }
+// The note reader both note pages share: the annotatable leaf (NoteDocPage: results and
+// analyses) and the plain reader (PlainNotePage: any other note, and a result's read-only
+// `?review=1` view of its submitted revision). A note looks the same whichever mounts it.
+const withNoteReader = (Base) => class NoteReaderPage extends Base {
+  // Written by placeCards() while a render is staged.
+  static stagedFields = ["_reviewPanel"];
   titleOf(env) { return env?.note?.title || env?.note?.stem || this.ctx.arg; }
   pageClass() { return "note-page"; }
   hereHref(env) { return route.note(this.ctx.project, env?.note?.stem || this.ctx.arg); }
-  hrefBase(env) { return this.hereHref(env); }
-  async fetch(cacheMode) {
-    return this.fetchVia(`${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`, cacheMode);
+  notePath() { return `${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`; }
+  // The page shows a result's submitted revision instead of its source (the plain reader's ?review=1).
+  showingReview(env) { return false; } // eslint-disable-line no-unused-vars
+  htmlOf(env) { return (this.showingReview(env) ? env.revisionHtml : env?.html) || ""; }
+  header(env) { return noteHeader(this, env, { review: this.showingReview(env) }); }
+  // A reviewed note (reviewShell) shows its review panel above the text, except on the source
+  // of a result whose submitted revision is the one under review.
+  placeCards(env) {
+    const show = this.reviewShell(env) && (!env.revisionHtml || this.showingReview(env));
+    this._reviewPanel = show ? resReviewPanel(this.ctx, env.note) : null;
+    return this._reviewPanel;
   }
-  header(env) { return noteHeader(this, env); }
-  extraPanels(env, { reader }) {
-    const n = env.note;
-    const aside = noteAside(this, env);
-    if (this.kindOf() === "result") {
-      let shortcut = null;
-      if (this._reviewPanel) shortcut = { target: this._reviewPanel, label: tt("core.pages.goToReview") };
-      else if (env.revisionHtml && n.status === "first-read") shortcut = { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
-      wrapInReviewReader(reader, shortcut);
+  // The shell's shortcut: the review panel, else the submitted version a first read reviews.
+  reviewShortcut(env) {
+    if (this._reviewPanel) return { target: this._reviewPanel, label: tt("core.pages.goToReview") };
+    if (!this.showingReview(env) && env.revisionHtml && env.note.status === "first-read") {
+      return { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
     }
-    return aside;
+    return null;
   }
+  extraPanels(env) { return noteAside(this, env); }
+};
+
+class NoteDocPage extends withNoteReader(OverviewDocPage) {
+  hrefBase(env) { return this.hereHref(env); }
+  async fetch(cacheMode) { return this.fetchVia(this.notePath(), cacheMode); }
 }
 
 export class ResultDocPage extends NoteDocPage {
   static docKind = "result";
-  placeCards(env) {
-    const panel = !env.revisionHtml ? resReviewPanel(this.ctx, env.note) : null;
-    this._reviewPanel = panel;
-    return panel;
-  }
+  reviewShell() { return true; }
 }
 
 export class AnalysisDocPage extends NoteDocPage {
@@ -1196,43 +1156,18 @@ const isAnnotatableNote = (data) => ["result", "research-analysis", "research-gu
 
 // A plain note (no annotation block), and a result's read-only ?review=1 view of the
 // submitted revision: the shared reader, with the note header and aside.
-export class PlainNotePage extends DocumentReaderPage {
+export class PlainNotePage extends withNoteReader(DocumentReaderPage) {
+  static docKind = "note";
+  static legacyOutlineStoreKey = "expnote.research.doc.outlineHidden.plainnotepage";
   constructor(ctx, opts = {}) {
     super(ctx, opts);
     this.review = Boolean(ctx.params?.has?.("review"));
     this._reviewPanel = null;
   }
-  async fetch(cacheMode) {
-    if (this.opts.seedEnv && !this._seedUsed && cacheMode !== "bypass") {
-      this._seedUsed = true;
-      return this.opts.seedEnv;
-    }
-    const res = await this.ctx.api(`${base(this.ctx.project)}/note/${enc(this.ctx.arg)}`, {}, { cacheMode });
-    return res?.data ?? res;
-  }
+  async fetch(cacheMode) { return seededFetch(this, this.notePath(), {}, cacheMode); }
   showingReview(env) { return this.review && Boolean(env?.revisionHtml); }
-  htmlOf(env) { return (this.showingReview(env) ? env.revisionHtml : env?.html) || ""; }
-  titleOf(env) { return env?.note?.title || env?.note?.stem || this.ctx.arg; }
-  pageClass() { return "note-page"; }
-  hereHref(env) { return route.note(this.ctx.project, env?.note?.stem || this.ctx.arg); }
-  header(env) { return noteHeader(this, env, { review: this.showingReview(env) }); }
-  placeCards(env) {
-    const show = !env.revisionHtml || this.showingReview(env);
-    this._reviewPanel = show ? resReviewPanel(this.ctx, env.note) : null;
-    return this._reviewPanel;
-  }
-  extraPanels(env, { reader }) {
-    const n = env.note;
-    if (["result", "evidence"].includes(n.type)) {
-      let shortcut = null;
-      if (this._reviewPanel) shortcut = { target: this._reviewPanel, label: tt("core.pages.goToReview") };
-      else if (!this.showingReview(env) && env.revisionHtml && n.status === "first-read") {
-        shortcut = { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
-      }
-      wrapInReviewReader(reader, shortcut);
-    }
-    return noteAside(this, env);
-  }
+  // This reader mounts every note type: results and evidence notes are reviewed.
+  reviewShell(env) { return ["result", "evidence"].includes(env.note.type); }
 }
 
 async function notePage(ctx) {

@@ -22,7 +22,8 @@ STATES = ("held", "differs", "missing")
 
 
 def _stored(project_id: str) -> tuple[dict[str, list], dict[str, list]]:
-    """By sha256: the attachment rows with these bytes, the versions with that text."""
+    """By sha256: the attachment rows with these bytes, the versions (and
+    amendments) with that text."""
     from expnote.research.annotation_store import store_path
 
     files: dict[str, list] = {}
@@ -42,6 +43,15 @@ def _stored(project_id: str) -> tuple[dict[str, list], dict[str, list]]:
                 "SELECT sha256, doc_id, version_seq FROM doc_versions ORDER BY 2, 3"
             ):
                 texts.setdefault(sha, []).append({"page": page, "version": seq})
+        if "doc_version_amends" in tables:
+            # An amendment's text is the text its version reads now.
+            for sha, page, seq, rev in conn.execute(
+                "SELECT sha256, doc_id, version_seq, rev FROM doc_version_amends "
+                "ORDER BY 2, 3, 4"
+            ):
+                texts.setdefault(sha, []).append(
+                    {"page": page, "version": seq, "amendRev": rev}
+                )
     return files, texts
 
 

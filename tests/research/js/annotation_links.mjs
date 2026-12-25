@@ -22,7 +22,7 @@ const ann = (over = {}) => ({
   replies: [], outcomes: [], ...over,
 });
 const adapter = {
-  supportsBatches: true,
+  features: {batches: true},
   annPath: (a, action) => `annotations/${a.id}/${action}`,
 };
 function mount(over = {}, {writeImpl = null, onToast = null} = {}) {

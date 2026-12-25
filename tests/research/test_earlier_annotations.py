@@ -41,7 +41,7 @@ def _edit(tmp_path, extra):
     sha = ok("methodology", "doc", "show", "PLAN-002", "--project", "ppo")["sha256"]
     _head, body = split_frontmatter(shown("PLAN-002")["markdown"])
     ok(
-        "methodology", "doc", "edit", "PLAN-002",
+        "methodology", "doc", "edit", "PLAN-002", "--new-version",
         "--from", body_file(tmp_path, body + extra),
         "--expected-sha256", sha,
         "--project", "ppo", "--agent", "test-model", "--apply",
@@ -130,7 +130,11 @@ def test_runs_doc_lists_unresolved_annotations_of_earlier_versions(world):
     new = old + "\n\nsecond paragraph\n"
     edited = client.put(
         f"{BASE}/body", headers=headers,
-        json={"body": new, "expectedSha256": hashlib.sha256(old.encode()).hexdigest()},
+        json={
+            "body": new,
+            "expectedSha256": hashlib.sha256(old.encode()).hexdigest(),
+            "mode": "new-version",
+        },
     )
     assert edited.status_code == 200, edited.text
 
@@ -156,3 +160,33 @@ def test_runs_doc_lists_unresolved_annotations_of_earlier_versions(world):
     )
     assert done.status_code == 200, done.text
     assert _annotations(client)["earlierOpen"] == []
+
+
+def test_an_annotation_is_made_on_the_version_the_reader_sees(tmp_path):
+    ok("demo", "init")
+    client, headers = _client()
+    shown = _page(client)
+    _edit(tmp_path, "\nRevised meanwhile.\n")  # a newer version, the page not reloaded
+    made = _post(client, headers, DOCS, {
+        "body": "on what I read", "anchor": {"exact": "PLAN-002"},
+        "expectedSha256": shown["sha256"], "versionSeq": shown["versionSeq"],
+    })["annotation"]
+    assert made["version_seq"] == shown["versionSeq"]
+    assert made["anchor"]["versionSeq"] == shown["versionSeq"]
+    old = _page(client, version=shown["versionSeq"])
+    assert made["id"] in {a["id"] for a in old["annotations"]}
+    assert made["id"] in {a["id"] for a in _earlier(client, [made["id"]])}
+    # The shown version's sha is the token: another text is a conflict.
+    stale = client.post(DOCS, headers=headers, json={
+        "body": "x", "anchor": {"exact": "PLAN-002"},
+        "expectedSha256": _page(client)["sha256"], "versionSeq": shown["versionSeq"],
+    })
+    assert stale.status_code == 409, stale.text
+    # Without a version (or with one that does not exist) the live text is annotated.
+    live = _page(client)
+    for extra in ({}, {"versionSeq": 99}):
+        plain = _post(client, headers, DOCS, {
+            "body": "on the live text", "anchor": {"exact": "PLAN-002"},
+            "expectedSha256": live["sha256"], **extra,
+        })["annotation"]
+        assert plain["version_seq"] == live["versionSeq"]

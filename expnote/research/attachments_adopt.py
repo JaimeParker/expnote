@@ -402,6 +402,7 @@ class AdoptPlan:
 
 def make_plan(view, store) -> AdoptPlan:
     from expnote.research import discussions
+    from expnote.research.annotation_store import revision_shas
 
     notes = {n.doc_id: n for n in view.snapshot.notes if n.carrier == "sqlite"}
     finder = _Finder(view, store)
@@ -415,12 +416,16 @@ def make_plan(view, store) -> AdoptPlan:
         page = _Page(view, store, finder, doc, notes.get(doc["doc_id"]))
         pages[page.doc_id] = page
         texts = {}
-        for seq, sha in store.conn.execute(
-            "SELECT version_seq, sha256 FROM doc_versions WHERE doc_id=? "
+        for (seq,) in store.conn.execute(
+            "SELECT version_seq FROM doc_versions WHERE doc_id=? "
             "ORDER BY version_seq",
             (page.doc_id,),
         ).fetchall():
-            versions.add(sha)
+            # A version is read as its latest amendment left it; every text it
+            # has had is a version's text.
+            shas = revision_shas(store.conn, page.doc_id, seq)
+            versions.update(shas.values())
+            sha = shas[max(shas)]
             try:
                 texts[int(seq)] = (
                     sha, discussions.doc_text(store, sha, view.project_id)

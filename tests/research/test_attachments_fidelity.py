@@ -20,7 +20,11 @@ from test_split_carrier_migration import ok
 from writekit import invoke, run
 
 from expnote.research import attachments, carriers, lifecycle, render, web_routes
-from expnote.research.annotation_store import AnnotationStore, store_path
+from expnote.research.annotation_store import (
+    AMENDS_TRIGGERS_SQL,
+    AnnotationStore,
+    store_path,
+)
 from expnote.research.entities import find_by_id
 from expnote.research.view import open_view
 from expnote.research.web_routes import create_research_app
@@ -41,7 +45,7 @@ def _add(world, ident, extra, *flags):
     raw = _raw(ident)
     candidate = world["tmp"] / "candidate.md"
     candidate.write_text(raw.decode() + extra)
-    return ok("ev", "publish", ident, "--from-file", str(candidate),
+    return ok("ev", "publish", "--new-version", ident, "--from-file", str(candidate),
               "--expected-sha256", _sha(raw), *flags)  # fmt: skip
 
 
@@ -216,7 +220,8 @@ def test_one_of_two_paths_of_a_file_is_redrawn(old, tmp_path):
     assert set(_files(doc)) == {"x.png"}  # one file, two paths
     (tmp_path / "a" / "x.png").write_bytes(b"redrawn")
     text.write_text(text.read_text() + "\nMore.\n")
-    ok("methodology", "doc", "publish", doc, "--from", str(text), "--agent",
+    ok("methodology", "doc", "publish", "--new-version",
+       doc, "--from", str(text), "--agent",
        "test-model")  # fmt: skip
     client, get = _web()
 
@@ -365,7 +370,8 @@ def test_files_of_one_name_are_one_file_when_their_bytes_are(
     # A publication attaches the first file, with the warning for the one that differs.
     path = tmp_path / "again.md"
     path.write_text(AUTHOR + "# Again\n\n" + text)
-    done = run("methodology", "doc", "publish", doc, "--from", str(path),
+    done = run("methodology", "doc", "publish", "--new-version",
+               doc, "--from", str(path),
                "--agent", "test-model", "--apply")  # fmt: skip
     assert done["_exit"] == 0, done
     assert {n: r["sha256"] for n, r in _files(doc).items()} == {
@@ -387,7 +393,7 @@ def test_a_page_publication_with_files_of_one_name(stored):
     _image(stored, "one/twice.png", b"first")
     _image(stored, "second/twice.png", b"other")
     path.write_text(_raw(EV).decode() + "\n![[twice.png]]\n")
-    failed = run("ev", "publish", EV, "--from-file", str(path),
+    failed = run("ev", "publish", "--new-version", EV, "--from-file", str(path),
                  "--expected-sha256", _sha(_raw(EV)))  # fmt: skip
     assert failed["error"]["code"] == "IMAGE_AMBIGUOUS"
     for raw in (b"first", b"other"):
@@ -457,10 +463,26 @@ def test_a_registered_revision_that_is_no_version_keeps_its_figures(
         _before_attachments(patch)
         _add(stored, EV, "\n![[x.png]]\n")
         _review(stored)
+        # The page goes on to a version of its own, as when the review's status
+        # edit was one.
+        _add(stored, EV, "\nMore.\n")
     sha = _receipt_state()[2]["revision"]
     with AnnotationStore.open(stored["pid"]) as store, store.transaction():
-        # As in a project whose pages were stored later: the text is no version.
-        gone = store.conn.execute("DELETE FROM doc_versions WHERE sha256=?", (sha,))
+        # As in a project whose pages were stored later: the text is no version,
+        # so it has no amendments either (the review's status edit made one;
+        # amendments are insert-only, so their guard is lifted for this).
+        conn = store.conn
+        version = conn.execute(
+            "SELECT doc_id, version_seq FROM doc_versions WHERE sha256=?", (sha,)
+        ).fetchone()
+        conn.execute("DROP TRIGGER doc_version_amends_no_delete")
+        conn.execute(
+            "DELETE FROM doc_version_amends WHERE doc_id=? AND version_seq=?",
+            tuple(version),
+        )
+        for statement in AMENDS_TRIGGERS_SQL:
+            conn.execute(statement)
+        gone = conn.execute("DELETE FROM doc_versions WHERE sha256=?", (sha,))
         assert gone.rowcount == 1
     if not record:
         _drop_snapshots(stored)
@@ -546,7 +568,8 @@ def test_a_receipt_survives_a_rename_and_a_new_document_with_the_old_id(old, tmp
     text = _stored_text(ev)
     candidate = tmp_path / "candidate.md"
     candidate.write_text(text + "\n![[fig_a.png]]\n")
-    ok("ev", "publish", ev, "--from-file", str(candidate), "--expected-sha256",
+    ok("ev", "publish", "--new-version",
+    ev, "--from-file", str(candidate), "--expected-sha256",
        _sha(text.encode()))  # fmt: skip
     outputs = tmp_path / "outputs.json"
     ok("ev", "register", ev, "--exec", old["exec"], "--from-file", str(outputs))
@@ -777,7 +800,7 @@ def test_a_result_keeps_its_figures(stored):
     (stored["tmp"] / "x.png").write_bytes(b"result figure")
     candidate = stored["tmp"] / "result.md"
     candidate.write_text(raw.decode() + "\n![[x.png]]\n")
-    done = ok("res", "publish", ident, "--from-file", str(candidate),
+    done = ok("res", "publish", "--new-version", ident, "--from-file", str(candidate),
               "--expected-sha256", _sha(raw))  # fmt: skip
     assert [a["name"] for a in done["attachments"]] == ["x.png"]
     (stored["tmp"] / "x.png").unlink()

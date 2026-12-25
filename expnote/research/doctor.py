@@ -465,8 +465,9 @@ def _detached_docs_check(context) -> Check | None:
 
 def _carried_docs_check(context) -> Check | None:
     """`DOC_STORE_DAMAGED`: a SQLite-carried document whose current text, or any
-    recorded version's text, is missing from `doc_texts` or no longer hashes to
-    its key. None when the store has no carried document or all verify."""
+    recorded version's (or amendment's) text, is missing from `doc_texts` or no
+    longer hashes to its key. None when the store has no carried document or
+    all verify."""
     import hashlib
 
     from expnote.research.carriers import readonly_conn
@@ -482,6 +483,9 @@ def _carried_docs_check(context) -> Check | None:
             ).fetchall()
             if not docs:
                 return None
+            amended = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='doc_version_amends'"
+            ).fetchone()
             for doc_id, current in docs:
                 shas = {current} | {
                     r[0]
@@ -489,6 +493,14 @@ def _carried_docs_check(context) -> Check | None:
                         "SELECT sha256 FROM doc_versions WHERE doc_id=?", (doc_id,)
                     )
                 }
+                if amended:  # and the text of each amendment of a version
+                    shas |= {
+                        r[0]
+                        for r in conn.execute(
+                            "SELECT sha256 FROM doc_version_amends WHERE doc_id=?",
+                            (doc_id,),
+                        )
+                    }
                 for sha in sorted(shas):
                     row = conn.execute(
                         "SELECT body FROM doc_texts WHERE sha256=?", (sha,)

@@ -111,6 +111,8 @@
 | `BATCH_REQUEST_REQUIRED` | 退出码 `2`：发布里的 `request` 不是 `{rewrite, research, note}` 对象（完全没有 `request` 时走旧的 `action` 方式） |
 | `USAGE_BAD_VALUE` | 退出码 `2` / `422`：带 `request` 或 `byCategory` 的发布没有 `counts` 对象（页面总会发一个） |
 | `USAGE_BAD_OPTION` | 退出码 `2` / `422`：request 里出现 `rewrite`、`research`、`note` 之外的键，标志不是布尔值，或没有任何 send 批注却要求（`rewrite`、`research` 或 note） |
+| `NOTHING_TO_AMEND` | 退出码 `2`：对没有记录版本的 Runs 文档执行 `expnote doc update --amend`（没有可修正的记录版本）；去掉 `--amend` |
+| `VERSION_CHOICE_REQUIRED` | 退出码 `2` / `422`：修改已有记录版本的文档时既没有给 `--amend`（就地修正当前版本）也没有给 `--new-version`（Web UI 中为 `mode`）；补救说明给出两条命令 |
 | `ANNOTATION_CATEGORY_UNKNOWN` | 退出码 `2`：类别不是 `read`、`dispatch`、`revise` 或 `note` |
 | `SETTLE_NEEDS_USER_BASIS` | 退出码 `2`：回复要结掉一条 agent 写的批注（agent 以用户的批注为依据结掉） |
 | `AGENT_THREAD_NO_OUTCOME` | 退出码 `5`：在 agent 开的讨论串里回复时指定了交付结果（这只是讨论） |

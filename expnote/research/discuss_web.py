@@ -21,11 +21,15 @@ from expnote.research.annotation_store import (
     MIGRATIONS,
     SCHEMA_VERSION,
     AnnotationStore,
+    anchor_sha,
     annotation_awaiting,
     awaiting_agents,
+    check_version_choice,
     conflict,
     review_pending,
+    revision_shas,
     user_editable,
+    version_fact,
 )
 from expnote.research.discuss_cli import _write
 from expnote.research.errors import ResearchError
@@ -189,10 +193,9 @@ def _selection_target(store, ident, doc, body, project_id):
     if version_seq is not None:
         # The same text may be stored as several versions (A, then B, then A
         # again): the page names the one annotated.
-        if store.conn.execute(
-            "SELECT 1 FROM doc_versions WHERE doc_id=? AND version_seq=? AND sha256=?",
-            (ident, version_seq, sha),
-        ).fetchone() is None:
+        if sha not in revision_shas(
+            store.conn, selected["doc_id"], version_seq
+        ).values():
             raise conflict(f"{ident} has no version {version_seq} of this text")
         selected = {**selected, "current_version_seq": version_seq}
     anchor = _check_anchor(body["anchor"])
@@ -220,7 +223,7 @@ def _locate_drafts(store, ids, project_id):
         doc = store.get("discussion_docs", row["doc_id"])
         anchor = json.loads(row["anchor_json"])
         anchor["source"] = discussions.source_locate(
-            discussions.doc_text(store, row["version_sha256"], project_id),
+            discussions.doc_text(store, anchor_sha(store.conn, dict(row)), project_id),
             {
                 **anchor,
                 "path": doc["file_key"],
@@ -3592,6 +3595,7 @@ def _make_mutate(service):
             if action in {"overview-annotate", "overview-record-version"}:
                 from expnote.research.annotation_address import scope_for_doc
                 from expnote.research.document_model import (
+                    _web_choice_required,
                     load_document,
                     serialize_annotation,
                 )
@@ -3605,8 +3609,14 @@ def _make_mutate(service):
                     if action == "overview-record-version":
                         if not doc.capabilities(store)["annotate"]:
                             raise _annotate_disabled(doc.kind)
+                        # Once a version exists, a changed body names its
+                        # mode, as the body PUT does (VERSION_CHOICE_REQUIRED).
                         return doc.record_version(
-                            store, expected_sha256=expected_sha
+                            store,
+                            expected_sha256=expected_sha,
+                            mode=check_version_choice(body.get("mode")),
+                            choice_required=_web_choice_required,
+                            actor="gui",
                         )
                     created = doc.create_annotation(
                         store,
@@ -3615,6 +3625,7 @@ def _make_mutate(service):
                         expected_sha256=expected_sha,
                         kind=body.get("kind") or "comment",
                         intent=body.get("intent"),
+                        version_seq=body.get("versionSeq"),
                     )
                 return {
                     "annotation": serialize_annotation(
@@ -4262,7 +4273,7 @@ def _make_mutate(service):
                         **json.loads(ann["anchor_json"]),
                         "source": discussions.source_locate(
                             discussions.doc_text(
-                                store, ann["version_sha256"], project_id
+                                store, anchor_sha(store.conn, ann), project_id
                             ),
                             {
                                 **json.loads(ann["anchor_json"]),
@@ -4302,6 +4313,9 @@ def _make_mutate(service):
                     anchor=body.get("anchor", json.loads(ann["anchor_json"])),
                     category=body.get("category"),
                     intent=body.get("intent"),
+                    anchor_sha256=(
+                        body.get("expectedSha256") if "anchor" in body else None
+                    ),
                 ))
             if action == "delete":
                 if ann["visibility"] == "published":
@@ -4753,7 +4767,7 @@ def documents_router(service):
     `/api/research/projects/{project_id}`. Writes go through the one
     mutate pipeline (`_make_mutate`); the diff is read-only. Paths keep
     internal route idents — addresses never travel in URL paths."""
-    from expnote.research.document_model import load_document
+    from expnote.research.document_model import load_document, revision_html
     from expnote.research.web_routes import _bad_value, _guarded, _ok
 
     router = APIRouter(prefix="/api/research/projects/{project_id}/documents")
@@ -4835,6 +4849,9 @@ def documents_router(service):
             note = body.get("changeNote", "")
             if not isinstance(note, str):
                 raise _bad_value("changeNote must be text")
+            # "amend" (fix this version) or "new-version": required once the
+            # document has a recorded version (VERSION_CHOICE_REQUIRED).
+            mode = check_version_choice(body.get("mode"))
 
             def change(store, context):
                 with _overview_view(project_id, context) as view:
@@ -4845,6 +4862,7 @@ def documents_router(service):
                         expected_sha256=expected,
                         actor="gui",
                         change_note=note,
+                        mode=mode,
                     )
 
             try:
@@ -4869,10 +4887,11 @@ def documents_router(service):
                     WriteContext.for_project(context, actor="gui"),
                     {
                         "command": "doc edit",
-                        "op": "doc.edit",
+                        "op": "doc.amend" if edit.get("amended") else "doc.edit",
                         "kind": kind,
                         "docId": edit["docId"],
                         "versionSeq": edit["versionSeq"],
+                        "amendRev": edit.get("amendRev", 0),
                         "beforeSha256": edit["beforeSha256"],
                         "afterSha256": edit["sha256"],
                     },
@@ -4894,10 +4913,21 @@ def documents_router(service):
                     payload = doc.annotation_payload(store)
                     shown = doc.shown_text(store)
                     html = doc.render(shown, store)
+                    payload["revisionHtml"] = revision_html(
+                        store,
+                        payload,
+                        lambda older: doc.render(older, store),
+                        shown=doc.shown_stored,
+                        project_id=project_id,
+                    )
                     response = {
                         "kind": kind,
                         "docId": edit["docId"],
                         "versionSeq": edit["versionSeq"],
+                        "version": version_fact(
+                            edit["versionSeq"], edit.get("amendRev")
+                        ),
+                        "amended": bool(edit.get("amended")),
                         "sha256": doc.body_sha256(),
                         "body": shown,
                         "html": html,

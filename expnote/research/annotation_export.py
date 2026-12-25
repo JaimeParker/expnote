@@ -47,6 +47,7 @@ SORT_KEYS = {
     "discussion_rounds": ("topic_id", "round_no"),
     "discussion_docs": ("doc_id",),
     "doc_versions": ("doc_id", "version_seq"),
+    "doc_version_amends": ("doc_id", "version_seq", "rev"),
     "review_batches": ("batch_id",),
     "annotations": ("number", "id"),
     "annotation_replies": ("reply_id",),
@@ -132,16 +133,11 @@ class OverviewScope:
             )
             if r[1] in self.anns
         }
-        used = {
-            r[0]
-            for r in conn.execute("SELECT sha256, doc_id FROM doc_versions")
-            if r[1] not in self.docs
-        }
-        self.shas = {
-            r[0]
-            for r in conn.execute("SELECT sha256, doc_id FROM doc_versions")
-            if r[1] in self.docs and r[0] not in used
-        }
+        texts = list(conn.execute("SELECT sha256, doc_id FROM doc_versions"))
+        if "doc_version_amends" in _present_tables(store):
+            texts += conn.execute("SELECT sha256, doc_id FROM doc_version_amends")
+        used = {r[0] for r in texts if r[1] not in self.docs}
+        self.shas = {r[0] for r in texts if r[1] in self.docs and r[0] not in used}
         # A plan page is stored under its plan's id, and that record is the plan's.
         plans = set()
         if "records" in _present_tables(store):
@@ -170,6 +166,7 @@ class OverviewScope:
         if table in (
             "discussion_docs",
             "doc_versions",
+            "doc_version_amends",
             "review_batches",
             "doc_attachments",
         ):
@@ -440,7 +437,12 @@ class Owners:
         """The relative path of the file that holds `record` (with its
         `recordType`)."""
         table = record["recordType"]
-        if table in ("discussion_docs", "doc_versions", "review_batches"):
+        if table in (
+            "discussion_docs",
+            "doc_versions",
+            "doc_version_amends",
+            "review_batches",
+        ):
             return _doc_file(record["doc_id"])
         if table == "annotations":
             if record.get("doc_id"):
@@ -1149,11 +1151,19 @@ def restore_rows(store, records, *, replace=False, checked=False):
             "SELECT sql FROM sqlite_master WHERE name='annotations_no_delete_published'"
         ).fetchone()[0]
         store.conn.execute("DROP TRIGGER annotations_no_delete_published")
+        # Amendments are insert-only too; a replace empties them with the rest.
+        amends_trigger = store.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='doc_version_amends_no_delete'"
+        ).fetchone()
+        if amends_trigger:
+            store.conn.execute("DROP TRIGGER doc_version_amends_no_delete")
         present_tables = _present_tables(store)
         for table in reversed(TABLES):
             if table in present_tables:
                 store.conn.execute(f"DELETE FROM {table}")
         store.conn.execute(trigger)
+        if amends_trigger:
+            store.conn.execute(amends_trigger[0])
         if counter_trigger:
             store.conn.execute(counter_trigger)
     present = _present_tables(store)
@@ -1175,6 +1185,11 @@ def restore_rows(store, records, *, replace=False, checked=False):
         if table == "annotations":
             _restore_annotations(store, rows)
             continue
+        if table == "doc_version_amends":
+            # Each amendment follows the one before it (the chain trigger).
+            rows = sorted(
+                rows, key=lambda r: (r["doc_id"], r["version_seq"], r["rev"])
+            )
         if table == "counters":
             for row in rows:
                 store.conn.execute(

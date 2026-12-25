@@ -610,7 +610,7 @@ def test_patch_updates_doc_links_atomically_and_the_page_follows(web):
     text = "Now cites [[Renamed]]."
     put = client.put(
         f"{base}/body", headers=headers,
-        json={"body": text,
+        json={"mode": "new-version", "body": text,
               "expectedSha256": hashlib.sha256(current["body"].encode()).hexdigest()},
     )  # fmt: skip
     assert put.status_code == 200, put.text
@@ -886,6 +886,7 @@ def test_historical_doc_version_and_put_body_project_refs(world):  # noqa: F811
     r1 = client.put(
         "/api/research/workspaces/current/documents/runs_doc/maindoc/body",
         json={
+            "mode": "new-version",
             "body": "See [[doca]] and [[PLAN-900A]]",
             "expected_updated_at": initial["updated_at"],
         },
@@ -899,7 +900,8 @@ def test_historical_doc_version_and_put_body_project_refs(world):  # noqa: F811
     # Save v2 changing link to [[docb]].
     r2 = client.put(
         "/api/research/workspaces/current/documents/runs_doc/maindoc/body",
-        json={"body": "Now [[docb]]", "expected_updated_at": d1["updatedAt"]},
+        json={"mode": "new-version",
+            "body": "Now [[docb]]", "expected_updated_at": d1["updatedAt"]},
         headers=headers,
     )
     assert r2.status_code == 200, r2.text

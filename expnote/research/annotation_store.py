@@ -248,7 +248,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -693,6 +693,7 @@ TABLES = (
     "discussion_rounds",
     "discussion_docs",
     "doc_versions",
+    "doc_version_amends",
     "review_batches",
     "annotations",
     "annotation_replies",
@@ -730,6 +731,7 @@ KEYS = dict(
             "topic_id",
             "doc_id",
             "version_seq",
+            "doc_id, version_seq, rev",
             "batch_id",
             "id",
             "reply_id",
@@ -1446,6 +1448,7 @@ class AnnotationStore:
         _migrate_v26_to_v27(store, record_event=False)
         _migrate_v27_to_v28(store, record_event=False)
         _migrate_v28_to_v29(store, record_event=False)
+        _migrate_v29_to_v30(store, record_event=False)
         return store
 
     @classmethod
@@ -1544,6 +1547,7 @@ class AnnotationStore:
             _migrate_v26_to_v27(store, record_event=False)
             _migrate_v27_to_v28(store, record_event=False)
             _migrate_v28_to_v29(store, record_event=False)
+            _migrate_v29_to_v30(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -1706,6 +1710,8 @@ class AnnotationStore:
                     values.pop(column, None)
         if "author_product" not in columns:
             values.pop("author_product", None)
+        if table == "annotations" and "anchor_rev" not in columns:
+            values.pop("anchor_rev", None)
         if not set(values) <= columns:
             raise ValueError("unknown columns")
         return self.conn.execute(
@@ -1936,12 +1942,10 @@ class AnnotationStore:
     def _doc(self, doc_id, sha, *, allow_historical=False):
         doc = self.get("discussion_docs", doc_id)
         if doc["current_sha256"] != sha:
+            # A text of an earlier version, or an earlier revision of an
+            # amended one (the current version first).
             historical = (
-                self.conn.execute(
-                    "SELECT version_seq FROM doc_versions WHERE doc_id=? AND sha256=? "
-                    "ORDER BY version_seq DESC LIMIT 1",
-                    (doc_id, sha),
-                ).fetchone()
+                locate_revision(self.conn, doc["doc_id"], sha)
                 if allow_historical
                 else None
             )
@@ -1949,6 +1953,104 @@ class AnnotationStore:
                 raise conflict("document SHA changed")
             return {**doc, "current_sha256": sha, "current_version_seq": historical[0]}
         return doc
+
+    def _on_current_version(self, ann, sha) -> bool:
+        """Whether `ann` is on its document's current version, `sha` being that
+        version's own text: an amendment since leaves it current."""
+        doc = self.get("discussion_docs", ann["doc_id"])
+        seq = doc["current_version_seq"]
+        return bool(
+            seq
+            and ann.get("version_seq") == seq
+            and revision_shas(self.conn, doc["doc_id"], seq).get(0) == sha
+        )
+
+    def _revision_of(self, doc_id, version_seq, sha):
+        """`(original sha, rev)` of the text `sha` within version `version_seq`:
+        what an annotation or batch on that text records (`version_sha256` is
+        always the version's own sha, `anchor_rev` the revision)."""
+        shas = revision_shas(self.conn, doc_id, version_seq)
+        revs = [rev for rev, value in shas.items() if value == sha]
+        if not revs:
+            raise conflict("no stored version of this text at that number")
+        return shas[0], max(revs)
+
+    def amend_version(
+        self,
+        doc_id,
+        *,
+        expected_sha256,
+        sha256,
+        author_type="agent",
+        author_id=None,
+        author_model=None,
+        author_product=None,
+        note="",
+    ):
+        """Fix the text of the current version in place: an insert-only
+        `doc_version_amends` row (the next `rev`), `current_sha256` points at
+        the new text, and the version number, its annotations, batches and
+        supplements stay. The text must already be in `doc_texts`; nothing is
+        overwritten. Compare-and-swap on the current text (`expected_sha256`).
+        Returns `{docId, versionSeq, amendRev, sha256, parentSha256, created}`;
+        the same text again is a no-op (`created` False)."""
+        old = self.get("discussion_docs", doc_id)
+        doc_id = old["doc_id"]
+        seq = old["current_version_seq"]
+        if not seq:
+            raise conflict(f"{doc_id} has no recorded version to amend")
+        if expected_sha256 is not None and old["current_sha256"] != expected_sha256:
+            raise conflict("document SHA changed")
+        parent = effective_sha(self.conn, doc_id, seq)
+        if parent != old["current_sha256"]:
+            raise conflict(
+                f"{doc_id}: the current text is not the latest text of v{seq}"
+            )
+        rev = amend_rev(self.conn, doc_id, seq)
+        if sha256 == parent:
+            return {
+                "docId": doc_id,
+                "versionSeq": int(seq),
+                "amendRev": rev,
+                "sha256": sha256,
+                "parentSha256": parent,
+                "created": False,
+            }
+        if not self.conn.execute(
+            "SELECT 1 FROM doc_texts WHERE sha256=?", (sha256,)
+        ).fetchone():
+            raise conflict("the amended text is not stored")
+        at = now_iso()
+        row = dict(
+            doc_id=doc_id,
+            version_seq=int(seq),
+            rev=rev + 1,
+            sha256=sha256,
+            parent_sha256=parent,
+            author_type=author_type,
+            author_id=author_id,
+            author_model=author_model,
+            author_product=author_product,
+            note=note or "",
+            created_at=at,
+        )
+        self.insert("doc_version_amends", row)
+        self.conn.execute(
+            "UPDATE discussion_docs SET current_sha256=?, version=version+1, "
+            "updated_at=? WHERE doc_id=?",
+            (sha256, at, doc_id),
+        )
+        new = self.get("discussion_docs", doc_id)
+        self.event("version", doc_id, "amend", None, row)
+        self.event("doc", doc_id, "amend", old, new)
+        return {
+            "docId": doc_id,
+            "versionSeq": int(seq),
+            "amendRev": rev + 1,
+            "sha256": sha256,
+            "parentSha256": parent,
+            "created": True,
+        }
 
     # -- schema v15: counters, allocators, Overview doc registry --------
 
@@ -2204,6 +2306,10 @@ class AnnotationStore:
         author_type="system",
         change_note="",
         append=False,
+        amend=False,
+        author_id=None,
+        author_model=None,
+        author_product=None,
     ):
         """Record `text` as a version of `doc` unless its sha is already
         recorded for the doc. One version row per distinct sha per doc:
@@ -2216,38 +2322,67 @@ class AnnotationStore:
         document's head still gets a NEW version row, so A -> B -> A is three
         versions and the current one is the last, never the first; only the
         head's own sha is idempotent. The text itself is stored once.
-        Returns {"versionSeq", "sha256", "created"}."""
+
+        With `amend` (an actual edit that fixes the current version) a text
+        that is not the head's is recorded as the next amendment of the
+        current version instead (`amend_version`): the version number stays.
+        Returns {"versionSeq", "sha256", "created", "amendRev",
+        "originalSha256"} (`amendRev`: the revision of the version that holds
+        this text; `originalSha256`: the version's own text)."""
         doc_id = doc["doc_id"] if isinstance(doc, dict) else doc
         current = self.get("discussion_docs", doc_id)
+        doc_id = current["doc_id"]
         raw = text.encode("utf-8") if isinstance(text, str) else bytes(text)
-        known = [
-            r[0]
-            for r in self.conn.execute(
-                "SELECT version_seq FROM doc_versions WHERE doc_id=? AND sha256=? "
-                "ORDER BY version_seq",
-                (doc_id, sha256),
-            ).fetchall()
-        ]
-        if append and known and current["current_sha256"] != sha256:
-            known = []
+
+        def result(seq, rev, created):
+            shas = revision_shas(self.conn, doc_id, seq)
+            return {
+                "versionSeq": int(seq),
+                "sha256": sha256,
+                "created": created,
+                "amendRev": int(rev),
+                "originalSha256": shas.get(0, sha256),
+            }
+
+        if current["current_version_seq"] and current["current_sha256"] == sha256:
+            known = (int(current["current_version_seq"]), None)
+        elif append or amend:
+            known = None
+        else:
+            known = locate_revision(self.conn, doc_id, sha256)
         if known:
             if disk_sha256 is not None and disk_sha256 != current.get("disk_sha256"):
                 self.conn.execute(
                     "UPDATE discussion_docs SET disk_sha256=? WHERE doc_id=?",
                     (disk_sha256, doc_id),
                 )
-            seq = (
-                current["current_version_seq"]
-                if current["current_sha256"] == sha256
-                else known[-1]
-            )
-            return {"versionSeq": int(seq), "sha256": sha256, "created": False}
+            seq, rev = known
+            if rev is None:
+                rev = amend_rev(self.conn, doc_id, seq)
+            return result(seq, rev, False)
         self.conn.execute(
             "INSERT INTO doc_texts(sha256, body, size, stored_at) "
             "SELECT ?,?,?,? WHERE NOT EXISTS "
             "(SELECT 1 FROM doc_texts WHERE sha256=?)",
             (sha256, raw, len(raw), now_iso(), sha256),
         )
+        if amend and current["current_version_seq"]:
+            done = self.amend_version(
+                doc_id,
+                expected_sha256=current["current_sha256"],
+                sha256=sha256,
+                author_type=author_type,
+                author_id=author_id,
+                author_model=author_model,
+                author_product=author_product,
+                note=change_note,
+            )
+            if disk_sha256 is not None and disk_sha256 != current.get("disk_sha256"):
+                self.conn.execute(
+                    "UPDATE discussion_docs SET disk_sha256=? WHERE doc_id=?",
+                    (disk_sha256, doc_id),
+                )
+            return result(done["versionSeq"], done["amendRev"], done["created"])
         new_seq = int(
             self.conn.execute(
                 "SELECT COALESCE(MAX(version_seq),0)+1 FROM doc_versions "
@@ -2288,14 +2423,10 @@ class AnnotationStore:
             round_no=None,
         )
         self.event("doc", doc_id, "rewrite", current, new)
-        return {"versionSeq": new_seq, "sha256": sha256, "created": True}
+        return result(new_seq, 0, True)
 
     def _stored_version(self, doc, version_seq, sha):
-        found = self.conn.execute(
-            "SELECT 1 FROM doc_versions WHERE doc_id=? AND version_seq=? AND sha256=?",
-            (doc["doc_id"], version_seq, sha),
-        ).fetchone()
-        if found is None:
+        if sha not in revision_shas(self.conn, doc["doc_id"], version_seq).values():
             raise conflict("no stored version of this text at that number")
         return {**doc, "current_version_seq": version_seq}
 
@@ -2322,11 +2453,15 @@ class AnnotationStore:
             )
         if version_seq is not None:
             doc = self._stored_version(doc, version_seq, expected_version)
+        # A batch is on the version, whatever amendments it has (or gets).
+        original, _rev = self._revision_of(
+            doc["doc_id"], doc["current_version_seq"], expected_version
+        )
         row = dict(
             batch_id=self.next_batch_id(),
-            doc_id=doc_id,
+            doc_id=doc["doc_id"],
             version_seq=doc["current_version_seq"],
-            version_sha256=expected_version,
+            version_sha256=original,
             status="draft",
             author_id=author_id,
             summary_note="",
@@ -2383,6 +2518,11 @@ class AnnotationStore:
         doc = self._doc(doc_id, expected_version, allow_historical=True)
         if version_seq is not None:
             doc = self._stored_version(doc, version_seq, expected_version)
+        # `version_sha256` is the version's own text; `anchor_rev` says which
+        # revision of it (an amended version's) the anchor was made on.
+        original, rev = self._revision_of(
+            doc["doc_id"], doc["current_version_seq"], expected_version
+        )
         if batch_id:
             batch = self.get("review_batches", batch_id)
             if (
@@ -2392,7 +2532,7 @@ class AnnotationStore:
                 batch["status"],
             ) != (
                 doc_id,
-                expected_version,
+                original,
                 doc["current_version_seq"],
                 "draft",
             ):
@@ -2412,7 +2552,8 @@ class AnnotationStore:
             },
             doc_id=doc_id,
             version_seq=doc["current_version_seq"],
-            version_sha256=expected_version,
+            version_sha256=original,
+            anchor_rev=rev,
             batch_id=batch_id,
             round_no=(
                 round_no
@@ -2470,12 +2611,8 @@ class AnnotationStore:
             base_seq if base_seq is not None else base_doc["current_version_seq"]
         )
         if edited_seq is None:
-            ver = self.conn.execute(
-                "SELECT version_seq FROM doc_versions "
-                "WHERE doc_id=? AND sha256=? ORDER BY version_seq DESC LIMIT 1",
-                (doc_id, edited_sha),
-            ).fetchone()
-            resolved_edited_seq = ver["version_seq"] if ver else resolved_base_seq
+            ver = locate_revision(self.conn, base_doc["doc_id"], edited_sha)
+            resolved_edited_seq = ver[0] if ver else resolved_base_seq
         else:
             resolved_edited_seq = edited_seq
         key = (
@@ -2486,15 +2623,13 @@ class AnnotationStore:
             "SELECT 1 FROM annotations WHERE ingest_key=?", (key,)
         ).fetchone():
             return None
-        target_sha = (
-            edited_sha
-            if self.conn.execute(
-                "SELECT 1 FROM doc_versions "
-                "WHERE doc_id=? AND version_seq=? AND sha256=?",
-                (doc_id, resolved_edited_seq, edited_sha),
-            ).fetchone()
-            else base_sha
-        )
+        # The version's own text, and the revision of it the comment is on.
+        shas = revision_shas(self.conn, base_doc["doc_id"], resolved_edited_seq)
+        on = [rev for rev, value in shas.items() if value == edited_sha] or [
+            rev for rev, value in shas.items() if value == base_sha
+        ]
+        target_sha = shas.get(0, base_sha) if on else base_sha
+        target_rev = max(on) if on else 0
         stored_anchor = {
             **anchor,
             "baseVersionSeq": resolved_base_seq,
@@ -2514,6 +2649,7 @@ class AnnotationStore:
             doc_id=doc_id,
             version_seq=resolved_edited_seq,
             version_sha256=target_sha,
+            anchor_rev=target_rev,
             round_no=self.open_round_no(base_doc["topic_id"]),
             kind=kind,
             origin="external_edit",
@@ -2619,7 +2755,7 @@ class AnnotationStore:
                 "USAGE_BAD_OPTION", "nonempty reply body required", exit_code=2
             )
         ann = self.get("annotations", ann_id)
-        if require_current:
+        if require_current and not self._on_current_version(ann, expected_version):
             self._doc(ann["doc_id"], expected_version)
         self._check(ann, expected_ann_version)
         if (
@@ -2788,15 +2924,38 @@ class AnnotationStore:
         return row
 
     def edit_draft(
-        self, ann_id, *, expected_version, body, anchor, category=None, intent=None
+        self,
+        ann_id,
+        *,
+        expected_version,
+        body,
+        anchor,
+        category=None,
+        intent=None,
+        anchor_sha256=None,
     ):
         """A draft's body, anchor and (when given) category and intent; a
         published annotation is immutable, category and intent included.
-        Notes clear intent. Otherwise None preserves the existing intent."""
+        Notes clear intent. Otherwise None preserves the existing intent.
+
+        A new anchor was made on the text `anchor_sha256` (the text the page
+        showed, one of the version's revisions): `anchor_rev` becomes that
+        revision. Without it, a changed anchor is taken to be on the version's
+        latest text."""
         old = self.get("annotations", ann_id)
         self._check(old, expected_version)
         if old["visibility"] != "draft":
             raise conflict("only drafts can be edited")
+        anchor_rev = int(old.get("anchor_rev") or 0)
+        if old.get("doc_id") and (
+            anchor_sha256 is not None or anchor != json.loads(old["anchor_json"])
+        ):
+            if anchor_sha256 is not None:
+                anchor_rev = self._revision_of(
+                    old["doc_id"], old["version_seq"], anchor_sha256
+                )[1]
+            else:
+                anchor_rev = amend_rev(self.conn, old["doc_id"], old["version_seq"])
         category = check_annotation_category(
             category if category is not None else old.get("category")
         )
@@ -2804,11 +2963,12 @@ class AnnotationStore:
             intent if intent is not None else old.get("intent")
         )
         self.conn.execute(
-            "UPDATE annotations SET body=?,anchor_json=?,category=?,intent=?,"
-            "updated_at=?,version=version+1 WHERE id=?",
+            "UPDATE annotations SET body=?,anchor_json=?,anchor_rev=?,category=?,"
+            "intent=?,updated_at=?,version=version+1 WHERE id=?",
             (
                 body,
                 dump(anchor),
+                anchor_rev,
                 category,
                 None if category == "note" else intent,
                 now_iso(),
@@ -6687,6 +6847,294 @@ def _migrate_v28_to_v29(store, *, record_event=True):
     return True
 
 
+# A small fix of a version's text (schema v30): the version keeps its number and
+# its annotations; each amendment is one insert-only row whose text lives in
+# `doc_texts`. `rev` counts 1, 2, ... per version and each row amends the text
+# the version had just before (`parent_sha256`): the latest row's text, else the
+# version's own.
+AMENDS_TABLE_SQL = """CREATE TABLE IF NOT EXISTS doc_version_amends (
+    doc_id TEXT NOT NULL,
+    version_seq INTEGER NOT NULL,
+    rev INTEGER NOT NULL CHECK(rev >= 1),
+    sha256 TEXT NOT NULL,
+    parent_sha256 TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('user', 'agent', 'system')),
+    author_id TEXT,
+    author_model TEXT,
+    author_product TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (doc_id, version_seq, rev),
+    FOREIGN KEY (doc_id, version_seq) REFERENCES doc_versions(doc_id, version_seq)
+)"""
+AMENDS_TRIGGERS_SQL = (
+    """CREATE TRIGGER IF NOT EXISTS doc_version_amends_immutable
+BEFORE UPDATE ON doc_version_amends
+BEGIN
+    SELECT RAISE(ABORT, 'doc_version_amends are immutable');
+END""",
+    """CREATE TRIGGER IF NOT EXISTS doc_version_amends_no_delete
+BEFORE DELETE ON doc_version_amends
+BEGIN
+    SELECT RAISE(ABORT, 'doc_version_amends cannot be deleted');
+END""",
+    """CREATE TRIGGER IF NOT EXISTS doc_version_amends_chain
+BEFORE INSERT ON doc_version_amends
+WHEN NEW.rev != (SELECT COALESCE(MAX(a.rev), 0) + 1 FROM doc_version_amends a
+        WHERE a.doc_id = NEW.doc_id AND a.version_seq = NEW.version_seq)
+    OR NEW.parent_sha256 IS NOT COALESCE(
+        (SELECT a.sha256 FROM doc_version_amends a
+            WHERE a.doc_id = NEW.doc_id AND a.version_seq = NEW.version_seq
+            ORDER BY a.rev DESC LIMIT 1),
+        (SELECT v.sha256 FROM doc_versions v
+            WHERE v.doc_id = NEW.doc_id AND v.version_seq = NEW.version_seq))
+BEGIN
+    SELECT RAISE(ABORT, 'an amendment follows the latest text of its version');
+END""",
+)
+AMENDS_TRIGGERS = tuple(statement.split()[5] for statement in AMENDS_TRIGGERS_SQL)
+
+# The text revision of its version an annotation's anchor was made on (v30):
+# fixed once published, like the anchor itself.
+V30_PUBLISHED_IMMUTABLE_SQL = (
+    V27_PUBLISHED_IMMUTABLE_SQL.replace(
+        "    anchor_json,\n", "    anchor_json,\n    anchor_rev,\n", 1
+    )
+    .replace(
+        "AND NEW.anchor_json IS OLD.anchor_json",
+        "AND NEW.anchor_json IS OLD.anchor_json\n"
+        "    AND NEW.anchor_rev IS OLD.anchor_rev",
+    )
+    .replace(
+        "AND NEW.anchor_json = OLD.anchor_json AND NEW.body = OLD.body",
+        "AND NEW.anchor_json = OLD.anchor_json AND NEW.body = OLD.body\n"
+        "    AND NEW.anchor_rev IS OLD.anchor_rev",
+    )
+)
+
+
+def _migrate_v29_to_v30(store, *, record_event=True):
+    """Amendments of a version (`doc_version_amends`, insert-only) and the text
+    revision an annotation was anchored on (`annotations.anchor_rev`, 0 for
+    every existing row: each was made on its version's own text). Only the
+    published-immutable trigger is rebuilt, to freeze `anchor_rev` too."""
+    conn = store.conn
+    with _raw_transaction(conn):
+        if int(store.meta_get("schema_version") or 1) >= 30:
+            return False
+        conn.execute(AMENDS_TABLE_SQL)
+        for statement in AMENDS_TRIGGERS_SQL:
+            conn.execute(statement)
+        if "anchor_rev" not in _columns(conn, "annotations"):
+            conn.execute(
+                "ALTER TABLE annotations ADD COLUMN "
+                "anchor_rev INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute("DROP TRIGGER IF EXISTS annotations_published_immutable")
+        conn.execute(V30_PUBLISHED_IMMUTABLE_SQL)
+        if conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("migration foreign key check failed")
+        store.meta_set("schema_version", "30")
+        if record_event:
+            store.event(
+                "store",
+                "annotations",
+                "migrate",
+                {"schema_version": 29},
+                {"schema_version": 30},
+            )
+    return True
+
+
+# ---- amendments (schema v30) ----------------------------------------------------
+
+
+def _has_amends(conn) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='doc_version_amends'"
+        ).fetchone()
+    )
+
+
+def _dict_rows(cursor) -> list[dict]:
+    """The rows of `cursor` as dicts, whatever the connection's row factory."""
+    names = [c[0] for c in cursor.description]
+    return [dict(zip(names, tuple(r), strict=True)) for r in cursor]
+
+
+def version_amends(conn, doc_id, version_seq) -> list[dict]:
+    """The amendments of version `version_seq` of `doc_id`, oldest first."""
+    if version_seq is None or not _has_amends(conn):
+        return []
+    return _dict_rows(
+        conn.execute(
+            "SELECT * FROM doc_version_amends WHERE doc_id=? AND version_seq=? "
+            "ORDER BY rev",
+            (doc_id, int(version_seq)),
+        )
+    )
+
+
+def amends_by_version(conn, doc_ids=None) -> dict[tuple, list[dict]]:
+    """`{(doc_id, version_seq): [amend rows, oldest first]}` in one query."""
+    if not _has_amends(conn):
+        return {}
+    out: dict[tuple, list[dict]] = {}
+    for row in _dict_rows(
+        conn.execute(
+            "SELECT * FROM doc_version_amends ORDER BY doc_id, version_seq, rev"
+        )
+    ):
+        if doc_ids is not None and row["doc_id"] not in doc_ids:
+            continue
+        out.setdefault((row["doc_id"], int(row["version_seq"])), []).append(row)
+    return out
+
+
+def revision_shas(conn, doc_id, version_seq) -> dict[int, str]:
+    """`{rev: sha256}` of one version: rev 0 is the version's own text."""
+    row = conn.execute(
+        "SELECT sha256 FROM doc_versions WHERE doc_id=? AND version_seq=?",
+        (doc_id, version_seq),
+    ).fetchone()
+    if row is None:
+        return {}
+    out = {0: row[0]}
+    for amend in version_amends(conn, doc_id, version_seq):
+        out[int(amend["rev"])] = amend["sha256"]
+    return out
+
+
+def effective_sha(conn, doc_id, version_seq) -> str | None:
+    """The text of version `version_seq` now: its latest amendment's, else its own."""
+    shas = revision_shas(conn, doc_id, version_seq)
+    return shas[max(shas)] if shas else None
+
+
+def amend_rev(conn, doc_id, version_seq) -> int:
+    """The latest amendment number of a version (0: never amended)."""
+    if version_seq is None or not _has_amends(conn):
+        return 0
+    return int(
+        conn.execute(
+            "SELECT COALESCE(MAX(rev), 0) FROM doc_version_amends "
+            "WHERE doc_id=? AND version_seq=?",
+            (doc_id, int(version_seq)),
+        ).fetchone()[0]
+    )
+
+
+def anchor_sha(conn, ann) -> str | None:
+    """The sha of the text an annotation's anchor was made on: its version's
+    own text (`anchor_rev` 0), else that amendment's. A revision the store does
+    not hold (a partial restore) falls back to the version's own text."""
+    rev = int(ann.get("anchor_rev") or 0)
+    if not rev or ann.get("doc_id") is None:
+        return ann.get("version_sha256")
+    shas = revision_shas(conn, ann["doc_id"], ann["version_seq"])
+    return shas.get(rev) or ann.get("version_sha256")
+
+
+def locate_revision(conn, doc_id, sha, version_seq=None):
+    """`(version_seq, rev)` of the text `sha` of `doc_id`, or None.
+
+    With `version_seq` only that version is searched. Otherwise the current
+    version wins, then the latest version and, within one, the latest revision
+    holding that text."""
+    if not sha:
+        return None
+    rows = [
+        (int(r[0]), 0)
+        for r in conn.execute(
+            "SELECT version_seq FROM doc_versions WHERE doc_id=? AND sha256=?",
+            (doc_id, sha),
+        )
+    ]
+    if _has_amends(conn):
+        rows += [
+            (int(r[0]), int(r[1]))
+            for r in conn.execute(
+                "SELECT version_seq, rev FROM doc_version_amends "
+                "WHERE doc_id=? AND sha256=?",
+                (doc_id, sha),
+            )
+        ]
+    if version_seq is not None:
+        rows = [r for r in rows if r[0] == int(version_seq)]
+    if not rows:
+        return None
+    head = conn.execute(
+        "SELECT current_version_seq FROM discussion_docs WHERE doc_id=?", (doc_id,)
+    ).fetchone()
+    current = int(head[0]) if head and head[0] is not None else None
+    return max(rows, key=lambda r: (r[0] == current, r[0], r[1]))
+
+
+def amend_view(row) -> dict:
+    """One amendment as a payload entry (camelCase, deterministic)."""
+    return {
+        "rev": int(row["rev"]),
+        "sha256": row["sha256"],
+        "parentSha256": row["parent_sha256"],
+        "authorType": row["author_type"],
+        "authorId": row.get("author_id"),
+        "authorModel": row.get("author_model"),
+        "authorProduct": row.get("author_product"),
+        "note": row.get("note") or "",
+        "createdAt": row["created_at"],
+    }
+
+
+VERSION_CHOICES = ("amend", "new-version")
+
+
+def check_version_choice(choice) -> str | None:
+    """`amend`, `new-version` or None; anything else is a usage error."""
+    if choice is None or choice in VERSION_CHOICES:
+        return choice
+    raise ResearchError(
+        "USAGE_BAD_VALUE",
+        f"mode must be one of {', '.join(VERSION_CHOICES)}, not {choice!r}",
+        exit_code=2,
+    )
+
+
+def version_choice_required(doc_label, *, amend_command, new_command, web=False):
+    """The refusal of a text change on a document that has a recorded version
+    when neither `--amend` nor `--new-version` (`mode` on the web) was given."""
+    if web:
+        message = (
+            f"{doc_label} already has a recorded version: the save names its "
+            'mode, "amend" (fix this version: its number and annotations stay) or '
+            '"new-version"'
+        )
+        remediation = 'send mode: "amend" or mode: "new-version"'
+    else:
+        message = (
+            f"{doc_label} already has a recorded version: say whether this change "
+            "fixes it in place (--amend: the version number and its annotations "
+            "stay) or is a new version (--new-version)"
+        )
+        remediation = (
+            f"a small fix or correction: {amend_command}; a substantive "
+            f"rewrite: {new_command}"
+        )
+    return ResearchError(
+        "VERSION_CHOICE_REQUIRED",
+        message,
+        exit_code=2,
+        remediation=remediation,
+        details={"choices": list(VERSION_CHOICES)},
+    )
+
+
+def version_fact(seq, rev) -> dict:
+    """`{"seq": n, "amendRev": k}`: the deterministic version fact of a write."""
+    return {"seq": int(seq) if seq is not None else None, "amendRev": int(rev or 0)}
+
+
 MIGRATIONS = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
@@ -6716,4 +7164,5 @@ MIGRATIONS = {
     26: _migrate_v26_to_v27,
     27: _migrate_v27_to_v28,
     28: _migrate_v28_to_v29,
+    29: _migrate_v29_to_v30,
 }

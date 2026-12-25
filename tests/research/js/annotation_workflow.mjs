@@ -122,8 +122,9 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   composer.byTag('textarea')[0].value = 'look this up';
   composer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
   await settle();
+  // Every create carries the version shown.
   assert.deepEqual(writes, [['docs/DOC-1/annotations', {
-    body: 'look this up', anchor: null, expectedSha256: 'sha',
+    body: 'look this up', anchor: null, expectedSha256: 'sha', versionSeq: 2,
     category: 'read', intent: 'research',
   }, 'POST']]);
   // A note is created with no intent at all.
@@ -133,7 +134,7 @@ const buttonOf = (root, text) => root.byTag('button').find(b => b.textContent ==
   composer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
   await settle();
   assert.deepEqual(writes, [['docs/DOC-1/annotations', {
-    body: 'just for me', anchor: null, expectedSha256: 'sha',
+    body: 'just for me', anchor: null, expectedSha256: 'sha', versionSeq: 2,
     category: 'note', intent: null,
   }, 'POST']]);
   // Ask now is a question, and asks with the intent the server stores.

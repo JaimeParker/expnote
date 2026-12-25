@@ -63,6 +63,11 @@ function makeCtx({arg = '', params = '', api} = {}) {
     invalidated, toasts,
   };
 }
+const saveForm = (page) => page.node.byTag('form')[0];
+const saveButtons = (page) => saveForm(page).byClass('record-actions').at(-1).byTag('button').slice(0, -1); // the banner's row comes first, Cancel last
+const submitForm = async (page) => { saveForm(page).dispatch('submit'); await settle(8); };
+const press = async (button) => { button.dispatch('click'); await settle(8); };
+const enText = async (key) => (await import('/research/i18n-research.js')).t(key);
 const fetchCalls = [];
 globalThis.fetch = async (url, options) => { fetchCalls.push({url, options}); return {ok: true, status: 200, json: async () => ({ok: true, data: {}})}; };
 
@@ -82,6 +87,34 @@ function noteEnv(caps) {
 }
 const buttons = (page, cls) => page.node.byTag('button').filter(b => (b.getAttribute('class') || '').split(/\s+/).includes(cls));
 
+// ---- leaving the form comes back to the reading position by anchor, not the raw scrollY ----
+{
+  const api = async (path) => (path.endsWith('/body')
+    ? {ok: true, data: {kind: 'analysis', body: 'b', sha256: 's', capabilities: {edit: true}}}
+    : {ok: true, data: noteEnv()});
+  const {ctx} = makeCtx({arg: 'Toy guide', api});
+  const page = new AnalysisDocPage(ctx);
+  document.body.append(page.node);
+  await page.start();
+  await settle();
+  let headingTop = 120;
+  const origRect = Element_.prototype.getBoundingClientRect, origScroll = globalThis.window.scrollTo;
+  Element_.prototype.getBoundingClientRect = function () {
+    return this.getAttribute?.('id') === 'n1' ? {top: headingTop, bottom: headingTop + 30, left: 0, right: 0, width: 0, height: 30} : origRect.call(this);
+  };
+  const scrolls = [];
+  globalThis.scrollY = 700;
+  globalThis.window.scrollTo = (arg) => { scrolls.push(arg); };
+  await page.beginEdit();
+  headingTop = 220; // the reader comes back with 100px more above the heading
+  await page.cancelEdit({confirm: false});
+  Element_.prototype.getBoundingClientRect = origRect;
+  globalThis.window.scrollTo = origScroll;
+  assert.deepEqual(scrolls.at(-1), {top: 800, left: 0, behavior: 'instant'}, 'the heading keeps its offset: 700 + (220 - 120)');
+  page.destroy();
+  console.log('leaving the form restores the reading anchor passed');
+}
+
 // ---- an Overview leaf edits its body: GET .../body first, PUT with the stamp, then reloads ----
 {
   const calls = [], writes = [];
@@ -97,6 +130,11 @@ const buttons = (page, cls) => page.node.byTag('button').filter(b => (b.getAttri
   await page.start();
   await settle();
   assert.equal(buttons(page, 'doc-edit').length, 1, 'the toolbar offers Edit when capabilities.edit is true');
+  // Out of the form, the reader's unsent text is what leaving would lose.
+  assert.equal(page.isDirty(), false);
+  page.hasUnsentInput = () => true;
+  assert.equal(page.isDirty(), true, 'an unsent annotation or reply makes the reader dirty');
+  delete page.hasUnsentInput;
   const before = calls.filter(c => !c.path.endsWith('/body')).length;
   await page.beginEdit();
   assert.ok(calls.some(c => c.path === '/projects/mockid/documents/analysis/Toy%20guide/body'), 'the stored text is fetched');
@@ -105,15 +143,25 @@ const buttons = (page, cls) => page.node.byTag('button').filter(b => (b.getAttri
   assert.equal(area.value, '# Toy\n\nold text\n', 'the form starts from the stored text');
   area.value = '# Toy\n\nnew text\n';
   assert.equal(page.isDirty(), true);
-  await page._submit(page.env);
-  await settle();
+  // a version is recorded: the save row offers to fix it (primary, the form's submit) or add one
+  assert.deepEqual(saveButtons(page).map(b => [b.textContent, b.getAttribute('data-mode'), b.getAttribute('type')]),
+    [[await enText('core.doc.amend'), 'amend', 'submit'], [await enText('core.doc.newVersion'), 'new-version', 'button']]);
+  assert.match(saveButtons(page)[0].getAttribute('class'), /\bprimary\b/);
+  assert.doesNotMatch(saveButtons(page)[1].getAttribute('class'), /\bprimary\b/);
+  await submitForm(page);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].url, '/api/research/projects/mockid/documents/analysis/Toy%20guide/body');
   assert.equal(writes[0].options.method, 'PUT');
   assert.equal(writes[0].options.headers['X-Expnote-Token'], 'tok123');
-  assert.deepEqual(JSON.parse(writes[0].options.body), {expectedSha256: 'sha-body', body: '# Toy\n\nnew text\n'});
+  assert.deepEqual(JSON.parse(writes[0].options.body), {expectedSha256: 'sha-body', body: '# Toy\n\nnew text\n', mode: 'amend'});
   assert.equal(page.isEditing(), false, 'a saved edit leaves the form');
   assert.ok(calls.filter(c => !c.path.endsWith('/body')).length > before, 'and fetches the page again');
+  await page.beginEdit();
+  page.node.byTag('textarea')[0].value = 'a rewrite';
+  await press(saveButtons(page)[1]);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(JSON.parse(writes[1].options.body), {expectedSha256: 'sha-body', body: 'a rewrite', mode: 'new-version'});
+  assert.equal(page.isEditing(), false);
   page.destroy();
   console.log('overview edit: body fetch, PUT with expectedSha256, reload passed');
 }
@@ -135,8 +183,82 @@ const buttons = (page, cls) => page.node.byTag('button').filter(b => (b.getAttri
   assert.equal(page.node.byTag('textarea')[0].value, 'my draft', 'and the draft');
   assert.equal(page.node.byClass('conflict-banner')[0].hasAttribute('hidden'), false);
   assert.match(page.node.textContent, /document changed/);
+  // Copy draft (ui.js copyText): the button says whether it copied; the draft stays either way.
+  const {copyMessage} = await import('/research/ui.js');
+  const copy = page.node.byClass('conflict-banner')[0].byTag('button')[0];
+  const copied = [];
+  navigator.clipboard.writeText = async (text) => { copied.push(text); };
+  copy.dispatch('click');
+  await settle();
+  assert.deepEqual(copied, [page._draftText()]);
+  assert.equal(copy.textContent, copyMessage('copied'));
+  navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  copy.dispatch('click');
+  await settle();
+  assert.equal(copy.textContent, copyMessage('failed'));
+  assert.equal(page.node.byTag('textarea')[0].value, 'my draft');
+  navigator.clipboard.writeText = async () => {};
   page.destroy();
-  console.log('overview edit: conflict keeps the draft passed');
+  console.log('overview edit: conflict keeps the draft, copy draft reports passed');
+}
+// ---- nothing recorded yet: one plain Save, and no mode in the payload ---------------------------
+{
+  const writes = [];
+  const env = () => ({...noteEnv(), annotation: {...noteEnv().annotation, versions: [], versionSeq: null, currentRecorded: false}});
+  const api = async (path) => (path.endsWith('/body') ? {ok: true, data: {body: 'text', sha256: 'sha-body'}} : {ok: true, data: env()});
+  globalThis.fetch = async (url, options) => { writes.push({url, options}); return {ok: true, status: 200, json: async () => ({ok: true, data: {}})}; };
+  const {ctx} = makeCtx({arg: 'Toy guide', api});
+  const page = new AnalysisDocPage(ctx);
+  document.body.append(page.node);
+  await page.start();
+  await settle();
+  await page.beginEdit();
+  assert.deepEqual(saveButtons(page).map(b => [b.textContent, b.hasAttribute('data-mode')]), [[await enText('runs.actions.save'), false]]);
+  page.node.byTag('textarea')[0].value = 'first text';
+  await submitForm(page);
+  assert.deepEqual(JSON.parse(writes[0].options.body), {expectedSha256: 'sha-body', body: 'first text'});
+  page.destroy();
+  console.log('overview edit: unrecorded document saves once, without a mode passed');
+}
+// ---- the server refuses the version mode (the page predates the document's versions) ------------
+for (const [code, key] of [['VERSION_CHOICE_REQUIRED', 'core.doc.versionChoiceRequired'], ['NOTHING_TO_AMEND', 'core.doc.nothingToAmend']]) {
+  const api = async (path) => (path.endsWith('/body') ? {ok: true, data: {body: 'text', sha256: 'sha-body'}} : {ok: true, data: noteEnv()});
+  globalThis.fetch = async () => ({ok: false, status: 422, json: async () => ({ok: false, error: {code, message: 'DOC-0045 server wording', remediation: 'send mode'}})});
+  const {ctx} = makeCtx({arg: 'Toy guide', api});
+  const page = new AnalysisDocPage(ctx);
+  document.body.append(page.node);
+  await page.start();
+  await settle();
+  await page.beginEdit();
+  page.node.byTag('textarea')[0].value = 'my draft';
+  await submitForm(page);
+  assert.equal(page.isEditing(), true, 'the form stays');
+  assert.equal(page.node.byTag('textarea')[0].value, 'my draft');
+  assert.equal(page.node.byClass('edit-status')[0].textContent, await enText(key), code);
+  assert.equal(page.node.byClass('conflict-banner')[0].hasAttribute('hidden'), false, 'copy draft and open latest are offered');
+  assert.ok(saveButtons(page).every(b => !b.disabled), 'the form unlocks');
+  page.destroy();
+}
+console.log('overview edit: version refusals are explained and keep the draft passed');
+// ---- copyText: copied, else the fallback selected for Ctrl+C, else failed ----------------------
+{
+  const {copyMessage, copyText} = await import('/research/ui.js');
+  const written = [];
+  navigator.clipboard.writeText = async (text) => { written.push(text); };
+  assert.equal(await copyText(42), 'copied');
+  assert.deepEqual(written, ['42']);
+  navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  const field = {tagName: 'TEXTAREA', selected: false, select() { this.selected = true; }};
+  assert.equal(await copyText('x', {fallback: field}), 'selected');
+  assert.equal(field.selected, true, 'a text field is selected for Ctrl+C');
+  assert.equal(await copyText('x'), 'failed');
+  const clipboard = navigator.clipboard;
+  delete navigator.clipboard;
+  assert.equal(await copyText('x'), 'failed', 'no clipboard API at all');
+  navigator.clipboard = clipboard;
+  navigator.clipboard.writeText = async () => {};
+  assert.deepEqual(['copied', 'selected', 'failed'].map(copyMessage).every(Boolean), true);
+  console.log('copyText outcomes passed');
 }
 // ---- the switches gate the page ------------------------------------------------------------------
 for (const [caps, expectButton, expectNote] of [
@@ -236,7 +358,7 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   assert.equal(page.writeBase(), '/workspaces/current/documents/runs_doc/doc-a');
   assert.equal(page.followupWriteBase(), page.writeBase());
   assert.equal(page.createPath(), 'annotations');
-  assert.equal(page.askPath(), null);
+  assert.deepEqual(page.annotationsDeclared().intents, ['question', 'revision'], 'Ask now and Request change, published at once');
   const linked = make('far-doc', 'w0123456789');
   assert.equal(linked.writeBase(), '/workspaces/w0123456789/documents/runs_doc/far-doc');
   assert.equal(linked.hrefForVersion(2), '#/doc/far-doc?ws=w0123456789&v=2');
@@ -295,14 +417,14 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   assert.equal(page.isEditing(), true, 'a confirmed one opens the form');
   // save: PATCH with the page's token header, the workspace and the stamp it read
   requests.length = 0;
+  assert.deepEqual(saveButtons(page).map(b => b.getAttribute('data-mode')), ['amend', 'new-version'], 'the Runs document offers the same two saves');
   page.node.byTag('textarea')[0].value = 'changed';
-  await page._submit(page.env);
-  await settle(6);
+  await submitForm(page);
   const patch = requests.find(r => r.options.method === 'PATCH');
   assert.ok(patch, 'the save is a PATCH');
   assert.ok(patch.url.startsWith('/api/docs/doc-a?') && patch.url.includes('ws=w0123456789'), `the save names the workspace: ${patch.url}`);
   assert.equal(patch.options.headers['X-Expnote-Token'], 'tok123', 'and carries the write token');
-  assert.equal(JSON.parse(patch.options.body).expected_updated_at, '2026-01-01T00:00:00+00:00');
+  assert.deepEqual(JSON.parse(patch.options.body), {expected_updated_at: '2026-01-01T00:00:00+00:00', title: 'Doc A', body: 'changed', mode: 'amend'});
   // the diff cache is scoped to the workspace
   const adapter = page.diffAdapter(page.env);
   assert.equal(adapter.cacheKey, 'runs_doc/w0123456789/doc-a');
@@ -317,6 +439,85 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   page.destroy();
   console.log('runs doc page: real mount, token + workspace save, charts, draft prompt, frame, CSP passed');
 }
+// ---- the Runs document page: both saves and "Record this version" send their mode ---------------
+{
+  const {SqliteDocPage} = await import('/research/runs/doc-page.js');
+  const docEnv = (versions) => ({
+    id: 'doc-a', title: 'Doc A', body: 'text', body_html: '<p>text</p>', updated_at: 'u1', runs: [],
+    capabilities: {annotate: true, edit: true, recordVersion: true},
+    annotation: annBlock({kind: 'runs_doc', docId: 'DOC-0001', sha256: 'sha-live', versions, currentRecorded, capabilities: {annotate: true, edit: true, recordVersion: true}}),
+  });
+  const writes = [];
+  let versions = [{version_seq: 1, annotation_count: 0}];
+  let currentRecorded = false;
+  let refusal = null;
+  globalThis.fetch = async (url, options = {}) => {
+    if (!options.method || options.method === 'GET') return {ok: true, status: 200, json: async () => docEnv(versions)};
+    writes.push({url: String(url), method: options.method, body: JSON.parse(options.body)});
+    if (!refusal) return {ok: true, status: 200, json: async () => (options.method === 'PATCH' ? docEnv(versions) : {ok: true, data: {}})};
+    // the two error shapes: the Runs routes' {detail, code}, the sidecar routes' envelope
+    const patch = options.method === 'PATCH';
+    return {ok: false, status: 422, text: async () => JSON.stringify({detail: 'server wording', code: refusal}),
+      json: async () => (patch ? {} : {ok: false, error: {code: refusal, message: 'server wording'}})};
+  };
+  const open = async () => {
+    const {ctx} = makeCtx({arg: 'doc-a', api: async () => ({ok: true, data: {}})});
+    const page = new SqliteDocPage(ctx);
+    document.body.append(page.node);
+    await page.start();
+    await settle(8);
+    return page;
+  };
+  const recordButtons = (page) => buttons(page, 'doc-record-version');
+
+  let page = await open();
+  await page.beginEdit();
+  page.node.byTag('textarea')[0].value = 'a rewrite';
+  await press(saveButtons(page)[1]);
+  assert.deepEqual([writes.at(-1).method, writes.at(-1).body.mode, writes.at(-1).body.body], ['PATCH', 'new-version', 'a rewrite']);
+  assert.equal(page.isEditing(), false);
+
+  assert.deepEqual(recordButtons(page).map(b => [b.textContent, b.getAttribute('data-mode')]),
+    [[await enText('core.doc.amend'), 'amend'], [await enText('core.doc.newVersion'), 'new-version']]);
+  assert.ok(page.node.byClass('doc-record-version-slot')[0].textContent.includes(await enText('core.doc.recordText')), 'the choices are captioned');
+  for (const [index, mode] of [[0, 'amend'], [1, 'new-version']]) {
+    await press(recordButtons(page)[index]);
+    assert.ok(writes.at(-1).url.endsWith('/documents/runs_doc/doc-a/versions'), writes.at(-1).url);
+    assert.deepEqual(writes.at(-1).body, {expectedSha256: 'sha-live', mode});
+  }
+
+  refusal = 'VERSION_CHOICE_REQUIRED';
+  await press(recordButtons(page)[0]);
+  assert.equal(page.node.byClass('doc-record-error')[0].textContent, await enText('core.doc.versionChoiceRequired'));
+  await page.beginEdit();
+  page.node.byTag('textarea')[0].value = 'draft';
+  await submitForm(page);
+  assert.equal(page.node.byClass('edit-status').at(-1).textContent, await enText('core.doc.versionChoiceRequired'), 'the PATCH refusal too');
+  assert.equal(page.node.byTag('textarea')[0].value, 'draft');
+  page.destroy();
+
+  refusal = null;
+  versions = [];
+  page = await open();
+  assert.deepEqual(recordButtons(page).map(b => [b.textContent, b.hasAttribute('data-mode')]), [[await enText('core.doc.recordVersion'), false]]);
+  await press(recordButtons(page)[0]);
+  assert.deepEqual(writes.at(-1).body, {expectedSha256: 'sha-live'});
+  await page.beginEdit();
+  assert.equal(saveButtons(page).length, 1);
+  page.node.byTag('textarea')[0].value = 'first';
+  await submitForm(page);
+  assert.equal(writes.at(-1).method, 'PATCH');
+  assert.ok(!('mode' in writes.at(-1).body));
+  page.destroy();
+
+  // The text shown is already recorded: nothing to record, no choices.
+  versions = [{version_seq: 1, annotation_count: 0}];
+  currentRecorded = true;
+  page = await open();
+  assert.equal(recordButtons(page).length, 0, 'no record choices for a recorded text');
+  page.destroy();
+  console.log('runs doc page: both saves, record-version modes, refusals and the unrecorded case passed');
+}
 // ---- an Overview or Runs document thread shows its unread chip and Mark as read, nothing methodology ----
 {
   const {mountAnnotationActivity} = await import('/research/annotation-activity.js');
@@ -328,7 +529,7 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
     const ann = {id: 'ANN-0001', status: 'answered', unreadCount: 2, lastAgentReplyId: 7, replies: [{author_type: 'agent', reply_id: 7, body: 'done'}], outcomes: [{seq: 1, kind: 'revised', note: 'n', target: {docId: 'DOC-0001', versionSeq: 2}}], ...over};
     const node = mountAnnotationActivity({
       ann, card, data: {annotationActivity: {awaiting: [{id: 'ANN-0001'}], review: [{id: 'ANN-0001'}], researched: [{id: 'ANN-0001'}]}},
-      adapter: {supportsBatches: false}, documentOnly: true,
+      adapter: {features: {batches: false}}, documentOnly: true,
       write: async (path, body, method) => { writes.push({path, body, method}); return {data: {unreadCount: 0}}; }, onToast() {},
     });
     return {card, node};
@@ -398,12 +599,34 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   await settle(6);
   assert.deepEqual(puts, [{path: '/document-capabilities', body: {kind: 'result', annotate: 'inherit'}}]);
   assert.equal(panel.query(e => Object.keys(e.attrs || {}).some(n => n === 'style' || /^on/i.test(n))).length, 0, 'no inline style or handler attribute in the settings panel');
-  console.log('settings documents: layers, fixed methodology, PUT bodies passed');
+  // A refused save says why in the status line, never "[object Object]".
+  const refusing = async () => { throw Object.assign(new Error('switch locked'), {code: 'FORBIDDEN'}); };
+  const saveFails = document.createElement('section');
+  document.body.append(saveFails);
+  await wireDocumentSettings({panel: saveFails, api, put: refusing, scope: 'global'}).open();
+  await settle();
+  const sel = saveFails.byTag('select').find(s => s.getAttribute('name') === 'result-annotate');
+  sel.value = 'inherit';
+  sel.dispatch('change', {type: 'change'});
+  await settle(6);
+  const note = saveFails.byClass('error').at(-1);
+  assert.ok(note && note.textContent.length > 0, 'the status line names the failure');
+  assert.doesNotMatch(saveFails.textContent, /\[object Object\]/);
+  // A failed load shows the error (ui.js errorBox), never "[object Object]".
+  const failed = document.createElement('section');
+  document.body.append(failed);
+  const refuse = async () => { throw Object.assign(new Error('settings unreadable'), {code: 'CONFIG_INVALID', remediation: 'expnote doctor'}); };
+  await wireDocumentSettings({panel: failed, api: refuse, put, scope: 'global'}).open();
+  await settle();
+  assert.equal(failed.byClass('error-box').length, 1);
+  assert.match(failed.textContent, /expnote doctor/);
+  assert.doesNotMatch(failed.textContent, /\[object Object\]/);
+  console.log('settings documents: layers, fixed methodology, PUT bodies, load error passed');
 }
 // ---- the new strings exist in English, Chinese and mixed, with no CJK in the English ------------------
 {
   const {t, has} = await import('/research/i18n-research.js');
-  const keys = ['core.doc.edit', 'core.doc.editBody', 'core.doc.editOff.switch', 'core.doc.editOff.status_not_draft', 'core.docCaps.intro', 'core.docCaps.value.inherit', 'core.docCaps.kind.runsDoc', 'common.settings.section.documents'];
+  const keys = ['core.doc.amend', 'core.doc.newVersion', 'core.doc.recordText', 'core.doc.versionChoiceRequired', 'core.doc.nothingToAmend', 'core.doc.edit', 'core.doc.editBody', 'core.doc.editOff.switch', 'core.doc.editOff.status_not_draft', 'core.docCaps.intro', 'core.docCaps.value.inherit', 'core.docCaps.kind.runsDoc', 'common.settings.section.documents'];
   for (const key of keys) {
     for (const lang of ['en', 'zh', 'mixed']) assert.ok(has(key, {lang}), `${key} in ${lang}`);
     assert.ok(!/[\u3400-\u9fff]/.test(t(key, {}, {lang: 'en'})), `${key} en has no CJK`);

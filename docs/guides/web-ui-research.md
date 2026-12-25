@@ -237,8 +237,10 @@ handled*, round approvals and the topic comment form.
 ## `#/p/<project>/methodology/doc/<DOC>` — a document page
 
 The version selector lists every stored version; the diff view compares two of
-them. Annotations stay on the version they were written on — they are history,
-not carried forward.
+them. A version that was fixed in place reads `· fixed N×`. A new version leaves
+annotations on the version they were written on — they are history, not carried
+forward. A fix of a version keeps them on it (see
+[Editing a document](#editing-a-document-fix-this-version-or-save-a-new-one)).
 
 **Saving an annotation shows it to agents at once; Review complete hands it
 over.** The fields and delivery rules are in {doc}`../concepts/annotations`.
@@ -383,6 +385,33 @@ Press `?` to show the list. Keys do nothing while you type in a field.
 | `[` `]` | previous / next tab on a plan |
 | `a` `r` | approve / reject the selected proposed decision (a preview comes first) |
 | `?` | show or hide the shortcut help |
+
+## Editing a document: fix this version, or save a new one
+
+**Edit** on a Plan, Evidence, Result or Analysis page, and on a Runs document
+(`#/doc/<id>`, {doc}`web-ui-runs`), opens the text in a form. Once the document
+has a recorded version, the form saves in one of two ways:
+
+- **Fix this version** (the default) amends the current version: for a typo, a
+  wrong number or another small correction. The version number stays, and the
+  original text of the version is kept.
+- **Save as new version** stores the next version: for a substantive rewrite.
+  Annotations stay on the version they were written on.
+
+A document with no recorded version has one plain **Save**. To record text that
+was changed outside the form, the version bar offers the same two choices (**Record
+this version** while nothing is recorded).
+
+After **Fix this version** the annotations follow the edit to where their
+passage is now. For an annotation on `converges in 200 steps`:
+
+| | Text of v3 | The card |
+|---|---|---|
+| Before the fix | The policy converges in 200 steps. | highlights "converges in 200 steps" |
+| After the fix | The policy converges in 2000 steps. | highlights the new words and shows "converges in 200 steps → converges in 2000 steps" |
+
+If the whole passage was deleted, the card stays and is marked **Passage
+removed**.
 
 ## The rest of the project
 

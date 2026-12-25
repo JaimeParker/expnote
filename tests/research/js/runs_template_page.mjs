@@ -383,6 +383,17 @@ const open = async (run = RUN, extra = {}) => {
   assert.equal(page.form.purpose.value, 'my draft');
   assert.equal(page.isEditing(), true);
   assert.ok(page.node.byClass('edit-status')[0].className.includes('error'));
+  // Copy draft goes through ui.js copyText; its label says whether it copied.
+  const {copyMessage} = await import('/research/ui.js');
+  const copyDraft = page.node.query((n) => n.getAttribute?.('data-action') === 'copy-draft')[0];
+  const drafts = [];
+  navigator.clipboard.writeText = async (text) => { drafts.push(text); };
+  copyDraft.dispatch('click');
+  await settle();
+  assert.deepEqual(drafts, [page.draftText()]);
+  assert.match(drafts[0], /## purpose\nmy draft/);
+  assert.equal(copyDraft.byTag('span')[0].textContent, copyMessage('copied'));
+  navigator.clipboard.writeText = async () => {};
   page.destroy();
 }
 

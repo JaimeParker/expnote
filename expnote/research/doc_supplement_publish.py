@@ -353,6 +353,7 @@ def publish_version_with_supplements(
     force_unread=False,
     unread_exempt=(),
     specs=(),
+    mode=None,
 ):
     doc_before = store.get("discussion_docs", doc_id)
     doc_id = doc_before["doc_id"]
@@ -395,6 +396,7 @@ def publish_version_with_supplements(
         force_unread=force_unread,
         unread_exempt=unread_exempt,
         inherit_supplements=False,
+        mode=mode,
     )
     new_version = result["document"]["current_version_seq"]
     entries = {item["slot"]: item for item in inherited}
@@ -415,6 +417,9 @@ def publish_version_with_supplements(
                         spec["_raw"],
                         note=child_note,
                         force_unread=force_unread,
+                        # A revised owned slot is the supplement's next version,
+                        # pinned by the parent's new one.
+                        mode="new-version",
                     ),
                 )
                 entries[slot] = {

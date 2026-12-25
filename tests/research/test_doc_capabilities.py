@@ -355,7 +355,8 @@ def test_edit_replaces_the_body_and_keeps_the_frontmatter(world):
     done = client.put(
         url,
         headers=headers,
-        json={"body": new_body, "expectedSha256": shown["sha256"],
+        json={"mode": "new-version",
+            "body": new_body, "expectedSha256": shown["sha256"],
               "changeNote": "add a line"},
     )  # fmt: skip
     assert done.status_code == 200, done.text
@@ -386,16 +387,19 @@ def test_edit_refuses_a_stale_hash(world):
     shown = client.get(url).json()["data"]
     stale = client.put(
         url, headers=headers,
-        json={"body": "x\n", "expectedSha256": _sha("not the text")},
+        json={"mode": "new-version",
+            "body": "x\n", "expectedSha256": _sha("not the text")},
     )  # fmt: skip
     assert stale.status_code == 409, stale.text
     assert stale.json()["error"]["code"] == "CONFLICT"
     again = client.get(url).json()["data"]
     assert again["sha256"] == shown["sha256"] and again["body"] == shown["body"]
-    missing = client.put(url, headers=headers, json={"body": "x\n"})
+    missing = client.put(url, headers=headers, json={"mode": "new-version",
+        "body": "x\n"})
     assert missing.status_code == 422
     assert (
-        client.put(url, json={"body": "x\n", "expectedSha256": "a" * 64}).status_code
+        client.put(url, json={"mode": "new-version",
+            "body": "x\n", "expectedSha256": "a" * 64}).status_code
         == 403
     )
 
@@ -409,7 +413,7 @@ def test_edit_refuses_when_switched_off_or_locked(world, monkeypatch):
     off = client.put(
         url,
         headers=headers,
-        json={"body": "x\n", "expectedSha256": shown["sha256"]},
+        json={"mode": "new-version", "body": "x\n", "expectedSha256": shown["sha256"]},
     )
     assert off.status_code == 403, off.text
     assert off.json()["error"]["code"] == "EDIT_DISABLED"
@@ -434,7 +438,7 @@ def test_edit_refuses_when_switched_off_or_locked(world, monkeypatch):
     locked = client.put(
         url,
         headers=headers,
-        json={"body": "x\n", "expectedSha256": fresh["sha256"]},
+        json={"mode": "new-version", "body": "x\n", "expectedSha256": fresh["sha256"]},
     )
     assert locked.status_code == 403, locked.text
     assert locked.json()["error"]["code"] == "DOC_LOCKED"
@@ -456,7 +460,7 @@ def test_an_annotation_stays_on_the_version_it_was_made_on(world):
     url = f"{BASE}/documents/plan/PLAN-1/body"
     shown = client.get(url).json()["data"]
     done = client.put(url, headers=headers,
-                      json={"body": shown["body"] + "\nMore.\n",
+                      json={"mode": "new-version", "body": shown["body"] + "\nMore.\n",
                             "expectedSha256": shown["sha256"]})  # fmt: skip
     assert done.status_code == 200, done.text
     now = _annotation_block(client, "plan", "PLAN-1")
@@ -502,7 +506,7 @@ def test_a_vault_file_document_cannot_be_edited(tmp_path):
     refused = client.put(
         "/api/research/projects/mockid/documents/plan/PLAN-900A/body",
         headers=headers,
-        json={"body": "x\n", "expectedSha256": block["sha256"]},
+        json={"mode": "new-version", "body": "x\n", "expectedSha256": block["sha256"]},
     )
     assert refused.status_code == 403, refused.text
     assert refused.json()["error"]["code"] == "DOC_LOCKED"

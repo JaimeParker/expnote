@@ -5,6 +5,7 @@ globalThis.ExpnoteI18n.register("runs", "zh", {
   "runs.actions.save": "保存",
   "runs.actions.saving": "正在保存…",
   "runs.benchmark.noTasksAlgos": "暂无任务/算法记录。",
+  "runs.benchmark.resizeColumn": "调整列宽",
   "runs.benchmarks.empty": "暂无基准测试矩阵。",
   "runs.benchmarks.subtitle": "含已关联的确定性运行记录的任务 × 算法复现矩阵。",
   "runs.benchmarks.title": "全部基准测试矩阵",

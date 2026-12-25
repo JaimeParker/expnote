@@ -53,6 +53,16 @@ function makeCtx({arg = '', params = '', api} = {}) {
     invalidated, toasts,
   };
 }
+// The files kept with a page (DocumentReaderPage.attachmentsOf): one section, placed by
+// the reader at the end of the reading column, whatever the page family.
+const files = [{name: 'fig.png', role: 'figure', size: 2048, href: '/files/fig.png', available: true}];
+function assertFilesInMain(node, what) {
+  const found = byAttr(node, 'id', 'attachments');
+  assert.equal(found.length, 1, `${what}: one attachments section`);
+  assert.equal(node.byClass('doc-main')[0].children.at(-1), found[0], `${what}: last in the reading column`);
+}
+// The image-review shell (DocumentReaderPage.reviewShell) holds the whole reader.
+const inShell = (node) => node.byClass('review-reader').length === 1 && node.byClass('review-reader')[0].byClass('doc-reader').length === 1;
 const fetchCalls = [];
 globalThis.fetch = async (url, options) => { fetchCalls.push({url, options}); return {ok: true, status: 200, json: async () => ({ok: true, data: {}})}; };
 
@@ -72,7 +82,7 @@ function planEnv(over = {}) {
   const api = async (path, params, opts) => {
     calls.push({path, params, opts});
     if (path.endsWith('/bundle')) return {ok: true, data: clone(bundle), warnings: []};
-    return {ok: true, data: planEnv()};
+    return {ok: true, data: planEnv({attachments: files})};
   };
   const {ctx, invalidated} = makeCtx({arg: 'PLAN-900A', api});
   const page = new PlanDocPage(ctx);
@@ -86,13 +96,15 @@ function planEnv(over = {}) {
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assert.equal(page.node.byClass('plan-head').length, 1, 'plan head in header');
   assert.equal(page.node.byClass('rail').length, 1, 'context rail mounted');
+  assertFilesInMain(page.node, 'plan');
+  assert.equal(page.node.byClass('review-reader').length, 0, 'a plan reads outside the image-review shell');
   // Unrecorded current: selector entry selected, record button offered.
   const toolbar = page.node.byClass('doc-version-toolbar')[0];
   assert.ok(toolbar, 'version toolbar present');
   const options = toolbar.byTag('option');
   assert.deepEqual(options.map(o => o.getAttribute('value')), ['1', 'current']);
   assert.equal(options[1].hasAttribute('selected'), true, 'current (not recorded) selected');
-  assert.equal(page.node.byClass('doc-record-version').length, 1, 'record-version button shown');
+  assert.deepEqual(page.node.byClass('doc-record-version').map(b => b.getAttribute('data-mode')), ['amend', 'new-version'], 'both record choices shown');
   // Create writes to documents/plan/{ident}/annotations with the token header.
   await page.makeWrite()('annotations', {body: 'hi', anchor: {exact: 'plan body'}, expectedSha256: 'sha-cur', kind: 'comment'});
   const create = fetchCalls.at(-1);
@@ -102,17 +114,24 @@ function planEnv(over = {}) {
   assert.deepEqual(invalidated, ['mockid'], 'write invalidated the project');
   // Record this version: POST versions, then reload bypassing the cache.
   const apiBefore = calls.length;
-  page.node.byClass('doc-record-version')[0].dispatch('click');
+  page.node.byClass('doc-record-version')[1].dispatch('click');
   await settle(8);
   const rec = fetchCalls.find(c => c.url.endsWith('/documents/plan/PLAN-900A/versions'));
   assert.ok(rec, 'record-version POST to documents base');
-  assert.deepEqual(JSON.parse(rec.options.body), {expectedSha256: 'sha-cur'});
+  assert.deepEqual(JSON.parse(rec.options.body), {expectedSha256: 'sha-cur', mode: 'new-version'});
   assert.equal(calls[apiBefore].opts.cacheMode, 'bypass', 'reload after record bypasses cache');
   page.destroy();
-  // Overview annotations are published at once: no "Ask now" route here.
-  assert.equal(page.askPath(), null, 'no Ask now on an Overview document');
-  assert.equal(page.annotatorAdapter({}).askPath, null, 'adapter hides Ask now');
-  assert.equal(page.annotatorAdapter({}).sendsIntent, true, 'the composer sends the intent with the annotation');
+  // Overview annotations are published at once: Ask now and Request change
+  // create on the documents route with the intent (no asks route here).
+  assert.deepEqual(page.annotatorAdapter({}).annotations.intents, ['question', 'revision']);
+  // An annotation is made on the version the reader sees: the shown version
+  // reaches the annotator, which sends it with each create.
+  const shownEnv = planEnv({annotation: annBlock({versionSeq: 1})});
+  assert.equal(page.annotatorData(shownEnv).versionSeq, 1);
+  assert.equal(page.annotatorData(planEnv()).versionSeq, null, 'the unrecorded current body has none');
+  await page.annotatorAdapter(shownEnv).send('revision', {body: 'hi', anchor: {exact: 'plan body'}, expectedSha256: 'sha-cur', versionSeq: 1});
+  assert.equal(fetchCalls.at(-1).url, '/api/research/projects/mockid/documents/plan/PLAN-900A/annotations');
+  assert.deepEqual(JSON.parse(fetchCalls.at(-1).options.body), {body: 'hi', anchor: {exact: 'plan body'}, expectedSha256: 'sha-cur', versionSeq: 1, intent: 'revision'});
   console.log('plan leaf: annotations fetch, bundle, unrecorded current, create + record-version passed');
 }
 // Historical version: ?v=1 fetch param, no record button, not readonly-selected current.
@@ -131,8 +150,13 @@ function planEnv(over = {}) {
   const shown = calls.find(c => c.path.endsWith('/plans/PLAN-900A'));
   assert.equal(shown.params.version, '1', 'historical fetch carries version=N');
   assert.equal(page.node.byClass('doc-record-version').length, 0, 'no record button on a historical version');
+  // The older-version banner (VersionedDocPage.versionBanners) sits under the version toolbar.
+  const kids = page.node.children.map(n => (n.getAttribute('class') || '').split(/\s+/));
+  const at = kids.findIndex(c => c.includes('discussion-archived'));
+  assert.ok(at > 0 && kids[at - 1].includes('doc-version-toolbar'), 'the older-version banner sits under the toolbar');
+  assert.equal(page.node.byClass('discussion-archived')[0].byTag('a')[0].getAttribute('href'), page.hrefForVersion('current', page.env));
   page.destroy();
-  console.log('plan leaf historical: version param + no record button passed');
+  console.log('plan leaf historical: version param + no record button + older-version banner passed');
 }
 
 // ---- EvidenceDocPage: ev route with annotations=1, evDetail sections kept --
@@ -142,6 +166,7 @@ function planEnv(over = {}) {
     ev: {stem: 'EV--PLAN-900A demo', status: 'labelled', labelState: 'na', labelTable: null, figures: [], figureUrls: [], endpointTable: null, frontmatter: {}, runs: [], history: [], remark: null, html: '<h2 id="e1">Evidence</h2><p>evidence body words</p>', sha256: 'def456', reviewRequired: false, plan: 'PLAN-900A'},
     display: {},
     annotation: annBlock({kind: 'evidence', docId: 'DOC-0043', scope: 'DOC-0043'}),
+    attachments: files,
   };
   const api = async (path, params, opts) => { calls.push({path, params, opts}); return {ok: true, data: clone(evEnv)}; };
   const {ctx} = makeCtx({arg: 'EV--PLAN-900A demo', api});
@@ -154,12 +179,23 @@ function planEnv(over = {}) {
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount (no page-text duplicate)');
   assert.ok(byAttr(page.node, 'id', 'figures').length, 'figures section kept');
   assert.ok(byAttr(page.node, 'id', 'labels').length, 'labels section kept');
-  assert.equal(page.node.byClass('review-reader').length, 1, 'evidence keeps the shared review reader');
+  assert.ok(inShell(page.node), 'evidence reads inside the shared review shell');
+  assertFilesInMain(page.node, 'evidence');
   assert.match(page.node.byClass('review-reader')[0].textContent, /evidence body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/evidence/' + enc('EV--PLAN-900A demo'));
   assert.equal(page.createPath(), 'annotations');
   page.destroy();
   console.log('evidence leaf: annotations fetch, sections, single prose passed');
+}
+// The evidence preview (evDetail, not a reader page) keeps its attachments after the
+// evidence sections, where the evidence page's reader places them.
+{
+  const {evDetail} = await import('/research/detail.js');
+  const ev = {id: 'EV-PLAN-900A-2', stem: 'EV--x', title: 'T', status: 'labelled', labelState: 'na', labelTable: null, figures: [], frontmatter: {}, runs: [], sha256: 'def456', reviewRequired: false, html: '<p>preview words</p>'};
+  const node = evDetail({project: 'mockid'}, {ev, display: {}, attachments: files});
+  assert.ok(node.getAttribute('class').split(/\s+/).includes('review-reader'), 'the preview composes the review shell itself');
+  assert.deepEqual(node.byClass('detail')[0].children.map(c => c.getAttribute('id')).slice(-2), ['attachments', 'text']);
+  console.log('evidence preview: attachments after the sections passed');
 }
 // The head shows the page's title; a page without labels says why.
 {
@@ -236,7 +272,7 @@ function noteEnv(type, stem, kind, docId) {
   return {
     note: {type, stem, title: 'Note title', status: 'confirmed', path: 'notes/x.md', sha256: '789abc', frontmatter: {}, planRevision: null},
     html: '<h2 id="n1">Body</h2><p>note body words</p>', backlinks: [], history: [],
-    annotation: annBlock({kind, docId, scope: docId, addressPrefix: docId}),
+    annotation: annBlock({kind, docId, scope: docId, addressPrefix: docId}), attachments: files,
   };
 }
 {
@@ -251,7 +287,9 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(calls[0].path, `/projects/mockid/note/${enc('RES--PLAN-900A read')}`);
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assert.equal(page.node.byClass('overview-doc-aside').length, 1, 'aside sections kept below the reader');
-  assert.equal(page.node.byClass('review-reader').length, 1, 'result keeps the shared review reader');
+  assert.ok(inShell(page.node), 'result reads inside the shared review shell');
+  assertFilesInMain(page.node, 'result');
+  assert.equal(byAttr(page.node.byClass('overview-doc-aside')[0], 'id', 'attachments').length, 0, 'not in the aside');
   assert.match(page.node.byClass('review-reader')[0].textContent, /note body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/result/' + enc('RES--PLAN-900A read'));
   page.destroy();
@@ -268,8 +306,10 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(calls[0].params.annotations, '1', 'analysis fetch asks for annotations');
   assert.equal(page.writeBase(), '/projects/mockid/documents/analysis/Toy%20guide');
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
+  assertFilesInMain(page.node, 'analysis');
+  assert.equal(page.node.byClass('review-reader').length, 0, 'an analysis reads outside the image-review shell');
   page.destroy();
-  console.log('analysis leaf: annotations fetch + write base passed');
+  console.log('analysis leaf: annotations fetch + write base + attachments passed');
 }
 // ---- Result ?review=1: legacy review view, never annotations=1 ----
 {

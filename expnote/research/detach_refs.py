@@ -264,8 +264,10 @@ class References:
         self._embedded_by_outside()
 
     def _stored_pages(self) -> None:
-        """Every version of every document of the store."""
+        """Every version of every document of the store, each text an amendment
+        gave a version included."""
         from expnote.research import discussions, plan_ids
+        from expnote.research.annotation_store import revision_shas
         from expnote.research.doc_ids import display
 
         view, resolved = self.view, self.view.context.resolved
@@ -282,18 +284,24 @@ class References:
                     source = file_path(resolved, key)
                 except ResearchError:
                     source = resolved.project_dir / "page.md"
-            for seq, sha in self.conn.execute(
-                "SELECT version_seq, sha256 FROM doc_versions WHERE doc_id=? "
-                "ORDER BY version_seq DESC",
-                (doc_id,),
-            ).fetchall():
+            texts = [
+                (seq, sha, rev == max(shas))
+                for (seq,) in self.conn.execute(
+                    "SELECT version_seq FROM doc_versions WHERE doc_id=? "
+                    "ORDER BY version_seq DESC",
+                    (doc_id,),
+                ).fetchall()
+                for shas in [revision_shas(self.conn, doc_id, seq)]
+                for rev, sha in sorted(shas.items(), reverse=True)
+            ]
+            for seq, sha, latest in texts:
                 try:
                     text = discussions.doc_text(
                         attachments_store(self.conn), sha, view.project_id
                     )
                 except (ResearchError, OSError, UnicodeError):
                     continue
-                now = seq == current or sha == head
+                now = (seq == current and latest) or sha == head
                 self.read(
                     text, display(doc_id), source, current=now,
                     held=attachments.page_files(view, doc_id) if now else None,

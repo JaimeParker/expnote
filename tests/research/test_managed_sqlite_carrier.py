@@ -212,7 +212,8 @@ def test_write_goes_through_the_carrier(world):
                 store, first, expected_sha256=analysis.body_sha256(),
                 actor="cli", source="publish", change_note="edit",
             )  # fmt: skip
-        assert set(done) == {"docId", "versionSeq", "sha256"}
+        assert set(done) == {"docId", "versionSeq", "sha256", "amendRev", "amended"}
+        assert (done["amendRev"], done["amended"]) == (0, False)
         assert done["versionSeq"] == 2 and done["sha256"] == _sha(first.encode())
         # A stale hash is refused and nothing is written.
         with AnnotationStore.open(PID) as store, store.transaction():
@@ -252,7 +253,8 @@ def test_write_commands_use_the_carrier_with_cas_audit_and_reindex(world):
         old_text = SqliteCarrier(store).read("EV-PLAN-1-1")
     audits = len(_audit())
     candidate = _candidate(world, old_text + b"\nGenerated from saved runs.\n")
-    cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
+    cmd = ("ev", "publish", "--new-version",
+    stem, "--from-file", candidate, "--apply", "--no-quiet")
     # `ev publish` first stages the candidate, then registers it against the head.
     staged = _cmd(*cmd)
     assert staged["_exit"] == 0 and staged["data"]["pending"], staged
@@ -280,7 +282,8 @@ def test_write_commands_use_the_carrier_with_cas_audit_and_reindex(world):
     # A stale hash is refused (CAS_MISMATCH, exit 5) and nothing changes.
     again = _candidate(world, old_text + b"\nAnother output.\n", "again.md")
     stale = _cmd(
-        "ev", "publish", stem, "--from-file", again, "--apply", "--no-quiet",
+        "ev", "publish", "--new-version",
+        stem, "--from-file", again, "--apply", "--no-quiet",
         "--expected-sha256", before["current_sha256"],
     )  # fmt: skip
     assert stale["_exit"] == 5, stale
@@ -302,7 +305,8 @@ def test_publishing_a_new_document_reports_its_canonical_carried_path(world):
     text = re.sub(r"^(record_id|aliases):.*\n", "", text, flags=re.M)
     candidate = _candidate(world, text.encode(), "fresh.md")
     stem = "EV--PLAN-1 Fresh"
-    cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
+    cmd = ("ev", "publish", "--new-version",
+    stem, "--from-file", candidate, "--apply", "--no-quiet")
     made = _cmd(*cmd)
     assert made["_exit"] == 0, made
     with AnnotationStore.open(PID) as store:
@@ -398,7 +402,8 @@ def test_a_failure_between_the_document_write_and_the_decision_commit_changes_ne
         old_text = SqliteCarrier(store).read("EV-PLAN-1-1")
     decisions_path = project_state_dir(PID) / "decisions.sqlite"
     candidate = _candidate(world, old_text + b"\nGenerated.\n")
-    cmd = ("ev", "publish", stem, "--from-file", candidate, "--apply", "--no-quiet")
+    cmd = ("ev", "publish", "--new-version",
+    stem, "--from-file", candidate, "--apply", "--no-quiet")
     staged = _cmd(*cmd)
     assert staged["_exit"] == 0 and staged["data"]["pending"]
     with closing(sqlite3.connect(decisions_path)) as conn:
@@ -600,3 +605,40 @@ def doctor_findings():
     body = _cmd("doctor")
     checks = [c for c in body["data"]["checks"] if c["id"] == "DOC_STORE_DAMAGED"]
     return checks[0] if checks else None
+
+
+def test_an_annotation_records_the_revision_the_page_shows(world, monkeypatch):
+    """A workflow note can show an earlier revision of its version than the
+    latest (its reviewed revision, which an amendment leaves on the page): an
+    annotation made there is anchored on that revision."""
+    from expnote.research.document_model import OverviewDoc
+
+    def doc_of(view, store):
+        return load_document(view, "result", "RES--PLAN-1 Demo res", store=store)
+
+    with open_view(PID) as view:
+        with AnnotationStore.open(PID) as store, store.transaction():
+            res = doc_of(view, store)
+            reviewed = res.shown_text(store)
+            res.write_body(
+                store, res.note.text.replace("Demo res", "Demo result"),
+                expected_sha256=res.body_sha256(), actor="cli", source="publish",
+                amend=True,
+            )  # fmt: skip
+    quote = reviewed.strip().splitlines()[-1].strip() or "Demo res"
+    with open_view(PID) as view:
+        with AnnotationStore.open(PID) as store, store.transaction():
+            res = doc_of(view, store)
+            assert res.shown_text(store) != reviewed
+            latest = res.create_annotation(
+                store, body="on the fix", anchor={"exact": "Demo result"},
+                expected_sha256=res.body_sha256(),
+            )  # fmt: skip
+            monkeypatch.setattr(
+                OverviewDoc, "shown_text", lambda self, store, version=None: reviewed
+            )
+            made = res.create_annotation(
+                store, body="on the reviewed text", anchor={"exact": quote},
+                expected_sha256=res.body_sha256(),
+            )  # fmt: skip
+    assert (latest["anchor_rev"], made["anchor_rev"]) == (1, 0)

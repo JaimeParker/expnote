@@ -244,6 +244,7 @@ def test_p0_3_light_publish_atomicity_and_from_creates_missing_target(tmp_path):
     second_summary.write_text("# S2\n" + AUTHOR + "\nDuplicate.\n", encoding="utf-8")
     failed = command(
         "publish",
+        "--new-version",
         str(target_summary),
         str(second_summary),
         "--from",
@@ -411,7 +412,8 @@ def test_p1_3_unified_awaiting_and_dismissed_does_not_block_rewrite(tmp_path):
     assert command("read", "--topic", "20261207_round")["data"]["items"] == []
     source.write_text("# Doc v2\n" + AUTHOR + "\n## 1. First\n\nRewritten.\n")
     rewrote = command(
-        "publish", str(doc_path), "--from", str(source), "--topic", "20261207_round",
+        "publish", "--new-version", str(doc_path), "--from", str(source),
+        "--topic", "20261207_round",
         "--apply",
     )
     assert rewrote["ok"] is True

@@ -7,7 +7,7 @@
 // Layers: static helpers (ui.js, table.js, ...) -> RunComponent/registry -> concrete components.
 // This file only wires them to a run; it knows no component by name.
 import { bind, getLang, t } from "/research/i18n-research.js";
-import { h, prose } from "/research/ui.js";
+import { copyMessage, copyText, h, prose } from "/research/ui.js";
 import { enhanceTables, fitTable, refitTable } from "/research/table.js";
 import { mathifyText, renderMath } from "/research/math.js";
 import { createDiagramCanvas, openDiagramDialog } from "/research/diagram-canvas.js";
@@ -82,7 +82,7 @@ function openImage(image) {
 }
 
 const HELPERS = Object.freeze({
-  esc, h, prose, enhanceTables, fitTable, refitTable, openImage,
+  esc, h, prose, copyText, copyMessage, enhanceTables, fitTable, refitTable, openImage,
   createDiagramCanvas, openDiagramDialog,
   // `$...$` in server-rendered text (`data-math-text`) becomes math spans first, then KaTeX.
   typesetMath: (root) => { mathifyText(root); return renderMath(root); },
@@ -290,7 +290,8 @@ export class TemplatePage extends RunsPage {
     this.form = Object.fromEntries(["expected_updated_at", ...Object.keys(this.fields)].map((name) => [name, form.querySelector(`[name="${name}"]`)]));
     form.addEventListener("submit", (event) => { event.preventDefault(); this.save(); });
     form.querySelector('[data-action="cancel"]').addEventListener("click", () => this.cancelEdit());
-    form.querySelector('[data-action="copy-draft"]').addEventListener("click", () => this.copyDraft());
+    const copy = form.querySelector('[data-action="copy-draft"]');
+    copy.addEventListener("click", () => this.copyDraft(copy.querySelector("span")));
     form.querySelector('[data-action="open-latest"]').addEventListener("click", () => window.open(window.location.href, "_blank", "noopener"));
     if (this._conflict) form.querySelector(".conflict-banner").hidden = false;
     refreshIcons(form);
@@ -307,8 +308,9 @@ export class TemplatePage extends RunsPage {
     return Object.keys(this.fields).map((name) => `## ${name}\n${this.form[name].value}`).join("\n\n");
   }
 
-  async copyDraft() {
-    try { await navigator.clipboard.writeText(this.draftText()); } catch { /* the draft stays in the form */ }
+  // The button's label says whether the draft was copied; it stays in the form either way.
+  async copyDraft(label) {
+    label.textContent = copyMessage(await copyText(this.draftText()));
   }
 
   // While the PATCH is in flight the fields are locked and Save cannot be pressed again.

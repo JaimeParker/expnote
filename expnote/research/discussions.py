@@ -24,12 +24,17 @@ from expnote.research import (
 )
 from expnote.research.annotation_store import (
     AnnotationStore,
+    amend_rev,
+    check_version_choice,
     conflict,
     review_pending,
+    version_choice_required,
+    version_fact,
 )
 from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
+from expnote.research.reanchor import source_lines
 from expnote.research.storage_paths import document_dir, file_key, file_path
 from expnote.research.workflow import digest, revision_text
 from expnote.research.writeback import (
@@ -67,6 +72,9 @@ REMEDIATIONS = {
     "USAGE_BAD_ID": "the id names another kind of record; see `expnote "
     "methodology --help` for the commands on methodology records",
     "USAGE_RETIRED_KEY": f"see the respond file reference in {GUIDE_REF}",
+    "VERSION_CHOICE_REQUIRED": "add --amend (a small fix: the version number "
+    "and its annotations stay, and they follow the edit) or --new-version (a "
+    f"substantive rewrite); see {GUIDE_REF}",
     "RETIRED_COMMAND": f"this project is adopted: use the methodology command the "
     f"error names; see {GUIDE_REF} (section (o))",
     "RETIRED_ENDPOINT": f"this project is adopted: use the methodology command the "
@@ -1137,18 +1145,39 @@ def publish(
     note="",
     reader=None,
     force_unread=False,
+    mode=None,
+    command="expnote discuss publish-report --doc-id {doc} --file <file>",
 ):
     """Publish a report, or the topic's summary, from `raw`.
 
     The text goes to `doc_texts` and a new version row; no file is written
     and `disk_sha256` is not changed (a new document starts with an empty
     one). Old annotations stay bound to their original version.
-    """
+
+    Revising an existing document needs `mode`: `amend` fixes its current
+    version in place (the number and its annotations stay), `new-version`
+    publishes the next one (VERSION_CHOICE_REQUIRED otherwise)."""
     safe_slug(round_id)
     safe_slug(slug)
     raw.decode("utf-8")
     ctx = WriteContext.for_project(context)
     project = context.entry.id
+
+    def revised(docs):
+        return next(
+            (
+                d
+                for d in docs
+                if (doc_id and d["doc_id"] == doc_id)
+                or (
+                    kind == "summary"
+                    and d["topic_id"] == round_id
+                    and d["doc_kind"] == "summary"
+                )
+            ),
+            None,
+        )
+
     if not apply:
         with AnnotationStore.open_for_preview(project) as store:
             store.get("discussion_topics", round_id)
@@ -1157,10 +1186,19 @@ def publish(
                     raw.decode("utf-8"), store,
                     scope=annotation_address.scope_for_topic(round_id),
                 )
-        return CommandResult(
-            {"round": round_id, "kind": kind, "sha256": digest(raw), "dryRun": True},
-            exit_code=4,
-        )
+            data = {
+                "round": round_id, "kind": kind, "sha256": digest(raw), "dryRun": True
+            }
+            old = revised(store.rows("discussion_docs"))
+            if old is not None:
+                data["mode"] = _required_mode(
+                    old, mode, command=command, apply=False
+                )
+                if mode == "amend":
+                    data["annotationsFollow"] = amend_effects_of(
+                        store, project, old, raw
+                    )
+        return CommandResult(data, exit_code=4)
     with AnnotationStore.open_for_preview(project) as preview:
         existing = next(
             (
@@ -1204,6 +1242,7 @@ def publish(
                 source=source,
                 change_note=note,
             )
+            amended = None
             if doc_id:
                 old = store.get("discussion_docs", doc_id)
                 doc_id = old["doc_id"]
@@ -1211,14 +1250,33 @@ def publish(
                     raise conflict("document round or kind does not match")
                 if expected_version != old["current_sha256"]:
                     raise conflict("expected document SHA is required and must match")
-                _rewrite_guard(store, context, old, reader, force_unread)
+                # The same text as the current one is a no-op, as in
+                # `publish_paths`: no version choice, nothing rewritten.
+                unchanged = digest(raw) == old["current_sha256"]
+                if not unchanged:
+                    chosen = _required_mode(old, mode, command=command, apply=True)
+                    _rewrite_guard(store, context, old, reader, force_unread)
                 sha = store_text(store, raw)
-                doc = store.add_version(
-                    doc_id,
-                    expected_version=old["current_sha256"],
-                    sha256=sha,
-                    **provenance,
-                )
+                if unchanged:
+                    doc = old
+                elif chosen == "amend":
+                    effects = amend_effects_of(store, project, old, raw)
+                    amended = store.amend_version(
+                        doc_id,
+                        expected_sha256=old["current_sha256"],
+                        sha256=sha,
+                        note=note,
+                        **_amend_author_of(model, store.actor),
+                    )
+                    amended["annotationsFollow"] = effects
+                    doc = store.get("discussion_docs", doc_id)
+                else:
+                    doc = store.add_version(
+                        doc_id,
+                        expected_version=old["current_sha256"],
+                        sha256=sha,
+                        **provenance,
+                    )
             else:
                 if any(d["topic_id"] == round_id and d["slug"] == slug for d in docs):
                     raise conflict("document slug already exists")
@@ -1263,6 +1321,10 @@ def publish(
                 store, context, doc_id, raw, actor=store.actor
             )
             warnings += attached.pop("_warnings", [])
+            version = version_fact(
+                doc["current_version_seq"],
+                amend_rev(store.conn, doc_id, doc["current_version_seq"]),
+            )
         # Export is deliberately after commit. Nested flock acquisition is avoided
         # by releasing the project lock before sync_export below.
     with AnnotationStore.open(project) as store:
@@ -1280,8 +1342,59 @@ def publish(
                     "message": f"SQLite committed; export needs repair: {error}",
                 }
             )
-    data = {"document": doc, "annotationIndex": index, **attached}
+    data = {"document": doc, "version": version, "annotationIndex": index, **attached}
+    if amended is not None and amended["created"]:
+        data["amended"] = True
+        data["annotationsFollow"] = amended["annotationsFollow"]
     return CommandResult(data, warnings=warnings)
+
+
+def _amend_author_of(model, actor) -> dict:
+    """The author columns of an amendment: an agent's, named by its `--model`
+    (or author block's model) or an `agent:<model>` actor; else `actor`'s
+    (`carriers._amend_author`: a plain `cli` actor is the system)."""
+    from expnote.research import agent_products
+    from expnote.research.carriers import _amend_author
+
+    actor = actor or ""
+    if not model and not actor.startswith("agent"):
+        return _amend_author(actor)
+    model = (model or actor).removeprefix("agent:").removeprefix("agent") or None
+    return {
+        "author_type": "agent",
+        "author_id": f"agent:{model}" if model else None,
+        "author_model": model,
+        "author_product": agent_products.current(),
+    }
+
+
+def _required_mode(doc, mode, *, command, apply):
+    """The version choice for revising `doc`: `mode`, or VERSION_CHOICE_REQUIRED
+    when the document has a recorded version and none was given."""
+    check_version_choice(mode)
+    if mode is None and doc.get("current_version_seq"):
+        base = command.format(doc=doc["doc_id"])
+        raise version_choice_required(
+            doc["doc_id"],
+            amend_command=f"{base} --amend --apply",
+            new_command=f"{base} --new-version --apply",
+        )
+    return mode or "new-version"
+
+
+def amend_effects_of(store, project, doc, raw) -> list:
+    """Where the annotations of `doc`'s current version stand once `raw`
+    amends it (`reanchor.amend_effects`)."""
+    from expnote.research import reanchor
+
+    return reanchor.amend_effects(
+        store,
+        project,
+        doc["doc_id"],
+        doc["current_version_seq"],
+        doc_text(store, doc["current_sha256"], project),
+        bytes(raw).decode("utf-8-sig"),
+    )
 
 
 def versions_map(store, doc_ids):
@@ -1291,11 +1404,23 @@ def versions_map(store, doc_ids):
     maps to an empty list. Annotation counts are tallied once for all the
     documents instead of once per document.
     """
+    from expnote.research.annotation_store import amend_view, amends_by_version
+
     wanted = set(doc_ids)
     by_doc: dict[str, list] = {doc_id: [] for doc_id in wanted}
+    amends = amends_by_version(store.conn, wanted)
     for version in store.rows("doc_versions"):
         if version["doc_id"] in wanted:
-            by_doc[version["doc_id"]].append(dict(version))
+            # `sha256` is the text of the version now (its latest amendment's);
+            # `original_sha256` the text it was recorded with.
+            fixes = amends.get((version["doc_id"], int(version["version_seq"])), [])
+            row = dict(version)
+            row["original_sha256"] = row["sha256"]
+            if fixes:
+                row["sha256"] = fixes[-1]["sha256"]
+            row["amendRev"] = int(fixes[-1]["rev"]) if fixes else 0
+            row["amends"] = [amend_view(a) for a in fixes]
+            by_doc[version["doc_id"]].append(row)
     counts: dict[tuple, int] = {}
     for annotation_row in store.rows("annotations"):
         if (
@@ -1432,8 +1557,14 @@ def export_round(
             history = versions(store, doc["doc_id"])
             if include_revisions:
                 for version in history:
-                    sha = version["sha256"]
-                    payloads[f"_revisions/{sha}.md"] = doc_bytes(store, sha, project)
+                    # Every text the version has had: its own and each amendment's.
+                    for sha in [
+                        version["original_sha256"],
+                        *(a["sha256"] for a in version["amends"]),
+                    ]:
+                        payloads[f"_revisions/{sha}.md"] = doc_bytes(
+                            store, sha, project
+                        )
             if include_annotations:
                 for version in history:
                     anns = [
@@ -1710,8 +1841,11 @@ def health(context):
                 findings.append(
                     ("DISCUSS_ORPHAN_FILE", str(path), "untracked discussion file")
                 )
+        from expnote.research.annotation_store import amends_by_version
+
         texts = {}
-        for v in store.rows("doc_versions"):
+        fixed = [a for rows in amends_by_version(store.conn).values() for a in rows]
+        for v in [*store.rows("doc_versions"), *fixed]:
             if v["sha256"] in texts:
                 continue
             try:
@@ -1875,7 +2009,7 @@ def _source_normalize(value):
 
 def source_locate(text, anchor):
     """Locate a rendered selection in its original version, with match strength."""
-    lines = text.splitlines() or [""]
+    lines = source_lines(text) or [""]
     section = [_source_normalize(s) for s in anchor.get("sectionPath", [])]
     path = []
     eligible = []
@@ -1981,7 +2115,7 @@ def _source_blocks(text, *, normalize_lists=True):
     if normalize_lists:
         engine.preprocessors.register(NormalizeTopicLists(engine), "topic_lists", 24)
     blocks = []
-    lines = text.splitlines() or [""]
+    lines = source_lines(text) or [""]
     normalized = [_source_normalize(line) for line in lines]
     tags = {"p", "li", "blockquote", "pre", "table"} | {f"h{n}" for n in range(1, 7)}
 
@@ -2109,7 +2243,7 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
     if selected is None:
         raise ResearchError("ADDRESS_NOT_FOUND", "version not found", exit_code=3)
     text = doc_text(store, selected["sha256"], context.entry.id)
-    start, end = 1, len(text.splitlines())
+    start, end = 1, len(source_lines(text))
     if lines is not None:
         try:
             start, end = map(int, lines.split(":"))
@@ -2123,10 +2257,11 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
         "doc_id": doc_id,
         "file_key": doc["file_key"],
         "versionSeq": seq,
+        "amendRev": selected.get("amendRev", 0),
         "sha256": selected["sha256"],
         "text": "\n".join(
             f"{n}: {line}"
-            for n, line in enumerate(text.splitlines(), 1)
+            for n, line in enumerate(source_lines(text), 1)
             if start <= n <= end
         ),
     }
@@ -2522,6 +2657,7 @@ def parse_author_block(text, path):
 def read_items(store, context, topic, reader, include_all=False, since_round=None):
     from expnote.research import discuss_turn as turn
     from expnote.research import glossary
+    from expnote.research.annotation_store import amend_rev, anchor_sha, effective_sha
     from expnote.research.discuss_records import (
         list_decisions,
         review_delegation,
@@ -2563,10 +2699,47 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             elif "lineStart" in stored_anchor and "match" in stored_anchor:
                 anchor = stored_anchor
             else:
+                # The revision the annotation was made on (an amendment since
+                # changed the version's text).
                 anchor = source_locate(
-                    doc_text(store, ann["version_sha256"], context.entry.id),
+                    doc_text(store, anchor_sha(store.conn, ann), context.entry.id),
                     {**stored_anchor, "path": doc["file_key"]},
                 )
+        # Schema v30: the anchor's lines are in the revision of its version it
+        # was made on; an amendment since moves them to where the passage is
+        # now (as the page payload does), and `doc.sha256` names the text the
+        # lines are in.
+        anchor_rev = int(ann.get("anchor_rev") or 0)
+        head_rev = (
+            amend_rev(store.conn, doc["doc_id"], ann["version_seq"]) if doc else 0
+        )
+        lines_sha = anchor_sha(store.conn, ann) if doc else ann["version_sha256"]
+        followed = {}
+        if doc and anchor_rev < head_rev:
+            from expnote.research.reanchor import reanchor
+
+            now_sha = effective_sha(store.conn, doc["doc_id"], ann["version_seq"])
+            moved = reanchor(
+                doc_text(store, lines_sha, context.entry.id),
+                doc_text(store, now_sha, context.entry.id),
+                stored_anchor,
+                anchor if anchor.get("lineStart") is not None else None,
+            )
+            anchor = {
+                **{
+                    k: v
+                    for k, v in anchor.items()
+                    if k not in ("startOffset", "endOffset", "start", "end")
+                },
+                "lineStart": moved["lineStart"],
+                "lineEnd": moved["lineEnd"],
+                "excerpt": moved["excerpt"],
+            }
+            lines_sha = now_sha
+            if moved.get("passageRemoved"):
+                followed["passageRemoved"] = True
+            elif moved.get("quoteChange"):
+                followed["quoteChange"] = moved["quoteChange"]
         base_ver_seq = stored_anchor.get("baseVersionSeq", ann["version_seq"])
         base_sha = stored_anchor.get("baseSha256", ann["version_sha256"])
         is_superseded = (
@@ -2586,6 +2759,9 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
             {
                 **ann,
                 "anchor": anchor,
+                "anchorRev": anchor_rev,
+                "amendRev": head_rev,
+                **followed,
                 "decision": decision,
                 "doc": None
                 if not doc
@@ -2596,7 +2772,7 @@ def read_items(store, context, topic, reader, include_all=False, since_round=Non
                     path=doc["file_key"],
                     versionSeq=ann["version_seq"],
                     baseVersionSeq=base_ver_seq,
-                    sha256=ann["version_sha256"],
+                    sha256=lines_sha,
                     baseSha256=base_sha,
                     canonicalVersionSeq=doc["current_version_seq"],
                     superseded=is_superseded,
@@ -3582,8 +3758,15 @@ def publish_paths(
     inherit_supplements=True,
     unread_exempt=(),
     doc_id=None,
+    mode=None,
+    command="expnote methodology doc publish {doc} --from <file>",
 ):
     """Publish documents of `topic`, each named by its path in the topic folder.
+
+    A tracked path needs `mode`: `amend` fixes the current version in place
+    (its number, annotations, batches and supplements stay), `new-version`
+    takes the next version (VERSION_CHOICE_REQUIRED otherwise). `command`
+    names the command in that refusal.
 
     A tracked path takes a new version: the text of `source` (`--from`) or
     the current text with `append` added. An untracked path is a new
@@ -3776,7 +3959,13 @@ def publish_paths(
             author_status=meta.get("author_status"),
             round_no=current["round_no"],
         )
-        if old:
+        # The same text as the current one is a no-op, as `doc record` is: no
+        # version choice, nothing rewritten.
+        unchanged = bool(old) and digest(raw) == old["current_sha256"]
+        if unchanged:
+            pass  # nothing to choose or to guard
+        elif old:
+            _required_mode(old, mode, command=command, apply=True)
             _rewrite_guard(store, context, old, None, force_unread, unread_exempt)
             if not source and not append:
                 raise ResearchError(
@@ -3833,18 +4022,43 @@ def publish_paths(
                 kind=kind,
                 old=old,
                 provenance=provenance,
+                unchanged=unchanged,
             )
         )
 
     # Phase 2: write the store, inside the caller's transaction.
     results = []
+    versions: list[dict] = []
+    amends: list[dict] = []
     attached: list[dict] = []
     collisions: list[dict] = []
     for item in planned:
         path, raw, meta = item["path"], item["raw"], item["meta"]
         old, provenance = item["old"], item["provenance"]
+        if item["unchanged"]:
+            results.append(old)
+            versions.append(
+                version_fact(
+                    old["current_version_seq"],
+                    amend_rev(store.conn, old["doc_id"], old["current_version_seq"]),
+                )
+            )
+            continue
         sha = store_text(store, raw)
-        if old:
+        amended = False
+        if old and mode == "amend":
+            effects = amend_effects_of(store, context.entry.id, old, raw)
+            store.amend_version(
+                old["doc_id"],
+                expected_sha256=old["current_sha256"],
+                sha256=sha,
+                note=note,
+                **_amend_author_of(meta.get("model"), store.actor),
+            )
+            doc = store.get("discussion_docs", old["doc_id"])
+            amended = True
+            amends.append({"docId": old["doc_id"], "annotationsFollow": effects})
+        elif old:
             doc = store.add_version(
                 old["doc_id"],
                 expected_version=old["current_sha256"],
@@ -3874,11 +4088,17 @@ def publish_paths(
             store._version(doc, sha, None, **provenance)
         store.event("doc", doc["doc_id"], "publish", old, doc)
         results.append(doc)
+        versions.append(
+            version_fact(
+                doc["current_version_seq"],
+                amend_rev(store.conn, doc["doc_id"], doc["current_version_seq"]),
+            )
+        )
         done = attachments.attach_text(
             store, context, doc["doc_id"], raw, actor=store.actor,
-            new_version=not old or old["current_version_seq"] != doc[
-                "current_version_seq"
-            ],
+            new_version=amended
+            or not old
+            or old["current_version_seq"] != doc["current_version_seq"],
         )
         attached += done.get("attachments", [])
         collisions += done.get("nameCollisions", [])
@@ -3886,6 +4106,8 @@ def publish_paths(
 
     return {
         "documents": results,
+        "versions": versions,
+        **({"amended": amends} if amends else {}),
         **({"attachments": attached} if attached else {}),
         **({"nameCollisions": collisions} if collisions else {}),
         "_warnings": (
@@ -3906,7 +4128,14 @@ DOC_KINDS = DISCUSSION_DOC_KINDS
 
 
 def _one_document(result):
-    out = {"document": result["documents"][0], "_warnings": result["_warnings"]}
+    out = {
+        "document": result["documents"][0],
+        "version": result["versions"][0],
+        "_warnings": result["_warnings"],
+    }
+    if result.get("amended"):
+        out["amended"] = True
+        out["annotationsFollow"] = result["amended"][0]["annotationsFollow"]
     for key in ("attachments", "nameCollisions"):
         if key in result:
             out[key] = result[key]
@@ -3998,10 +4227,12 @@ def refuse_overview_publish(doc):
 
 def doc_publish(
     store, context, doc_id, raw, *, note="", force_unread=False, unread_exempt=(),
-    inherit_supplements=True,
+    inherit_supplements=True, mode=None,
+    command="expnote methodology doc publish {doc} --from <file>",
 ):
     """A new version of document `doc_id` from `raw` (`methodology doc
-    publish`); the same flow as `publish <tracked path> --from <file>`.
+    publish`), or with `mode="amend"` a fix of its current version; the same
+    flow as `publish <tracked path> --from <file>`.
     `unread_exempt`: feedback items that are not unread for this version."""
     doc = store.get("discussion_docs", doc_id)
     doc_id = doc["doc_id"]
@@ -4016,6 +4247,8 @@ def doc_publish(
         force_unread=force_unread,
         unread_exempt=unread_exempt,
         inherit_supplements=inherit_supplements,
+        mode=mode,
+        command=command,
     )
     return _one_document(result)
 
@@ -4539,10 +4772,15 @@ def find(store, context, topic, terms, include_versions=False):
             if v["doc_id"] == doc["doc_id"]
             and (include_versions or v["version_seq"] == doc["current_version_seq"])
         ]
+        from expnote.research.annotation_store import effective_sha
+
         for version in versions:
             headings = []
+            text_sha = effective_sha(
+                store.conn, version["doc_id"], version["version_seq"]
+            )
             for line_no, line in enumerate(
-                doc_text(store, version["sha256"], context.entry.id).splitlines(), 1
+                source_lines(doc_text(store, text_sha, context.entry.id)), 1
             ):
                 heading = re.match(r"^(#{1,6})\s+(.+)", line)
                 if heading:

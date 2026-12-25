@@ -73,6 +73,8 @@ export class AppError extends Error {
     this.name = "AppError";
     this.detail = detail;
     this.status = status;
+    // The server's error code, when it names one (as ApiError and write errors carry it).
+    this.code = extra?.code || null;
     this.rawMessage = raw;
     this.extra = extra;
   }

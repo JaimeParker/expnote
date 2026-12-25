@@ -197,9 +197,10 @@
   .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button { display: flex; width: 100%; min-width: 0; }
   .runs-view table[data-table="benchmark-matrix"] td[data-cell="matrix"] .link-button code { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .runs-view .resizable-th { position: relative; }
-  .runs-view .col-resizer { position: absolute; top: 0; right: 0; z-index: 2; width: 8px; height: 100%; cursor: col-resize; }
+  .runs-view .col-resizer { position: absolute; top: 0; right: 0; z-index: 2; width: 8px; height: 100%; cursor: col-resize; touch-action: none; }
   .runs-view .col-resizer:hover,
-  .runs-view .col-resizer.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .runs-view .col-resizer:focus-visible,
+  .runs-view .col-resizer.is-dragging { background: color-mix(in srgb, var(--accent) 35%, transparent); outline: none; }
   .runs-view .link-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
   .runs-view .link-button code { white-space: normal; overflow-wrap: anywhere; }
   /* A fit column (run id, date, number) keeps its text on one line; the text columns take the surplus. */

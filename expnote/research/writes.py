@@ -556,7 +556,12 @@ def _fm_edit(
     items: list[tuple[str, str]],
     expected_sha256: str | None,
     remove: frozenset[str] = frozenset(),
+    version_mode: str | None = "amend",
 ) -> FileEdit:
+    """Set/remove frontmatter keys. A system write of a page's metadata: on a
+    store-held page it amends the current version (its number and annotations
+    stay); `version_mode=None` makes the next version instead (plan reopen,
+    which starts a new cycle)."""
     keys = ",".join(key for key, _ in items)
     return view.edit(
         note,
@@ -565,6 +570,7 @@ def _fm_edit(
         transform=lambda text: edit_frontmatter(text, items, remove),
         # The gates were checked against the indexed text: swap only if it is current.
         expected_sha256=expected_sha256 or view.file_sha256(note.rel),
+        version_mode=version_mode,
     )
 
 
@@ -1183,6 +1189,7 @@ def plan_ev_label_set(
         f"label-row:{row}",
         transform=transform,
         expected_sha256=expected_sha256 or view.file_sha256(note.rel),
+        version_mode="amend",  # labels are the page's metadata
     )
     from expnote.research.lifecycle import review_evidence
 
@@ -1405,6 +1412,7 @@ def plan_ev_labels_by_user(
         + (":commit" if commit else ""),
         transform=transform,
         expected_sha256=expected_sha256 or view.file_sha256(note.rel),
+        version_mode="amend",  # labels are the page's metadata
     )
     from expnote.research.lifecycle import review_evidence
 
@@ -1702,7 +1710,9 @@ def _plan_mark_reopened(
         "split": split,
     }
     return WritePlan(
-        [_fm_edit(view, page, items, sha)], data, authorization=authorization
+        [_fm_edit(view, page, items, sha, version_mode=None)],
+        data,
+        authorization=authorization,
     )
 
 
@@ -2175,6 +2185,7 @@ def _result_edit(
         f"frontmatter:{keys}",
         transform=transform,
         expected_sha256=expected_sha256 or view.file_sha256(note.rel),
+        version_mode="amend",  # a review's edit of the result's metadata
     )
 
 
