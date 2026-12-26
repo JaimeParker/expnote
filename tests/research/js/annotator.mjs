@@ -109,7 +109,7 @@ assert.match(directVersion.textContent,/含 4 条历史未闭环批注/);
 const {annotate,authorLabel,FULL_ANNOTATIONS}=await import('/research/annotator.js');
 // The Overview and Runs documents' declaration (DocumentsApiPage), and an
 // adapter that sends with it through `write` the way those pages do.
-const OVERVIEW={intents:['question','revision'], statuses:['open','answered','settled','dismissed'], recordVersion:true};
+const OVERVIEW={intents:['question','comment','revision','research'], statuses:['open','answered','settled','dismissed'], recordVersion:true};
 const overviewAdapter=(write, extra={})=>({annotations:OVERVIEW, createPath:'annotations', send:(intent, body)=>write('annotations', {...body, intent}, 'POST'), ...extra});
 for(const [author,label] of [[{author_type:'user',origin:'external_edit',attribution:'assumed'},'你·直接编辑 (未标记，推定为你)'],[{author_type:'user',origin:'external_edit',attribution:'marked'},'你·直接编辑 (by user 标记)'],[{author_type:'user'},'你'],[{author_type:'user',origin:'external_edit'},'你·直接编辑'],[{author_type:'user',origin:'relayed',confirmation:'unconfirmed'},'你·由 agent 转述 (未确认)'],[{author_type:'agent',author_model:'Model'},'agent · Model']])assert.equal(authorLabel({...author,author_id:'SECRET AUTHOR'}),label);
 globalThis.MutationObserver=class {observe(){} disconnect(){}};
@@ -574,7 +574,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const writes = [];
   const followWrites = [];
   const overviewAdapter = {
-    annotations: {intents:['question', 'revision'], statuses:['open', 'answered', 'settled', 'dismissed']},
+    annotations: {intents:['question', 'comment', 'revision', 'research'], statuses:['open', 'answered', 'settled', 'dismissed']},
     createPath: 'annotations',
     writeFor: () => async (...args) => followWrites.push(args),
     hrefFor: (ref) => ref.kind === 'decision' ? '#/custom/decision/' + ref.number : null,
@@ -583,7 +583,7 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   assert.equal(resolvedOverview.createPath, 'annotations');
   assert.equal(resolvedOverview.features.batches, false, 'a capability never adds an undeclared feature');
   assert.equal(resolvedOverview.features.decide, false);
-  assert.deepEqual(resolvedOverview.features.intents, ['question', 'revision']);
+  assert.deepEqual(resolvedOverview.features.intents, ['comment', 'question', 'revision', 'research']);
   const panel = annotate(new Element_('article'),
     {doc_id:'DOC-0042', sha256:'sha', project_id:'test', annotations:[own, carried], activeDraftBatch:{batch_id:'BAT-1', version:1}, batchActions:[], batches:[{batchId:'BAT-0', state:'history'}], capabilities:{batches:false, decide:false}},
     async (...args) => writes.push(args), async () => {}, false, new Element_('div'), null, overviewAdapter);
@@ -742,12 +742,12 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const oComposer = document.body.byClass('annotation-composer').at(-1);
   assert.ok(oComposer, 'composer present');
   assert.equal(oComposer.byClass('annotation-category-select').length, 0, 'no composer category select without drafts');
-  // Creating through the composer sends no category.
+  // Save note sends what the note is for.
   oComposer.byTag('textarea')[0].value = 'brand new overview annotation';
-  oComposer.byTag('button').find(b => b.textContent === 'Request change').dispatch('click');
+  oComposer.byClass('annotation-note-type-select')[0].value = 'revision';
+  oComposer.byTag('button').find(b => b.textContent === 'Save note').dispatch('click');
   await settleO(); await settleO();
-  assert.deepEqual(oWrites, [['annotations', {body:'brand new overview annotation', anchor:null, expectedSha256:'sha', intent:'revision'}, 'POST']]);
-  assert.ok(!('category' in oWrites[0][1]), 'create body carries no category');
+  assert.deepEqual(oWrites, [['annotations', {body:'brand new overview annotation', anchor:null, expectedSha256:'sha', category:'read', intent:'revision'}, 'POST']]);
   oWrites.length = 0;
   // Editing the draft through the composer PATCHes without a category either.
   assert.equal(oCards[0].byClass('annotation-card-tools').length, 1, 'overview draft still has head tools');
@@ -757,12 +757,12 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   oEdit.dispatch('click');
   assert.equal(oComposer.hidden, false, 'composer open for edit');
   oComposer.byTag('textarea')[0].value = 'overview draft edited';
-  oComposer.byTag('button').find(b => b.textContent === 'Save' && !b.hidden).dispatch('click');
+  oComposer.byTag('button').find(b => b.textContent === 'Save note' && !b.hidden).dispatch('click');
   await settleO(); await settleO();
   assert.deepEqual(oWrites, [['annotations/ANN-O1', {body:'overview draft edited', anchor:{exact:'overview body'}, expectedSha256:'sha', expectedVersion:3}, 'PATCH']]);
-  assert.ok(!('category' in oWrites[0][1]), 'edit body carries no category');
+  assert.ok(!('category' in oWrites[0][1]), 'an edit that keeps the type names none');
   setLang('mixed');
-  console.log('overview without drafts: no category select and no category sent');
+  console.log('overview without drafts: no category select; Save note names the type');
 }
 
 // ---- Ask now + ask cards: the composer posts a published ask at once
@@ -1257,9 +1257,9 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
   const first = mount(overview);
   assert.equal(first.composer.hidden, false, 'composer open');
   assert.doesNotMatch(first.composer.textContent, /null|draft/i);
-  assert.deepEqual(labels(first.composer), ['Ask now', 'Request change', 'Cancel']);
-  assert.match(first.composer.textContent, /Enter for a new line · send with Ask now or Request change · Esc cancels/);
-  assert.match(first.panel.textContent, /Ask now.*Request change/);
+  assert.deepEqual(labels(first.composer), ['Ask now', 'Save note', 'Cancel']);
+  assert.match(first.composer.textContent, /Enter for a new line · send with Ask now or Save note · Esc cancels/);
+  assert.match(first.panel.textContent, /Ask now.*save a note/);
   assert.doesNotMatch(first.panel.textContent, /draft|Document annotations complete/i);
   const input = first.composer.byTag('textarea')[0];
   const press = label => first.composer.byTag('button').find(b => b.textContent === label).dispatch('click');
@@ -1283,16 +1283,17 @@ console.log('layout-2 capture, resolvedAnchor highlight/locate, markerOnly and l
 
   root.dispatch('dblclick', {target:math});
   input.value = 'use seconds';
-  press('Request change'); await flush();
+  first.composer.byClass('annotation-note-type-select')[0].value = 'revision';
+  press('Save note'); await flush();
   assert.deepEqual([first.writes[1][1].intent, first.writes[1][1].body], ['revision', 'use seconds']);
-  assert.match(first.toasts.join(' '), /Change requested/);
+  assert.match(first.toasts.join(' '), /Note saved/);
   root.dispatch('dblclick', {target:math});
   input.dispatch('keydown', {key:'Escape', preventDefault(){}});
   assert.equal(first.composer.hidden, true, 'Esc still cancels');
 
   setLang('zh');
   const zh = mount(overview);
-  assert.deepEqual(labels(zh.composer), ['立即提问', '要求修改', '取消']);
+  assert.deepEqual(labels(zh.composer), ['立即提问', '保存笔记', '取消']);
   assert.doesNotMatch(zh.composer.textContent + zh.panel.textContent, /草稿|文档批注完成|null/);
 
   // The methodology composer saves at once; "Review complete" hands over.

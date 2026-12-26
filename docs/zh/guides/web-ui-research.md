@@ -344,7 +344,7 @@ Plan、Evidence、Result、Analysis、笔记，不再只限于 Runs。卡片始�
 ## 项目的其他部分
 
 - **Plans**（`#/p/<p>/plan/<id>`）—— 生命周期轨道、下一步及其未满足的 gate，以及
-  一个标签栏：*Decisions*、*Evidence*、*Results*、*Exec*、*Runs*、*Related*、
+  一个标签栏：*Decisions*、*Evidence*、*Results*、*Analyses*（归属于该计划的分析页面）、*Exec*、*Runs*、*Related*、
   *Issues*（未完成项、deviation、检查 finding）。标签栏里的 *Waiting on you*
   列出这个 plan 属于你的未完成项。
 - **Evidence**（`#/p/<p>/ev`）—— 每篇 evidence 页一行，以计划命名（`EV-<plan id>-<n>`），带图缩略图、标签状态和

@@ -11,6 +11,7 @@ from pathlib import Path
 from expnote.research.checks import finding_ui
 from expnote.research.decision_store import validate_scope
 from expnote.research.entities import (
+    analysis_item,
     decision_item,
     decision_roles,
     deviation_item,
@@ -28,6 +29,7 @@ from expnote.research.extract import first_h1
 from expnote.research.index import linked_workspaces
 from expnote.research.model import Note
 from expnote.research.runs import join_runs
+from expnote.research.schemas import ANALYSIS_TYPES
 from expnote.research.snapshot import earlier_cycle_stems
 from expnote.research.todos import derived_todos, manual_todos
 from expnote.research.view import ProjectView
@@ -40,6 +42,7 @@ SECTIONS = (
     "execPlans",
     "evidence",
     "results",
+    "analyses",
     "deviations",
     "related",
     "analysisDocs",
@@ -121,9 +124,11 @@ def related_notes(
 ) -> list[dict]:
     by_rel = _project_notes_by_vault_rel(view)
     entries: dict[str, dict] = {}
+    # The plan's own analyses have a section of their own (`analyses`).
+    owned = {m.rel for m in members if m.type in ANALYSIS_TYPES}
 
     def add(note: Note, via: str) -> None:
-        if note is plan or _excluded_from_related(view, note):
+        if note is plan or note.rel in owned or _excluded_from_related(view, note):
             return
         entries.setdefault(note.rel, _note_entry(view, note, via))
 
@@ -141,6 +146,8 @@ def related_notes(
                 add(note, "inbound-link")
     if depth >= 2:
         for source in (plan, *members):
+            if source.rel in owned:
+                continue
             file_id = _file_id(view, source)
             if file_id is None:
                 continue
@@ -263,6 +270,12 @@ def build_bundle(
             with_body(result_item(view, m), m)
             for m in members
             if snap.entity_type(m) == "result"
+        ]
+    if "analyses" in wanted:
+        data["analyses"] = [
+            analysis_item(view, m) | ({"body": m.body} if include_body else {})
+            for m in members
+            if m.type in ANALYSIS_TYPES
         ]
     if "deviations" in wanted:
         data["deviations"] = [
@@ -395,7 +408,8 @@ def _links_section(view: ProjectView, plan: Note, members: list[Note]) -> dict:
             (plan_file,),
         ):
             inbound.append({"stem": row["stem"], "type": row["type"]})
-    return {"inbound": inbound, "unresolved": _unresolved_links(view, [plan, *members])}
+    sources = [plan, *(m for m in members if m.type not in ANALYSIS_TYPES)]
+    return {"inbound": inbound, "unresolved": _unresolved_links(view, sources)}
 
 
 # ---- size budget and spill -----------------------------------------------------------

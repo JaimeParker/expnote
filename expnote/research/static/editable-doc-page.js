@@ -281,9 +281,10 @@ export const EditableDocPage = withEditing(DocumentReaderPage);
 // Leaf hooks: documentsPath(env), diffCacheKey(env), editPlace(), editControl(env),
 // editLabelKey(env), and the withEditing hooks above.
 export class DocumentsApiPage extends withEditing(AnnotatableDocPage) {
-  // Ask now and Request change, each published at once (OVERVIEW_INTENTS on the server).
+  // Ask now, and Save note: feedback, a revision, research or record only. Each is
+  // published at once (document_model.annotation_routing on the server).
   static annotations = {
-    intents: ["question", "revision"],
+    intents: ["question", "comment", "revision", "research"],
     drafts: false, batches: false, decide: false,
     statuses: ["open", "answered", "settled", "dismissed"],
     recordVersion: true,

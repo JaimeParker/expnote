@@ -20,7 +20,7 @@ for each kind.
 | Who writes | The agent renders and registers it | The agent writes and submits it | The agent drafts only when the user decides |
 | Required user act | None of its own: you confirm its labels with the Result (you may fill them yourself) | **Review and confirm or return** | **Decide whether to write one at all** |
 | State | `rendered` → `labelled` or `label-na` | `draft` → `first-read` → `confirmed` | Overview document state |
-| Command that creates it | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B [--apply]` |
+| Command that creates it | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B [--plan PLAN] [--apply]` |
 | What it feeds | Labelled observations for a stage | The Plan's verdict and tested Decisions | Methodology change and the next round |
 
 ## Evidence
@@ -86,6 +86,11 @@ Adding `--apply` on the fresh sample writes the same Analysis as
 `DOC-0010` (`@docs/DOC-0010.md`) with the Results table linking
 `RES-PLAN-001` (`confirmed`), `PLAN-001`, and the open sections for synthesis,
 methodology consequences and open questions.
+
+An Analysis may belong to one Plan, as Evidence and Results do: pass `--plan` when you
+create it, or use `expnote analysis set-plan` later. The Plan page then lists it under
+Analyses, and the Analysis page names its Plan. The Results it draws on may still come
+from other Plans, and it never affects the Plan's status or gates.
 
 {doc}`/tutorials/research-next-cycle` writes the cross-Result Analysis over
 `RES-PLAN-001` and the confirmed `RES-PLAN-002` from the second Plan: it asks

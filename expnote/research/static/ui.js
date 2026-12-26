@@ -841,27 +841,85 @@ export function isTrustedLocalImage(src) {
   return Array.isArray(extra) && extra.some((prefix) => typeof prefix === "string" && prefix && src.startsWith(prefix));
 }
 
-function formatFigure(image) {
+// Wraps a local image in the link that enlarges it. Returns the link, or null for an image
+// the server does not serve.
+function imageTrigger(image) {
   const src = image.getAttribute("src");
-  if (!isTrustedLocalImage(src)) return;
-  let media = image.closest("a");
-  if (!media) {
-    const name = (image.alt || "image").split("/").pop();
-    media = h("a", { href: src, class: "image-trigger", target: "_blank", rel: "noopener", "aria-label": `Enlarge ${name}` });
-    bind(media, "aria-label", (api) => api.t("common.image.enlarge", { name }));
-    image.replaceWith(media);
-    media.append(image);
+  if (!isTrustedLocalImage(src)) return null;
+  const link = image.closest("a");
+  if (link) return link;
+  const name = (image.alt || "image").split("/").pop();
+  const media = h("a", { href: src, class: "image-trigger", target: "_blank", rel: "noopener", "aria-label": `Enlarge ${name}` });
+  bind(media, "aria-label", (api) => api.t("common.image.enlarge", { name }));
+  image.replaceWith(media);
+  media.append(image);
+  return media;
+}
+
+const isBlank = (node) => node.nodeType === 3 && !node.textContent.trim();
+const isBreak = (node) => node.nodeType === 1 && node.tagName === "BR";
+const isDisplayMath = (node) => node.nodeType === 1 && node.getAttribute("data-display") === "1";
+// A line that starts like this is a list or a table, not a caption.
+const BLOCK_LINE = /^\s*(?:[-+*]\s|\d+[.)]\s|\|)/;
+
+// Whether the nodes after an image, up to the next image or the end, are its caption: the
+// text on the line right under it, or one *emphasised* sentence on the same line.
+function isCaption(nodes) {
+  const words = nodes.filter((node) => !isBlank(node) && !isBreak(node));
+  if (!words.length || isDisplayMath(words[0])) return false;
+  if (words.length === 1 && words[0].tagName === "EM") return true;
+  const first = nodes[0];
+  const underneath = isBreak(first) || (first.nodeType === 3 && /^[ \t]*\n/.test(first.textContent));
+  return underneath && !(words[0].nodeType === 3 && BLOCK_LINE.test(words[0].textContent));
+}
+
+// A paragraph of images, each with or without a caption, becomes one figure per image. A
+// paragraph with other text stays as written. Every text node is kept, in order, and the
+// block's attributes move along (`figure-block`): annotations count in that text
+// (`readDocumentText`), as the server does over the same HTML.
+function drawFigures(paragraph, triggers) {
+  const parts = [];
+  for (const node of Array.from(paragraph.childNodes)) {
+    const captioned = node.nodeType === 1 && node.getAttribute("class") === "embed-figure";
+    const media = captioned ? node.children[0] : node;
+    if (triggers.has(media)) parts.push({ media, own: captioned ? Array.from(node.childNodes).slice(1) : [], after: [] });
+    else if (parts.length) parts.at(-1).after.push(node);
+    else if (!isBlank(node)) return;
   }
-  const paragraph = media.parentElement;
-  if (paragraph?.tagName !== "P" || paragraph.firstElementChild !== media) return;
-  const captionNodes = Array.from(paragraph.childNodes)
-    .filter((node) => node !== media && (node.nodeType === 1 || node.textContent.trim()));
-  if (captionNodes.length > 1 || (captionNodes.length === 1 && captionNodes[0].tagName !== "EM")) return;
-  const figure = h("figure");
-  paragraph.replaceWith(figure);
-  figure.append(media);
-  const caption = captionNodes[0] || image.title;
-  if (caption) figure.append(h("figcaption", null, caption));
+  if (!parts.length || !parts.every(({ after }) => after.every((node) => isBlank(node) || isBreak(node)) || isCaption(after))) return;
+  const figures = parts.map(({ media, own, after }) => {
+    const figure = h("figure", null, media);
+    const start = after.findIndex((node) => !isBlank(node) && !isBreak(node));
+    const text = start < 0 ? [] : after.slice(start);
+    const gap = start < 0 ? after : after.slice(0, start);
+    // The line break between the image and its caption stays in the text, but takes no room.
+    const spacer = gap.length ? h("span", { class: "figure-gap" }, gap) : null;
+    const title = media.querySelector("img")?.getAttribute("title");
+    if (own.length || text.length) figure.append(h("figcaption", null, own, spacer, text));
+    else {
+      if (spacer) figure.append(spacer);
+      if (title) figure.append(h("figcaption", { "data-annotate-skip": "" }, title));
+    }
+    return figure;
+  });
+  const block = figures.length === 1 ? figures[0] : h("div", null, figures);
+  for (const name of paragraph.getAttributeNames()) block.setAttribute(name, paragraph.getAttribute(name));
+  block.setAttribute("class", `${paragraph.getAttribute("class") || ""} figure-block`.trim());
+  paragraph.replaceWith(block);
+}
+
+function formatFigures(box) {
+  const triggers = new Set();
+  const paragraphs = new Set();
+  for (const image of box.querySelectorAll?.("img") || []) {
+    const media = imageTrigger(image);
+    if (!media) continue;
+    triggers.add(media);
+    const parent = media.parentElement;
+    const paragraph = parent?.getAttribute("class") === "embed-figure" ? parent.parentElement : parent;
+    if (paragraph?.tagName === "P") paragraphs.add(paragraph);
+  }
+  for (const paragraph of paragraphs) drawFigures(paragraph, triggers);
 }
 
 // `mermaid: false` leaves ```mermaid fences as plain code (no diagram card).
@@ -875,7 +933,7 @@ export function prose(html, className = "", { mermaid = true, math = true } = {}
       .catch(() => {});
   }
   const tables = enhanceTables(box, { layout: "prose" });
-  for (const image of box.querySelectorAll?.("img") || []) formatFigure(image);
+  formatFigures(box);
   // Exposed so a reload can await the (sliced) math pass before swapping
   // the new tree in; renderMath never rejects, so this always settles.
   box._mathReady = math ? renderMath(box) : Promise.resolve();

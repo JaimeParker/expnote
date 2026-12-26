@@ -64,6 +64,15 @@ const agent = (product, extra = {}) => ({type: 'agent', product, productName: pr
   const line = awaitingLine(['codex', 'claude-code']);
   assert.equal(line.byClass('avatar').length, 2);
   assert.match(line.textContent, /Codex.*Claude Code/);
+  // A named agent of a product: its own name, the product's look.
+  const named = awaitingLine(['claude-code-reviewer']);
+  assert.match(named.textContent, /Claude Code \(reviewer\)/);
+  assert.equal(named.byClass('avatar')[0].getAttribute('data-avatar'), 'logo');
+  assert.equal(avatarKind(agent('codex-two')), 'mono');
+  assert.equal(avatarEl(agent('codex-two')).byClass('avatar-mono-codex').length, 1);
+  assert.equal(avatarKind(agent('my-bot')), 'initial');
+  useState({overrides: {'agent:claude-code': 'b'.repeat(64)}});
+  assert.equal(avatarKind(agent('claude-code-reviewer')), 'override', "the product's own image too");
 }
 
 // ---- @mention hint ----------------------------------------------------------
@@ -116,7 +125,7 @@ const thread = (over = {}) => ({
   anchor: {startOffset: 0, endOffset: 5, exact: 'alpha'}, replies: [], awaitingAgents: ['*'], ...over,
 });
 // The Overview pages' declaration and send path (DocumentsApiPage), on the page write.
-const OVERVIEW = {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed']};
+const OVERVIEW = {intents: ['question', 'comment', 'revision', 'research'], statuses: ['open', 'answered', 'settled', 'dismissed']};
 const overview = write => ({annotations: OVERVIEW, createPath: 'annotations', send: (intent, body) => write('annotations', {...body, intent}, 'POST')});
 // `adapter` is an object, or a function of the page write.
 function mount(annotations, {adapter = overview, fail = null} = {}) {
@@ -164,7 +173,8 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
   assert.equal(note.textContent, 'The selected text overlaps ANN-1, so this is sent as a reply there.');
   const choice = composer.byClass('annotation-continue-choice')[0];
   assert.equal(choice.byTag('option').length, 2);
-  assert.ok(!composer.byClass('annotation-request-change').some(shown));
+  assert.ok(!composer.byClass('annotation-save').some(shown));
+  assert.ok(!composer.byClass('annotation-note-type').some(shown));
   choice.value = 'ANN-2';
   choice.dispatch('change');
   assert.deepEqual(heading(), ['Reply in ANN-2']);
@@ -179,7 +189,8 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
   const toggle = composer.byClass('annotation-continue-separate')[0];
   assert.equal(toggle.textContent, 'New annotation instead');
   toggle.dispatch('click');
-  assert.ok(shown(composer.byClass('annotation-request-change')[0]));
+  assert.ok(shown(composer.byClass('annotation-save')[0]));
+  assert.ok(shown(composer.byClass('annotation-note-type')[0]));
   assert.ok(!shown(composer.byClass('annotation-continue-send')[0]));
   assert.ok(!shown(note));
   assert.equal(toggle.textContent, 'Reply in ANN-1 instead');
@@ -188,15 +199,83 @@ const shown = el => !el.hidden && !el.hasAttribute('hidden');
   assert.ok(shown(composer.byClass('annotation-continue-send')[0]));
   toggle.dispatch('click');
   box.value = 'another';
-  composer.byClass('annotation-request-change')[0].dispatch('click');
+  const type = composer.byClass('annotation-note-type-select')[0];
+  type.value = 'revision';
+  type.dispatch('change');
+  composer.byClass('annotation-save')[0].dispatch('click');
   await settle();
   assert.equal(writes.at(-1)[0], 'annotations');
-  assert.equal(writes.at(-1)[1].intent, 'revision');
+  assert.deepEqual([writes.at(-1)[1].category, writes.at(-1)[1].intent], ['read', 'revision']);
   assert.deepEqual(reloads.at(-1), {reveal: 'ANN-9'}, 'the reload brings the created card into view');
   // text nobody annotated: an ordinary new annotation
   const fresh = mount([thread({anchor: {startOffset: 100, endOffset: 104, exact: 'zzzz'}})]);
   fresh.root.dispatch('dblclick', {target: fresh.cell});
   assert.ok(!shown(fresh.composer.byClass('annotation-continue')[0]));
+}
+
+// a note where annotations are sent on save: one select says what it is for
+{
+  useState();
+  const {cell, root, composer, writes} = mount([]);
+  const box = composer.byTag('textarea')[0];
+  const type = composer.byClass('annotation-note-type-select')[0];
+  const hint = composer.byClass('annotation-note-hint')[0];
+  const routed = () => { const {category, intent} = writes.at(-1)[1]; return [category, intent]; };
+  const pick = value => { type.value = value; type.dispatch('change'); };
+  root.dispatch('dblclick', {target: cell});
+  assert.equal(type.value, 'comment', 'feedback unless the reader says otherwise');
+  for (const [value, stored] of [['comment', ['read', 'comment']], ['research', ['read', 'research']], ['note', ['note', null]]]) {
+    root.dispatch('dblclick', {target: cell});
+    assert.equal(type.value, 'comment', 'every new annotation starts over');
+    pick(value);
+    assert.equal(shown(hint), value === 'note', 'only a record-only note says so');
+    assert.ok(shown(composer.byClass('annotation-ask-now')[0]), 'Ask now does not depend on the note type');
+    box.value = 'a note';
+    composer.byClass('annotation-save')[0].dispatch('click');
+    await settle();
+    assert.deepEqual(routed(), stored);
+  }
+  // Ask now sends a question whatever type is chosen.
+  root.dispatch('dblclick', {target: cell});
+  pick('note');
+  box.value = 'a question';
+  composer.byClass('annotation-ask-now')[0].dispatch('click');
+  await settle();
+  assert.equal(writes.at(-1)[1].intent, 'question');
+  assert.ok(!('category' in writes.at(-1)[1]));
+  // A second click while the first is on its way does not send twice.
+  root.dispatch('dblclick', {target: cell});
+  box.value = 'once';
+  const sent = writes.length;
+  composer.byClass('annotation-save')[0].dispatch('click');
+  composer.byClass('annotation-save')[0].dispatch('click');
+  await settle();
+  assert.equal(writes.length, sent + 1);
+}
+
+// a record-only note on a page without drafts: no thread, no turn, never replied to
+{
+  useState();
+  const note = thread({category: 'note', intent: null, status: 'settled', awaitingAgents: [], userEditable: true});
+  const {panel, root, cell, composer, followups} = mount([note]);
+  const card = panel.byClass('annotation-card')[0];
+  assert.ok(card.byClass('chip').some(c => c.textContent === 'note'));
+  assert.equal(card.byClass('annotation-reply-open').length, 0);
+  assert.equal(card.byClass('annotation-status-select').length, 0);
+  root.dispatch('dblclick', {target: cell});
+  assert.ok(!shown(composer.byClass('annotation-continue')[0]), 'text under a note starts a new annotation');
+  // Its type can change until someone answers.
+  panel.byClass('annotation-edit')[0].dispatch('click');
+  const type = panel.byClass('annotation-inline-edit')[0].byClass('annotation-note-type-select')[0];
+  assert.equal(type.value, 'note');
+  type.value = 'revision';
+  panel.byClass('annotation-inline-save')[0].dispatch('click');
+  await settle();
+  assert.deepEqual([followups.at(-1)[1].category, followups.at(-1)[1].intent], ['read', 'revision']);
+  // A question stays one.
+  const asked = mount([thread({ask: true, intent: 'question', userEditable: true})]);
+  asked.panel.byClass('annotation-edit')[0].dispatch('click');
+  assert.equal(asked.panel.byClass('annotation-note-type-select').length, 0);
 }
 
 // the highlight picker

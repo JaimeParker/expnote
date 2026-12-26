@@ -358,7 +358,7 @@ console.log('overview edit: capabilities gate the button and beginEdit passed');
   assert.equal(page.writeBase(), '/workspaces/current/documents/runs_doc/doc-a');
   assert.equal(page.followupWriteBase(), page.writeBase());
   assert.equal(page.createPath(), 'annotations');
-  assert.deepEqual(page.annotationsDeclared().intents, ['question', 'revision'], 'Ask now and Request change, published at once');
+  assert.deepEqual(page.annotationsDeclared().intents, ['question', 'comment', 'revision', 'research'], 'Ask now and the types of Save note, published at once');
   const linked = make('far-doc', 'w0123456789');
   assert.equal(linked.writeBase(), '/workspaces/w0123456789/documents/runs_doc/far-doc');
   assert.equal(linked.hrefForVersion(2), '#/doc/far-doc?ws=w0123456789&v=2');

@@ -133,3 +133,17 @@ def test_an_open_figure_review_drops_the_resizable_main_floor_and_handles():
         families
     )
     assert all(floor in body for body in templates.values()), templates
+
+
+def test_a_figure_takes_its_width_from_the_rule_of_the_text():
+    css = (STATIC / "research.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for box, width in ((".prose", "var(--measure)"), (".discuss-md", "none")):
+        found = re.findall(re.escape(box) + r" > :is\((p, .*)\) \{([^}]*)\}", css)
+        assert len(found) == 1, box
+        tags, body = found[0]
+        assert "figure" in tags.split(", ") and "div:where(.figure-block)" in tags
+        assert f"max-inline-size: {width}" in body
+    # No width of its own, which would win over the shared rule.
+    own = re.findall(r"^\.prose figure \{([^}]*)\}", css, flags=re.M)
+    assert len(own) == 1 and "inline-size" not in own[0]

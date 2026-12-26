@@ -67,8 +67,10 @@
 `claude-code`，`GEMINI_CLI=1` 为 `gemini-cli`）在 `methodology reply`、`respond`、
 `methodology doc annotate`、`doc annotate` 和 `doc reply` 上记录 agent 程序。在
 `methodology inbox` 和 `doc inbox` 上，它只列出等待该程序或任意 agent 的讨论串
-（`awaitingAgents`；消息里的 `@slug` 即点名）。`methodology doc annotate --as agent`
-也可用于方法论文档。`doc inbox` 与收件箱条目带 `awaitingAgents` 和 `author`。
+（`awaitingAgents`；消息里的 `@slug` 即点名）。已知程序名后加名字
+（`claude-code-reviewer`）是该程序的另一个 agent，供同一产品的两个 agent 使用；消息点名
+自己时会警告 `MENTIONS_ITSELF`。`methodology doc annotate --as agent` 也可用于方法论文档，
+被点名的 agent 在 `methodology inbox` 的 `agentThreads` 里看到它。`doc inbox` 与收件箱条目带 `awaitingAgents` 和 `author`。
 
 (zh-cli-layer-2)=
 
@@ -290,8 +292,8 @@ frontmatter 状态写入（计划、执行和结果的状态转换）以及结�
 保存：没有草稿，也没有批注批）；必须给出 `--body-file`，`--anchor-json` 是 JSON 对象
 （`exact`、`sectionPath`；帮助里也列出 `targetKind`），`--expected-sha` 是
 `doc show --annotations --json` 中的 `sha256`（过期值为 `CONFLICT`，退出码 `5`），
-`--kind` 为 `comment` 或 `agent_question`，`--intent`（可省略）为 `question`（请回答）
-或 `revision`（请修改文档后回复），`--as` 为 `user` 或 `agent`。两者都与方法论
+`--kind` 为 `comment` 或 `agent_question`，`--intent`（可省略）为 `question`（请回答）、
+`revision`（请修改文档后回复）、`research`（请调研后回复结论）或 `comment`（反馈），`--as` 为 `user` 或 `agent`。两者都与方法论
 条目分开，并且在已采用新模式的项目上仍可使用。`doc edit` 替换保存在 SQLite 中的
 Overview 文档（PLAN、exec-plan、result 或 Analysis）的正文，逐字节保留其前置信息，并把
 下一个版本记为 `source: edit`；`REF` 可为 `DOC-` 编号、`note_uid`、stem 或路径，解析
@@ -447,6 +449,7 @@ expnote methodology load file.yaml --apply --agent <model>
 | `expnote exec` | `list`、`show`、`freeze`、`advance` |
 | `expnote ev` | `list`、`publish`、`register`、`split`、`label show` / `label set` / `label commit`（没有适用标签时用 `label commit --not-applicable "<原因>"`） |
 | `expnote res` | `list`、`publish`、`submit`、`review` |
+| `expnote analysis` | `set-plan` |
 | `expnote deviation` | `list`、`show`、`add`、`close` |
 | `expnote todo` | `list`、`add`、`edit`、`done`、`drop`、`migrate`、`export`、`restore` |
 | `expnote new` | `plan`、`exec`、`ev`、`res`、`analysis`、`decision`、`profile` |
@@ -461,7 +464,8 @@ expnote plan versions PLAN-1 --diff 1 2
 expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
 expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
-expnote new analysis --title "Summary" --results RES-1 --results RES-2 --apply
+expnote new analysis --title "Summary" --results RES-1 --results RES-2 --plan PLAN-1 --apply
+expnote analysis set-plan AN-0001 --plan PLAN-1 --apply
 expnote todo add "…" --owner agent --apply
 expnote todo done T-0001 --apply
 ```
@@ -527,12 +531,20 @@ Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO
 `decided` 移到 `review`；提交之后发生的失败不影响结论已确认的状态，只给出
 `LOOP.REVIEW_MARK_MISSING` 警告。
 
-`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...]`
+`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...] [--plan PLAN]`
 会创建草稿 `research-analysis` 笔记，除非指定 `--apply` 否则只预览。每个
 选择的 Result 都必须存在且状态为 `confirmed`；笔记会链接这些 Result，并预填
 plan/status 对照表。vault 项目放在 profile 的 `folders.analysis`（默认
 `analyses`）；受管理的 SQLite-carried 项目存入 `annotations.sqlite`，并以
 `@docs/<doc-id>.md` 的 Overview `analysis` 文档显示。
+
+一份分析可以归属于一个计划：`--plan` 写入页面的 `plan` 链接，之后计划页面和 `plan bundle`
+（`analyses` 部分）都会列出它。`results` 仍可列出其他计划的 Result。对已有页面，
+`expnote analysis set-plan <ANALYSIS> --plan <PLAN>` 设置或更换所属计划，`--clear` 清除；
+`<ANALYSIS>` 是文档 id（`AN-nnnn`）、stem 或路径。不带 `--apply` 时只预览（退出码 `4`）。
+它只改 frontmatter，因此对存储在 SQLite 中的页面总是修正当前版本：版本号、正文和批注都不变。
+归属于计划的分析保留 `AN-nnnn` id，不影响计划的状态、关卡、决策、TODO 或 `check --plan`；
+它自身的问题显示在整个项目的 `check` 中。
 
 (zh-cli-layer-4)=
 

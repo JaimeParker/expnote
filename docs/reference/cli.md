@@ -69,8 +69,11 @@ is `claude-code`, `GEMINI_CLI=1` is `gemini-cli`) names the agent program on
 `methodology reply`, `respond`, `methodology doc annotate`, `doc annotate` and
 `doc reply`. On `methodology inbox` and `doc inbox` it lists only the threads
 awaiting that product or any agent (`awaitingAgents`; `@slug` in a message
-mentions a product). `methodology doc annotate --as agent` also works on a
-methodology document. `doc inbox` and the inbox items carry `awaitingAgents`
+mentions a product). A name after a known slug (`claude-code-reviewer`) is a
+separate agent of that program, for two agents of one product; a message that
+mentions its own writer warns `MENTIONS_ITSELF`. `methodology doc annotate --as
+agent` also works on a methodology document; the agent it mentions finds the
+thread in `methodology inbox` under `agentThreads`. `doc inbox` and the inbox items carry `awaitingAgents`
 and `author`.
 
 (en-cli-layer-2)=
@@ -323,8 +326,9 @@ current body (publish-on-save: no draft, no batch); `--body-file` is required,
 `targetKind`), `--expected-sha` is the
 body's `sha256` from `doc show --annotations --json` (a stale value is a
 `CONFLICT`, exit `5`), `--kind` is `comment` or `agent_question`, `--intent`
-(optional) is `question` (answer it) or `revision` (revise the document, then
-reply), and `--as` is `user` or `agent`. Both stay apart from the methodology records and work on an
+(optional) is `question` (answer it), `revision` (revise the document, then
+reply), `research` (look into it, then reply with the findings) or `comment`
+(feedback), and `--as` is `user` or `agent`. Both stay apart from the methodology records and work on an
 adopted project. `doc edit` replaces the body of a SQLite-carried Overview
 document (a PLAN, an exec-plan, a result or an Analysis), keeping its
 frontmatter byte for byte and writing the next version with `source: edit`;
@@ -513,6 +517,7 @@ the `--apply` / exit `4` contract.
 | `expnote exec` | `list`, `show`, `freeze`, `advance` |
 | `expnote ev` | `list`, `publish`, `register`, `split`, `label show` / `label set` / `label commit` (`label commit --not-applicable "<why>"` when no label applies) |
 | `expnote res` | `list`, `publish`, `submit`, `review` |
+| `expnote analysis` | `set-plan` |
 | `expnote deviation` | `list`, `show`, `add`, `close` |
 | `expnote todo` | `list`, `add`, `edit`, `done`, `drop`, `migrate`, `export`, `restore` |
 | `expnote new` | `plan`, `exec`, `ev`, `res`, `analysis`, `decision`, `profile` |
@@ -527,7 +532,8 @@ expnote plan versions PLAN-1 --diff 1 2
 expnote plan close PLAN-1 --authorization "<the user's words>" --apply
 expnote res submit RES-1 --deviation-impact none --apply
 expnote res review RES-1 --verdict pass --authorization "<the user's words>" --apply
-expnote new analysis --title "Summary" --results RES-1 --results RES-2 --apply
+expnote new analysis --title "Summary" --results RES-1 --results RES-2 --plan PLAN-1 --apply
+expnote analysis set-plan AN-0001 --plan PLAN-1 --apply
 expnote todo add "…" --owner agent --apply
 expnote todo done T-0001 --apply
 ```
@@ -608,13 +614,23 @@ only"), and the version under which evidence labels were committed.
 linked Decisions from `decided` to `review`; a failure after the commit keeps the
 result confirmed and warns `LOOP.REVIEW_MARK_MISSING`.
 
-`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...]`
+`expnote new analysis --title "<TITLE>" --results RES-A [--results RES-B ...] [--plan PLAN]`
 creates a draft `research-analysis` note and dry-runs unless `--apply`. Every
 selected Result must exist and be `confirmed`; the note links those Results and
 pre-fills a plan/status comparison table. In vault projects it is placed in the
 profile's `folders.analysis` directory (default `analyses`); in managed
 SQLite-carried projects it is stored in `annotations.sqlite` and appears at
 `@docs/<doc-id>.md` as an Overview `analysis` document.
+
+An analysis may belong to one plan: `--plan` writes the page's `plan` link, and the
+plan page and `plan bundle` (section `analyses`) then list it. `results` may still name
+Results of other plans. For an existing page, `expnote analysis set-plan <ANALYSIS>
+--plan <PLAN>` sets or replaces the plan and `--clear` removes it; `<ANALYSIS>` is the
+document id (`AN-nnnn`), the stem or the path. It previews unless `--apply` (exit `4`)
+and changes only the frontmatter, so on a page held in the store it is always an
+amendment of the current version: the version number, the text and the annotations stay.
+An owned analysis keeps its `AN-nnnn` id and has no effect on the plan's status, gates,
+decisions, TODOs or `check --plan`; its own problems show in the project-wide `check`.
 
 (en-cli-layer-4)=
 

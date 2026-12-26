@@ -26,12 +26,13 @@ from expnote.research.plan_ids import (
     page_id,
     shown_name,
 )
-from expnote.research.schemas import SUPPORTED_SCHEMAS
+from expnote.research.schemas import ANALYSIS_TYPES, SUPPORTED_SCHEMAS
 from expnote.research.snapshot import earlier_cycle_links
 from expnote.research.summary import ONE_LINE_LIMIT, first_sentence, truncate
 from expnote.research.textkit import (
     HTML_COMMENT_RE,
     find_section,
+    fold,
     headings,
     is_separator_row,
     iter_links,
@@ -203,6 +204,36 @@ def find_by_id(view: ProjectView, entity: str, ident: str) -> Note:
         raise ResearchError(
             "AMBIGUOUS",
             f"{entity} {ident!r} matches {len(hits)} notes",
+            exit_code=3,
+            details={"paths": [view.vault_rel(h) for h in hits]},
+        )
+    return hits[0]
+
+
+def find_analysis(view: ProjectView, ident: str) -> Note:
+    """An analysis page by its document id (AN-nnnn), file stem or path."""
+    owned = note_of_id(view, ident)
+    hits = [
+        n
+        for n in view.snapshot.registry
+        if n.type in ANALYSIS_TYPES
+        and (
+            n is owned
+            or n.cstem == ident.casefold()
+            or ident in (n.stem, n.rel, view.vault_rel(n))
+        )
+    ]
+    if not hits:
+        raise ResearchError(
+            "NOT_FOUND",
+            f"no analysis {ident!r}",
+            exit_code=3,
+            details={"entity": "analysis"},
+        )
+    if len(hits) > 1:
+        raise ResearchError(
+            "AMBIGUOUS",
+            f"analysis {ident!r} matches {len(hits)} notes",
             exit_code=3,
             details={"paths": [view.vault_rel(h) for h in hits]},
         )
@@ -776,6 +807,37 @@ def result_item(view: ProjectView, note: Note) -> dict:
         "legacy": is_legacy(view, note),
         "path": view.vault_rel(note),
     }
+
+
+def analysis_item(view: ProjectView, note: Note) -> dict:
+    """A plan's analysis page; `results` names each listed result by its id, or by
+    its stem when no such result page is found."""
+    value = note.get("results")
+    results = []
+    for item in _strs(value if isinstance(value, list) else [value]):
+        for _, target in iter_links(item):
+            page = view.snapshot.note(fold(link_stem(target)))
+            ident = _str(page.get("id")) if page is not None else None
+            results.append(ident or link_stem(target))
+    return {
+        "id": note.doc_id,
+        "stem": note.stem,
+        "title": _str(note.get("title")) or first_h1(note.body) or note.stem,
+        "status": _str(note.get("status")),
+        "results": results,
+        "path": view.vault_rel(note),
+    }
+
+
+def owner_plan(view: ProjectView, note: Note | None) -> dict | None:
+    """`{id, title}` of the plan that owns an analysis page, else None."""
+    if note is None or note.type not in ANALYSIS_TYPES:
+        return None
+    page = view.snapshot.plan_page_of(note)
+    ident = _str(page.get("id")) if page is not None else None
+    if ident is None:
+        return None
+    return {"id": ident, "title": _str(page.get("title")) or page.stem}
 
 
 def deviation_item(view: ProjectView, row: DeviationRow) -> dict:

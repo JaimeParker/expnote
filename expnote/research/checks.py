@@ -1584,7 +1584,7 @@ def run_checks(
             )
             scope: list[Note] = []
         else:
-            scope = [page, *snap.plan_members(plan_id)]
+            scope = [page, *snap.governed_members(plan_id)]
     else:
         scope = registry
     ids: dict[tuple[str, str], list[str]] = {}

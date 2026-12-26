@@ -153,4 +153,21 @@ for (const [a, b] of [['', ''], ['abc', ''], ['', 'abc'], ['same', 'same'], ['ki
   assert.equal(mapped(old, now, 'w30100 w30101').text, 'w30100y w30101');
 }
 
+// Long text added at the end of two neighbouring paragraphs (two figure
+// captions with a figure between them): each quote stays in its own paragraph,
+// though the untouched text between the additions is shorter than both.
+{
+  const more = (n) => ' Conclusion: ' + Array.from({length: 40}, (_, i) => `r${n}x${i}`).join(' ') + '.';
+  const one = 'Figure 1 Scores during training.', two = 'Figure 2 Final scores of the six runs.';
+  const old = `Intro.\n${one}\n\n\n${two}\n\nTable 1.\n`;
+  const now = `Intro.\n${one}${more(1)}\n\n\n${two}${more(2)}\n\nTable 1.\n`;
+  assert.ok(two.length < more(1).length);
+  assert.equal(mapped(old, now, two).text, two);
+  assert.equal(mapped(old, now, one).text, one);
+  assert.equal(mapped(old, now, 'six runs').text, 'six runs');
+  // The same inside one paragraph: a sentence kept between two additions.
+  const line = `Before.${more(1)} ${two}${more(2)}\n`;
+  assert.equal(mapped(`Before. ${two}\n`, line, two).text, two);
+}
+
 console.log('text_diff ok');

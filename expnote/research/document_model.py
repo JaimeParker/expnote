@@ -52,6 +52,7 @@ from expnote.research import (
     plan_ids,
 )
 from expnote.research.annotation_store import (
+    ANNOTATION_INTENTS,
     amend_rev,
     annotation_awaiting,
     awaiting_agents,
@@ -75,14 +76,12 @@ from expnote.research.errors import ResearchError
 from expnote.research.model import parse_note
 from expnote.research.note_bodies import is_vault_owned, stored_body
 from expnote.research.render import LinkResolver, page_url
+from expnote.research.schemas import ANALYSIS_TYPES
 from expnote.research.storage_paths import file_key as storage_file_key
 from expnote.research.textkit import fold
 from expnote.research.view import ProjectView, open_view
 
-ANALYSIS_TYPES = ("research-analysis", "research-guide")
 ANNOTATION_KINDS = ("comment", "edit_suggestion", "agent_question", "approval")
-# What an Overview annotation can ask of the agent (publish-on-save).
-OVERVIEW_INTENTS = ("question", "revision")
 
 
 def _bad_value(message):
@@ -91,6 +90,28 @@ def _bad_value(message):
 
 def _not_found(message):
     return ResearchError("NOT_FOUND", message, exit_code=3)
+
+
+def annotation_routing(intent=None, category=None, *, author_type="user"):
+    """The columns that say what an Overview or Runs annotation is for. It is
+    published on save, so an `intent` (`ANNOTATION_INTENTS`) is the agent's at
+    once; `category="note"` is the user's record-only note: it carries no
+    intent, asks nothing of anyone and is settled from the start."""
+    if intent is not None and intent not in ANNOTATION_INTENTS:
+        raise _bad_value(f"intent must be one of {ANNOTATION_INTENTS}")
+    if category not in (None, "read", "note"):
+        raise _bad_value("category must be read or note")
+    if category == "note":
+        if author_type != "user":
+            raise _bad_value("only the user keeps a record-only note")
+        return {"category": "note", "status": "settled"}
+    if intent is None:
+        return {}
+    # An ask is the user's question; an agent's own note never is one.
+    return {
+        "intent": intent,
+        "ask": int(intent == "question" and author_type == "user"),
+    }
 
 
 def _sha256(text):
@@ -687,6 +708,7 @@ class AnnotatableDoc(VersionedDoc):
         author_model=None,
         origin="ui",
         intent=None,
+        category=None,
     ):
         raise _bad_value(f"{self.kind} documents do not accept annotations here")
 
@@ -1503,16 +1525,18 @@ class OverviewDoc(AnnotatableDoc):
         author_model=None,
         origin="ui",
         intent=None,
+        category=None,
         author_product=None,
         version_seq=None,
     ):
         """Publish one annotation at once. `intent` is what the user wants of
         it: `question` (also an ask: the agent answers in the thread),
-        `revision` (the agent revises the document, then replies) or None.
+        `revision` (the agent revises the document, then replies), `research`
+        (it looks into it and replies with what it found), `comment` (feedback)
+        or None; `category="note"` keeps it as a record-only note.
         `version_seq` is the version the reader is looking at: the quote belongs
         to its text, so a recorded one is annotated (default: the live text)."""
-        if intent is not None and intent not in OVERVIEW_INTENTS:
-            raise _bad_value(f"intent must be one of {OVERVIEW_INTENTS}")
+        routing = annotation_routing(intent, category, author_type=author_type)
         if not isinstance(body, str) or not body.strip():
             raise _bad_value("nonempty body required")
         anchor = check_anchor(anchor)
@@ -1600,10 +1624,7 @@ class OverviewDoc(AnnotatableDoc):
             published_at=at,
             version=1,
         )
-        if intent is not None:
-            row["intent"] = intent
-            # An ask is the user's question; an agent's own note never is one.
-            row["ask"] = int(intent == "question" and author_type == "user")
+        row.update(routing)
         store.insert("annotations", row)
         store.event("annotation", row["id"], "create", None, row)
         return store.get("annotations", row["id"])

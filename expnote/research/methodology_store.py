@@ -6621,14 +6621,15 @@ def reply_to_annotation(store, ref, *, body, by, status=None, outcome=None,
             )
         discussion = pending or agent_thread
         per_item = _ann_per_item(store, ann)
-        # An Overview change request: the reply reports the revision.
-        change_done = (
+        # An Overview request has no batch to deliver: the reply reports the
+        # revision, or what the research found.
+        request_done = (
             not agent_thread
             and ann.get("topic_id") is None
-            and ann.get("intent") == "revision"
+            and ann.get("intent") in ("revision", "research")
             and outcome != "needs_review"
         )
-        if status is None and (ann.get("ask") or change_done):
+        if status is None and (ann.get("ask") or request_done):
             # A question the user asked while reading gets its answer: the ask
             # leaves the agent's list until the user replies again.
             status = "answered"

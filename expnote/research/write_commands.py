@@ -30,6 +30,7 @@ from expnote.research.cliutil import confirm_command, render_write
 from expnote.research.commands import (
     DecisionScopeOption,
     NoRefreshOption,
+    analysis_app,
     decision_app,
     deviation_app,
     ev_app,
@@ -1371,6 +1372,57 @@ def res_review(
     )
 
 
+# ---- analyses ----------------------------------------------------------------
+
+
+@analysis_app.command("set-plan")
+def analysis_set_plan(
+    ident: Annotated[
+        str,
+        typer.Argument(
+            metavar="ANALYSIS", help="Analysis page id (AN-nnnn), stem or path."
+        ),
+    ],
+    plan_id: Annotated[
+        str | None, typer.Option("--plan", help="Plan that owns the analysis.")
+    ] = None,
+    clear: Annotated[
+        bool, typer.Option("--clear", help="Make the analysis belong to no plan.")
+    ] = False,
+    expected_sha256: ExpectedOption = None,
+    project: ProjectOption = None,
+    apply: ApplyOption = False,
+    no_quiet: NoQuietOption = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Set (--plan) or clear (--clear) the plan that owns an analysis page.
+
+    Only the page's `plan` field changes. A page held in the store gets an
+    amendment of its current version: the version number, the text and the
+    annotations stay. The plan's status and gates are not affected.
+    """
+
+    def build(view: ProjectView) -> writes.WritePlan:
+        if (plan_id is None) != clear:
+            raise ResearchError(
+                "USAGE_BAD_OPTION",
+                "give either --plan <PLAN_ID> or --clear",
+                exit_code=2,
+            )
+        return writes.plan_analysis_set_plan(
+            view, ident, plan_id=plan_id, expected_sha256=expected_sha256
+        )
+
+    run_write(
+        "analysis set-plan",
+        build,
+        project=project,
+        apply=apply,
+        no_quiet=no_quiet,
+        as_json=as_json,
+    )
+
+
 # ---- evidence ----------------------------------------------------------------
 
 
@@ -2102,16 +2154,24 @@ def new_analysis(
         list[str] | None,
         typer.Option("--results", help="Confirmed Result id (repeat for more)."),
     ] = None,
+    plan_id: Annotated[
+        str | None,
+        typer.Option("--plan", help="Plan that owns the analysis (default: none)."),
+    ] = None,
     project: ProjectOption = None,
     apply: ApplyOption = False,
     no_quiet: NoQuietOption = False,
     as_json: JsonOption = False,
 ) -> None:
-    """Create a draft summary Analysis from one or more confirmed Results."""
+    """Create a draft summary Analysis from one or more confirmed Results.
+
+    The Results may belong to any plans. With --plan the page belongs to that
+    plan and is listed on its page; `analysis set-plan` changes this later.
+    """
     run_write(
         "new analysis",
         lambda view: newnote.plan_new_analysis(
-            view, results=results or [], title=title
+            view, results=results or [], title=title, owner_plan=plan_id
         ),
         project=project,
         apply=apply,

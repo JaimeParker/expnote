@@ -518,7 +518,8 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 /* ---- prose (rendered Markdown) ---------------------------------------------------------------------------- */
 .prose { font-size: var(--prose-font-size); line-height: 1.7; overflow-wrap: anywhere; min-width: 0; }
 .plan-prose > h1:first-child { display: none; }
-.prose > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre) {
+/* A figure is in the same list as the text, so it is never wider than the text around it. */
+.prose > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre, figure, div:where(.figure-block)) {
   max-inline-size: var(--measure); margin-inline: auto;
 }
 .prose :is(h1, h2, h3, h4, h5, h6) { line-height: 1.35; scroll-margin-block-start: .6rem; }
@@ -530,11 +531,17 @@ tr[data-filled="false"] td { background: color-mix(in srgb, var(--amber) 10%, tr
 .prose :is(ul, ol) { padding-inline-start: 1.45em; margin-block-end: .8em; list-style: revert; }
 .prose li { margin-block: .12em; }
 .prose li > :is(ul, ol) { margin-block: .2em; }
-.prose figure { max-inline-size: min(100%, 72rem); margin: .9em auto 1.2em; }
+.prose figure { margin: .9em auto 1.2em; }
 .prose figure .image-trigger { display: block; width: fit-content; margin-inline: auto; }
 .prose img { display: block; height: auto; max-inline-size: 100%; margin-inline: auto; border-radius: var(--r-sm); border: 1px solid var(--rule); background: var(--media-bg); }
-.prose figcaption, .figures figcaption {
-  color: var(--muted); font-size: .86em; line-height: 1.45; max-inline-size: var(--measure);
+.prose .figure-block figure + figure { margin-block-start: 0; }
+/* A caption written in the image itself: inside a figure, or under an image in a sentence,
+   a list item or a table cell. */
+.embed-figure, .embed-caption, .figure-gap { display: block; }
+.figure-gap { font-size: 0; line-height: 0; }
+.prose figcaption { inline-size: fit-content; }
+.prose figcaption, .figures figcaption, .embed-figure > .embed-caption {
+  color: var(--muted); font-size: .86em; line-height: 1.45; max-inline-size: 100%;
   margin: .45em auto 0; overflow-wrap: anywhere;
 }
 .image-trigger { display: inline-block; max-inline-size: 100%; cursor: zoom-in; }
@@ -1333,7 +1340,7 @@ a.hit-title:hover { color: var(--accent); }
 .btn.primary code { background: color-mix(in srgb, currentColor 18%, transparent); }
 .prose.discuss-md { font-size: inherit; line-height: inherit; }
 .prose.discuss-md.small { font-size: var(--font-small); }
-.discuss-md > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre, .xt) {
+.discuss-md > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr, details, pre, figure, div:where(.figure-block), .xt) {
   max-inline-size: none;
   margin-inline: 0;
 }
@@ -2407,6 +2414,9 @@ html.diagram-dialog-open { overflow: hidden; }
 /* The intent and the note hint sit with the category select in the composer and on a draft card. */
 .annotation-intent-select { font-size: var(--font-small); min-height: 28px; }
 .annotation-composer .annotation-intent-select { margin-top: 8px; }
+.annotation-note-type { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); }
+.annotation-note-type[hidden] { display: none; }
+.annotation-note-type-select { font: inherit; font-size: var(--font-small); min-height: 28px; padding: 2px 8px; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); }
 .annotation-note-hint { margin: 6px 0 0; }
 .annotation-note-hint[hidden] { display: none; }
 

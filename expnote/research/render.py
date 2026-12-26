@@ -30,7 +30,11 @@ from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
 from markdown.extensions.fenced_code import FencedBlockPreprocessor
 from markdown.extensions.toc import slugify_unicode
-from markdown.inlinepatterns import InlineProcessor
+from markdown.inlinepatterns import (
+    IMAGE_LINK_RE,
+    ImageInlineProcessor,
+    InlineProcessor,
+)
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 
@@ -61,7 +65,7 @@ from expnote.research.textkit import (
 from expnote.research.view import ProjectView
 
 SAFE_SCHEMES = ("http://", "https://", "mailto:")
-EMBED_WIDTH = re.compile(r"\d{1,4}")
+EMBED_WIDTH = re.compile(r"(\d{1,4})(?:x\d{1,4})?")
 TASK_LINE = re.compile(r"^(\s*(?:[-*+]|\d+\.)\s+)\[( |x|X)\](?=\s)", re.M)
 # Obsidian's math: `$$...$$` anywhere; `$x$` opens on a non-space, closes on a
 # non-space not followed by a digit, never across a blank line. `\$` is a dollar.
@@ -532,6 +536,67 @@ def _split_alias(inner: str) -> tuple[str, str | None]:
     return parts[0].strip(), alias
 
 
+# ---- images with a caption written in the image itself -------------------------------
+
+# Words editors put in `![...]` by default: they name the image, they do not caption it.
+_DEFAULT_ALTS = {"image", "images", "img", "alt", "alt text"}
+
+
+def _caption_and_width(label: str | None) -> tuple[str | None, str | None]:
+    """What `|...` of an image says: a caption, a width (`600`, `600x400`), or both
+    (`caption|600`)."""
+    caption, width = (label or "").strip(), None
+    head, sep, last = caption.rpartition("|")
+    if size := EMBED_WIDTH.fullmatch(last.strip()):
+        width = size.group(1)
+        caption = head.rstrip("\\").strip() if sep else ""
+    return caption or None, width
+
+
+def _captioned(image: etree.Element, caption: str | None) -> etree.Element:
+    """`image`, followed by its caption as text of the page (inline Markdown and math
+    included, and open to annotations). The page draws the two as one figure."""
+    if caption is None:
+        return image
+    wrapper = etree.Element("span", {"class": "embed-figure"})
+    wrapper.append(image)
+    etree.SubElement(wrapper, "span", {"class": "embed-caption"}).text = caption
+    return wrapper
+
+
+def _drop_orphan_captions(root) -> None:
+    """An image that is not shown already says its words in the link or chip that
+    replaced it."""
+    for el in list(root.iter("span")):
+        if el.get("class") == "embed-figure" and el[0].tag != "img":
+            del el[1:]
+
+
+class CaptionedImagePattern(ImageInlineProcessor):
+    """`![caption](file.png)`: the bracket text is the caption, unless it is only the
+    file's name or an editor's default."""
+
+    def __init__(self, md):
+        super().__init__(IMAGE_LINK_RE, md)
+
+    def handleMatch(self, m, data):  # noqa: N802 - markdown API
+        image, start, end = super().handleMatch(m, data)
+        if image is None:
+            return image, start, end
+        caption, width = _caption_and_width(self.getText(data, m.end(0))[0])
+        if width:
+            image.set("width", width)
+            image.set("alt", _caption_and_width(image.get("alt"))[0] or "")
+        name = PurePosixPath(local_target(image.get("src") or "") or "")
+        if caption and (
+            is_image(caption)
+            or caption == name.stem
+            or caption.casefold() in _DEFAULT_ALTS
+        ):
+            caption = None
+        return _captioned(image, caption), start, end
+
+
 class WikilinkPattern(InlineProcessor):
     def __init__(self, resolver: LinkResolver):
         super().__init__(r"(?<!!)\[\[([^\[\]\n]+?)\]\]")
@@ -565,7 +630,7 @@ class EmbedPattern(InlineProcessor):
         self.resolver = resolver
 
     def handleMatch(self, m, data):  # noqa: N802
-        raw, size = _split_alias(m.group(1))
+        raw, label = _split_alias(m.group(1))
         name = raw.split("#", 1)[0].strip()
         extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if extension in IMAGE_EXTS:
@@ -584,9 +649,10 @@ class EmbedPattern(InlineProcessor):
             el.set("loading", "lazy")
             el.set("class", "embed")
             self.resolver.warn(el)
-            if size and EMBED_WIDTH.fullmatch(size):
-                el.set("width", size)
-            return el, m.start(0), m.end(0)
+            caption, width = _caption_and_width(label)
+            if width:
+                el.set("width", width)
+            return _captioned(el, caption), m.start(0), m.end(0)
         if extension:
             self.resolver.file(name, m.group(0))
             return _chip(name, "file", "attachment"), m.start(0), m.end(0)
@@ -977,6 +1043,7 @@ class SanitizeLinks(Treeprocessor):
                 else:
                     el.tag = "span"
                     el.attrib.clear()
+        _drop_orphan_captions(root)
         return root
 
     def _note_link(self, el) -> None:
@@ -1073,6 +1140,7 @@ class ObsidianExtension(Extension):
                 HubRefPattern(self.resolver, hub), "hub_ref", 188
             )
         md.inlinePatterns.register(EmbedPattern(self.resolver), "embed", 187)
+        md.inlinePatterns.register(CaptionedImagePattern(md), "image_link", 150)
         md.inlinePatterns.register(WikilinkPattern(self.resolver), "wikilink", 186)
         if not self.inline:
             md.inlinePatterns.register(BareIdPattern(self.resolver), "bare_id", 45)
@@ -1692,6 +1760,7 @@ class RunsDocExtension(Extension):
         profile = self.profile
         md.preprocessors.deregister("html_block")
         md.inlinePatterns.deregister("html")
+        md.inlinePatterns.register(CaptionedImagePattern(md), "image_link", 150)
         if profile.strip_comments:
             md.preprocessors.register(StripComments(md), "strip_comments", 30)
         pattern = MATH_RE_STRICT if profile.strict_math else MATH_RE

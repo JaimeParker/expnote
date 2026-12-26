@@ -117,6 +117,12 @@ res_app = typer.Typer(
     "(pass or return with remarks); `res review` is the user-only CLI path and "
     'needs --authorization "<USER_WORDS>".',
 )
+analysis_app = typer.Typer(
+    help="Analysis pages: set-plan (which plan owns the page). Create one with "
+    "`expnote new analysis`.",
+    epilog="Examples: `expnote analysis set-plan <ANALYSIS_ID> --plan <PLAN_ID> "
+    "--apply`; `expnote analysis set-plan <ANALYSIS_ID> --clear --apply`.",
+)
 deviation_app = typer.Typer(
     help="Deviation register: list, show, add, close.",
     epilog="Example: `expnote deviation list --json`.",

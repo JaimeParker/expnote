@@ -10,7 +10,8 @@ from expnote.cli import app
 
 ROOT = typer.main.get_command(app)
 RESEARCH_GROUPS = (
-    "plan", "decision", "exec", "ev", "res", "deviation", "todo", "new", "project",
+    "plan", "decision", "exec", "ev", "res", "analysis", "deviation", "todo", "new",
+    "project",
 )  # fmt: skip
 
 

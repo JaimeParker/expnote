@@ -552,6 +552,7 @@ function railTabs(ctx, shown, b) {
   const display = shown.display;
   const names = labels(display);
   const issues = b.openItems.length + b.deviations.length + b.findings.items.length;
+  const analyses = b.analyses || []; // absent from a server older than this page
   const evidence = b.evidence.map((e) =>
     h(
       "li",
@@ -572,6 +573,16 @@ function railTabs(ctx, shown, b) {
         b.results.length
           ? h("ul", { class: "plain-rows" }, b.results.map((r) => h("li", { class: r.earlierCycle ? "earlier-cycle" : "" }, h("div", null, link(route.note(P, r.stem), r.id || r.stem)), h("div", { class: "d-meta" }, cycleTag(r), statusChip("res", r.status), r.confirmedDecision ? pair(tt("core.pages.confirmedByPair"), link(route.decision(P, r.confirmedDecision), r.confirmedDecision.replace(/^[A-Z0-9]+-DEC-0*/, "#"))) : null, r.deviationImpact ? pair(tt("core.pages.deviationImpactPair"), r.deviationImpact) : null))))
           : emptyState(tt("core.pages.noResultCard")),
+    ],
+    [
+      "analyses",
+      "core.pages.tabAnalyses",
+      analyses.length,
+      null,
+      () =>
+        analyses.length
+          ? h("ul", { class: "plain-rows" }, analyses.map((a) => h("li", null, h("div", null, link(route.note(P, a.stem), a.id ? h("code", null, a.id) : null, a.id ? " " : null, a.title)), h("div", { class: "d-meta" }, a.status ? statusWord("muted", a.status) : null, a.results.length ? pair(tt("core.pages.analysisResultsPair"), a.results.join(", ")) : null))))
+          : emptyState(tt("core.pages.noAnalysis")),
     ],
     [
       "exec",
@@ -1065,7 +1076,7 @@ function noteHeader(page, env, { review = false } = {}) {
       crumbs: crumbsTo(page.ctx),
       title: n.title || n.stem,
       chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
-      meta: [h("span", { class: "muted" }, shownPath(n)), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
+      meta: [env.ownerPlan ? pair(tt("core.pages.colPlan"), link(route.plan(page.ctx.project, env.ownerPlan.id), env.ownerPlan.id)) : null, h("span", { class: "muted" }, shownPath(n)), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
     }),
     env.revisionHtml ? h("div", { class: "meta-line" },
       review ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),

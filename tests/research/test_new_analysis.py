@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+
 import pytest
+from fastapi.testclient import TestClient
 from minivault import write
 from writekit import audit_records, invoke, registered_vault, run
 
@@ -8,8 +11,10 @@ from expnote.research import lifecycle
 from expnote.research.annotation_store import AnnotationStore
 from expnote.research.carriers import SqliteCarrier
 from expnote.research.document_model import load_document
+from expnote.research.plan_ids import PageFacts, name_page
 from expnote.research.runs import RunRow, RunsJoin
 from expnote.research.view import open_view
+from expnote.research.web_routes import create_research_app
 
 
 @pytest.fixture
@@ -297,3 +302,219 @@ def test_new_analysis_requires_confirmed_result(world):
     )
     assert required["_exit"] == 2
     assert required["error"]["code"] == "USAGE_MISSING_OPTION"
+
+
+# ---- the plan that owns an analysis --------------------------------------------
+
+
+def standalone(*args, apply=True, code=0):
+    tail = ["--apply"] if apply else []
+    out = run(*args, *tail, "--project", STANDALONE_PID)
+    assert out["_exit"] == code, out
+    return out
+
+
+def make_stored_analysis(*extra):
+    made = standalone(
+        "new", "analysis", "--title", "Method comparison",
+        "--results", "RES-PLAN-1", *extra,
+    )  # fmt: skip
+    return made["data"]["created"][0]["docId"]
+
+
+def stored(doc_id):
+    """(frontmatter, body, version number, amendments, annotation rows)."""
+    with AnnotationStore.open(STANDALONE_PID) as store:
+        text = SqliteCarrier(store).read(doc_id).decode()
+        seq = store.get("discussion_docs", doc_id)["current_version_seq"]
+        amends = store.conn.execute(
+            "SELECT COUNT(*) FROM doc_version_amends WHERE doc_id=?", (doc_id,)
+        ).fetchone()[0]
+        rows = [r for r in store.rows("annotations") if r["doc_id"] == doc_id]
+    _, head, body = text.split("---\n", 2)
+    return head, body, seq, amends, rows
+
+
+def test_new_analysis_with_a_plan(world):
+    result_id, _rel, _path = make_confirmed_result(world)
+    plan = run("new", "plan", "--id", "PLAN-911A", "--title", "Method A", "--apply")
+    assert plan["_exit"] == 0
+    args = ("new", "analysis", "--title", "Owned", "--results", result_id, "--plan")
+    failing = run("check", "--level", "FAIL")["data"]["findings"]
+    refused = run(*args, "PLAN-NOPE", "--apply")
+    assert refused["_exit"] == 3 and refused["error"]["code"] == "PLAN_NOT_FOUND"
+    dry = run(*args, "PLAN-911A")
+    assert dry["_exit"] == 4 and dry["data"]["plan"] == "PLAN-911A"
+    assert "--plan PLAN-911A" in dry["data"]["confirmCommand"]
+    made = run(*args, "PLAN-911A", "--apply")
+    assert made["_exit"] == 0
+    path = world[0] / made["data"]["created"][0]["path"]
+    assert 'plan: "[[PLAN-911A--Method A]]"' in read(path)
+    # It belongs to the named plan, not to the plan of the result it draws on.
+    owned = run("plan", "bundle", "PLAN-911A")["data"]
+    (item,) = owned["analyses"]
+    assert (item["stem"], item["title"]) == ("Analysis--Owned", "Owned")
+    assert item["results"] == [result_id]
+    assert run("plan", "bundle", "PLAN-910A")["data"]["analyses"] == []
+    assert run("check", "--level", "FAIL")["data"]["findings"] == failing
+
+    # A page kept as a file: only the field changes, and clearing restores it.
+    before = read(path)
+    cleared = run("analysis", "set-plan", "Analysis--Owned", "--clear", "--apply")
+    assert cleared["_exit"] == 0
+    assert read(path) == before.replace('plan: "[[PLAN-911A--Method A]]"\n', "")
+    back = run(
+        "analysis", "set-plan", "Analysis--Owned", "--plan", "PLAN-911A", "--apply"
+    )
+    assert back["_exit"] == 0 and read(path) == before
+
+
+def test_set_and_clear_the_plan_of_a_stored_analysis(standalone_world):
+    doc_id = make_stored_analysis()
+    assert doc_id == "AN-0001"
+    note = standalone_world / "note.md"
+    note.write_text("A remark.", encoding="utf-8")
+    with open_view(STANDALONE_PID) as view:
+        sha = load_document(view, "analysis", "Analysis--Method comparison")
+        sha = sha.body_sha256()
+    standalone(
+        "methodology", "doc", "annotate", doc_id, "--body-file", note,
+        "--anchor-json", '{"exact": "Results compared", "targetKind": "text"}',
+        "--expected-sha", sha, "--as", "agent", "--model", "test-model",
+    )  # fmt: skip
+    head, body, seq, amends, rows = stored(doc_id)
+    assert "plan:" not in head and (seq, amends, len(rows)) == (1, 0, 1)
+
+    preview = standalone(
+        "analysis", "set-plan", doc_id, "--plan", "PLAN-1", apply=False, code=4
+    )
+    assert preview["data"]["dryRun"] and stored(doc_id) == (head, body, 1, 0, rows)
+    done = standalone("analysis", "set-plan", doc_id, "--plan", "PLAN-1")
+    assert (done["data"]["id"], done["data"]["previousPlan"], done["data"]["plan"]) == (
+        doc_id, None, "PLAN-1",
+    )  # fmt: skip
+    link = 'plan: "[[PLAN-1--Demo plan]]"\n'
+    # An amendment: the version number, the body and the annotation rows stay.
+    assert stored(doc_id) == (head + link, body, 1, 1, rows)
+    (shown,) = standalone(
+        "methodology", "doc", "show", doc_id, "--annotations", apply=False
+    )["data"]["annotations"]
+    assert shown["address"] == f"{doc_id}/ANN-1"
+    # Setting the same plan again changes nothing.
+    again = standalone("analysis", "set-plan", doc_id, "--plan", "PLAN-1")
+    assert again["data"]["applied"] is False and stored(doc_id)[3] == 1
+
+    client = TestClient(create_research_app(), base_url="http://127.0.0.1:8812")
+    url = f"/api/research/projects/{STANDALONE_PID}/note/Analysis--Method comparison"
+    page = client.get(url, params={"annotations": "1"}).json()["data"]
+    assert page["ownerPlan"] == {"id": "PLAN-1", "title": "Demo plan"}
+    assert len(page["annotation"]["annotations"]) == 1
+    assert page["annotation"]["currentRecorded"] is True
+
+    cleared = standalone("analysis", "set-plan", doc_id, "--clear")
+    assert cleared["data"]["previousPlan"] == "PLAN-1"
+    assert stored(doc_id) == (head, body, 1, 2, rows)
+    page = client.get(url).json()["data"]
+    assert "ownerPlan" not in page
+    commands = [r["payload"]["command"] for r in audit_records(STANDALONE_PID)]
+    assert commands.count("analysis set-plan") == 2
+
+
+def test_an_owned_analysis_keeps_an_an_number():
+    facts = PageFacts("research-analysis", None, "PLAN-001A")
+    assert name_page(facts, taken=set(), take=lambda _name, seed: seed) == "AN-0001"
+
+
+def test_set_plan_refusals(standalone_world):
+    doc_id = make_stored_analysis()
+
+    def refused(*args):
+        out = run(
+            "analysis", "set-plan", *args, "--apply", "--project", STANDALONE_PID
+        )
+        return out["_exit"], out["error"]["code"]
+
+    assert refused(doc_id, "--plan", "PLAN-NOPE") == (3, "PLAN_NOT_FOUND")
+    assert refused("AN-0099", "--plan", "PLAN-1") == (3, "NOT_FOUND")
+    assert refused("RES-PLAN-1", "--plan", "PLAN-1") == (3, "NOT_FOUND")
+    assert refused(doc_id) == (2, "USAGE_BAD_OPTION")
+    assert refused(doc_id, "--clear", "--plan", "PLAN-1") == (2, "USAGE_BAD_OPTION")
+    stale = refused(doc_id, "--plan", "PLAN-1", "--expected-sha256", "0" * 64)
+    assert stale == (5, "CAS_MISMATCH")
+    assert stored(doc_id)[3] == 0
+
+
+def test_set_plan_takes_the_checksum_that_is_shown(standalone_world):
+    doc_id = make_stored_analysis()
+    show = ("note", "show", "Analysis--Method comparison")
+    shown = standalone(*show, apply=False)["data"]["note"]["sha256"]
+    with AnnotationStore.open(STANDALONE_PID) as store:
+        assert shown != store.get("discussion_docs", doc_id)["current_sha256"]
+    args = ("analysis", "set-plan", doc_id, "--expected-sha256")
+    standalone(*args, shown, "--plan", "PLAN-1")
+    assert stored(doc_id)[3] == 1
+    # The page changed, so the checksum read before is stale; the new one is not.
+    stale = standalone(*args, shown, "--clear", code=5)
+    assert stale["error"]["code"] == "CAS_MISMATCH" and stored(doc_id)[3] == 1
+    shown = standalone(*show, apply=False)["data"]["note"]["sha256"]
+    standalone(*args, shown, "--clear")
+    assert stored(doc_id)[3] == 2
+
+
+def test_an_owned_analysis_leaves_the_plan_lifecycle_alone(standalone_world):
+    doc_id = make_stored_analysis()
+    with AnnotationStore.open(STANDALONE_PID) as store, store.transaction():
+        carrier = SqliteCarrier(store, actor="cli")
+        carrier.create(
+            kind="analysis", slug="Background", title="Background",
+            data=b"---\nschema: 3\ntype: research-guide\n---\n# Background\n",
+        )  # fmt: skip
+        text = carrier.read(doc_id).decode()
+        # A page that would matter if it were read as a stage or a result.
+        text = text.replace("created:", "status: draft\ncreated:", 1)
+        carrier.write(
+            doc_id,
+            (text + "\n[[No such page]] [[Background]]\n").encode(),
+            expected_sha256=None,
+        )
+    standalone(
+        "decision", "new", "--title", "Extend the analysis", "--layer", "research",
+        "--decided", "Add method B.", "--reason", "Coverage.",
+        "--targets", "Analysis--Method comparison",
+    )  # fmt: skip
+
+    def facts(depth):
+        bundle = standalone(
+            "plan", "bundle", "PLAN-1", "--depth", depth, apply=False
+        )["data"]
+        listed = bundle.pop("analyses")
+        related = [r["stem"] for r in bundle.pop("related")]
+        plans = standalone("plan", "list", apply=False)["data"]
+        todos = standalone("todo", "list", apply=False)["data"]
+        checks = [
+            json.dumps(run("check", *scope, "--project", STANDALONE_PID)["data"])
+            for scope in ((), ("--plan", "PLAN-1"))
+        ]
+        return listed, related, json.dumps([bundle, plans, todos]), checks
+
+    deep = facts("2")
+    listed, related, before, checks = facts("1")
+    # The results table links the plan, so an analysis without a plan is "related".
+    assert listed == [] and related == ["Analysis--Method comparison"]
+    standalone("analysis", "set-plan", doc_id, "--plan", "PLAN-1")
+    # Depth 2: neither the pages it cites nor its dead links become the plan's.
+    assert facts("2")[1:] == ([], *deep[2:])
+    listed, related, after, checks_after = facts("1")
+    assert [(i["id"], i["results"]) for i in listed] == [(doc_id, ["RES-PLAN-1"])]
+    assert related == []  # listed once, in its own section
+    assert after == before
+    assert checks_after == checks
+
+    # The next evidence and analysis are numbered as before.
+    second = standalone(
+        "new", "analysis", "--title", "Second", "--results", "RES-PLAN-1",
+        "--plan", "PLAN-1",
+    )  # fmt: skip
+    assert second["data"]["created"][0]["docId"] == "AN-0003"
+    ev = standalone("new", "ev", "--plan", "PLAN-1", "--title", "More")
+    assert ev["data"]["created"][0]["docId"] == "EV-PLAN-1-2"

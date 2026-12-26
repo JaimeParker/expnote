@@ -28,7 +28,16 @@ export function avatarState() {
 }
 export function resetAvatarState(next = null) { state = next; }
 export function productSlugs() { return Object.keys(avatarState().products); }
-export function productName(slug) { return avatarState().products[slug] || slug; }
+// The known product a slug is, or is a named agent of (`claude-code-reviewer`);
+// null for any other slug (`base_product` in agent_products.py).
+export function baseProduct(slug) {
+  return productSlugs().find(p => slug === p || String(slug || '').startsWith(`${p}-`)) || null;
+}
+export function productName(slug) {
+  const base = baseProduct(slug), names = avatarState().products;
+  if (!base) return slug;
+  return base === slug ? names[base] : `${names[base]} (${slug.slice(base.length + 1)})`;
+}
 export function overrideKey(author) {
   if (author?.type !== 'agent') return 'user';
   return author.product ? `agent:${author.product}` : null;
@@ -39,8 +48,14 @@ export function overrideUrl(key) {
 }
 
 // The order: the user's override, else (user) a person glyph; (agent) the shipped
-// logo, else the product's initial, else (no product) a generic agent glyph.
-export function avatarKind(author) {
+// logo, else the product's initial, else (no product) a generic agent glyph. A
+// named agent without an image of its own looks like its product.
+function lookOf(author) {
+  const base = author?.type === 'agent' ? baseProduct(author.product) : null;
+  return !base || base === author.product || overrideUrl(overrideKey(author)) ? author : { ...author, product: base };
+}
+export function avatarKind(who) {
+  const author = lookOf(who);
   const key = overrideKey(author);
   if (key && overrideUrl(key)) return 'override';
   if (author?.type !== 'agent') return 'user';
@@ -50,7 +65,8 @@ export function avatarKind(author) {
   return MONO_LOGOS.includes(product) ? 'mono' : 'logo';
 }
 
-function fill(node, author) {
+function fill(node, who) {
+  const author = lookOf(who);
   const kind = avatarKind(author);
   node.setAttribute('data-avatar', kind);
   node.replaceChildren();

@@ -562,7 +562,7 @@ def _fm_edit(
     store-held page it amends the current version (its number and annotations
     stay); `version_mode=None` makes the next version instead (plan reopen,
     which starts a new cycle)."""
-    keys = ",".join(key for key, _ in items)
+    keys = ",".join([key for key, _ in items] or sorted(remove))
     return view.edit(
         note,
         "set-key",
@@ -2462,6 +2462,39 @@ def _earlier_cycle_active_results(view: ProjectView, result: Note) -> list[Note]
         if view.snapshot.entity_type(m) == "result"
         and m.get("status") not in ("superseded", "withdrawn")
     ]
+
+
+# ---- analyses ----------------------------------------------------------------
+
+
+def plan_analysis_set_plan(
+    view: ProjectView,
+    ident: str,
+    *,
+    plan_id: str | None,
+    expected_sha256: str | None = None,
+) -> WritePlan:
+    """Make a plan the owner of an analysis page, or (`plan_id` None) clear it.
+
+    Only the page's `plan` link changes; the plan itself is not written."""
+    note = entities.find_analysis(view, ident)
+    data = {
+        "id": note.doc_id,
+        "stem": note.stem,
+        "previousPlan": entities.plan_id_of(view, note),
+        "plan": plan_id,
+    }
+    if plan_id is None:
+        if "plan" not in note.fm:
+            return WritePlan([], data)
+        edit = _fm_edit(view, note, [], expected_sha256, frozenset({"plan"}))
+    else:
+        page = entities.find_plan(view, plan_id)
+        if view.snapshot.plan_page_of(note) == page:
+            return WritePlan([], data)
+        link = yaml_quote(_stem_link(page))
+        edit = _fm_edit(view, note, [("plan", link)], expected_sha256)
+    return WritePlan([edit], data)
 
 
 # ---- deviation register ------------------------------------------------------

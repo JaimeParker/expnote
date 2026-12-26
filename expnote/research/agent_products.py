@@ -3,6 +3,8 @@
 A product is the agent program (Claude Code, Codex, ...); the model is a
 separate field (`author_model`). A slug is lowercase `[a-z0-9-]+`; any
 well-formed one is accepted, the ones in `PRODUCTS` have a display name.
+Several agents of one product are told apart by a name after its slug
+(`claude-code-reviewer`): each is an agent of its own, with its own turn.
 
 Rows written before schema v27 carry no product. `infer_product` guesses one
 from the model name: it is a BEST GUESS (the same model runs in several
@@ -77,6 +79,24 @@ def resolve(option=None, env=None):
     return None
 
 
+def base_product(slug):
+    """The known product `slug` is, or is a named agent of
+    (`claude-code-reviewer` -> `claude-code`); None for any other slug."""
+    for product in PRODUCTS:
+        if slug == product or str(slug or "").startswith(f"{product}-"):
+            return product
+    return None
+
+
+def display_name(slug):
+    """`Claude Code`, `Claude Code (reviewer)`; an unknown slug as it is."""
+    base = base_product(slug)
+    if base is None:
+        return slug
+    name = slug[len(base) + 1 :]
+    return f"{PRODUCTS[base]} ({name})" if name else PRODUCTS[base]
+
+
 @contextlib.contextmanager
 def acting(product):
     """Stamp `product` on the agent rows written inside (CLI writes only: the
@@ -117,7 +137,7 @@ def author_object(row):
         "type": row.get("author_type"),
         "id": row.get("author_id"),
         "product": product,
-        "productName": PRODUCTS.get(product, product),
+        "productName": display_name(product),
         "productInferred": bool(product and not row.get("author_product")),
         # "agent" is what an unnamed reply stored, not a model.
         "model": row.get("author_model")
@@ -133,10 +153,27 @@ def with_author(row):
 
 def mentions(text, thread=()):
     """The products `text` mentions with `@slug` (any case): a known product,
-    or one of `thread`. Code spans and fenced blocks do not mention."""
+    a named agent of one, or one of `thread`. Code spans and fenced blocks do
+    not mention."""
     plain = SPAN_RE.sub(" ", FENCE_RE.sub(" ", str(text or "")))
     named = {m.lower() for m in MENTION_RE.findall(plain)}
-    return sorted(named & (PRODUCTS.keys() | set(thread)))
+    return sorted(m for m in named if m in thread or base_product(m))
+
+
+def self_mention_warnings(text, product):
+    """A message that mentions its own writer asks nobody: another agent of
+    the same product needs a name of its own. `[]` or one warning."""
+    if not product or product not in mentions(text, (product,)):
+        return []
+    other = f"{base_product(product) or product}-<name>"
+    return [
+        {
+            "code": "MENTIONS_ITSELF",
+            "message": f"@{product} is you, so it asks nobody; to ask another "
+            f"agent of the same program, have it run with --product {other} "
+            f"(or {ENV}) and mention @{other}",
+        }
+    ]
 
 
 def awaits(product, agents):

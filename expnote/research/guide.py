@@ -103,13 +103,17 @@ RESEARCH_GUIDE = {
         "version explicitly; agents read Overview annotations with "
         "`methodology doc show <ref> --annotations`. Their `intent` says "
         "what to do: question -> `reply`; revision -> `doc edit` (re-read "
-        "the sha first), then `reply` saying what changed. `decide` is refused "
+        "the sha first), then `reply` saying what changed; research -> look "
+        "into it, then `reply` with the findings; comment (feedback) -> take "
+        "it into account and `reply`. `category: note` is the user's own "
+        "record: nothing is asked. `decide` is refused "
         "on Overview annotations. `methodology promote --apply` remains "
         "the user's act.",
         "Threads are shared by the user and several agents: name your program "
         "with --product (default $EXPNOTE_AGENT_PRODUCT, else detected) on "
         "reply, respond, annotate and inbox; `awaitingAgents` (@slug "
-        "mentions) says whose turn it is. Reviewers reply in the thread and "
+        "mentions) says whose turn it is; a second agent of one program takes a "
+        "name, --product claude-code-reviewer. Reviewers reply in the thread and "
         "revise only when a batch or a revision request asks. Runs documents: "
         "`expnote doc annotate` opens a thread, `doc reply` answers one.",
         "Writes preview with exit 4 until --apply.",
@@ -170,8 +174,8 @@ RESEARCH_GUIDE = {
         _step(
             "expnote plan bundle <PLAN_ID> --json",
             "one call: plan, gates, decisions, exec-plans, evidence, results, "
-            "related notes, runs, open items, findings; --max-bytes spills big "
-            "bundles to a file and returns meta.spillFile and meta.nextCursor",
+            "analyses, related notes, runs, open items, findings; --max-bytes spills "
+            "big bundles to a file and returns meta.spillFile and meta.nextCursor",
         ),
         _step(
             "expnote check --json",
@@ -723,6 +727,23 @@ RESEARCH_GUIDE = {
                 "the user's shortcut: records a confirmed decision and closes the "
                 "plan; add --force when the final result is missing or unconfirmed "
                 "(check keeps a WARN)",
+                available=True,
+            ),
+        ],
+        "write an analysis": [
+            _step(
+                'expnote new analysis --title "<TITLE>" --results <RES_ID> '
+                "[--plan <PLAN_ID>] --apply",
+                "only when the user wants one: a synthesis of confirmed results, "
+                "also of several plans (repeat --results); --plan makes it belong "
+                "to one plan, whose page then lists it",
+                available=True,
+            ),
+            _step(
+                "expnote analysis set-plan <ANALYSIS_ID> --plan <PLAN_ID> --apply",
+                "sets or replaces the plan of an existing analysis, --clear removes "
+                "it; an amendment (version number, text and annotations stay) that "
+                "never affects the plan's status or gates",
                 available=True,
             ),
         ],

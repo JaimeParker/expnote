@@ -12,7 +12,7 @@ from expnote.research.edits import edit_frontmatter
 from expnote.research.errors import ResearchError
 from expnote.research.layout import atomic_bytes, record_id
 from expnote.research.model import parse_note, reparse
-from expnote.research.schemas import EV_LABELLED_STATUSES
+from expnote.research.schemas import ANALYSIS_TYPES, EV_LABELLED_STATUSES
 from expnote.research.textkit import find_section
 from expnote.research.writeback import cas_mismatch, project_state_dir
 
@@ -341,6 +341,15 @@ def prepare_write(view, plan, command, apply):
         note = notes.get(edit.path)
         is_deviation = edit.path == deviation and edit.address.startswith("table-row:")
         is_split = command == "ev split" and edit.address == "body:split"
+        if note is not None and note.type in ANALYSIS_TYPES:
+            # No workflow state: the edit goes to the text, checked against its hash.
+            # Readers are shown the write token, so that is accepted too.
+            if edit.expected_sha256 == view.write_token(note.rel):
+                edit = dataclasses.replace(
+                    edit, expected_sha256=view.file_sha256(note.rel)
+                )
+            remaining.append(edit)
+            continue
         if edit.transform is None or (
             not is_deviation
             and not is_split

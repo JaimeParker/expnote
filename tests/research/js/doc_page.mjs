@@ -92,7 +92,7 @@ function overviewEnv() {
   };
 }
 class OverviewPage extends AnnotatableDocPage {
-  static annotations = {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed'], recordVersion: true};
+  static annotations = {intents: ['question', 'comment', 'revision', 'research'], statuses: ['open', 'answered', 'settled', 'dismissed'], recordVersion: true};
   constructor(ctx) { super(ctx); this.fetchModes = []; this.diffCalls = []; }
   async fetch(cacheMode) { this.fetchModes.push(cacheMode); return overviewEnv(); }
   writeBase() { return `/projects/${encodeURIComponent(this.ctx.project)}/documents/plan/PLAN-1`; }
@@ -183,7 +183,7 @@ dom.setToken('tok123');
   const composer = document.body.byClass('annotation-composer').at(-1);
   assert.ok(composer && !composer.hidden, 'composer opened');
   composer.byTag('textarea')[0].value = 'Overview note';
-  const saveBtn = composer.byTag('button').find(b => (b.getAttribute('class') || '').includes('primary'));
+  const saveBtn = composer.byTag('button').find(b => (b.getAttribute('class') || '').includes('annotation-ask-now'));
   const callsBefore = fetchCalls.length;
   answer = {annotation: {id: 'ANN-0171'}};
   saveBtn.dispatch('click');

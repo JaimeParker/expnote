@@ -325,7 +325,7 @@ console.log('batch publish dialog passed');
   const gated = {doc_id:'DOC-0001', sha256:'x', project_id:'mockid', batchActions:actions, activeDraftBatch:{batch_id:'BAT-0009', version:4},
     batches:[{batchId:'BAT-0003', state:'history'}],
     annotations:[{id:'ANN-0001', author_type:'user', status:'draft', visibility:'draft', version:1, body:'Draft', anchor:{exact:'x'}}]};
-  const hiddenPanel = annotate(new Element_('article'), gated, async () => {}, async () => {}, false, new Element_('div'), null, {annotations:{intents:['question', 'revision'], statuses:['open', 'answered', 'settled', 'dismissed']}});
+  const hiddenPanel = annotate(new Element_('article'), gated, async () => {}, async () => {}, false, new Element_('div'), null, {annotations:{intents:['question', 'comment', 'revision', 'research'], statuses:['open', 'answered', 'settled', 'dismissed']}});
   assert.equal(hiddenPanel.byClass('annotation-queue').length, 0, 'publish queue hidden');
   assert.equal(hiddenPanel.byClass('batch-list').length, 0, 'batch list hidden');
   assert.ok(!hiddenPanel.byTag('button').some(b => /文档批注完成|finished drafting|Publish/.test(b.textContent)), 'no publish button');

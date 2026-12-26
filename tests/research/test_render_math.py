@@ -198,7 +198,9 @@ def test_math_in_local_image_attributes_is_literal(tmp_path):
     assert '<img alt="$alt$"' in result
     assert 'src="/api/research/projects/mockid/image/figure-%24a%26b%24.png"' in result
     assert 'title="$title$"' in result
-    assert 'class="math"' not in result
+    # The bracket text is also the caption, and there it is typeset.
+    assert result.count('class="math"') == 1
+    assert '<span class="embed-caption"><span class="math"' in result
 
 
 @pytest.mark.parametrize(

@@ -406,7 +406,10 @@ def test_doc_inbox_cli_lists_workspace_annotations(world):
     assert empty.exit_code != 0 or json.loads(empty.stdout)["documentAnnotations"] == []
 
 
-@pytest.mark.parametrize("intent,ask", [("question", True), ("revision", False)])
+@pytest.mark.parametrize(
+    "intent,ask",
+    [("question", True), ("revision", False), ("research", False), ("comment", False)],
+)
 def test_the_composer_intent_is_stored(world, intent, ask):
     client, headers, _state, _tmp = world
     made = client.post(
@@ -427,9 +430,46 @@ def test_the_composer_intent_is_stored(world, intent, ask):
         headers=headers,
         json={
             "body": "why",
-            "intent": "research",
+            "intent": "nope",
             "anchor": {"exact": "Heading", "startOffset": 0, "endOffset": 7},
             "expectedSha256": _sha("# Heading\n\ntext"),
         },
     )
     assert bad.status_code == 422
+
+
+def test_a_record_only_note_and_its_change_of_type(world):
+    client, headers, state, tmp_path = world
+    sha = _sha("# Heading\n\ntext")
+    made = client.post(
+        f"{BASE}/annotations",
+        headers=headers,
+        json={
+            "body": "for me",
+            "category": "note",
+            "intent": None,
+            "anchor": {"exact": "Heading", "startOffset": 0, "endOffset": 7},
+            "expectedSha256": sha,
+        },
+    )
+    assert made.status_code == 200, made.text
+    (note,) = _annotations(client)["annotations"]
+    assert (note["category"], note["status"], note["awaiting"]) == (
+        "note",
+        "settled",
+        None,
+    )
+    assert doc_inbox.workspace_items(tmp_path, state, "current") == []
+    changed = client.patch(
+        f"{BASE}/annotations/{note['id']}",
+        headers=headers,
+        json={
+            "body": "please do",
+            "category": "read",
+            "intent": "research",
+            "expectedVersion": note["version"],
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    (item,) = doc_inbox.workspace_items(tmp_path, state, "current")
+    assert (item["intent"], item["body"]) == ("research", "please do")

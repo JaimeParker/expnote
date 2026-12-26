@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from expnote.research.annotation_store import ANNOTATION_INTENTS
-from expnote.research.document_model import OVERVIEW_INTENTS
 
 
 def test_declared_intents_are_ones_the_server_accepts():
@@ -31,4 +30,4 @@ def test_declared_intents_are_ones_the_server_accepts():
     assert set(declared) == {"methodology", "plan", "result", "runs"}
     assert set(declared["methodology"]["intents"]) <= set(ANNOTATION_INTENTS)
     for family in ("plan", "result", "runs"):
-        assert set(declared[family]["intents"]) <= set(OVERVIEW_INTENTS), family
+        assert set(declared[family]["intents"]) <= set(ANNOTATION_INTENTS), family

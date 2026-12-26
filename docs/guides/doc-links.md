@@ -142,6 +142,25 @@ benchmark, collection or topic is not a link name.
   (kind `bare`) for notes, research documents and workspace documents, so what the
   page links and what the backlinks show agree.
 
+## Image captions
+
+An image on its own line can carry a caption, shown under it as a caption instead of
+body text. Write it in one of these ways:
+
+| You write | Caption |
+| --- | --- |
+| `![[loss.png\|Loss, first 100 updates]]` | the text after the pipe |
+| `![[loss.png\|Loss, first 100 updates\|600]]` | the same, with the image 600 pixels wide |
+| `![Loss, first 100 updates](loss.png)` | the bracket text |
+| the image, and on the **next line** the text | that text, in *emphasis* or not |
+
+Outside a table the pipe is a plain `|`. A caption may hold bold text, links and math.
+A blank line ends the image: text after it is body text. A number alone
+(`![[loss.png|600]]`) is only a width, and bracket text that is just the file's name or
+a default (`image.png`, `image`) is no caption. Several images in one paragraph each
+take the text under them. `![[...]]` images are for research documents; a workspace
+document shows its assets with `![...](assets/loss.png)`.
+
 ## Where you see it
 
 - **Web UI** (`/`, with or without a research project): the document page renders

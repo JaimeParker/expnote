@@ -17,7 +17,7 @@ Evidence，为一个 Plan 循环写一份 Result，只有当多个已确认的 R
 | 谁来写 | agent 渲染并注册它 | agent 写并提交它 | 只有用户决定后 agent 才起草 |
 | 必须的用户动作 | 没有单独的动作：随 Result 一起确认标签（也可以自己填） | **审阅并确认或退回** | **决定要不要写一份** |
 | 状态 | `rendered` → `labelled` 或 `label-na` | `draft` → `first-read` → `confirmed` | 总览文档状态 |
-| 创建它的命令 | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B [--apply]` |
+| 创建它的命令 | `expnote new ev --plan PLAN --exec EXEC --title "..." --apply` | `expnote new res --plan PLAN --title "..." --apply` | `expnote new analysis --title "..." --results RES-A --results RES-B [--plan PLAN] [--apply]` |
 | 它喂给什么 | 给一个阶段提供打过标签的观察 | Plan 的判定和被检验的 Decision | 方法论改动和下一轮 |
 
 ## Evidence
@@ -73,6 +73,10 @@ $ expnote new analysis --title "Clip vs trust region so far" \
 在全新的示例上加 `--apply` 会把同一份 Analysis 写成 `DOC-0010`
 （`@docs/DOC-0010.md`），带一张 Results 表链接到 `RES-PLAN-001`（`confirmed`）、
 `PLAN-001`，以及综合、方法论后果和开放问题这几个待写章节。
+
+Analysis 可以像 Evidence 和 Result 一样归属于一个 Plan：创建时加 `--plan`，或之后用
+`expnote analysis set-plan` 设置。计划页面会在“分析”下列出它，分析页面会显示所属计划。
+它引用的 Result 仍可来自其他 Plan，而且它不影响计划的状态或关卡。
 
 {doc}`../tutorials/research-next-cycle` 会在 `RES-PLAN-001` 和第二个 Plan 已确认的
 `RES-PLAN-002` 之上写出跨 Result 的 Analysis：它要回答后续证据是否改变下一组实验，

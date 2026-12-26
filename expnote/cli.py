@@ -179,6 +179,11 @@ app.add_typer(
     research_commands.res_app, name="res", rich_help_panel="Research layer (vault)"
 )
 app.add_typer(
+    research_commands.analysis_app,
+    name="analysis",
+    rich_help_panel="Research layer (vault)",
+)
+app.add_typer(
     research_commands.deviation_app,
     name="deviation",
     rich_help_panel="Research layer (vault)",
@@ -3398,7 +3403,8 @@ AgentProductOption = Annotated[
     typer.Option(
         "--product",
         help="The agent program (claude-code, codex, gemini-cli, ...): a lowercase "
-        "slug (default: $EXPNOTE_AGENT_PRODUCT, else detected).",
+        "slug (default: $EXPNOTE_AGENT_PRODUCT, else detected). Two agents of one "
+        "program: add a name, claude-code-reviewer.",
     ),
 ]
 
@@ -3536,6 +3542,7 @@ def doc_reply_command(
             "product": product,
             "status": status,
             "applied": False,
+            **_mention_warnings(body, product),
         }
         if not apply:
             _emit(data, json_output)
@@ -3569,9 +3576,17 @@ def doc_reply_command(
         )
     except OSError as error:
         data["warnings"] = [
-            {"code": "AUDIT_WRITE_FAILED", "message": str(error)}
+            *data.get("warnings", []),
+            {"code": "AUDIT_WRITE_FAILED", "message": str(error)},
         ]
     _emit(data, json_output)
+
+
+def _mention_warnings(body, product):
+    from expnote.research import agent_products
+
+    found = agent_products.self_mention_warnings(body, product)
+    return {"warnings": found} if found else {}
 
 
 def _runs_agent(agent):
@@ -3665,6 +3680,7 @@ def doc_annotate_command(
             "product": product,
             "sha256": sha,
             "applied": False,
+            **_mention_warnings(body, product),
         }
         if not apply:
             _emit(data, json_output)
@@ -3701,7 +3717,10 @@ def doc_annotate_command(
             state_dir=ctx.workspace_dir,
         )
     except OSError as error:
-        data["warnings"] = [{"code": "AUDIT_WRITE_FAILED", "message": str(error)}]
+        data["warnings"] = [
+            *data.get("warnings", []),
+            {"code": "AUDIT_WRITE_FAILED", "message": str(error)},
+        ]
     _emit(data, json_output)
 
 

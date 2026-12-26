@@ -127,9 +127,9 @@ function planEnv(over = {}) {
   assert.deepEqual(JSON.parse(rec.options.body), {expectedSha256: 'sha-cur', mode: 'new-version'});
   assert.equal(calls[apiBefore].opts.cacheMode, 'bypass', 'reload after record bypasses cache');
   page.destroy();
-  // Overview annotations are published at once: Ask now and Request change
+  // Overview annotations are published at once: Ask now and Save note
   // create on the documents route with the intent (no asks route here).
-  assert.deepEqual(page.annotatorAdapter({}).annotations.intents, ['question', 'revision']);
+  assert.deepEqual(page.annotatorAdapter({}).annotations.intents, ['question', 'comment', 'revision', 'research']);
   // An annotation is made on the version the reader sees: the shown version
   // reaches the annotator, which sends it with each create.
   const shownEnv = planEnv({annotation: annBlock({versionSeq: 1})});
@@ -314,7 +314,15 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assertFilesInMain(page.node, 'analysis');
   assert.equal(page.node.byClass('review-reader').length, 0, 'an analysis reads outside the image-review shell');
+  const planLinks = (node) => node.byClass('page-head')[0].byClass('meta-line')[0].byTag('a').map(a => [a.getAttribute('href'), a.textContent]);
+  assert.deepEqual(planLinks(page.node), [], 'no plan: none is shown');
   page.destroy();
+  const owned = new AnalysisDocPage(makeCtx({arg: 'Toy guide', api: async () => ({ok: true, data: {...noteEnv('research-analysis', 'Toy guide', 'analysis', 'DOC-0045'), ownerPlan: {id: 'PLAN-001A', title: 'Toy plan'}}})}).ctx);
+  document.body.append(owned.node);
+  await owned.start();
+  await settle();
+  assert.deepEqual(planLinks(owned.node), [['#/p/mockid/plan/PLAN-001A', 'PLAN-001A']], 'the owning plan is linked in the header');
+  owned.destroy();
   console.log('analysis leaf: annotations fetch + write base + attachments passed');
 }
 // ---- Result ?review=1: legacy review view, never annotations=1 ----

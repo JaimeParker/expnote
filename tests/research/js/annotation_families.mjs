@@ -1,7 +1,7 @@
 // Each page family shows exactly the annotation controls it declares
 // (`static annotations`), through its own adapter, in the one card and
 // composer layout: methodology the full set, the plan and result pages and
-// the Runs document Ask now and Request change, published at once. The last
+// the Runs document Ask now and Save note, published at once. The last
 // line prints the declarations for test_annotation_declarations.py, which
 // checks them against the intents the server accepts.
 // usage: RESEARCH_STATIC=<static> node --import ./register.mjs annotation_families.mjs
@@ -62,8 +62,10 @@ for (const [name, [Page, env]] of Object.entries(families)) {
   const [card] = panel.byClass('annotation-card');
   const statuses = card.byClass('annotation-status-select')[0].byTag('option').map(o => o.getAttribute('value'));
   const full = name === 'methodology';
-  // The composer: Save with the category and intent selects, or one button per intent.
-  assert.deepEqual(visibleLabels(composer), full ? ['Ask now', 'Save', 'Cancel'] : ['Ask now', 'Request change', 'Cancel'], name);
+  // The composer: Save with the category and intent selects, or Save note with its type.
+  assert.deepEqual(visibleLabels(composer), full ? ['Ask now', 'Save', 'Cancel'] : ['Ask now', 'Save note', 'Cancel'], name);
+  assert.deepEqual(composer.byClass('annotation-note-type-select').flatMap(s => s.byTag('option').map(o => o.textContent)),
+    full ? [] : ['Feedback', 'Revision', 'Research', 'Note only'], `${name}: note types`);
   assert.equal(composer.byClass('annotation-category-select').length, full ? 1 : 0, `${name}: category select`);
   assert.deepEqual(composer.byClass('annotation-intent-select').flatMap(s => s.byTag('option').map(o => o.getAttribute('value'))),
     full ? ['comment', 'question', 'revision', 'research'] : [], `${name}: intent select`);

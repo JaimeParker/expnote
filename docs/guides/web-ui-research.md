@@ -416,8 +416,9 @@ removed**.
 ## The rest of the project
 
 - **Plans** (`#/p/<p>/plan/<id>`) — the lifecycle rail, the next step with its
-  unmet gates, and a tab rail: *Decisions*, *Evidence*, *Results*, *Exec*,
-  *Runs*, *Related*, *Issues* (open items, deviations, check findings).
+  unmet gates, and a tab rail: *Decisions*, *Evidence*, *Results*,
+  *Analyses* (analysis pages that belong to the plan), *Exec*, *Runs*,
+  *Related*, *Issues* (open items, deviations, check findings).
   *Waiting on you* in the rail lists the plan's open items that are yours.
 - **Evidence** (`#/p/<p>/ev`) — one row per evidence page, named by its plan
   (`EV-<plan id>-<n>`), with a figure

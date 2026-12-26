@@ -518,6 +518,7 @@ const fixtureRailData = {
 await loadRail((data) => {
   data.runs = [{ id: "RUN-1", topic: "a run topic", status: "done", citedBy: ["x"], result: "r" }];
   data.analysisDocs = [{ title: "An analysis", oneLine: "o", linkedRuns: ["RUN-1"] }];
+  data.analyses = [{ id: "AN-0001", stem: "Analysis--Toy", title: "A toy synthesis", status: null, results: ["RES-PLAN-001A"], path: "p" }];
   data.related = [{ type: "note", stem: "rel-note", title: "A related note", status: "ok", oneLine: "l" }];
   Object.assign(data, fixtureRailData);
 });
@@ -554,6 +555,10 @@ for (const tab of main.byClass("tab")) {
 }
 check("no rail tab body shows [object", Object.keys(bodies).length >= 6 && Object.values(bodies).every((t) => !t.includes("[object")), JSON.stringify(bodies));
 check("Runs, Related and Issues tabs list their rows", bodies.Runs.includes("a run topic") && bodies.Runs.includes("An analysis") && bodies.Related.includes("A related note") && bodies.Issues.includes("agent chore") && bodies.Issues.includes("cannot parse the page"), JSON.stringify(bodies));
+check("the Analyses tab follows Results and counts and lists the plan's analyses",
+  main.byClass("tab").map((tab) => tab.getAttribute("id")).join(",").includes("tab-results,tab-analyses,tab-exec") &&
+  main.byClass("tab").find((tab) => tab.getAttribute("id") === "tab-analyses").textContent.trim() === "Analyses 1" &&
+  bodies.Analyses.includes("AN-0001 A toy synthesis") && bodies.Analyses.includes("RES-PLAN-001A"), JSON.stringify(bodies.Analyses));
 const waiting = main.byClass("rail-waiting")[0];
 check("Waiting on you lists the user's open items only", waiting && waiting.textContent.includes("Waiting on you") && waiting.textContent.includes("do the user thing") && !waiting.textContent.includes("agent chore"), waiting && waiting.textContent);
 check("Waiting on you carries a count", waiting && waiting.byClass("count")[0].textContent === "1");

@@ -3570,6 +3570,7 @@ def _make_mutate(service):
                         expected_sha256=expected_sha,
                         kind=body.get("kind") or "comment",
                         intent=body.get("intent"),
+                        category=body.get("category"),
                         version_seq=body.get("versionSeq"),
                     )
                 return {

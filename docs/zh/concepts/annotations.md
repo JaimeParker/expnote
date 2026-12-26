@@ -105,7 +105,12 @@ expnote methodology doc supplement-add DOC-0042 --version 2 \
 
 Plan、Evidence、Result 和 Analysis 的总览页面都注册为文档。它们的批注是保存即
 发布，不使用方法论批注交付批次。当前总览正文的版本用 `methodology doc record`
-或 `methodology doc annotate` 记录。在网页界面里，每条批注用**立即提问**（提问）或**要求修改**（agent 修改文档后回复）发送。
+或 `methodology doc annotate` 记录。在网页界面里，Overview 和 Runs 文档的批注有两种发送方式：
+
+- **立即提问**：提一个问题，agent 在线程里回答。
+- **保存笔记**，并选择笔记类型：**反馈**、**修改**（agent 修改文档后回复）、**调研**（agent 调研后回复结论）或**仅记录**（只作记录，不要求 agent 处理）。
+
+这里没有「审阅完成」这一步：除**仅记录**外，笔记一保存就进入 agent 的收件箱。在有人回复之前，你仍可以编辑、改类型或删除它。
 
 正文出了新版本后，仍未解决的批注会留在总览文档或 Runs 文档当前页的
 **更早版本的批注** 分组里，并标出它们写在哪个版本上。可以在那里回复或修改状态；
@@ -122,8 +127,11 @@ Plan、Evidence、Result 和 Analysis 的总览页面都注册为文档。它们
 agent 各自记自己的轮次，一个回复不会结束别人的轮次。agent 用 `--product` 过滤自己的
 收件箱。
 
+同一个程序的两个 agent 要各有名字：第二个用 `--product claude-code-reviewer` 运行，
+点名时写 `@claude-code-reviewer`，页面上显示为 “Claude Code (reviewer)”。
+
 agent 也可以在方法论、总览或 Runs 文档上自己开一条讨论串。它等待你回应，打开之前算
-未读。审阅 agent 的回复只是讨论：不会修改文档，也不会结掉任何条目。
+未读；点名了另一个 agent 时，也会出现在那个 agent 的收件箱里。审阅 agent 的回复只是讨论：不会修改文档，也不会结掉任何条目。
 
 ## Web UI 里的讨论串
 

@@ -535,8 +535,15 @@ def test_only_lifecycle_members_are_split_by_cycle(world):
     root, proj = world
     hand_reopened(proj)
     other_member(proj)
+    put(
+        proj,
+        "analyses/synthesis.md",
+        f'---\nschema: 3\ntype: research-analysis\nplan: "[[{PLAN_STEM}]]"\n'
+        "results: []\ncreated: 2026-10-01\n---\n# Synthesis\n",
+    )
     dry = reopen("--mark-existing", "--earlier", "e1", decision="9", apply=False)
     assert dry["_exit"] == 4
+    assert "synthesis" not in str(dry["data"])
     stems = {m["stem"] for k in ("earlier", "current") for m in dry["data"]["split"][k]}
     assert "check-report" not in stems
     assert "check-report" not in " ".join(dry["data"]["earlierCycle"])
@@ -545,6 +552,9 @@ def test_only_lifecycle_members_are_split_by_cycle(world):
     assert reopen()["_exit"] == 0
     cycle = re.search(r"^earlier_cycle: (.*)$", read(proj / PLAN_FILE), re.M).group(1)
     assert "check-report" not in cycle and "[[r1]]" in cycle
+    assert "synthesis" not in cycle
+    (owned,) = run("plan", "bundle", PLAN)["data"]["analyses"]
+    assert owned["stem"] == "synthesis"  # still the plan's after the reopen
 
 
 def test_unmarked_reopen_suppresses_other_plan_items_and_lists_undated(world):

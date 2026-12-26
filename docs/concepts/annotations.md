@@ -124,9 +124,18 @@ number keeps leading to it.
 Plan, Evidence, Result and Analysis Overview pages are registered as documents.
 Their annotations are publish-on-save and do not use Methodology annotation
 delivery batches. The current Overview body version is recorded with
-`methodology doc record` or `methodology doc annotate`. In the Web UI each one
-is sent with **Ask now** (a question) or **Request change** (the agent revises
-the document, then replies).
+`methodology doc record` or `methodology doc annotate`. In the Web UI there
+are two ways to send one, on Overview and Runs documents alike:
+
+- **Ask now**: a question; the agent answers in the thread.
+- **Save note**, with a note type: **Feedback**, **Revision** (the agent revises
+  the document, then replies), **Research** (it looks into it, then replies with
+  the findings) or **Note only** (kept for the record; nothing is asked of the
+  agent).
+
+There is no **Review complete** step: except for **Note only**, a note is in the
+agent's inbox as soon as you save it. Until someone replies you can still edit
+it, change its type or delete it.
 
 When the body gets a new version, annotations that are still unresolved stay on
 the current page of an Overview or Runs document, under **Earlier versions**,
@@ -145,8 +154,13 @@ mention, every agent already in the thread owes an answer, or any agent when
 there is none (`awaitingAgents`). Each agent keeps its own turn, so one reply
 does not end the others'. An agent filters its inbox with `--product`.
 
+Two agents of the same program each need a name: the second runs with
+`--product claude-code-reviewer` and is mentioned as `@claude-code-reviewer`.
+The page shows it as "Claude Code (reviewer)".
+
 An agent can also open a thread itself, on a methodology, Overview or Runs
-document. It waits for you and is unread until you open it. Reviewer replies are
+document. It waits for you and is unread until you open it; when it mentions
+another agent, it is also in that agent's inbox. Reviewer replies are
 discussion: they do not change the document or settle anything.
 
 ## Threads in the Web UI

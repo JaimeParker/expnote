@@ -22,7 +22,7 @@ from expnote.research.decisions import (
 from expnote.research.model import Decision, DeviationRow, Note, parse_note
 from expnote.research.profile import Profile
 from expnote.research.registry import ProjectContext
-from expnote.research.schemas import ENTITY_TYPES
+from expnote.research.schemas import ANALYSIS_TYPES, ENTITY_TYPES
 from expnote.research.textkit import (
     fold,
     glob_to_regex,
@@ -130,10 +130,15 @@ class VaultSnapshot:
             if n is not page and n.link_field("plan") == page.cstem
         ]
 
+    def governed_members(self, plan_id: str) -> list[Note]:
+        """The members the plan's cycles, checks and decisions cover: all but its
+        analyses, which belong to the plan and never affect it."""
+        return [m for m in self.plan_members(plan_id) if m.type not in ANALYSIS_TYPES]
+
     def plan_cycle_members(self, plan_id: str) -> tuple[list[Note], list[Note]]:
         """(current, earlier) members; earlier ones are linked from `earlier_cycle`."""
         page = self.plan_page(plan_id)
-        members = self.plan_members(plan_id)
+        members = self.governed_members(plan_id)
         earlier_stems = earlier_cycle_stems(page) if page is not None else set()
         current = [m for m in members if m.cstem not in earlier_stems]
         earlier = [m for m in members if m.cstem in earlier_stems]
@@ -147,7 +152,7 @@ class VaultSnapshot:
     ) -> list[tuple[Decision, list[str]]]:
         """Execution decisions that concern a plan (methodology rulings never do)."""
         page = self.plan_page(plan_id)
-        stems = {m.cstem for m in self.plan_members(plan_id)}
+        stems = {m.cstem for m in self.governed_members(plan_id)}
         if page is not None:
             stems.add(page.cstem)
         pattern = re.compile(re.escape(plan_id) + r"(?![\w-])")

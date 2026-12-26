@@ -22,7 +22,7 @@ const earlier = () => ({
   replies: [{reply_id: 1, author_type: 'agent', body: 'done in the new text'}],
 });
 // The Overview pages' declaration (DocumentsApiPage).
-const overview = {annotations: {intents: ['question', 'revision'], statuses: ['open', 'answered', 'settled', 'dismissed']},
+const overview = {annotations: {intents: ['question', 'comment', 'revision', 'research'], statuses: ['open', 'answered', 'settled', 'dismissed']},
   createPath: 'annotations', send: null, hrefForVersion: (seq) => `#/plan/PLAN-002?v=${seq}`};
 function mount(data, {adapter = overview, readonly = false} = {}) {
   const root = new Element_('article'); root.append(new Text_('current text'));

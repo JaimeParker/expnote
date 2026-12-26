@@ -172,7 +172,7 @@ setLang('en');
   card('ANN-6').byClass('annotation-edit')[0].dispatch('click');
   const composer = document.body.byClass('annotation-composer').at(-1);
   composer.byTag('textarea')[0].value = 'edited';
-  composer.byTag('button').find(b => b.textContent === 'Save').dispatch('click');
+  composer.byTag('button').find(b => b.textContent === 'Save note').dispatch('click');
   await settle();
   const patch = writes.find(w => w[2] === 'PATCH');
   assert.ok(patch, 'the draft edit PATCHes');

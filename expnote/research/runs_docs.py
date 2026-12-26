@@ -51,9 +51,9 @@ from expnote.research.annotation_store import (
 )
 from expnote.research.carriers import _amend_author
 from expnote.research.document_model import (
-    OVERVIEW_INTENTS,
     _core_payload,
     _diff_texts,
+    annotation_routing,
     check_anchor,
     current_version_seq,
     earlier_open_annotations,
@@ -365,6 +365,7 @@ def create_annotation(
     expected_sha256,
     kind="comment",
     intent=None,
+    category=None,
     caps,
     author_type="user",
     author_id="gui",
@@ -375,8 +376,7 @@ def create_annotation(
     if not isinstance(body, str) or not body.strip():
         raise _bad("nonempty body required")
     anchor = check_anchor(anchor)
-    if intent is not None and intent not in OVERVIEW_INTENTS:
-        raise _bad(f"intent must be one of {OVERVIEW_INTENTS}")
+    routing = annotation_routing(intent, category, author_type=author_type)
     if kind not in ANNOTATION_KINDS:
         raise _bad(f"kind must be one of {ANNOTATION_KINDS}")
     if not caps["annotate"]:
@@ -427,10 +427,7 @@ def create_annotation(
         published_at=at,
         version=1,
     )
-    if intent is not None:
-        values["intent"] = intent
-        # An ask is the user's question; an agent's own note never is one.
-        values["ask"] = int(intent == "question" and author_type == "user")
+    values.update(routing)
     store.insert("annotations", values)
     store.event("annotation", values["id"], "create", None, values)
     created = store.get("annotations", values["id"])
@@ -484,12 +481,19 @@ def reply(store, row, ident, body):
 
 
 def edit_annotation(store, row, ident, body):
-    """The user rewrites their own unanswered annotation (text only)."""
+    """The user rewrites their own unanswered annotation: its text and, unless it
+    is a question, what it is for (`category`, `intent`)."""
     ann = _owned(store, row, ident)
     text = body.get("body")
     if not isinstance(text, str) or not text.strip():
         raise _bad("nonempty body required")
-    store.edit_own(ann["id"], expected_version=_expected_version(body), body=text)
+    store.edit_own(
+        ann["id"],
+        expected_version=_expected_version(body),
+        body=text,
+        category=body.get("category"),
+        intent=body.get("intent"),
+    )
     return _shown(store, ann["id"])
 
 
@@ -1041,6 +1045,7 @@ def register_routes(
                 expected_sha256=body.get("expectedSha256"),
                 kind=body.get("kind") or "comment",
                 intent=body.get("intent"),
+                category=body.get("category"),
                 caps=caps,
             )
 

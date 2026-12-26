@@ -560,7 +560,7 @@ def plan_new_res(view: ProjectView, *, plan_id: str, title: str) -> WritePlan:
 
 
 def plan_new_analysis(
-    view: ProjectView, *, results: list[str], title: str
+    view: ProjectView, *, results: list[str], title: str, owner_plan: str | None = None
 ) -> WritePlan:
     if not results:
         raise ResearchError(
@@ -569,6 +569,7 @@ def plan_new_analysis(
             exit_code=2,
         )
 
+    owner = _plan_page(view, owner_plan) if owner_plan is not None else None
     chosen: list[tuple[Note, str, str]] = []
     seen: set[str] = set()
     for ident in results:
@@ -630,7 +631,10 @@ def plan_new_analysis(
             results_table="\n".join(table_rows),
         ),
     )
-    text = edit_frontmatter(text, [("results", yaml_list(result_links))])
+    items = [("results", yaml_list(result_links))]
+    if owner is not None:
+        items.append(("plan", yaml_quote(f"[[{owner.stem}]]")))
+    text = edit_frontmatter(text, items)
     path = _note_path(view, "analysis", stem)
     edit = _create_edit(view, path, text)
     data = {
@@ -639,6 +643,7 @@ def plan_new_analysis(
             str(note.get("id") or note.stem)
             for note, _plan, _status in chosen
         ],
+        **({"plan": owner_plan} if owner is not None else {}),
         "created": _created(view, [path]),
         "leftoverPlaceholders": left,
     }

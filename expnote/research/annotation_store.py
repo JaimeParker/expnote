@@ -3024,8 +3024,9 @@ class AnnotationStore:
         self, ann_id, *, expected_version, body, category=None, intent=None
     ):
         """The user rewrites a saved annotation nobody has answered. Only the
-        final text is kept (the event row is the audit trail). `category` and
-        `intent` apply to methodology annotations only; an ask keeps both."""
+        final text is kept (the event row is the audit trail). An ask keeps its
+        `category` and `intent`, and an Overview or Runs annotation does not
+        become one: a question is sent as such."""
         old = self._own_unsent(ann_id, expected_version)
         if not isinstance(body, str) or not body.strip():
             raise ResearchError(
@@ -3039,7 +3040,7 @@ class AnnotationStore:
         if new_category == "note":
             new_intent = None
         if (new_category, new_intent) != (old_category, old.get("intent")) and (
-            not old.get("topic_id") or old.get("ask")
+            old.get("ask") or (not old.get("topic_id") and new_intent == "question")
         ):
             raise ResearchError(
                 "USAGE_BAD_OPTION",

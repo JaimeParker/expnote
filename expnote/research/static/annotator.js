@@ -36,10 +36,11 @@ export const ANNOTATION_INTENTS = ['comment', 'question', 'revision', 'research'
 export const ANNOTATION_STATUSES = ['open', 'needs_research', 'answered', 'settled', 'dismissed'];
 // How far a page supports annotation: one declaration (`static annotations`
 // on the page class, doc-page.js), narrowed by the payload's capabilities.
-//   intents  what the composer offers. With drafts they are the intent
-//            select of a saved annotation, and `question` is also Ask now;
-//            without drafts each one is a button that publishes at once.
-//   drafts   a saved annotation waits: the category select, Save, draft cards
+//   intents  what the composer offers: `question` is Ask now. With drafts all
+//            are the intent select of a saved annotation; without, the others
+//            and the record-only note are the types of Save note.
+//   drafts   a saved annotation waits: the category select, Save, draft cards.
+//            Without drafts a saved note is with the agent at once.
 //   batches  the Review complete queue, the published batches and rounds
 //   decide   Record decision
 //   statuses what the status control offers (`needs_research` only where
@@ -101,6 +102,15 @@ function categoryTone(c) {
 function intentTone(intent) {
   return intent === 'question' ? 'warn' : intent === 'revision' ? 'accent' : intent === 'research' ? 'info' : 'muted';
 }
+// What a note is for where it is sent on save (no drafts): one of the declared
+// intents but the question, which is Ask now, or record only. One value stands
+// for the stored `category` and `intent`.
+export function noteTypeOf(ann) {
+  return categoryOf(ann) === 'note' ? 'note' : intentOf(ann) ?? 'comment';
+}
+export function noteRouting(type) {
+  return {category: type === 'note' ? 'note' : 'read', intent: intentForWrite(type, type)};
+}
 // One select over a fixed vocabulary: the value is normalized on the way in
 // and on the way out, and the option labels follow the language live.
 function setSelectValue(sel, value, normalize = draftCategoryOf) {
@@ -134,6 +144,11 @@ function categorySelect(current, onchange) {
 }
 function intentSelect(current, onchange, intents = ANNOTATION_INTENTS) {
   return choiceSelect('annotation-intent-select', 'ann.intent', 'ann.intent.aria', intents, current, v => intentOf(v) ?? 'comment', onchange);
+}
+function noteTypeSelect(current, intents, onchange) {
+  const types = [...intents.filter(i => i !== 'question'), 'note'];
+  return choiceSelect('annotation-note-type-select', 'ann.noteType', 'ann.noteType.aria', types, current,
+    v => { const type = typeof v === 'string' ? v : noteTypeOf(v); return types.includes(type) ? type : types[0]; }, onchange);
 }
 // Stock batch actions (methodology_data/batch_actions.json): the visible label is
 // localized only when all four stock fields match; a customized action stays verbatim.
@@ -207,7 +222,7 @@ export function readDocumentText(root) {
     if (node.matches('script,style,svg,button,input,textarea,select,[hidden],[aria-hidden="true"],[data-annotate-skip]') || (style && (['none','hidden'].includes(style.display) || style.visibility === 'hidden' || style.userSelect === 'none'))) return;
     if (node.matches('.math[data-display]')) { const start = text.length; text += node.dataset?.tex ?? node.getAttribute?.('data-tex') ?? node.textContent; byNode.set(node, chunks.length); chunks.push({node, start, end:text.length, atomic:true}); return; }
     for (const child of node.childNodes) walk(child);
-    if (node.matches('p,li,pre,tr,td,th,h1,h2,h3,h4,h5,h6,br')) text += '\n';
+    if (node.matches('p,li,pre,tr,td,th,h1,h2,h3,h4,h5,h6,br,.figure-block')) text += '\n';
   }
   walk(root); return {text, chunks, byNode};
 }
@@ -367,6 +382,22 @@ export function splitRangeAroundFormulas(root, range, index = null) {
   }
   if (cursor < end) { const seg = restoreRange(root, cursor, end, idx); if (seg) ranges.push(seg); }
   return {ranges, formulas: atomics.map(c => c.node)};
+}
+// Split a range for display highlighting so that no part of it holds an image:
+// the browser paints a ::highlight background over an <img>, which hides the
+// figure. `images` are the document's, in order.
+export function splitRangeAroundImages(range, images) {
+  const ranges = [];
+  let rest = range;
+  for (const img of images) {
+    if (!rest.intersectsNode?.(img)) continue;
+    const before = document.createRange(), after = document.createRange();
+    before.setStart(rest.startContainer, rest.startOffset); before.setEndBefore(img);
+    after.setStartAfter(img); after.setEnd(rest.endContainer, rest.endOffset);
+    ranges.push(before);
+    rest = after;
+  }
+  return [...ranges, rest];
 }
 function addClassToken(el, cls) {
   if (!el || !cls) return;
@@ -1045,17 +1076,18 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // unless the user asks for a separate one.
   let candidates=[], replyTo=null;
   const mention=mentionHint(input,()=>threadProducts(replyTo));
-  // A category and an intent are chosen only for a saved annotation (drafts):
-  // where annotations are published at once neither is stored, so neither is
-  // offered.
+  // With drafts a saved annotation takes a category and an intent; without,
+  // one select says what kind of note Save note sends.
   const composerCategory=F.drafts ? categorySelect('read') : null;
   const composerIntent=F.drafts ? intentSelect('comment', null, F.intents) : null;
+  const composerNoteType=F.drafts ? null : noteTypeSelect('comment', F.intents, ()=>syncComposerRouting());
+  const noteTypeRow=composerNoteType ? h('label',{class:'annotation-note-type small'},bindText(h('span',null),'ann.noteType.label'),composerNoteType) : null;
   // "仅记录": the note is not handed to the agent, and whoever can read the
   // document's annotations -- agent included -- can still read it. Saying so
   // here, next to the choice, is the whole point of the option.
   const noteHint=bindText(h('p',{class:'muted small annotation-note-hint'}),'ann.note.hint');
   const syncComposerRouting=()=>{
-    const isNote=Boolean(composerCategory) && selectValue(composerCategory)==='note';
+    const isNote=composerCategory ? selectValue(composerCategory)==='note' : composerNoteType.value==='note';
     setHidden(noteHint, !isNote);
     // A note is record-only: it carries no intent, so the select goes with it.
     setHidden(composerIntent, isNote);
@@ -1077,7 +1109,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   }
   const hideFloating=()=>setHidden(floating,true);
   // Display highlight for one name: CSS Highlight ranges over the text
-  // outside formulas, plus a paint-only class on each .math wrapper the
+  // outside formulas and images, plus a paint-only class on each .math wrapper the
   // range covers (see splitRangeAroundFormulas). The per-kind sets track
   // which wrappers carry each class so replacing/clearing a highlight
   // leaves no stale formula marking behind.
@@ -1086,10 +1118,11 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   function applyHighlight(name,ranges) {
     const kind=String(name).replace('expnote-ann-','');
     const textRanges=[], formulas=new Set();
+    const images=ranges?.some(Boolean) ? [...(root.querySelectorAll?.('img') || [])] : [];
     for (const r of ranges || []) {
       if (!r) continue;
       const split=splitRangeAroundFormulas(root,r,getIndex());
-      textRanges.push(...split.ranges);
+      for (const part of split.ranges) textRanges.push(...splitRangeAroundImages(part,images));
       for (const f of split.formulas) formulas.add(f);
     }
     highlight(name,textRanges);
@@ -1124,55 +1157,54 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   // Every create carries the shown version: an annotation is made on the
   // version the reader is looking at.
   const createBody=()=>({body:input.value,anchor,expectedSha256:data.sha256,...(Number.isInteger(data.versionSeq) ? {versionSeq:data.versionSeq} : {})});
-  const save=()=>act(async()=>{
+  // One write per click: a second click while the first post is in
+  // flight would publish the same annotation twice.
+  let sending=false;
+  const once=async(fn)=>{
+    const buttons=[askBtn, saveBtn].filter(Boolean);
+    sending=true; for(const btn of buttons) btn.setAttribute('disabled','');
+    try { await fn(); } finally { sending=false; for(const btn of buttons) btn.removeAttribute('disabled'); }
+  };
+  const save=()=>sending ? undefined : act(()=>once(async()=>{
     if(!input.value.trim()) return;
     const category=F.drafts ? selectValue(composerCategory) : undefined;
     const intent=F.drafts ? intentForWrite(selectValue(composerIntent, F.intents, v => intentOf(v) ?? 'comment'), category) : undefined;
-    const routing=F.drafts ? {category, intent} : {};
+    // An edit names the type only when it changes.
+    const routing=F.drafts ? {category, intent}
+      : editing && composerNoteType.value===noteTypeOf(editing) ? {} : noteRouting(composerNoteType.value);
     let created=null;
     if (editing) await writeForAnn(editing, '')(A.annPath(editing, ''),{body:input.value,anchor,expectedSha256:anchorTextSha(data,editing,anchor),expectedVersion:editing.version,...routing},'PATCH');
     else created=await write(A.createPath,{...createBody(),...routing},'POST');
     close();
     // Toast now that the write has landed: the reload may be held by an
     // unrelated unsent reply, and the toast must not wait for the swap.
-    // Without drafts Save is only ever an edit.
-    onToast?.(t(F.drafts ? (editing ? 'ann.composer.savedChange' : 'ann.composer.savedSent') : 'ann.composer.savedEdit'));
+    onToast?.(t(editing ? 'ann.composer.savedChange' : F.drafts ? 'ann.composer.savedSent'
+      : routing.category==='note' ? 'ann.composer.noteKept' : 'ann.composer.noteSent'));
     await reloadRevealing(created);
-  });
+  }));
   // Every control that writes to a thread (reply, status, recall, new notes) needs the
   // `annotate` switch on and a writable page; reading progress needs neither.
   const canWrite=!readonly && A.capabilities.annotate !== false;
-  // The send buttons publish at once, through the page's one send path: Ask
-  // now (question) and Request change (revision). With drafts only a
-  // question is sent at once, the rest are saved; without, every declared
-  // intent has its button. An edit of an existing annotation has only Save.
-  const SEND_BUTTONS={question:['annotation-ask-now','ann.composer.askNow'], revision:['annotation-request-change','ann.composer.requestChange']};
-  const sendIntents=canWrite && A.send ? F.intents.filter(i => i in SEND_BUTTONS && (!F.drafts || i === 'question')) : [];
+  // Ask now publishes a question at once, through the page's one send path;
+  // everything else is saved. An edit of an existing annotation has only Save.
+  const canAsk=canWrite && Boolean(A.send) && F.intents.includes('question');
   // "仅记录" is record-only: nothing is sent to the agent, so Ask now is
   // not offered while the note is chosen (changing the choice back brings
   // it back), nor while a revision or research is chosen. The editor and
   // the server both refuse to send a note.
   const sendBlocked=()=>Boolean(editing) || (F.drafts && (selectValue(composerCategory)==='note'
     || ['revision', 'research'].includes(intentOf(composerIntent))));
-  // One send per click: a second click while the first post is in flight
-  // would publish the same annotation twice.
-  let sending=false;
-  const sendWith=intent=>sending ? undefined : act(async()=>{
+  const ask=()=>sending ? undefined : act(async()=>{
     if(!input.value.trim() || sendBlocked()) return;
-    sending=true; for(const btn of sendButtons) btn.setAttribute('disabled','');
-    try {
-      const created=await A.send(intent, createBody());
+    await once(async()=>{
+      const created=await A.send('question', createBody());
       close();
-      onToast?.(t(intent==='question' ? 'ann.ask.sentToast' : 'ann.composer.changeSentToast'));
+      onToast?.(t('ann.ask.sentToast'));
       await reloadRevealing(created);
-    } finally { sending=false; for(const btn of sendButtons) btn.removeAttribute('disabled'); }
+    });
   });
-  // The first button of the cluster is the primary one: Save with drafts.
-  const sendButtons=sendIntents.map((intent, i)=>{
-    const [cls, key]=SEND_BUTTONS[intent];
-    return bindText(h('button',{type:'button',class:`btn${!F.drafts && i===0 ? ' primary' : ''} small ${cls}`,onclick:()=>sendWith(intent)}),key);
-  });
-  const syncSend=()=>{ for(const btn of sendButtons) setHidden(btn, sendBlocked()); };
+  const askBtn=canAsk ? bindText(h('button',{type:'button',class:'btn small annotation-ask-now',onclick:ask}),'ann.composer.askNow') : null;
+  const syncSend=()=>{ if(askBtn) setHidden(askBtn, sendBlocked()); };
   composerIntent?.addEventListener?.('change',syncSend);
   composerCategory?.addEventListener?.('change',syncSend);
   const sendReply=()=>sending || !replyTo ? undefined : act(async()=>{
@@ -1209,22 +1241,22 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   bind(continueNote,'text',continueNoteText);
   bind(continueToggle,'text',continueToggleText);
   const continueBox=h('div',{class:'annotation-continue'},continueNote,continueChoice,continueToggle);
-  // With drafts Enter saves; without, the two send buttons leave Enter a
-  // newline: with two actions, neither should be the key's default.
+  // With drafts Enter saves; without, it is a newline: Ask now and Save note
+  // both reach the agent at once, so neither is the key's default.
   input.addEventListener('keydown',e=>{
     if(mention.handleKey(e)) return;
     if(F.drafts || e.key==='Escape') composerKey(e,replyTo?sendReply:save,close);
   });
   // A save is visible to agents at once; "Review complete" later hands it
-  // over. Without drafts Save is only for an edit.
-  const saveBtn=bindText(h('button',{type:'button',class:'btn primary small annotation-save',onclick:save}),'ann.composer.save');
-  const actionButtons=[...sendButtons, saveBtn];
-  const newTitle=bindText(h('h3',null),F.drafts ? 'ann.composer.headingSave' : 'ann.composer.headingSend');
-  const newHint=bindText(h('p',{class:'muted small'}),F.drafts ? 'ann.composer.hintSave' : 'ann.composer.hintSend');
-  // `append(null)` would print "null": the draft routing selects are absent without batches.
+  // over. Without drafts Save note hands it over itself.
+  const saveBtn=bindText(h('button',{type:'button',class:'btn primary small annotation-save',onclick:save}),F.drafts ? 'ann.composer.save' : 'ann.composer.saveNote');
+  const actionButtons=[askBtn, saveBtn].filter(Boolean);
+  const newTitle=bindText(h('h3',null),'ann.composer.headingSave');
+  const newHint=bindText(h('p',{class:'muted small'}),F.drafts ? 'ann.composer.hintSave' : 'ann.composer.hintNote');
+  // `append(null)` would print "null": the draft selects or the note type are absent.
   composer.append(...[
     newTitle,continueTitle,continueBox,
-    quotePreview,input,mention.node,composerCategory,composerIntent,noteHint,
+    quotePreview,input,mention.node,composerCategory,composerIntent,noteTypeRow,noteHint,
     newHint,
     h('div',{class:'actions'},...actionButtons,replyBtn,bindText(h('button',{type:'button',class:'btn small',onclick:close}),'ann.composer.cancel')),
     error,
@@ -1247,14 +1279,14 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     setHidden(newHint,replying);
     for(const btn of actionButtons) setHidden(btn,replying);
     setHidden(composerCategory,replying);
+    setHidden(noteTypeRow,replying);
     if(replying) { setHidden(composerIntent,true); setHidden(noteHint,true); return; }
     syncComposerRouting();
     syncSend();
-    setHidden(saveBtn,!F.drafts && !editing);
   }
   const offsetsOf=ann=>resolveAnchorOffsets(root,targetAnchor(ann),getIndex());
   const canContinue=a=>a.visibility==='published' && !a.archived
-    && !['settled','dismissed'].includes(a.status) && !(F.drafts && categoryOf(a)==='note');
+    && !['settled','dismissed'].includes(a.status) && categoryOf(a)!=='note';
   if(panelHost) panelHost.append(panel); else root.after(panel);
   document.body.append(floating,composer);
 
@@ -1278,6 +1310,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     input.value=ann?.body || '';
     setSelectValue(composerCategory, ann);
     setSelectValue(composerIntent, ann, v => intentOf(v) ?? 'comment');
+    if (composerNoteType) composerNoteType.value=noteTypeOf(ann);
     syncComposerRouting();
     const range=resolveAnn(ann?.resolvedAnchor||a);
     const rRect=range?.getBoundingClientRect?.();
@@ -1487,12 +1520,15 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       const syncIntent = () => setHidden(intent, Boolean(category) && selectValue(category) === 'note');
       category?.addEventListener?.('change', syncIntent);
       if (intent) syncIntent();
+      // Without drafts the type of a note can still change; a question stays one.
+      const noteType = F.drafts || ann.ask ? null : noteTypeSelect(noteTypeOf(ann), F.intents);
       const save = () => run(async () => {
         if (!area.value.trim()) return;
         const nextCategory = category ? selectValue(category) : undefined;
         await writeForAnn(ann, '')(A.annPath(ann, ''), {
           body: area.value, expectedVersion: ann.version, expectedSha256: data.sha256,
           ...(category ? {category: nextCategory, intent: intentForWrite(selectValue(intent, F.intents, v => intentOf(v) ?? 'comment'), nextCategory)} : {}),
+          ...(noteType && noteType.value !== noteTypeOf(ann) ? noteRouting(noteType.value) : {}),
         }, 'PATCH');
         clearPanel();
         onToast?.(t('ann.composer.savedChange'));
@@ -1503,7 +1539,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation?.(); clearPanel(); }
       });
       // A reload waits while this box holds text (see doc-page `unsentHolder`).
-      panelEl = h('div', {class:'annotation-inline-edit'}, area, hint.node, category, intent,
+      panelEl = h('div', {class:'annotation-inline-edit'}, area, hint.node, category, intent, noteType,
         h('div', {class:'actions'}, button('primary annotation-inline-save', 'ann.edit.save', save),
           button('annotation-inline-cancel', 'ann.composer.cancel', clearPanel)));
       if (bodyOf()) setHidden(bodyOf(), true);
@@ -1772,8 +1808,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
     card.addEventListener('pointerleave', () => setPulseHighlight([]));
 
     const editableDraft = !readonly && !ann.archived && ann.visibility === 'draft';
-    // A record-only note (drafts only): published, never sent, no thread.
-    const recordOnly = F.drafts && categoryOf(ann) === 'note';
+    // A record-only note: published, never sent, no thread.
+    const recordOnly = categoryOf(ann) === 'note';
     // The one layout of a published thread, on every page: the head is ANN +
     // coloured intent + Locate/reply/more tools; the body always renders and
     // only the replies fold. Notes, archived cards and drafts keep their own
@@ -1870,7 +1906,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       (publishedCard && !settled) || ann.status === 'draft' ? null : boundChip('ann.status', ann.status, statusTone(ann.status)),
       publishedCard ? null : boundChip('ann.visibility', ann.visibility, ann.visibility==='draft'?'info':'muted'),
       publishedCard ? null : (ann.ask ? liveChip('ann.ask.chip', ann.awaiting === 'agent' ? 'warn' : 'info', null)
-        : ann.visibility === 'published' && F.drafts && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
+        : ann.visibility === 'published' && (F.drafts || recordOnly) && !requestBatchIds.has(ann.batch_id) ? boundChip('ann.category', categoryOf(ann), categoryTone(ann.category)) : null),
       intentChip,
       publishedCard ? null : (ann.archived ? liveChip('ann.card.archivedChip', 'muted', null) : null),
       unifiedMore ? publishedTools : cardTools ?? (ownTools.length ? h('div', {class:'annotation-card-tools'}, ownTools) : null),

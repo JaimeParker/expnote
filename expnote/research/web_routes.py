@@ -700,6 +700,8 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
     }
     if made := plan_revise.made_under(view, effective):
         data["madeUnder"] = made
+    if owner := entities.owner_plan(view, effective):
+        data["ownerPlan"] = owner
     awaits = effective is not None and effective.get("status") == "first-read"
     if awaits and row["type"] == "result":
         # The user confirms the labels with the result: show where there are none.

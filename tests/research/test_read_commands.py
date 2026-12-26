@@ -460,6 +460,7 @@ ITEM_KEYS = {
         "id", "stem", "plan", "status", "statusRaw", "confirmedDecision",
         "deviationImpact", "supersededBy", "evidence", "legacy", "path", "earlierCycle",
     },
+    "analyses": {"id", "stem", "title", "status", "results", "path"},
     "deviations": {
         "id", "date", "status", "found", "impact", "experiment", "cards", "summary",
     },

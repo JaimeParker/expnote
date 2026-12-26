@@ -22,6 +22,7 @@ import pytest
         "annotation_chat.mjs",
         "text_diff.mjs",
         "amend_anchors.mjs",
+        "highlight_images.mjs",
     ],
 )
 def test_annotator_dom_contract(script):

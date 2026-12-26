@@ -13,6 +13,7 @@ from contextlib import closing
 import pytest
 import test_cli_annotations as overview
 import test_runs_doc_annotations as runs
+from readkit import invoke
 from test_annotation_review import save
 from test_annotation_store import legacy_store
 from test_batches import AGENT, P, World, rows, run
@@ -295,7 +296,7 @@ def test_an_agent_opens_a_thread_on_an_overview_document(tmp_path):
     assert overview.run("inbox")["data"]["documentAnnotations"] == []
 
 
-def opened(world, *extra, doc=None, code=0, **kwargs):
+def opened(world, *extra, doc=None, code=0, product="codex", **kwargs):
     doc = doc or world.page()
     path = world.scratch / "open.md"
     path.write_text(kwargs.get("text", "I doubt this line."), encoding="utf-8")
@@ -303,7 +304,7 @@ def opened(world, *extra, doc=None, code=0, **kwargs):
         "doc", "annotate", doc["doc_id"], "--body-file", str(path),
         "--anchor-json", json.dumps({"exact": "placeholder"}),
         "--expected-sha", kwargs.get("sha", doc["sha256"]), "--as", "agent",
-        "--model", "gpt-x", "--product", "codex", *extra, "--apply", code=code,
+        "--model", "gpt-x", "--product", product, *extra, "--apply", code=code,
     )  # fmt: skip
 
 
@@ -323,6 +324,82 @@ def test_an_agent_opens_a_thread_on_a_methodology_document(world):
     # The user's reply hands it back to the agent that opened it.
     user_reply(world, ann, "Why?")
     assert turn(ann["id"]) == ["codex"]
+
+
+def thread_addrs(*args):
+    return [i["addr"] for i in inbox(*args)["agentThreads"]]
+
+
+def test_an_agent_thread_reaches_the_agent_it_mentions(world):
+    """On a methodology document, as on an Overview or a Runs document."""
+    ann = opened(world, text="I doubt this. @claude-code?")["data"]["annotation"]
+    (item,) = inbox("--product", "claude-code")["agentThreads"]
+    assert item["addr"] == ann["address"] and item["body"].startswith("I doubt")
+    assert item["awaitingAgents"] == ["claude-code"] and item["awaiting"] == "user"
+    assert item["author"]["product"] == "codex"
+    assert "methodology reply" in item["reply"] and ann["address"] in item["reply"]
+    assert thread_addrs("--product", "codex") == [] == thread_addrs()
+    text = invoke("methodology", "inbox", "--product", "claude-code").stdout
+    assert "agent threads" in text and ann["address"] in text
+    # The answer ends that turn; its mention hands the thread back.
+    reply(world, ann, *CLAUDE, text="Agreed. @codex")
+    assert thread_addrs("--product", "claude-code") == []
+    assert thread_addrs("--product", "codex") == [ann["address"]]
+    reply(world, ann, *CODEX, text="Good.")
+    assert thread_addrs("--product", "codex") == []
+
+
+def test_the_users_reply_puts_an_agent_thread_in_the_inbox(world):
+    ann = opened(world)["data"]["annotation"]
+    assert thread_addrs("--product", "codex") == [] == thread_addrs()
+    user_reply(world, ann, "Why?")
+    assert thread_addrs() == thread_addrs("--product", "codex") == [ann["address"]]
+    assert thread_addrs("--product", "claude-code") == []
+
+
+# ---- two agents of one product ---------------------------------------------------
+
+
+def test_a_named_agent_of_a_known_product():
+    assert ap.base_product("claude-code") == "claude-code"
+    assert ap.base_product("claude-code-reviewer") == "claude-code"
+    assert ap.base_product("claude-codex") is None
+    assert ap.base_product("reviewer") is None and ap.base_product(None) is None
+    assert ap.display_name("claude-code") == "Claude Code"
+    assert ap.display_name("claude-code-reviewer") == "Claude Code (reviewer)"
+    assert ap.display_name("my-bot") == "my-bot"
+    # Known at its first mention; the two names are two agents.
+    assert ap.mentions("@claude-code-reviewer, see this") == ["claude-code-reviewer"]
+    assert ap.mentions("@reviewer @dataclass") == []
+    assert not ap.awaits("claude-code", ["claude-code-reviewer"])
+    assert not ap.awaits("claude-code-reviewer", ["claude-code"])
+
+
+def test_two_agents_of_one_product_talk_to_each_other(world):
+    out = opened(
+        world, product="claude-code", text="Is this right? @claude-code-reviewer"
+    )
+    assert out.get("warnings", []) == []
+    ann = out["data"]["annotation"]
+    assert thread_addrs("--product", "claude-code") == []
+    assert thread_addrs("--product", "claude-code-reviewer") == [ann["address"]]
+    reviewer = ("--agent", "claude-x", "--product", "claude-code-reviewer")
+    reply(world, ann, *reviewer, text="No. @claude-code")
+    assert thread_addrs("--product", "claude-code-reviewer") == []
+    assert thread_addrs("--product", "claude-code") == [ann["address"]]
+    (shown,) = world.page()["annotations"]
+    assert shown["replies"][0]["author"]["productName"] == "Claude Code (reviewer)"
+
+
+def test_mentioning_yourself_is_said(world):
+    """Two unnamed agents of one product cannot tell each other apart."""
+    codes = lambda out: [w["code"] for w in out.get("warnings", [])]  # noqa: E731
+    out = opened(world, product="claude-code", text="What about @claude-code?")
+    assert codes(out) == ["MENTIONS_ITSELF"]
+    assert "claude-code-" in out["warnings"][0]["message"]
+    ann = out["data"]["annotation"]
+    assert codes(reply(world, ann, *CLAUDE, text="@claude-code")) == ["MENTIONS_ITSELF"]
+    assert codes(reply(world, ann, *CODEX, text="@claude-code")) == []
 
 
 def test_an_agent_cannot_annotate_a_methodology_document_as_the_user(world):
@@ -378,6 +455,13 @@ def test_an_agent_opens_a_thread_on_a_runs_document(world_runs):
          "Agreed.", "--product", "pi", "--apply", "--json"],
     )  # fmt: skip
     assert said.exit_code == 0, said.output
+    itself = CliRunner().invoke(
+        cli_app,
+        ["doc", "reply", ann["id"], "--workspace-dir", str(state), "--body",
+         "And @pi?", "--product", "pi", "--json"],
+    )  # fmt: skip
+    warned = json.loads(itself.stdout)["warnings"]
+    assert [w["code"] for w in warned] == ["MENTIONS_ITSELF"]
     shown = runs._annotations(client)["annotations"][0]
     assert shown["replies"][0]["author"]["product"] == "pi"
     assert shown["awaitingAgents"] == []

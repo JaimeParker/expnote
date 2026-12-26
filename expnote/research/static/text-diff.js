@@ -19,6 +19,7 @@ const CHAR_LIMIT = 4000; // old + new chars diffed character by character
 const MAX_EDITS = 2000; // edit distance a Myers pass follows
 const PAIR_LIMIT = 2500; // old lines x new lines a changed block pairs by likeness
 const LIKE = 0.5; // likeness two changed lines need to be diffed by character
+const CHANCE = 8; // equal chars in a row that two different texts may share by chance
 
 // Myers' diff of two sequences (strings or arrays, compared with ===):
 // ['=', '-', '+'] per element in order, or null past `maxD` edits.
@@ -179,6 +180,9 @@ function lineRuns(a, b, a0, b0) {
 // between two changes into them (a word rewritten shares letters by chance
 // with the old one; those letters are not "the same text"). The rule is
 // diff-match-patch's: an equality shorter than the changes on both sides goes.
+// But only one that can be chance: a longer one, or one with a line break in it
+// (letters are matched inside a pair of lines only), is text that was kept,
+// however much was written before and after it.
 // Neighbouring changes stay apart: a deleted line next to an edited one is
 // still a deletion of its own.
 function joined(runs) {
@@ -191,12 +195,13 @@ function joined(runs) {
   }
   return out;
 }
-function tidy(runs) {
+function tidy(runs, a) {
   const out = joined(runs);
   const size = (r) => Math.max(r.a1 - r.a0, r.b1 - r.b0);
+  const chance = (r) => size(r) < CHANCE && !a.slice(r.a0, r.a1).includes('\n');
   for (let i = 1; i < out.length - 1; i++) {
     const [left, mid, right] = [out[i - 1], out[i], out[i + 1]];
-    if (mid.eq && !left.eq && !right.eq && size(mid) < size(left) && size(mid) < size(right)) {
+    if (mid.eq && !left.eq && !right.eq && chance(mid) && size(mid) < size(left) && size(mid) < size(right)) {
       out.splice(i - 1, 3, changeRun(left.a0, right.a1, left.b0, right.b1));
       i = Math.max(0, i - 3); // look again at the equality before it
     }
@@ -242,7 +247,7 @@ function align(runs, a, b) {
 
 export function diffTexts(oldText, newText) {
   const a = String(oldText ?? ''), b = String(newText ?? '');
-  return align(tidy(trimmedRuns(a, b, 0, 0, lineRuns, true)), a, b);
+  return align(tidy(trimmedRuns(a, b, 0, 0, lineRuns, true), a), a, b);
 }
 
 // The run holding old character `i` (runs with old text partition it).

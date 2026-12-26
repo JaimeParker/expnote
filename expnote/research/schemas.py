@@ -36,6 +36,10 @@ ENTITY_TYPES = (
     "result",
 )
 
+# Synthesis pages. A plan may own one (its optional `plan` link), but it is no
+# lifecycle entity: it never counts for the plan's gates, checks or TODOs.
+ANALYSIS_TYPES = ("research-analysis", "research-guide")
+
 DEFAULT_ATTACHMENT_EXTS = frozenset(
     "png jpg jpeg gif svg webp bmp pdf mp4 webm mov mp3 wav canvas base csv json "
     "txt html py ipynb".split()

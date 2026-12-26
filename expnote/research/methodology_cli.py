@@ -135,7 +135,8 @@ ProductOption = Annotated[
     typer.Option(
         "--product",
         help="The agent program (claude-code, codex, gemini-cli, ...): a "
-        "lowercase slug (default: $EXPNOTE_AGENT_PRODUCT, else detected).",
+        "lowercase slug (default: $EXPNOTE_AGENT_PRODUCT, else detected). "
+        "Two agents of one program: add a name, claude-code-reviewer.",
     ),
 ]
 ApplyOption = Annotated[
@@ -4487,8 +4488,9 @@ def doc_annotate(
     intent: str | None = typer.Option(
         None,
         "--intent",
-        help="What the user wants: question (answer it) or revision (revise "
-        "the document, then reply).",
+        help="What it is for: question (answer it), revision (revise the "
+        "document, then reply), research (look into it, then reply with the "
+        "findings) or comment (feedback).",
     ),
     product: ProductOption = None,
     project: ProjectOption = None,
@@ -4532,7 +4534,12 @@ def doc_annotate(
                 author_type=author_type, author_id=author_id,
                 author_model=author_model, intent=intent,
             )
-            data = {"annotation": agent_products.with_author(ann)}
+            data = {
+                "annotation": agent_products.with_author(ann),
+                "_warnings": agent_products.self_mention_warnings(
+                    body, agent_products.current()
+                ),
+            }
             if ann.get("doc_id"):
                 discuss_cli._with_address_fields(
                     s, data["annotation"], aa.scope_for_doc(ann["doc_id"])
@@ -5083,6 +5090,7 @@ def inbox_data(store, since=0, full=False, project=None, product=None):
         "asks": asks,
         "batches": batches,
         "reviewInProgress": in_review,
+        "agentThreads": _agent_threads(store, project, product),
         "followUps": _follow_up_entries(store, project, full=full),
         "uninstructed": waiting,
         "instructionsSince": ms.instructions_since(store),
@@ -5100,8 +5108,45 @@ def inbox_data(store, since=0, full=False, project=None, product=None):
 def _review_in_progress(store, project=None, product=None):
     """The user's saved annotations not yet handed over with "Review
     complete": the agent may read and reply to them, never revise for them."""
-    from expnote.research import methodology_views as mv
     from expnote.research.annotation_store import review_pending
+
+    out = []
+    for row, item in _threads(store, review_pending, project):
+        if product and not agent_products.awaits(product, item["awaitingAgents"]):
+            continue
+        item["category"] = row.get("category") or "read"
+        out.append(item)
+    return out
+
+
+def _agent_threads(store, project=None, product=None):
+    """The threads agents opened on methodology documents that wait for an
+    agent: for `product`, those that mention it or are its turn after a user's
+    reply; without one, those the user replied to. (On an Overview or a Runs
+    document such a thread is in `documentAnnotations`.)"""
+
+    def opened(row):
+        return (
+            row.get("author_type") == "agent"
+            and row.get("topic_id") is not None
+            and row.get("visibility") == "published"
+        )
+
+    return [
+        item
+        for _row, item in _threads(store, opened, project)
+        if (
+            agent_products.awaits(product, item["awaitingAgents"])
+            if product
+            else item["awaiting"] == "agent"
+        )
+    ]
+
+
+def _threads(store, wanted, project=None):
+    """`(row, inbox item)` of every unarchived annotation `wanted(row)` keeps:
+    where it is, the whole thread, whose turn it is and the reply command."""
+    from expnote.research import methodology_views as mv
 
     archived = {
         r[0] for r in store.conn.execute("SELECT rec_id FROM archive_marks")
@@ -5112,7 +5157,7 @@ def _review_in_progress(store, project=None, product=None):
     ]
     out = []
     for row in rows:
-        if row["id"] in archived or not review_pending(row):
+        if row["id"] in archived or not wanted(row):
             continue
         replies = [
             dict(r)
@@ -5123,18 +5168,15 @@ def _review_in_progress(store, project=None, product=None):
             )
         ]
         item = mv.ask_payload(row, replies)
-        if product and not agent_products.awaits(product, item["awaitingAgents"]):
-            continue
         item.pop("outcomes", None)
         item.update(
             docRef=item.pop("doc"),
-            category=row.get("category") or "read",
             intent=annotation_outcomes.intent_of(row),
             anchor=json.loads(row.get("anchor_json") or "{}"),
             awaiting=annotation_awaiting(row, replies),
             reply=_reply_command(item["addr"], project),
         )
-        out.append(item)
+        out.append((row, item))
     return out
 
 
@@ -5188,6 +5230,17 @@ def _inbox_text(data, project=None):
                 f"  {item['addr']} ({item['docRef']} v{item['version']}, "
                 f"{item['category']}/{item['intent']}, "
                 f"{len(item['replies'])} replies): {_one_line(str(item['body']))}"
+            )
+            lines.append(f"    reply: {item['reply']}")
+    threads = data.get("agentThreads") or []
+    if threads:
+        lines.append("agent threads (discuss by replying; nothing to deliver):")
+        for item in threads:
+            name = item["author"]["productName"] or item["author"]["model"] or "agent"
+            lines.append(
+                f"  {item['addr']} ({item['docRef']} v{item['version']}, "
+                f"by {name}, {len(item['replies'])} replies): "
+                f"{_one_line(str(item['body']))}"
             )
             lines.append(f"    reply: {item['reply']}")
     for key, title in (("batches", "batches"), ("uninstructed", "uninstructed")):
@@ -5319,10 +5372,11 @@ def inbox(
     (published without an instruction: ask the user, then `batch instruct`),
     the user's answers since --since, and the records under review. `--full`
     gives every field of each batch and ask, in the shape `inbox` printed
-    before asks and requests (the default text form stays slim). With
-    --product (or $EXPNOTE_AGENT_PRODUCT), `asks`, `reviewInProgress` and
-    `documentAnnotations` list only threads awaiting that product or any
-    agent (`awaitingAgents`)."""
+    before asks and requests (the default text form stays slim).
+    `agentThreads` are threads agents opened on methodology documents. With
+    --product (or $EXPNOTE_AGENT_PRODUCT), `asks`, `reviewInProgress`,
+    `agentThreads` and `documentAnnotations` list only threads awaiting that
+    product or any agent (`awaitingAgents`)."""
     read = {}
 
     def action(store, context):
@@ -5601,7 +5655,7 @@ def reply(
     Previews by default (exit 4)."""
 
     def action(store, context, by):
-        body = discuss_cli._bytes(body_file)
+        body = discuss_cli._utf8(discuss_cli._bytes(body_file), body_file)
         target = {
             key: value
             for key, value in (
@@ -5613,15 +5667,19 @@ def reply(
             )
             if value is not None
         }
-        return ms.reply_to_annotation(
+        data = ms.reply_to_annotation(
             store,
             address,
-            body=discuss_cli._utf8(body, body_file),
+            body=body,
             by=by,
             status=status,
             outcome=outcome,
             target=target or None,
         )
+        warned = agent_products.self_mention_warnings(
+            body, agent_products.current()
+        )
+        return {**data, "_warnings": [*data.get("_warnings", []), *warned]}
 
     _write_cmd("reply", as_json, project, apply, agent, action, product)
 

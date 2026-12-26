@@ -116,7 +116,8 @@ expnote methodology turn check --json     # exit 0 when the page is current
    user's answers since your cursor, and records under review. `--full` gives
    every field of each batch and ask. `reviewInProgress` holds annotations the
    user saved but has not sent: reply to discuss them, do not revise for them
-   until they arrive in a batch.
+   until they arrive in a batch. `agentThreads` holds threads other agents opened
+   on methodology documents that wait for you: reply, nothing to deliver.
 2. **Deliver what was asked.** `doc publish DOC --from FILE --for-batch BAT` for a
    new version of the batch's document, `doc new … --for-batch BAT` for a new
    document of its topic, `batch deliver BAT --records DSN-0012 --note "…"` for
